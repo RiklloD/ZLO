@@ -604,6 +604,7 @@ async fn a_half_deleted_generation_is_cleared_and_never_restarted() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn an_override_into_the_managed_folder_is_recognised_through_aliases() {
     let home = tempfile::tempdir().unwrap();
@@ -616,6 +617,36 @@ fn an_override_into_the_managed_folder_is_recognised_through_aliases() {
     std::os::unix::fs::symlink(home.path().join(PLUGIN_DIR), &link).unwrap();
     assert!(is_managed(home.path(), &link.join("engines/g/x")));
     assert!(!is_managed(home.path(), Path::new("/bin/sh")));
+    // A link in the managed folder to a program elsewhere is launched
+    // through the managed folder: it counts too.
+    let outward = managed.join("outward");
+    std::os::unix::fs::symlink("/bin/sh", &outward).unwrap();
+    assert!(is_managed(home.path(), &outward));
+}
+
+/// `current` is never read through a link, and an oversized one is ignored.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn current_is_read_only_as_a_small_plain_file() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, _) = plugin(home.path(), None, engine_zip());
+    install(&host).await;
+    let generation = current(home.path()).unwrap();
+    let file = home.path().join(PLUGIN_DIR).join(CURRENT_FILE);
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("current");
+    std::fs::write(&target, &generation).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+    assert!(current(home.path()).is_none(), "a link is not followed");
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::write(&file, format!("{generation}{}", " ".repeat(300))).unwrap();
+    assert!(current(home.path()).is_none(), "oversized");
+
+    std::fs::write(&file, &generation).unwrap();
+    assert_eq!(current(home.path()), Some(generation));
 }
 
 /// A home below a folder another account could write is never trusted: that

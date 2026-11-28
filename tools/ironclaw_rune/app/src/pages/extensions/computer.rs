@@ -39,8 +39,10 @@ pub struct ComputerPlugin {
     pub status: Option<ComputerUsePluginStatus>,
     /// The action the person just asked for, until the backend answered.
     pub busy: Option<ComputerUsePluginAction>,
-    /// The reconcile under way; a newer one ends an older one.
-    poll_generation: u64,
+    /// The reconcile under way; a newer one (or another computer's) ends an
+    /// older one: a process-unique value, so a timer queued for one computer
+    /// never matches a poll started on the next.
+    poll_generation: jobs::Generation,
     /// An action whose outcome this card has not seen yet (its request
     /// timed out or moved to another connection, or its job still runs).
     pending: Option<ComputerUsePluginAction>,
@@ -92,7 +94,13 @@ pub fn refresh(s: &mut State) {
         |s, result, _| match result {
             Ok(answer) => {
                 let running = answer.status.busy.is_some();
-                st(s).status = Some(answer.status);
+                let plugin = st(s);
+                // A fresh answer replaces a stale "lost touch" (unless an
+                // action of this card is still being reconciled).
+                if plugin.pending.is_none() && plugin.busy.is_none() {
+                    plugin.error = None;
+                }
+                plugin.status = Some(answer.status);
                 if running {
                     reconcile(s, JOB_POLL);
                 }
@@ -169,13 +177,11 @@ fn act(s: &mut State, action: ComputerUsePluginAction) {
 /// across a computer switch. Once the job is over, the backend's result
 /// speaks for a pending action (and clears this card's own error about it).
 fn reconcile(s: &mut State, delay: Duration) {
-    let plugin = st(s);
-    plugin.poll_generation += 1;
-    let generation = plugin.poll_generation;
+    let generation = st(s).poll_generation.bump();
     read_status(s, generation, delay, RECONCILE_TRIES);
 }
 
-fn read_status(s: &mut State, generation: u64, delay: Duration, tries: u32) {
+fn read_status(s: &mut State, generation: jobs::Generation, delay: Duration, tries: u32) {
     jobs::after_if(s, delay, move |s, _| {
         if st(s).poll_generation != generation {
             return false;
@@ -216,6 +222,11 @@ fn read_status(s: &mut State, generation: u64, delay: Duration, tries: u32) {
                         tx.animated();
                         let plugin = st(s);
                         plugin.pending = None;
+                        // Not known to be running any more: let the person act
+                        // (and see why) instead of a spinner nothing updates.
+                        if let Some(status) = plugin.status.as_mut() {
+                            status.busy = None;
+                        }
                         plugin.error = Some(
                             "Lost touch with ZLO's backend. Reopen Plugins to see where Computer Use stands."
                                 .to_string(),

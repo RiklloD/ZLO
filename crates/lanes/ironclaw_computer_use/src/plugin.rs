@@ -157,7 +157,10 @@ pub(crate) fn open_installed_engine(zlo_home: &Path) -> Option<(PathBuf, EngineL
     let paths = Paths::new(zlo_home);
     for _ in 0..LEASE_ATTEMPTS {
         let generation = paths.current_generation()?;
-        paths.check_engine(&generation).ok()?;
+        // Swept by a backend that just switched `current`: read it again.
+        if paths.check_engine(&generation).is_err() {
+            continue;
+        }
         // A sweep renames a generation away while it holds the exclusive
         // lease, so a lease taken here is on a generation still in place;
         // checked again under it. Gone meanwhile: `current` moved on.
@@ -170,11 +173,17 @@ pub(crate) fn open_installed_engine(zlo_home: &Path) -> Option<(PathBuf, EngineL
     None
 }
 
-/// `binary` lies inside the plugin's managed folder under `zlo_home`
-/// (compared canonically, so no alias slips past).
+/// `binary` lies inside the plugin's managed folder under `zlo_home`, by
+/// what it resolves to or by where its own name sits (a link in the managed
+/// folder pointing elsewhere is launched through that folder), compared
+/// canonically so no alias slips past.
 pub(crate) fn is_managed(zlo_home: &Path, binary: &Path) -> bool {
-    let plugin = Paths::new(zlo_home).plugin();
-    canonical_lenient(binary).starts_with(canonical_lenient(&plugin))
+    let plugin = canonical_lenient(&Paths::new(zlo_home).plugin());
+    let by_name = match (binary.parent(), binary.file_name()) {
+        (Some(parent), Some(name)) => canonical_lenient(parent).join(name),
+        _ => binary.to_path_buf(),
+    };
+    canonical_lenient(binary).starts_with(&plugin) || by_name.starts_with(&plugin)
 }
 
 /// `path` with its nearest existing ancestor made canonical and the rest
@@ -246,14 +255,21 @@ impl Paths {
             .join(ENGINE_EXE)
     }
 
-    /// The generation `current` names, if it is a well-formed one.
+    /// The generation `current` names, if it is a well-formed one. Read only
+    /// once the folders on the way are trusted, without following a link,
+    /// from the opened file itself, and bounded.
     fn current_generation(&self) -> Option<String> {
-        let path = self.plugin().join(CURRENT_FILE);
-        let meta = std::fs::symlink_metadata(&path).ok()?;
-        if !meta.is_file() || meta.len() > 256 {
+        self.check_tree().ok()?;
+        let file = open_no_follow(&self.plugin().join(CURRENT_FILE))?;
+        let meta = file.metadata().ok()?; // silent-ok: no readable `current` means nothing installed
+        if !meta.is_file() {
             return None;
         }
-        let raw = std::fs::read_to_string(&path).ok()?;
+        let mut raw = String::new();
+        file.take(257).read_to_string(&mut raw).ok()?; // silent-ok: as above
+        if raw.len() > 256 {
+            return None;
+        }
         let generation = raw.trim();
         valid_generation(generation).then(|| generation.to_string())
     }
@@ -320,6 +336,24 @@ impl Paths {
     }
 }
 
+/// Open `path` for reading without following a final link (and without
+/// blocking on a pipe).
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .ok() // silent-ok: missing or a link both read as "no current"
+}
+
+#[cfg(not(unix))]
+fn open_no_follow(path: &Path) -> Option<std::fs::File> {
+    std::fs::File::open(path).ok() // silent-ok: missing reads as "no current"
+}
+
 /// A generation is `<tag>-<id>`: letters, digits, `.`, `_`, `-`; never
 /// hidden, never a path.
 fn valid_generation(generation: &str) -> bool {
@@ -364,7 +398,8 @@ fn safe_dir(dir: &Path) -> Result<(), &'static str> {
 /// what is ours. `path` is canonical, so none of them is a link. macOS ACLs
 /// are not read: like OpenSSH's StrictModes, the check is the POSIX owner and
 /// mode, and an ACL granting another account write access to these folders
-/// takes a deliberate administrator change.
+/// takes a deliberate administrator change. A custom `ZLO_HOME` placed where
+/// an ACL lets another account write or delete is outside what this checks.
 #[cfg(unix)]
 fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt;

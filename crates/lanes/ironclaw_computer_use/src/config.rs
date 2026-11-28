@@ -105,7 +105,14 @@ impl ComputerUseConfig {
         };
         // An override never points into the plugin's managed engines: those
         // are leased and swept by generation, which an override bypasses.
-        if let (Some(raw), Some(home)) = (std::env::var_os("COMPUTER_USE_BINARY"), zlo_home)
+        let turned_off = std::env::var("COMPUTER_USE_ENABLED").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        });
+        if !turned_off
+            && let (Some(raw), Some(home)) = (std::env::var_os("COMPUTER_USE_BINARY"), zlo_home)
             && crate::plugin::is_managed(home, Path::new(&raw))
         {
             return Err(ComputerUseError::InvalidConfig {
