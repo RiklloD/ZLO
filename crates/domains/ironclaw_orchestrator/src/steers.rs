@@ -360,36 +360,29 @@ impl Store {
         Ok(id)
     }
 
-    /// Claim a pending delivery for one admission attempt (pending →
-    /// sending); `false` when someone else holds or settled it.
-    pub(crate) async fn queue_claim(&self, id: &QueueItemId, claim: &str) -> Result<bool> {
-        let now = now_ms();
-        let n = self
-            .exec(
-                "UPDATE orch_queue SET status = 'sending', claim = ?2, claimed_at = ?3, updated_at = ?3 \
-                 WHERE id = ?1 AND status = 'pending'",
-                vec![s(id.as_str()), s(claim), now.into()],
-            )
-            .await?;
-        Ok(n > 0)
-    }
-
-    /// What the item `claim` holds goes out as, read after the claim: an
-    /// edit before it is in, and none can land after (edits need it
-    /// pending). `None` when the claim is gone.
-    pub(crate) async fn claimed_delivery_text(
+    /// Claims a pending item and returns it as claimed, in one statement:
+    /// what it holds then is what goes out (an edit before is in, none can
+    /// land after: edits need it pending). `None` when it is not pending.
+    pub(crate) async fn queue_claim_item(
         &self,
         id: &QueueItemId,
         claim: &str,
-    ) -> Result<Option<String>> {
-        Ok(self
-            .row(
-                &format!("SELECT {QUEUE_COLS} FROM orch_queue WHERE id = ?1 AND claim = ?2"),
-                vec![s(id.as_str()), s(claim)],
-                queue_row,
+    ) -> Result<Option<QueueItem>> {
+        let now = now_ms();
+        let conn = self.db.write().await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "UPDATE orch_queue SET status = 'sending', claim = ?2, claimed_at = ?3, \
+                     updated_at = ?3 WHERE id = ?1 AND status = 'pending' RETURNING {QUEUE_COLS}"
+                ),
+                vec![s(id.as_str()), s(claim), now.into()],
             )
-            .await?
-            .map(|item| item.delivery_text().to_string()))
+            .await?;
+        match rows.next().await? {
+            Some(row) => Ok(Some(queue_row(&row)?)),
+            None => Ok(None),
+        }
     }
 
     /// Settle the delivery `claim` holds; `false` when the claim is gone

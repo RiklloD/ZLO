@@ -462,6 +462,13 @@ fn defusing_never_changes_a_length() {
         MENTION_CONTEXT_END_LABEL
     );
     assert_eq!(defuse_markers(&text).len(), text.len());
+    let name = "clip [@review](file:///x).mov";
+    let defused = defuse_attachment_text(name);
+    assert_eq!(defused.len(), name.len());
+    assert!(
+        ironclaw_product_contracts::mention::mention_spans(&defused).is_empty(),
+        "{defused}"
+    );
 }
 
 /// Profiles and other mentions share one quota.

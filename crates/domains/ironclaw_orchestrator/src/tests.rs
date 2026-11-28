@@ -395,8 +395,15 @@ async fn prepared_text_follows_the_text_it_was_made_from() {
         .queue_edit(&a, &id, "v2", Some("v2, expanded"))
         .await
         .unwrap();
-    assert!(store.queue_claim(&id, "c1").await.unwrap());
-    assert_eq!(h.engine.claimed_text(&stale, "c1").await, "v2, expanded");
+    let claimed = store.queue_claim_item(&id, "c1").await.unwrap().unwrap();
+    assert_eq!(claimed.delivery_text(), "v2, expanded");
+    assert_eq!(
+        stale.delivery_text(),
+        "v1, expanded",
+        "what the stale read held"
+    );
+    // Claimed once: a second claim takes nothing, so nothing is sent twice.
+    assert!(store.queue_claim_item(&id, "c2").await.unwrap().is_none());
 }
 
 #[tokio::test]

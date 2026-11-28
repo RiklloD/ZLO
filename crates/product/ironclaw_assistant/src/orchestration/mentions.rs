@@ -360,9 +360,10 @@ pub(crate) fn defuse_markers(text: &str) -> String {
 
 /// Text the backend writes from an attachment (a file's name, captured
 /// window text): [`defuse_markers`], and no mention link either, so it is
-/// never expanded, even when an edit sends it back as typed text.
+/// never expanded, even when an edit sends it back as typed text. Same
+/// length, like every defused form.
 pub(crate) fn defuse_attachment_text(text: &str) -> String {
-    defuse_markers(text).replace("[@", "[ @")
+    defuse_markers(text).replace("[@", "(@")
 }
 
 /// `text` with only the mention-context opener defused: for carried
