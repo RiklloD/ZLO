@@ -173,6 +173,8 @@ fn select(
     let open = s.pages.settings.appearance_menu == Some(id);
     Select::new(format!("select-{id}"), &labels)
         .width(180.)
+        // The menu lines up with its field, wide enough for "Catppuccin Mocha".
+        .menu_width(180.)
         .appearance(SelectAppearance::Field)
         .current(Some(&current_label))
         .label(id)

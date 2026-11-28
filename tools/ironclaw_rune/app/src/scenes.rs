@@ -74,6 +74,11 @@ pub const SCENES: &[Scene] = &[
     ("appearance", |s| {
         page_with(s, Page::Appearance, crate::pages::settings::fixture)
     }),
+    // Appearance with the dark-theme select open: its listbox sits under the field.
+    ("appearance-select-open", |s| {
+        page_with(s, Page::Appearance, crate::pages::settings::fixture);
+        s.pages.settings.appearance_menu = Some("dark-theme");
+    }),
     // Appearance → UI font size at 20 pt: every shared text style follows.
     ("appearance-large-type", |s| {
         page_with(s, Page::Appearance, crate::pages::settings::fixture);
