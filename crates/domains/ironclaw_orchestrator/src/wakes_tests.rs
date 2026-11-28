@@ -389,7 +389,14 @@ async fn boot_never_counts_an_old_requeued_steer_as_this_claims() {
     assert_eq!(row.status, QueueStatus::Pending, "requeued: {rows:?}");
     tokio::time::sleep(std::time::Duration::from_millis(3)).await;
     // The next drain claimed it, then the backend exited.
-    assert!(h.engine.store().queue_claim(&row.id, "c1").await.unwrap());
+    assert!(
+        h.engine
+            .store()
+            .queue_claim_item(&row.id, "c1")
+            .await
+            .unwrap()
+            .is_some()
+    );
     let reborn = crate::tests::open_engine(&h.db).await;
     reborn.register_runtime(h.rt.clone());
     reborn.tick().await;
