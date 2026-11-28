@@ -54,6 +54,8 @@ pub struct Engine {
     pub(crate) dispatch: Mutex<()>,
     waiters: StdMutex<HashMap<TaskId, Arc<Notify>>>,
     enforced: StdMutex<HashMap<TaskId, Millis>>,
+    /// Threads whose automatic wake failed lately (t3code's back-off).
+    wake_backoff: crate::wake_backoff::WakeBackoff,
     pub(crate) instance_id: String,
     pub(crate) started_at: Millis,
     started: AtomicBool,
@@ -154,6 +156,7 @@ impl Engine {
             dispatch: Mutex::new(()),
             waiters: StdMutex::new(HashMap::new()),
             enforced: StdMutex::new(HashMap::new()),
+            wake_backoff: Default::default(),
             instance_id: format!("{}-{started_at}", std::process::id()),
             started_at,
             started: AtomicBool::new(false),
@@ -721,6 +724,7 @@ impl Engine {
         // Claims a crash left behind settle before anything drains.
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
+        self.skip_link_parent_results().await?;
         // Live work another engine instance left behind was cut by its exit.
         for work in self.store.live_work().await? {
             if work.instance_id == self.instance_id {
@@ -752,7 +756,11 @@ impl Engine {
 
     async fn drain_queues(&self) -> Result<()> {
         for thread_id in self.store.queued_threads().await? {
-            self.drain_thread(&thread_id).await?;
+            if !self.wake_backoff.ready(&thread_id) {
+                continue;
+            }
+            let outcome = self.drain_thread(&thread_id).await.map(drop);
+            self.wake_backoff.settle(&thread_id, "queues", outcome);
         }
         Ok(())
     }
@@ -765,29 +773,40 @@ impl Engine {
                 None => by_parent.push((task.parent_thread.clone(), vec![task])),
             }
         }
+        // One parent that cannot take a turn never holds back the others.
         for (parent, tasks) in by_parent {
-            // Stop holds wakes.
-            if self.store.hold(&parent).await?.is_some() {
+            if !self.wake_backoff.ready(&parent) {
                 continue;
             }
-            let text = result_turn_text(&tasks);
-            // A busy parent whose runtime steers without cancelling tools
-            // reads the results mid-turn; otherwise they wait for its end,
-            // behind the user's queued messages.
-            let delivered = self.steer_automatic(&parent, &text).await?
-                || (self.store.queue(&parent, false).await?.is_empty()
-                    && self
-                        .deliver(&parent, text, TurnOrigin::ResultDelivery, true)
-                        .await?);
-            if delivered {
-                let now = now_ms();
-                for task in &tasks {
-                    self.store
-                        .ack_delivery(&task.id, task.result.as_deref(), now)
-                        .await?;
-                    if let Some(child) = &task.child_thread {
-                        self.store.consume_result_transfers(child).await?;
-                    }
+            let outcome = self.deliver_results_to(&parent, &tasks).await;
+            self.wake_backoff.settle(&parent, "results", outcome);
+        }
+        Ok(())
+    }
+
+    /// One parent's finished results, as a steer or a new turn.
+    async fn deliver_results_to(&self, parent: &ThreadId, tasks: &[TaskRecord]) -> Result<()> {
+        // Stop holds wakes.
+        if self.store.hold(parent).await?.is_some() {
+            return Ok(());
+        }
+        let text = result_turn_text(tasks);
+        // A busy parent whose runtime steers without cancelling tools
+        // reads the results mid-turn; otherwise they wait for its end,
+        // behind the user's queued messages.
+        let delivered = self.steer_automatic(parent, &text).await?
+            || (self.store.queue(parent, false).await?.is_empty()
+                && self
+                    .deliver(parent, text, TurnOrigin::ResultDelivery, true)
+                    .await?);
+        if delivered {
+            let now = now_ms();
+            for task in tasks {
+                self.store
+                    .ack_delivery(&task.id, task.result.as_deref(), now)
+                    .await?;
+                if let Some(child) = &task.child_thread {
+                    self.store.consume_result_transfers(child).await?;
                 }
             }
         }
@@ -799,17 +818,26 @@ impl Engine {
             let Some(target) = &x.target_thread else {
                 continue;
             };
-            let text = format!(
-                "{}\n\nAcknowledge this context in one or two sentences; do not start new work.",
-                x.handoff.clone().unwrap_or_default()
-            );
-            if self.steer_automatic(target, &text).await?
-                || self
-                    .deliver(target, text, TurnOrigin::ContextHandoff, true)
-                    .await?
-            {
-                self.store.consume_transfer(&x.id).await?;
+            if !self.wake_backoff.ready(target) {
+                continue;
             }
+            let outcome = self.deliver_transfer(target, &x).await;
+            self.wake_backoff.settle(target, "transfers", outcome);
+        }
+        Ok(())
+    }
+
+    async fn deliver_transfer(&self, target: &ThreadId, x: &TransferRecord) -> Result<()> {
+        let text = format!(
+            "{}\n\nAcknowledge this context in one or two sentences; do not start new work.",
+            x.handoff.clone().unwrap_or_default()
+        );
+        if self.steer_automatic(target, &text).await?
+            || self
+                .deliver(target, text, TurnOrigin::ContextHandoff, true)
+                .await?
+        {
+            self.store.consume_transfer(&x.id).await?;
         }
         Ok(())
     }
@@ -1005,6 +1033,12 @@ impl Engine {
             (Delivery::Pending, Some(earlier)) => format!("{earlier}\n\n---\n\n{reply}"),
             _ => reply,
         };
+        // A result read elsewhere (a peer link's work) never becomes a turn:
+        // its parent is a hidden link thread no runtime can start.
+        let delivery = match task.delivery {
+            Delivery::Skipped => Delivery::Skipped,
+            _ => Delivery::Pending,
+        };
         self.store
             .move_task(
                 &task.id,
@@ -1013,7 +1047,7 @@ impl Engine {
                 task.status,
                 TaskPatch {
                     result: Some(Some(clip(&result, 60_000))),
-                    delivery: Some(Delivery::Pending),
+                    delivery: Some(delivery),
                     ..TaskPatch::default()
                 },
             )

@@ -286,9 +286,27 @@ impl Store {
     }
 }
 
+const LINK_THREAD_PREFIX: &str = "peer-link-";
+
 /// The receiving side's hidden parent thread of one link.
 pub(crate) fn link_thread_id(device_id: &str) -> Result<ThreadId> {
-    Ok(ThreadId::new(format!("peer-link-{device_id}"))?)
+    Ok(ThreadId::new(format!("{LINK_THREAD_PREFIX}{device_id}"))?)
+}
+
+impl Engine {
+    /// Boot repair: a late reply once re-armed a link's result as a turn on
+    /// its hidden parent, which takes no turns (the result is read over the
+    /// link). Put such results back to skipped.
+    pub(crate) async fn skip_link_parent_results(&self) -> Result<()> {
+        for task in self.store().pending_deliveries().await? {
+            if task.parent_thread.as_str().starts_with(LINK_THREAD_PREFIX) {
+                self.store()
+                    .set_delivery(&task.id, Delivery::Pending, Delivery::Skipped, now_ms())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A key that names the calling thread without revealing it.
