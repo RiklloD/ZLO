@@ -792,9 +792,13 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
     let thread = ThreadId::new("cli-queue").unwrap();
     let owner = caller("owner");
+    // An agent id on the record: a thread the orchestrator alone knows
+    // reads through its own header (`bare_timeline`) for its scope only.
+    let mut thread_scope = scope_of(&owner);
+    thread_scope.agent_id = Some(AgentId::new("agent").unwrap());
     let record = ThreadRecord::new(
         thread.clone(),
-        scope_of(&owner),
+        thread_scope,
         RuntimeId::new("claude-cli").unwrap(),
     );
     engine.store().ensure_thread(&record).await.unwrap();

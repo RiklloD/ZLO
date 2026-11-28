@@ -1414,10 +1414,13 @@ impl ProductSurface for OrchestratedProductSurface {
                 .await
                 .map_err(ProductSurfaceError::internal_from)?;
             // A fork or delegated child the orchestrator made has no
-            // session thread for the inner timeline to read.
+            // session thread for the inner timeline to read: its own header
+            // stands in, for a caller in the thread's project. (Not the
+            // agent: one person's threads span their own agent profiles.)
+            let in_scope = caller.project_id == thread.scope.project_id;
             let mut result = match self.inner.query(caller, request).await {
                 Ok(result) => result,
-                Err(e) if e.code == ProductSurfaceErrorCode::NotFound => {
+                Err(e) if e.code == ProductSurfaceErrorCode::NotFound && in_scope => {
                     external::bare_timeline(&thread).ok_or(e)?
                 }
                 Err(e) => return Err(e),

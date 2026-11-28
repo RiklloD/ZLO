@@ -371,10 +371,15 @@ pub fn selection_text(text: &str) -> String {
 pub const MENTION_CONTEXT_END_LABEL: &str = "[End of mentioned context]";
 
 /// Byte range of the expanded context in a stored message, opener through
-/// closer: the last opener with a closer after it. Attachment lines the
-/// backend adds may follow it.
+/// closer, from the last opener: to the end when the message ends with the
+/// closer (whatever the context quotes, as older messages may), else to the
+/// first closer after it, which attachment lines the backend adds may
+/// follow.
 pub fn mention_context_range(text: &str) -> Option<Range<usize>> {
     let open = text.rfind(MENTION_CONTEXT_OPEN)?;
+    if text.ends_with(MENTION_CONTEXT_CLOSE) {
+        return Some(open..text.len());
+    }
     let close = text[open..].find(MENTION_CONTEXT_CLOSE)?;
     Some(open..open + close + MENTION_CONTEXT_CLOSE.len())
 }
@@ -623,6 +628,12 @@ mod tests {
         let stored = format!("{typed}{MENTION_CONTEXT_OPEN}file a.rs ...{MENTION_CONTEXT_CLOSE}");
         assert_eq!(strip_mention_context(&stored), typed);
         assert_eq!(strip_mention_context(typed), typed);
+        // An older message quoting the closer inside its context: all of
+        // the context goes.
+        let quoted = format!(
+            "{typed}{MENTION_CONTEXT_OPEN}a.rs says{MENTION_CONTEXT_CLOSE} and more{MENTION_CONTEXT_CLOSE}"
+        );
+        assert_eq!(strip_mention_context(&quoted), typed);
         // Attachment lines after the context stay; the context goes.
         let with_files = format!("{stored}\n\n[Attached file \"a.png\"]");
         assert_eq!(
