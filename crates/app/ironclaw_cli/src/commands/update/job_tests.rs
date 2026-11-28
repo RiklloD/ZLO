@@ -456,14 +456,11 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
         repo: r.checkout.clone(),
         branch: None,
     };
-    assert_eq!(
-        records::reserve(&paths, UpdateJob::Download).expect("reserve"),
-        records::Reservation::Reserved
-    );
-    let reserved = records::read_run(&paths)
-        .expect("read")
-        .and_then(|run| run.id)
-        .expect("an id");
+    let records::Reservation::Reserved(reserved) =
+        records::reserve(&paths, UpdateJob::Download).expect("reserve")
+    else {
+        panic!("reserved");
+    };
     let run = |claim: records::Claim| {
         run_job(
             JobInput {
@@ -509,11 +506,32 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
     let unreserved = run(records::Claim::Unreserved).expect("free now");
     assert!(unreserved.id.is_some());
     assert_ne!(unreserved.id.as_deref(), Some(reserved.as_str()));
-    // An updater from before run ids takes a fresh reservation of its kind.
-    records::reserve(&paths, UpdateJob::Download).expect("reserve");
-    let legacy_id = records::reservation_id(&paths).expect("read");
+    // A job started without its id takes a fresh reservation of its kind
+    // only when its launcher marked it so; a modern one needs its id.
+    let records::Reservation::Reserved(modern) =
+        records::reserve(&paths, UpdateJob::Download).expect("reserve")
+    else {
+        panic!("reserved");
+    };
+    assert_eq!(
+        run(records::Claim::Legacy),
+        Err(JobRefused::AlreadyRunning),
+        "a modern reservation is never taken by kind"
+    );
+    records::mark_legacy(&paths, &modern).expect("mark");
     let legacy = run(records::Claim::Legacy).expect("legacy");
-    assert_eq!(legacy.id, legacy_id);
+    assert_eq!(legacy.id.as_deref(), Some(modern.as_str()));
+    // The kind must match too: a reserved id of another kind is refused.
+    let records::Reservation::Reserved(other) =
+        records::reserve(&paths, UpdateJob::Update).expect("reserve")
+    else {
+        panic!("reserved");
+    };
+    assert_eq!(
+        run(records::Claim::Reserved(other)),
+        Err(JobRefused::AlreadyRunning),
+        "a download never runs on a whole update's reservation"
+    );
 }
 
 #[test]
@@ -984,11 +1002,11 @@ fn a_download_or_install_never_runs_on_an_updater_that_may_be_older() {
         )
         .expect_err("no kept updater");
         assert!(
-            refused
-                .to_string()
-                .contains("could not keep its own updater"),
+            refused.downcast_ref::<NeedsRestart>().is_some(),
             "{refused}"
         );
+        assert!(refused.to_string().contains("Restart ZLO"), "{refused}");
+        assert!(!paths.updater_binary().exists(), "nothing was copied");
     }
 }
 

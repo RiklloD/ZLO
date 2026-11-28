@@ -286,20 +286,20 @@ impl SourceSelfUpdate {
                 return Err(SelfUpdateError::StagedChanged);
             }
         }
-        if records::reserve(&self.paths, job).map_err(unavailable)?
-            == records::Reservation::AlreadyRunning
-        {
-            return Err(SelfUpdateError::AlreadyRunning);
-        }
-        // The job is told which reservation is its own.
-        let run_id = records::reservation_id(&self.paths).map_err(unavailable)?;
-        if let Err(error) = spawner.spawn(job, expect, run_id.as_deref(), &self.paths) {
+        // The job is told which reservation is its own (the id written
+        // under the lock).
+        let run_id = match records::reserve(&self.paths, job).map_err(unavailable)? {
+            records::Reservation::AlreadyRunning => return Err(SelfUpdateError::AlreadyRunning),
+            records::Reservation::Reserved(id) => id,
+        };
+        if let Err(error) = spawner.spawn(job, expect, Some(&run_id), &self.paths) {
             tracing::error!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "update job did not start");
-            records::reservation_failed(
-                &self.paths,
-                "The update job could not be started. See the backend log.",
-            )
-            .map_err(unavailable)?;
+            // What the person can do about it, when there is something.
+            let message = match error.downcast_ref::<job::NeedsRestart>() {
+                Some(restart) => restart.to_string(),
+                None => "The update job could not be started. See the backend log.".to_string(),
+            };
+            records::reservation_failed(&self.paths, &run_id, &message).map_err(unavailable)?;
         }
         self.status_blocking().map_err(unavailable)
     }
@@ -500,6 +500,8 @@ mod tests {
         spawned: Mutex<u32>,
         jobs: Mutex<Vec<UpdateJob>>,
         fail: bool,
+        /// Fail the way a backend without its own updater does.
+        needs_restart: bool,
     }
 
     impl JobSpawner for RecordingSpawner {
@@ -512,6 +514,9 @@ mod tests {
         ) -> anyhow::Result<()> {
             *self.spawned.lock().expect("lock") += 1;
             self.jobs.lock().expect("lock").push(job);
+            if self.needs_restart {
+                return Err(job::NeedsRestart.into());
+            }
             if self.fail {
                 anyhow::bail!("exec failed");
             }
@@ -1011,6 +1016,32 @@ mod tests {
         assert!(
             routes.start().await.is_ok(),
             "a failed start does not block the next"
+        );
+
+        // A download a backend cannot run says what to do about it.
+        let home = tempfile::tempdir().expect("home");
+        let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
+            home.path(),
+            Some(SourceUpdateSettings {
+                repo: home.path().to_path_buf(),
+                branch: None,
+            }),
+            build(Some("a".repeat(40))),
+            Arc::new(RecordingSpawner {
+                needs_restart: true,
+                ..Default::default()
+            }),
+        )));
+        let status = routes.download().await.expect("answered");
+        assert_eq!(status.last_run.state, UpdateRunState::Failed);
+        assert!(
+            status
+                .last_run
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("Restart ZLO")),
+            "{:?}",
+            status.last_run.message
         );
     }
 }

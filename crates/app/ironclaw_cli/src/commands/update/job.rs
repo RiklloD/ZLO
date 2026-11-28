@@ -424,6 +424,14 @@ pub(crate) struct DetachedCommand {
     pub env: Vec<(String, OsString)>,
 }
 
+/// A download or an install was asked for, but this backend has no binary
+/// of its own to run it on (see [`keep_updater`]).
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "This backend could not keep its own updater. Restart ZLO (or `zlo serve`) on that computer, then try again."
+)]
+pub(crate) struct NeedsRestart;
+
 /// What a detached job is asked to do: its kind, for an install the
 /// confirmed staged commit, and the reservation it is ([`records::Claim`]).
 #[derive(Debug, Clone, Copy)]
@@ -594,15 +602,26 @@ pub(crate) fn spawn_detached(
     kept: Option<&Path>,
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
-    let (updater, own) = updater_for(paths, exe, kept)?;
     // A copy of whatever is installed now may be older than this process
     // and know none of `--job`, `--expect` or `--run-id`. A whole update
     // runs on it as updaters always did; a download or an install (which
-    // must install only the confirmed build) never does.
+    // must install only the confirmed build) never does, and nothing is
+    // copied for it.
+    let own = kept.is_some_and(Path::is_file);
     if !own && order.job != UpdateJob::Update {
-        anyhow::bail!("this backend could not keep its own updater; restart it, then try again");
+        return Err(NeedsRestart.into());
     }
-    let order = if own { order } else { JobOrder::UPDATE };
+    let (updater, own) = updater_for(paths, exe, kept)?;
+    let order = if own {
+        order
+    } else {
+        // Its job takes the reservation by kind: mark it as the one
+        // started that way, so no later reservation is taken by kind.
+        if let Some(id) = order.run_id {
+            records::mark_legacy(paths, id)?;
+        }
+        JobOrder::UPDATE
+    };
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
         order,

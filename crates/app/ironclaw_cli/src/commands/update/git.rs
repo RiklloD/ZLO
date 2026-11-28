@@ -137,6 +137,46 @@ pub(crate) struct CheckOutcome {
     pub not_for_this_install: u32,
 }
 
+/// Where the updater records a build tree it made: beside it (never inside,
+/// where a clean would remove it), holding the tree's `.git` link as it
+/// was written, so a tree made by hand at the same path never matches.
+fn made_record(dir: &Path) -> PathBuf {
+    dir.with_extension("owner")
+}
+
+fn git_link(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(".git")).ok()
+}
+
+/// The updater made the tree at `dir` (and it is still that tree).
+fn made_here(dir: &Path) -> bool {
+    match (std::fs::read_to_string(made_record(dir)), git_link(dir)) {
+        (Ok(recorded), Some(link)) => recorded == link,
+        _ => false,
+    }
+}
+
+fn record_made(dir: &Path) -> Result<(), GitRefusal> {
+    let fail = |reason: String| GitRefusal::GitFailed {
+        command: "worktree".into(),
+        reason,
+    };
+    let link = git_link(dir).ok_or_else(|| fail(format!("{} has no .git link", dir.display())))?;
+    std::fs::write(made_record(dir), link)
+        .map_err(|e| fail(format!("record {}: {e}", dir.display())))
+}
+
+fn forget_made(dir: &Path) -> Result<(), GitRefusal> {
+    match std::fs::remove_file(made_record(dir)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(GitRefusal::GitFailed {
+            command: "worktree".into(),
+            reason: format!("forget {}: {e}", dir.display()),
+        }),
+    }
+}
+
 /// What is at the build tree's path.
 enum BuildTree {
     /// Nothing (or an empty folder): made there.
@@ -515,6 +555,11 @@ impl Checkout {
         if top.is_none() || top != here {
             return Ok(BuildTree::Foreign);
         }
+        // A worktree someone made there by hand looks the same: only one
+        // the updater recorded when it made it is ever reset or removed.
+        if !made_here(dir) {
+            return Ok(BuildTree::Foreign);
+        }
         Ok(match (tree.common_dir(), self.common_dir()) {
             (Ok(theirs), Ok(mine)) if theirs == mine => BuildTree::Ours,
             _ => BuildTree::OtherClone,
@@ -536,6 +581,7 @@ impl Checkout {
                 reason: format!("remove {}: {e}", dir.display()),
             })?;
         }
+        forget_made(dir)?;
         // Forget a registration whose folder is gone.
         self.git(&["worktree", "prune"], LOCAL_TIMEOUT)
             .map_err(|e| e.refusal("worktree prune"))?;
@@ -545,7 +591,7 @@ impl Checkout {
             CHECKOUT_TIMEOUT,
         )
         .map_err(|e| e.refusal("worktree add"))?;
-        Ok(())
+        record_made(dir)
     }
 
     /// The top folder of this work tree, resolved.
@@ -917,6 +963,36 @@ pub(crate) mod tests {
         );
         assert!(mine.join("notes.txt").exists());
         std::fs::remove_file(&tree).expect("unlink");
+
+        // A worktree of the same repository made there by hand.
+        sh(
+            &r.checkout,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                tree.to_str().expect("utf8"),
+                "HEAD",
+            ],
+        );
+        std::fs::write(tree.join("README"), "hand edit\n").expect("edit");
+        checkout
+            .build_tree(&tree, &head)
+            .map(|_| ())
+            .expect_err("someone's worktree");
+        assert_eq!(
+            std::fs::read_to_string(tree.join("README")).expect("read"),
+            "hand edit\n"
+        );
+        sh(
+            &r.checkout,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                tree.to_str().expect("utf8"),
+            ],
+        );
 
         // A folder with other things in it.
         std::fs::create_dir_all(&tree).expect("dir");

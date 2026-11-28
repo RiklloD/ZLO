@@ -312,14 +312,19 @@ impl UpdateCommand {
                 None => records::Claim::Legacy,
             };
             // Not this job's reservation (any more): touch nothing.
-            if records::claim(&paths, job, &claim)? == records::Claimed::Refused {
-                eprintln!("zlo update: another update took over; this one did not run");
-                return Ok(());
-            }
+            let reserved = match records::claim(&paths, job, &claim)? {
+                records::Claimed::Refused => {
+                    eprintln!("zlo update: another update took over; this one did not run");
+                    return Ok(());
+                }
+                records::Claimed::Run(id) => id,
+            };
             let config_file = RebornConfigFile::load(&config_path)
                 .with_context(|| format!("read {}", config_path.display()))?;
             let Some(settings) = source_settings(config_file.as_ref()) else {
-                records::reservation_failed(&paths, ENABLE_HINT)?;
+                if let Some(id) = &reserved {
+                    records::reservation_failed_locked(&lock, &paths, id, ENABLE_HINT)?;
+                }
                 anyhow::bail!("{ENABLE_HINT}");
             };
             let install = job::InstallKind::detect(&install_path);
@@ -463,16 +468,18 @@ impl UpdateCommand {
     ) -> anyhow::Result<()> {
         // Published before returning, so a second `zlo update` (or the
         // app's button) is refused and `--json` shows this run.
-        if records::reserve(paths, UpdateJob::Update)? == records::Reservation::AlreadyRunning {
-            anyhow::bail!("another update is already running");
-        }
+        let run_id = match records::reserve(paths, UpdateJob::Update)? {
+            records::Reservation::AlreadyRunning => {
+                anyhow::bail!("another update is already running")
+            }
+            records::Reservation::Reserved(id) => id,
+        };
         // This binary is the one running: keep it so the job is surely as
         // new as this command (and knows `--run-id`).
         let kept = job::keep_updater(paths, exe).ok();
-        let run_id = records::reservation_id(paths)?;
         if let Err(error) = job::spawn_detached(
             job::JobOrder {
-                run_id: run_id.as_deref(),
+                run_id: Some(&run_id),
                 ..job::JobOrder::UPDATE
             },
             paths,
@@ -482,6 +489,7 @@ impl UpdateCommand {
         ) {
             records::reservation_failed(
                 paths,
+                &run_id,
                 &format!("The update job could not be started: {error:#}"),
             )?;
             return Err(error);

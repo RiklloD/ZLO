@@ -99,6 +99,10 @@ impl UpdatePaths {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
     pub state: UpdateRunState,
+    /// A reservation whose job was started without its id (on an updater
+    /// that may predate run ids): only such a job may take it by kind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub legacy: bool,
     /// From the reservation to the outcome (absent from older records).
     #[serde(default)]
     pub id: Option<String>,
@@ -114,6 +118,7 @@ impl RunRecord {
     pub(crate) fn running(message: &str) -> Self {
         Self {
             state: UpdateRunState::Running,
+            legacy: false,
             id: Some(uuid::Uuid::new_v4().to_string()),
             job: UpdateJob::Update,
             started_at: Some(Utc::now()),
@@ -328,8 +333,9 @@ pub(crate) fn lock_for_job(paths: &UpdatePaths) -> anyhow::Result<Option<UpdateL
 /// What [`reserve`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Reservation {
-    /// `run.json` now says `running` ("Starting the update"); start the job.
-    Reserved,
+    /// `run.json` now says `running` ("Starting the update") under this id;
+    /// start the job and tell it the id.
+    Reserved(String),
     /// A job holds the lock, or another starter reserved a moment ago.
     AlreadyRunning,
 }
@@ -346,8 +352,13 @@ pub(crate) fn reserve(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Res
     if read_run(paths)?.is_some_and(|run| run.just_started(Utc::now())) {
         return Ok(Reservation::AlreadyRunning);
     }
-    write_run(paths, &RunRecord::running(STARTING).for_job(job))?;
-    Ok(Reservation::Reserved)
+    let record = RunRecord::running(STARTING).for_job(job);
+    let id = record
+        .id
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("a new run record has an id"))?;
+    write_run(paths, &record)?;
+    Ok(Reservation::Reserved(id))
 }
 
 /// The message of a reserved, not yet started job.
@@ -385,38 +396,75 @@ pub(crate) fn claim(paths: &UpdatePaths, job: UpdateJob, who: &Claim) -> anyhow:
         .as_ref()
         .is_some_and(|run| run.just_started(Utc::now()));
     Ok(match who {
+        // Its own reservation: the id and the kind both.
         Claim::Reserved(id) => match reservation {
-            Some(run) if run.id.as_deref() == Some(id.as_str()) => Claimed::Run(Some(id.clone())),
+            Some(run) if run.id.as_deref() == Some(id.as_str()) && run.job == job => {
+                Claimed::Run(Some(id.clone()))
+            }
             _ => Claimed::Refused,
         },
         Claim::Unreserved if fresh => Claimed::Refused,
         Claim::Unreserved => Claimed::Run(None),
+        // Only a reservation its launcher marked as started without an id.
         Claim::Legacy => match reservation {
-            Some(run) if fresh && run.job == job => Claimed::Run(run.id),
+            Some(run) if fresh && run.legacy && run.job == job => Claimed::Run(run.id),
             Some(_) if fresh => Claimed::Refused,
             _ => Claimed::Run(None),
         },
     })
 }
 
-/// The id the reservation just made carries (read back under no lock: a
-/// second reservation cannot land while this one is fresh).
-pub(crate) fn reservation_id(paths: &UpdatePaths) -> anyhow::Result<Option<String>> {
-    Ok(read_run(paths)?
-        .filter(|run| run.message.as_deref() == Some(STARTING))
-        .and_then(|run| run.id))
+/// The reservation `id`, if `run.json` still holds it (still starting).
+fn still_reserved(paths: &UpdatePaths, id: &str) -> anyhow::Result<Option<RunRecord>> {
+    Ok(read_run(paths)?.filter(|run| {
+        run.state == UpdateRunState::Running
+            && run.message.as_deref() == Some(STARTING)
+            && run.id.as_deref() == Some(id)
+    }))
 }
 
-/// Mark a reservation whose job could not be started as failed.
-pub(crate) fn reservation_failed(paths: &UpdatePaths, message: &str) -> anyhow::Result<()> {
-    // The reservation's job and id carry on: a client follows that id.
-    let reserved = read_run(paths)?;
-    let mut failed = RunRecord::running(STARTING)
-        .for_job(reserved.as_ref().map(|run| run.job).unwrap_or_default())
-        .finish(UpdateRunState::Failed, message.to_string());
-    if let Some(id) = reserved.and_then(|run| run.id) {
-        failed.id = Some(id);
+/// Mark reservation `id` as started without its id ([`Claim::Legacy`]),
+/// before its job starts. Nothing when it is no longer that reservation.
+pub(crate) fn mark_legacy(paths: &UpdatePaths, id: &str) -> anyhow::Result<()> {
+    let Some(_lock) = lock_for_job(paths)? else {
+        return Ok(());
+    };
+    if let Some(mut run) = still_reserved(paths, id)? {
+        run.legacy = true;
+        write_run(paths, &run)?;
     }
+    Ok(())
+}
+
+/// Mark reservation `id`, whose job could not be started, as failed. Only
+/// that reservation: a newer one, or a job already holding the lock, is
+/// left alone.
+pub(crate) fn reservation_failed(
+    paths: &UpdatePaths,
+    id: &str,
+    message: &str,
+) -> anyhow::Result<()> {
+    let Some(lock) = lock_for_job(paths)? else {
+        return Ok(());
+    };
+    reservation_failed_locked(&lock, paths, id, message)
+}
+
+/// [`reservation_failed`] for a caller holding the lock.
+pub(crate) fn reservation_failed_locked(
+    _lock: &UpdateLock,
+    paths: &UpdatePaths,
+    id: &str,
+    message: &str,
+) -> anyhow::Result<()> {
+    let Some(reserved) = still_reserved(paths, id)? else {
+        return Ok(());
+    };
+    // The reservation's job and id carry on: a client follows that id.
+    let mut failed = RunRecord::running(STARTING)
+        .for_job(reserved.job)
+        .finish(UpdateRunState::Failed, message.to_string());
+    failed.id = reserved.id;
     write_run(paths, &failed)
 }
 
@@ -561,12 +609,23 @@ mod tests {
 
         // The job kind rides the reservation and a failed start; a record
         // from before the field reads as a full update.
-        assert_eq!(
-            reserve(&paths, UpdateJob::Download).expect("reserve"),
-            Reservation::Reserved
-        );
+        let Reservation::Reserved(id) = reserve(&paths, UpdateJob::Download).expect("reserve")
+        else {
+            panic!("reserved");
+        };
         let reserved_id = read_run(&paths).expect("read").and_then(|run| run.id);
-        reservation_failed(&paths, "did not start").expect("fail");
+        assert_eq!(
+            reserved_id.as_deref(),
+            Some(id.as_str()),
+            "answered with its id"
+        );
+        // Another reservation's failure touches nothing.
+        reservation_failed(&paths, "someone-else", "nope").expect("fail");
+        assert_eq!(
+            read_run(&paths).expect("read").map(|run| run.state),
+            Some(UpdateRunState::Running)
+        );
+        reservation_failed(&paths, &id, "did not start").expect("fail");
         let run = last_run(&paths, false, Utc::now()).expect("view");
         assert!(reserved_id.is_some());
         assert_eq!(run.id, reserved_id, "the failure is the reserved job's");
@@ -612,10 +671,9 @@ mod tests {
     fn one_reservation_at_a_time_and_none_while_a_job_runs() {
         let home = tempfile::tempdir().expect("tempdir");
         let paths = UpdatePaths::new(home.path());
-        assert_eq!(
-            reserve(&paths, UpdateJob::Update).expect("reserve"),
-            Reservation::Reserved
-        );
+        let Reservation::Reserved(id) = reserve(&paths, UpdateJob::Update).expect("reserve") else {
+            panic!("reserved");
+        };
         let run = read_run(&paths).expect("read").expect("record");
         assert_eq!(
             run.state,
@@ -628,7 +686,7 @@ mod tests {
             Reservation::AlreadyRunning,
             "a fresh reservation keeps a second starter out"
         );
-        reservation_failed(&paths, "did not start").expect("fail");
+        reservation_failed(&paths, &id, "did not start").expect("fail");
         let _job = try_lock(&paths).expect("lock").expect("free");
         assert_eq!(
             reserve(&paths, UpdateJob::Update).expect("reserve"),
@@ -636,10 +694,10 @@ mod tests {
             "a running job keeps starters out"
         );
         drop(_job);
-        assert_eq!(
+        assert!(matches!(
             reserve(&paths, UpdateJob::Update).expect("reserve"),
-            Reservation::Reserved
-        );
+            Reservation::Reserved(_)
+        ));
     }
 
     #[test]
