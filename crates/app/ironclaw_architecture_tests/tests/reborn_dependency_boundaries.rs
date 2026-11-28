@@ -1801,12 +1801,13 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // `MENTION_CONTEXT_LABEL` and `selection_text`, the grammar-level
         // "what did the user type" every skill and tool selector (native
         // loop and CLI providers) shares, so none re-derives it.
-        // 18_012 -> 18_055 (2026-11-28, update hardening): the tree measures
-        // 18_205; the pin is the minimum that passes. +43 lines in
+        // 18_012 -> 18_058 (2026-11-28, update hardening): the tree measures
+        // 18_208; the pin is the minimum that passes. +46 lines in
         // `self_update.rs`: `UpdateRun::id` (a client follows its own job),
-        // the validated `UpdateCommit` the install's `expect` query carries, and
-        // the `staged_changed` error code. Wire only; no behavior.
-        ("ironclaw_product_contracts", 18_055),
+        // the validated `UpdateCommit` the install's `expect` query carries,
+        // and the `staged_changed` / `invalid_expect` error codes. Wire only;
+        // no behavior.
+        ("ironclaw_product_contracts", 18_058),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.
