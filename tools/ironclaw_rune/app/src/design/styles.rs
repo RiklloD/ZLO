@@ -93,18 +93,36 @@ impl Style {
 /// helpers ([`rem`], [`scaled`]) so pages, compact controls, the side pane and
 /// rune-kit's components follow Appearance → UI font size together, as the
 /// transcript does through [`Style::text`]. Code keeps its fixed sizes.
+#[cfg(not(test))]
 static TYPE_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0
+
+// Tests build views on many threads at once, each with its own preferences:
+// one test at 20 pt must not resize the next test's frames mid-run.
+#[cfg(test)]
+thread_local! {
+    static TYPE_SCALE: AtomicU32 = const { AtomicU32::new(0x3f80_0000) };
+}
+
+#[cfg(not(test))]
+fn with_scale<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
+    f(&TYPE_SCALE)
+}
+
+#[cfg(test)]
+fn with_scale<R>(f: impl FnOnce(&AtomicU32) -> R) -> R {
+    TYPE_SCALE.with(f)
+}
 
 /// Record the type scale the preferences ask for. Call once per view build,
 /// before anything draws text.
 pub fn set_type_scale(prefs: &Prefs) {
     let k = Style::of(prefs).font_size / 16.;
-    TYPE_SCALE.store(k.to_bits(), Ordering::Relaxed);
+    with_scale(|t| t.store(k.to_bits(), Ordering::Relaxed));
 }
 
 /// The current type scale (1 at the default 16 pt base).
 pub fn type_scale() -> f32 {
-    f32::from_bits(TYPE_SCALE.load(Ordering::Relaxed))
+    f32::from_bits(with_scale(|t| t.load(Ordering::Relaxed)))
 }
 
 /// A text size given at the 16 pt base, at the current scale: whole points

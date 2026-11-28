@@ -67,13 +67,21 @@ fn base(s: &mut State, side: Option<Tab>, work: Option<Tab>, edit: impl FnOnce(&
 }
 
 /// A small repository with a merge, a modified and a new file, made once in
-/// the temp folder so scenes read real `git` output.
+/// the temp folder so scenes read real `git` output. Made once per process,
+/// so tests running in parallel never remake it under each other.
 fn repo() -> Option<PathBuf> {
+    static REPO: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    REPO.get_or_init(make_repo).clone()
+}
+
+fn make_repo() -> Option<PathBuf> {
     let tmp = std::env::temp_dir();
     let dir = std::fs::canonicalize(&tmp)
         .unwrap_or(tmp)
         .join("zlo-rune-side-fixture");
-    if dir.join(".git").exists() {
+    // Reuse the last run's repository only while git can still read it: a
+    // half-written `.git` (an interrupted run) is made again, not kept.
+    if git::root(&dir).is_ok_and(|root| root == dir) {
         return Some(dir);
     }
     let _ = std::fs::remove_dir_all(&dir);
