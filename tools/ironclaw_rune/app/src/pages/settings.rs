@@ -8,6 +8,8 @@ mod compaction;
 mod folders;
 #[cfg(test)]
 mod motion_tests;
+#[cfg(test)]
+mod select_tests;
 pub mod session_import;
 mod snapshots;
 mod tools;
