@@ -137,21 +137,34 @@ pub(crate) struct CheckOutcome {
     pub not_for_this_install: u32,
 }
 
-/// Where the updater records a build tree it made: beside it (never inside,
-/// where a clean would remove it), holding the tree's `.git` link as it
-/// was written, so a tree made by hand at the same path never matches.
+/// Proof the updater made a build tree: a random token written both
+/// beside the tree (`<tree>.owner`) and in the tree's own administrative
+/// folder in the repository (`.git/worktrees/<name>/`). Git deletes that
+/// folder when the worktree is removed, so a worktree made later at the
+/// same path (even with the same `.git` link) never carries the token.
 fn made_record(dir: &Path) -> PathBuf {
     dir.with_extension("owner")
 }
 
-fn git_link(dir: &Path) -> Option<String> {
-    std::fs::read_to_string(dir.join(".git")).ok()
+const OWNER_TOKEN: &str = "zlo-build-owner";
+
+/// The tree's administrative folder, from its `.git` link.
+fn admin_dir(dir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
+    let target = link.trim().strip_prefix("gitdir:")?.trim();
+    Some(dir.join(target)).filter(|admin| admin.is_dir())
 }
 
-/// The updater made the tree at `dir` (and it is still that tree).
+/// The updater made the tree at `dir`, and it is still that tree.
 fn made_here(dir: &Path) -> bool {
-    match (std::fs::read_to_string(made_record(dir)), git_link(dir)) {
-        (Ok(recorded), Some(link)) => recorded == link,
+    let Some(admin) = admin_dir(dir) else {
+        return false;
+    };
+    match (
+        std::fs::read_to_string(made_record(dir)),
+        std::fs::read_to_string(admin.join(OWNER_TOKEN)),
+    ) {
+        (Ok(recorded), Ok(token)) => !recorded.is_empty() && recorded == token,
         _ => false,
     }
 }
@@ -161,8 +174,11 @@ fn record_made(dir: &Path) -> Result<(), GitRefusal> {
         command: "worktree".into(),
         reason,
     };
-    let link = git_link(dir).ok_or_else(|| fail(format!("{} has no .git link", dir.display())))?;
-    std::fs::write(made_record(dir), link)
+    let admin =
+        admin_dir(dir).ok_or_else(|| fail(format!("{} has no worktree folder", dir.display())))?;
+    let token = uuid::Uuid::new_v4().to_string();
+    std::fs::write(admin.join(OWNER_TOKEN), &token)
+        .and_then(|()| std::fs::write(made_record(dir), &token))
         .map_err(|e| fail(format!("record {}: {e}", dir.display())))
 }
 
@@ -176,6 +192,10 @@ fn forget_made(dir: &Path) -> Result<(), GitRefusal> {
         }),
     }
 }
+
+/// How many paths a build tree may take (`build`, `build-2`, …) when the
+/// ones before hold something the updater cannot prove it made.
+const BUILD_TREE_SLOTS: u32 = 8;
 
 /// What is at the build tree's path.
 enum BuildTree {
@@ -493,35 +513,59 @@ impl Checkout {
     /// (ignored build output kept, so later builds are incremental). Edits in
     /// this checkout, during a build or after, never reach it. Created on
     /// first use; a missing or broken one is made again.
-    pub(crate) fn build_tree(&self, dir: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
+    pub(crate) fn build_tree(&self, base: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
         if !is_full_hash(commit) {
             return Err(GitRefusal::GitFailed {
                 command: "worktree".into(),
                 reason: format!("{commit} is not a full commit hash"),
             });
         }
-        match self.tree_at(dir)? {
+        // Something there the updater cannot prove it made is left alone,
+        // and the build moves to the next path instead of stopping for good
+        // (a tree from an earlier updater, one cut short before its record
+        // was written, or anyone's folder).
+        for slot in 1..=BUILD_TREE_SLOTS {
+            let dir = match slot {
+                1 => base.to_path_buf(),
+                n => {
+                    let mut name = base.as_os_str().to_owned();
+                    name.push(format!("-{n}"));
+                    PathBuf::from(name)
+                }
+            };
+            if let Some(tree) = self.build_tree_at(&dir, commit)? {
+                return Ok(tree);
+            }
+        }
+        Err(GitRefusal::GitFailed {
+            command: "worktree".into(),
+            reason: format!(
+                "every build tree path next to {} holds something ZLO did not make; move those away and update again",
+                base.display()
+            ),
+        })
+    }
+
+    /// The build tree at `dir`, or `None` when something there is not the
+    /// updater's to touch.
+    fn build_tree_at(&self, dir: &Path, commit: &str) -> Result<Option<Checkout>, GitRefusal> {
+        let tree = match self.tree_at(dir)? {
             BuildTree::Ours => match self.set_build_tree(dir, commit) {
-                Ok(tree) => Ok(tree),
+                Ok(tree) => tree,
                 // Broken in some other way: made again, once.
                 Err(_) => {
                     self.new_build_tree(dir, commit)?;
-                    self.set_build_tree(dir, commit)
+                    self.set_build_tree(dir, commit)?
                 }
             },
             BuildTree::Missing | BuildTree::OtherClone => {
                 self.new_build_tree(dir, commit)?;
-                self.set_build_tree(dir, commit)
+                self.set_build_tree(dir, commit)?
             }
             // Nothing there is touched: it may be someone's work.
-            BuildTree::Foreign => Err(GitRefusal::GitFailed {
-                command: "worktree".into(),
-                reason: format!(
-                    "{} is not a build tree ZLO made (a link, a file, or a folder with other things in it); move it away and update again",
-                    dir.display()
-                ),
-            }),
-        }
+            BuildTree::Foreign => return Ok(None),
+        };
+        Ok(Some(tree))
     }
 
     /// What is at `dir`, judged without following links: only a real
@@ -933,6 +977,16 @@ pub(crate) mod tests {
         let checkout = Checkout::open(&r.checkout).expect("checkout");
         let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
         let tree = r._root.path().join("build");
+        let next = r._root.path().join("build-2");
+        // Whatever stands at the path, the build moves on and leaves it be.
+        let builds_elsewhere = |what: &str| {
+            let built = checkout.build_tree(&tree, &head).expect(what);
+            assert_eq!(
+                built.path(),
+                next.as_path(),
+                "{what}: the next path, not this one"
+            );
+        };
 
         // A link to someone's worktree of the same repository.
         let mine = r._root.path().join("my-work");
@@ -949,14 +1003,7 @@ pub(crate) mod tests {
         std::fs::write(mine.join("README"), "my edit\n").expect("edit");
         std::fs::write(mine.join("notes.txt"), "mine\n").expect("notes");
         std::os::unix::fs::symlink(&mine, &tree).expect("link");
-        let refused = checkout
-            .build_tree(&tree, &head)
-            .map(|_| ())
-            .expect_err("a link");
-        assert!(
-            refused.to_string().contains("not a build tree"),
-            "{refused}"
-        );
+        builds_elsewhere("a link");
         assert_eq!(
             std::fs::read_to_string(mine.join("README")).expect("read"),
             "my edit\n"
@@ -964,7 +1011,27 @@ pub(crate) mod tests {
         assert!(mine.join("notes.txt").exists());
         std::fs::remove_file(&tree).expect("unlink");
 
-        // A worktree of the same repository made there by hand.
+        // A folder with other things in it.
+        std::fs::create_dir_all(&tree).expect("dir");
+        std::fs::write(tree.join("keep.txt"), "x").expect("file");
+        builds_elsewhere("someone's folder");
+        assert!(tree.join("keep.txt").exists());
+        std::fs::remove_dir_all(&tree).expect("rm");
+
+        // The updater's own tree, removed with git and a worktree made by
+        // hand at the same path (git may write the very same `.git` link):
+        // the old record does not make it the updater's.
+        let built = checkout.build_tree(&tree, &head).expect("made");
+        assert_eq!(built.path(), tree.as_path());
+        sh(
+            &r.checkout,
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                tree.to_str().expect("utf8"),
+            ],
+        );
         sh(
             &r.checkout,
             &[
@@ -976,14 +1043,13 @@ pub(crate) mod tests {
             ],
         );
         std::fs::write(tree.join("README"), "hand edit\n").expect("edit");
-        checkout
-            .build_tree(&tree, &head)
-            .map(|_| ())
-            .expect_err("someone's worktree");
+        std::fs::write(tree.join("ignored.local"), "mine\n").expect("notes");
+        builds_elsewhere("a worktree made by hand");
         assert_eq!(
             std::fs::read_to_string(tree.join("README")).expect("read"),
             "hand edit\n"
         );
+        assert!(tree.join("ignored.local").exists());
         sh(
             &r.checkout,
             &[
@@ -994,30 +1060,45 @@ pub(crate) mod tests {
             ],
         );
 
-        // A folder with other things in it.
-        std::fs::create_dir_all(&tree).expect("dir");
-        std::fs::write(tree.join("keep.txt"), "x").expect("file");
-        checkout
-            .build_tree(&tree, &head)
-            .map(|_| ())
-            .expect_err("someone's folder");
-        assert!(tree.join("keep.txt").exists());
-        std::fs::remove_dir_all(&tree).expect("rm");
-
         // Its own tree: stray files go, even ignored ones that would steer
         // a build; the build output it keeps stays.
         let built = checkout.build_tree(&tree, &head).expect("made");
+        assert_eq!(built.path(), tree.as_path());
         std::fs::create_dir_all(tree.join(".cargo")).expect("dir");
         std::fs::write(tree.join(".cargo/config"), "[build]\n").expect("config");
         std::fs::create_dir_all(tree.join("target/release")).expect("target");
         std::fs::write(tree.join("target/release/zlo"), "bin").expect("bin");
-        drop(built);
-        checkout.build_tree(&tree, &head).expect("reused");
+        let reused = checkout.build_tree(&tree, &head).expect("reused");
+        assert_eq!(reused.path(), tree.as_path());
         assert!(!tree.join(".cargo/config").exists(), "a stray config goes");
         assert!(
             tree.join("target/release/zlo").exists(),
             "build output stays"
         );
+    }
+
+    #[test]
+    fn a_tree_cut_short_before_its_record_never_blocks_builds() {
+        let r = repos();
+        let checkout = Checkout::open(&r.checkout).expect("checkout");
+        let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
+        let tree = r._root.path().join("build");
+        // A worktree added but never recorded (an updater stopped in
+        // between, or one from before records).
+        sh(
+            &r.checkout,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                tree.to_str().expect("utf8"),
+                "HEAD",
+            ],
+        );
+        let built = checkout.build_tree(&tree, &head).expect("still builds");
+        assert_ne!(built.path(), tree.as_path());
+        assert_eq!(built.head().expect("head"), head);
     }
 
     pub(crate) fn push_upstream(r: &Repos, subjects: &[&str]) -> String {

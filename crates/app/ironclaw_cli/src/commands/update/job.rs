@@ -9,9 +9,10 @@
 //! - `install`: install the staged build and restart. No fetch, no build:
 //!   this is the quick "restart to install" step.
 //!
-//! The job outlives the backend that starts it. The backend copies its own
-//! binary to `<reborn_home>/update/zlo-updater` and runs
-//! `zlo-updater update --run-job --install-path <its own path>` in a
+//! The job outlives the backend that starts it. The backend keeps its own
+//! binary at start (`<reborn_home>/update/zlo-updater-<pid>`) and runs
+//! `zlo-updater-<pid> update --run-job --install-path <its own path>
+//! --run-id <reservation>` in a
 //! new process group (on Linux under systemd, in its own transient
 //! `systemd-run --user` unit), with stdin closed and output appended to
 //! `update.log`. So:
@@ -577,24 +578,7 @@ fn process_alive(_pid: u32) -> bool {
     true
 }
 
-/// The binary a job runs, and whether it is this process's own
-/// ([`keep_updater`]): `kept` when it is there, else a fresh copy of `exe`
-/// at the updater path (whatever is installed now, perhaps older).
-pub(crate) fn updater_for(
-    paths: &UpdatePaths,
-    exe: &Path,
-    kept: Option<&Path>,
-) -> anyhow::Result<(PathBuf, bool)> {
-    paths.ensure_dir()?;
-    if let Some(kept) = kept.filter(|kept| kept.is_file()) {
-        return Ok((kept.to_path_buf(), true));
-    }
-    let updater = paths.updater_binary();
-    copy_executable(exe, &updater)?;
-    Ok((updater, false))
-}
-
-/// Start the job detached, from [`updater_for`].
+/// Start the job detached, from this process's kept binary.
 pub(crate) fn spawn_detached(
     order: JobOrder<'_>,
     paths: &UpdatePaths,
@@ -602,30 +586,18 @@ pub(crate) fn spawn_detached(
     kept: Option<&Path>,
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
-    // A copy of whatever is installed now may be older than this process
-    // and know none of `--job`, `--expect` or `--run-id`. A whole update
-    // runs on it as updaters always did; a download or an install (which
-    // must install only the confirmed build) never does, and nothing is
-    // copied for it.
-    let own = kept.is_some_and(Path::is_file);
-    if !own && order.job != UpdateJob::Update {
+    // Only this process's own binary, kept while it was the one running
+    // ([`keep_updater`]): a copy of whatever is installed now may be older
+    // and know none of `--job`, `--expect` or `--run-id` (nor honour the
+    // reservation it is told). Chosen once; if it is gone by the spawn, the
+    // spawn fails and nothing else runs in its place.
+    let Some(updater) = kept.filter(|kept| kept.is_file()) else {
         return Err(NeedsRestart.into());
-    }
-    let (updater, own) = updater_for(paths, exe, kept)?;
-    let order = if own {
-        order
-    } else {
-        // Its job takes the reservation by kind: mark it as the one
-        // started that way, so no later reservation is taken by kind.
-        if let Some(id) = order.run_id {
-            records::mark_legacy(paths, id)?;
-        }
-        JobOrder::UPDATE
     };
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
         order,
-        &updater,
+        updater,
         exe,
         reborn_home,
         ironclaw_config::profile_env_value(),

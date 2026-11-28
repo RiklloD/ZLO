@@ -8,8 +8,11 @@
 //! - `staged.json` + `staged/` — a downloaded build waiting to be
 //!   installed (`zlo update` download/install jobs): the record names the
 //!   commit; the folder holds the built `ZLO.app` or `zlo` binary.
-//! - `zlo-updater` — the copy of the binary the detached job runs
-//!   from, so replacing the installed binary or app never touches it.
+//! - `zlo-updater-<pid>` — each running backend's own binary, kept when it
+//!   started (a hard link, else a copy): the detached job runs from it, so
+//!   replacing the installed binary or app never touches it.
+//! - `build/` + `build.owner` — the worktree builds run in, and the proof
+//!   the updater made it.
 //!
 //! Plain files beside the other host files the binary keeps in the Reborn
 //! home (the WebUI token, the onboarding marker): they must be readable by
@@ -76,10 +79,6 @@ impl UpdatePaths {
         self.dir.join("update.lock")
     }
 
-    pub(crate) fn updater_binary(&self) -> PathBuf {
-        self.dir.join("zlo-updater")
-    }
-
     fn staged_file(&self) -> PathBuf {
         self.dir.join("staged.json")
     }
@@ -99,10 +98,6 @@ impl UpdatePaths {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
     pub state: UpdateRunState,
-    /// A reservation whose job was started without its id (on an updater
-    /// that may predate run ids): only such a job may take it by kind.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub legacy: bool,
     /// From the reservation to the outcome (absent from older records).
     #[serde(default)]
     pub id: Option<String>,
@@ -118,7 +113,6 @@ impl RunRecord {
     pub(crate) fn running(message: &str) -> Self {
         Self {
             state: UpdateRunState::Running,
-            legacy: false,
             id: Some(uuid::Uuid::new_v4().to_string()),
             job: UpdateJob::Update,
             started_at: Some(Utc::now()),
@@ -371,8 +365,6 @@ pub(crate) enum Claim {
     Reserved(String),
     /// A job nobody reserved (the CLI's own run).
     Unreserved,
-    /// A detached job from an updater that predates run ids.
-    Legacy,
 }
 
 /// What a starting job may do, decided under the lock.
@@ -405,12 +397,6 @@ pub(crate) fn claim(paths: &UpdatePaths, job: UpdateJob, who: &Claim) -> anyhow:
         },
         Claim::Unreserved if fresh => Claimed::Refused,
         Claim::Unreserved => Claimed::Run(None),
-        // Only a reservation its launcher marked as started without an id.
-        Claim::Legacy => match reservation {
-            Some(run) if fresh && run.legacy && run.job == job => Claimed::Run(run.id),
-            Some(_) if fresh => Claimed::Refused,
-            _ => Claimed::Run(None),
-        },
     })
 }
 
@@ -421,19 +407,6 @@ fn still_reserved(paths: &UpdatePaths, id: &str) -> anyhow::Result<Option<RunRec
             && run.message.as_deref() == Some(STARTING)
             && run.id.as_deref() == Some(id)
     }))
-}
-
-/// Mark reservation `id` as started without its id ([`Claim::Legacy`]),
-/// before its job starts. Nothing when it is no longer that reservation.
-pub(crate) fn mark_legacy(paths: &UpdatePaths, id: &str) -> anyhow::Result<()> {
-    let Some(_lock) = lock_for_job(paths)? else {
-        return Ok(());
-    };
-    if let Some(mut run) = still_reserved(paths, id)? {
-        run.legacy = true;
-        write_run(paths, &run)?;
-    }
-    Ok(())
 }
 
 /// Mark reservation `id`, whose job could not be started, as failed. Only

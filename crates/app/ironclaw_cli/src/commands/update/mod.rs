@@ -307,9 +307,11 @@ impl UpdateCommand {
                 return Ok(());
             };
             let job = self.job.map_or(UpdateJob::Update, UpdateJob::from);
+            // A job started without an id (by hand) is nobody's
+            // reservation: it never runs over a fresh one.
             let claim = match &self.run_id {
                 Some(id) => records::Claim::Reserved(id.clone()),
-                None => records::Claim::Legacy,
+                None => records::Claim::Unreserved,
             };
             // Not this job's reservation (any more): touch nothing.
             let reserved = match records::claim(&paths, job, &claim)? {
