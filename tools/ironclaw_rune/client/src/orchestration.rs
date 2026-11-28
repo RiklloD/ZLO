@@ -234,14 +234,18 @@ impl QueueDoc {
 pub enum QueueAction {
     /// Queue words, with files: the backend lands them beside the thread
     /// and the queued text names them.
+    /// `mention_roots`: the folders granted for the text's file
+    /// @-mentions, as on a send; the backend prepares the message with them.
     Add {
         text: String,
         attachments: Vec<ProductInboundAttachment>,
+        mention_roots: Vec<String>,
     },
     Edit {
         item_id: String,
         text: String,
         attachments: Vec<ProductInboundAttachment>,
+        mention_roots: Vec<String>,
     },
     /// t3code's Send now: steer the item into the running turn, or start it
     /// on an idle thread (a held queue stays held). Atomic on the backend:
@@ -262,22 +266,23 @@ pub enum QueueAction {
 impl QueueAction {
     fn body(&self) -> Value {
         match self {
-            Self::Add { text, attachments } => {
+            Self::Add {
+                text,
+                attachments,
+                mention_roots,
+            } => {
                 let mut body = json!({"action": "add", "text": text});
-                if !attachments.is_empty() {
-                    body["attachments"] = json!(attachments);
-                }
+                with_files_and_roots(&mut body, attachments, mention_roots);
                 body
             }
             Self::Edit {
                 item_id,
                 text,
                 attachments,
+                mention_roots,
             } => {
                 let mut body = json!({"action": "edit", "item_id": item_id, "text": text});
-                if !attachments.is_empty() {
-                    body["attachments"] = json!(attachments);
-                }
+                with_files_and_roots(&mut body, attachments, mention_roots);
                 body
             }
             Self::SendNow(id) => json!({"action": "send_now", "item_id": id}),
@@ -293,6 +298,19 @@ impl QueueAction {
             Self::Hold => json!({"action": "hold"}),
             Self::Release => json!({"action": "release"}),
         }
+    }
+}
+
+fn with_files_and_roots(
+    body: &mut Value,
+    attachments: &[ProductInboundAttachment],
+    mention_roots: &[String],
+) {
+    if !attachments.is_empty() {
+        body["attachments"] = json!(attachments);
+    }
+    if !mention_roots.is_empty() {
+        body["mention_roots"] = json!(mention_roots);
     }
 }
 
@@ -781,15 +799,19 @@ mod tests {
         let add = QueueAction::Add {
             text: "read it".into(),
             attachments: vec![file],
+            mention_roots: vec!["/repo".into()],
         };
         let body = add.body();
         assert_eq!(body["action"], "add");
         assert_eq!(body["attachments"][0]["filename"], "a.txt");
+        assert_eq!(body["mention_roots"][0], "/repo");
         let plain = QueueAction::Add {
             text: "words".into(),
             attachments: Vec::new(),
+            mention_roots: Vec::new(),
         };
         assert!(plain.body().get("attachments").is_none());
+        assert!(plain.body().get("mention_roots").is_none());
         let doc: QueueDoc =
             serde_json::from_value(json!({"compacting": true, "delivery": "started",
             "items": [{"id": "q", "text": "t", "status": "sending"}]}))

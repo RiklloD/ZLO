@@ -239,6 +239,9 @@ pub struct OrchestratorQueueBody {
     pub before_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<ironclaw_product_contracts::inbound_requests::ProductInboundAttachment>,
+    /// Folders granted for the message's file @-mentions (`add`/`edit`).
+    #[serde(default)]
+    pub mention_roots: Vec<String>,
 }
 
 /// `POST /api/webchat/v2/threads/{thread_id}/queue` — `action` is one of
@@ -256,6 +259,7 @@ pub async fn orchestrator_queue_mutate(
         text: body.text,
         before_id: body.before_id,
         attachments: body.attachments,
+        mention_roots: body.mention_roots,
     };
     Ok(Json(
         invoke_product_command(

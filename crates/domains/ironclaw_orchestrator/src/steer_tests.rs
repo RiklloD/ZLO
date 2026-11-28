@@ -645,3 +645,25 @@ async fn a_compaction_turn_queues_follow_ups_instead_of_steering() {
     assert_eq!(err.code(), "compacting");
     assert_eq!(queued(&h, &thread).await, vec!["after it"]);
 }
+
+/// An unconfirmed steer's notice quotes what was typed, never the context
+/// ZLO expanded from its @-mentions.
+#[test]
+fn unconfirmed_notices_quote_the_typed_text() {
+    use ironclaw_product_contracts::mention::{MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_OPEN};
+    let steer = crate::steers::SteerRecord {
+        id: SteerId::generate(),
+        thread_id: tid("a"),
+        run_id: None,
+        text: format!(
+            "check [@a.rs](file:///a.rs){MENTION_CONTEXT_OPEN}SECRET-EXCERPT{MENTION_CONTEXT_CLOSE}"
+        ),
+        created_by: Author::User,
+        state: SteerState::Unconfirmed,
+        queue_id: None,
+        sent_at: 0,
+        updated_at: 0,
+    };
+    assert_eq!(steer.typed_text(), "check [@a.rs](file:///a.rs)");
+    assert!(!steer.unconfirmed_notice().contains("SECRET-EXCERPT"));
+}

@@ -430,6 +430,27 @@ pub struct QueueItem {
     pub claimed_at: Option<Millis>,
     /// The run a delivered item became part of (started or steered into).
     pub claim_run: Option<String>,
+    /// What a person's queued message goes out as, prepared by the host
+    /// when it was queued or edited (its @-mentions expanded, as a typed
+    /// message's are on send). `None`: the text goes as written.
+    #[serde(skip)]
+    pub prepared: Option<String>,
+    /// The `text` that `prepared` was made from: an edit that changes the
+    /// text without preparing it again (an older backend sharing the
+    /// database, an agent's edit) leaves them apart, and the item goes as
+    /// written.
+    #[serde(skip)]
+    pub prepared_for: Option<String>,
+}
+
+impl QueueItem {
+    /// The text this item is delivered as.
+    pub fn delivery_text(&self) -> &str {
+        match (&self.prepared, &self.prepared_for) {
+            (Some(prepared), Some(made_from)) if *made_from == self.text => prepared,
+            _ => &self.text,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

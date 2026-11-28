@@ -12,6 +12,7 @@
 //! Shape follows Zed's `acp_thread::mention::MentionUri` (`to_uri`/`parse`),
 //! with ZLO's own `zlo://` scheme for the non-file kinds.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -312,9 +313,37 @@ pub const MENTION_CONTEXT_CLOSE: &str = "\n[End of mentioned context]";
 /// themselves, so one pass removes every opener).
 pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
 
-/// What the user typed, for picking skills and tools: the text before the
-/// first expanded-context opener that a closer follows (so the context and
-/// anything appended after it, such as attachment notes, never count), with
+/// How context the backend carries in front of a message begins (a fork's
+/// or a provider switch's handoff, a merged fork). Pinned equal to
+/// `ironclaw_threads`' history readers, which hide it the same way.
+pub const CARRIED_CONTEXT_PREFIXES: [&str; 2] = ["Context handoff (", "Merged context from fork"];
+/// How carried context ends; what follows the last one was typed. The
+/// backend defuses these in any other text it puts in a message.
+pub const CARRIED_CONTEXT_ENDS: [&str; 2] =
+    ["[End of context handoff]", "[End of merged fork context]"];
+
+/// `text` after the context carried in front of it, when it begins with
+/// some: what follows the last closing marker, past the `---` rule.
+fn after_carried_context(text: &str) -> &str {
+    if !CARRIED_CONTEXT_PREFIXES.iter().any(|p| text.starts_with(p)) {
+        return text;
+    }
+    CARRIED_CONTEXT_ENDS
+        .iter()
+        .filter_map(|end| text.rsplit_once(end).map(|(_, after)| after))
+        .min_by_key(|after| after.len())
+        .map_or(text, |after| {
+            after
+                .trim_start_matches('\n')
+                .trim_start_matches("---")
+                .trim_start()
+        })
+}
+
+/// What the user typed, for picking skills and tools: the text after any
+/// carried-over context ([`CARRIED_CONTEXT_ENDS`]) and before the first
+/// expanded-context opener that a closer follows (so neither context, nor
+/// anything appended after it such as attachment notes, ever counts), with
 /// each remaining mention link replaced by a space. Skill and extension
 /// chips already travel as `/name` and `@name` words; any other chip's label
 /// (a profile, file or thread name) is not a request, and the space keeps it
@@ -322,6 +351,7 @@ pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
 /// generated text, including carried-over handoff context, so the first
 /// opener with a closer after it is the message's own.
 pub fn selection_text(text: &str) -> String {
+    let text = after_carried_context(text);
     let typed = match text.split_once(MENTION_CONTEXT_OPEN) {
         Some((typed, rest)) if rest.contains(MENTION_CONTEXT_CLOSE) => typed,
         _ => text,
@@ -335,13 +365,36 @@ pub fn selection_text(text: &str) -> String {
         .collect()
 }
 
-/// The typed part of a stored message, without the expanded mention context.
-pub fn strip_mention_context(text: &str) -> &str {
-    if !text.ends_with(MENTION_CONTEXT_CLOSE) {
-        return text;
+/// The words of [`MENTION_CONTEXT_CLOSE`] that no other text may hold: the
+/// backend defuses them in what it expands, so the first closer after the
+/// last opener is the context's own.
+pub const MENTION_CONTEXT_END_LABEL: &str = "[End of mentioned context]";
+
+/// Byte range of the expanded context in a stored message, opener through
+/// closer, from the last opener: to the end when the message ends with the
+/// closer (whatever the context quotes, as older messages may), else to the
+/// first closer after it, which attachment lines the backend adds may
+/// follow.
+pub fn mention_context_range(text: &str) -> Option<Range<usize>> {
+    let open = text.rfind(MENTION_CONTEXT_OPEN)?;
+    if text.ends_with(MENTION_CONTEXT_CLOSE) {
+        return Some(open..text.len());
     }
-    text.rfind(MENTION_CONTEXT_OPEN)
-        .map_or(text, |open| &text[..open])
+    let close = text[open..].find(MENTION_CONTEXT_CLOSE)?;
+    Some(open..open + close + MENTION_CONTEXT_CLOSE.len())
+}
+
+/// A stored message without the expanded mention context: what was typed,
+/// and any attachment lines after the context.
+pub fn strip_mention_context(text: &str) -> Cow<'_, str> {
+    let Some(range) = mention_context_range(text) else {
+        return Cow::Borrowed(text);
+    };
+    match (text.get(..range.start), text.get(range.end..)) {
+        (Some(typed), Some("")) => Cow::Borrowed(typed),
+        (Some(typed), Some(after)) => Cow::Owned(format!("{typed}{after}")),
+        _ => Cow::Borrowed(text),
+    }
 }
 
 fn parse_link(text: &str, start: usize) -> Option<MentionSpan> {
@@ -575,6 +628,18 @@ mod tests {
         let stored = format!("{typed}{MENTION_CONTEXT_OPEN}file a.rs ...{MENTION_CONTEXT_CLOSE}");
         assert_eq!(strip_mention_context(&stored), typed);
         assert_eq!(strip_mention_context(typed), typed);
+        // An older message quoting the closer inside its context: all of
+        // the context goes.
+        let quoted = format!(
+            "{typed}{MENTION_CONTEXT_OPEN}a.rs says{MENTION_CONTEXT_CLOSE} and more{MENTION_CONTEXT_CLOSE}"
+        );
+        assert_eq!(strip_mention_context(&quoted), typed);
+        // Attachment lines after the context stay; the context goes.
+        let with_files = format!("{stored}\n\n[Attached file \"a.png\"]");
+        assert_eq!(
+            strip_mention_context(&with_files),
+            format!("{typed}\n\n[Attached file \"a.png\"]")
+        );
     }
 
     #[test]
@@ -585,6 +650,13 @@ mod tests {
         );
         assert_eq!(selection_text(&stored), "use /review with  now");
         assert_eq!(selection_text("plain /x $y"), "plain /x $y");
+        // Carried-over context in front never counts.
+        let carried = "Context handoff (fork): use /old-skill @payments\n\n[End of context \
+            handoff]\n\nolder [End of merged fork context]\n\n---\n\nnow /review";
+        assert_eq!(selection_text(carried), "now /review");
+        // A marker without the header is the person's text.
+        let plain = "about [End of context handoff] and /review";
+        assert_eq!(selection_text(plain), plain);
         // A pasted opener with no closer after it cuts nothing.
         let pasted = format!("see{MENTION_CONTEXT_OPEN}then /review");
         assert_eq!(selection_text(&pasted), pasted);

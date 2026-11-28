@@ -70,22 +70,40 @@ impl Engine {
     }
 
     pub async fn queue_add(&self, thread: &ThreadId, text: &str, author: Author) -> Result<Value> {
+        self.queue_add_prepared(thread, text, None, author).await
+    }
+
+    /// [`Self::queue_add`] with the text the item goes out as
+    /// ([`QueueItem::prepared`]); the queue keeps showing `text`.
+    pub async fn queue_add_prepared(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+        prepared: Option<&str>,
+        author: Author,
+    ) -> Result<Value> {
         let text = require_text(text, "text")?;
-        let id = self.store.queue_add(thread, &text, author).await?;
+        let id = QueueItemId::generate();
+        self.store
+            .queue_add_prepared(&id, thread, &text, prepared, author)
+            .await?;
         let mut view = self.queue_list(thread).await?;
         view["queuedId"] = json!(id.as_str());
         Ok(json_ok(view))
     }
 
+    /// Edit a pending item: its text, and what it goes out as (`None`: as
+    /// written).
     pub async fn queue_edit(
         &self,
         thread: &ThreadId,
         id: &QueueItemId,
         text: &str,
+        prepared: Option<&str>,
     ) -> Result<Value> {
         self.pending_item(thread, id).await?;
         let text = require_text(text, "text")?;
-        if !self.store.queue_edit(id, &text).await? {
+        if !self.store.queue_edit_prepared(id, &text, prepared).await? {
             return Err(OrchestratorError::request(
                 "not_queued",
                 "The message was sent meanwhile.",

@@ -319,6 +319,8 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
         .status
 }
 
+/// Also: an item queued with the text it goes out as (prepared by the host)
+/// is delivered as that, while the queue keeps showing what was typed.
 #[tokio::test]
 async fn queue_drains_only_when_idle_and_unheld() {
     let h = harness().await;
@@ -330,10 +332,12 @@ async fn queue_drains_only_when_idle_and_unheld() {
         .await
         .unwrap();
     h.engine.queue_add(&a, "first", Author::User).await.unwrap();
-    h.engine
-        .queue_add(&a, "second", Author::User)
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "second", Some("second, prepared"), Author::User)
         .await
         .unwrap();
+    assert_eq!(view["items"][1]["text"], "second", "{view}");
 
     h.engine.tick().await;
     assert!(h.rt.starts_on(&a).is_empty(), "busy thread must not drain");
@@ -351,8 +355,94 @@ async fn queue_drains_only_when_idle_and_unheld() {
     h.engine.tick().await;
     assert_eq!(
         h.rt.starts_on(&a),
-        vec!["first".to_string(), "second".to_string()]
+        vec!["first".to_string(), "second, prepared".to_string()]
     );
+}
+
+/// A claim whose write fails as the statement finishes (here a deferred
+/// foreign key, checked only at commit, standing in for a WAL I/O error) is
+/// an error, never a claimed item: the item stays pending and nothing is
+/// handed out to deliver.
+#[tokio::test]
+async fn a_claim_that_does_not_commit_is_an_error() {
+    let h = harness().await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    let view = h.engine.queue_add(&a, "go", Author::User).await.unwrap();
+    let id = QueueItemId::new(view["queuedId"].as_str().unwrap()).unwrap();
+    for sql in [
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE claim_probe_parent (id TEXT PRIMARY KEY)",
+        "CREATE TABLE claim_probe (parent TEXT REFERENCES claim_probe_parent(id) \
+         DEFERRABLE INITIALLY DEFERRED)",
+        "CREATE TRIGGER claim_probe_on_claim AFTER UPDATE OF status ON orch_queue \
+         BEGIN INSERT INTO claim_probe (parent) VALUES ('missing'); END",
+    ] {
+        store.exec(sql, vec![]).await.unwrap();
+    }
+    assert!(store.queue_claim_item(&id, "c1").await.is_err());
+    let item = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(
+        item.status,
+        QueueStatus::Pending,
+        "the claim never committed"
+    );
+}
+
+/// Prepared text goes out only with the text it was made from: an older
+/// backend's edit (text only) sends the edit as written, and an edit saved
+/// between a delivery's read and its claim is the one sent.
+#[tokio::test]
+async fn prepared_text_follows_the_text_it_was_made_from() {
+    let h = harness().await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    let item =
+        |view: &serde_json::Value| QueueItemId::new(view["queuedId"].as_str().unwrap()).unwrap();
+
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "typed", Some("typed, expanded"), Author::User)
+        .await
+        .unwrap();
+    let id = item(&view);
+    assert!(
+        store
+            .queue_edit(&id, "edited by an older backend")
+            .await
+            .unwrap()
+    );
+    let read = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(read.delivery_text(), "edited by an older backend");
+    // Edited back to what it was: the old expansion stays gone.
+    assert!(store.queue_edit(&id, "typed").await.unwrap());
+    let read = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(read.delivery_text(), "typed");
+    assert!(read.prepared.is_none());
+
+    // Read, then an edit lands, then the claim: the edit goes out.
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "v1", Some("v1, expanded"), Author::User)
+        .await
+        .unwrap();
+    let id = item(&view);
+    let stale = store.queue_item(&a, &id).await.unwrap().unwrap();
+    h.engine
+        .queue_edit(&a, &id, "v2", Some("v2, expanded"))
+        .await
+        .unwrap();
+    let claimed = store.queue_claim_item(&id, "c1").await.unwrap().unwrap();
+    assert_eq!(claimed.delivery_text(), "v2, expanded");
+    assert_eq!(
+        stale.delivery_text(),
+        "v1, expanded",
+        "what the stale read held"
+    );
+    // Claimed once: a second claim takes nothing, so nothing is sent twice.
+    assert!(store.queue_claim_item(&id, "c2").await.unwrap().is_none());
 }
 
 #[tokio::test]

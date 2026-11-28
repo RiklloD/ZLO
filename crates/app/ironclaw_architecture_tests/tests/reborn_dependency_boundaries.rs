@@ -1801,7 +1801,15 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // `MENTION_CONTEXT_LABEL` and `selection_text`, the grammar-level
         // "what did the user type" every skill and tool selector (native
         // loop and CLI providers) shares, so none re-derives it.
-        ("ironclaw_product_contracts", 18_012),
+        // 18_012 -> 18_070 (2026-11-28, mention follow-ups): the tree
+        // measures 18_220. +52 lines in `mention.rs`: the carried-context
+        // markers (`CARRIED_CONTEXT_PREFIXES`/`ENDS`, pinned equal to
+        // `ironclaw_threads`' readers) that `selection_text` skips past, and
+        // `mention_context_range` with the closer's label, so stripping the
+        // context keeps attachment lines after it; +6 in `orchestration.rs`:
+        // `mention_roots` on a queue mutation. Grammar and wire only; the
+        // queue's preparation is the assistant's.
+        ("ironclaw_product_contracts", 18_070),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

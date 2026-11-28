@@ -57,6 +57,11 @@ pub struct OrchestratorQueueMutationRequest {
     pub before_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<crate::inbound_requests::ProductInboundAttachment>,
+    /// `add`/`edit`: the folders the sender grants for the message's file
+    /// @-mentions, as on a send (`ProductSubmitTurnRequest::mention_roots`).
+    /// The message is prepared with them when it is queued.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mention_roots: Vec<String>,
 }
 
 /// Fork `thread_id` from run `run` (1-based; latest when absent).

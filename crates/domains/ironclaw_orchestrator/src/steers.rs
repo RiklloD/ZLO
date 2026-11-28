@@ -95,12 +95,19 @@ impl SteerRecord {
         )
     }
 
-    /// The notice body of an unconfirmed steer (t3code's wording).
+    /// What the person typed: the steer's text without the context ZLO
+    /// expanded from its @-mentions.
+    pub fn typed_text(&self) -> std::borrow::Cow<'_, str> {
+        ironclaw_product_contracts::mention::strip_mention_context(&self.text)
+    }
+
+    /// The notice body of an unconfirmed steer (t3code's wording), quoting
+    /// what was typed.
     pub fn unconfirmed_notice(&self) -> String {
         format!(
             "The agent did not confirm reading your steer before its turn ended. It may not \
              have been delivered. Resend it if needed: \"{}\"",
-            self.text
+            self.typed_text()
         )
     }
 }
@@ -165,7 +172,85 @@ impl Settle {
     }
 }
 
+/// The queue's columns, as [`queue_row`] reads them.
+pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
+     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for";
+
+pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
+    let mut c = Cols::new(row);
+    Ok(QueueItem {
+        id: QueueItemId::new(c.text()?)?,
+        thread_id: c.thread()?,
+        position: c.real()?,
+        text: c.text()?,
+        status: QueueStatus::parse(&c.text()?)?,
+        created_by: Author::parse(&c.text()?)?,
+        created_at: c.int()?,
+        updated_at: c.int()?,
+        sent_at: c.oint()?,
+        kind: QueueKind::parse(&c.text()?)?,
+        steer_run: c.otext()?,
+        seq: c.int()?,
+        claim: c.otext()?,
+        claimed_at: c.oint()?,
+        claim_run: c.otext()?,
+        prepared: c.otext()?,
+        prepared_for: c.otext()?,
+    })
+}
+
 impl Store {
+    /// A person's queued message with the text it goes out as
+    /// ([`QueueItem::prepared`]), written in one statement so a drain never
+    /// sees one without the other.
+    pub async fn queue_add_prepared(
+        &self,
+        id: &QueueItemId,
+        thread: &ThreadId,
+        text: &str,
+        prepared: Option<&str>,
+        author: Author,
+    ) -> Result<()> {
+        self.exec(
+            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, prepared_for) \
+             VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
+             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?3)",
+            vec![
+                s(id.as_str()),
+                s(thread.as_str()),
+                s(text),
+                s(author.as_str()),
+                now_ms().into(),
+                opt(prepared.map(str::to_string)),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Edit a pending item's text and what it goes out as (`None`: as
+    /// written); false when it is no longer pending.
+    pub async fn queue_edit_prepared(
+        &self,
+        id: &QueueItemId,
+        text: &str,
+        prepared: Option<&str>,
+    ) -> Result<bool> {
+        let n = self
+            .exec(
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3 \
+                 WHERE id = ?1 AND status = 'pending'",
+                vec![
+                    s(id.as_str()),
+                    s(text),
+                    now_ms().into(),
+                    opt(prepared.map(str::to_string)),
+                ],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
     /// Add a column when it is missing. Two backends opening the same file
     /// can both see it missing: the loser's "duplicate column" is success.
     pub(crate) async fn add_column_once(
@@ -205,6 +290,8 @@ impl Store {
             ("claim", "TEXT"),
             ("claimed_at", "INTEGER"),
             ("claim_run", "TEXT"),
+            ("prepared", "TEXT"),
+            ("prepared_for", "TEXT"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
@@ -213,6 +300,19 @@ impl Store {
         // Rows from before the column keep their insertion order.
         self.exec(
             "UPDATE orch_queue SET seq = rowid WHERE seq IS NULL",
+            vec![],
+        )
+        .await?;
+        // A text edit that does not prepare the item again (an older
+        // backend sharing this database writes the text alone) drops what
+        // was prepared, so an old expansion never comes back, not even when
+        // the text is edited back to what it was.
+        self.exec(
+            "CREATE TRIGGER IF NOT EXISTS orch_queue_text_unprepares \
+             AFTER UPDATE OF text ON orch_queue \
+             WHEN NEW.text IS NOT OLD.text AND NEW.prepared_for IS OLD.prepared_for \
+             AND OLD.prepared IS NOT NULL \
+             BEGIN UPDATE orch_queue SET prepared = NULL, prepared_for = NULL WHERE id = NEW.id; END",
             vec![],
         )
         .await?;
@@ -261,18 +361,34 @@ impl Store {
         Ok(id)
     }
 
-    /// Claim a pending delivery for one admission attempt (pending →
-    /// sending); `false` when someone else holds or settled it.
-    pub(crate) async fn queue_claim(&self, id: &QueueItemId, claim: &str) -> Result<bool> {
+    /// Claims a pending item and returns it as claimed, in one statement:
+    /// what it holds then is what goes out (an edit before is in, none can
+    /// land after: edits need it pending). `None` when it is not pending.
+    pub(crate) async fn queue_claim_item(
+        &self,
+        id: &QueueItemId,
+        claim: &str,
+    ) -> Result<Option<QueueItem>> {
         let now = now_ms();
-        let n = self
-            .exec(
-                "UPDATE orch_queue SET status = 'sending', claim = ?2, claimed_at = ?3, updated_at = ?3 \
-                 WHERE id = ?1 AND status = 'pending'",
+        let conn = self.db.write().await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "UPDATE orch_queue SET status = 'sending', claim = ?2, claimed_at = ?3, \
+                     updated_at = ?3 WHERE id = ?1 AND status = 'pending' RETURNING {QUEUE_COLS}"
+                ),
                 vec![s(id.as_str()), s(claim), now.into()],
             )
             .await?;
-        Ok(n > 0)
+        let claimed = match rows.next().await? {
+            Some(row) => Some(queue_row(&row)?),
+            None => None,
+        };
+        // Run the statement to its end: a write that fails as it finishes
+        // (a WAL error) surfaces here, before anything is delivered, not
+        // after a claim that never committed.
+        while rows.next().await?.is_some() {}
+        Ok(claimed)
     }
 
     /// Settle the delivery `claim` holds; `false` when the claim is gone
@@ -601,10 +717,10 @@ impl Store {
             .rows(
                 &format!(
                     "SELECT {} FROM orch_queue WHERE status = 'sending'",
-                    crate::store::QUEUE_COLS
+                    QUEUE_COLS
                 ),
                 vec![],
-                crate::store::queue_row,
+                queue_row,
             )
             .await?;
         let now = now_ms();

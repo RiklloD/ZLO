@@ -56,6 +56,45 @@ impl ProductSurface for Inner {
     }
 }
 
+/// IronClaw's own surface holding a CLI thread's session: its timeline
+/// reads for callers in the owner's scope (no project) and no one else.
+struct SessionInner;
+
+#[async_trait]
+impl ProductSurface for SessionInner {
+    async fn invoke(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        if request.view_id != crate::reborn_services::TIMELINE_VIEW.id
+            || caller.project_id.is_some()
+        {
+            return Err(ProductSurfaceError::not_found());
+        }
+        let page = json!({"messages": [], "summary_artifacts": []});
+        Ok(serde_json::from_value(json!({"items": [page]})).unwrap())
+    }
+    async fn stream_events(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Ok(ProductSurfaceStreamResponse {
+            events: Vec::new(),
+            next_cursor: None,
+            subscription: None,
+        })
+    }
+}
+
 fn caller(user: &str) -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(
         TenantId::new("t").unwrap(),
@@ -734,7 +773,9 @@ async fn steer_markers_follow_the_steer_id_and_retries_steer_once() {
 /// a queued message with an attachment lands the file and names it in the
 /// queued text; `send_now` steers it into the running turn once, and a
 /// second `send_now` or a `remove` of it answers `not_queued` instead of a
-/// silent success.
+/// silent success. A queued message is prepared when it is queued, as a
+/// send is: the queue shows what was typed, the runtime gets its @-mentions
+/// expanded, and files are read only inside the folders the sender grants.
 #[tokio::test]
 async fn queue_route_takes_files_and_sends_one_item_now_once() {
     use base64::Engine as _;
@@ -751,9 +792,13 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
     let thread = ThreadId::new("cli-queue").unwrap();
     let owner = caller("owner");
+    // An agent id on the record: a thread the orchestrator alone knows
+    // reads through its own header (`bare_timeline`) for its scope only.
+    let mut thread_scope = scope_of(&owner);
+    thread_scope.agent_id = Some(AgentId::new("agent").unwrap());
     let record = ThreadRecord::new(
         thread.clone(),
-        scope_of(&owner),
+        thread_scope,
         RuntimeId::new("claude-cli").unwrap(),
     );
     engine.store().ensure_thread(&record).await.unwrap();
@@ -768,11 +813,11 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     });
     engine.register_runtime(steering.clone());
     let home = tempfile::tempdir().unwrap();
-    let surface = OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
+    let surface = OrchestratedProductSurface::new(Arc::new(SessionInner), engine.clone(), None)
         .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf()));
-    let mutate = |input: serde_json::Value| {
+    let mutate_as = |who: ProductSurfaceCaller, input: serde_json::Value| {
         surface.invoke(
-            owner.clone(),
+            who,
             ProductSurfaceInvokeRequest {
                 operation_id: CapabilityId::new(
                     ironclaw_product_contracts::orchestration::ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID,
@@ -783,6 +828,7 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
             },
         )
     };
+    let mutate = |input: serde_json::Value| mutate_as(owner.clone(), input);
     let data = base64::engine::general_purpose::STANDARD.encode(b"hello notes");
     let out = mutate(json!({"thread_id": thread.as_str(), "action": "add",
         "text": "read the notes",
@@ -810,6 +856,91 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         assert_eq!(again["error"], "not_queued", "{action}: {again}");
     }
     assert_eq!(steering.taken.lock().unwrap().len(), 1, "delivered once");
+
+    // A queued message's @-mentions go out expanded, prepared with the
+    // folders the sender grants, as a send's are.
+    use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::mention::{MentionUri, strip_mention_context};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("plan.md"), "THE-PLAN").unwrap();
+    engine
+        .store()
+        .create_profile(
+            &ProfileOwner::from(&scope_of(&owner)),
+            &parse_profile_slug("research").unwrap(),
+            &ProfileSettings {
+                display_name: "Research".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let typed = format!(
+        "follow {} with {}",
+        MentionUri::File {
+            path: project.join("plan.md").to_string_lossy().into_owned(),
+            line_range: None,
+        }
+        .to_link("plan.md"),
+        MentionUri::Profile {
+            id: "research".into()
+        }
+        .to_link("Research"),
+    );
+    // The same user in another project's scope does not read this thread
+    // (its session timeline), so nothing expands for it, as on a send.
+    let elsewhere = ProductSurfaceCaller::new(
+        TenantId::new("t").unwrap(),
+        UserId::new("owner").unwrap(),
+        None,
+        Some(ironclaw_host_api::ids::ProjectId::new("other").unwrap()),
+    );
+    let granted_roots = vec![project.to_string_lossy().into_owned()];
+    let mut sent = Vec::new();
+    for (who, roots) in [
+        (owner.clone(), granted_roots.clone()),
+        (owner.clone(), Vec::new()),
+        (elsewhere, granted_roots),
+    ] {
+        let out = mutate_as(
+            who,
+            json!({"thread_id": thread.as_str(), "action": "add",
+            "text": typed, "mention_roots": roots}),
+        )
+        .await
+        .unwrap()
+        .output;
+        let item = out["queuedId"].as_str().unwrap().to_string();
+        let shown = out["items"].as_array().unwrap().last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(shown, typed, "the queue shows what was typed");
+        mutate(json!({"thread_id": thread.as_str(), "action": "send_now", "item_id": item}))
+            .await
+            .unwrap();
+        sent.push(steering.taken.lock().unwrap().last().unwrap().clone());
+    }
+    let granted = &sent[0];
+    assert_eq!(strip_mention_context(granted), typed);
+    assert!(
+        granted.contains("- `research`: start a subagent on it"),
+        "{granted}"
+    );
+    assert!(
+        granted.contains("/project/plan.md (8 bytes). Read it from disk."),
+        "{granted}"
+    );
+    // No folder granted: the file is not read, as on a send.
+    let ungranted = &sent[1];
+    assert!(ungranted.contains("- `research`:"), "{ungranted}");
+    assert!(
+        !ungranted.contains("(8 bytes)") && ungranted.contains("not expanded"),
+        "{ungranted}"
+    );
+    assert_eq!(&sent[2], &typed, "another scope expands nothing");
 }
 
 /// CLI timeline rows carry the time the runtime recorded, so a client can

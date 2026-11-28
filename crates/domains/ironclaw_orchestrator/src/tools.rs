@@ -390,7 +390,7 @@ impl Engine {
                     "hold" => self.queue_hold(&thread_id, true).await,
                     "release" => self.queue_hold(&thread_id, false).await,
                     "edit" => {
-                        self.queue_edit(&thread_id, &item()?, a.text.as_deref().unwrap_or(""))
+                        self.queue_edit(&thread_id, &item()?, a.text.as_deref().unwrap_or(""), None)
                             .await
                     }
                     "remove" => self.queue_remove(&thread_id, &item()?).await,

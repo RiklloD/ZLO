@@ -632,12 +632,12 @@ impl Engine {
         self.recover_first(thread_id).await;
         let item = self.pending_item(thread_id, id).await?;
         let claim = new_claim();
-        if !self.store.queue_claim(id, &claim).await? {
+        let Some(claimed) = self.store.queue_claim_item(id, &claim).await? else {
             return Err(OrchestratorError::request(
                 "not_queued",
                 format!("Queued message {id} was sent meanwhile."),
             ));
-        }
+        };
         let origin = if item.created_by == Author::User {
             TurnOrigin::UserPrompt
         } else {
@@ -646,7 +646,12 @@ impl Engine {
         // `respect_hold: false` starts this one item; the hold itself (and
         // so every other queued item) is left as it is.
         let delivered = self
-            .deliver(thread_id, item.text.clone(), origin, false)
+            .deliver(
+                thread_id,
+                claimed.delivery_text().to_string(),
+                origin,
+                false,
+            )
             .await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
@@ -701,14 +706,21 @@ impl Engine {
             ));
         }
         let claim = new_claim();
-        if !self.store.queue_claim(id, &claim).await? {
+        let Some(claimed) = self.store.queue_claim_item(id, &claim).await? else {
             return Err(OrchestratorError::request(
                 "not_queued",
                 format!("Queued message {id} was sent meanwhile."),
             ));
-        }
+        };
         let attempt = self
-            .attempt_steer(&current, id, &claim, &item.text, item.created_by, how)
+            .attempt_steer(
+                &current,
+                id,
+                &claim,
+                claimed.delivery_text(),
+                item.created_by,
+                how,
+            )
             .await;
         let outcome = match &attempt {
             Ok(a) => a.outcome,
@@ -810,15 +822,15 @@ impl Engine {
                 return Ok(());
             }
             let claim = new_claim();
-            if !self.store.queue_claim(&item.id, &claim).await? {
+            let Some(claimed) = self.store.queue_claim_item(&item.id, &claim).await? else {
                 continue;
-            }
+            };
             let attempt = self
                 .attempt_steer(
                     thread,
                     &item.id,
                     &claim,
-                    &item.text,
+                    claimed.delivery_text(),
                     item.created_by,
                     SteerHow::Steer,
                 )
@@ -918,13 +930,13 @@ impl Engine {
             return Ok(false);
         };
         let claim = new_claim();
-        if !self.store.queue_claim(&head.id, &claim).await? {
+        let Some(claimed) = self.store.queue_claim_item(&head.id, &claim).await? else {
             return Ok(false);
-        }
+        };
         let delivered = self
             .deliver_queued(
                 thread_id,
-                head.text.clone(),
+                claimed.delivery_text().to_string(),
                 head.created_by == Author::User,
             )
             .await;

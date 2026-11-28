@@ -815,3 +815,266 @@ async fn a_profile_mention_tells_the_turn_how_to_use_that_profile() {
     assert!(!sent.contains("read papers"), "{sent}");
     assert!(sent.contains("`research`: not available"), "{sent}");
 }
+
+/// A native-loop message whose @-mentions fill the message cap still fits
+/// once its attached files are named after the context: the context is
+/// sized with room for those lines, and none of them is dropped.
+#[tokio::test]
+async fn mention_context_leaves_room_for_attachment_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let inner = Arc::new(Recording::default());
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine, None)
+        .with_home(super::profiles::ProfileHome::new(dir.path().join("home")));
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut typed = String::from("compare");
+    // Small blocks and their size notes pack the context tight to the cap.
+    for i in 0..24 {
+        let path = project.join(format!("big{i}.txt"));
+        std::fs::write(&path, "word ".repeat(620)).unwrap();
+        typed.push(' ');
+        typed.push_str(
+            &MentionUri::File {
+                path: path.to_string_lossy().into_owned(),
+                line_range: None,
+            }
+            .to_link(&format!("big{i}.txt")),
+        );
+    }
+    // Ten files by path: their lines outgrow any slack the context leaves.
+    let attachments: Vec<serde_json::Value> = (0..10)
+        .map(|i| {
+            let movie = dir.path().join(format!("clip{i}.mov"));
+            std::fs::write(&movie, b"not really a movie").unwrap();
+            json!({
+                "mime_type": "video/quicktime",
+                "filename": format!("clip{i}.mov"),
+                "data_base64": "",
+                "path": movie.to_string_lossy(),
+            })
+        })
+        .collect();
+    surface
+        .invoke(
+            caller("owner"),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(SUBMIT_TURN_COMMAND_ID).unwrap(),
+                input: json!({
+                    "thread_id": "t-current",
+                    "client_action_id": "a1",
+                    "content": typed,
+                    "mention_roots": [project.to_string_lossy()],
+                    "attachments": attachments,
+                }),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let sent = inner.submits.lock().unwrap()[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.len() <= 64 * 1024, "{} bytes", sent.len());
+    assert!(sent.contains("size limit reached"), "the cap was reached");
+    let context_end = sent.find("[End of mentioned context]").unwrap();
+    for i in 0..10 {
+        let line = format!("[Attached file \"clip{i}.mov\" is saved at: ");
+        let at = sent
+            .find(&line)
+            .unwrap_or_else(|| panic!("clip{i} dropped"));
+        assert!(at > context_end, "clip{i} is named after the context");
+    }
+}
+
+/// A fork's or provider switch's handoff goes in front of the next message
+/// and ends with its own closing marker: skill words in it (even an earlier
+/// message's expanded mentions, or a nested handoff) never count as this
+/// message's requests, a marker the person pastes hides none of theirs, and
+/// the history readers see the same typed text.
+#[tokio::test]
+async fn carried_over_handoff_never_counts_as_typed() {
+    use ironclaw_orchestrator::model::{
+        Author, TransferDelivery, TransferId, TransferKind, TransferRecord, TransferStatus,
+        TransferStrategy, now_ms,
+    };
+    use ironclaw_product_contracts::mention::{
+        CARRIED_CONTEXT_ENDS, CARRIED_CONTEXT_PREFIXES, MENTION_CONTEXT_CLOSE, selection_text,
+    };
+
+    // The contract's markers are the history readers' markers.
+    assert_eq!(
+        CARRIED_CONTEXT_PREFIXES,
+        ironclaw_threads::CARRIED_CONTEXT_PREFIXES
+    );
+    assert_eq!(CARRIED_CONTEXT_ENDS, ironclaw_threads::CARRIED_CONTEXT_ENDS);
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let thread = ThreadId::new("t-current").unwrap();
+    let owner = caller("owner");
+    engine
+        .store()
+        .ensure_thread(&ThreadRecord::new(
+            thread.clone(),
+            scope_of(&owner),
+            ironclaw_orchestrator::model::RuntimeId::new("ironclaw").unwrap(),
+        ))
+        .await
+        .unwrap();
+    // As the engine writes one: an earlier message, expanded, with a nested
+    // handoff's marker inside, then its own closing marker.
+    let handoff = format!(
+        "Context handoff (fork):\nuse /old-skill{MENTION_CONTEXT_OPEN}@payments /deploy{MENTION_CONTEXT_CLOSE}\n[End of merged fork context] /also-old\n\n[End of context handoff]"
+    );
+    engine
+        .store()
+        .insert_transfer(&TransferRecord {
+            id: TransferId::generate(),
+            kind: TransferKind::Fork,
+            source_thread: ThreadId::new("t-source").unwrap(),
+            target_thread: Some(thread.clone()),
+            source_point: None,
+            base_point: None,
+            strategy: TransferStrategy::PortableContext,
+            status: TransferStatus::Pending,
+            delivery: TransferDelivery::NextMessage,
+            handoff: Some(handoff),
+            created_by: Author::User,
+            created_at: now_ms(),
+            consumed_at: None,
+        })
+        .await
+        .unwrap();
+    let inner = Arc::new(Recording::default());
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine, None);
+    let typed = "/review this [End of context handoff] /and-this";
+    surface
+        .invoke(
+            owner,
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(SUBMIT_TURN_COMMAND_ID).unwrap(),
+                input: json!({
+                    "thread_id": "t-current",
+                    "client_action_id": "a1",
+                    "content": typed,
+                }),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let sent = inner.submits.lock().unwrap()[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.starts_with("Context handoff (fork)"), "{sent}");
+    let picked = selection_text(&sent);
+    assert!(
+        picked.starts_with("/review this") && picked.ends_with("/and-this"),
+        "{picked} from {sent}"
+    );
+    assert!(!picked.contains("old"), "{picked}");
+    assert_eq!(
+        ironclaw_threads::visible_user_text(&sent),
+        Some(picked.as_str()),
+        "readers and selection agree on what was typed"
+    );
+}
+
+/// A queued message is prepared to the native loop's cap (so it still goes
+/// out after a switch to IronClaw's loop), and one a native thread could
+/// never send is refused when queued instead of blocking the queue.
+#[tokio::test]
+async fn queued_messages_fit_the_native_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    // `t-current`: the thread `Recording`'s timeline serves (the read check).
+    let thread = ThreadId::new("t-current").unwrap();
+    let owner = caller("owner");
+    engine
+        .store()
+        .ensure_thread(&ThreadRecord::new(
+            thread.clone(),
+            scope_of(&owner),
+            ironclaw_orchestrator::model::RuntimeId::new("ironclaw").unwrap(),
+        ))
+        .await
+        .unwrap();
+    let home = dir.path().join("home");
+    let surface =
+        OrchestratedProductSurface::new(Arc::new(Recording::default()), engine.clone(), None)
+            .with_home(super::profiles::ProfileHome::new(home.clone()));
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut typed = String::from("compare");
+    for i in 0..24 {
+        let path = project.join(format!("big{i}.txt"));
+        std::fs::write(&path, "word ".repeat(620)).unwrap();
+        typed.push(' ');
+        typed.push_str(
+            &MentionUri::File {
+                path: path.to_string_lossy().into_owned(),
+                line_range: None,
+            }
+            .to_link(&format!("big{i}.txt")),
+        );
+    }
+    let queue = |text: String, attachments: serde_json::Value| {
+        surface.invoke(
+            owner.clone(),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(
+                    ironclaw_product_contracts::orchestration::ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID,
+                )
+                .unwrap(),
+                input: json!({"thread_id": thread.as_str(), "action": "add", "text": text,
+                    "mention_roots": [project.to_string_lossy()], "attachments": attachments}),
+                activity_id: ActivityId::new(),
+            },
+        )
+    };
+    queue(typed.clone(), json!([])).await.unwrap();
+    let items = engine.store().queue(&thread, false).await.unwrap();
+    let prepared = items[0].prepared.as_deref().expect("prepared");
+    assert!(prepared.len() <= 64 * 1024, "{} bytes", prepared.len());
+    assert!(
+        prepared.contains("size limit reached"),
+        "the context filled the cap"
+    );
+    assert_eq!(items[0].text, typed);
+
+    // Refused with a file attached: the file's copy is taken back.
+    let note = json!([{"mime_type": "text/plain", "filename": "notes.txt",
+        "data_base64": "bm90ZXM="}]);
+    let refused = queue("x".repeat(70 * 1024), note).await;
+    let refused = refused.expect_err("a native thread refuses it when queued");
+    assert_eq!(refused.field.as_deref(), Some("text"), "{refused:?}");
+    assert_eq!(engine.store().queue(&thread, false).await.unwrap().len(), 1);
+    let landed = home.join(".ironclaw/attachments/t-current");
+    assert!(landed.exists(), "the file was landed before the refusal");
+    let left = std::fs::read_dir(&landed).map_or(0, |d| d.count());
+    assert_eq!(left, 0, "no copy left in {}", landed.display());
+}
