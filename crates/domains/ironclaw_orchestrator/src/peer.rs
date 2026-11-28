@@ -294,12 +294,21 @@ pub(crate) fn link_thread_id(device_id: &str) -> Result<ThreadId> {
 }
 
 impl Engine {
+    /// Whether `thread` is a link's hidden parent: recorded as a link's
+    /// work and named after that link's device. It takes no turns; its
+    /// children's results are read over the link.
+    pub(crate) async fn is_link_parent(&self, thread: &ThreadId) -> Result<bool> {
+        Ok(match self.store().link_origin(thread).await? {
+            Some(origin) => link_thread_id(&origin.device_id)? == *thread,
+            None => false,
+        })
+    }
+
     /// Boot repair: a late reply once re-armed a link's result as a turn on
-    /// its hidden parent, which takes no turns (the result is read over the
-    /// link). Put such results back to skipped.
+    /// its hidden parent. Put such results back to skipped.
     pub(crate) async fn skip_link_parent_results(&self) -> Result<()> {
         for task in self.store().pending_deliveries().await? {
-            if task.parent_thread.as_str().starts_with(LINK_THREAD_PREFIX) {
+            if self.is_link_parent(&task.parent_thread).await? {
                 self.store()
                     .set_delivery(&task.id, Delivery::Pending, Delivery::Skipped, now_ms())
                     .await?;

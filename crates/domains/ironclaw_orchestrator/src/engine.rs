@@ -25,6 +25,7 @@ use crate::model::*;
 use crate::restart::{self, SkipReason};
 use crate::runtime::*;
 use crate::store::{Store, TaskPatch};
+use crate::wake_backoff::WakePath;
 
 pub(crate) type Result<T> = std::result::Result<T, OrchestratorError>;
 
@@ -55,7 +56,7 @@ pub struct Engine {
     waiters: StdMutex<HashMap<TaskId, Arc<Notify>>>,
     enforced: StdMutex<HashMap<TaskId, Millis>>,
     /// Threads whose automatic wake failed lately (t3code's back-off).
-    wake_backoff: crate::wake_backoff::WakeBackoff,
+    pub(crate) wake_backoff: crate::wake_backoff::WakeBackoff,
     pub(crate) instance_id: String,
     pub(crate) started_at: Millis,
     started: AtomicBool,
@@ -690,6 +691,7 @@ impl Engine {
             tracing::debug!("run already ended before its admission returned");
             return Ok(());
         }
+        self.wake_backoff.clear(&thread.thread_id);
         self.store
             .put_live_work(
                 &thread.thread_id,
@@ -756,11 +758,12 @@ impl Engine {
 
     async fn drain_queues(&self) -> Result<()> {
         for thread_id in self.store.queued_threads().await? {
-            if !self.wake_backoff.ready(&thread_id) {
+            if !self.wake_backoff.ready(&thread_id, WakePath::Queue) {
                 continue;
             }
-            let outcome = self.drain_thread(&thread_id).await.map(drop);
-            self.wake_backoff.settle(&thread_id, "queues", outcome);
+            let outcome = self.drain_thread(&thread_id).await;
+            self.wake_backoff
+                .settle(&thread_id, WakePath::Queue, outcome);
         }
         Ok(())
     }
@@ -773,22 +776,22 @@ impl Engine {
                 None => by_parent.push((task.parent_thread.clone(), vec![task])),
             }
         }
-        // One parent that cannot take a turn never holds back the others.
         for (parent, tasks) in by_parent {
-            if !self.wake_backoff.ready(&parent) {
+            if !self.wake_backoff.ready(&parent, WakePath::Results) {
                 continue;
             }
             let outcome = self.deliver_results_to(&parent, &tasks).await;
-            self.wake_backoff.settle(&parent, "results", outcome);
+            self.wake_backoff
+                .settle(&parent, WakePath::Results, outcome);
         }
         Ok(())
     }
 
-    /// One parent's finished results, as a steer or a new turn.
-    async fn deliver_results_to(&self, parent: &ThreadId, tasks: &[TaskRecord]) -> Result<()> {
+    /// One parent's finished results as a steer or a turn; `true`: delivered.
+    async fn deliver_results_to(&self, parent: &ThreadId, tasks: &[TaskRecord]) -> Result<bool> {
         // Stop holds wakes.
         if self.store.hold(parent).await?.is_some() {
-            return Ok(());
+            return Ok(false);
         }
         let text = result_turn_text(tasks);
         // A busy parent whose runtime steers without cancelling tools
@@ -810,7 +813,7 @@ impl Engine {
                 }
             }
         }
-        Ok(())
+        Ok(delivered)
     }
 
     async fn deliver_transfers_now(&self) -> Result<()> {
@@ -818,16 +821,17 @@ impl Engine {
             let Some(target) = &x.target_thread else {
                 continue;
             };
-            if !self.wake_backoff.ready(target) {
+            if !self.wake_backoff.ready(target, WakePath::Transfers) {
                 continue;
             }
             let outcome = self.deliver_transfer(target, &x).await;
-            self.wake_backoff.settle(target, "transfers", outcome);
+            self.wake_backoff
+                .settle(target, WakePath::Transfers, outcome);
         }
         Ok(())
     }
 
-    async fn deliver_transfer(&self, target: &ThreadId, x: &TransferRecord) -> Result<()> {
+    async fn deliver_transfer(&self, target: &ThreadId, x: &TransferRecord) -> Result<bool> {
         let text = format!(
             "{}\n\nAcknowledge this context in one or two sentences; do not start new work.",
             x.handoff.clone().unwrap_or_default()
@@ -838,8 +842,9 @@ impl Engine {
                 .await?
         {
             self.store.consume_transfer(&x.id).await?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Enforce cancel intent whose terminal event never arrived.
@@ -1033,11 +1038,11 @@ impl Engine {
             (Delivery::Pending, Some(earlier)) => format!("{earlier}\n\n---\n\n{reply}"),
             _ => reply,
         };
-        // A result read elsewhere (a peer link's work) never becomes a turn:
-        // its parent is a hidden link thread no runtime can start.
-        let delivery = match task.delivery {
-            Delivery::Skipped => Delivery::Skipped,
-            _ => Delivery::Pending,
+        // A link's hidden parent takes no turns: the link reads the reply.
+        let delivery = if self.is_link_parent(&task.parent_thread).await? {
+            Delivery::Skipped
+        } else {
+            Delivery::Pending
         };
         self.store
             .move_task(

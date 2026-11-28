@@ -41,10 +41,14 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   wait as deferred queue items; `TurnEnded` ones start the next turn right
   away. Delegated results and context handoffs steer a busy parent only
   when its runtime's `steer_interrupts_tools` is false.
-  Each tick wakes threads one by one (queue drains, results, handoffs):
-  a thread whose wake fails is backed off (`wake_backoff`, 15 s doubling
-  to 10 min, after t3code's `_idle_session`) and the pass goes on, so one
-  thread no runtime can start never holds back another parent's results.
+  Each tick wakes threads one by one (queue drains, results, handoffs,
+  restart and usage-limit continuations; due schedules likewise): a wake
+  that fails is backed off per thread and path (`wake_backoff`, 15 s
+  doubling to 10 min, after t3code's `_idle_session`) and the pass goes
+  on, so one thread no runtime can start never holds back another
+  parent's results. Any turn starting on the thread clears its back-off.
+  A peer link's hidden parent (verified through `orch_link_origins`)
+  never receives result turns, even for a child's late reply.
   `profile_runtime::UserTurn` is the typed delivery (started / steered /
   queued / restarted); `Engine::user_turn_once` answers a retried client
   action id without reaching the runtime again.

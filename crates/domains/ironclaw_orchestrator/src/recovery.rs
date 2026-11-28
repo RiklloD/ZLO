@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::restart::{self, SkipReason};
 use crate::runtime::TurnOrigin;
 use crate::store::TaskPatch;
+use crate::wake_backoff::WakePath;
 
 /// Accept reset times from one minute ago up to eight days ahead.
 const USAGE_RESET_WINDOW_MS: (i64, i64) = (60_000, 8 * 86_400_000);
@@ -69,51 +70,60 @@ impl Engine {
             .armed_recoveries(RecoveryKind::UsageLimit)
             .await?
         {
-            if r.reset_at > due {
+            if r.reset_at > due || !self.wake_backoff.ready(&r.thread_id, WakePath::UsageLimit) {
                 continue;
             }
-            let Some(thread) = self.store.thread(&r.thread_id).await? else {
-                self.store
-                    .settle_recovery(&r.id, RecoveryStatus::Cancelled, Some("thread gone"))
-                    .await?;
-                continue;
-            };
-            if thread.last_user_at.unwrap_or(0) > r.created_at {
-                // The user already moved on.
-                self.store
-                    .settle_recovery(&r.id, RecoveryStatus::Superseded, None)
-                    .await?;
-                continue;
-            }
-            if self
-                .deliver(
-                    &r.thread_id,
-                    continue_prompt(),
-                    TurnOrigin::AutoContinue,
-                    true,
-                )
-                .await?
-            {
-                self.store
-                    .settle_recovery(&r.id, RecoveryStatus::Fired, None)
-                    .await?;
-                if let Some(task) = self.store.task_for_child(&r.thread_id).await? {
-                    self.store
-                        .move_task(
-                            &task.id,
-                            &[TaskStatus::Waiting],
-                            true,
-                            TaskStatus::Running,
-                            TaskPatch {
-                                error: Some(None),
-                                ..TaskPatch::default()
-                            },
-                        )
-                        .await?;
-                }
-            }
+            let outcome = self.fire_usage_limit(&r).await;
+            self.wake_backoff
+                .settle(&r.thread_id, WakePath::UsageLimit, outcome);
         }
         Ok(())
+    }
+
+    /// One due usage-limit resume; `true` once its turn started.
+    async fn fire_usage_limit(&self, r: &RecoveryRecord) -> Result<bool> {
+        let Some(thread) = self.store.thread(&r.thread_id).await? else {
+            self.store
+                .settle_recovery(&r.id, RecoveryStatus::Cancelled, Some("thread gone"))
+                .await?;
+            return Ok(false);
+        };
+        if thread.last_user_at.unwrap_or(0) > r.created_at {
+            // The user already moved on.
+            self.store
+                .settle_recovery(&r.id, RecoveryStatus::Superseded, None)
+                .await?;
+            return Ok(false);
+        }
+        if !self
+            .deliver(
+                &r.thread_id,
+                continue_prompt(),
+                TurnOrigin::AutoContinue,
+                true,
+            )
+            .await?
+        {
+            return Ok(false);
+        }
+        self.store
+            .settle_recovery(&r.id, RecoveryStatus::Fired, None)
+            .await?;
+        if let Some(task) = self.store.task_for_child(&r.thread_id).await? {
+            self.store
+                .move_task(
+                    &task.id,
+                    &[TaskStatus::Waiting],
+                    true,
+                    TaskStatus::Running,
+                    TaskPatch {
+                        error: Some(None),
+                        ..TaskPatch::default()
+                    },
+                )
+                .await?;
+        }
+        Ok(true)
     }
 
     /// Record (or merge into) the armed restart intent for `thread`.
@@ -155,7 +165,17 @@ impl Engine {
     pub(crate) async fn fire_restarts(&self) -> Result<()> {
         let settings = self.store.settings().await?;
         for r in self.store.armed_recoveries(RecoveryKind::Restart).await? {
-            let outcome = self.continue_restarted(&r, &settings).await?;
+            if !self.wake_backoff.ready(&r.thread_id, WakePath::Restart) {
+                continue;
+            }
+            let outcome = match self.continue_restarted(&r, &settings).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.wake_backoff
+                        .settle(&r.thread_id, WakePath::Restart, Err(error));
+                    continue;
+                }
+            };
             let Some(outcome) = outcome else {
                 continue; // busy or not reachable yet; the next tick retries
             };
