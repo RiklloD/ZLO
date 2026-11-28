@@ -582,10 +582,9 @@ impl Engine {
         };
         // `respect_hold: false` starts this one item; the hold itself (and
         // so every other queued item) is left as it is.
-        let text = self
-            .queued_delivery_text(thread_id, &item.text, item.created_by)
+        let delivered = self
+            .deliver(thread_id, item.delivery_text().to_string(), origin, false)
             .await;
-        let delivered = self.deliver(thread_id, text, origin, false).await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
             QueueStatus::Sent
@@ -646,11 +645,15 @@ impl Engine {
                 format!("Queued message {id} was sent meanwhile."),
             ));
         }
-        let text = self
-            .queued_delivery_text(thread_id, &item.text, item.created_by)
-            .await;
         let attempt = self
-            .attempt_steer(&current, id, &claim, &text, item.created_by, how)
+            .attempt_steer(
+                &current,
+                id,
+                &claim,
+                item.delivery_text(),
+                item.created_by,
+                how,
+            )
             .await;
         let outcome = match &attempt {
             Ok(a) => a.outcome,
@@ -755,15 +758,12 @@ impl Engine {
             if !self.store.queue_claim(&item.id, &claim).await? {
                 continue;
             }
-            let text = self
-                .queued_delivery_text(thread_id, &item.text, item.created_by)
-                .await;
             let attempt = self
                 .attempt_steer(
                     thread,
                     &item.id,
                     &claim,
-                    &text,
+                    item.delivery_text(),
                     item.created_by,
                     SteerHow::Steer,
                 )
@@ -860,11 +860,12 @@ impl Engine {
         if !self.store.queue_claim(&head.id, &claim).await? {
             return Ok(false);
         }
-        let text = self
-            .queued_delivery_text(thread_id, &head.text, head.created_by)
-            .await;
         let delivered = self
-            .deliver_queued(thread_id, text, head.created_by == Author::User)
+            .deliver_queued(
+                thread_id,
+                head.delivery_text().to_string(),
+                head.created_by == Author::User,
+            )
             .await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {

@@ -427,6 +427,18 @@ pub struct QueueItem {
     pub claimed_at: Option<Millis>,
     /// The run a delivered item became part of (started or steered into).
     pub claim_run: Option<String>,
+    /// What a person's queued message goes out as, prepared by the host
+    /// when it was queued or edited (its @-mentions expanded, as a typed
+    /// message's are on send). `None`: the text goes as written.
+    #[serde(skip)]
+    pub prepared: Option<String>,
+}
+
+impl QueueItem {
+    /// The text this item is delivered as.
+    pub fn delivery_text(&self) -> &str {
+        self.prepared.as_deref().unwrap_or(&self.text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

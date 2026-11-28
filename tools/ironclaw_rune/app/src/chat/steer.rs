@@ -493,6 +493,9 @@ fn queue(s: &mut State, id: &str, voice: Option<crate::voice::Submission>) {
 
 /// Add `draft` to the queue; a refused add keeps its words (and files).
 fn queue_add(s: &mut State, id: &str, draft: Draft) {
+    // The folders a send would grant its file @-mentions: the backend
+    // prepares the queued message with them.
+    let mention_roots = actions::mention_roots(s, id, &draft.text);
     let Some(c) = chat_for(s, id) else { return };
     let o = &mut c.orchestration;
     o.busy = true;
@@ -503,6 +506,7 @@ fn queue_add(s: &mut State, id: &str, draft: Draft) {
     let action = QueueAction::Add {
         text: draft.text.clone(),
         attachments: draft.files.iter().map(StagedFile::to_wire).collect(),
+        mention_roots,
     };
     jobs::run(
         s,
@@ -763,6 +767,7 @@ pub(crate) fn submit_edit(s: &mut State, id: &str, alternate: bool, tx: &mut Tx)
         return edit_target_gone(s, id);
     }
     let steer_after = alternate && mode == Mode::Steer && !c.orchestration.queue.compacting;
+    let mention_roots = actions::mention_roots(s, id, &text);
     let Some(c) = chat_for(s, id) else { return };
     if let Some(editing) = c.orchestration.editing.as_mut() {
         editing.saving = true;
@@ -777,6 +782,7 @@ pub(crate) fn submit_edit(s: &mut State, id: &str, alternate: bool, tx: &mut Tx)
         item_id: item_id.clone(),
         text,
         attachments: files.iter().map(StagedFile::to_wire).collect(),
+        mention_roots,
     };
     super::refresh_rows(s, id, tx);
     jobs::run(

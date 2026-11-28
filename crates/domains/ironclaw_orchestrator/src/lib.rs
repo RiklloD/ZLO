@@ -43,7 +43,6 @@ pub mod peer;
 pub(crate) mod peer_workspace;
 pub mod profile_runtime;
 pub mod profiles;
-pub mod queued_text;
 mod recovery;
 mod repo;
 #[cfg(test)]

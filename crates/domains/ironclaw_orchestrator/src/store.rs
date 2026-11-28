@@ -14,6 +14,7 @@ use libsql::Value;
 use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::runtime::{TurnEndStatus, TurnUsage};
+use crate::steers::{QUEUE_COLS, queue_row};
 use crate::telemetry::{ThreadTelemetryRecord, TurnTelemetry};
 
 type Result<T> = std::result::Result<T, OrchestratorError>;
@@ -333,30 +334,6 @@ fn task_row(row: &libsql::Row) -> Result<TaskRecord> {
         cancel_requested: c.int()? != 0,
         limit_reset_at: c.oint()?,
         parent_run_id: c.otext()?,
-    })
-}
-
-pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
-     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run";
-
-pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
-    let mut c = Cols::new(row);
-    Ok(QueueItem {
-        id: QueueItemId::new(c.text()?)?,
-        thread_id: c.thread()?,
-        position: c.real()?,
-        text: c.text()?,
-        status: QueueStatus::parse(&c.text()?)?,
-        created_by: Author::parse(&c.text()?)?,
-        created_at: c.int()?,
-        updated_at: c.int()?,
-        sent_at: c.oint()?,
-        kind: QueueKind::parse(&c.text()?)?,
-        steer_run: c.otext()?,
-        seq: c.int()?,
-        claim: c.otext()?,
-        claimed_at: c.oint()?,
-        claim_run: c.otext()?,
     })
 }
 

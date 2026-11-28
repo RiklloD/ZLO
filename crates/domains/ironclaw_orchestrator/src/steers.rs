@@ -164,7 +164,84 @@ impl Settle {
     }
 }
 
+/// The queue's columns, as [`queue_row`] reads them.
+pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
+     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared";
+
+pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
+    let mut c = Cols::new(row);
+    Ok(QueueItem {
+        id: QueueItemId::new(c.text()?)?,
+        thread_id: c.thread()?,
+        position: c.real()?,
+        text: c.text()?,
+        status: QueueStatus::parse(&c.text()?)?,
+        created_by: Author::parse(&c.text()?)?,
+        created_at: c.int()?,
+        updated_at: c.int()?,
+        sent_at: c.oint()?,
+        kind: QueueKind::parse(&c.text()?)?,
+        steer_run: c.otext()?,
+        seq: c.int()?,
+        claim: c.otext()?,
+        claimed_at: c.oint()?,
+        claim_run: c.otext()?,
+        prepared: c.otext()?,
+    })
+}
+
 impl Store {
+    /// A person's queued message with the text it goes out as
+    /// ([`QueueItem::prepared`]), written in one statement so a drain never
+    /// sees one without the other.
+    pub async fn queue_add_prepared(
+        &self,
+        id: &QueueItemId,
+        thread: &ThreadId,
+        text: &str,
+        prepared: Option<&str>,
+        author: Author,
+    ) -> Result<()> {
+        self.exec(
+            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared) \
+             VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
+             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6)",
+            vec![
+                s(id.as_str()),
+                s(thread.as_str()),
+                s(text),
+                s(author.as_str()),
+                now_ms().into(),
+                opt(prepared.map(str::to_string)),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Edit a pending item's text and what it goes out as (`None`: as
+    /// written); false when it is no longer pending.
+    pub async fn queue_edit_prepared(
+        &self,
+        id: &QueueItemId,
+        text: &str,
+        prepared: Option<&str>,
+    ) -> Result<bool> {
+        let n = self
+            .exec(
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, updated_at = ?3 \
+                 WHERE id = ?1 AND status = 'pending'",
+                vec![
+                    s(id.as_str()),
+                    s(text),
+                    now_ms().into(),
+                    opt(prepared.map(str::to_string)),
+                ],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
     /// Add a column when it is missing. Two backends opening the same file
     /// can both see it missing: the loser's "duplicate column" is success.
     pub(crate) async fn add_column_once(
@@ -204,6 +281,7 @@ impl Store {
             ("claim", "TEXT"),
             ("claimed_at", "INTEGER"),
             ("claim_run", "TEXT"),
+            ("prepared", "TEXT"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
@@ -600,10 +678,10 @@ impl Store {
             .rows(
                 &format!(
                     "SELECT {} FROM orch_queue WHERE status = 'sending'",
-                    crate::store::QUEUE_COLS
+                    QUEUE_COLS
                 ),
                 vec![],
-                crate::store::queue_row,
+                queue_row,
             )
             .await?;
         let now = now_ms();

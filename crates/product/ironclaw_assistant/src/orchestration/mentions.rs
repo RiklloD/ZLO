@@ -59,7 +59,7 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_LABEL, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_LABEL,
+    CARRIED_CONTEXT_ENDS, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_LABEL,
     MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri, mention_parts,
     strip_mention_context,
 };
@@ -114,8 +114,9 @@ const PROFILE_DELEGATE: &str = "To start one: t3_delegate with context=\"brief\"
 /// [`MENTION_CONTEXT_LABEL`] as generated text writes it, so no opener
 /// survives inside the context and [`strip_mention_context`] never takes
 /// generated text for typed text. Same length as the label.
-/// [`CARRIED_CONTEXT_LABEL`] as any text but the marker itself writes it.
-const CARRIED_CONTEXT_LABEL_DEFUSED: &str = "[End of carried over context]";
+/// [`CARRIED_CONTEXT_ENDS`] as any text but the carried context writes them.
+const CARRIED_CONTEXT_ENDS_DEFUSED: [&str; 2] =
+    ["[End of context hand-off]", "[End of merged fork-context]"];
 const MENTION_CONTEXT_LABEL_ESCAPED: &str = "Mentioned context [expanded by ZLO";
 /// When the engine cannot start such a subagent.
 const PROFILE_NO_TOOL: &str = "If you have no t3_delegate tool, do not do that work yourself as \
@@ -336,13 +337,25 @@ pub(super) async fn expand(
 }
 
 /// `text` with the backend's message markers defused (the mention-context
-/// opener and the carried-context end), for any text placed in a message
-/// but the markers themselves: typed, carried-over and generated text. So
-/// the only markers in a message are the backend's own, and
+/// opener, and the ends of carried context), for text the backend puts in a
+/// message besides the markers themselves: typed, generated and attachment
+/// text. So the only markers in a message are the backend's own, and
 /// `mention::selection_text` finds exactly what was typed.
-pub(super) fn defuse_markers(text: &str) -> String {
+pub(crate) fn defuse_markers(text: &str) -> String {
+    let mut out = defuse_opener(text);
+    for (end, defused) in CARRIED_CONTEXT_ENDS
+        .iter()
+        .zip(CARRIED_CONTEXT_ENDS_DEFUSED)
+    {
+        out = out.replace(end, defused);
+    }
+    out
+}
+
+/// `text` with only the mention-context opener defused: for carried
+/// context, whose own closing marker must stay.
+pub(super) fn defuse_opener(text: &str) -> String {
     text.replace(MENTION_CONTEXT_LABEL, MENTION_CONTEXT_LABEL_ESCAPED)
-        .replace(CARRIED_CONTEXT_LABEL, CARRIED_CONTEXT_LABEL_DEFUSED)
 }
 
 /// A whole-file link to a triage playbook.
@@ -1151,7 +1164,7 @@ mod tests {
     /// as typed, and neither does this message's own context.
     #[tokio::test]
     async fn carried_over_context_never_hides_the_new_request() {
-        use ironclaw_product_contracts::mention::{CARRIED_CONTEXT_END, selection_text};
+        use ironclaw_product_contracts::mention::selection_text;
         let mut lookups = Threads::default();
         lookups.1.insert(
             "research".into(),
@@ -1182,7 +1195,9 @@ mod tests {
         };
         let old = expand_one(format!("earlier /older {link}")).await;
         let new = expand_one(format!("/review this with {link}")).await;
-        let sent = format!("{}{CARRIED_CONTEXT_END}{new}", defuse_markers(&old));
+        // As the engine writes a handoff and the surface puts it in front.
+        let handoff = format!("Context handoff (fork):\n{old}\n\n[End of context handoff]");
+        let sent = format!("{}\n\n---\n\n{new}", defuse_opener(&handoff));
         let picked = selection_text(&sent);
         assert_eq!(picked, "/review this with  ");
     }

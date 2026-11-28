@@ -734,9 +734,9 @@ async fn steer_markers_follow_the_steer_id_and_retries_steer_once() {
 /// a queued message with an attachment lands the file and names it in the
 /// queued text; `send_now` steers it into the running turn once, and a
 /// second `send_now` or a `remove` of it answers `not_queued` instead of a
-/// silent success. A queued message's @-mentions stay as typed in the queue
-/// and are expanded as it goes out, reading files under the thread's
-/// profile folder, as a typed message's are.
+/// silent success. A queued message is prepared when it is queued, as a
+/// send is: the queue shows what was typed, the runtime gets its @-mentions
+/// expanded, and files are read only inside the folders the sender grants.
 #[tokio::test]
 async fn queue_route_takes_files_and_sends_one_item_now_once() {
     use base64::Engine as _;
@@ -770,13 +770,8 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     });
     engine.register_runtime(steering.clone());
     let home = tempfile::tempdir().unwrap();
-    let surface = Arc::new(
-        OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
-            .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf())),
-    );
-    engine.set_queued_message_text(Arc::new(super::surface::QueuedMentions(Arc::downgrade(
-        &surface,
-    ))));
+    let surface = OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
+        .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf()));
     let mutate = |input: serde_json::Value| {
         surface.invoke(
             owner.clone(),
@@ -818,36 +813,18 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     }
     assert_eq!(steering.taken.lock().unwrap().len(), 1, "delivered once");
 
-    // Mentions in a queued message expand as it goes out.
+    // A queued message's @-mentions go out expanded, prepared with the
+    // folders the sender grants, as a send's are.
     use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
     use ironclaw_product_contracts::mention::{MentionUri, strip_mention_context};
     use ironclaw_product_contracts::profiles::ProfileSettings;
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
     std::fs::write(project.join("plan.md"), "THE-PLAN").unwrap();
-    let owner_profiles = ProfileOwner::from(&scope_of(&owner));
-    engine
-        .store()
-        .ensure_default_profile(&owner_profiles)
-        .await
-        .unwrap();
-    engine
-        .store()
-        .update_profile(
-            &owner_profiles,
-            &parse_profile_slug("default").unwrap(),
-            &ProfileSettings {
-                display_name: "Default".into(),
-                working_folder: Some(project.to_string_lossy().into_owned()),
-                ..ProfileSettings::default()
-            },
-        )
-        .await
-        .unwrap();
     engine
         .store()
         .create_profile(
-            &owner_profiles,
+            &ProfileOwner::from(&scope_of(&owner)),
             &parse_profile_slug("research").unwrap(),
             &ProfileSettings {
                 display_name: "Research".into(),
@@ -868,25 +845,40 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         }
         .to_link("Research"),
     );
-    let out = mutate(json!({"thread_id": thread.as_str(), "action": "add", "text": typed}))
+    let mut sent = Vec::new();
+    for roots in [vec![project.to_string_lossy().into_owned()], Vec::new()] {
+        let out = mutate(json!({"thread_id": thread.as_str(), "action": "add",
+            "text": typed, "mention_roots": roots}))
         .await
         .unwrap()
         .output;
-    let item = out["queuedId"].as_str().unwrap().to_string();
-    let queued = out["items"][0]["text"].as_str().unwrap();
-    assert_eq!(queued, typed, "the queue shows what was typed");
-    mutate(json!({"thread_id": thread.as_str(), "action": "send_now", "item_id": item}))
-        .await
-        .unwrap();
-    let taken = steering.taken.lock().unwrap()[1].clone();
-    assert_eq!(strip_mention_context(&taken), typed);
+        let item = out["queuedId"].as_str().unwrap().to_string();
+        let shown = out["items"].as_array().unwrap().last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(shown, typed, "the queue shows what was typed");
+        mutate(json!({"thread_id": thread.as_str(), "action": "send_now", "item_id": item}))
+            .await
+            .unwrap();
+        sent.push(steering.taken.lock().unwrap().last().unwrap().clone());
+    }
+    let granted = &sent[0];
+    assert_eq!(strip_mention_context(granted), typed);
     assert!(
-        taken.contains("- `research`: start a subagent on it"),
-        "{taken}"
+        granted.contains("- `research`: start a subagent on it"),
+        "{granted}"
     );
     assert!(
-        taken.contains("/project/plan.md (8 bytes). Read it from disk."),
-        "the thread's folder is the mention root: {taken}"
+        granted.contains("/project/plan.md (8 bytes). Read it from disk."),
+        "{granted}"
+    );
+    // No folder granted: the file is not read, as on a send.
+    let ungranted = &sent[1];
+    assert!(ungranted.contains("- `research`:"), "{ungranted}");
+    assert!(
+        !ungranted.contains("(8 bytes)") && ungranted.contains("not expanded"),
+        "{ungranted}"
     );
 }
 

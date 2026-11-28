@@ -895,10 +895,11 @@ async fn mention_context_leaves_room_for_attachment_lines() {
     }
 }
 
-/// A fork's or provider switch's handoff goes in front of the next message,
-/// ended by the carried-context marker: skill words in it (even an earlier
-/// message's expanded mentions) never count as this message's requests,
-/// and this message's own requests are never hidden.
+/// A fork's or provider switch's handoff goes in front of the next message
+/// and ends with its own closing marker: skill words in it (even an earlier
+/// message's expanded mentions, or a nested handoff) never count as this
+/// message's requests, a marker the person pastes hides none of theirs, and
+/// the history readers see the same typed text.
 #[tokio::test]
 async fn carried_over_handoff_never_counts_as_typed() {
     use ironclaw_orchestrator::model::{
@@ -906,8 +907,15 @@ async fn carried_over_handoff_never_counts_as_typed() {
         TransferStrategy, now_ms,
     };
     use ironclaw_product_contracts::mention::{
-        CARRIED_CONTEXT_END, MENTION_CONTEXT_CLOSE, selection_text,
+        CARRIED_CONTEXT_ENDS, CARRIED_CONTEXT_PREFIXES, MENTION_CONTEXT_CLOSE, selection_text,
     };
+
+    // The contract's markers are the history readers' markers.
+    assert_eq!(
+        CARRIED_CONTEXT_PREFIXES,
+        ironclaw_threads::CARRIED_CONTEXT_PREFIXES
+    );
+    assert_eq!(CARRIED_CONTEXT_ENDS, ironclaw_threads::CARRIED_CONTEXT_ENDS);
 
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(
@@ -929,10 +937,10 @@ async fn carried_over_handoff_never_counts_as_typed() {
         ))
         .await
         .unwrap();
-    // An earlier message, expanded, carried over: its opener intact, a
-    // pasted carried-context end inside, and skill words throughout.
+    // As the engine writes one: an earlier message, expanded, with a nested
+    // handoff's marker inside, then its own closing marker.
     let handoff = format!(
-        "Context handoff (fork): use /old-skill{MENTION_CONTEXT_OPEN}@payments /deploy{MENTION_CONTEXT_CLOSE} {CARRIED_CONTEXT_END} /also-old"
+        "Context handoff (fork):\nuse /old-skill{MENTION_CONTEXT_OPEN}@payments /deploy{MENTION_CONTEXT_CLOSE}\n[End of merged fork context] /also-old\n\n[End of context handoff]"
     );
     engine
         .store()
@@ -955,7 +963,7 @@ async fn carried_over_handoff_never_counts_as_typed() {
         .unwrap();
     let inner = Arc::new(Recording::default());
     let surface = OrchestratedProductSurface::new(inner.clone(), engine, None);
-    let typed = "/review this";
+    let typed = "/review this [End of context handoff] /and-this";
     surface
         .invoke(
             owner,
@@ -976,5 +984,15 @@ async fn carried_over_handoff_never_counts_as_typed() {
         .unwrap()
         .to_string();
     assert!(sent.starts_with("Context handoff (fork)"), "{sent}");
-    assert_eq!(selection_text(&sent), typed, "{sent}");
+    let picked = selection_text(&sent);
+    assert!(
+        picked.starts_with("/review this") && picked.ends_with("/and-this"),
+        "{picked} from {sent}"
+    );
+    assert!(!picked.contains("old"), "{picked}");
+    assert_eq!(
+        ironclaw_threads::visible_user_text(&sent),
+        Some(picked.as_str()),
+        "readers and selection agree on what was typed"
+    );
 }

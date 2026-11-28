@@ -34,7 +34,7 @@ use ironclaw_product_contracts::inbox::{
     THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
 use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_LABEL, MENTION_CONTEXT_LABEL, strip_mention_context,
+    CARRIED_CONTEXT_ENDS, MENTION_CONTEXT_LABEL, strip_mention_context,
 };
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::profiles::*;
@@ -62,7 +62,6 @@ use ironclaw_product_contracts::workspace_views::{
 mod outgoing;
 
 use outgoing::Outgoing;
-pub(super) use outgoing::QueuedMentions;
 
 pub struct OrchestratedProductSurface {
     inner: Arc<dyn ProductSurface>,
@@ -144,9 +143,8 @@ const MENTION_LOOP_LIMIT: usize = 64 * 1024;
 /// The same for CLI engines, under T3 Code's 120 000-character prompt cap
 /// with room for the attached-file lines added after it.
 const MENTION_CLI_LIMIT: usize = 100_000;
-/// Between a handoff context and the typed message: the marker
-/// `mention::selection_text` skips past.
-const HANDOFF_SEP: &str = ironclaw_product_contracts::mention::CARRIED_CONTEXT_END;
+/// Between a handoff context and the typed message.
+const HANDOFF_SEP: &str = "\n\n---\n\n";
 /// Messages of a mentioned thread read for its digest.
 const MENTION_THREAD_TIMELINE: u64 = 40;
 
@@ -372,29 +370,68 @@ impl OrchestratedProductSurface {
         Some(thread)
     }
 
-    /// `text` with `attachments` landed beside thread `id` and named in it
-    /// (the CLI prompt shape), validated against the same budgets as a send.
-    async fn queued_with_files(
+    /// A queued message from `typed` and `attachments`: the text the queue
+    /// shows (typed words, then the landed files' lines) and, when it has
+    /// @-mentions, the text it goes out as, prepared as a send prepares it
+    /// with `roots` the sender grants.
+    async fn queued_message(
         &self,
-        id: &ThreadId,
-        text: &str,
+        thread: &ThreadRecord,
+        scope: &ThreadScope,
+        typed: String,
         attachments: Vec<ironclaw_product_contracts::inbound_requests::ProductInboundAttachment>,
-    ) -> Result<String, ProductSurfaceError> {
-        let mut body = ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest {
-            content: Some(text.to_string()),
-            attachments,
-            ..Default::default()
-        };
-        let local = super::cli_attachments::take_local(&mut body).await?;
-        let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
-        let root = self
-            .home()
-            .map(|home| home.attachments())
-            .map_err(ProductSurfaceError::internal_from)?;
-        super::cli_attachments::prompt_with_files(&root, id, text, files, local)
+        roots: &[String],
+    ) -> Result<(String, Option<String>), ProductSurfaceError> {
+        let cli = thread.runtime_id.as_str() != super::runtime::IRONCLAW_RUNTIME_ID;
+        let prompt = if attachments.is_empty() {
+            super::cli_attachments::Prompt {
+                text: typed,
+                tail: String::new(),
+            }
+        } else {
+            let mut body = ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest {
+                content: Some(typed.clone()),
+                attachments,
+                ..Default::default()
+            };
+            let local = super::cli_attachments::take_local(&mut body).await?;
+            let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
+            let root = self
+                .home()
+                .map(|home| home.attachments())
+                .map_err(ProductSurfaceError::internal_from)?;
+            super::cli_attachments::prompt_with_files(
+                &root,
+                &thread.thread_id,
+                &typed,
+                files,
+                local,
+                outgoing::cap(cli),
+            )
             .await
-            .map(super::cli_attachments::Prompt::joined)
-            .map_err(ProductSurfaceError::internal_from)
+            .map_err(ProductSurfaceError::internal_from)?
+        };
+        let shown = super::cli_attachments::join_tail(prompt.text.clone(), &prompt.tail);
+        if !prompt.text.contains("[@") {
+            return Ok((shown, None));
+        }
+        let caller = ProductSurfaceCaller::new(
+            scope.tenant_id.clone(),
+            scope.user_id.clone(),
+            scope.agent_id.clone(),
+            scope.project_id.clone(),
+        );
+        let out = Outgoing {
+            caller: &caller,
+            scope,
+            id: &thread.thread_id,
+            roots,
+            handoff: None,
+            // `owned` established the sender owns the thread.
+            owner: true,
+        };
+        let prepared = self.finish_message(&out, prompt, cli).await;
+        Ok((shown, Some(prepared)))
     }
 
     async fn owned(
@@ -667,22 +704,22 @@ impl OrchestratedProductSurface {
             }
             ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID => {
                 let mut req: OrchestratorQueueMutationRequest = decode(input)?;
-                // Files of a queued message land now (ownership first), and
-                // the queued text names them, as a CLI send's prompt does.
-                let mut landed: Option<String> = None;
-                if !req.attachments.is_empty() && matches!(req.action.as_str(), "add" | "edit") {
+                // A queued message is made ready now, as a send makes one:
+                // its files land and the shown text names them, and the
+                // text it goes out as has its @-mentions expanded inside
+                // the folders the sender grants (`prepared`).
+                let mut written: Option<(String, Option<String>)> = None;
+                if matches!(req.action.as_str(), "add" | "edit") {
                     let thread = match self.owned(&req.thread_id, scope).await {
                         Ok(thread) => thread,
                         Err(error) => return answer(Err(error)).map(Some),
                     };
                     let attachments = std::mem::take(&mut req.attachments);
-                    landed = Some(
-                        self.queued_with_files(
-                            &thread.thread_id,
-                            req.text.as_deref().unwrap_or(""),
-                            attachments,
-                        )
-                        .await?,
+                    let roots = std::mem::take(&mut req.mention_roots);
+                    let typed = super::mentions::defuse_markers(req.text.as_deref().unwrap_or(""));
+                    written = Some(
+                        self.queued_message(&thread, scope, typed, attachments, &roots)
+                            .await?,
                     );
                 }
                 answer(
@@ -692,16 +729,17 @@ impl OrchestratedProductSurface {
                         let item = || -> Result<QueueItemId, OrchestratorError> {
                             QueueItemId::new(req.item_id.clone().unwrap_or_default())
                         };
-                        // A pasted context opener is defused, so a queued
-                        // message never reads as already expanded
-                        // (`QueuedMentions`).
-                        let text = super::mentions::defuse_markers(
-                            landed.as_deref().or(req.text.as_deref()).unwrap_or(""),
-                        );
-                        let text = text.as_str();
+                        let (text, prepared) = match &written {
+                            Some((text, prepared)) => (text.as_str(), prepared.as_deref()),
+                            None => ("", None),
+                        };
                         match req.action.as_str() {
-                            "add" => engine.queue_add(id, text, Author::User).await,
-                            "edit" => engine.queue_edit(id, &item()?, text).await,
+                            "add" => {
+                                engine
+                                    .queue_add_prepared(id, text, prepared, Author::User)
+                                    .await
+                            }
+                            "edit" => engine.queue_edit(id, &item()?, text, prepared).await,
                             "promote" => {
                                 engine
                                     .queue_promote(
@@ -1005,7 +1043,7 @@ impl ProductSurface for OrchestratedProductSurface {
                     // `expand` to drop.
                     if let Some(content) = body.content.as_mut()
                         && (content.contains(MENTION_CONTEXT_LABEL)
-                            || content.contains(CARRIED_CONTEXT_LABEL))
+                            || CARRIED_CONTEXT_ENDS.iter().any(|end| content.contains(end)))
                     {
                         let typed_len = strip_mention_context(content).len();
                         // safety: a prefix `strip_mention_context` returned ends on a char boundary
@@ -1070,6 +1108,13 @@ impl ProductSurface for OrchestratedProductSurface {
                     };
                     // Files resolve first, so @-mention context is sized with
                     // room for their lines; then the handoff goes in front.
+                    // What the runtime's cap leaves once the handoff is in
+                    // front: the files' window text is sized to it.
+                    let room = |cli: bool| {
+                        outgoing::cap(cli).saturating_sub(
+                            handoff.as_ref().map_or(0, |c| c.len() + HANDOFF_SEP.len()),
+                        )
+                    };
                     let outgoing = Outgoing {
                         caller: &caller,
                         scope: &scope,
@@ -1093,6 +1138,7 @@ impl ProductSurface for OrchestratedProductSurface {
                                 &prompt.text,
                                 files,
                                 local,
+                                room(true),
                             )
                             .await
                             .map_err(ProductSurfaceError::internal_from)?;
@@ -1128,7 +1174,7 @@ impl ProductSurface for OrchestratedProductSurface {
                             &id,
                             &mut body,
                             local,
-                            MENTION_LOOP_LIMIT,
+                            room(false),
                         )
                         .await
                         .map_err(ProductSurfaceError::internal_from)?;

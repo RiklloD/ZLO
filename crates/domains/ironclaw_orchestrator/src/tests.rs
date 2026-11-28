@@ -311,6 +311,8 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
         .status
 }
 
+/// Also: an item queued with the text it goes out as (prepared by the host)
+/// is delivered as that, while the queue keeps showing what was typed.
 #[tokio::test]
 async fn queue_drains_only_when_idle_and_unheld() {
     let h = harness().await;
@@ -322,10 +324,12 @@ async fn queue_drains_only_when_idle_and_unheld() {
         .await
         .unwrap();
     h.engine.queue_add(&a, "first", Author::User).await.unwrap();
-    h.engine
-        .queue_add(&a, "second", Author::User)
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "second", Some("second, prepared"), Author::User)
         .await
         .unwrap();
+    assert_eq!(view["items"][1]["text"], "second", "{view}");
 
     h.engine.tick().await;
     assert!(h.rt.starts_on(&a).is_empty(), "busy thread must not drain");
@@ -343,7 +347,7 @@ async fn queue_drains_only_when_idle_and_unheld() {
     h.engine.tick().await;
     assert_eq!(
         h.rt.starts_on(&a),
-        vec!["first".to_string(), "second".to_string()]
+        vec!["first".to_string(), "second, prepared".to_string()]
     );
 }
 

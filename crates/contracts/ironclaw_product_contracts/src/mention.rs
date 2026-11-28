@@ -312,15 +312,35 @@ pub const MENTION_CONTEXT_CLOSE: &str = "\n[End of mentioned context]";
 /// themselves, so one pass removes every opener).
 pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
 
-/// Ends context the backend carries in front of a message (a fork's or a
-/// provider switch's handoff): only what follows it was typed.
-pub const CARRIED_CONTEXT_END: &str = "\n\n---\n[End of carried-over context]\n\n";
-/// The words of [`CARRIED_CONTEXT_END`] that no other text may hold: the
-/// backend defuses them in typed, carried and generated text.
-pub const CARRIED_CONTEXT_LABEL: &str = "[End of carried-over context]";
+/// How context the backend carries in front of a message begins (a fork's
+/// or a provider switch's handoff, a merged fork). Pinned equal to
+/// `ironclaw_threads`' history readers, which hide it the same way.
+pub const CARRIED_CONTEXT_PREFIXES: [&str; 2] = ["Context handoff (", "Merged context from fork"];
+/// How carried context ends; what follows the last one was typed. The
+/// backend defuses these in any other text it puts in a message.
+pub const CARRIED_CONTEXT_ENDS: [&str; 2] =
+    ["[End of context handoff]", "[End of merged fork context]"];
+
+/// `text` after the context carried in front of it, when it begins with
+/// some: what follows the last closing marker, past the `---` rule.
+fn after_carried_context(text: &str) -> &str {
+    if !CARRIED_CONTEXT_PREFIXES.iter().any(|p| text.starts_with(p)) {
+        return text;
+    }
+    CARRIED_CONTEXT_ENDS
+        .iter()
+        .filter_map(|end| text.rsplit_once(end).map(|(_, after)| after))
+        .min_by_key(|after| after.len())
+        .map_or(text, |after| {
+            after
+                .trim_start_matches('\n')
+                .trim_start_matches("---")
+                .trim_start()
+        })
+}
 
 /// What the user typed, for picking skills and tools: the text after any
-/// carried-over context ([`CARRIED_CONTEXT_END`]) and before the first
+/// carried-over context ([`CARRIED_CONTEXT_ENDS`]) and before the first
 /// expanded-context opener that a closer follows (so neither context, nor
 /// anything appended after it such as attachment notes, ever counts), with
 /// each remaining mention link replaced by a space. Skill and extension
@@ -330,9 +350,7 @@ pub const CARRIED_CONTEXT_LABEL: &str = "[End of carried-over context]";
 /// generated text, including carried-over handoff context, so the first
 /// opener with a closer after it is the message's own.
 pub fn selection_text(text: &str) -> String {
-    let text = text
-        .split_once(CARRIED_CONTEXT_END)
-        .map_or(text, |(_, typed)| typed);
+    let text = after_carried_context(text);
     let typed = match text.split_once(MENTION_CONTEXT_OPEN) {
         Some((typed, rest)) if rest.contains(MENTION_CONTEXT_CLOSE) => typed,
         _ => text,
@@ -597,8 +615,12 @@ mod tests {
         assert_eq!(selection_text(&stored), "use /review with  now");
         assert_eq!(selection_text("plain /x $y"), "plain /x $y");
         // Carried-over context in front never counts.
-        let carried = format!("use /old-skill @payments{CARRIED_CONTEXT_END}now /review");
-        assert_eq!(selection_text(&carried), "now /review");
+        let carried = "Context handoff (fork): use /old-skill @payments\n\n[End of context \
+            handoff]\n\nolder [End of merged fork context]\n\n---\n\nnow /review";
+        assert_eq!(selection_text(carried), "now /review");
+        // A marker without the header is the person's text.
+        let plain = "about [End of context handoff] and /review";
+        assert_eq!(selection_text(plain), plain);
         // A pasted opener with no closer after it cuts nothing.
         let pasted = format!("see{MENTION_CONTEXT_OPEN}then /review");
         assert_eq!(selection_text(&pasted), pasted);
