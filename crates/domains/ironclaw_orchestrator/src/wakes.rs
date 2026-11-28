@@ -43,7 +43,10 @@ pub(crate) enum Ack {
 
 #[derive(Default)]
 pub(crate) struct AckLedger {
-    owed: Mutex<Vec<Ack>>,
+    /// Owed writes by entry id; an entry stays (and so stays visible to
+    /// `holds_*` and `owed_result`) until its write succeeded.
+    owed: Mutex<Vec<(u64, Ack)>>,
+    next: std::sync::atomic::AtomicU64,
     /// Threads running a turn whose running state could not be saved: busy
     /// until that run ends or its state is saved (keyed by run id).
     reserved: Mutex<std::collections::HashMap<ThreadId, Option<String>>>,
@@ -51,20 +54,30 @@ pub(crate) struct AckLedger {
 
 impl AckLedger {
     pub(crate) fn push(&self, ack: Ack) {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Ok(mut owed) = self.owed.lock() {
-            owed.push(ack);
+            owed.push((id, ack));
         }
     }
 
-    fn take(&self) -> Vec<Ack> {
+    /// Every owed entry, still held while it is retried.
+    fn snapshot(&self) -> Vec<(u64, Ack)> {
         self.owed
             .lock()
-            .map(|mut owed| std::mem::take(&mut *owed))
+            .map(|owed| owed.clone())
             .unwrap_or_default() // silent-ok: a poisoned ledger only loses retries
     }
 
+    fn settled(&self, id: u64) {
+        if let Ok(mut owed) = self.owed.lock() {
+            owed.retain(|(entry, _)| *entry != id);
+        }
+    }
+
     fn any(&self, f: impl Fn(&Ack) -> bool) -> bool {
-        self.owed.lock().is_ok_and(|owed| owed.iter().any(f))
+        self.owed
+            .lock()
+            .is_ok_and(|owed| owed.iter().any(|(_, a)| f(a)))
     }
 
     pub(crate) fn holds_task(&self, id: &TaskId) -> bool {
@@ -74,7 +87,7 @@ impl AckLedger {
     /// The result text owed as delivered for task `id`, if any.
     pub(crate) fn owed_result(&self, id: &TaskId) -> Option<Option<String>> {
         let owed = self.owed.lock().ok()?;
-        owed.iter().find_map(|a| match a {
+        owed.iter().find_map(|(_, a)| match a {
             Ack::Results(tasks) => tasks
                 .iter()
                 .find(|(t, _, _)| t == id)
@@ -125,10 +138,10 @@ impl Engine {
 
     /// Tick step: retry every owed acknowledgement.
     pub(crate) async fn retry_acks(&self) -> Result<()> {
-        for ack in self.acks.take() {
-            if let Err(error) = self.write_ack(&ack).await {
-                tracing::debug!(%error, "acknowledgement still not written");
-                self.acks.push(ack);
+        for (id, ack) in self.acks.snapshot() {
+            match self.write_ack(&ack).await {
+                Ok(()) => self.acks.settled(id),
+                Err(error) => tracing::debug!(%error, "acknowledgement still not written"),
             }
         }
         Ok(())
@@ -194,11 +207,13 @@ impl Engine {
             *map.entry(task.id.clone()).or_insert(now)
         };
         let child_running = match &task.child_thread {
-            Some(child) => self
-                .store
-                .thread(child)
-                .await?
-                .is_some_and(|t| t.is_running()),
+            Some(child) => {
+                self.store
+                    .thread(child)
+                    .await?
+                    .is_some_and(|t| t.is_running())
+                    || self.acks.holds_running(child)
+            }
             None => false,
         };
         if !child_running || now - first > CANCEL_GRACE_MS {

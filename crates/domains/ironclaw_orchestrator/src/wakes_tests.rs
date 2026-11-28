@@ -104,7 +104,7 @@ async fn usage_limited(h: &crate::tests::Harness, name: &str) -> ThreadId {
 async fn a_continuation_is_claimed_before_it_starts_and_released_when_it_does_not() {
     let h = harness().await;
     let t = usage_limited(&h, "t").await;
-    break_writes(&h, "orch_recoveries", "NEW.status = 'fired'").await;
+    break_writes(&h, "orch_recoveries", "NEW.status = 'firing'").await;
     h.engine.tick().await;
     assert!(h.rt.starts_on(&t).is_empty(), "never started unmarked");
     heal(&h).await;
@@ -334,4 +334,91 @@ fn a_busy_reservation_is_released_only_by_its_own_run() {
     assert!(ledger.holds_running(&t), "an older run's end keeps it");
     ledger.release_running(&t, Some("r2"));
     assert!(!ledger.holds_running(&t));
+}
+
+/// Boot settles a continuation left `firing`: fired when its thread
+/// recorded a turn start after the claim, armed again (attempt returned)
+/// when the process ended before the turn started.
+#[tokio::test]
+async fn boot_settles_firing_continuations_by_whether_a_turn_started() {
+    let h = harness().await;
+    let started = usage_limited(&h, "started").await;
+    break_writes(&h, "orch_recoveries", "NEW.status = 'fired'").await;
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&started).len(), 1);
+    heal(&h).await;
+    let never = usage_limited(&h, "never").await;
+    h.db.connect()
+        .unwrap()
+        .execute(
+            "UPDATE orch_recoveries SET status = 'firing', attempts = 1, fired_at = 1 \
+             WHERE thread_id = 'never'", // safety: one test-only statement
+            (),
+        )
+        .await
+        .unwrap();
+    let reborn = crate::tests::open_engine(&h.db).await;
+    reborn.register_runtime(h.rt.clone());
+    reborn.tick().await;
+    let row = |t: ThreadId| {
+        let engine = reborn.clone();
+        async move { engine.store().recoveries_for(&t).await.unwrap().remove(0) }
+    };
+    assert_eq!(row(started).await.status, RecoveryStatus::Fired);
+    // Armed again at boot, so the same tick resumed it: one attempt.
+    let never_row = row(never.clone()).await;
+    assert_eq!(h.rt.starts_on(&never).len(), 1, "{never_row:?}");
+    assert_eq!(never_row.status, RecoveryStatus::Fired);
+    assert_eq!(never_row.attempts, 1, "{never_row:?}");
+}
+
+/// A steer requeued because its run never read it keeps its queue row: a
+/// later claim of that row is not "taken" by the old steer at boot.
+#[tokio::test]
+async fn boot_never_counts_an_old_requeued_steer_as_this_claims() {
+    let h = crate::tests::harness_with(crate::tests::FakeRuntime {
+        reads: true,
+        ..Default::default()
+    })
+    .await;
+    let a = running(&h, "a").await;
+    h.engine.user_turn(&a, "steer it").await.unwrap();
+    finish(&h.engine, &a.thread_id, TurnOutcome::completed(None)).await;
+    let rows = h.engine.store().queue(&a.thread_id, false).await.unwrap();
+    let row = rows.iter().find(|r| r.text == "steer it").unwrap();
+    assert_eq!(row.status, QueueStatus::Pending, "requeued: {rows:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    // The next drain claimed it, then the backend exited.
+    assert!(h.engine.store().queue_claim(&row.id, "c1").await.unwrap());
+    let reborn = crate::tests::open_engine(&h.db).await;
+    reborn.register_runtime(h.rt.clone());
+    reborn.tick().await;
+    assert!(
+        h.rt.starts_on(&a.thread_id)
+            .iter()
+            .any(|t| t.contains("steer it")),
+        "run, not dropped: {:?}",
+        h.rt.starts_on(&a.thread_id)
+    );
+}
+
+/// Cancelling a child whose running state could not be saved stops its
+/// run instead of finalizing it as idle.
+#[tokio::test]
+async fn cancelling_a_child_with_a_reserved_run_stops_it() {
+    let h = harness().await;
+    break_writes(&h, "orch_threads", "NEW.turn_state = 'running'").await;
+    let (id, child) = delegate_from(&h, "p", "work").await;
+    heal(&h).await;
+    h.engine
+        .cancel_task(&crate::tests::ctx("p"), &id, "stop")
+        .await
+        .unwrap();
+    assert!(h.rt.cancelled.lock().unwrap().contains(&child));
+    let task = h.engine.store().task(&id).await.unwrap().unwrap();
+    assert_ne!(
+        task.status,
+        TaskStatus::Cancelled,
+        "waits for the run's end"
+    );
 }

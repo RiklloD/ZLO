@@ -745,6 +745,7 @@ impl Engine {
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
         self.skip_link_parent_results().await?;
+        self.settle_firing_continuations().await?;
         // Live work another engine instance left behind was cut by its exit.
         for work in self.store.live_work().await? {
             if work.instance_id == self.instance_id {

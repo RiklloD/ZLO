@@ -640,9 +640,12 @@ impl Store {
             // was delivered: never queued again.
             let taken = self
                 .row(
-                    "SELECT 1 FROM orch_steers WHERE queue_id = ?1 \
-                     AND state IN ('pending','read','dropped','requeued','unconfirmed') LIMIT 1",
-                    vec![s(item.id.as_str())],
+                    "SELECT 1 FROM orch_steers WHERE queue_id = ?1 AND sent_at >= ?2 \
+                     AND state IN ('pending','read','dropped','unconfirmed') LIMIT 1",
+                    vec![
+                        s(item.id.as_str()),
+                        item.claimed_at.unwrap_or(i64::MAX).into(),
+                    ],
                     |_| Ok(()),
                 )
                 .await?

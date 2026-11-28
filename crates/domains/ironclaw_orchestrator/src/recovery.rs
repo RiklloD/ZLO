@@ -284,10 +284,10 @@ impl Engine {
         Ok(None)
     }
 
-    /// Start recovery `r`'s continuation turn. The recovery is marked fired
-    /// first (its one attempt, so a write after the turn started can never
-    /// fire it twice or land on a later attempt) and back to armed when no
-    /// turn started. `true` once the turn started.
+    /// Start recovery `r`'s continuation turn. The recovery is claimed
+    /// (`firing`, its one attempt) before the runtime is called, so it can
+    /// never start twice; `fired` once the turn started, back to `armed`
+    /// (attempt returned) when it did not. `true` once the turn started.
     async fn fire_continuation(&self, r: &RecoveryRecord) -> Result<bool> {
         // Cheap checks first: a busy thread costs no writes.
         let idle = self
@@ -298,10 +298,7 @@ impl Engine {
         if !idle
             || self.acks.holds_running(&r.thread_id)
             || self.store.hold(&r.thread_id).await?.is_some()
-            || !self
-                .store
-                .settle_recovery(&r.id, RecoveryStatus::Fired, None)
-                .await?
+            || !self.move_recovery(&r.id, RecoveryMove::Claim).await?
         {
             return Ok(false);
         }
@@ -313,23 +310,67 @@ impl Engine {
                 true,
             )
             .await;
-        if !matches!(started, Ok(true))
-            && let Err(error) = self.unfire_recovery(&r.id).await
-        {
-            tracing::warn!(%error, recovery = %r.id, "continuation did not start and was not re-armed");
+        let after = if matches!(started, Ok(true)) {
+            RecoveryMove::Started
+        } else {
+            RecoveryMove::Release
+        };
+        // A failed write leaves it `firing`: never fired again here, and
+        // boot settles it by whether a turn started.
+        if let Err(error) = self.move_recovery(&r.id, after).await {
+            tracing::warn!(%error, recovery = %r.id, "continuation state not saved; boot settles it");
         }
         started
     }
 
-    /// Undo [`Self::fire_continuation`]'s mark: armed again, attempt returned.
-    async fn unfire_recovery(&self, id: &RecoveryId) -> Result<()> {
-        self.store
-            .exec(
+    async fn move_recovery(&self, id: &RecoveryId, step: RecoveryMove) -> Result<bool> {
+        let sql = match step {
+            RecoveryMove::Claim => {
+                "UPDATE orch_recoveries SET status = 'firing', attempts = attempts + 1, \
+                 fired_at = ?2 WHERE id = ?1 AND status = 'armed'"
+            }
+            RecoveryMove::Started => {
+                "UPDATE orch_recoveries SET status = 'fired' WHERE id = ?1 AND status = 'firing'"
+            }
+            RecoveryMove::Release => {
                 "UPDATE orch_recoveries SET status = 'armed', fired_at = NULL, \
-                 attempts = MAX(attempts - 1, 0) WHERE id = ?1 AND status = 'fired'",
-                vec![crate::store::s(id.as_str())],
-            )
-            .await?;
-        Ok(())
+                 attempts = MAX(attempts - 1, 0) WHERE id = ?1 AND status = 'firing'"
+            }
+        };
+        let mut params = vec![crate::store::s(id.as_str())];
+        if matches!(step, RecoveryMove::Claim) {
+            params.push(now_ms().into());
+        }
+        let n = self.store.exec(sql, params).await?;
+        Ok(n > 0)
     }
+
+    /// Boot: a continuation left `firing` is `fired` when its thread
+    /// recorded a turn start at or after the claim, else armed again.
+    pub(crate) async fn settle_firing_continuations(&self) -> Result<()> {
+        self.store
+            .tx(vec![
+                (
+                    "UPDATE orch_recoveries SET status = 'fired' WHERE status = 'firing' \
+                     AND fired_at <= COALESCE((SELECT t.turn_started_at FROM orch_threads t \
+                     WHERE t.thread_id = orch_recoveries.thread_id), 0)"
+                        .to_string(),
+                    vec![],
+                ),
+                (
+                    "UPDATE orch_recoveries SET status = 'armed', fired_at = NULL, \
+                     attempts = MAX(attempts - 1, 0) WHERE status = 'firing'"
+                        .to_string(),
+                    vec![],
+                ),
+            ])
+            .await
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RecoveryMove {
+    Claim,
+    Started,
+    Release,
 }
