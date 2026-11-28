@@ -459,7 +459,13 @@ fn only_well_formed_generations_are_followed() {
     }
     let home = tempfile::tempdir().unwrap();
     let plugin_dir = home.path().join(PLUGIN_DIR);
-    std::fs::create_dir_all(&plugin_dir).unwrap();
+    Paths::new(home.path()).ensure_tree().unwrap();
+    // Through the real reader: the tree is trusted, the content is not.
+    std::fs::write(plugin_dir.join(CURRENT_FILE), "engine-ok").unwrap();
+    assert_eq!(
+        Paths::new(home.path()).current_generation().as_deref(),
+        Some("engine-ok")
+    );
     std::fs::write(plugin_dir.join(CURRENT_FILE), "../../outside").unwrap();
     assert!(Paths::new(home.path()).current_generation().is_none());
     assert!(installed_engine(home.path()).is_none());

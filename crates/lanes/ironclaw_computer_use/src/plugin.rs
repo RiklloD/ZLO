@@ -349,9 +349,10 @@ fn open_no_follow(path: &Path) -> Option<std::fs::File> {
         .ok() // silent-ok: missing or a link both read as "no current"
 }
 
+/// The plugin installs on macOS only: elsewhere nothing is ever read.
 #[cfg(not(unix))]
-fn open_no_follow(path: &Path) -> Option<std::fs::File> {
-    std::fs::File::open(path).ok() // silent-ok: missing reads as "no current"
+fn open_no_follow(_path: &Path) -> Option<std::fs::File> {
+    None
 }
 
 /// A generation is `<tag>-<id>`: letters, digits, `.`, `_`, `-`; never
