@@ -11,8 +11,8 @@
 //! - `zlo-updater-<pid>` — each running backend's own binary, kept when it
 //!   started (a hard link, else a copy): the detached job runs from it, so
 //!   replacing the installed binary or app never touches it.
-//! - `build/` + `build.owner` — the worktree builds run in, and the proof
-//!   the updater made it.
+//! - `build-trees/` — the worktrees builds run in (`tree-<random>`), and
+//!   `current.json` naming the one in use with its ownership token.
 //!
 //! Plain files beside the other host files the binary keeps in the Reborn
 //! home (the WebUI token, the onboarding marker): they must be readable by
@@ -83,9 +83,10 @@ impl UpdatePaths {
         self.dir.join("staged.json")
     }
 
-    /// The worktree update jobs build in (`git::Checkout::build_tree`).
+    /// The folder the worktrees update jobs build in live in
+    /// (`git::Checkout::build_tree`).
     pub(crate) fn build_dir(&self) -> PathBuf {
-        self.dir.join("build")
+        self.dir.join("build-trees")
     }
 
     /// The folder a download job leaves its build in.

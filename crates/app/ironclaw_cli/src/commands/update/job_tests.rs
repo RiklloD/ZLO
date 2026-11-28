@@ -550,9 +550,14 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
     let host = RecordingHost::default();
     let done = download(&host);
     assert_eq!(done.state, UpdateRunState::Succeeded, "{:?}", done.message);
-    assert_eq!(*host.built_in.borrow(), vec![paths.build_dir()]);
+    let tree = host.built_in.borrow()[0].clone();
     assert_eq!(
-        super::super::git::tests::sh(&paths.build_dir(), &["rev-parse", "HEAD"]),
+        tree.parent(),
+        Some(paths.build_dir().as_path()),
+        "a tree of the updater's own, never the checkout"
+    );
+    assert_eq!(
+        super::super::git::tests::sh(&tree, &["rev-parse", "HEAD"]),
         tip
     );
     // An edit in the checkout while building never reaches the build.
@@ -564,14 +569,14 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
     let done = download(&editing);
     assert_eq!(done.state, UpdateRunState::Succeeded, "{:?}", done.message);
     assert_eq!(
-        std::fs::read_to_string(paths.build_dir().join("README")).expect("read"),
+        std::fs::read_to_string(tree.join("README")).expect("read"),
         "one\n"
     );
     super::super::git::tests::sh(&r.checkout, &["checkout", "--", "README"]);
     // The build tree itself changed under the build: not recorded.
     records::clear_staged(&paths).expect("clear");
     let tampering = RecordingHost {
-        tamper: Some(paths.build_dir().join("README")),
+        tamper: Some(tree.join("README")),
         ..Default::default()
     };
     let refused = download(&tampering);

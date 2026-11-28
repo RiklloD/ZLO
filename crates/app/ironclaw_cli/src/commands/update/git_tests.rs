@@ -69,59 +69,68 @@ pub(crate) fn repos() -> Repos {
     }
 }
 
+/// The current build tree, as `current.json` names it.
+fn current_tree(home: &Path) -> PathBuf {
+    let bytes = std::fs::read(home.join("current.json")).expect("current.json");
+    let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+    PathBuf::from(value["path"].as_str().expect("path"))
+}
+
 #[test]
-fn a_build_tree_left_by_another_clone_is_made_again_from_this_one() {
+fn build_trees_are_the_updaters_own_reused_and_cleaned() {
     let r = repos();
-    // An old clone (the checkout before it was cloned again) left the
-    // build tree; it never sees what the new checkout fetches.
-    let old = r._root.path().join("old-clone");
-    let origin = r._root.path().join("origin.git");
-    sh(
-        r._root.path(),
-        &[
-            "clone",
-            "-q",
-            origin.to_str().expect("utf8"),
-            old.to_str().expect("utf8"),
-        ],
-    );
-    let tree = r._root.path().join("build");
-    let head = sh(&old, &["rev-parse", "HEAD"]);
-    Checkout::open(&old)
-        .expect("old")
-        .build_tree(&tree, &head)
-        .expect("old tree");
-    let tip = push_upstream(&r, &["New"]);
     let checkout = Checkout::open(&r.checkout).expect("checkout");
-    let tracking = checkout.tracking(None).expect("tracking");
-    checkout.fetch(&tracking).expect("fetch");
-    let built = checkout.build_tree(&tree, &tip).expect("made again");
-    assert_eq!(built.head().expect("head"), tip);
-    assert_eq!(
-        built.common_dir().expect("common"),
-        checkout.common_dir().expect("common"),
-        "a tree of this checkout now"
+    let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
+    let home = r._root.path().join("build-trees");
+    let first = checkout.build_tree(&home, &head).expect("made");
+    let tree = first.path().to_path_buf();
+    assert_eq!(tree.parent(), Some(home.as_path()));
+    assert_eq!(current_tree(&home), tree);
+    // Stray files go, even ignored ones that would steer a build; the
+    // build output it keeps stays; the same tree is used again.
+    std::fs::create_dir_all(tree.join(".cargo")).expect("dir");
+    std::fs::write(tree.join(".cargo/config"), "[build]\n").expect("config");
+    std::fs::create_dir_all(tree.join("target/release")).expect("target");
+    std::fs::write(tree.join("target/release/zlo"), "bin").expect("bin");
+    let again = checkout.build_tree(&home, &head).expect("reused");
+    assert_eq!(again.path(), tree.as_path());
+    assert!(!tree.join(".cargo/config").exists(), "a stray config goes");
+    assert!(
+        tree.join("target/release/zlo").exists(),
+        "build output stays"
     );
 }
 
 #[test]
-fn the_build_tree_never_touches_what_it_did_not_make() {
+fn nothing_the_updater_cannot_prove_it_made_is_touched() {
     let r = repos();
     let checkout = Checkout::open(&r.checkout).expect("checkout");
     let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
-    let tree = r._root.path().join("build");
-    let next = r._root.path().join("build-2");
-    // Whatever stands at the path, the build moves on and leaves it be.
-    let builds_elsewhere = |what: &str| {
-        let built = checkout.build_tree(&tree, &head).expect(what);
-        assert_eq!(
-            built.path(),
-            next.as_path(),
-            "{what}: the next path, not this one"
-        );
-    };
+    let home = r._root.path().join("build-trees");
+    let made = checkout
+        .build_tree(&home, &head)
+        .expect("made")
+        .path()
+        .to_path_buf();
 
-    // A link to someone's worktree of the same repository.
+    // Its tree removed with git and a worktree made by hand at the very
+    // same path (git may even write the same `.git` link): the record no
+    // longer proves it, so it is left be and a new tree is made.
+    let shown = made.to_str().expect("utf8");
+    sh(&r.checkout, &["worktree", "remove", "--force", shown]);
+    sh(&r.checkout, &["worktree", "add", "-q", shown, "HEAD"]);
+    std::fs::write(made.join("README"), "hand edit\n").expect("edit");
+    std::fs::write(made.join("notes.local"), "mine\n").expect("notes");
+    let next = checkout.build_tree(&home, &head).expect("a new one");
+    assert_ne!(next.path(), made.as_path());
+    assert_eq!(
+        std::fs::read_to_string(made.join("README")).expect("read"),
+        "hand edit\n"
+    );
+    assert!(made.join("notes.local").exists());
+
+    // A record pointed at someone's worktree elsewhere (or a link to it):
+    // never touched.
     let mine = r._root.path().join("my-work");
     sh(
         &r.checkout,
@@ -134,90 +143,21 @@ fn the_build_tree_never_touches_what_it_did_not_make() {
         ],
     );
     std::fs::write(mine.join("README"), "my edit\n").expect("edit");
-    std::fs::write(mine.join("notes.txt"), "mine\n").expect("notes");
-    std::os::unix::fs::symlink(&mine, &tree).expect("link");
-    builds_elsewhere("a link");
-    assert_eq!(
-        std::fs::read_to_string(mine.join("README")).expect("read"),
-        "my edit\n"
-    );
-    assert!(mine.join("notes.txt").exists());
-    std::fs::remove_file(&tree).expect("unlink");
+    let link = home.join("tree-linked");
+    std::os::unix::fs::symlink(&mine, &link).expect("link");
+    for path in [&mine, &link] {
+        let forged = serde_json::json!({ "path": path, "token": "anything" });
+        std::fs::write(home.join("current.json"), forged.to_string()).expect("forge");
+        let built = checkout.build_tree(&home, &head).expect("a new one");
+        assert_ne!(built.path(), path.as_path());
+        assert_eq!(
+            std::fs::read_to_string(mine.join("README")).expect("read"),
+            "my edit\n"
+        );
+    }
 
-    // A folder with other things in it.
-    std::fs::create_dir_all(&tree).expect("dir");
-    std::fs::write(tree.join("keep.txt"), "x").expect("file");
-    builds_elsewhere("someone's folder");
-    assert!(tree.join("keep.txt").exists());
-    std::fs::remove_dir_all(&tree).expect("rm");
-
-    // The updater's own tree, removed with git and a worktree made by
-    // hand at the same path (git may write the very same `.git` link):
-    // the old record does not make it the updater's.
-    let built = checkout.build_tree(&tree, &head).expect("made");
-    assert_eq!(built.path(), tree.as_path());
-    sh(
-        &r.checkout,
-        &[
-            "worktree",
-            "remove",
-            "--force",
-            tree.to_str().expect("utf8"),
-        ],
-    );
-    sh(
-        &r.checkout,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            tree.to_str().expect("utf8"),
-            "HEAD",
-        ],
-    );
-    std::fs::write(tree.join("README"), "hand edit\n").expect("edit");
-    std::fs::write(tree.join("ignored.local"), "mine\n").expect("notes");
-    builds_elsewhere("a worktree made by hand");
-    assert_eq!(
-        std::fs::read_to_string(tree.join("README")).expect("read"),
-        "hand edit\n"
-    );
-    assert!(tree.join("ignored.local").exists());
-    sh(
-        &r.checkout,
-        &[
-            "worktree",
-            "remove",
-            "--force",
-            tree.to_str().expect("utf8"),
-        ],
-    );
-
-    // Its own tree: stray files go, even ignored ones that would steer
-    // a build; the build output it keeps stays.
-    let built = checkout.build_tree(&tree, &head).expect("made");
-    assert_eq!(built.path(), tree.as_path());
-    std::fs::create_dir_all(tree.join(".cargo")).expect("dir");
-    std::fs::write(tree.join(".cargo/config"), "[build]\n").expect("config");
-    std::fs::create_dir_all(tree.join("target/release")).expect("target");
-    std::fs::write(tree.join("target/release/zlo"), "bin").expect("bin");
-    let reused = checkout.build_tree(&tree, &head).expect("reused");
-    assert_eq!(reused.path(), tree.as_path());
-    assert!(!tree.join(".cargo/config").exists(), "a stray config goes");
-    assert!(
-        tree.join("target/release/zlo").exists(),
-        "build output stays"
-    );
-}
-
-#[test]
-fn a_fallback_tree_leaves_other_worktrees_and_strange_records_alone() {
-    let r = repos();
-    let checkout = Checkout::open(&r.checkout).expect("checkout");
-    let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
-    let tree = r._root.path().join("build");
-    // Someone's worktree, its folder on a drive that is not mounted:
-    // its registration must survive (no repository-wide prune).
+    // Someone's unmounted worktree keeps its registration: there is no
+    // repository-wide prune, and new trees never take over a path.
     let away = r._root.path().join("away");
     sh(
         &r.checkout,
@@ -230,20 +170,8 @@ fn a_fallback_tree_leaves_other_worktrees_and_strange_records_alone() {
         ],
     );
     std::fs::remove_dir_all(&away).expect("unmount");
-    // `build` is someone's folder; `build-2.owner` a folder nobody
-    // explained; `build-3.owner` a note that is no record of ours.
-    std::fs::create_dir_all(&tree).expect("dir");
-    std::fs::write(tree.join("keep.txt"), "x").expect("file");
-    let slot = |n: u32| r._root.path().join(format!("build-{n}"));
-    std::fs::create_dir_all(slot(2).with_extension("owner")).expect("odd dir");
-    std::fs::write(slot(3).with_extension("owner"), "my notes").expect("note");
-    let built = checkout.build_tree(&tree, &head).expect("builds");
-    assert_eq!(built.path(), slot(4).as_path(), "the first free path");
-    assert!(slot(2).with_extension("owner").is_dir());
-    assert_eq!(
-        std::fs::read_to_string(slot(3).with_extension("owner")).expect("read"),
-        "my notes"
-    );
+    std::fs::remove_file(home.join("current.json")).expect("forget");
+    checkout.build_tree(&home, &head).expect("a new one");
     let registrations = sh(&r.checkout, &["worktree", "list", "--porcelain"]);
     assert!(
         registrations.contains(away.to_str().expect("utf8")),
@@ -252,27 +180,45 @@ fn a_fallback_tree_leaves_other_worktrees_and_strange_records_alone() {
 }
 
 #[test]
-fn a_tree_cut_short_before_its_record_never_blocks_builds() {
+fn a_tree_of_another_clone_is_replaced_by_one_of_this_checkout() {
     let r = repos();
-    let checkout = Checkout::open(&r.checkout).expect("checkout");
-    let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
-    let tree = r._root.path().join("build");
-    // A worktree added but never recorded (an updater stopped in
-    // between, or one from before records).
+    // An old clone (the checkout before it was cloned again) made the
+    // current tree; it never sees what the new checkout fetches.
+    let old = r._root.path().join("old-clone");
+    let origin = r._root.path().join("origin.git");
     sh(
-        &r.checkout,
+        r._root.path(),
         &[
-            "worktree",
-            "add",
+            "clone",
             "-q",
-            "--detach",
-            tree.to_str().expect("utf8"),
-            "HEAD",
+            origin.to_str().expect("utf8"),
+            old.to_str().expect("utf8"),
         ],
     );
-    let built = checkout.build_tree(&tree, &head).expect("still builds");
-    assert_ne!(built.path(), tree.as_path());
-    assert_eq!(built.head().expect("head"), head);
+    let home = r._root.path().join("build-trees");
+    let head = sh(&old, &["rev-parse", "HEAD"]);
+    let old_tree = Checkout::open(&old)
+        .expect("old")
+        .build_tree(&home, &head)
+        .expect("old tree")
+        .path()
+        .to_path_buf();
+    let tip = push_upstream(&r, &["New"]);
+    let checkout = Checkout::open(&r.checkout).expect("checkout");
+    let tracking = checkout.tracking(None).expect("tracking");
+    checkout.fetch(&tracking).expect("fetch");
+    let built = checkout.build_tree(&home, &tip).expect("made again");
+    assert_eq!(built.head().expect("head"), tip);
+    assert_ne!(built.path(), old_tree.as_path());
+    assert_eq!(
+        built.common_dir().expect("common"),
+        checkout.common_dir().expect("common"),
+        "a tree of this checkout now"
+    );
+    assert!(
+        !old_tree.exists(),
+        "the old one, proven the updater's, is gone"
+    );
 }
 
 pub(crate) fn push_upstream(r: &Repos, subjects: &[&str]) -> String {
