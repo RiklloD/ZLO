@@ -351,6 +351,37 @@ async fn queue_drains_only_when_idle_and_unheld() {
     );
 }
 
+/// A claim whose write fails as the statement finishes (here a deferred
+/// foreign key, checked only at commit, standing in for a WAL I/O error) is
+/// an error, never a claimed item: the item stays pending and nothing is
+/// handed out to deliver.
+#[tokio::test]
+async fn a_claim_that_does_not_commit_is_an_error() {
+    let h = harness().await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    let view = h.engine.queue_add(&a, "go", Author::User).await.unwrap();
+    let id = QueueItemId::new(view["queuedId"].as_str().unwrap()).unwrap();
+    for sql in [
+        "PRAGMA foreign_keys = ON",
+        "CREATE TABLE claim_probe_parent (id TEXT PRIMARY KEY)",
+        "CREATE TABLE claim_probe (parent TEXT REFERENCES claim_probe_parent(id) \
+         DEFERRABLE INITIALLY DEFERRED)",
+        "CREATE TRIGGER claim_probe_on_claim AFTER UPDATE OF status ON orch_queue \
+         BEGIN INSERT INTO claim_probe (parent) VALUES ('missing'); END",
+    ] {
+        store.exec(sql, vec![]).await.unwrap();
+    }
+    assert!(store.queue_claim_item(&id, "c1").await.is_err());
+    let item = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(
+        item.status,
+        QueueStatus::Pending,
+        "the claim never committed"
+    );
+}
+
 /// Prepared text goes out only with the text it was made from: an older
 /// backend's edit (text only) sends the edit as written, and an edit saved
 /// between a delivery's read and its claim is the one sent.

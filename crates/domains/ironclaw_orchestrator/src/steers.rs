@@ -379,10 +379,15 @@ impl Store {
                 vec![s(id.as_str()), s(claim), now.into()],
             )
             .await?;
-        match rows.next().await? {
-            Some(row) => Ok(Some(queue_row(&row)?)),
-            None => Ok(None),
-        }
+        let claimed = match rows.next().await? {
+            Some(row) => Some(queue_row(&row)?),
+            None => None,
+        };
+        // Run the statement to its end: a write that fails as it finishes
+        // (a WAL error) surfaces here, before anything is delivered, not
+        // after a claim that never committed.
+        while rows.next().await?.is_some() {}
+        Ok(claimed)
     }
 
     /// Settle the delivery `claim` holds; `false` when the claim is gone
