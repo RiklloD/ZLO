@@ -1809,7 +1809,17 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // context keeps attachment lines after it; +6 in `orchestration.rs`:
         // `mention_roots` on a queue mutation. Grammar and wire only; the
         // queue's preparation is the assistant's.
-        ("ironclaw_product_contracts", 18_070),
+        // 18_070 -> 18_143 (2026-11-28, Computer Use plugin one-click
+        // install): +73 lines in `computer_use.rs`: the plugin status DTO and
+        // enums, the `computer_use.plugin` view/command descriptors, and the
+        // `ComputerUsePluginHost` port (caller `ironclaw_assistant`,
+        // implementor `ironclaw_computer_use`). Download, checksum and
+        // unpack live in the lane; the egress downloader in composition.
+        // 18_143 -> 18_150 (2026-11-28, review of the same change): +7
+        // lines: `busy` and `last_error` on the plugin
+        // status, so install/remove run in the background and the app reads
+        // their outcome instead of waiting on one long request.
+        ("ironclaw_product_contracts", 18_150),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

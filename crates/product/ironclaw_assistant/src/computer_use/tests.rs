@@ -195,6 +195,7 @@ async fn the_surface_serves_the_live_view_frames_and_controls_for_the_caller() {
         Arc::new(NotFoundSurface),
         Some(Arc::clone(&sessions)),
         fixed_readiness(true),
+        FakePlugin::new(),
     );
     let caller = ProductSurfaceCaller::new(
         TenantId::new("t1").unwrap(),
@@ -253,7 +254,12 @@ async fn the_surface_serves_the_live_view_frames_and_controls_for_the_caller() {
     let passthrough = surface.query(caller, query("threads", json!({}))).await;
     assert!(passthrough.is_err(), "other views reach the inner surface");
 
-    let off = wrap_surface::<FakeSessions>(Arc::new(NotFoundSurface), None, fixed_readiness(true));
+    let off = wrap_surface::<FakeSessions>(
+        Arc::new(NotFoundSurface),
+        None,
+        fixed_readiness(true),
+        FakePlugin::new(),
+    );
     let state = off
         .query(
             ProductSurfaceCaller::new(
@@ -298,7 +304,12 @@ fn fixed_readiness(screen_recording: bool) -> Arc<dyn ComputerUseReadinessProbe>
 /// probe runs.
 #[tokio::test]
 async fn readiness_is_the_probes_answer_for_operators_only() {
-    let off = wrap_surface::<FakeSessions>(Arc::new(NotFoundSurface), None, fixed_readiness(false));
+    let off = wrap_surface::<FakeSessions>(
+        Arc::new(NotFoundSurface),
+        None,
+        fixed_readiness(false),
+        FakePlugin::new(),
+    );
     let user = ProductSurfaceCaller::new(
         TenantId::new("t1").unwrap(),
         UserId::new("alice").unwrap(),
@@ -327,6 +338,163 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
             "screen_recording": "missing",
             "ready": false,
         })
+    );
+}
+
+/// Records install/remove; the second install fails like a lost download.
+struct FakePlugin {
+    calls: Mutex<Vec<&'static str>>,
+    installed: Mutex<bool>,
+}
+
+impl FakePlugin {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            calls: Mutex::new(Vec::new()),
+            installed: Mutex::new(false),
+        })
+    }
+
+    fn snapshot(&self) -> ComputerUsePluginStatus {
+        use ironclaw_product_contracts::computer_use::ComputerUsePluginState;
+        let installed = *self.installed.lock().unwrap();
+        ComputerUsePluginStatus {
+            state: if installed {
+                ComputerUsePluginState::Installed
+            } else {
+                ComputerUsePluginState::NotInstalled
+            },
+            active: false,
+            restart_needed: installed,
+            turned_off: false,
+            busy: None,
+            last_error: None,
+            release: "engine-v0".to_string(),
+            source: "https://github.com/example/engine".to_string(),
+        }
+    }
+}
+
+#[async_trait]
+impl ComputerUsePluginHost for FakePlugin {
+    fn status(&self) -> ComputerUsePluginStatus {
+        self.snapshot()
+    }
+
+    async fn install(&self) -> Result<ComputerUsePluginStatus, String> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push("install");
+        if calls.len() > 1 {
+            return Err("Could not download the engine.".to_string());
+        }
+        drop(calls);
+        *self.installed.lock().unwrap() = true;
+        Ok(self.snapshot())
+    }
+
+    async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
+        self.calls.lock().unwrap().push("remove");
+        *self.installed.lock().unwrap() = false;
+        Ok(self.snapshot())
+    }
+}
+
+/// The plugin view and command are operator-only; a non-operator never
+/// reaches the host. A failed action answers `ok: false` with the reason and
+/// the status as it stands.
+#[tokio::test]
+async fn the_plugin_installs_and_removes_for_operators_only() {
+    // safety: `query` here is the ProductSurface view call on a fake plugin host, not a database operation
+    let plugin = FakePlugin::new();
+    let surface = wrap_surface::<FakeSessions>(
+        Arc::new(NotFoundSurface),
+        None,
+        fixed_readiness(true),
+        Arc::clone(&plugin) as Arc<dyn ComputerUsePluginHost>,
+    );
+    let user = ProductSurfaceCaller::new(
+        TenantId::new("t1").unwrap(),
+        UserId::new("alice").unwrap(),
+        None,
+        None,
+    );
+    let operator = user.clone().with_operator_config(true);
+    let view = || ProductSurfaceQueryRequest {
+        view_id: "computer_use.plugin".to_string(),
+        input: json!({}),
+        cursor: None,
+        limit: None,
+    };
+    let command = |action: &str| ProductSurfaceInvokeRequest {
+        operation_id: CapabilityId::new(COMPUTER_USE_PLUGIN_COMMAND_ID).unwrap(),
+        input: json!({"action": action}),
+        activity_id: ironclaw_host_api::ids::ActivityId::new(),
+    };
+
+    assert_eq!(
+        surface
+            .query(user.clone(), view())
+            .await
+            .unwrap_err()
+            .status_code,
+        403
+    );
+    assert_eq!(
+        surface
+            .invoke(user.clone(), command("install"))
+            .await
+            .unwrap_err()
+            .status_code,
+        403
+    );
+    assert!(plugin.calls.lock().unwrap().is_empty());
+
+    let status = surface.query(operator.clone(), view()).await.unwrap();
+    assert_eq!(status.items[0]["state"], "not_installed");
+    assert_eq!(status.items[0]["ok"], true);
+
+    let installed = surface
+        .invoke(operator.clone(), command("install"))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(
+        installed,
+        json!({
+            "state": "installed",
+            "active": false,
+            "restart_needed": true,
+            "turned_off": false,
+            "release": "engine-v0",
+            "source": "https://github.com/example/engine",
+            "ok": true,
+        })
+    );
+
+    let failed = surface
+        .invoke(operator.clone(), command("install"))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(failed["ok"], false);
+    assert_eq!(failed["error"], "Could not download the engine.");
+    assert_eq!(failed["state"], "installed");
+
+    let removed = surface
+        .invoke(operator.clone(), command("remove"))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(removed["state"], "not_installed");
+    assert!(
+        surface
+            .invoke(operator, command("delete-everything"))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        *plugin.calls.lock().unwrap(),
+        ["install", "install", "remove"]
     );
 }
 

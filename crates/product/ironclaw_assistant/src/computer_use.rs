@@ -17,7 +17,10 @@
 //!   (Stop, take over, hand back) behind the WebUI routes;
 //! - the operator-only `computer_use.readiness` view: this host's engine and
 //!   macOS permissions, from the [`ComputerUseReadinessProbe`] port, so a
-//!   client on another computer never checks its own.
+//!   client on another computer never checks its own;
+//! - the operator-only `computer_use.plugin` view and command: the Computer
+//!   Use plugin's one-click install and removal on this host, through the
+//!   [`ComputerUsePluginHost`] port.
 //!
 
 use std::sync::Arc;
@@ -41,11 +44,13 @@ use ironclaw_processes::{
 };
 use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_CAPABILITY_PREFIX, COMPUTER_USE_CONTROL_COMMAND_ID, COMPUTER_USE_FRAME_VIEW,
-    COMPUTER_USE_READINESS_VIEW, COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_SESSION_VIEW,
-    COMPUTER_USE_STATE_VIEW, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseControlRequest,
-    ComputerUseFrameRequest, ComputerUseReadiness, ComputerUseReadinessProbe,
-    ComputerUseReadinessRequest, ComputerUseSession, ComputerUseSessionRequest,
-    ComputerUseSessions, ComputerUseStateRequest, ComputerUseToolSpec,
+    COMPUTER_USE_PLUGIN_COMMAND_ID, COMPUTER_USE_PLUGIN_VIEW, COMPUTER_USE_READINESS_VIEW,
+    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_SESSION_VIEW, COMPUTER_USE_STATE_VIEW,
+    COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseControlRequest, ComputerUseFrameRequest,
+    ComputerUsePluginAction, ComputerUsePluginCommandRequest, ComputerUsePluginHost,
+    ComputerUsePluginRequest, ComputerUsePluginStatus, ComputerUseReadiness,
+    ComputerUseReadinessProbe, ComputerUseReadinessRequest, ComputerUseSession,
+    ComputerUseSessionRequest, ComputerUseSessions, ComputerUseStateRequest, ComputerUseToolSpec,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
@@ -367,18 +372,49 @@ pub struct ComputerUseProductSurface {
     inner: Arc<dyn ProductSurface>,
     sessions: Option<Arc<dyn ComputerUseSessions>>,
     readiness: Arc<dyn ComputerUseReadinessProbe>,
+    plugin: Arc<dyn ComputerUsePluginHost>,
 }
 
 pub fn wrap_surface<S: ComputerUseSessions + 'static>(
     inner: Arc<dyn ProductSurface>,
     sessions: Option<Arc<S>>,
     readiness: Arc<dyn ComputerUseReadinessProbe>,
+    plugin: Arc<dyn ComputerUsePluginHost>,
 ) -> Arc<ComputerUseProductSurface> {
     Arc::new(ComputerUseProductSurface {
         inner,
         sessions: sessions.map(|sessions| sessions as Arc<dyn ComputerUseSessions>),
         readiness,
+        plugin,
     })
+}
+
+/// Host installs and permissions are deployment facts: operators only.
+fn require_operator(caller: &ProductSurfaceCaller) -> Result<(), ProductSurfaceError> {
+    if caller.operator_config {
+        return Ok(());
+    }
+    Err(ProductSurfaceError::from_status(
+        ironclaw_product_contracts::surface::ProductSurfaceErrorCode::Forbidden,
+        403,
+        false,
+    ))
+}
+
+/// The plugin answer: its status plus `ok`, and the failure the person can
+/// read (`error`) when an action failed.
+fn plugin_item(
+    status: &ComputerUsePluginStatus,
+    error: Option<String>,
+) -> Result<Value, ProductSurfaceError> {
+    let mut item = serde_json::to_value(status).map_err(ProductSurfaceError::internal_from)?;
+    if let Some(fields) = item.as_object_mut() {
+        fields.insert("ok".to_string(), Value::Bool(error.is_none()));
+        if let Some(error) = error {
+            fields.insert("error".to_string(), Value::String(error));
+        }
+    }
+    Ok(item)
 }
 
 /// The readiness view item: the probe's answer plus `ready`.
@@ -436,6 +472,19 @@ impl ProductSurface for ComputerUseProductSurface {
         caller: ProductSurfaceCaller,
         request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        if request.operation_id.as_str() == COMPUTER_USE_PLUGIN_COMMAND_ID {
+            require_operator(&caller)?;
+            let command: ComputerUsePluginCommandRequest = decode(request.input)?;
+            let result = match command.action {
+                ComputerUsePluginAction::Install => self.plugin.install().await,
+                ComputerUsePluginAction::Remove => self.plugin.remove().await,
+            };
+            let output = match result {
+                Ok(status) => plugin_item(&status, None)?,
+                Err(error) => plugin_item(&self.plugin.status(), Some(error))?,
+            };
+            return Ok(ProductSurfaceInvokeResponse { output });
+        }
         if request.operation_id.as_str() != COMPUTER_USE_CONTROL_COMMAND_ID {
             return self.inner.invoke(caller, request).await;
         }
@@ -481,16 +530,13 @@ impl ProductSurface for ComputerUseProductSurface {
                 Some(sessions) => sessions.viewer_state(&caller.tenant_id, &caller.user_id, viewer),
             }
         } else if request.view_id == COMPUTER_USE_READINESS_VIEW.id {
-            // Host permissions are deployment facts: operators only.
-            if !caller.operator_config {
-                return Err(ProductSurfaceError::from_status(
-                    ironclaw_product_contracts::surface::ProductSurfaceErrorCode::Forbidden,
-                    403,
-                    false,
-                ));
-            }
+            require_operator(&caller)?;
             let _: ComputerUseReadinessRequest = decode(request.input)?;
             readiness_item(&self.readiness.readiness())?
+        } else if request.view_id == COMPUTER_USE_PLUGIN_VIEW.id {
+            require_operator(&caller)?;
+            let _: ComputerUsePluginRequest = decode(request.input)?;
+            plugin_item(&self.plugin.status(), None)?
         } else if request.view_id == COMPUTER_USE_FRAME_VIEW.id {
             let selector: ComputerUseFrameRequest = decode(request.input)?;
             match &self.sessions {

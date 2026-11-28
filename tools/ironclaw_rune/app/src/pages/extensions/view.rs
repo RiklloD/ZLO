@@ -53,19 +53,30 @@ pub fn page(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
             .key("refresh-extensions")
             .press_scale(motion::PRESS),
     ];
-    let installed: Vec<El> = ext
-        .installed
-        .iter()
-        .enumerate()
-        .map(|(ix, e)| render_installed(s, k, ix, e))
-        .collect();
-    let catalog: Vec<El> = ext
-        .catalog
-        .iter()
-        .filter(|e| !e.installed)
-        .enumerate()
-        .map(|(ix, e)| render_catalog(s, k, ix, e))
-        .collect();
+    let computer = render_computer(s, k);
+    let computer_installed = ext.computer.installed();
+    let mut installed: Vec<El> = Vec::new();
+    let mut catalog: Vec<El> = Vec::new();
+    if let Some(card) = computer {
+        if computer_installed {
+            installed.push(card);
+        } else {
+            catalog.push(card);
+        }
+    }
+    installed.extend(
+        ext.installed
+            .iter()
+            .enumerate()
+            .map(|(ix, e)| render_installed(s, k, ix, e)),
+    );
+    catalog.extend(
+        ext.catalog
+            .iter()
+            .filter(|e| !e.installed)
+            .enumerate()
+            .map(|(ix, e)| render_catalog(s, k, ix, e)),
+    );
     let mut body = col().w_full().child(header_with(p, "Plugins", actions));
     if let Some(e) = &ext.error {
         body = body.child(error_line(p, e));
@@ -590,4 +601,136 @@ fn render_catalog(s: &State, k: &Kit, ix: usize, entry: &RebornExtensionRegistry
                 ),
         )
         .child(rule(p))
+}
+
+/// The Computer Use plugin: installed on the backend's machine from our git
+/// repository's engine release. A card under Installed, a row under
+/// Available; `None` while the backend has not answered (or the person is
+/// not its operator).
+fn render_computer(s: &State, k: &Kit) -> Option<El> {
+    use super::computer;
+    use zlo_client::computer_use::{ComputerUsePluginAction, ComputerUsePluginState};
+    let p = &s.palette;
+    let plugin = &s.pages.extensions.computer;
+    let status = plugin.status.as_ref()?;
+    if status.state == ComputerUsePluginState::Unsupported {
+        return None;
+    }
+    let running = plugin.running();
+    let busy = running.is_some() || plugin.restarting;
+    let title = text("Computer Use").font(if plugin.installed() {
+        body_semibold()
+    } else {
+        sm_medium()
+    });
+    let info = col().grow(1.).min_w(0.).child(title.color(p.text)).child(
+        text(computer::summary(status))
+            .font(xs())
+            .color(p.text_muted)
+            .wrap(),
+    );
+    let mut head = row().w_full().gap(8.).center_y().child(info);
+    match status.state {
+        ComputerUsePluginState::NotInstalled => {
+            head = head.child(outlined_tag(p, Tone::Secondary, "plugin"));
+            head = head.child(
+                loading(
+                    button_sized("Install", Look::Outline, Size::Small)
+                        .help("Download the computer-use engine from its git repository")
+                        .disabled(busy)
+                        .on_press(|s: &mut State| computer::install(s)),
+                    running == Some(ComputerUsePluginAction::Install),
+                )
+                .build(k)
+                .key("computer-install")
+                .press_scale(motion::PRESS),
+            );
+        }
+        ComputerUsePluginState::Installed => {
+            let tag = if status.restart_needed {
+                outlined_tag(p, Tone::Warning, "Restart needed")
+            } else if status.active {
+                outlined_tag(p, Tone::Success, "Active")
+            } else {
+                outlined_tag(p, Tone::Secondary, "Disabled")
+            };
+            head = head.child(tag);
+            let remove = if plugin.confirm_remove {
+                loading(
+                    button_sized("Remove?", Look::Danger, Size::Small)
+                        .disabled(busy)
+                        .on_press(|s: &mut State| computer::remove(s)),
+                    running == Some(ComputerUsePluginAction::Remove),
+                )
+                .build(k)
+                .key("computer-confirm-remove")
+                .press_scale(motion::PRESS)
+            } else {
+                icon_button_sized(&icons::DELETE, "Remove", Size::Small)
+                    .disabled(busy)
+                    .on_press(|s: &mut State| computer::ask_remove(s))
+                    .build(k)
+                    .key("computer-remove")
+                    .press_scale(motion::PRESS)
+            };
+            head = head.child(remove);
+        }
+        ComputerUsePluginState::BuiltIn | ComputerUsePluginState::Unsupported => {
+            head = head.child(outlined_tag(p, Tone::Success, "Built in"));
+        }
+    }
+    let mut body = col().w_full().gap(8.).child(head);
+    if status.restart_needed {
+        if computer::can_restart_here(s) {
+            body = body.child(
+                row().gap(8.).center_y().child(
+                    loading(
+                        button_sized("Restart ZLO backend", Look::Primary, Size::Small)
+                            .help("Running threads stop")
+                            .disabled(busy)
+                            .on_press(|s: &mut State| computer::restart(s)),
+                        plugin.restarting,
+                    )
+                    .build(k)
+                    .key("computer-restart")
+                    .press_scale(motion::PRESS),
+                ),
+            );
+        } else {
+            body = body.child(
+                text(format!(
+                    "Restart ZLO on {} to finish.",
+                    crate::cli_install::backend_host(s)
+                ))
+                .font(xs())
+                .color(p.text_muted),
+            );
+        }
+    }
+    body = body.child(
+        text(format!("{} · {}", status.source, status.release))
+            .font(xs())
+            .color(p.text_muted)
+            .truncate(),
+    );
+    if running.is_none()
+        && let Some(e) = plugin.failure()
+    {
+        body = body.child(error_line(p, e).key("computer-error"));
+    }
+    Some(if plugin.installed() {
+        card(p)
+            .key("ext-computer-use")
+            .motion(motion::ROW_RESORT)
+            .transition(motion::reveal())
+            .child(body)
+    } else {
+        col()
+            .key("catalog-computer-use")
+            .motion(motion::ROW_RESORT)
+            .transition(motion::reveal())
+            .w_full()
+            .child(col().w_full().py(8.).child(body))
+            .child(rule(p))
+    })
 }

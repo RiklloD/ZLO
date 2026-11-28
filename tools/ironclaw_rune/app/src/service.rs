@@ -354,6 +354,12 @@ pub fn stop() -> bool {
     was_running || pid.is_some()
 }
 
+/// This app runs (supervises) a backend now, so a restart from here can
+/// work. A loopback backend started some other way is not this app's.
+pub fn runs_backend() -> bool {
+    allowed() && backend_pid().is_some()
+}
+
 /// The backend this app runs, while it runs.
 pub fn backend_pid() -> Option<u32> {
     Some(supervisor().pid.load(Ordering::SeqCst)).filter(|pid| *pid != 0)

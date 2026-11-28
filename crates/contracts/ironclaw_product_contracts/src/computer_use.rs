@@ -256,3 +256,83 @@ pub const COMPUTER_USE_READINESS_VIEW: ProductView<ComputerUseReadinessRequest, 
 pub trait ComputerUseReadinessProbe: Send + Sync {
     fn readiness(&self) -> ComputerUseReadiness;
 }
+
+/// Where the backend's computer-use engine comes from, as its disk shows now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUsePluginState {
+    /// Shipped inside the app bundle or named by `COMPUTER_USE_BINARY`: not
+    /// installed or removed from here.
+    BuiltIn,
+    /// The Computer Use plugin's engine is in the ZLO data folder.
+    Installed,
+    /// Neither: Install downloads the pinned engine release.
+    NotInstalled,
+    /// Computer use drives macOS apps only.
+    Unsupported,
+}
+
+/// The Computer Use plugin on the backend's machine. `active` is whether the
+/// backend started with computer use on; the engine is wired at startup, so
+/// an install or removal takes effect after a restart (`restart_needed`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUsePluginStatus {
+    pub state: ComputerUsePluginState,
+    pub active: bool,
+    pub restart_needed: bool,
+    /// `COMPUTER_USE_ENABLED=false`: installing changes nothing until it is
+    /// unset.
+    pub turned_off: bool,
+    /// The install or removal running now in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<ComputerUsePluginAction>,
+    /// Why the last install or removal failed, for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    /// The engine release an install downloads (its git tag).
+    pub release: String,
+    /// The git repository the engine release comes from.
+    pub source: String,
+}
+
+/// `GET /api/webchat/v2/computer-use/plugin` (operator only).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComputerUsePluginRequest {}
+
+/// Output: [`ComputerUsePluginStatus`].
+pub const COMPUTER_USE_PLUGIN_VIEW: ProductView<ComputerUsePluginRequest, Value> =
+    ProductView::unpaginated("computer_use.plugin");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUsePluginAction {
+    Install,
+    Remove,
+}
+
+/// `POST /api/webchat/v2/computer-use/plugin` (operator only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComputerUsePluginCommandRequest {
+    pub action: ComputerUsePluginAction,
+}
+
+pub const COMPUTER_USE_PLUGIN_COMMAND_ID: &str = "computer_use.plugin";
+/// Output: [`ComputerUsePluginStatus`] after the action.
+pub const COMPUTER_USE_PLUGIN_COMMAND: ProductSurfaceCommandDescriptor<
+    ComputerUsePluginCommandRequest,
+    Value,
+> = ProductSurfaceCommandDescriptor::new(COMPUTER_USE_PLUGIN_COMMAND_ID);
+
+/// Installs and removes the Computer Use plugin's engine on the backend's
+/// machine. Implemented by `ironclaw_computer_use`, called by
+/// `ironclaw_assistant`'s computer-use surface. `install`/`remove` start the
+/// work in the background and answer at once (`busy`); an error is a refusal
+/// to start, a sentence the person can read.
+#[async_trait]
+pub trait ComputerUsePluginHost: Send + Sync {
+    fn status(&self) -> ComputerUsePluginStatus;
+    async fn install(&self) -> Result<ComputerUsePluginStatus, String>;
+    async fn remove(&self) -> Result<ComputerUsePluginStatus, String>;
+}

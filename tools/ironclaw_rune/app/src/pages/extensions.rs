@@ -9,6 +9,7 @@
 //!
 //! State and gateway calls live here, the rendering in `extensions/view.rs`.
 
+pub mod computer;
 pub(crate) mod drill;
 pub mod fixtures;
 #[cfg(test)]
@@ -98,6 +99,8 @@ pub struct ExtensionsState {
     pub loaded: bool,
     pub error: Option<String>,
     pub notice: Option<String>,
+    /// The Computer Use plugin (installed on the backend's machine).
+    pub computer: computer::ComputerPlugin,
     /// The consent sheet, when open.
     pub consent: Option<plugin::ConsentSheet>,
     /// A plugin's own page, when open (it replaces the list).
@@ -123,6 +126,7 @@ impl Default for ExtensionsState {
             loaded: false,
             error: None,
             notice: None,
+            computer: computer::ComputerPlugin::default(),
             consent: None,
             detail: None,
             ask_after_install: None,
@@ -163,6 +167,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 pub fn refresh(s: &mut State) {
+    computer::refresh(s);
     jobs::run(
         s,
         "extensions",

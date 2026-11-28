@@ -15,6 +15,21 @@ use crate::error::ClientError;
 pub use ironclaw_product_contracts::computer_use::{
     ComputerUseEngineState, ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
 };
+/// `GET/POST /computer-use/plugin`: the Computer Use plugin on the backend's
+/// machine.
+pub use ironclaw_product_contracts::computer_use::{
+    ComputerUsePluginAction, ComputerUsePluginCommandRequest, ComputerUsePluginState,
+    ComputerUsePluginStatus,
+};
+
+/// The plugin answer: its status, and why an action failed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ComputerUsePluginAnswer {
+    #[serde(flatten)]
+    pub status: ComputerUsePluginStatus,
+    #[serde(default)]
+    pub error: Option<String>,
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct ComputerState {
@@ -166,6 +181,24 @@ impl Client {
     /// engine and the macOS permissions of the process that drives it.
     pub async fn computer_readiness(&self) -> Result<ComputerUseReadiness, ClientError> {
         self.get(&format!("{V2}/computer-use/readiness")).await
+    }
+
+    /// The Computer Use plugin on the backend's machine (operator only).
+    pub async fn computer_plugin(&self) -> Result<ComputerUsePluginAnswer, ClientError> {
+        self.get(&format!("{V2}/computer-use/plugin")).await
+    }
+
+    /// Install or remove the Computer Use plugin's engine on the backend's
+    /// machine (operator only). A failed action still answers, with `error`.
+    pub async fn computer_plugin_action(
+        &self,
+        action: ComputerUsePluginAction,
+    ) -> Result<ComputerUsePluginAnswer, ClientError> {
+        self.post(
+            &format!("{V2}/computer-use/plugin"),
+            &ComputerUsePluginCommandRequest { action },
+        )
+        .await
     }
 
     /// The newest picture of `window_id` after `after_seq`; the gateway waits

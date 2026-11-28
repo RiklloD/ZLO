@@ -1,10 +1,17 @@
 #!/bin/sh
-# Build ZLO (the Rune app, backend and computer-use engine) and install it to
-# ~/Applications.
+# Build ZLO (the Rune app and backend) and install it to ~/Applications.
 #
 #   ZLO.app/Contents/MacOS/zlo                        the window (Rune)
 #   ZLO.app/Contents/MacOS/zlo-backend                IronClaw, started by zlo
-#   ZLO.app/Contents/Helpers/ZLO Computer Use.app     the engine, started by the backend
+#
+# Computer use is a plugin: Settings → Plugins → Computer Use → Install
+# downloads the pinned engine release from our git repository into
+# <ZLO_HOME>/plugins/computer-use (crates/lanes/ironclaw_computer_use,
+# `ENGINE_RELEASE`). An app upgraded from a build that bundled the engine
+# starts with computer use off until Install is pressed once (then Restart).
+# ZLO_ENGINE_APP=/path/to/Some.app still bundles a local
+# engine build as Contents/Helpers/ZLO Computer Use.app (it is then built in
+# and wins over the plugin).
 #
 # Bundle id com.numoh.desktop, unchanged since the first release, so macOS
 # keeps the permissions (microphone, speech, Accessibility, Screen
@@ -27,9 +34,7 @@
 # unless ZLO_BACKEND=/path/to/zlo names a binary to copy (for example
 # ~/Applications/ZLO.app/Contents/MacOS/zlo-backend). It is built without the
 # web SPA (SKIP_FRONTEND_BUILD=1): the window is the Rune app, and skipping
-# the SPA keeps Node and pnpm out of the build. The engine is the pinned
-# release, cached in ~/Library/Caches/ZLO and checksum verified, unless
-# ZLO_ENGINE_APP=/path/to/Some.app names a local build.
+# the SPA keeps Node and pnpm out of the build.
 #
 #   sh tools/ironclaw_rune/bundle.sh              build, install, reopen if it was open
 #   sh tools/ironclaw_rune/bundle.sh --no-install build only (tools/ironclaw_rune/target/ZLO.app)
@@ -52,10 +57,6 @@ for arg in "$@"; do
     *) echo "unknown option: $arg (use --light, --no-install)" >&2; exit 2 ;;
   esac
 done
-
-ENGINE_TAG=engine-v0.7.0
-ENGINE_URL=https://github.com/RiklloD/hermes-plugin-computer-use-plus/releases/download/$ENGINE_TAG/open-computer-use-engine-arm64.zip
-ENGINE_SHA256=d2322d74910f9d26e97ab2deddbcd0df64ffdd0ba247617f7e37e17591067083
 
 BUNDLE_ID=com.numoh.desktop
 NAME=ZLO
@@ -96,30 +97,16 @@ if [ -z "$light" ]; then
   cp "$backend" "$app/Contents/MacOS/zlo-backend"
 fi
 
-# Engine: a local build, or the pinned release (cached, checksum verified).
-# The backend starts it, so a Light bundle has none.
-if [ -n "$light" ]; then
-  :
-elif [ -n "${ZLO_ENGINE_APP:-}" ]; then
+# Engine: only a local build is bundled; otherwise the Computer Use plugin
+# installs the release at runtime. The backend starts it, so a Light bundle
+# has none.
+engine=
+if [ -z "$light" ] && [ -n "${ZLO_ENGINE_APP:-}" ]; then
   cp -R "$ZLO_ENGINE_APP" "$app/Contents/Helpers/$engine_name"
-else
-  cache="$HOME/Library/Caches/ZLO/$ENGINE_TAG.zip"
-  if [ ! -f "$cache" ] || ! echo "$ENGINE_SHA256  $cache" | shasum -a 256 -c - >/dev/null 2>&1; then
-    mkdir -p "$(dirname "$cache")"
-    curl -fsSL "$ENGINE_URL" -o "$cache.part"
-    mv "$cache.part" "$cache"
-  fi
-  echo "$ENGINE_SHA256  $cache" | shasum -a 256 -c - >/dev/null || {
-    echo "engine checksum mismatch for $cache" >&2; rm -f "$cache"; exit 1; }
-  unpack=$(mktemp -d)
-  ditto -x -k "$cache" "$unpack"
-  mv "$unpack"/*.app "$app/Contents/Helpers/$engine_name"
-  rm -rf "$unpack"
-fi
-if [ -z "$light" ]; then
   engine_plist="$app/Contents/Helpers/$engine_name/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Set :CFBundleName ZLO Computer Use" \
     -c "Set :CFBundleDisplayName ZLO Computer Use" "$engine_plist"
+  engine=1
 fi
 
 # Icon: every size macOS asks for, scaled from the 1024 px app icon.
@@ -188,7 +175,9 @@ if [ -z "$identity" ]; then
 fi
 # Inside out: nested code first, the outer seal last.
 if [ -z "$light" ]; then
-  codesign --force --sign "${identity:--}" --timestamp=none "$app/Contents/Helpers/$engine_name"
+  if [ -n "$engine" ]; then
+    codesign --force --sign "${identity:--}" --timestamp=none "$app/Contents/Helpers/$engine_name"
+  fi
   codesign --force --sign "${identity:--}" --timestamp=none --identifier com.numoh.backend \
     "$app/Contents/MacOS/zlo-backend"
 fi

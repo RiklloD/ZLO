@@ -7,6 +7,7 @@
 //! workflow.
 
 #![deny(clippy::let_underscore_must_use)]
+mod download;
 mod egress;
 mod error;
 mod policy;
@@ -17,6 +18,7 @@ mod transport;
 mod types;
 mod url_target;
 
+pub use download::{HttpsDownloadError, https_download};
 pub use egress::{NetworkHttpEgress, NetworkHttpTransport, PolicyNetworkHttpEgress};
 pub use error::NetworkHttpError;
 pub use policy::{

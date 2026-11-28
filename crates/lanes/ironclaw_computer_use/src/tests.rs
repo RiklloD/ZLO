@@ -378,8 +378,12 @@ fn config_follows_the_bundled_engine_and_fails_closed_when_half_set() {
             .unwrap()
             .is_none()
     );
+    // `true` without an engine starts with computer use off, so the plugin's
+    // Install stays reachable.
     assert!(
-        ComputerUseConfig::from_lookup(env(&[("COMPUTER_USE_ENABLED", "true")]), None).is_err()
+        ComputerUseConfig::from_lookup(env(&[("COMPUTER_USE_ENABLED", "true")]), None)
+            .unwrap()
+            .is_none()
     );
     assert!(
         ComputerUseConfig::from_lookup(

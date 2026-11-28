@@ -224,8 +224,9 @@ pub(super) async fn assemble_runtime(
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: format!("suggestion generation observer wiring failed: {error}"),
         })?;
-    // Computer use is on when the engine is bundled or configured; a thread's Stop ends its session.
-    let computer_use = ironclaw_computer_use::ComputerUseConfig::from_env()
+    // Computer use is on when the engine is bundled, installed (plugin) or configured; a thread's Stop ends its session.
+    let zlo_home = boot.as_ref().map(|boot| boot.home().path());
+    let computer_use = ironclaw_computer_use::ComputerUseConfig::from_env(zlo_home)
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: error.to_string(),
         })?

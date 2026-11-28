@@ -3896,6 +3896,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "core-foundation-sys",
+ "hex",
  "image",
  "ironclaw_host_api",
  "ironclaw_mcp",
@@ -3904,11 +3905,13 @@ dependencies = [
  "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
+ "zip",
 ]
 
 [[package]]

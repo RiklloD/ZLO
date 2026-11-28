@@ -36,6 +36,10 @@ const SETTINGS_FAMILIES: &[&str] = &[
     "notifications",
     "session-imports",
     "ironhub",
+    // Only `POST computer-use/plugin` (install/remove the engine on the host)
+    // writes under this family; a thread's computer-use control lives under
+    // `threads/`.
+    "computer-use",
 ];
 
 /// Operator sub-paths that change configuration rather than run maintenance.
@@ -171,6 +175,21 @@ mod tests {
                 Method::POST,
                 "/api/webchat/v2/extensions/slack/install",
                 DeviceScope::SettingsManage,
+            ),
+            (
+                Method::POST,
+                "/api/webchat/v2/computer-use/plugin",
+                DeviceScope::SettingsManage,
+            ),
+            (
+                Method::GET,
+                "/api/webchat/v2/computer-use/plugin",
+                DeviceScope::OrchestrationRead,
+            ),
+            (
+                Method::POST,
+                "/api/webchat/v2/threads/t1/computer-use",
+                DeviceScope::OrchestrationOperate,
             ),
             (
                 Method::GET,
