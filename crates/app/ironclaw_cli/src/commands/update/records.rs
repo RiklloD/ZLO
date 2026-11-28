@@ -368,13 +368,15 @@ pub(crate) fn reserved_id(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result
 
 /// Mark a reservation whose job could not be started as failed.
 pub(crate) fn reservation_failed(paths: &UpdatePaths, message: &str) -> anyhow::Result<()> {
-    let job = read_run(paths)?.map(|run| run.job).unwrap_or_default();
-    write_run(
-        paths,
-        &RunRecord::running(STARTING)
-            .for_job(job)
-            .finish(UpdateRunState::Failed, message.to_string()),
-    )
+    // The reservation's job and id carry on: a client follows that id.
+    let reserved = read_run(paths)?;
+    let mut failed = RunRecord::running(STARTING)
+        .for_job(reserved.as_ref().map(|run| run.job).unwrap_or_default())
+        .finish(UpdateRunState::Failed, message.to_string());
+    if let Some(id) = reserved.and_then(|run| run.id) {
+        failed.id = Some(id);
+    }
+    write_run(paths, &failed)
 }
 
 /// Whether a job holds the lock right now (probes and releases at once).
@@ -522,8 +524,11 @@ mod tests {
             reserve(&paths, UpdateJob::Download).expect("reserve"),
             Reservation::Reserved
         );
+        let reserved_id = read_run(&paths).expect("read").and_then(|run| run.id);
         reservation_failed(&paths, "did not start").expect("fail");
         let run = last_run(&paths, false, Utc::now()).expect("view");
+        assert!(reserved_id.is_some());
+        assert_eq!(run.id, reserved_id, "the failure is the reserved job's");
         assert_eq!(
             (run.job, run.state),
             (UpdateJob::Download, UpdateRunState::Failed)

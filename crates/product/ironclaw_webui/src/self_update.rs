@@ -278,7 +278,13 @@ async fn install_update(
         None => None,
         Some(raw) => match UpdateCommit::new(raw) {
             Ok(commit) => Some(commit),
-            Err(why) => return error_response(StatusCode::BAD_REQUEST, "invalid_expect", why),
+            Err(why) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    UpdateErrorCode::InvalidExpect.as_str(),
+                    why,
+                );
+            }
         },
     };
     match service.install(expect).await {

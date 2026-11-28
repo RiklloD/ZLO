@@ -502,9 +502,16 @@ pub(crate) fn keep_updater(paths: &UpdatePaths, exe: &Path) -> anyhow::Result<Pa
         let entry = entry?;
         let file = entry.file_name();
         let Some(file) = file.to_str() else { continue };
-        // A job still running from one keeps running: unlinking a running
-        // binary leaves its process alone.
-        if file.starts_with(KEPT_UPDATER_PREFIX) {
+        // Another backend on this home that still runs keeps its own; one
+        // whose backend is gone goes (a job still running from it keeps
+        // running: unlinking a running binary leaves its process alone).
+        let Some(pid) = file
+            .strip_prefix(KEPT_UPDATER_PREFIX)
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != std::process::id() && !process_alive(pid) {
             std::fs::remove_file(entry.path())
                 .with_context(|| format!("remove {}", entry.path().display()))?;
         }
@@ -518,20 +525,38 @@ pub(crate) fn keep_updater(paths: &UpdatePaths, exe: &Path) -> anyhow::Result<Pa
 
 const KEPT_UPDATER_PREFIX: &str = "zlo-updater-";
 
-/// The binary a job runs: `kept` ([`keep_updater`]) when it is there, else
-/// a fresh copy of `exe` at the updater path.
+/// Whether process `pid` exists (signal 0 checks without sending one).
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `kill` takes plain integers; signal 0 delivers nothing.
+    let sent = unsafe { libc::kill(pid, 0) };
+    // EPERM: it exists, owned by someone else.
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// The binary a job runs, and whether it is this process's own
+/// ([`keep_updater`]): `kept` when it is there, else a fresh copy of `exe`
+/// at the updater path (whatever is installed now, perhaps older).
 pub(crate) fn updater_for(
     paths: &UpdatePaths,
     exe: &Path,
     kept: Option<&Path>,
-) -> anyhow::Result<PathBuf> {
+) -> anyhow::Result<(PathBuf, bool)> {
     paths.ensure_dir()?;
     if let Some(kept) = kept.filter(|kept| kept.is_file()) {
-        return Ok(kept.to_path_buf());
+        return Ok((kept.to_path_buf(), true));
     }
     let updater = paths.updater_binary();
     copy_executable(exe, &updater)?;
-    Ok(updater)
+    Ok((updater, false))
 }
 
 /// Start the job detached, from [`updater_for`].
@@ -543,7 +568,11 @@ pub(crate) fn spawn_detached(
     kept: Option<&Path>,
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
-    let updater = updater_for(paths, exe, kept)?;
+    let (updater, own) = updater_for(paths, exe, kept)?;
+    // `--expect` is newer than some updaters: only this process's own
+    // binary surely knows it. Without it the job still installs only what
+    // the route checked a moment ago.
+    let expect = expect.filter(|_| own);
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
         job,

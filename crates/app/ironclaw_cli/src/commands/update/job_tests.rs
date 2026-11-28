@@ -904,12 +904,18 @@ fn the_kept_updater_stays_the_running_build_after_an_install() {
     let installed = bin.join("zlo");
     std::fs::write(&installed, b"running build").expect("installed");
     std::fs::create_dir_all(paths.dir()).expect("dir");
-    std::fs::write(paths.dir().join("zlo-updater-1"), b"an earlier backend's").expect("old");
+    // A backend long gone (no such pid), and one still running (this test's
+    // parent, alive for as long as the test runs).
+    let gone = paths.dir().join(format!("zlo-updater-{}", u32::MAX - 1));
+    std::fs::write(&gone, b"an earlier backend's").expect("old");
+    let live = paths.dir().join(format!(
+        "zlo-updater-{}",
+        std::os::unix::process::parent_id()
+    ));
+    std::fs::write(&live, b"a running backend's").expect("live");
     let kept = keep_updater(&paths, &installed).expect("kept");
-    assert!(
-        !paths.dir().join("zlo-updater-1").exists(),
-        "earlier ones go"
-    );
+    assert!(!gone.exists(), "a gone backend's goes");
+    assert!(live.exists(), "a running backend's stays");
     // An install (or a rollback) swaps another file in.
     let next = bin.join("zlo.next");
     std::fs::write(&next, b"another build").expect("next");
@@ -917,10 +923,12 @@ fn the_kept_updater_stays_the_running_build_after_an_install() {
     assert_eq!(std::fs::read(&kept).expect("kept"), b"running build");
     // Jobs start from it, not from what is installed now; without it
     // (it could not be kept), from a copy of the installed one.
-    let updater = updater_for(&paths, &installed, Some(&kept)).expect("updater");
+    let (updater, own) = updater_for(&paths, &installed, Some(&kept)).expect("updater");
     assert_eq!(std::fs::read(updater).expect("read"), b"running build");
-    let fallback = updater_for(&paths, &installed, None).expect("updater");
+    assert!(own, "its own: --expect may go to it");
+    let (fallback, own) = updater_for(&paths, &installed, None).expect("updater");
     assert_eq!(std::fs::read(fallback).expect("read"), b"another build");
+    assert!(!own, "maybe older: no --expect");
 }
 
 #[test]

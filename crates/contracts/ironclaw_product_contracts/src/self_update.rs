@@ -207,6 +207,8 @@ pub enum UpdateErrorCode {
     DownloadUnsupported,
     /// The staged build is not the one the install named.
     StagedChanged,
+    /// The install's `expect` is not a full commit hash (`400`).
+    InvalidExpect,
 }
 
 impl UpdateErrorCode {
@@ -219,6 +221,7 @@ impl UpdateErrorCode {
             Self::NothingStaged => "nothing_staged",
             Self::DownloadUnsupported => "download_unsupported",
             Self::StagedChanged => "staged_changed",
+            Self::InvalidExpect => "invalid_expect",
         }
     }
 }
