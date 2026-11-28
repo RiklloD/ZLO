@@ -27,7 +27,6 @@ impl Engine {
             return Ok(false);
         }
         let detail = json!({"error": error.map(|e| clip(e, 500))});
-        self.flush_recovery_acks(thread).await?;
         match self
             .store
             .recovery_at(thread, RecoveryKind::UsageLimit, reset_at)
@@ -71,10 +70,7 @@ impl Engine {
             .armed_recoveries(RecoveryKind::UsageLimit)
             .await?
         {
-            if r.reset_at > due
-                || self.acks.holds_recovery(&r.id)
-                || !self.wake_backoff.ready(&r.thread_id, WakePath::UsageLimit)
-            {
+            if r.reset_at > due || !self.wake_backoff.ready(&r.thread_id, WakePath::UsageLimit) {
                 continue;
             }
             let outcome = self.fire_usage_limit(&r).await;
@@ -99,23 +95,9 @@ impl Engine {
                 .await?;
             return Ok(false);
         }
-        if !self
-            .deliver(
-                &r.thread_id,
-                continue_prompt(),
-                TurnOrigin::AutoContinue,
-                true,
-            )
-            .await?
-        {
+        if !self.fire_continuation(r).await? {
             return Ok(false);
         }
-        // The turn runs: from here a failed write never fires it again.
-        self.settle_ack(crate::wakes::Ack::RecoveryFired {
-            id: r.id.clone(),
-            thread: r.thread_id.clone(),
-        })
-        .await;
         if let Ok(Some(task)) = self.store.task_for_child(&r.thread_id).await
             && let Err(error) = self
                 .store
@@ -180,7 +162,6 @@ impl Engine {
         {
             return Ok(());
         }
-        self.flush_recovery_acks(thread).await?;
         if self
             .store
             .armed_recovery(thread, RecoveryKind::Restart)
@@ -208,9 +189,7 @@ impl Engine {
     pub(crate) async fn fire_restarts(&self) -> Result<()> {
         let settings = self.store.settings().await?;
         for r in self.store.armed_recoveries(RecoveryKind::Restart).await? {
-            if self.acks.holds_recovery(&r.id)
-                || !self.wake_backoff.ready(&r.thread_id, WakePath::Restart)
-            {
+            if !self.wake_backoff.ready(&r.thread_id, WakePath::Restart) {
                 continue;
             }
             let outcome = match self.continue_restarted(&r, &settings).await {
@@ -239,13 +218,7 @@ impl Engine {
                 ),
             };
             if status == RecoveryStatus::Fired {
-                // The continuation runs: a failed write never fires it again.
-                self.settle_ack(crate::wakes::Ack::RecoveryFired {
-                    id: r.id.clone(),
-                    thread: r.thread_id.clone(),
-                })
-                .await;
-                continue;
+                continue; // marked when it fired (`fire_continuation`)
             }
             if let Err(error) = self
                 .settle_skipped_restart(&r, status, note, keep_task)
@@ -305,17 +278,58 @@ impl Engine {
         if now_ms() - r.created_at > restart::MAX_INTENT_AGE_MS {
             return Ok(Some(Err(SkipReason::Expired)));
         }
-        if self
+        if self.fire_continuation(r).await? {
+            return Ok(Some(Ok(())));
+        }
+        Ok(None)
+    }
+
+    /// Start recovery `r`'s continuation turn. The recovery is marked fired
+    /// first (its one attempt, so a write after the turn started can never
+    /// fire it twice or land on a later attempt) and back to armed when no
+    /// turn started. `true` once the turn started.
+    async fn fire_continuation(&self, r: &RecoveryRecord) -> Result<bool> {
+        // Cheap checks first: a busy thread costs no writes.
+        let idle = self
+            .store
+            .thread(&r.thread_id)
+            .await?
+            .is_some_and(|t| !t.is_running());
+        if !idle
+            || self.acks.holds_running(&r.thread_id)
+            || self.store.hold(&r.thread_id).await?.is_some()
+            || !self
+                .store
+                .settle_recovery(&r.id, RecoveryStatus::Fired, None)
+                .await?
+        {
+            return Ok(false);
+        }
+        let started = self
             .deliver(
                 &r.thread_id,
                 continue_prompt(),
                 TurnOrigin::AutoContinue,
                 true,
             )
-            .await?
+            .await;
+        if !matches!(started, Ok(true))
+            && let Err(error) = self.unfire_recovery(&r.id).await
         {
-            return Ok(Some(Ok(())));
+            tracing::warn!(%error, recovery = %r.id, "continuation did not start and was not re-armed");
         }
-        Ok(None)
+        started
+    }
+
+    /// Undo [`Self::fire_continuation`]'s mark: armed again, attempt returned.
+    async fn unfire_recovery(&self, id: &RecoveryId) -> Result<()> {
+        self.store
+            .exec(
+                "UPDATE orch_recoveries SET status = 'armed', fired_at = NULL, \
+                 attempts = MAX(attempts - 1, 0) WHERE id = ?1 AND status = 'fired'",
+                vec![crate::store::s(id.as_str())],
+            )
+            .await?;
+        Ok(())
     }
 }

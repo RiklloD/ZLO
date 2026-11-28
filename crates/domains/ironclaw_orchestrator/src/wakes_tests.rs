@@ -4,6 +4,8 @@
 
 use serde_json::json;
 
+use ironclaw_host_api::ids::ThreadId;
+
 use crate::model::*;
 use crate::runtime::TurnOutcome;
 use crate::tests::{delegate_from, delivery_of, finish, harness, scope, tid};
@@ -83,31 +85,37 @@ async fn a_started_queue_item_whose_settle_fails_is_settled_later_never_resent()
     assert_eq!(h.rt.starts_on(&q).len(), 1, "never resent");
 }
 
-#[tokio::test]
-async fn a_fired_continuation_whose_settle_fails_never_fires_twice() {
-    let h = harness().await;
+async fn usage_limited(h: &crate::tests::Harness, name: &str) -> ThreadId {
     h.engine
         .store()
         .set_settings(&json!({"usage_limit_grace_ms": 0}))
         .await
         .unwrap();
-    let t = tid("t");
+    let t = tid(name);
     h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
     assert!(h.engine.arm_usage_limit(&t, now_ms(), None).await.unwrap());
+    t
+}
+
+/// A continuation is marked fired before its turn starts: one that cannot
+/// be marked never starts (so it can never start twice), and one whose
+/// turn does not start goes back to armed with its attempt returned.
+#[tokio::test]
+async fn a_continuation_is_claimed_before_it_starts_and_released_when_it_does_not() {
+    let h = harness().await;
+    let t = usage_limited(&h, "t").await;
     break_writes(&h, "orch_recoveries", "NEW.status = 'fired'").await;
     h.engine.tick().await;
-    finish(&h.engine, &t, TurnOutcome::completed(None)).await;
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&t).len(), 1, "continued once");
+    assert!(h.rt.starts_on(&t).is_empty(), "never started unmarked");
     heal(&h).await;
+
+    let u = usage_limited(&h, "u").await;
+    h.rt.unknown.lock().unwrap().push(u.clone());
     h.engine.tick().await;
-    let fired = h.engine.store().recoveries_for(&t).await.unwrap();
-    assert!(
-        fired.iter().all(|r| r.status == RecoveryStatus::Fired),
-        "{fired:?}"
-    );
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&t).len(), 1, "never continued twice");
+    let rows = h.engine.store().recoveries_for(&u).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RecoveryStatus::Armed, "{rows:?}");
+    assert_eq!(rows[0].attempts, 0, "{rows:?}");
 }
 
 /// One cancel that cannot be finalized never keeps the others running.
@@ -191,26 +199,17 @@ async fn a_steer_whose_settle_fails_never_blocks_the_queue() {
     assert_eq!(steer.status, QueueStatus::Sent, "{rows:?}");
 }
 
-/// A resumed turn that hits the usage limit again while the first resume's
-/// "fired" mark is still owed is armed again, not lost.
+/// A resumed turn that hits the usage limit again is armed and resumed
+/// again: the first resume's mark was written before it started, so it
+/// never lands on the second attempt.
 #[tokio::test]
-async fn a_continuation_cut_again_before_its_ack_is_armed_again() {
+async fn a_continuation_cut_again_is_resumed_again() {
     let h = harness().await;
-    h.engine
-        .store()
-        .set_settings(&json!({"usage_limit_grace_ms": 0}))
-        .await
-        .unwrap();
-    let t = tid("t");
-    h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
-    let reset = now_ms();
-    assert!(h.engine.arm_usage_limit(&t, reset, None).await.unwrap());
-    break_writes(&h, "orch_recoveries", "NEW.status = 'fired'").await;
+    let t = usage_limited(&h, "t").await;
     h.engine.tick().await;
     assert_eq!(h.rt.starts_on(&t).len(), 1);
-    heal(&h).await;
     let mut cut = TurnOutcome::completed(None);
-    cut.usage_limit_resets_at = Some(reset);
+    cut.usage_limit_resets_at = Some(now_ms());
     finish(&h.engine, &t, cut).await;
     h.engine.tick().await;
     let rows = h.engine.store().recoveries_for(&t).await.unwrap();
@@ -240,15 +239,13 @@ async fn a_turn_whose_running_state_is_owed_keeps_its_thread_busy() {
         "one turn at a time"
     );
     heal(&h).await;
+    // The run's end frees the thread (its id was never saved, so any run
+    // end on it counts); the next message then starts.
+    finish(&h.engine, &q, TurnOutcome::completed(None)).await;
     h.engine.tick().await;
-    assert!(
-        h.engine
-            .store()
-            .thread(&q)
-            .await
-            .unwrap()
-            .unwrap()
-            .is_running()
+    assert_eq!(
+        h.rt.starts_on(&q),
+        vec!["one".to_string(), "two".to_string()]
     );
 }
 
@@ -266,19 +263,21 @@ async fn a_late_reply_during_an_owed_ack_is_delivered_alone() {
     .await;
     break_writes(&h, "orch_tasks", "NEW.delivery = 'delivered'").await;
     h.engine.tick().await;
-    finish(
-        &h.engine,
-        &child,
-        TurnOutcome::completed(Some("late answer".into())),
-    )
-    .await;
+    for late in ["late answer", "later answer"] {
+        finish(&h.engine, &child, TurnOutcome::completed(Some(late.into()))).await;
+    }
     heal(&h).await;
     finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
     h.engine.tick().await;
     h.engine.tick().await;
     let cards = h.rt.starts_on(&tid("p"));
     assert_eq!(cards.len(), 2, "{cards:?}");
-    assert!(cards[1].contains("late answer") && !cards[1].contains("first answer"));
+    assert!(
+        cards[1].contains("late answer")
+            && cards[1].contains("later answer")
+            && !cards[1].contains("first answer"),
+        "{cards:?}"
+    );
 }
 
 /// An explicit steer refused during a compaction leaves no delivery row
@@ -301,4 +300,38 @@ async fn a_steer_refused_during_compaction_leaves_no_row() {
         .await;
     let rows = h.engine.store().queue(&c, true).await.unwrap();
     assert!(rows.iter().all(|r| r.text != "steer it"), "{rows:?}");
+}
+
+/// A claim whose steer the runtime already took (its settle lost to an
+/// exit) is sent at boot, never queued to run again.
+#[tokio::test]
+async fn boot_counts_a_claim_with_a_taken_steer_as_sent() {
+    let h = harness().await;
+    let a = running(&h, "a").await;
+    h.engine.tick().await;
+    break_writes(&h, "orch_queue", "NEW.status = 'sent'").await;
+    h.engine.user_turn(&a, "steer it").await.unwrap();
+    heal(&h).await;
+    // The read report landed; then the backend exited before settling.
+    h.db.connect()
+        .unwrap()
+        .execute("UPDATE orch_steers SET state = 'read'", ()) // safety: one test-only statement
+        .await
+        .unwrap();
+    let reborn = crate::tests::open_engine(&h.db).await;
+    reborn.register_runtime(h.rt.clone());
+    reborn.tick().await;
+    let rows = reborn.store().queue(&a.thread_id, true).await.unwrap();
+    assert_eq!(rows[0].status, QueueStatus::Sent, "{rows:?}");
+}
+
+#[test]
+fn a_busy_reservation_is_released_only_by_its_own_run() {
+    let ledger = crate::wakes::AckLedger::default();
+    let t = tid("t");
+    ledger.reserve_running(&t, Some("r2".into()));
+    ledger.release_running(&t, Some("r1"));
+    assert!(ledger.holds_running(&t), "an older run's end keeps it");
+    ledger.release_running(&t, Some("r2"));
+    assert!(!ledger.holds_running(&t));
 }

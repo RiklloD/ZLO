@@ -644,15 +644,10 @@ impl Engine {
                     .mark_running(&thread, run_id.as_deref(), at, maintenance)
                     .await
                 {
-                    // Owed: the thread stays busy (`AckLedger::holds_running`)
-                    // until it is written, so nothing else starts beside it.
-                    tracing::warn!(%error, "turn started; running state not saved yet");
-                    self.acks.push(crate::wakes::Ack::Running {
-                        thread: thread_id.clone(),
-                        run: run_id.clone(),
-                        at,
-                        maintenance,
-                    });
+                    // The thread stays busy (`AckLedger::holds_running`) until
+                    // this run ends or the runtime's start event saves it.
+                    tracing::warn!(%error, "turn started; running state not saved");
+                    self.acks.reserve_running(thread_id, run_id.clone());
                 }
                 if !maintenance && remember {
                     self.turn_memory
@@ -698,20 +693,6 @@ impl Engine {
         self.turn_memory.recall(&thread, text, origin).await
     }
 
-    /// [`Self::mark_running`] for a thread known by id (an owed write).
-    pub(crate) async fn mark_running_by_id(
-        &self,
-        thread: &ThreadId,
-        run_id: Option<&str>,
-        at: Millis,
-        maintenance: bool,
-    ) -> Result<()> {
-        match self.store.thread(thread).await? {
-            Some(record) => self.mark_running(&record, run_id, at, maintenance).await,
-            None => Ok(()),
-        }
-    }
-
     async fn mark_running(
         &self,
         thread: &ThreadRecord,
@@ -728,6 +709,7 @@ impl Engine {
             return Ok(());
         }
         self.wake_backoff.clear(&thread.thread_id);
+        self.acks.release_running(&thread.thread_id, run_id);
         self.store
             .put_live_work(
                 &thread.thread_id,
@@ -951,9 +933,11 @@ impl Engine {
         }
         let reply = format!("Reply from the child chat after the task ended:\n\n{text}");
         // Replies the parent has not seen yet are kept, the new one appended.
-        // One the parent already got (its ack still owed) is not resent.
+        // Text the parent already got (its ack still owed) is not resent;
+        // replies after it accumulate.
+        let delivered = self.acks.owed_result(&task.id);
         let result = match (&task.delivery, &task.result) {
-            (Delivery::Pending, Some(earlier)) if !self.acks.holds_task(&task.id) => {
+            (Delivery::Pending, Some(earlier)) if delivered != Some(Some(earlier.clone())) => {
                 format!("{earlier}\n\n---\n\n{reply}")
             }
             _ => reply,
@@ -1251,8 +1235,8 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
-        // An owed "running" write of this run is moot once it ended.
-        self.acks.drop_running(thread_id);
+        // This run is over: a busy reservation for it goes.
+        self.acks.release_running(thread_id, run_id.as_deref());
         let completed = outcome.status == TurnEndStatus::Completed;
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {

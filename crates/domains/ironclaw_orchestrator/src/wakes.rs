@@ -27,21 +27,11 @@ pub(crate) enum Ack {
     Results(Vec<(TaskId, Option<String>, Option<ThreadId>)>),
     /// A context handoff delivered.
     Transfer(TransferId),
-    /// A continuation (restart or usage limit) whose turn started.
-    RecoveryFired { id: RecoveryId, thread: ThreadId },
     /// A steer the runtime took: its ledger row and queue row to settle.
     Steered {
         steer: Box<crate::steers::SteerRecord>,
         state: SteerState,
         claim: String,
-    },
-    /// A turn the runtime started whose running state is not saved yet:
-    /// the thread counts as busy until it is.
-    Running {
-        thread: ThreadId,
-        run: Option<String>,
-        at: Millis,
-        maintenance: bool,
     },
     /// A queue delivery row to settle under its claim.
     Queue {
@@ -52,51 +42,71 @@ pub(crate) enum Ack {
 }
 
 #[derive(Default)]
-pub(crate) struct AckLedger(Mutex<Vec<Ack>>);
+pub(crate) struct AckLedger {
+    owed: Mutex<Vec<Ack>>,
+    /// Threads running a turn whose running state could not be saved: busy
+    /// until that run ends or its state is saved (keyed by run id).
+    reserved: Mutex<std::collections::HashMap<ThreadId, Option<String>>>,
+}
 
 impl AckLedger {
     pub(crate) fn push(&self, ack: Ack) {
-        if let Ok(mut owed) = self.0.lock() {
+        if let Ok(mut owed) = self.owed.lock() {
             owed.push(ack);
         }
     }
 
-    fn take_where(&self, f: impl Fn(&Ack) -> bool) -> Vec<Ack> {
-        let Ok(mut owed) = self.0.lock() else {
-            return Vec::new(); // silent-ok: a poisoned ledger only loses retries
-        };
-        let (taken, kept) = std::mem::take(&mut *owed).into_iter().partition(|a| f(a));
-        *owed = kept;
-        taken
-    }
-
     fn take(&self) -> Vec<Ack> {
-        self.0
+        self.owed
             .lock()
             .map(|mut owed| std::mem::take(&mut *owed))
             .unwrap_or_default() // silent-ok: a poisoned ledger only loses retries
     }
 
     fn any(&self, f: impl Fn(&Ack) -> bool) -> bool {
-        self.0.lock().is_ok_and(|owed| owed.iter().any(f))
+        self.owed.lock().is_ok_and(|owed| owed.iter().any(f))
     }
 
     pub(crate) fn holds_task(&self, id: &TaskId) -> bool {
         self.any(|a| matches!(a, Ack::Results(tasks) if tasks.iter().any(|(t, _, _)| t == id)))
     }
 
-    pub(crate) fn holds_recovery(&self, id: &RecoveryId) -> bool {
-        self.any(|a| matches!(a, Ack::RecoveryFired { id: r, .. } if r == id))
+    /// The result text owed as delivered for task `id`, if any.
+    pub(crate) fn owed_result(&self, id: &TaskId) -> Option<Option<String>> {
+        let owed = self.owed.lock().ok()?;
+        owed.iter().find_map(|a| match a {
+            Ack::Results(tasks) => tasks
+                .iter()
+                .find(|(t, _, _)| t == id)
+                .map(|(_, result, _)| result.clone()),
+            _ => None,
+        })
     }
 
-    /// The thread's run ended: an owed running write must not land.
-    pub(crate) fn drop_running(&self, thread: &ThreadId) {
-        self.take_where(|a| matches!(a, Ack::Running { thread: t, .. } if t == thread));
+    /// `thread` runs `run`, but its running state could not be saved.
+    pub(crate) fn reserve_running(&self, thread: &ThreadId, run: Option<String>) {
+        if let Ok(mut reserved) = self.reserved.lock() {
+            reserved.insert(thread.clone(), run);
+        }
     }
 
-    /// A turn started on `thread` whose running state is still owed.
+    /// `run` ended on `thread`, or its running state was saved: the
+    /// reservation goes, unless it is another run's.
+    pub(crate) fn release_running(&self, thread: &ThreadId, run: Option<&str>) {
+        if let Ok(mut reserved) = self.reserved.lock()
+            && reserved
+                .get(thread)
+                .is_some_and(|held| held.is_none() || run.is_none() || held.as_deref() == run)
+        {
+            reserved.remove(thread);
+        }
+    }
+
+    /// A turn runs on `thread` whose running state is not saved.
     pub(crate) fn holds_running(&self, thread: &ThreadId) -> bool {
-        self.any(|a| matches!(a, Ack::Running { thread: t, .. } if t == thread))
+        self.reserved
+            .lock()
+            .is_ok_and(|reserved| reserved.contains_key(thread))
     }
 
     pub(crate) fn holds_transfer(&self, id: &TransferId) -> bool {
@@ -111,22 +121,6 @@ impl Engine {
             tracing::warn!(%error, "delivered wake not acknowledged yet; retrying, never resending");
             self.acks.push(ack);
         }
-    }
-
-    /// Write now every owed "fired" mark of `thread`'s continuations, before
-    /// a new one is armed: a late mark must never land on the new attempt.
-    pub(crate) async fn flush_recovery_acks(&self, thread: &ThreadId) -> Result<()> {
-        let owed = self
-            .acks
-            .take_where(|a| matches!(a, Ack::RecoveryFired { thread: t, .. } if t == thread));
-        let mut failed = None;
-        for ack in owed {
-            if let Err(error) = self.write_ack(&ack).await {
-                self.acks.push(ack);
-                failed = Some(error);
-            }
-        }
-        failed.map_or(Ok(()), Err)
     }
 
     /// Tick step: retry every owed acknowledgement.
@@ -155,11 +149,6 @@ impl Engine {
             Ack::Transfer(id) => {
                 self.store.consume_transfer(id).await?;
             }
-            Ack::RecoveryFired { id, .. } => {
-                self.store
-                    .settle_recovery(id, RecoveryStatus::Fired, None)
-                    .await?;
-            }
             Ack::Steered {
                 steer,
                 state,
@@ -168,15 +157,6 @@ impl Engine {
                 // Only a still-`sending` steer moves: a read or unread report
                 // that landed meanwhile is kept.
                 self.store.settle_steered(steer, *state, claim).await?;
-            }
-            Ack::Running {
-                thread,
-                run,
-                at,
-                maintenance,
-            } => {
-                self.mark_running_by_id(thread, run.as_deref(), *at, *maintenance)
-                    .await?;
             }
             Ack::Queue {
                 item,

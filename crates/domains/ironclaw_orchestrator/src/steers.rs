@@ -636,10 +636,22 @@ impl Store {
                 self.tx(statements).await?;
                 continue;
             }
-            let started = match (self.thread(&item.thread_id).await?, item.claimed_at) {
-                (Some(t), Some(claimed)) => t.turn_started_at.is_some_and(|at| at >= claimed),
-                _ => false,
-            };
+            // A steer the runtime took (its settle failed before the exit)
+            // was delivered: never queued again.
+            let taken = self
+                .row(
+                    "SELECT 1 FROM orch_steers WHERE queue_id = ?1 \
+                     AND state IN ('pending','read','dropped','requeued','unconfirmed') LIMIT 1",
+                    vec![s(item.id.as_str())],
+                    |_| Ok(()),
+                )
+                .await?
+                .is_some();
+            let started = taken
+                || match (self.thread(&item.thread_id).await?, item.claimed_at) {
+                    (Some(t), Some(claimed)) => t.turn_started_at.is_some_and(|at| at >= claimed),
+                    _ => false,
+                };
             let (status, run) = if started {
                 let run = self
                     .thread(&item.thread_id)
