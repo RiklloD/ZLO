@@ -148,6 +148,26 @@ pub(crate) struct CheckOutcome {
 struct CurrentTree {
     path: PathBuf,
     token: String,
+    /// The folder's filesystem identity when the updater created it: a
+    /// copy put in its place (even with the same `.git` file) is another
+    /// folder.
+    #[serde(default)]
+    identity: Option<(u64, u64)>,
+}
+
+/// A folder's (device, inode), without following links.
+#[cfg(unix)]
+fn identity_of(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_dir())
+        .map(|meta| (meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity_of(_path: &Path) -> Option<(u64, u64)> {
+    None
 }
 
 const CURRENT_TREE: &str = "current.json";
@@ -160,11 +180,18 @@ fn tree_error(reason: String) -> GitRefusal {
     }
 }
 
-/// The tree's administrative folder, from its `.git` link.
+/// The tree's administrative folder, from its `.git` link, and only when
+/// git's registration there points back at this very folder.
 fn admin_dir(dir: &Path) -> Option<PathBuf> {
     let link = std::fs::read_to_string(dir.join(".git")).ok()?;
     let target = link.trim().strip_prefix("gitdir:")?.trim();
-    Some(dir.join(target)).filter(|admin| admin.is_dir())
+    let admin = std::fs::canonicalize(dir.join(target)).ok()?;
+    let back = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let points_here = std::fs::canonicalize(back.trim())
+        .ok()
+        .zip(std::fs::canonicalize(dir.join(".git")).ok())
+        .is_some_and(|(theirs, ours)| theirs == ours);
+    points_here.then_some(admin)
 }
 
 /// The tree `current` names is still the one the updater made: a real
@@ -172,8 +199,10 @@ fn admin_dir(dir: &Path) -> Option<PathBuf> {
 fn proven(home: &Path, current: &CurrentTree) -> bool {
     let inside = current.path.parent() == Some(home);
     let real_dir = std::fs::symlink_metadata(&current.path).is_ok_and(|m| m.is_dir());
+    let same_folder = current.identity.is_some() && identity_of(&current.path) == current.identity;
     inside
         && real_dir
+        && same_folder
         && admin_dir(&current.path)
             .and_then(|admin| std::fs::read_to_string(admin.join(OWNER_TOKEN)).ok())
             .is_some_and(|token| !current.token.is_empty() && token == current.token)
@@ -524,6 +553,8 @@ impl Checkout {
         let path = home.join(format!("tree-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir(&path)
             .map_err(|e| tree_error(format!("create {}: {e}", path.display())))?;
+        // The folder just made: whatever is marked must still be it.
+        let identity = identity_of(&path);
         let shown = path.to_string_lossy();
         self.git(
             &["worktree", "add", "--detach", &shown, commit],
@@ -531,7 +562,8 @@ impl Checkout {
         )
         .map_err(|e| e.refusal("worktree add"))?;
         let admin = admin_dir(&path)
-            .ok_or_else(|| tree_error(format!("{shown} has no worktree folder")))?;
+            .filter(|_| identity.is_some() && identity_of(&path) == identity)
+            .ok_or_else(|| tree_error(format!("{shown} changed while it was made; left alone")))?;
         let token = uuid::Uuid::new_v4().to_string();
         std::fs::OpenOptions::new()
             .write(true)
@@ -539,7 +571,11 @@ impl Checkout {
             .open(admin.join(OWNER_TOKEN))
             .and_then(|mut file| std::io::Write::write_all(&mut file, token.as_bytes()))
             .map_err(|e| tree_error(format!("mark {shown}: {e}")))?;
-        let current = CurrentTree { path, token };
+        let current = CurrentTree {
+            path,
+            token,
+            identity,
+        };
         write_current(home, &current)?;
         Ok(current)
     }
@@ -550,12 +586,18 @@ impl Checkout {
             return;
         }
         let shown = current.path.to_string_lossy();
-        if let Err(error) = self.git(&["worktree", "remove", "--force", &shown], LOCAL_TIMEOUT) {
-            // Another clone's tree: this repository cannot unregister it.
-            tracing::debug!(reason = %error.reason(), "update: removing the old build tree by hand");
-            if let Err(error) = std::fs::remove_dir_all(&current.path) {
-                tracing::debug!(%error, "update: the old build tree stays");
-            }
+        // Only git removes it, through the repository it belongs to; when
+        // that is not possible the folder stays (never deleted by hand: it
+        // may no longer be the tree that was proven).
+        let owner = Checkout::open(&current.path)
+            .ok()
+            .and_then(|tree| tree.common_dir().ok())
+            .and_then(|common| common.parent().map(Path::to_path_buf))
+            .and_then(|repo| Checkout::open(&repo).ok());
+        if let Some(repo) = owner
+            && let Err(error) = repo.git(&["worktree", "remove", "--force", &shown], LOCAL_TIMEOUT)
+        {
+            tracing::debug!(reason = %error.reason(), "update: the old build tree stays");
         }
     }
 

@@ -180,6 +180,36 @@ fn nothing_the_updater_cannot_prove_it_made_is_touched() {
 }
 
 #[test]
+fn a_copy_put_in_place_of_the_tree_is_not_the_updaters() {
+    let r = repos();
+    let checkout = Checkout::open(&r.checkout).expect("checkout");
+    let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
+    let home = r._root.path().join("build-trees");
+    let made = checkout
+        .build_tree(&home, &head)
+        .expect("made")
+        .path()
+        .to_path_buf();
+    // Moved aside, and a copy (same `.git` file, same token reachable)
+    // put back at the same path, with someone's files in it.
+    let aside = r._root.path().join("aside");
+    std::fs::rename(&made, &aside).expect("move");
+    let status = std::process::Command::new("cp")
+        .args([
+            "-R",
+            aside.to_str().expect("utf8"),
+            made.to_str().expect("utf8"),
+        ])
+        .status()
+        .expect("cp");
+    assert!(status.success());
+    std::fs::write(made.join("precious.txt"), "keep me\n").expect("file");
+    let next = checkout.build_tree(&home, &head).expect("a new one");
+    assert_ne!(next.path(), made.as_path());
+    assert!(made.join("precious.txt").exists(), "the copy is left alone");
+}
+
+#[test]
 fn a_tree_of_another_clone_is_replaced_by_one_of_this_checkout() {
     let r = repos();
     // An old clone (the checkout before it was cloned again) made the
