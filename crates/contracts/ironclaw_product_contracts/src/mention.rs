@@ -12,6 +12,7 @@
 //! Shape follows Zed's `acp_thread::mention::MentionUri` (`to_uri`/`parse`),
 //! with ZLO's own `zlo://` scheme for the non-file kinds.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
 
@@ -364,13 +365,31 @@ pub fn selection_text(text: &str) -> String {
         .collect()
 }
 
-/// The typed part of a stored message, without the expanded mention context.
-pub fn strip_mention_context(text: &str) -> &str {
-    if !text.ends_with(MENTION_CONTEXT_CLOSE) {
-        return text;
+/// The words of [`MENTION_CONTEXT_CLOSE`] that no other text may hold: the
+/// backend defuses them in what it expands, so the first closer after the
+/// last opener is the context's own.
+pub const MENTION_CONTEXT_END_LABEL: &str = "[End of mentioned context]";
+
+/// Byte range of the expanded context in a stored message, opener through
+/// closer: the last opener with a closer after it. Attachment lines the
+/// backend adds may follow it.
+pub fn mention_context_range(text: &str) -> Option<Range<usize>> {
+    let open = text.rfind(MENTION_CONTEXT_OPEN)?;
+    let close = text[open..].find(MENTION_CONTEXT_CLOSE)?;
+    Some(open..open + close + MENTION_CONTEXT_CLOSE.len())
+}
+
+/// A stored message without the expanded mention context: what was typed,
+/// and any attachment lines after the context.
+pub fn strip_mention_context(text: &str) -> Cow<'_, str> {
+    let Some(range) = mention_context_range(text) else {
+        return Cow::Borrowed(text);
+    };
+    match (text.get(..range.start), text.get(range.end..)) {
+        (Some(typed), Some("")) => Cow::Borrowed(typed),
+        (Some(typed), Some(after)) => Cow::Owned(format!("{typed}{after}")),
+        _ => Cow::Borrowed(text),
     }
-    text.rfind(MENTION_CONTEXT_OPEN)
-        .map_or(text, |open| &text[..open])
 }
 
 fn parse_link(text: &str, start: usize) -> Option<MentionSpan> {
@@ -604,6 +623,12 @@ mod tests {
         let stored = format!("{typed}{MENTION_CONTEXT_OPEN}file a.rs ...{MENTION_CONTEXT_CLOSE}");
         assert_eq!(strip_mention_context(&stored), typed);
         assert_eq!(strip_mention_context(typed), typed);
+        // Attachment lines after the context stay; the context goes.
+        let with_files = format!("{stored}\n\n[Attached file \"a.png\"]");
+        assert_eq!(
+            strip_mention_context(&with_files),
+            format!("{typed}\n\n[Attached file \"a.png\"]")
+        );
     }
 
     #[test]

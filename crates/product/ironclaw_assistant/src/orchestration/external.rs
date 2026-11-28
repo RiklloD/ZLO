@@ -366,7 +366,8 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
         let notice = json!({
             "steer_id": steer.id.as_str(),
             "title": STEER_UNCONFIRMED_TITLE,
-            "text": steer.text,
+            // What was typed, for a resend: not the context ZLO expanded.
+            "text": ironclaw_product_contracts::mention::strip_mention_context(&steer.text),
             "content": steer.unconfirmed_notice(),
         });
         match rows[at]["steer_notices"].as_array_mut() {

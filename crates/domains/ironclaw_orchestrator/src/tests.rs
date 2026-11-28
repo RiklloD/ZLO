@@ -351,6 +351,49 @@ async fn queue_drains_only_when_idle_and_unheld() {
     );
 }
 
+/// Prepared text goes out only with the text it was made from: an older
+/// backend's edit (text only) sends the edit as written, and an edit saved
+/// between a delivery's read and its claim is the one sent.
+#[tokio::test]
+async fn prepared_text_follows_the_text_it_was_made_from() {
+    let h = harness().await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    let store = h.engine.store();
+    let item =
+        |view: &serde_json::Value| QueueItemId::new(view["queuedId"].as_str().unwrap()).unwrap();
+
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "typed", Some("typed, expanded"), Author::User)
+        .await
+        .unwrap();
+    let id = item(&view);
+    assert!(
+        store
+            .queue_edit(&id, "edited by an older backend")
+            .await
+            .unwrap()
+    );
+    let read = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(read.delivery_text(), "edited by an older backend");
+
+    // Read, then an edit lands, then the claim: the edit goes out.
+    let view = h
+        .engine
+        .queue_add_prepared(&a, "v1", Some("v1, expanded"), Author::User)
+        .await
+        .unwrap();
+    let id = item(&view);
+    let stale = store.queue_item(&a, &id).await.unwrap().unwrap();
+    h.engine
+        .queue_edit(&a, &id, "v2", Some("v2, expanded"))
+        .await
+        .unwrap();
+    assert!(store.queue_claim(&id, "c1").await.unwrap());
+    assert_eq!(h.engine.claimed_text(&stale, "c1").await, "v2, expanded");
+}
+
 #[tokio::test]
 async fn stop_propagates_to_every_descendant() {
     let h = harness().await;

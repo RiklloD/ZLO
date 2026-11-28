@@ -432,12 +432,21 @@ pub struct QueueItem {
     /// message's are on send). `None`: the text goes as written.
     #[serde(skip)]
     pub prepared: Option<String>,
+    /// The `text` that `prepared` was made from: an edit that changes the
+    /// text without preparing it again (an older backend sharing the
+    /// database, an agent's edit) leaves them apart, and the item goes as
+    /// written.
+    #[serde(skip)]
+    pub prepared_for: Option<String>,
 }
 
 impl QueueItem {
     /// The text this item is delivered as.
     pub fn delivery_text(&self) -> &str {
-        self.prepared.as_deref().unwrap_or(&self.text)
+        match (&self.prepared, &self.prepared_for) {
+            (Some(prepared), Some(made_from)) if *made_from == self.text => prepared,
+            _ => &self.text,
+        }
     }
 }
 

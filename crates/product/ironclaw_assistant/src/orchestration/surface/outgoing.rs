@@ -43,13 +43,13 @@ impl OrchestratedProductSurface {
         out: &Outgoing<'_>,
         prompt: crate::orchestration::cli_attachments::Prompt,
         cli: bool,
+        cap: usize,
     ) -> String {
         // Its own closing marker stays: it is where the carried context
         // ends (`mention::selection_text`, the history readers).
         let handoff = out
             .handoff
             .map(crate::orchestration::mentions::defuse_opener);
-        let cap = cap(cli);
         let in_front = handoff.as_ref().map_or(0, |c| c.len() + HANDOFF_SEP.len());
         let behind = if prompt.tail.is_empty() {
             0

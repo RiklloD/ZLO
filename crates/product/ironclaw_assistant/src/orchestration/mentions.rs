@@ -59,9 +59,9 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_ENDS, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_LABEL,
-    MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri, mention_parts,
-    strip_mention_context,
+    CARRIED_CONTEXT_ENDS, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_END_LABEL,
+    MENTION_CONTEXT_LABEL, MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri,
+    mention_parts, strip_mention_context,
 };
 #[cfg(unix)]
 use ironclaw_product_contracts::triage::{TRIAGE_CONTEXT_FILE_NAME, TRIAGE_PROMPT_FILE_NAME};
@@ -117,6 +117,8 @@ const PROFILE_DELEGATE: &str = "To start one: t3_delegate with context=\"brief\"
 /// [`CARRIED_CONTEXT_ENDS`] as any text but the carried context writes them.
 const CARRIED_CONTEXT_ENDS_DEFUSED: [&str; 2] =
     ["[End of context hand-off]", "[End of merged fork-context]"];
+/// [`MENTION_CONTEXT_END_LABEL`] as generated text writes it.
+const MENTION_CONTEXT_END_DEFUSED: &str = "[End of mentioned-context]";
 const MENTION_CONTEXT_LABEL_ESCAPED: &str = "Mentioned context [expanded by ZLO";
 /// When the engine cannot start such a subagent.
 const PROFILE_NO_TOOL: &str = "If you have no t3_delegate tool, do not do that work yourself as \
@@ -200,6 +202,7 @@ pub(super) async fn expand(
     limit: usize,
 ) -> String {
     let typed = strip_mention_context(content);
+    let typed = typed.as_ref();
     let mut text = String::with_capacity(typed.len());
     let mut mentions: Vec<MentionSpan> = Vec::new();
     let mut profiles: Vec<MentionSpan> = Vec::new();
@@ -342,7 +345,8 @@ pub(super) async fn expand(
 /// text. So the only markers in a message are the backend's own, and
 /// `mention::selection_text` finds exactly what was typed.
 pub(crate) fn defuse_markers(text: &str) -> String {
-    let mut out = defuse_opener(text);
+    let mut out =
+        defuse_opener(text).replace(MENTION_CONTEXT_END_LABEL, MENTION_CONTEXT_END_DEFUSED);
     for (end, defused) in CARRIED_CONTEXT_ENDS
         .iter()
         .zip(CARRIED_CONTEXT_ENDS_DEFUSED)
@@ -350,6 +354,13 @@ pub(crate) fn defuse_markers(text: &str) -> String {
         out = out.replace(end, defused);
     }
     out
+}
+
+/// Text the backend writes from an attachment (a file's name, captured
+/// window text): [`defuse_markers`], and no mention link either, so it is
+/// never expanded, even when an edit sends it back as typed text.
+pub(crate) fn defuse_attachment_text(text: &str) -> String {
+    defuse_markers(text).replace("[@", "[ @")
 }
 
 /// `text` with only the mention-context opener defused: for carried
@@ -678,6 +689,7 @@ fn thread_block(label: &str, digest: &ThreadDigest) -> String {
     }
     for (who, text) in digest.messages.iter().skip(skip) {
         let text = strip_mention_context(text);
+        let text = text.as_ref();
         let shortened: String = text.chars().take(THREAD_MESSAGE_CHARS).collect();
         let more = if shortened.len() < text.len() {
             " […]"

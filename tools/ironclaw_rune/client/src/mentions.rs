@@ -868,6 +868,7 @@ pub struct RestoredChip {
 /// for edit and resend.
 pub fn restore(text: &str) -> (String, Vec<RestoredChip>) {
     let text = strip_mention_context(text);
+    let text = text.as_ref();
     let mut out = String::with_capacity(text.len());
     let mut chips = Vec::new();
     for part in mention_parts(text) {

@@ -501,8 +501,9 @@ fn shown_text(message: &TimelineMessage) -> String {
     let text = if message.kind == MessageKind::User {
         crate::mentions::strip_mention_context(text)
     } else {
-        text
+        std::borrow::Cow::Borrowed(text)
     };
+    let text = text.as_ref();
     if message.kind != MessageKind::User
         || !(text.starts_with("Context handoff (") || text.starts_with("Merged context from fork"))
     {

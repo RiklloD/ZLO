@@ -166,7 +166,7 @@ impl Settle {
 
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
-     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared";
+     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -187,6 +187,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         claimed_at: c.oint()?,
         claim_run: c.otext()?,
         prepared: c.otext()?,
+        prepared_for: c.otext()?,
     })
 }
 
@@ -203,9 +204,9 @@ impl Store {
         author: Author,
     ) -> Result<()> {
         self.exec(
-            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared) \
+            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, prepared_for) \
              VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
-             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6)",
+             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?3)",
             vec![
                 s(id.as_str()),
                 s(thread.as_str()),
@@ -229,7 +230,7 @@ impl Store {
     ) -> Result<bool> {
         let n = self
             .exec(
-                "UPDATE orch_queue SET text = ?2, prepared = ?4, updated_at = ?3 \
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3 \
                  WHERE id = ?1 AND status = 'pending'",
                 vec![
                     s(id.as_str()),
@@ -282,6 +283,7 @@ impl Store {
             ("claimed_at", "INTEGER"),
             ("claim_run", "TEXT"),
             ("prepared", "TEXT"),
+            ("prepared_for", "TEXT"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
@@ -350,6 +352,24 @@ impl Store {
             )
             .await?;
         Ok(n > 0)
+    }
+
+    /// What the item `claim` holds goes out as, read after the claim: an
+    /// edit before it is in, and none can land after (edits need it
+    /// pending). `None` when the claim is gone.
+    pub(crate) async fn claimed_delivery_text(
+        &self,
+        id: &QueueItemId,
+        claim: &str,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .row(
+                &format!("SELECT {QUEUE_COLS} FROM orch_queue WHERE id = ?1 AND claim = ?2"),
+                vec![s(id.as_str()), s(claim)],
+                queue_row,
+            )
+            .await?
+            .map(|item| item.delivery_text().to_string()))
     }
 
     /// Settle the delivery `claim` holds; `false` when the claim is gone

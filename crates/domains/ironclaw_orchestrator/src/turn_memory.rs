@@ -45,15 +45,16 @@ pub(crate) struct TurnMemoryHooks {
 /// transcript was prepended as. The engine's own text (delegation briefs,
 /// result deliveries, handoffs, auto-continue) is neither recalled for nor
 /// remembered.
-fn own_words(text: &str, origin: TurnOrigin) -> Option<&str> {
+fn own_words(text: &str, origin: TurnOrigin) -> Option<String> {
     if !matches!(origin, TurnOrigin::UserPrompt | TurnOrigin::QueueDrain) {
         return None;
     }
     let words = crate::handoff::strip_context(text).unwrap_or(text);
     // `@thread` / `@file` digests ZLO expanded into the message are another
     // thread's or file's content, not the person's words.
-    let words = ironclaw_product_contracts::mention::strip_mention_context(words).trim();
-    (!words.is_empty()).then_some(words)
+    let words = ironclaw_product_contracts::mention::strip_mention_context(words);
+    let words = words.trim();
+    (!words.is_empty()).then(|| words.to_string())
 }
 
 impl TurnMemoryHooks {
@@ -75,7 +76,7 @@ impl TurnMemoryHooks {
     ) -> Option<RecalledMemory> {
         let words = own_words(text, origin)?;
         let source = self.source.get()?;
-        match tokio::time::timeout(RECALL_TIMEOUT, source.recall(thread, words)).await {
+        match tokio::time::timeout(RECALL_TIMEOUT, source.recall(thread, &words)).await {
             Ok(memory) => memory,
             Err(_elapsed) => {
                 tracing::debug!(thread = %thread.thread_id, "memory recall timed out; turn runs without it");
@@ -99,10 +100,7 @@ impl TurnMemoryHooks {
             return;
         };
         if let Ok(mut asked) = self.asked.lock() {
-            asked.insert(
-                thread.clone(),
-                (run_id.map(str::to_string), words.to_string()),
-            );
+            asked.insert(thread.clone(), (run_id.map(str::to_string), words));
         }
     }
 

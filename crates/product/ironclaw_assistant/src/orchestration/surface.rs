@@ -34,7 +34,7 @@ use ironclaw_product_contracts::inbox::{
     THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
 use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_ENDS, MENTION_CONTEXT_LABEL, strip_mention_context,
+    CARRIED_CONTEXT_ENDS, MENTION_CONTEXT_END_LABEL, MENTION_CONTEXT_LABEL, mention_context_range,
 };
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::profiles::*;
@@ -143,6 +143,9 @@ const MENTION_LOOP_LIMIT: usize = 64 * 1024;
 /// The same for CLI engines, under T3 Code's 120 000-character prompt cap
 /// with room for the attached-file lines added after it.
 const MENTION_CLI_LIMIT: usize = 100_000;
+/// The most a queued message is prepared to: the native loop's cap, so it
+/// still goes out if the thread switches to IronClaw's loop while queued.
+const QUEUED_CAP: usize = MENTION_LOOP_LIMIT;
 /// Between a handoff context and the typed message.
 const HANDOFF_SEP: &str = "\n\n---\n\n";
 /// Messages of a mentioned thread read for its digest.
@@ -406,12 +409,20 @@ impl OrchestratedProductSurface {
                 &typed,
                 files,
                 local,
-                outgoing::cap(cli),
+                QUEUED_CAP,
             )
             .await
             .map_err(ProductSurfaceError::internal_from)?
         };
         let shown = super::cli_attachments::join_tail(prompt.text.clone(), &prompt.tail);
+        // A native thread's loop refuses a longer message; refused now, it
+        // never blocks the queue later.
+        if !cli && shown.len() > QUEUED_CAP {
+            return Err(ProductSurfaceError::validation(
+                "text",
+                ProductSurfaceValidationCode::TooLong,
+            ));
+        }
         if !prompt.text.contains("[@") {
             return Ok((shown, None));
         }
@@ -430,7 +441,7 @@ impl OrchestratedProductSurface {
             // `owned` established the sender owns the thread.
             owner: true,
         };
-        let prepared = self.finish_message(&out, prompt, cli).await;
+        let prepared = self.finish_message(&out, prompt, cli, QUEUED_CAP).await;
         Ok((shown, Some(prepared)))
     }
 
@@ -1043,10 +1054,15 @@ impl ProductSurface for OrchestratedProductSurface {
                     // `expand` to drop.
                     if let Some(content) = body.content.as_mut()
                         && (content.contains(MENTION_CONTEXT_LABEL)
+                            || content.contains(MENTION_CONTEXT_END_LABEL)
                             || CARRIED_CONTEXT_ENDS.iter().any(|end| content.contains(end)))
                     {
-                        let typed_len = strip_mention_context(content).len();
-                        // safety: a prefix `strip_mention_context` returned ends on a char boundary
+                        // Only a context that ends the message is a resent
+                        // one; a marker pair mid-message was pasted.
+                        let typed_len = mention_context_range(content)
+                            .filter(|range| range.end == content.len())
+                            .map_or(content.len(), |range| range.start);
+                        // safety: a range `mention_context_range` found ends on char boundaries
                         let (typed, tail) = content.split_at(typed_len);
                         *content = format!("{}{tail}", super::mentions::defuse_markers(typed));
                         changed = true;
@@ -1143,7 +1159,9 @@ impl ProductSurface for OrchestratedProductSurface {
                             .await
                             .map_err(ProductSurfaceError::internal_from)?;
                         }
-                        let text = self.finish_message(&outgoing, prompt, true).await;
+                        let text = self
+                            .finish_message(&outgoing, prompt, true, outgoing::cap(true))
+                            .await;
                         // A retried submit answers what the first one did.
                         let turn = self
                             .engine
@@ -1186,7 +1204,9 @@ impl ProductSurface for OrchestratedProductSurface {
                             text: typed.clone().unwrap_or_default(),
                             tail,
                         };
-                        let finished = self.finish_message(&outgoing, prompt, false).await;
+                        let finished = self
+                            .finish_message(&outgoing, prompt, false, outgoing::cap(false))
+                            .await;
                         changed |= typed.as_deref() != Some(finished.as_str());
                         body.content = Some(finished);
                     }

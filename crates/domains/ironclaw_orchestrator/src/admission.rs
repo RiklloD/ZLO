@@ -525,6 +525,20 @@ impl Engine {
 
     // ── queue: promote, deferred steers, drain ──────────────────────────
 
+    /// The text a claimed item goes out as, read after its claim (so a
+    /// just-saved edit is in); `item` as read before when that read fails,
+    /// so the claim is still settled as usual.
+    pub(crate) async fn claimed_text(&self, item: &QueueItem, claim: &str) -> String {
+        match self.store.claimed_delivery_text(&item.id, claim).await {
+            Ok(Some(text)) => text,
+            Ok(None) => item.delivery_text().to_string(),
+            Err(error) => {
+                tracing::debug!(%error, "claimed queue item unreadable; sent as read before");
+                item.delivery_text().to_string()
+            }
+        }
+    }
+
     /// Deliver a queued item into the running turn (steer) or redirect it.
     /// A turn that cannot take input yet gets it as soon as it can (the
     /// item waits as a deferred steer).
@@ -582,9 +596,8 @@ impl Engine {
         };
         // `respect_hold: false` starts this one item; the hold itself (and
         // so every other queued item) is left as it is.
-        let delivered = self
-            .deliver(thread_id, item.delivery_text().to_string(), origin, false)
-            .await;
+        let text = self.claimed_text(&item, &claim).await;
+        let delivered = self.deliver(thread_id, text, origin, false).await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
             QueueStatus::Sent
@@ -645,15 +658,9 @@ impl Engine {
                 format!("Queued message {id} was sent meanwhile."),
             ));
         }
+        let text = self.claimed_text(&item, &claim).await;
         let attempt = self
-            .attempt_steer(
-                &current,
-                id,
-                &claim,
-                item.delivery_text(),
-                item.created_by,
-                how,
-            )
+            .attempt_steer(&current, id, &claim, &text, item.created_by, how)
             .await;
         let outcome = match &attempt {
             Ok(a) => a.outcome,
@@ -758,12 +765,13 @@ impl Engine {
             if !self.store.queue_claim(&item.id, &claim).await? {
                 continue;
             }
+            let text = self.claimed_text(&item, &claim).await;
             let attempt = self
                 .attempt_steer(
                     thread,
                     &item.id,
                     &claim,
-                    item.delivery_text(),
+                    &text,
                     item.created_by,
                     SteerHow::Steer,
                 )
@@ -860,12 +868,9 @@ impl Engine {
         if !self.store.queue_claim(&head.id, &claim).await? {
             return Ok(false);
         }
+        let text = self.claimed_text(&head, &claim).await;
         let delivered = self
-            .deliver_queued(
-                thread_id,
-                head.delivery_text().to_string(),
-                head.created_by == Author::User,
-            )
+            .deliver_queued(thread_id, text, head.created_by == Author::User)
             .await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {

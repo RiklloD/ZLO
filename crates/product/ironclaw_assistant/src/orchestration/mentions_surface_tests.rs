@@ -996,3 +996,74 @@ async fn carried_over_handoff_never_counts_as_typed() {
         "readers and selection agree on what was typed"
     );
 }
+
+/// A queued message is prepared to the native loop's cap (so it still goes
+/// out after a switch to IronClaw's loop), and one a native thread could
+/// never send is refused when queued instead of blocking the queue.
+#[tokio::test]
+async fn queued_messages_fit_the_native_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let thread = ThreadId::new("t-native").unwrap();
+    let owner = caller("owner");
+    engine
+        .store()
+        .ensure_thread(&ThreadRecord::new(
+            thread.clone(),
+            scope_of(&owner),
+            ironclaw_orchestrator::model::RuntimeId::new("ironclaw").unwrap(),
+        ))
+        .await
+        .unwrap();
+    let surface =
+        OrchestratedProductSurface::new(Arc::new(Recording::default()), engine.clone(), None);
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut typed = String::from("compare");
+    for i in 0..24 {
+        let path = project.join(format!("big{i}.txt"));
+        std::fs::write(&path, "word ".repeat(620)).unwrap();
+        typed.push(' ');
+        typed.push_str(
+            &MentionUri::File {
+                path: path.to_string_lossy().into_owned(),
+                line_range: None,
+            }
+            .to_link(&format!("big{i}.txt")),
+        );
+    }
+    let queue = |text: String| {
+        surface.invoke(
+            owner.clone(),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(
+                    ironclaw_product_contracts::orchestration::ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID,
+                )
+                .unwrap(),
+                input: json!({"thread_id": thread.as_str(), "action": "add", "text": text,
+                    "mention_roots": [project.to_string_lossy()]}),
+                activity_id: ActivityId::new(),
+            },
+        )
+    };
+    queue(typed.clone()).await.unwrap();
+    let items = engine.store().queue(&thread, false).await.unwrap();
+    let prepared = items[0].prepared.as_deref().expect("prepared");
+    assert!(prepared.len() <= 64 * 1024, "{} bytes", prepared.len());
+    assert!(
+        prepared.contains("size limit reached"),
+        "the context filled the cap"
+    );
+    assert_eq!(items[0].text, typed);
+
+    let refused = queue("x".repeat(70 * 1024)).await;
+    assert!(refused.is_err(), "a native thread refuses it when queued");
+    assert_eq!(engine.store().queue(&thread, false).await.unwrap().len(), 1);
+}
