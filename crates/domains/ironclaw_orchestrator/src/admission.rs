@@ -31,6 +31,7 @@ use crate::model::*;
 use crate::profile_runtime::UserTurn;
 use crate::runtime::*;
 use crate::steers::{Settle, SteerRecord};
+use crate::wake_backoff::WakePath;
 
 pub(crate) type AdmissionLocks = StdMutex<HashMap<ThreadId, Arc<Mutex<()>>>>;
 
@@ -70,6 +71,53 @@ fn new_claim() -> String {
 }
 
 impl Engine {
+    /// Settle a claimed delivery row. A failed write is retried by the tick
+    /// (`crate::wakes`); the row stays `sending` meanwhile, so it is never
+    /// sent twice and nothing drains past it.
+    async fn settle_delivery(&self, item: &QueueItemId, claim: &str, settle: &Settle) {
+        self.settle_ack(crate::wakes::Ack::Queue {
+            item: item.clone(),
+            claim: claim.to_string(),
+            settle: settle.clone(),
+        })
+        .await;
+    }
+
+    /// Record a refused send. A refusal that cannot be recorded is an
+    /// error, never a silent "refused" (the row is still retried).
+    async fn settle_refusal(&self, item: &QueueItemId, claim: &str) -> Result<()> {
+        let settle = Settle::to(QueueStatus::Cancelled);
+        if let Err(error) = self.store.queue_settle(item, claim, &settle).await {
+            self.acks.push(crate::wakes::Ack::Queue {
+                item: item.clone(),
+                claim: claim.to_string(),
+                settle,
+            });
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// The run a turn the runtime accepted became: read for bookkeeping
+    /// only, so a failed read never fails the delivery that already ran.
+    async fn run_after_accept(&self, thread: &ThreadId) -> Option<String> {
+        match self.active_run(thread).await {
+            Ok(run) => run,
+            Err(error) => {
+                tracing::debug!(%error, "turn started; its run not read");
+                None // silent-ok: bookkeeping after delivery; the turn runs
+            }
+        }
+    }
+
+    /// A queued message started a turn: last-user time and its run.
+    async fn note_started(&self, thread: &ThreadId, settle: &mut Settle) {
+        if let Err(error) = self.store.set_last_user(thread, now_ms()).await {
+            tracing::debug!(%error, "turn started; last-user time not saved");
+        }
+        settle.claim_run = self.run_after_accept(thread).await;
+    }
+
     fn admission_lock(&self, thread: &ThreadId) -> Result<Arc<Mutex<()>>> {
         let mut locks = self.admission.lock().map_err(lock_poisoned)?;
         Ok(Arc::clone(
@@ -185,6 +233,11 @@ impl Engine {
         let thread = self.store.thread(thread_id).await?.ok_or_else(|| {
             OrchestratorError::not_found("thread_not_found", format!("No thread {thread_id}."))
         })?;
+        // A compaction turn takes no explicit steer: refused before any
+        // delivery row exists, so nothing can run it later.
+        if thread.is_running() && intent != SendIntent::Auto && self.compacting(thread_id).await? {
+            return Ok(Admitted::Refused);
+        }
         if !thread.is_running() {
             if intent != SendIntent::Auto {
                 return Err(OrchestratorError::request(
@@ -246,9 +299,7 @@ impl Engine {
         // A compaction turn takes no steer: the message waits behind it.
         if self.compacting(thread_id).await? {
             if intent != SendIntent::Auto {
-                self.store
-                    .queue_settle(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
-                    .await?;
+                self.settle_refusal(&delivery, &claim).await?;
                 return Ok(Admitted::Refused);
             }
             return self
@@ -271,10 +322,10 @@ impl Engine {
                 queued_id: None,
             })),
             Ok(SteerOutcome::Restarted) => {
-                let run_id = self.active_run(thread_id).await?;
+                let run_id = self.run_after_accept(thread_id).await;
                 let mut settle = Settle::to(QueueStatus::Sent);
                 settle.claim_run = run_id.clone();
-                self.store.queue_settle(&delivery, &claim, &settle).await?;
+                self.settle_delivery(&delivery, &claim, &settle).await;
                 Ok(Admitted::Turn(UserTurn::Restarted { run_id }))
             }
             Ok(SteerOutcome::NotReady) => {
@@ -283,7 +334,7 @@ impl Engine {
                     steer_run: current.active_run_id.clone(),
                     ..Settle::to(QueueStatus::Pending)
                 };
-                self.store.queue_settle(&delivery, &claim, &settle).await?;
+                self.settle_delivery(&delivery, &claim, &settle).await;
                 Ok(Admitted::Turn(UserTurn::Steered {
                     active_run_id: current.active_run_id.clone(),
                     steer_id: None,
@@ -303,9 +354,7 @@ impl Engine {
                     tracing::debug!(%error, "steer failed; the message is kept");
                 }
                 if intent != SendIntent::Auto {
-                    self.store
-                        .queue_settle(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
-                        .await?;
+                    self.settle_refusal(&delivery, &claim).await?;
                     return Ok(Admitted::Refused);
                 }
                 // The turn may have ended while the steer was refused.
@@ -338,9 +387,8 @@ impl Engine {
     ) -> Result<Admitted> {
         self.recover_first(thread_id).await;
         if self.carried_pending(thread_id).await? {
-            self.store
-                .queue_settle(delivery, claim, &Settle::to(QueueStatus::Pending))
-                .await?;
+            self.settle_delivery(delivery, claim, &Settle::to(QueueStatus::Pending))
+                .await;
             self.drain_locked(thread_id).await?;
             return Ok(Admitted::Turn(UserTurn::Queued {
                 active_run_id: self.active_run(thread_id).await?,
@@ -370,7 +418,7 @@ impl Engine {
             front,
             ..Settle::to(QueueStatus::Pending)
         };
-        self.store.queue_settle(delivery, claim, &settle).await?;
+        self.settle_delivery(delivery, claim, &settle).await;
         Ok(Admitted::Turn(UserTurn::Queued {
             active_run_id: self.active_run(thread_id).await?,
             steerable,
@@ -400,10 +448,10 @@ impl Engine {
         {
             return Ok(None);
         }
-        let run_id = self.active_run(thread_id).await?;
+        let run_id = self.run_after_accept(thread_id).await;
         let mut settle = Settle::to(QueueStatus::Sent);
         settle.claim_run = run_id.clone();
-        self.store.queue_settle(delivery, claim, &settle).await?;
+        self.settle_delivery(delivery, claim, &settle).await;
         Ok(Some(UserTurn::Started { run_id }))
     }
 
@@ -481,30 +529,45 @@ impl Engine {
                 };
                 // Delivered: a failed write must not turn into a resend (boot
                 // settles the claim as unconfirmed).
-                if let Err(error) = self.store.settle_steered(&steer, state, claim).await {
-                    tracing::warn!(%error, "steered delivery not settled; boot reconciles it");
-                }
+                // Retried by the tick until written (`crate::wakes`).
+                self.settle_ack(crate::wakes::Ack::Steered {
+                    steer: Box::new(steer.clone()),
+                    state,
+                    claim: claim.to_string(),
+                })
+                .await;
                 // The run ended (or was stopped) while the call was out:
-                // nobody else recovers a steer settled after that end.
-                let live = self
-                    .store
-                    .thread(&thread.thread_id)
-                    .await?
-                    .is_some_and(|t| t.is_running() && t.active_run_id == thread.active_run_id);
+                // nobody else recovers a steer settled after that end. The
+                // steer landed, so an unreadable thread is not an error:
+                // recovery runs, as for an ended run.
+                let live = match self.store.thread(&thread.thread_id).await {
+                    Ok(t) => {
+                        t.is_some_and(|t| t.is_running() && t.active_run_id == thread.active_run_id)
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "steered; thread not re-read");
+                        false
+                    }
+                };
                 if !live {
                     self.recover_first(&thread.thread_id).await;
                 }
             }
-            // The restarted turn's prompt is this text.
+            // The restarted turn's prompt is this text. It was accepted:
+            // a failed write is reconciled at boot, never resent.
             Ok(SteerOutcome::Restarted) => {
-                self.store
+                if let Err(error) = self
+                    .store
                     .set_steer_state(
                         &thread.thread_id,
                         &id,
                         &[SteerState::Sending],
                         SteerState::Read,
                     )
-                    .await?;
+                    .await
+                {
+                    tracing::warn!(%error, "restart steer not settled; boot reconciles it");
+                }
             }
             _ => {
                 self.store
@@ -592,13 +655,12 @@ impl Engine {
             QueueStatus::Pending
         });
         if started {
-            self.store.set_last_user(thread_id, now_ms()).await?;
-            settle.claim_run = self.active_run(thread_id).await?;
+            self.note_started(thread_id, &mut settle).await;
         } else {
             settle.kind = item.kind;
             settle.steer_run = item.steer_run.clone();
         }
-        self.store.queue_settle(id, &claim, &settle).await?;
+        self.settle_delivery(id, &claim, &settle).await;
         delivered?;
         if !started {
             return Err(OrchestratorError::request(
@@ -656,8 +718,8 @@ impl Engine {
             SteerOutcome::Steered => {}
             SteerOutcome::Restarted => {
                 let mut settle = Settle::to(QueueStatus::Sent);
-                settle.claim_run = self.active_run(thread_id).await?;
-                self.store.queue_settle(id, &claim, &settle).await?;
+                settle.claim_run = self.run_after_accept(thread_id).await;
+                self.settle_delivery(id, &claim, &settle).await;
             }
             SteerOutcome::NotReady => {
                 let settle = Settle {
@@ -665,7 +727,7 @@ impl Engine {
                     steer_run: current.active_run_id.clone(),
                     ..Settle::to(QueueStatus::Pending)
                 };
-                self.store.queue_settle(id, &claim, &settle).await?;
+                self.settle_delivery(id, &claim, &settle).await;
             }
             SteerOutcome::TurnEnded | SteerOutcome::Rejected => {
                 let settle = Settle {
@@ -673,7 +735,7 @@ impl Engine {
                     steer_run: item.steer_run.clone(),
                     ..Settle::to(QueueStatus::Pending)
                 };
-                self.store.queue_settle(id, &claim, &settle).await?;
+                self.settle_delivery(id, &claim, &settle).await;
                 attempt?;
                 return Err(if outcome == SteerOutcome::TurnEnded {
                     OrchestratorError::request(
@@ -764,9 +826,8 @@ impl Engine {
             match attempt.as_ref().map(|a| a.outcome) {
                 Ok(SteerOutcome::Steered) => {}
                 Ok(SteerOutcome::Restarted) => {
-                    self.store
-                        .queue_settle(&item.id, &claim, &Settle::to(QueueStatus::Sent))
-                        .await?;
+                    self.settle_delivery(&item.id, &claim, &Settle::to(QueueStatus::Sent))
+                        .await;
                 }
                 Ok(SteerOutcome::NotReady) => {
                     let settle = Settle {
@@ -774,7 +835,7 @@ impl Engine {
                         steer_run: item.steer_run.clone(),
                         ..Settle::to(QueueStatus::Pending)
                     };
-                    self.store.queue_settle(&item.id, &claim, &settle).await?;
+                    self.settle_delivery(&item.id, &claim, &settle).await;
                     // Later ones would overtake it.
                     return Ok(());
                 }
@@ -782,9 +843,8 @@ impl Engine {
                     if let Err(error) = other {
                         tracing::debug!(%error, "deferred steer failed; it runs from the queue");
                     }
-                    self.store
-                        .queue_settle(&item.id, &claim, &Settle::to(QueueStatus::Pending))
-                        .await?;
+                    self.settle_delivery(&item.id, &claim, &Settle::to(QueueStatus::Pending))
+                        .await;
                     return Ok(());
                 }
             }
@@ -795,7 +855,15 @@ impl Engine {
     /// Tick step: retry deferred steers (runtimes that never report ready).
     pub(crate) async fn deliver_all_deferred_steers(&self) -> Result<()> {
         for thread in self.store.deferred_steer_threads().await? {
-            self.deliver_deferred_steers(&thread, true).await?;
+            if !self.wake_backoff.ready(&thread, WakePath::DeferredSteers) {
+                continue;
+            }
+            let outcome = self
+                .deliver_deferred_steers(&thread, true)
+                .await
+                .map(|()| false);
+            self.wake_backoff
+                .settle(&thread, WakePath::DeferredSteers, outcome);
         }
         Ok(())
     }
@@ -867,13 +935,12 @@ impl Engine {
             QueueStatus::Pending
         });
         if started {
-            self.store.set_last_user(thread_id, now_ms()).await?;
-            settle.claim_run = self.active_run(thread_id).await?;
+            self.note_started(thread_id, &mut settle).await;
         } else {
             settle.kind = head.kind;
             settle.steer_run = head.steer_run.clone();
         }
-        self.store.queue_settle(&head.id, &claim, &settle).await?;
+        self.settle_delivery(&head.id, &claim, &settle).await;
         delivered?;
         Ok(started)
     }
@@ -927,10 +994,10 @@ impl Engine {
         if let Err(error) = &attempt {
             tracing::debug!(%error, "automatic steer failed; it waits for the turn end");
         }
-        // The input itself stays pending where it came from.
-        self.store
-            .queue_settle(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
-            .await?;
+        // The input itself stays pending where it came from; this row only
+        // tracked the attempt.
+        self.settle_delivery(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
+            .await;
         Ok(false)
     }
 }

@@ -1451,7 +1451,7 @@ impl Store {
         let n = self
             .row(
                 "SELECT COUNT(*) FROM orch_recoveries WHERE thread_id = ?1 AND kind = 'restart' \
-                 AND status = 'fired' AND fired_at > ?2",
+                 AND status IN ('fired','firing') AND fired_at > ?2",
                 vec![s(thread.as_str()), since.into()],
                 |r| Cols::new(r).int(),
             )

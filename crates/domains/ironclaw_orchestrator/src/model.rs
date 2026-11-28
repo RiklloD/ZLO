@@ -273,6 +273,9 @@ text_enum!(RecoveryKind {
 
 text_enum!(RecoveryStatus {
     Armed => "armed",
+    // Claimed for its continuation turn, not yet known to have started;
+    // never picked again in-process, resolved at boot by turn evidence.
+    Firing => "firing",
     Fired => "fired",
     Cancelled => "cancelled",
     Superseded => "superseded",

@@ -35,8 +35,9 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::ThreadId;
 
 use crate::engine::{Engine, Result};
-use crate::goals::{CheckResult, CheckRun};
+use crate::goals::{CheckResult, CheckRun, DueCheck};
 use crate::model::{ThreadRecord, now_ms};
+use crate::wake_backoff::WakePath;
 
 /// Output kept on the goal and sent back to the agent: the last lines.
 const TAIL_MAX_LINES: usize = 40;
@@ -236,50 +237,69 @@ impl Engine {
             if in_flight >= MAX_CONCURRENT_GOAL_CHECKS {
                 break;
             }
-            if !self.goal_check_may_start(&due.thread_id).await? {
+            // One check that fails to start never holds back the others.
+            if !self.wake_backoff.ready(&due.thread_id, WakePath::GoalCheck) {
                 continue;
             }
-            let Some(thread) = self.store.thread(&due.thread_id).await? else {
-                continue;
-            };
-            let gate = runner.gate(&thread).await;
-            match &gate {
-                GoalCheckGate::Allowed => {}
-                GoalCheckGate::AskFirst | GoalCheckGate::AskEachRun if due.approved => {}
-                GoalCheckGate::AskFirst | GoalCheckGate::AskEachRun => {
-                    self.store.await_goal_check_approval(&due, now_ms()).await?;
-                    continue;
-                }
-                GoalCheckGate::Refused(reason) => {
-                    self.store.block_goal_check(&due, reason, now_ms()).await?;
-                    continue;
-                }
-            }
-            let cwd = match self.goal_check_folder(&thread).await {
-                Ok(cwd) => cwd,
-                Err(cause) => {
-                    tracing::debug!(%cause, "goal check folder unresolved; not running it");
-                    let reason = format!("The check could not run: {cause}.");
-                    self.store.block_goal_check(&due, &reason, now_ms()).await?;
-                    continue;
-                }
-            };
-            let _guard = self.dispatch.lock().await;
-            if !self.goal_check_may_start(&due.thread_id).await? {
-                continue;
-            }
-            let spend = gate == GoalCheckGate::AskEachRun;
-            let Some(run) = self.store.claim_goal_check(&due, spend, now_ms()).await? else {
-                continue;
-            };
-            self.launch_goal_check(Arc::clone(&runner), run, thread, cwd)?;
+            let outcome = self.start_goal_check(&runner, due.clone()).await;
+            self.wake_backoff
+                .settle(&due.thread_id, WakePath::GoalCheck, outcome.map(|()| false));
         }
+        Ok(())
+    }
+
+    /// Gate one due check and launch it when its thread may start one.
+    async fn start_goal_check(
+        &self,
+        runner: &Arc<dyn GoalCheckRunner>,
+        due: DueCheck,
+    ) -> Result<()> {
+        if !self.goal_check_may_start(&due.thread_id).await? {
+            return Ok(());
+        }
+        let Some(thread) = self.store.thread(&due.thread_id).await? else {
+            return Ok(());
+        };
+        let gate = runner.gate(&thread).await;
+        match &gate {
+            GoalCheckGate::Allowed => {}
+            GoalCheckGate::AskFirst | GoalCheckGate::AskEachRun if due.approved => {}
+            GoalCheckGate::AskFirst | GoalCheckGate::AskEachRun => {
+                self.store.await_goal_check_approval(&due, now_ms()).await?;
+                return Ok(());
+            }
+            GoalCheckGate::Refused(reason) => {
+                self.store.block_goal_check(&due, reason, now_ms()).await?;
+                return Ok(());
+            }
+        }
+        let cwd = match self.goal_check_folder(&thread).await {
+            Ok(cwd) => cwd,
+            Err(cause) => {
+                tracing::debug!(%cause, "goal check folder unresolved; not running it");
+                let reason = format!("The check could not run: {cause}.");
+                self.store.block_goal_check(&due, &reason, now_ms()).await?;
+                return Ok(());
+            }
+        };
+        let _guard = self.dispatch.lock().await;
+        if !self.goal_check_may_start(&due.thread_id).await? {
+            return Ok(());
+        }
+        let spend = gate == GoalCheckGate::AskEachRun;
+        let Some(run) = self.store.claim_goal_check(&due, spend, now_ms()).await? else {
+            return Ok(());
+        };
+        self.launch_goal_check(Arc::clone(runner), run, thread, cwd)?;
         Ok(())
     }
 
     /// Idle, unheld, and not already checking.
     async fn goal_check_may_start(&self, thread: &ThreadId) -> Result<bool> {
-        if self.goal_check_running(thread) || self.store.hold(thread).await?.is_some() {
+        if self.goal_check_running(thread)
+            || self.acks.holds_running(thread)
+            || self.store.hold(thread).await?.is_some()
+        {
             return Ok(false);
         }
         Ok(self

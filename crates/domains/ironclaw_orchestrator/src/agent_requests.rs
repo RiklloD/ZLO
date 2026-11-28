@@ -630,12 +630,17 @@ impl Engine {
     pub(crate) async fn expire_agent_requests(&self) -> Result<()> {
         let now = now_ms();
         for id in self.store.expired_agent_requests(now).await? {
-            if self
+            // One request that cannot be closed never keeps the rest open.
+            match self
                 .store
                 .close_agent_request(&id, AgentRequestStatus::TimedOut, None, None)
-                .await?
+                .await
             {
-                self.wake(&id);
+                Ok(true) => self.wake(&id),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "expired request not closed; retrying next tick");
+                }
             }
         }
         for (id, path) in self
@@ -651,7 +656,9 @@ impl Engine {
                     continue;
                 }
             }
-            self.store.mark_secret_file_removed(&id).await?;
+            if let Err(error) = self.store.mark_secret_file_removed(&id).await {
+                tracing::debug!(%error, "secret file removal not recorded; retrying next tick");
+            }
         }
         Ok(())
     }

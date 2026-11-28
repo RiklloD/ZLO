@@ -21,6 +21,7 @@ use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::runtime::*;
 use crate::store::{Cols, Store, opt, s};
+use crate::wake_backoff::WakePath;
 
 pub(crate) const STEERS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_steers (
@@ -635,10 +636,25 @@ impl Store {
                 self.tx(statements).await?;
                 continue;
             }
-            let started = match (self.thread(&item.thread_id).await?, item.claimed_at) {
-                (Some(t), Some(claimed)) => t.turn_started_at.is_some_and(|at| at >= claimed),
-                _ => false,
-            };
+            // A steer the runtime took (its settle failed before the exit)
+            // was delivered: never queued again.
+            let taken = self
+                .row(
+                    "SELECT 1 FROM orch_steers WHERE queue_id = ?1 AND sent_at >= ?2 \
+                     AND state IN ('pending','read','dropped','unconfirmed') LIMIT 1",
+                    vec![
+                        s(item.id.as_str()),
+                        item.claimed_at.unwrap_or(i64::MAX).into(),
+                    ],
+                    |_| Ok(()),
+                )
+                .await?
+                .is_some();
+            let started = taken
+                || match (self.thread(&item.thread_id).await?, item.claimed_at) {
+                    (Some(t), Some(claimed)) => t.turn_started_at.is_some_and(|at| at >= claimed),
+                    _ => false,
+                };
             let (status, run) = if started {
                 let run = self
                     .thread(&item.thread_id)
@@ -846,7 +862,12 @@ impl Engine {
     /// failed at the turn's end is retried here).
     pub(crate) async fn recover_all_stranded(&self) -> Result<()> {
         for thread in self.store.threads_with_open_steers().await? {
-            self.recover_stranded(&thread).await?;
+            if !self.wake_backoff.ready(&thread, WakePath::SteerRecovery) {
+                continue;
+            }
+            let outcome = self.recover_stranded(&thread).await.map(|_| false);
+            self.wake_backoff
+                .settle(&thread, WakePath::SteerRecovery, outcome);
         }
         Ok(())
     }

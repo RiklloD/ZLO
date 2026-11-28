@@ -748,7 +748,10 @@ impl Engine {
                 "the child thread did not accept its brief",
             ));
         }
-        self.store
+        // The child runs its brief: a failed write must not mark it as
+        // never started. The task stays `starting` until its turn ends.
+        if let Err(error) = self
+            .store
             .move_task(
                 &task.id,
                 &[TaskStatus::Starting],
@@ -759,7 +762,10 @@ impl Engine {
                     ..TaskPatch::default()
                 },
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(%error, task = %task.id, "child started; running state not saved");
+        }
         Ok(())
     }
 
@@ -1025,7 +1031,8 @@ impl Engine {
             None => None,
         };
         match child {
-            Some(child) if child.is_running() => {
+            // A reserved run (its running state unsaved) is running too.
+            Some(child) if child.is_running() || self.acks.holds_running(&child.thread_id) => {
                 let reason = task.error.clone().unwrap_or_else(|| "cancelled".into());
                 if let Err(error) = self
                     .runtime(&child.runtime_id)?

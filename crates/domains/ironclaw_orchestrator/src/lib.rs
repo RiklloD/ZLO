@@ -62,7 +62,11 @@ pub mod telemetry;
 mod thread_ops;
 pub mod tools;
 pub mod turn_memory;
+mod wake_backoff;
+mod wakes;
 pub mod worktree;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wakes_tests;

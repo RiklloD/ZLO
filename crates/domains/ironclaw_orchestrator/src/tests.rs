@@ -46,6 +46,10 @@ pub(crate) struct FakeRuntime {
     pub(crate) memories: Mutex<Vec<Option<RecalledMemory>>>,
     /// Runs turns in a worktree (`supports_work_dir`).
     pub(crate) work_dir: bool,
+    /// Threads this runtime no longer knows: starting a turn on one fails.
+    pub(crate) unknown: Mutex<Vec<ThreadId>>,
+    /// Turn starts refused because the thread was unknown.
+    pub(crate) refused: Mutex<u32>,
 }
 
 impl FakeRuntime {
@@ -138,6 +142,10 @@ impl TurnRuntime for FakeRuntime {
         if let Some(gate) = &self.start_gate {
             self.entered.notify_one();
             gate.acquire().await.unwrap().forget();
+        }
+        if self.unknown.lock().unwrap().contains(&t.thread_id) {
+            *self.refused.lock().unwrap() += 1;
+            return Err(RuntimeError::ThreadNotFound);
         }
         self.started
             .lock()
@@ -601,6 +609,196 @@ async fn a_reply_after_cancel_or_a_follow_up_still_reaches_the_parent() {
     h.engine.tick().await;
     let cards = h.rt.starts_on(&tid("p"));
     assert!(cards.last().is_some_and(|c| c.contains("second pass")));
+}
+
+pub(crate) async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, ThreadId) {
+    let task = h
+        .engine
+        .delegate(
+            &ctx(parent),
+            serde_json::from_value(json!({"task": task})).unwrap(),
+        )
+        .await
+        .unwrap();
+    (
+        TaskId::new(task["taskId"].as_str().unwrap()).unwrap(),
+        tid(task["childThreadId"].as_str().unwrap()),
+    )
+}
+
+pub(crate) async fn delivery_of(h: &Harness, id: &TaskId) -> Delivery {
+    h.engine.store().task(id).await.unwrap().unwrap().delivery
+}
+
+/// Make `thread` a peer link's hidden parent, as the receiving side does.
+async fn make_link_parent(h: &Harness, device: &str) -> ThreadId {
+    let link = crate::peer::link_thread_id(device).unwrap();
+    let origin = crate::peer::LinkOrigin {
+        device_id: device.into(),
+        label: "laptop".into(),
+        access: ironclaw_product_contracts::environment_access::PeerLinkAccess::Full,
+    };
+    h.engine
+        .store()
+        .put_link_origin(&link, &origin)
+        .await
+        .unwrap();
+    link
+}
+
+/// A parent the runtime cannot start a turn on (its thread is gone) must not
+/// hold back other parents' results: before, its failure ended the whole
+/// delivery pass on every tick, so no later result ever reached its parent.
+/// The dead parent is retried on a back-off, not every tick, and gets its
+/// result once a turn proves it live again.
+#[tokio::test]
+async fn a_parent_that_cannot_take_a_turn_never_blocks_another_parents_results() {
+    let h = harness().await;
+    let (_, dead_child) = delegate_from(&h, "dead", "work for dead").await;
+    let (_, live_child) = delegate_from(&h, "live", "work for live").await;
+    h.rt.unknown.lock().unwrap().push(tid("dead"));
+    // The dead parent's result finished first, so it is first in line.
+    finish(
+        &h.engine,
+        &dead_child,
+        TurnOutcome::completed(Some("lost".into())),
+    )
+    .await;
+    finish(
+        &h.engine,
+        &live_child,
+        TurnOutcome::completed(Some("found".into())),
+    )
+    .await;
+    h.engine.tick().await;
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("live"));
+    assert!(
+        cards.iter().any(|c| c.contains("found")),
+        "the live parent gets its result: {cards:?}"
+    );
+    assert_eq!(
+        *h.rt.refused.lock().unwrap(),
+        1,
+        "backed off, not retried every tick"
+    );
+    let pending = h.engine.store().pending_deliveries().await.unwrap();
+    assert_eq!(pending.len(), 1, "the dead parent's result is kept");
+    assert_eq!(pending[0].parent_thread, tid("dead"));
+
+    // The thread comes back and the person starts a turn there: the result
+    // follows once that turn ends, without waiting out the back-off.
+    h.rt.unknown.lock().unwrap().clear();
+    assert!(
+        h.engine
+            .deliver(
+                &tid("dead"),
+                "hello again".into(),
+                TurnOrigin::QueueDrain,
+                false
+            )
+            .await
+            .unwrap()
+    );
+    finish(&h.engine, &tid("dead"), TurnOutcome::completed(None)).await;
+    h.engine.tick().await;
+    assert!(
+        h.rt.starts_on(&tid("dead"))
+            .iter()
+            .any(|c| c.contains("lost"))
+    );
+}
+
+/// The same isolation for queued messages: a thread whose queued message
+/// cannot start never holds back another thread's queue.
+#[tokio::test]
+async fn a_queue_that_cannot_start_never_blocks_another_queue() {
+    let h = harness().await;
+    for t in ["dead", "live"] {
+        h.engine
+            .ensure_thread(&tid(t), &scope(), None)
+            .await
+            .unwrap();
+        h.engine
+            .queue_add(&tid(t), &format!("hi {t}"), Author::User)
+            .await
+            .unwrap();
+    }
+    h.rt.unknown.lock().unwrap().push(tid("dead"));
+    h.engine.tick().await;
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&tid("live")), vec!["hi live".to_string()]);
+    assert_eq!(
+        *h.rt.refused.lock().unwrap(),
+        1,
+        "backed off, not retried every tick"
+    );
+    let queue = h.engine.store().queue(&tid("dead"), false).await.unwrap();
+    assert_eq!(queue.len(), 1, "the message waits, it is not lost");
+    assert_eq!(queue[0].status, QueueStatus::Pending);
+}
+
+/// A late reply from a child: a peer link's task stays skipped (its hidden
+/// parent takes no turns, the link reads the result), while an ordinary
+/// task whose result was skipped (its first turn failed to start) still
+/// brings the new reply to its parent.
+#[tokio::test]
+async fn a_late_reply_reaches_ordinary_parents_but_never_a_link_parent() {
+    let h = harness().await;
+    let link = make_link_parent(&h, "0000").await;
+    let (link_task, link_child) = delegate_from(&h, link.as_str(), "link work").await;
+    let (own_task, own_child) = delegate_from(&h, "p", "review it").await;
+    for (id, child) in [(&link_task, &link_child), (&own_task, &own_child)] {
+        assert!(
+            h.engine
+                .store()
+                .set_delivery(id, Delivery::None, Delivery::Skipped, now_ms())
+                .await
+                .unwrap()
+        );
+        finish(
+            &h.engine,
+            child,
+            TurnOutcome::completed(Some("first".into())),
+        )
+        .await;
+        finish(
+            &h.engine,
+            child,
+            TurnOutcome::completed(Some("late".into())),
+        )
+        .await;
+    }
+    assert_eq!(delivery_of(&h, &link_task).await, Delivery::Skipped);
+    assert_eq!(delivery_of(&h, &own_task).await, Delivery::Pending);
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&link).is_empty());
+    assert!(h.rt.starts_on(&tid("p")).iter().any(|c| c.contains("late")));
+}
+
+/// A link's result an older build re-armed as a turn on the hidden link
+/// parent is put back to skipped when the engine boots; a thread that only
+/// looks like a link parent keeps its result.
+#[tokio::test]
+async fn boot_skips_results_pending_on_a_hidden_link_parent() {
+    let h = harness().await;
+    let link = make_link_parent(&h, "0000").await;
+    let (link_task, link_child) = delegate_from(&h, link.as_str(), "link work").await;
+    let (lookalike_task, lookalike_child) =
+        delegate_from(&h, "peer-link-lookalike", "ordinary work").await;
+    for child in [&link_child, &lookalike_child] {
+        finish(
+            &h.engine,
+            child,
+            TurnOutcome::completed(Some("done".into())),
+        )
+        .await;
+    }
+    assert_eq!(delivery_of(&h, &link_task).await, Delivery::Pending);
+    h.engine.tick().await;
+    assert_eq!(delivery_of(&h, &link_task).await, Delivery::Skipped);
+    assert!(h.rt.starts_on(&link).is_empty());
+    assert_eq!(delivery_of(&h, &lookalike_task).await, Delivery::Delivered);
 }
 
 #[test]

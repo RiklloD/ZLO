@@ -613,7 +613,17 @@ impl Engine {
                     .await?;
                 continue;
             }
-            self.post_schedule(&r, &r.prompt, now).await?;
+            // The slot is claimed: a failed post is recorded on its
+            // schedule and the other due schedules still fire.
+            if let Err(error) = self.post_schedule(&r, &r.prompt, now).await {
+                tracing::warn!(schedule = %r.id, %error, "scheduled run could not be posted");
+                self.store
+                    .exec(
+                        "UPDATE orch_schedules SET last_error = ?2 WHERE id = ?1",
+                        vec![s(r.id.as_str()), s(clip(&error.to_string(), 500))],
+                    )
+                    .await?;
+            }
         }
         Ok(())
     }
