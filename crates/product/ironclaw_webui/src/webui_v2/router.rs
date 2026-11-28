@@ -87,7 +87,8 @@ use crate::webui_v2::descriptors::{
 };
 use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_COMPUTER_USE, WEBUI_V2_PATTERN_COMPUTER_USE_FRAME,
-    WEBUI_V2_PATTERN_COMPUTER_USE_READINESS, WEBUI_V2_PATTERN_COMPUTER_USE_STATE,
+    WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN, WEBUI_V2_PATTERN_COMPUTER_USE_READINESS,
+    WEBUI_V2_PATTERN_COMPUTER_USE_STATE,
 };
 use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_EXTENSION_SETTING, WEBUI_V2_PATTERN_EXTENSION_SETTINGS,
@@ -565,6 +566,10 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
         .route(
             WEBUI_V2_PATTERN_COMPUTER_USE_READINESS,
             get(handlers::computer_use_readiness),
+        )
+        .route(
+            WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN,
+            get(handlers::computer_use_plugin).post(handlers::computer_use_plugin_action),
         )
         .route(
             WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS,

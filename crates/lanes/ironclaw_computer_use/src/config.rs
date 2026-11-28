@@ -1,9 +1,10 @@
 //! Host-owned configuration. Computer use is on when the engine ships inside
-//! ZLO.app (next to the backend) or `COMPUTER_USE_BINARY` names one, and
+//! ZLO.app (next to the backend), the Computer Use plugin installed it in
+//! the ZLO data folder (`plugin`), or `COMPUTER_USE_BINARY` names one, and
 //! `COMPUTER_USE_ENABLED=false` turns it off. The binary path comes from the
 //! host, never from a tool call.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::ComputerUseError;
@@ -87,13 +88,14 @@ impl ComputerUseConfig {
         self
     }
 
-    /// `None` when computer use is off: no engine found, or turned off.
-    pub fn from_env() -> Result<Option<Self>, ComputerUseError> {
-        let bundled = std::env::current_exe()
-            .ok()
-            .and_then(|exe| Some(exe.parent()?.join(BUNDLED_ENGINE)))
+    /// `None` when computer use is off: no engine found, or turned off. An
+    /// engine bundled next to the backend wins over the plugin's copy under
+    /// `zlo_home` (the host-resolved ZLO data folder).
+    pub fn from_env(zlo_home: Option<&Path>) -> Result<Option<Self>, ComputerUseError> {
+        let found = bundled_engine()
+            .or_else(|| zlo_home.map(crate::plugin::installed_engine))
             .filter(|path| path.is_file());
-        Self::from_lookup(|name| std::env::var(name).ok(), bundled)
+        Self::from_lookup(|name| std::env::var(name).ok(), found)
     }
 
     pub(crate) fn from_lookup(
@@ -156,6 +158,14 @@ impl ComputerUseConfig {
         }
         Ok(Some(config))
     }
+}
+
+/// The engine inside ZLO.app next to the running backend, if there is one.
+pub(crate) fn bundled_engine() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.join(BUNDLED_ENGINE)))
+        .filter(|path| path.is_file())
 }
 
 /// The patched fork: the engine bundled into ZLO, or the Hermes build.

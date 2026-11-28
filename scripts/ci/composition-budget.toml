@@ -521,7 +521,15 @@ observed_date = "2026-11-17"
 # 34878 -> 34888, zero hidden headroom: +10 is
 # `RebornRuntime::open_conversation` (`zlo run --thread`), which
 # `new_conversation` now delegates to.
-loc_ceiling = 34738
+# ✎ 2026-11-28 (Computer Use one-click plugin): 34738 -> 34776, observed
+# 34888 -> 34926, zero hidden headroom: +38 is wiring only — the plugin host
+# into the computer-use product surface and the boot ZLO home into the engine
+# lookup (+12), and the 27-line `EngineDownloader` adapter
+# (`computer_use_plugin.rs`) binding the lane's port to the network crate's
+# `https_download`. It sits here because the lane may not hold a network edge
+# and composition is the one crate naming both; install, checksum and unpack
+# live in `ironclaw_computer_use`, redirect handling in `ironclaw_network`.
+loc_ceiling = 34776
 # Working slack for in-flight PRs. Deliberately small: the inflow this gate
 # exists to catch was +619 lines, and a tolerance that would have absorbed it
 # is a gate that constrains nothing. A change adding more than this to

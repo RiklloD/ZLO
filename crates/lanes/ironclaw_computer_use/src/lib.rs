@@ -25,6 +25,7 @@
 //! | `cursor` | The viewer's cursor: coordinate targets and the native cursor's observation file |
 //! | `private_dir` | Private capture and cursor directories under `ZLO_HOME`: ancestry validation, a held descriptor, fd-relative read/stat/delete |
 //! | `leftovers` | Screenshot and cursor files: bounded delete retries, then a sweep on the next capture/session and at startup |
+//! | `plugin` | The Computer Use plugin: install the pinned engine release into `ZLO_HOME` (download injected), remove it, restart-needed status |
 //! | `readiness` | Engine present, and Accessibility / Screen Recording preflight for this host (never prompts) |
 //! | `prompt` | The system-prompt section: server instructions, tool names, fork guidance |
 //! | `trace` | One JSON line per call (tool, ok, code, seconds) |
@@ -43,6 +44,7 @@ mod error;
 mod frame;
 mod leftovers;
 mod live;
+mod plugin;
 mod private_dir;
 mod prompt;
 mod readiness;
@@ -60,5 +62,9 @@ pub use client::COMPUTER_USE_TRANSPORT;
 pub use config::ComputerUseConfig;
 pub use error::ComputerUseError;
 pub use frame::Frame;
+pub use plugin::{
+    ENGINE_RELEASE, EngineDownloader, EngineRelease, HostComputerUsePlugin,
+    MAX_ENGINE_DOWNLOAD_BYTES,
+};
 pub use readiness::{HostComputerUseReadiness, HostPermissionPreflight, PermissionPreflight};
 pub use session::{ComputerUse, ComputerUseOutcome, RefusalCode, SessionState, SessionStatus};

@@ -107,6 +107,19 @@ pub fn extensions(s: &mut State) {
     ext.installed = decode::<Vec<_>>("installed extensions", installed).unwrap_or_default();
     ext.catalog = decode::<Vec<_>>("extension registry", catalog).unwrap_or_default();
     ext.notice = Some("Installed Linear. Add its key to finish.".into());
+    // The Computer Use plugin, installed and waiting for a restart.
+    super::computer::fixture(
+        s,
+        zlo_client::computer_use::ComputerUsePluginStatus {
+            state: zlo_client::computer_use::ComputerUsePluginState::Installed,
+            active: false,
+            restart_needed: true,
+            turned_off: false,
+            release: "engine-v0.7.0".into(),
+            source: "https://github.com/RiklloD/better-computer-use-plus".into(),
+        },
+    );
+    let ext = &mut s.pages.extensions;
     if let Some(view) = decode("extension setup", setup) {
         ext.setup = Some(Setup {
             id: "linear".into(),

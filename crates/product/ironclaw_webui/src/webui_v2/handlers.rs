@@ -27,8 +27,8 @@ pub use orchestrator::{
 };
 mod profiles;
 pub use computer_use::{
-    computer_use_control, computer_use_frame, computer_use_readiness, computer_use_session,
-    computer_use_state,
+    computer_use_control, computer_use_frame, computer_use_plugin, computer_use_plugin_action,
+    computer_use_readiness, computer_use_session, computer_use_state,
 };
 pub use profiles::{
     profile_create, profile_create_fresh, profile_delete, profile_get, profile_icon,

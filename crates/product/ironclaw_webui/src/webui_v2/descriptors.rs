@@ -333,6 +333,10 @@ pub const WEBUI_V2_PATTERN_COMPUTER_USE_FRAME: &str =
 // This host's computer-use readiness (engine, macOS permissions); operator only.
 pub const WEBUI_V2_ROUTE_COMPUTER_USE_READINESS: &str = "webui.v2.computer_use.readiness";
 pub const WEBUI_V2_PATTERN_COMPUTER_USE_READINESS: &str = "/api/webchat/v2/computer-use/readiness";
+/// The Computer Use plugin on the backend's machine (operator only).
+pub const WEBUI_V2_ROUTE_COMPUTER_USE_PLUGIN: &str = "webui.v2.computer_use.plugin";
+pub const WEBUI_V2_ROUTE_COMPUTER_USE_PLUGIN_ACTION: &str = "webui.v2.computer_use.plugin_action";
+pub const WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN: &str = "/api/webchat/v2/computer-use/plugin";
 // Inbox and goal routes (v2 stage 5).
 pub const WEBUI_V2_ROUTE_INBOX_LIST: &str = "webui.v2.inbox.list";
 pub const WEBUI_V2_ROUTE_INBOX_EVENTS: &str = "webui.v2.inbox.events";
@@ -777,6 +781,18 @@ pub fn webui_v2_routes_with_artifact_flags(
             WEBUI_V2_PATTERN_COMPUTER_USE_FRAME,
         ),
         computer_use_readiness_descriptor(),
+        read_route(
+            WEBUI_V2_ROUTE_COMPUTER_USE_PLUGIN,
+            NetworkMethod::Get,
+            WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN,
+        ),
+        // `{"action": "install" | "remove"}`.
+        mutation_route(
+            WEBUI_V2_ROUTE_COMPUTER_USE_PLUGIN_ACTION,
+            NetworkMethod::Post,
+            WEBUI_V2_PATTERN_COMPUTER_USE_PLUGIN,
+            1,
+        ),
         // Same read/mutation policy shape as the profile routes.
         profile_route_descriptor(
             WEBUI_V2_ROUTE_INBOX_LIST,

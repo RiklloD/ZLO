@@ -374,10 +374,19 @@ pub(crate) fn build_product_surface_with_channel_connection(
             .as_ref()
             .map(|computer_use| computer_use.config()),
     ));
+    // ... and the Computer Use plugin's one-click install into ZLO_HOME.
+    let home = runtime.webui_boot_config().map(|b| b.home().path().into());
+    let active = runtime
+        .computer_use
+        .as_ref()
+        .map(|c| c.config().binary.clone());
+    let downloader = Arc::new(crate::computer_use_plugin::EgressEngineDownloader::for_host());
+    let plugin = ironclaw_computer_use::HostComputerUsePlugin::for_host(home, active, downloader);
     let surface = ironclaw_assistant::computer_use::wrap_surface(
         surface,
         runtime.computer_use.clone(),
         readiness,
+        Arc::new(plugin),
     );
     // Subscription usage windows for the Usage page (polled on demand).
     let secrets = crate::RuntimeOperatorSecretValueStore::shared(runtime.secret_store());

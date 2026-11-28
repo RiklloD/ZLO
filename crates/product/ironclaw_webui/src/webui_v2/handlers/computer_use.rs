@@ -8,9 +8,10 @@
 use axum::Json;
 use axum::extract::{Extension, Path, Query, State};
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_CONTROL_COMMAND, COMPUTER_USE_FRAME_VIEW, COMPUTER_USE_READINESS_VIEW,
-    COMPUTER_USE_SESSION_VIEW, COMPUTER_USE_STATE_VIEW, ComputerUseControlAction,
-    ComputerUseControlRequest,
+    COMPUTER_USE_CONTROL_COMMAND, COMPUTER_USE_FRAME_VIEW, COMPUTER_USE_PLUGIN_COMMAND,
+    COMPUTER_USE_PLUGIN_VIEW, COMPUTER_USE_READINESS_VIEW, COMPUTER_USE_SESSION_VIEW,
+    COMPUTER_USE_STATE_VIEW, ComputerUseControlAction, ComputerUseControlRequest,
+    ComputerUsePluginCommandRequest,
 };
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use serde::Deserialize;
@@ -140,5 +141,36 @@ pub async fn computer_use_readiness(
             None,
         )
         .await?,
+    ))
+}
+
+/// `GET /api/webchat/v2/computer-use/plugin` — the Computer Use plugin on
+/// this host (operator only; the product surface refuses others).
+pub async fn computer_use_plugin(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    let descriptor = COMPUTER_USE_PLUGIN_VIEW.descriptor();
+    Ok(Json(
+        query_product_view(
+            state.services(),
+            caller,
+            descriptor,
+            serde_json::json!({}),
+            None,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/computer-use/plugin` — install or remove the
+/// Computer Use plugin's engine on this host (operator only).
+pub async fn computer_use_plugin_action(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Json(body): Json<ComputerUsePluginCommandRequest>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    Ok(Json(
+        invoke_product_command(state.services(), caller, COMPUTER_USE_PLUGIN_COMMAND, body).await?,
     ))
 }

@@ -10,6 +10,7 @@
 mod egress;
 mod error;
 mod policy;
+mod redirect;
 mod resolver;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 mod test_rewrite;
@@ -23,6 +24,7 @@ pub use policy::{
     NetworkPolicyError, StaticNetworkPolicyEnforcer, parse_egress_limit, parse_host_pattern,
     target_matches_pattern,
 };
+pub use redirect::{RedirectGetError, get_following_redirects, https_download};
 pub use resolver::NetworkResolver;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 pub use test_rewrite::{
