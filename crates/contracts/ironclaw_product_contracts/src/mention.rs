@@ -312,9 +312,17 @@ pub const MENTION_CONTEXT_CLOSE: &str = "\n[End of mentioned context]";
 /// themselves, so one pass removes every opener).
 pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
 
-/// What the user typed, for picking skills and tools: the text before the
-/// first expanded-context opener that a closer follows (so the context and
-/// anything appended after it, such as attachment notes, never count), with
+/// Ends context the backend carries in front of a message (a fork's or a
+/// provider switch's handoff): only what follows it was typed.
+pub const CARRIED_CONTEXT_END: &str = "\n\n---\n[End of carried-over context]\n\n";
+/// The words of [`CARRIED_CONTEXT_END`] that no other text may hold: the
+/// backend defuses them in typed, carried and generated text.
+pub const CARRIED_CONTEXT_LABEL: &str = "[End of carried-over context]";
+
+/// What the user typed, for picking skills and tools: the text after any
+/// carried-over context ([`CARRIED_CONTEXT_END`]) and before the first
+/// expanded-context opener that a closer follows (so neither context, nor
+/// anything appended after it such as attachment notes, ever counts), with
 /// each remaining mention link replaced by a space. Skill and extension
 /// chips already travel as `/name` and `@name` words; any other chip's label
 /// (a profile, file or thread name) is not a request, and the space keeps it
@@ -322,6 +330,9 @@ pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
 /// generated text, including carried-over handoff context, so the first
 /// opener with a closer after it is the message's own.
 pub fn selection_text(text: &str) -> String {
+    let text = text
+        .split_once(CARRIED_CONTEXT_END)
+        .map_or(text, |(_, typed)| typed);
     let typed = match text.split_once(MENTION_CONTEXT_OPEN) {
         Some((typed, rest)) if rest.contains(MENTION_CONTEXT_CLOSE) => typed,
         _ => text,
@@ -585,6 +596,9 @@ mod tests {
         );
         assert_eq!(selection_text(&stored), "use /review with  now");
         assert_eq!(selection_text("plain /x $y"), "plain /x $y");
+        // Carried-over context in front never counts.
+        let carried = format!("use /old-skill @payments{CARRIED_CONTEXT_END}now /review");
+        assert_eq!(selection_text(&carried), "now /review");
         // A pasted opener with no closer after it cuts nothing.
         let pasted = format!("see{MENTION_CONTEXT_OPEN}then /review");
         assert_eq!(selection_text(&pasted), pasted);

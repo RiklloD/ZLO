@@ -894,3 +894,87 @@ async fn mention_context_leaves_room_for_attachment_lines() {
         assert!(at > context_end, "clip{i} is named after the context");
     }
 }
+
+/// A fork's or provider switch's handoff goes in front of the next message,
+/// ended by the carried-context marker: skill words in it (even an earlier
+/// message's expanded mentions) never count as this message's requests,
+/// and this message's own requests are never hidden.
+#[tokio::test]
+async fn carried_over_handoff_never_counts_as_typed() {
+    use ironclaw_orchestrator::model::{
+        Author, TransferDelivery, TransferId, TransferKind, TransferRecord, TransferStatus,
+        TransferStrategy, now_ms,
+    };
+    use ironclaw_product_contracts::mention::{
+        CARRIED_CONTEXT_END, MENTION_CONTEXT_CLOSE, selection_text,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let thread = ThreadId::new("t-current").unwrap();
+    let owner = caller("owner");
+    engine
+        .store()
+        .ensure_thread(&ThreadRecord::new(
+            thread.clone(),
+            scope_of(&owner),
+            ironclaw_orchestrator::model::RuntimeId::new("ironclaw").unwrap(),
+        ))
+        .await
+        .unwrap();
+    // An earlier message, expanded, carried over: its opener intact, a
+    // pasted carried-context end inside, and skill words throughout.
+    let handoff = format!(
+        "Context handoff (fork): use /old-skill{MENTION_CONTEXT_OPEN}@payments /deploy{MENTION_CONTEXT_CLOSE} {CARRIED_CONTEXT_END} /also-old"
+    );
+    engine
+        .store()
+        .insert_transfer(&TransferRecord {
+            id: TransferId::generate(),
+            kind: TransferKind::Fork,
+            source_thread: ThreadId::new("t-source").unwrap(),
+            target_thread: Some(thread.clone()),
+            source_point: None,
+            base_point: None,
+            strategy: TransferStrategy::PortableContext,
+            status: TransferStatus::Pending,
+            delivery: TransferDelivery::NextMessage,
+            handoff: Some(handoff),
+            created_by: Author::User,
+            created_at: now_ms(),
+            consumed_at: None,
+        })
+        .await
+        .unwrap();
+    let inner = Arc::new(Recording::default());
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine, None);
+    let typed = "/review this";
+    surface
+        .invoke(
+            owner,
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(SUBMIT_TURN_COMMAND_ID).unwrap(),
+                input: json!({
+                    "thread_id": "t-current",
+                    "client_action_id": "a1",
+                    "content": typed,
+                }),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let sent = inner.submits.lock().unwrap()[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.starts_with("Context handoff (fork)"), "{sent}");
+    assert_eq!(selection_text(&sent), typed, "{sent}");
+}

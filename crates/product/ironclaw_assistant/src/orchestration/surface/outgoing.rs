@@ -70,7 +70,7 @@ impl OrchestratedProductSurface {
     ) -> String {
         let handoff = out
             .handoff
-            .map(crate::orchestration::mentions::escape_openers);
+            .map(crate::orchestration::mentions::defuse_markers);
         let cap = if cli {
             MENTION_CLI_LIMIT
         } else {

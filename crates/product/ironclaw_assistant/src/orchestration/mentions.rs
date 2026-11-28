@@ -59,8 +59,9 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::mention::{
-    LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_LABEL, MENTION_CONTEXT_OPEN, MentionPart,
-    MentionSpan, MentionUri, mention_parts, strip_mention_context,
+    CARRIED_CONTEXT_LABEL, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_LABEL,
+    MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri, mention_parts,
+    strip_mention_context,
 };
 #[cfg(unix)]
 use ironclaw_product_contracts::triage::{TRIAGE_CONTEXT_FILE_NAME, TRIAGE_PROMPT_FILE_NAME};
@@ -113,6 +114,8 @@ const PROFILE_DELEGATE: &str = "To start one: t3_delegate with context=\"brief\"
 /// [`MENTION_CONTEXT_LABEL`] as generated text writes it, so no opener
 /// survives inside the context and [`strip_mention_context`] never takes
 /// generated text for typed text. Same length as the label.
+/// [`CARRIED_CONTEXT_LABEL`] as any text but the marker itself writes it.
+const CARRIED_CONTEXT_LABEL_DEFUSED: &str = "[End of carried over context]";
 const MENTION_CONTEXT_LABEL_ESCAPED: &str = "Mentioned context [expanded by ZLO";
 /// When the engine cannot start such a subagent.
 const PROFILE_NO_TOOL: &str = "If you have no t3_delegate tool, do not do that work yourself as \
@@ -321,7 +324,7 @@ pub(super) async fn expand(
                 }
             }
         };
-        let body = escape_openers(&body);
+        let body = defuse_markers(&body);
         let out = format!("{text}{MENTION_CONTEXT_OPEN}{body}{MENTION_CONTEXT_CLOSE}");
         if out.len() <= limit {
             return out;
@@ -332,11 +335,14 @@ pub(super) async fn expand(
     }
 }
 
-/// `text` with every mention-context opener defused, for generated text
-/// placed in a message (expanded context, carried-over handoff context), so
-/// the message's own opener stays the first one.
-pub(super) fn escape_openers(text: &str) -> String {
+/// `text` with the backend's message markers defused (the mention-context
+/// opener and the carried-context end), for any text placed in a message
+/// but the markers themselves: typed, carried-over and generated text. So
+/// the only markers in a message are the backend's own, and
+/// `mention::selection_text` finds exactly what was typed.
+pub(super) fn defuse_markers(text: &str) -> String {
     text.replace(MENTION_CONTEXT_LABEL, MENTION_CONTEXT_LABEL_ESCAPED)
+        .replace(CARRIED_CONTEXT_LABEL, CARRIED_CONTEXT_LABEL_DEFUSED)
 }
 
 /// A whole-file link to a triage playbook.
@@ -1141,11 +1147,11 @@ mod tests {
     }
 
     /// A handoff carrying an earlier message's expanded mentions, defused
-    /// and put in front, neither hides this message's requests nor lets
-    /// its own context count as typed.
+    /// and put in front, neither hides this message's requests nor counts
+    /// as typed, and neither does this message's own context.
     #[tokio::test]
     async fn carried_over_context_never_hides_the_new_request() {
-        use ironclaw_product_contracts::mention::selection_text;
+        use ironclaw_product_contracts::mention::{CARRIED_CONTEXT_END, selection_text};
         let mut lookups = Threads::default();
         lookups.1.insert(
             "research".into(),
@@ -1174,20 +1180,11 @@ mod tests {
                 .await
             }
         };
-        let old = expand_one(format!("earlier {link}")).await;
+        let old = expand_one(format!("earlier /older {link}")).await;
         let new = expand_one(format!("/review this with {link}")).await;
-        let raw = format!("{old}\n\n---\n\n{new}");
-        assert!(
-            !selection_text(&raw).contains("/review"),
-            "the bug, unescaped"
-        );
-        let sent = format!("{}\n\n---\n\n{new}", escape_openers(&old));
+        let sent = format!("{}{CARRIED_CONTEXT_END}{new}", defuse_markers(&old));
         let picked = selection_text(&sent);
-        assert!(picked.contains("/review this with"), "{picked}");
-        assert!(
-            !picked.ends_with("@payments") && picked.matches("/old-skill").count() == 1,
-            "only the carried-over text, not this message's context: {picked}"
-        );
+        assert_eq!(picked, "/review this with  ");
     }
 
     /// Profiles and other mentions share one quota.

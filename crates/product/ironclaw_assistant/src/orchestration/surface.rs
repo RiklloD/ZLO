@@ -33,7 +33,9 @@ use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxMutationRequest, THREAD_GOAL_SET_COMMAND_ID,
     THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
-use ironclaw_product_contracts::mention::{MENTION_CONTEXT_LABEL, strip_mention_context};
+use ironclaw_product_contracts::mention::{
+    CARRIED_CONTEXT_LABEL, MENTION_CONTEXT_LABEL, strip_mention_context,
+};
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::profiles::*;
 use ironclaw_product_contracts::surface::{
@@ -142,8 +144,9 @@ const MENTION_LOOP_LIMIT: usize = 64 * 1024;
 /// The same for CLI engines, under T3 Code's 120 000-character prompt cap
 /// with room for the attached-file lines added after it.
 const MENTION_CLI_LIMIT: usize = 100_000;
-/// Between a handoff context and the typed message.
-const HANDOFF_SEP: &str = "\n\n---\n\n";
+/// Between a handoff context and the typed message: the marker
+/// `mention::selection_text` skips past.
+const HANDOFF_SEP: &str = ironclaw_product_contracts::mention::CARRIED_CONTEXT_END;
 /// Messages of a mentioned thread read for its digest.
 const MENTION_THREAD_TIMELINE: u64 = 40;
 
@@ -692,7 +695,7 @@ impl OrchestratedProductSurface {
                         // A pasted context opener is defused, so a queued
                         // message never reads as already expanded
                         // (`QueuedMentions`).
-                        let text = super::mentions::escape_openers(
+                        let text = super::mentions::defuse_markers(
                             landed.as_deref().or(req.text.as_deref()).unwrap_or(""),
                         );
                         let text = text.as_str();
@@ -994,18 +997,20 @@ impl ProductSurface for OrchestratedProductSurface {
                             None
                         }
                     };
-                    // An opener the user typed or pasted is defused, so the
-                    // only one in a message is the one appended below
-                    // (`mention::selection_text` cuts there). A resent
+                    // A context opener or carried-context end the user typed
+                    // or pasted is defused, so the only markers in a message
+                    // are the ones added below (`mention::selection_text`
+                    // reads between them). A resent
                     // message's own context tail stays as it is, for
                     // `expand` to drop.
                     if let Some(content) = body.content.as_mut()
-                        && content.contains(MENTION_CONTEXT_LABEL)
+                        && (content.contains(MENTION_CONTEXT_LABEL)
+                            || content.contains(CARRIED_CONTEXT_LABEL))
                     {
                         let typed_len = strip_mention_context(content).len();
                         // safety: a prefix `strip_mention_context` returned ends on a char boundary
                         let (typed, tail) = content.split_at(typed_len);
-                        *content = format!("{}{tail}", super::mentions::escape_openers(typed));
+                        *content = format!("{}{tail}", super::mentions::defuse_markers(typed));
                         changed = true;
                     }
                     // A message without a model runs on the thread's pick
