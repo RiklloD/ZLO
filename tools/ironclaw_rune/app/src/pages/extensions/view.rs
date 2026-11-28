@@ -616,7 +616,8 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
     if status.state == ComputerUsePluginState::Unsupported {
         return None;
     }
-    let busy = plugin.busy.is_some() || plugin.restarting;
+    let running = plugin.running();
+    let busy = running.is_some() || plugin.restarting;
     let title = text("Computer Use").font(if plugin.installed() {
         body_semibold()
     } else {
@@ -638,7 +639,7 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                         .help("Download the computer-use engine from its git repository")
                         .disabled(busy)
                         .on_press(|s: &mut State| computer::install(s)),
-                    plugin.busy == Some(ComputerUsePluginAction::Install),
+                    running == Some(ComputerUsePluginAction::Install),
                 )
                 .build(k)
                 .key("computer-install")
@@ -648,8 +649,10 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
         ComputerUsePluginState::Installed => {
             let tag = if status.restart_needed {
                 outlined_tag(p, Tone::Warning, "Restart needed")
-            } else {
+            } else if status.active {
                 outlined_tag(p, Tone::Success, "Active")
+            } else {
+                outlined_tag(p, Tone::Secondary, "Disabled")
             };
             head = head.child(tag);
             let remove = if plugin.confirm_remove {
@@ -657,7 +660,7 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                     button_sized("Remove?", Look::Danger, Size::Small)
                         .disabled(busy)
                         .on_press(|s: &mut State| computer::remove(s)),
-                    plugin.busy == Some(ComputerUsePluginAction::Remove),
+                    running == Some(ComputerUsePluginAction::Remove),
                 )
                 .build(k)
                 .key("computer-confirm-remove")
@@ -710,7 +713,9 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
             .color(p.text_muted)
             .truncate(),
     );
-    if let Some(e) = &plugin.error {
+    if running.is_none()
+        && let Some(e) = plugin.failure()
+    {
         body = body.child(error_line(p, e).key("computer-error"));
     }
     Some(if plugin.installed() {

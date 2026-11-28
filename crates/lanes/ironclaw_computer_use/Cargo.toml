@@ -34,6 +34,9 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "process
 tracing = { workspace = true }
 # Unpredictable capture file names.
 uuid = { workspace = true, features = ["v4"] }
+# The Computer Use plugin unpacks the engine release in-process, checking
+# every entry (no links, no path escaping the folder, bounded size).
+zip = { workspace = true, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]
 # Descriptor-relative file operations (openat/mkdirat/unlinkat/fstat/fchmod)

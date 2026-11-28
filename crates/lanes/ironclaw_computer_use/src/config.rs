@@ -92,9 +92,7 @@ impl ComputerUseConfig {
     /// engine bundled next to the backend wins over the plugin's copy under
     /// `zlo_home` (the host-resolved ZLO data folder).
     pub fn from_env(zlo_home: Option<&Path>) -> Result<Option<Self>, ComputerUseError> {
-        let found = bundled_engine()
-            .or_else(|| zlo_home.map(crate::plugin::installed_engine))
-            .filter(|path| path.is_file());
+        let found = bundled_engine().or_else(|| zlo_home.and_then(crate::plugin::installed_engine));
         Self::from_lookup(|name| std::env::var(name).ok(), found)
     }
 
@@ -104,12 +102,14 @@ impl ComputerUseConfig {
     ) -> Result<Option<Self>, ComputerUseError> {
         let invalid = |reason: String| ComputerUseError::InvalidConfig { reason };
         let enabled = lookup("COMPUTER_USE_ENABLED").unwrap_or_default();
-        let required = match enabled.trim().to_ascii_lowercase().as_str() {
+        match enabled.trim().to_ascii_lowercase().as_str() {
             "0" | "false" | "no" | "off" => return Ok(None),
-            "" => false,
-            "1" | "true" | "yes" | "on" => true,
+            // `true` no longer requires an engine at startup: the Computer
+            // Use plugin installs one at runtime, and its Install route must
+            // stay reachable.
+            "" | "1" | "true" | "yes" | "on" => {}
             other => return Err(invalid(format!("COMPUTER_USE_ENABLED={other}"))),
-        };
+        }
         let binary = match lookup("COMPUTER_USE_BINARY").filter(|v| !v.trim().is_empty()) {
             Some(raw) => {
                 let binary = PathBuf::from(raw);
@@ -123,13 +123,10 @@ impl ComputerUseConfig {
             }
             None => match bundled {
                 Some(binary) => binary,
-                None if required => {
-                    return Err(invalid(
-                        "COMPUTER_USE_ENABLED=true but no engine is bundled and COMPUTER_USE_BINARY is unset"
-                            .to_string(),
-                    ));
+                None => {
+                    tracing::debug!("computer use is off: no engine bundled or installed");
+                    return Ok(None);
                 }
-                None => return Ok(None),
             },
         };
         let mut config = Self::new(binary);

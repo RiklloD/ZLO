@@ -367,6 +367,8 @@ impl FakePlugin {
             active: false,
             restart_needed: installed,
             turned_off: false,
+            busy: None,
+            last_error: None,
             release: "engine-v0".to_string(),
             source: "https://github.com/example/engine".to_string(),
         }

@@ -43,6 +43,35 @@ rm -rf "$new"
 cp -R "$src" "$new"
 [ -x "$new/Contents/MacOS/zlo" ] || { echo "the copy of $src is incomplete" >&2; exit 1; }
 
+# Computer use moved out of the app into a plugin (Settings → Plugins →
+# Computer Use; crates/lanes/ironclaw_computer_use/src/plugin.rs). Keep the
+# engine an older ZLO.app shipped as the plugin's first generation, so an
+# upgrade never turns computer use off. Same layout and checks as the
+# plugin: private folders, engines/<generation>/ZLO Computer Use.app, and a
+# `current` file switched by rename. Skipped when the plugin already has
+# one, or there is no ZLO data folder yet.
+engine_app="ZLO Computer Use.app"
+if [ -d "$dest/Contents/Helpers/$engine_app/Contents/MacOS" ] \
+  && [ ! -d "$new/Contents/Helpers/$engine_app" ]; then
+  zlo_home=${ZLO_HOME:-$HOME/.zlo}
+  plugin="$zlo_home/plugins/computer-use"
+  if [ -d "$zlo_home" ] && [ ! -e "$plugin/current" ] && [ ! -L "$zlo_home/plugins" ] \
+    && [ ! -L "$plugin" ] && [ ! -L "$plugin/engines" ]; then
+    generation="migrated-$(date +%Y%m%d%H%M%S)"
+    staging="$plugin/engines/.staging-$generation"
+    if (umask 077 && mkdir -p "$plugin/engines" && mkdir "$staging") \
+      && cp -R "$dest/Contents/Helpers/$engine_app" "$staging/$engine_app" \
+      && mv "$staging" "$plugin/engines/$generation" \
+      && printf '%s' "$generation" > "$plugin/.current-$generation" \
+      && mv "$plugin/.current-$generation" "$plugin/current"; then
+      echo "Kept the computer-use engine as the Computer Use plugin ($generation)"
+    else
+      rm -rf "$staging" "$plugin/.current-$generation"
+      echo "warning: could not keep the computer-use engine; install it again in Settings → Plugins" >&2
+    fi
+  fi
+fi
+
 if ! was_running=$(zlo_quit_bundle "$dest" 30); then
   echo "$name did not quit; quit it and run again." >&2
   exit 1

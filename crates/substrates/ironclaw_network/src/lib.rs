@@ -7,10 +7,10 @@
 //! workflow.
 
 #![deny(clippy::let_underscore_must_use)]
+mod download;
 mod egress;
 mod error;
 mod policy;
-mod redirect;
 mod resolver;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 mod test_rewrite;
@@ -18,13 +18,13 @@ mod transport;
 mod types;
 mod url_target;
 
+pub use download::{HttpsDownloadError, https_download};
 pub use egress::{NetworkHttpEgress, NetworkHttpTransport, PolicyNetworkHttpEgress};
 pub use error::NetworkHttpError;
 pub use policy::{
     NetworkPolicyError, StaticNetworkPolicyEnforcer, parse_egress_limit, parse_host_pattern,
     target_matches_pattern,
 };
-pub use redirect::{RedirectGetError, get_following_redirects, https_download};
 pub use resolver::NetworkResolver;
 #[cfg(any(debug_assertions, feature = "test-support"))]
 pub use test_rewrite::{

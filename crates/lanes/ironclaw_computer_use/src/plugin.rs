@@ -2,27 +2,41 @@
 //! into the ZLO data folder with one click, instead of shipping inside
 //! ZLO.app.
 //!
+//! Layout under `<ZLO_HOME>/plugins/computer-use/`:
+//!
+//! - `engines/<generation>/ZLO Computer Use.app` — one folder per install,
+//!   never changed once in place;
+//! - `current` — the generation the next backend start uses, switched by an
+//!   atomic rename;
+//! - `.lock` — held (`flock`) by whichever backend installs or removes, so two
+//!   backends sharing a home never race.
+//!
 //! Install downloads the pinned engine release from our git repository
 //! ([`ENGINE_RELEASE`]) through the injected [`EngineDownloader`] (this lane
-//! holds no network path of its own; composition supplies one over the
-//! policy-checked egress), checks its SHA-256, unpacks it with `ditto` into a
-//! staging folder next to the destination and renames it into place, so a
-//! half-finished install never looks installed. The release is signed by its
-//! builder and runs as it is: the engine runs in-process under the backend,
-//! so macOS charges Accessibility and Screen Recording to ZLO, not to it.
+//! holds no network path; composition supplies one over the policy-checked
+//! egress), checks its SHA-256, unpacks it in-process with every entry checked
+//! (no symlinks, no path escaping the folder, bounded size), verifies the
+//! app's code signature, and only then points `current` at it. A crash at any
+//! point leaves the previous generation in charge. The engine runs as it was
+//! signed: it runs in-process under the backend, so macOS charges
+//! Accessibility and Screen Recording to ZLO, not to it.
 //!
-//! The engine is wired when the backend starts, so an install or removal
-//! takes effect after a restart; [`ComputerUsePluginStatus::restart_needed`]
-//! says when one is owed. An engine bundled into the app or named by
-//! `COMPUTER_USE_BINARY` is built in: never installed or removed here.
+//! The engine is wired when the backend starts and the backend keeps its
+//! generation until it restarts, so neither a reinstall nor Remove touches a
+//! running engine; [`ComputerUsePluginStatus::restart_needed`] says when the
+//! generation the backend runs differs from `current`. Install and remove run
+//! in the background; the status reports them as `busy` and keeps the last
+//! failure. An engine bundled into the app or named by `COMPUTER_USE_BINARY`
+//! is built in: never installed or removed here.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::computer_use::{
-    ComputerUsePluginHost, ComputerUsePluginState, ComputerUsePluginStatus,
+    ComputerUsePluginAction, ComputerUsePluginHost, ComputerUsePluginState, ComputerUsePluginStatus,
 };
 use sha2::{Digest, Sha256};
 
@@ -42,8 +56,8 @@ pub struct EngineRelease {
     pub hosts: &'static [&'static str],
 }
 
-/// The engine a one-click install downloads. Bump all four together (the
-/// repository's `scripts/build-engine.py` prints the checksum).
+/// The engine a one-click install downloads. Bump the tag, URL and checksum
+/// together (the repository's `scripts/build-engine.py` prints the checksum).
 pub const ENGINE_RELEASE: EngineRelease = EngineRelease {
     tag: "engine-v0.7.0",
     source: "https://github.com/RiklloD/better-computer-use-plus",
@@ -58,43 +72,243 @@ pub const ENGINE_RELEASE: EngineRelease = EngineRelease {
 
 /// The plugin's folder under the ZLO data folder.
 const PLUGIN_DIR: &str = "plugins/computer-use";
+const ENGINES_DIR: &str = "engines";
+const CURRENT_FILE: &str = "current";
+const LOCK_FILE: &str = ".lock";
 /// The installed engine app. Its name marks it as the patched fork
 /// (`config::is_fork`).
 const ENGINE_APP: &str = "ZLO Computer Use.app";
 const ENGINE_EXE: &str = "Contents/MacOS/OpenComputerUse";
-/// Staging folders are `.staging-<uuid>` inside [`PLUGIN_DIR`].
+/// Staging folders are `.staging-<uuid>` inside [`ENGINES_DIR`].
 const STAGING_PREFIX: &str = ".staging-";
 /// The release is about 2 MB; anything this large is not it.
 pub const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-const UNPACK_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bounds on what the release may unpack to.
+const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// The engine executable the plugin installs under `zlo_home`.
-pub(crate) fn installed_engine(zlo_home: &Path) -> PathBuf {
-    zlo_home.join(PLUGIN_DIR).join(ENGINE_APP).join(ENGINE_EXE)
+/// What failed, in words for the person: stable, with no paths, URLs or tool
+/// output (those go to the debug log).
+mod say {
+    pub(super) const NO_HOME: &str = "This backend has no ZLO data folder to install into.";
+    pub(super) const UNSAFE_DIR: &str = "The Computer Use plugin folder is not safe to use (a link, or writable by others). Remove ~/.zlo/plugins/computer-use and try again.";
+    pub(super) const STORAGE: &str =
+        "Could not write the Computer Use plugin folder. Check free disk space and try again.";
+    pub(super) const LOCKED: &str =
+        "Another ZLO backend is installing or removing Computer Use. Try again in a minute.";
+    pub(super) const TOO_BIG: &str = "The download is larger than an engine release can be.";
+    pub(super) const CHECKSUM: &str =
+        "The download's checksum does not match the release. Try again.";
+    pub(super) const BAD_ARCHIVE: &str =
+        "The release archive is not a valid engine (unexpected contents).";
+    pub(super) const NO_APP: &str = "The release does not contain the engine app.";
+    pub(super) const SIGNATURE: &str = "The engine's code signature does not check out.";
+    pub(super) const UNSUPPORTED: &str = "Computer use drives macOS apps only.";
+    pub(super) const BUILT_IN: &str = "Computer use is built into this ZLO and cannot be removed.";
 }
 
 /// Fetches a release asset's bytes: `url` is an `https` URL of
-/// [`ENGINE_RELEASE`], the answer at most `max_bytes` long. The error is a
-/// sentence the person can read.
+/// [`ENGINE_RELEASE`], `hosts` the only hosts it may reach, the answer at
+/// most `max_bytes` long. The error is a sentence the person can read.
 #[async_trait]
 pub trait EngineDownloader: Send + Sync {
-    async fn download(&self, url: &str, max_bytes: u64) -> Result<Vec<u8>, String>;
+    async fn download(
+        &self,
+        url: &str,
+        hosts: &'static [&'static str],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, String>;
+}
+
+/// The engine executable `current` points at under `zlo_home`, when that
+/// path is safe to run (see [`safe_dir`]).
+pub(crate) fn installed_engine(zlo_home: &Path) -> Option<PathBuf> {
+    let paths = Paths::new(zlo_home);
+    let generation = paths.current_generation()?;
+    let engine = paths.engine(&generation);
+    paths.check_generation(&generation).ok()?;
+    engine.is_file().then_some(engine)
+}
+
+/// The plugin's paths under one ZLO home.
+#[derive(Debug, Clone)]
+struct Paths {
+    home: PathBuf,
+}
+
+impl Paths {
+    fn new(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+        }
+    }
+
+    fn plugin(&self) -> PathBuf {
+        self.home.join(PLUGIN_DIR)
+    }
+
+    fn engines(&self) -> PathBuf {
+        self.plugin().join(ENGINES_DIR)
+    }
+
+    fn engine(&self, generation: &str) -> PathBuf {
+        self.engines()
+            .join(generation)
+            .join(ENGINE_APP)
+            .join(ENGINE_EXE)
+    }
+
+    /// The generation `current` names, if it is a well-formed one.
+    fn current_generation(&self) -> Option<String> {
+        let path = self.plugin().join(CURRENT_FILE);
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.len() > 256 {
+            return None;
+        }
+        let raw = std::fs::read_to_string(&path).ok()?;
+        let generation = raw.trim();
+        valid_generation(generation).then(|| generation.to_string())
+    }
+
+    /// The generation `binary` runs from, if it is one of this home's.
+    fn generation_of(&self, binary: &Path) -> Option<String> {
+        let rest = binary.strip_prefix(self.engines()).ok()?;
+        let generation = rest.components().next()?.as_os_str().to_str()?;
+        (valid_generation(generation) && *binary == self.engine(generation))
+            .then(|| generation.to_string())
+    }
+
+    /// The plugin folders from `plugins` down to `engines` are real folders
+    /// owned by this user and not writable by others.
+    fn check_tree(&self) -> Result<(), &'static str> {
+        for dir in [self.home.join("plugins"), self.plugin(), self.engines()] {
+            safe_dir(&dir)?;
+        }
+        Ok(())
+    }
+
+    fn check_generation(&self, generation: &str) -> Result<(), &'static str> {
+        self.check_tree()?;
+        let folder = self.engines().join(generation);
+        safe_dir(&folder)?;
+        safe_dir(&folder.join(ENGINE_APP))
+    }
+
+    /// Create the plugin folders (private to this user), each checked before
+    /// anything is made inside it, so nothing is written through a link.
+    fn ensure_tree(&self) -> Result<(), &'static str> {
+        for dir in [self.home.join("plugins"), self.plugin(), self.engines()] {
+            if std::fs::symlink_metadata(&dir).is_err() {
+                create_private_dir(&dir).map_err(|error| {
+                    tracing::debug!(%error, path = %dir.display(), "computer-use plugin folder not created");
+                    say::STORAGE
+                })?;
+            }
+            safe_dir(&dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// A generation is `<tag>-<id>`: letters, digits, `.`, `_`, `-`; never
+/// hidden, never a path.
+fn valid_generation(generation: &str) -> bool {
+    !generation.is_empty()
+        && generation.len() <= 96
+        && !generation.starts_with('.')
+        && generation
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(dir)
+}
+
+/// `dir` is a folder (not a link to one), owned by this user, and not
+/// writable by group or others.
+#[cfg(unix)]
+fn safe_dir(dir: &Path) -> Result<(), &'static str> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(dir).map_err(|error| {
+        tracing::debug!(%error, path = %dir.display(), "computer-use plugin folder unreadable");
+        say::UNSAFE_DIR
+    })?;
+    let ours = meta.uid() == rustix::process::getuid().as_raw();
+    if !meta.is_dir() || !ours || meta.mode() & 0o022 != 0 {
+        tracing::debug!(path = %dir.display(), "computer-use plugin folder refused");
+        return Err(say::UNSAFE_DIR);
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn safe_dir(dir: &Path) -> Result<(), &'static str> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        _ => Err(say::UNSAFE_DIR),
+    }
+}
+
+/// What the background job is doing, and how the last one ended.
+#[derive(Debug, Default)]
+struct Progress {
+    busy: Option<ComputerUsePluginAction>,
+    last_error: Option<String>,
+}
+
+/// Everything a background job needs; immutable.
+struct Job {
+    paths: Option<Paths>,
+    /// The generation the backend started with, if it runs the plugin's.
+    active_generation: Option<String>,
+    release: EngineRelease,
+    downloader: Arc<dyn EngineDownloader>,
+    /// `codesign --verify` the unpacked app (off only for fake apps in tests).
+    verify_signature: bool,
 }
 
 /// [`ComputerUsePluginHost`] for the machine the backend runs on.
 pub struct HostComputerUsePlugin {
-    zlo_home: Option<PathBuf>,
-    /// The engine the backend started with (`None`: computer use is off).
-    active_binary: Option<PathBuf>,
-    /// An engine ships inside the app bundle.
-    bundled: bool,
+    job: Arc<Job>,
+    progress: Arc<Mutex<Progress>>,
+    /// Computer use is on (an engine was wired at startup).
+    active: bool,
+    /// An engine ships inside the app bundle, or `COMPUTER_USE_BINARY` names
+    /// one, or the backend runs one that is not the plugin's.
+    built_in: bool,
     /// `COMPUTER_USE_ENABLED=false`.
     turned_off: bool,
     macos: bool,
+}
+
+/// What the host says about computer use besides its paths.
+struct HostFacts {
+    /// An engine ships inside the app bundle or `COMPUTER_USE_BINARY` names
+    /// one.
+    bundled: bool,
+    /// `COMPUTER_USE_ENABLED=false`.
+    turned_off: bool,
     release: EngineRelease,
-    downloader: Arc<dyn EngineDownloader>,
-    /// One install or removal at a time.
-    busy: tokio::sync::Mutex<()>,
+    /// `codesign --verify` the unpacked app (off only for fake apps in tests).
+    verify_signature: bool,
+}
+
+fn turned_off_by_env() -> bool {
+    std::env::var("COMPUTER_USE_ENABLED").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    })
 }
 
 impl HostComputerUsePlugin {
@@ -106,22 +320,47 @@ impl HostComputerUsePlugin {
         active_binary: Option<PathBuf>,
         downloader: Arc<dyn EngineDownloader>,
     ) -> Self {
-        let turned_off = std::env::var("COMPUTER_USE_ENABLED").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        });
         let configured = std::env::var("COMPUTER_USE_BINARY").is_ok_and(|v| !v.trim().is_empty());
-        Self {
-            zlo_home,
-            active_binary,
+        let host = HostFacts {
             bundled: configured || crate::config::bundled_engine().is_some(),
+            turned_off: turned_off_by_env(),
+            release: ENGINE_RELEASE,
+            verify_signature: true,
+        };
+        Self::build(zlo_home, active_binary, downloader, host)
+    }
+
+    fn build(
+        zlo_home: Option<PathBuf>,
+        active_binary: Option<PathBuf>,
+        downloader: Arc<dyn EngineDownloader>,
+        host: HostFacts,
+    ) -> Self {
+        let HostFacts {
+            bundled,
+            turned_off,
+            release,
+            verify_signature,
+        } = host;
+        let paths = zlo_home.as_deref().map(Paths::new);
+        let active_generation = match (&paths, &active_binary) {
+            (Some(paths), Some(binary)) => paths.generation_of(binary),
+            _ => None,
+        };
+        let built_in = bundled || (active_binary.is_some() && active_generation.is_none());
+        Self {
+            job: Arc::new(Job {
+                paths,
+                active_generation,
+                release,
+                downloader,
+                verify_signature,
+            }),
+            progress: Arc::new(Mutex::new(Progress::default())),
+            active: active_binary.is_some(),
+            built_in,
             turned_off,
             macos: cfg!(target_os = "macos"),
-            release: ENGINE_RELEASE,
-            downloader,
-            busy: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -133,137 +372,391 @@ impl HostComputerUsePlugin {
         release: EngineRelease,
         downloader: Arc<dyn EngineDownloader>,
     ) -> Self {
-        Self {
-            zlo_home,
-            active_binary,
+        let host = HostFacts {
             bundled,
             turned_off: false,
-            macos: cfg!(target_os = "macos"),
             release,
-            downloader,
-            busy: tokio::sync::Mutex::new(()),
-        }
+            verify_signature: false,
+        };
+        Self::build(zlo_home, active_binary, downloader, host)
     }
 
-    fn plugin_dir(&self) -> Option<PathBuf> {
-        self.zlo_home.as_ref().map(|home| home.join(PLUGIN_DIR))
-    }
-
-    fn engine(&self) -> Option<PathBuf> {
-        self.zlo_home.as_deref().map(installed_engine)
-    }
-
-    fn built_in(&self) -> bool {
-        // An engine the backend started with that is not the plugin's copy
-        // came from the bundle or `COMPUTER_USE_BINARY`.
-        self.bundled
-            || self
-                .active_binary
-                .as_ref()
-                .is_some_and(|active| Some(active) != self.engine().as_ref())
+    fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn compute_status(&self) -> ComputerUsePluginStatus {
-        let installed = self.engine().is_some_and(|engine| engine.is_file());
-        let active = self.active_binary.is_some();
+        let desired = self.job.paths.as_ref().and_then(|paths| {
+            let generation = paths.current_generation()?;
+            installed_engine(&paths.home).map(|_| generation)
+        });
         let (state, restart_needed) = if !self.macos {
             (ComputerUsePluginState::Unsupported, false)
-        } else if self.built_in() {
+        } else if self.built_in {
             (ComputerUsePluginState::BuiltIn, false)
-        } else if installed {
-            (
-                ComputerUsePluginState::Installed,
-                !active && !self.turned_off,
-            )
         } else {
-            (ComputerUsePluginState::NotInstalled, active)
+            let state = if desired.is_some() {
+                ComputerUsePluginState::Installed
+            } else {
+                ComputerUsePluginState::NotInstalled
+            };
+            // The engine the backend runs is not the one it would start.
+            let owed = !self.turned_off && desired != self.job.active_generation;
+            (state, owed)
         };
+        let progress = self.progress();
         ComputerUsePluginStatus {
             state,
-            active,
+            active: self.active,
             restart_needed,
             turned_off: self.turned_off,
-            release: self.release.tag.to_string(),
-            source: self.release.source.to_string(),
+            busy: progress.busy,
+            last_error: progress.last_error.clone(),
+            release: self.job.release.tag.to_string(),
+            source: self.job.release.source.to_string(),
         }
     }
 
-    async fn install_engine(&self) -> Result<(), String> {
-        let dir = self
-            .plugin_dir()
-            .ok_or("This backend has no ZLO data folder to install into.")?;
-        tokio::fs::create_dir_all(&dir)
+    /// Start `action` in the background unless one is running.
+    fn start(&self, action: ComputerUsePluginAction) -> ComputerUsePluginStatus {
+        {
+            let mut progress = self.progress();
+            if progress.busy.is_some() {
+                drop(progress);
+                return self.compute_status();
+            }
+            progress.busy = Some(action);
+            progress.last_error = None;
+        }
+        let job = Arc::clone(&self.job);
+        let progress = Arc::clone(&self.progress);
+        tokio::spawn(async move {
+            let result = match action {
+                ComputerUsePluginAction::Install => job.install().await,
+                ComputerUsePluginAction::Remove => job.remove().await,
+            };
+            let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+            progress.busy = None;
+            progress.last_error = result.err().map(str::to_string);
+        });
+        self.compute_status()
+    }
+
+    /// Wait for the background job (tests).
+    #[cfg(test)]
+    pub(crate) async fn settle(&self) -> ComputerUsePluginStatus {
+        for _ in 0..500 {
+            if self.progress().busy.is_none() {
+                return self.compute_status();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("computer-use plugin job did not finish");
+    }
+}
+
+/// The home lock, held for the life of the value.
+struct HomeLock {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+fn lock_home(plugin_dir: &Path) -> Result<HomeLock, &'static str> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = plugin_dir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .map_err(|error| {
+            tracing::debug!(%error, "computer-use plugin lock not opened");
+            say::STORAGE
+        })?;
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |error| {
+            tracing::debug!(%error, "computer-use plugin lock held elsewhere");
+            say::LOCKED
+        },
+    )?;
+    Ok(HomeLock { _file: file })
+}
+
+#[cfg(not(unix))]
+fn lock_home(_plugin_dir: &Path) -> Result<HomeLock, &'static str> {
+    Err(say::UNSUPPORTED)
+}
+
+impl Job {
+    fn paths(&self) -> Result<&Paths, &'static str> {
+        self.paths.as_ref().ok_or(say::NO_HOME)
+    }
+
+    async fn install(&self) -> Result<(), &'static str> {
+        let paths = self.paths()?.clone();
+        tokio::task::spawn_blocking(move || paths.ensure_tree())
             .await
-            .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-        sweep_staging(&dir).await;
-        let staging = dir.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-        tokio::fs::create_dir(&staging)
+            .map_err(|_join| say::STORAGE)??;
+        let paths = self.paths()?.clone();
+        let _lock = lock_home(&paths.plugin())?;
+        let bytes = self
+            .downloader
+            .download(
+                self.release.url,
+                self.release.hosts,
+                MAX_ENGINE_DOWNLOAD_BYTES,
+            )
             .await
-            .map_err(|e| format!("Could not create {}: {e}", staging.display()))?;
-        let result = self.stage_and_swap(&dir, &staging).await;
-        if let Err(error) = tokio::fs::remove_dir_all(&staging).await {
-            tracing::debug!(%error, path = %staging.display(), "computer-use staging folder left behind");
+            .map_err(|error| {
+                tracing::debug!(%error, "computer-use engine download failed");
+                "Could not download the engine. Check the internet connection and try again."
+            })?;
+        if bytes.len() as u64 > MAX_ENGINE_DOWNLOAD_BYTES {
+            return Err(say::TOO_BIG);
+        }
+        if hex::encode(Sha256::digest(&bytes)) != self.release.sha256 {
+            return Err(say::CHECKSUM);
+        }
+        let generation = format!("{}-{}", self.release.tag, uuid::Uuid::new_v4().simple());
+        let staging = paths
+            .engines()
+            .join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple()));
+        let stage = {
+            let staging = staging.clone();
+            let paths = paths.clone();
+            let active = self.active_generation.clone();
+            tokio::task::spawn_blocking(move || {
+                sweep(&paths, &[active.as_deref()]);
+                create_private_dir(&staging).map_err(|error| {
+                    tracing::debug!(%error, "computer-use staging folder not created");
+                    say::STORAGE
+                })?;
+                unpack(&bytes, &staging)
+            })
+            .await
+            .map_err(|_join| say::STORAGE)?
+        };
+        let result = match stage {
+            Ok(()) => self.commit(&paths, &staging, &generation).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err()
+            && let Err(error) = std::fs::remove_dir_all(&staging)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!(%error, "computer-use staging folder left behind");
         }
         result
     }
 
-    async fn stage_and_swap(&self, dir: &Path, staging: &Path) -> Result<(), String> {
-        let bytes = self
-            .downloader
-            .download(self.release.url, MAX_ENGINE_DOWNLOAD_BYTES)
-            .await?;
-        if bytes.len() as u64 > MAX_ENGINE_DOWNLOAD_BYTES {
-            return Err("The download is larger than an engine release can be.".to_string());
+    /// Verify the staged app, move it in as `generation`, switch `current`
+    /// to it, and drop generations nothing uses any more.
+    async fn commit(
+        &self,
+        paths: &Paths,
+        staging: &Path,
+        generation: &str,
+    ) -> Result<(), &'static str> {
+        if self.verify_signature {
+            verify_signature(&staging.join(ENGINE_APP)).await?;
         }
-        let actual = hex::encode(Sha256::digest(&bytes));
-        if actual != self.release.sha256 {
-            tracing::debug!(%actual, "computer-use engine checksum mismatch");
-            return Err("The download's checksum does not match the release.".to_string());
-        }
-        let zip = staging.join("engine.zip");
-        tokio::fs::write(&zip, &bytes)
-            .await
-            .map_err(|e| format!("Could not save the download: {e}"))?;
-        let unpacked = staging.join("unpacked");
-        run(
-            tokio::process::Command::new("/usr/bin/ditto")
-                .arg("-x")
-                .arg("-k")
-                .arg(&zip)
-                .arg(&unpacked),
-            UNPACK_TIMEOUT,
-            "unpack the engine",
-        )
-        .await?;
-        let app = single_engine_app(&unpacked).await?;
-        let dest = dir.join(ENGINE_APP);
-        let old = staging.join("previous.app");
-        let had_old = tokio::fs::symlink_metadata(&dest).await.is_ok();
-        if had_old {
-            tokio::fs::rename(&dest, &old)
-                .await
-                .map_err(|e| format!("Could not move the old engine aside: {e}"))?;
-        }
-        if let Err(error) = tokio::fs::rename(&app, &dest).await {
-            if had_old && let Err(back) = tokio::fs::rename(&old, &dest).await {
-                tracing::debug!(%back, "computer-use old engine not restored");
-            }
-            return Err(format!("Could not put the engine in place: {error}"));
-        }
+        let folder = paths.engines().join(generation);
+        std::fs::rename(staging, &folder).map_err(|error| {
+            tracing::debug!(%error, "computer-use engine not moved into place");
+            say::STORAGE
+        })?;
+        write_current(paths, Some(generation))?;
+        let keep = [Some(generation), self.active_generation.as_deref()];
+        sweep(paths, &keep);
         Ok(())
     }
 
-    async fn remove_engine(&self) -> Result<(), String> {
-        let Some(dir) = self.plugin_dir() else {
+    async fn remove(&self) -> Result<(), &'static str> {
+        let paths = self.paths()?.clone();
+        if std::fs::symlink_metadata(paths.plugin()).is_err() {
             return Ok(());
-        };
-        let app = dir.join(ENGINE_APP);
-        match tokio::fs::remove_dir_all(&app).await {
+        }
+        paths.check_tree()?;
+        let _lock = lock_home(&paths.plugin())?;
+        write_current(&paths, None)?;
+        // The engine this backend runs stays until it restarts.
+        sweep(&paths, &[self.active_generation.as_deref()]);
+        Ok(())
+    }
+}
+
+/// Point `current` at `generation` (or nowhere), atomically.
+fn write_current(paths: &Paths, generation: Option<&str>) -> Result<(), &'static str> {
+    let current = paths.plugin().join(CURRENT_FILE);
+    let storage = |error: std::io::Error| {
+        tracing::debug!(%error, "computer-use current generation not written");
+        say::STORAGE
+    };
+    match generation {
+        Some(generation) => {
+            let temp = paths
+                .plugin()
+                .join(format!(".current-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::write(&temp, generation).map_err(storage)?;
+            std::fs::rename(&temp, &current).map_err(|error| {
+                let _cleanup = std::fs::remove_file(&temp);
+                storage(error)
+            })
+        }
+        None => match std::fs::remove_file(&current) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("Could not remove {}: {error}", app.display())),
+            Err(error) => Err(storage(error)),
+        },
+    }
+}
+
+/// Remove staging folders and every generation not in `keep` (plus the one
+/// `current` names). Runs only under the home lock.
+fn sweep(paths: &Paths, keep: &[Option<&str>]) {
+    let current = paths.current_generation();
+    let Ok(entries) = std::fs::read_dir(paths.engines()) else {
+        return; // silent-ok: nothing to sweep yet
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let stale_staging = name.starts_with(STAGING_PREFIX);
+        let kept = keep.contains(&Some(name)) || current.as_deref() == Some(name);
+        if (stale_staging || (valid_generation(name) && !kept))
+            && let Err(error) = std::fs::remove_dir_all(entry.path())
+        {
+            tracing::debug!(%error, "computer-use old engine not removed");
         }
     }
+}
+
+/// Unpack the release zip into `dest`: exactly one top-level `.app`, renamed
+/// to [`ENGINE_APP`]. Every entry's name must stay inside the folder; links
+/// and special files are refused; size and count are bounded. macOS
+/// metadata (`__MACOSX/`) is skipped.
+fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
+    let bad = |what: &str| {
+        tracing::debug!(what, "computer-use release archive refused");
+        say::BAD_ARCHIVE
+    };
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_zip| bad("not a zip"))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(bad("too many entries"));
+    }
+    let mut top: Option<std::ffi::OsString> = None;
+    let mut written: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|_zip| bad("unreadable entry"))?;
+        let Some(name) = entry.enclosed_name() else {
+            return Err(bad("entry escapes the folder"));
+        };
+        let mut parts = name.components();
+        let Some(std::path::Component::Normal(first)) = parts.next() else {
+            return Err(bad("entry has no name"));
+        };
+        if first == "__MACOSX" {
+            continue;
+        }
+        if !first.to_string_lossy().ends_with(".app") {
+            return Err(bad("entry outside the app"));
+        }
+        match &top {
+            None => top = Some(first.to_os_string()),
+            Some(app) if app == first => {}
+            Some(_) => return Err(bad("more than one app")),
+        }
+        let rest: PathBuf = parts.collect();
+        let target = dest.join(ENGINE_APP).join(&rest);
+        if entry.is_symlink() {
+            return Err(bad("link"));
+        }
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|_io| say::STORAGE)?;
+            continue;
+        }
+        written = written.saturating_add(entry.size());
+        if written > MAX_UNPACKED_BYTES {
+            return Err(bad("too large"));
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+        }
+        let mut data = Vec::new();
+        (&mut entry)
+            .take(MAX_UNPACKED_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(|_io| bad("unreadable data"))?;
+        if data.len() as u64 != entry.size() {
+            return Err(bad("size mismatch"));
+        }
+        let mode = entry.unix_mode().unwrap_or(0o644);
+        write_file(&target, &data, mode).map_err(|error| {
+            tracing::debug!(%error, "computer-use engine file not written");
+            say::STORAGE
+        })?;
+    }
+    let engine = dest.join(ENGINE_APP).join(ENGINE_EXE);
+    if top.is_none() || !engine.is_file() {
+        return Err(say::NO_APP);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_file(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // Executable bits only, never setuid/setgid/sticky or group/other write.
+    let mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)?;
+    file.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_file(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
+/// `codesign --verify --strict` the staged app (a fixed host tool, no
+/// network).
+async fn verify_signature(app: &Path) -> Result<(), &'static str> {
+    let child = tokio::process::Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(app)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| {
+            tracing::debug!(%error, "codesign not started");
+            say::SIGNATURE
+        })?;
+    let output = tokio::time::timeout(VERIFY_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_elapsed| say::SIGNATURE)?
+        .map_err(|error| {
+            tracing::debug!(%error, "codesign failed to run");
+            say::SIGNATURE
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    tracing::debug!(
+        stderr = %String::from_utf8_lossy(&output.stderr),
+        "computer-use engine signature refused"
+    );
+    Err(say::SIGNATURE)
 }
 
 #[async_trait]
@@ -274,101 +767,19 @@ impl ComputerUsePluginHost for HostComputerUsePlugin {
 
     async fn install(&self) -> Result<ComputerUsePluginStatus, String> {
         if !self.macos {
-            return Err("Computer use drives macOS apps only.".to_string());
+            return Err(say::UNSUPPORTED.to_string());
         }
-        if self.built_in() {
+        if self.built_in {
             return Ok(self.compute_status());
         }
-        let _guard = self
-            .busy
-            .try_lock()
-            .map_err(|_| "Computer Use is already being installed or removed.".to_string())?;
-        self.install_engine().await?;
-        Ok(self.compute_status())
+        Ok(self.start(ComputerUsePluginAction::Install))
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
-        if self.built_in() {
-            return Err("Computer use is built into this ZLO and cannot be removed.".to_string());
+        if self.built_in {
+            return Err(say::BUILT_IN.to_string());
         }
-        let _guard = self
-            .busy
-            .try_lock()
-            .map_err(|_| "Computer Use is already being installed or removed.".to_string())?;
-        self.remove_engine().await?;
-        Ok(self.compute_status())
-    }
-}
-
-/// Run a fixed host tool to completion within `timeout`.
-async fn run(
-    command: &mut tokio::process::Command,
-    timeout: Duration,
-    what: &str,
-) -> Result<(), String> {
-    command
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let child = command
-        .spawn()
-        .map_err(|e| format!("Could not {what}: {e}"))?;
-    let output = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| format!("Could not {what}: it took too long."))?
-        .map_err(|e| format!("Could not {what}: {e}"))?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let last = stderr
-        .lines()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("it failed")
-        .chars()
-        .take(200)
-        .collect::<String>();
-    Err(format!("Could not {what}: {}", last.trim()))
-}
-
-/// The one engine app the release unpacked to.
-async fn single_engine_app(unpacked: &Path) -> Result<PathBuf, String> {
-    let mut entries = tokio::fs::read_dir(unpacked)
-        .await
-        .map_err(|e| format!("Could not read the unpacked engine: {e}"))?;
-    let mut apps = Vec::new();
-    while let Some(entry) = entries
-        .next_entry()
-        .await
-        .map_err(|e| format!("Could not read the unpacked engine: {e}"))?
-    {
-        let path = entry.path();
-        if path.extension().is_some_and(|ext| ext == "app") {
-            apps.push(path);
-        }
-    }
-    match apps.as_slice() {
-        [app] if app.join(ENGINE_EXE).is_file() => Ok(app.clone()),
-        _ => Err("The release does not contain the engine app.".to_string()),
-    }
-}
-
-/// Remove staging folders an interrupted install left behind.
-async fn sweep_staging(dir: &Path) {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with(STAGING_PREFIX))
-            && let Err(error) = tokio::fs::remove_dir_all(entry.path()).await
-        {
-            tracing::debug!(%error, "computer-use stale staging folder not removed");
-        }
+        Ok(self.start(ComputerUsePluginAction::Remove))
     }
 }
 

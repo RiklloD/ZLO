@@ -7,7 +7,8 @@
 # Computer use is a plugin: Settings → Plugins → Computer Use → Install
 # downloads the pinned engine release from our git repository into
 # <ZLO_HOME>/plugins/computer-use (crates/lanes/ironclaw_computer_use,
-# `ENGINE_RELEASE`). ZLO_ENGINE_APP=/path/to/Some.app still bundles a local
+# `ENGINE_RELEASE`); install_app.sh keeps the engine an older ZLO.app
+# shipped as the plugin's first generation. ZLO_ENGINE_APP=/path/to/Some.app still bundles a local
 # engine build as Contents/Helpers/ZLO Computer Use.app (it is then built in
 # and wins over the plugin).
 #

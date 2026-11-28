@@ -283,6 +283,12 @@ pub struct ComputerUsePluginStatus {
     /// `COMPUTER_USE_ENABLED=false`: installing changes nothing until it is
     /// unset.
     pub turned_off: bool,
+    /// The install or removal running now in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<ComputerUsePluginAction>,
+    /// Why the last install or removal failed, for the person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
     /// The engine release an install downloads (its git tag).
     pub release: String,
     /// The git repository the engine release comes from.
@@ -321,8 +327,9 @@ pub const COMPUTER_USE_PLUGIN_COMMAND: ProductSurfaceCommandDescriptor<
 
 /// Installs and removes the Computer Use plugin's engine on the backend's
 /// machine. Implemented by `ironclaw_computer_use`, called by
-/// `ironclaw_assistant`'s computer-use surface. An error is a sentence the
-/// person can read.
+/// `ironclaw_assistant`'s computer-use surface. `install`/`remove` start the
+/// work in the background and answer at once (`busy`); an error is a refusal
+/// to start, a sentence the person can read.
 #[async_trait]
 pub trait ComputerUsePluginHost: Send + Sync {
     fn status(&self) -> ComputerUsePluginStatus;

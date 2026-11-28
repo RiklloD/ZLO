@@ -24,10 +24,9 @@ crate that needed even the policy types.
   private-IP checks (`url_target`).
 - Egress: `NetworkHttpEgress` port + `PolicyNetworkHttpEgress`,
   `NetworkHttpTransport` (`egress`).
-- Redirects: `get_following_redirects` / `https_download` (`redirect`) — a
-  host-owned `GET` that follows redirects hop by hop, each hop a fresh
-  policy-checked request (https only, bounded hop count); the transport itself
-  never follows one.
+- Download: `https_download` (`download`) — a host-owned `GET` of one file,
+  `https` only to the given hosts, bounded size; redirects are the egress's
+  own (each hop re-authorized).
 - Resolution: `NetworkResolver` (`resolver`) — denies private and reserved
   addresses before a connection opens.
 - Transport: `ReqwestNetworkTransport` (`transport`).

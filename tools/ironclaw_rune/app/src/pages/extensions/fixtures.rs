@@ -115,6 +115,8 @@ pub fn extensions(s: &mut State) {
             active: false,
             restart_needed: true,
             turned_off: false,
+            busy: None,
+            last_error: None,
             release: "engine-v0.7.0".into(),
             source: "https://github.com/RiklloD/better-computer-use-plus".into(),
         },

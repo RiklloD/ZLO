@@ -5,10 +5,14 @@
 //! Remove, and Restart when the backend must start again to pick the change
 //! up. The app never restarts the backend on its own: a restart stops the
 //! threads running now, so the person presses it.
+//!
+//! Install and Remove run in the backend's background: the POST answers at
+//! once with `busy`, and the card reads the status again every second until
+//! the job is done. A reply lost to a timeout or a computer switch is never
+//! resent; the card just reads the status again.
 
 use std::time::{Duration, Instant};
 
-use zlo_client::ClientError;
 use zlo_client::computer_use::{
     ComputerUsePluginAction, ComputerUsePluginAnswer, ComputerUsePluginState,
     ComputerUsePluginStatus,
@@ -23,14 +27,18 @@ const RESTART_WAIT: Duration = Duration::from_secs(45);
 #[cfg(test)]
 const RESTART_WAIT: Duration = Duration::from_millis(300);
 const RESTART_POLL: Duration = Duration::from_secs(1);
+/// How often a running install or removal is read again.
+const JOB_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct ComputerPlugin {
     /// `None` until the backend answered (and while it is not an operator's,
     /// or too old to know the plugin: the card is hidden then).
     pub status: Option<ComputerUsePluginStatus>,
-    /// The action running now.
+    /// The action the person just asked for, until the backend answered.
     pub busy: Option<ComputerUsePluginAction>,
+    /// The poll of a running backend job; a newer poll ends an older one.
+    poll_generation: u64,
     pub confirm_remove: bool,
     /// Waiting for the restarted backend.
     pub restarting: bool,
@@ -38,6 +46,23 @@ pub struct ComputerPlugin {
 }
 
 impl ComputerPlugin {
+    /// The action running now: asked here and not answered yet, or running
+    /// on the backend.
+    pub fn running(&self) -> Option<ComputerUsePluginAction> {
+        self.busy
+            .or_else(|| self.status.as_ref().and_then(|status| status.busy))
+    }
+
+    /// What to tell the person went wrong: this card's own failure, else the
+    /// backend's last job failure.
+    pub fn failure(&self) -> Option<&str> {
+        self.error.as_deref().or_else(|| {
+            self.status
+                .as_ref()
+                .and_then(|status| status.last_error.as_deref())
+        })
+    }
+
     /// Shown in the Installed list (otherwise under Available).
     pub fn installed(&self) -> bool {
         self.status.as_ref().is_some_and(|s| {
@@ -60,7 +85,7 @@ pub fn refresh(s: &mut State) {
         "computer-plugin",
         |c| async move { c.computer_plugin().await },
         |s, result, _| match result {
-            Ok(answer) => st(s).status = Some(answer.status),
+            Ok(answer) => took(s, answer.status),
             // Not an operator, or a backend without the plugin route: no card.
             Err(e) => {
                 tracing::debug!(error = %e, "computer-use plugin status unavailable");
@@ -85,34 +110,93 @@ pub fn ask_remove(s: &mut State) {
 
 fn act(s: &mut State, action: ComputerUsePluginAction) {
     let plugin = st(s);
-    if plugin.busy.is_some() || plugin.restarting {
+    if plugin.running().is_some() || plugin.restarting {
         return;
     }
     plugin.busy = Some(action);
     plugin.error = None;
-    jobs::run(
+    jobs::run_rerouted(
         s,
         "computer-plugin",
         move |c| async move { c.computer_plugin_action(action).await },
-        |s, result: Result<ComputerUsePluginAnswer, ClientError>, tx| {
+        |s, reply, tx| {
             // The reply to the person's own action: let it move.
             tx.animated();
-            let plugin = st(s);
-            plugin.busy = None;
-            match result {
-                Ok(answer) => {
-                    plugin.error = answer.error;
-                    plugin.status = Some(answer.status);
+            st(s).busy = None;
+            match reply {
+                jobs::Reply::Fresh(Ok(answer)) => {
+                    let ComputerUsePluginAnswer { status, error } = answer;
+                    st(s).error = error;
+                    took(s, status);
                 }
-                Err(e) => plugin.error = Some(e.to_string()),
+                // The backend may have started it anyway (a timeout): read
+                // the status rather than ask again.
+                jobs::Reply::Fresh(Err(e)) => {
+                    st(s).error = Some(e.to_string());
+                    refresh(s);
+                }
+                // Another computer now: read its status.
+                jobs::Reply::Rerouted => refresh(s),
             }
+            true
         },
     );
 }
 
-/// The backend can be restarted from here: this Mac's, started by this app.
+/// A fresh status: keep it, and keep reading while a job runs.
+fn took(s: &mut State, status: ComputerUsePluginStatus) {
+    let running = status.busy.is_some();
+    let plugin = st(s);
+    plugin.status = Some(status);
+    if running {
+        plugin.poll_generation += 1;
+        let generation = plugin.poll_generation;
+        poll_job(s, generation);
+    }
+}
+
+fn poll_job(s: &mut State, generation: u64) {
+    jobs::after_if(s, JOB_POLL, move |s, _| {
+        if st(s).poll_generation != generation {
+            return false;
+        }
+        jobs::run_rerouted(
+            s,
+            "computer-plugin",
+            |c| async move { c.computer_plugin().await },
+            move |s, reply, tx| {
+                if st(s).poll_generation != generation {
+                    return false;
+                }
+                match reply {
+                    jobs::Reply::Fresh(Ok(answer)) => {
+                        let done = answer.status.busy.is_none();
+                        if done {
+                            tx.animated();
+                            st(s).status = Some(answer.status);
+                        } else {
+                            st(s).status = Some(answer.status);
+                            poll_job(s, generation);
+                        }
+                        true
+                    }
+                    // A blip: try again on the next tick.
+                    jobs::Reply::Fresh(Err(_)) => {
+                        poll_job(s, generation);
+                        false
+                    }
+                    jobs::Reply::Rerouted => false,
+                }
+            },
+        );
+        false
+    });
+}
+
+/// The backend can be restarted from here: this Mac's, and run by this app
+/// (a loopback backend started some other way is not).
 pub fn can_restart_here(s: &State) -> bool {
-    crate::cli_install::backend_on_this_mac(s)
+    crate::cli_install::backend_on_this_mac(s) && (s.fixture || crate::service::runs_backend())
 }
 
 /// The person pressed Restart: restart this Mac's backend once, then wait
@@ -182,6 +266,7 @@ pub fn summary(status: &ComputerUsePluginStatus) -> &'static str {
         ComputerUsePluginState::Installed if status.restart_needed => {
             "Installed. Restart ZLO's backend to turn it on."
         }
+        ComputerUsePluginState::Installed if !status.active => "Installed, not running.",
         ComputerUsePluginState::Installed => "Installed and on.",
         ComputerUsePluginState::NotInstalled if status.restart_needed => {
             "Removed. Restart ZLO's backend to turn it off."
@@ -207,6 +292,8 @@ mod tests {
             active: false,
             restart_needed,
             turned_off: false,
+            busy: None,
+            last_error: None,
             release: "engine-v0.7.0".to_string(),
             source: "https://github.com/RiklloD/better-computer-use-plus".to_string(),
         }
@@ -218,10 +305,10 @@ mod tests {
         assert!(
             summary(&status(ComputerUsePluginState::NotInstalled, true)).contains("turn it off")
         );
-        assert_eq!(
-            summary(&status(ComputerUsePluginState::Installed, false)),
-            "Installed and on."
-        );
+        let mut on = status(ComputerUsePluginState::Installed, false);
+        assert_eq!(summary(&on), "Installed, not running.");
+        on.active = true;
+        assert_eq!(summary(&on), "Installed and on.");
         let mut off = status(ComputerUsePluginState::Installed, false);
         off.turned_off = true;
         assert!(summary(&off).contains("COMPUTER_USE_ENABLED"));
