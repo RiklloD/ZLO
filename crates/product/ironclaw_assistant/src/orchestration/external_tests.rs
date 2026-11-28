@@ -734,7 +734,9 @@ async fn steer_markers_follow_the_steer_id_and_retries_steer_once() {
 /// a queued message with an attachment lands the file and names it in the
 /// queued text; `send_now` steers it into the running turn once, and a
 /// second `send_now` or a `remove` of it answers `not_queued` instead of a
-/// silent success.
+/// silent success. A queued message's @-mentions stay as typed in the queue
+/// and are expanded as it goes out, reading files under the thread's
+/// profile folder, as a typed message's are.
 #[tokio::test]
 async fn queue_route_takes_files_and_sends_one_item_now_once() {
     use base64::Engine as _;
@@ -768,8 +770,13 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     });
     engine.register_runtime(steering.clone());
     let home = tempfile::tempdir().unwrap();
-    let surface = OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
-        .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf()));
+    let surface = Arc::new(
+        OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
+            .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf())),
+    );
+    engine.set_queued_message_text(Arc::new(super::surface::QueuedMentions(Arc::downgrade(
+        &surface,
+    ))));
     let mutate = |input: serde_json::Value| {
         surface.invoke(
             owner.clone(),
@@ -810,6 +817,77 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         assert_eq!(again["error"], "not_queued", "{action}: {again}");
     }
     assert_eq!(steering.taken.lock().unwrap().len(), 1, "delivered once");
+
+    // Mentions in a queued message expand as it goes out.
+    use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::mention::{MentionUri, strip_mention_context};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("plan.md"), "THE-PLAN").unwrap();
+    let owner_profiles = ProfileOwner::from(&scope_of(&owner));
+    engine
+        .store()
+        .ensure_default_profile(&owner_profiles)
+        .await
+        .unwrap();
+    engine
+        .store()
+        .update_profile(
+            &owner_profiles,
+            &parse_profile_slug("default").unwrap(),
+            &ProfileSettings {
+                display_name: "Default".into(),
+                working_folder: Some(project.to_string_lossy().into_owned()),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    engine
+        .store()
+        .create_profile(
+            &owner_profiles,
+            &parse_profile_slug("research").unwrap(),
+            &ProfileSettings {
+                display_name: "Research".into(),
+                ..ProfileSettings::default()
+            },
+        )
+        .await
+        .unwrap();
+    let typed = format!(
+        "follow {} with {}",
+        MentionUri::File {
+            path: project.join("plan.md").to_string_lossy().into_owned(),
+            line_range: None,
+        }
+        .to_link("plan.md"),
+        MentionUri::Profile {
+            id: "research".into()
+        }
+        .to_link("Research"),
+    );
+    let out = mutate(json!({"thread_id": thread.as_str(), "action": "add", "text": typed}))
+        .await
+        .unwrap()
+        .output;
+    let item = out["queuedId"].as_str().unwrap().to_string();
+    let queued = out["items"][0]["text"].as_str().unwrap();
+    assert_eq!(queued, typed, "the queue shows what was typed");
+    mutate(json!({"thread_id": thread.as_str(), "action": "send_now", "item_id": item}))
+        .await
+        .unwrap();
+    let taken = steering.taken.lock().unwrap()[1].clone();
+    assert_eq!(strip_mention_context(&taken), typed);
+    assert!(
+        taken.contains("- `research`: start a subagent on it"),
+        "{taken}"
+    );
+    assert!(
+        taken.contains("/project/plan.md (8 bytes). Read it from disk."),
+        "the thread's folder is the mention root: {taken}"
+    );
 }
 
 /// CLI timeline rows carry the time the runtime recorded, so a client can

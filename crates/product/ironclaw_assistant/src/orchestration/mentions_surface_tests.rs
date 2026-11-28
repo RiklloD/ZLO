@@ -815,3 +815,82 @@ async fn a_profile_mention_tells_the_turn_how_to_use_that_profile() {
     assert!(!sent.contains("read papers"), "{sent}");
     assert!(sent.contains("`research`: not available"), "{sent}");
 }
+
+/// A native-loop message whose @-mentions fill the message cap still fits
+/// once its attached files are named after the context: the context is
+/// sized with room for those lines, and none of them is dropped.
+#[tokio::test]
+async fn mention_context_leaves_room_for_attachment_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let inner = Arc::new(Recording::default());
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine, None)
+        .with_home(super::profiles::ProfileHome::new(dir.path().join("home")));
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut typed = String::from("compare");
+    // Small blocks and their size notes pack the context tight to the cap.
+    for i in 0..24 {
+        let path = project.join(format!("big{i}.txt"));
+        std::fs::write(&path, "word ".repeat(620)).unwrap();
+        typed.push(' ');
+        typed.push_str(
+            &MentionUri::File {
+                path: path.to_string_lossy().into_owned(),
+                line_range: None,
+            }
+            .to_link(&format!("big{i}.txt")),
+        );
+    }
+    // Ten files by path: their lines outgrow any slack the context leaves.
+    let attachments: Vec<serde_json::Value> = (0..10)
+        .map(|i| {
+            let movie = dir.path().join(format!("clip{i}.mov"));
+            std::fs::write(&movie, b"not really a movie").unwrap();
+            json!({
+                "mime_type": "video/quicktime",
+                "filename": format!("clip{i}.mov"),
+                "data_base64": "",
+                "path": movie.to_string_lossy(),
+            })
+        })
+        .collect();
+    surface
+        .invoke(
+            caller("owner"),
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(SUBMIT_TURN_COMMAND_ID).unwrap(),
+                input: json!({
+                    "thread_id": "t-current",
+                    "client_action_id": "a1",
+                    "content": typed,
+                    "mention_roots": [project.to_string_lossy()],
+                    "attachments": attachments,
+                }),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+    let sent = inner.submits.lock().unwrap()[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(sent.len() <= 64 * 1024, "{} bytes", sent.len());
+    assert!(sent.contains("size limit reached"), "the cap was reached");
+    let context_end = sent.find("[End of mentioned context]").unwrap();
+    for i in 0..10 {
+        let line = format!("[Attached file \"clip{i}.mov\" is saved at: ");
+        let at = sent
+            .find(&line)
+            .unwrap_or_else(|| panic!("clip{i} dropped"));
+        assert!(at > context_end, "clip{i} is named after the context");
+    }
+}

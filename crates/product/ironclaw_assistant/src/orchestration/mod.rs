@@ -94,12 +94,18 @@ pub fn orchestrate(
         crate::inbox_hints::InboxHintTurnCompletedListener::new(Arc::clone(&inbox_hints)),
     ));
     engine.start(std::time::Duration::from_secs(2));
-    let surface: Arc<dyn ProductSurface> = Arc::new(
+    let orchestrated = Arc::new(
         OrchestratedProductSurface::new(inner, Arc::clone(engine), cli_bridge)
             .with_workspace_folders(workspace)
             .with_triage_sessions(triage_sessions)
             .with_inbox_hints(Arc::clone(&inbox_hints)),
     );
+    // A person's queued messages get their @-mentions expanded as they go
+    // out; weak, so the engine does not keep its own decorator alive.
+    engine.set_queued_message_text(Arc::new(surface::QueuedMentions(Arc::downgrade(
+        &orchestrated,
+    ))));
+    let surface: Arc<dyn ProductSurface> = orchestrated;
     inbox::title_on_completion(engine, &surface, Some(inbox_hints));
     surface
 }

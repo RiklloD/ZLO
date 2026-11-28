@@ -110,12 +110,44 @@ fn upload_slots(local: &[PathAttachment]) -> impl Iterator<Item = usize> {
 /// text extraction); the others are copied and named in the text. Anchors of
 /// inline files become a short reference, since the loop shows the file
 /// itself. `root` is needed only when `local` is not empty.
+/// A prompt with its attachment lines: `text` holds the typed words with
+/// each anchored file in place, `tail` the lines added after them
+/// (unanchored files, captured-window text). Kept apart so @-mention context
+/// can go between the two and be sized with room left for the tail.
+#[derive(Debug, Default)]
+pub(super) struct Prompt {
+    pub(super) text: String,
+    pub(super) tail: String,
+}
+
+impl Prompt {
+    /// `tail` after `text`, a blank line between.
+    pub(super) fn joined(self) -> String {
+        join_tail(self.text, &self.tail)
+    }
+}
+
+/// `tail` after `text`, a blank line between; either may be empty.
+pub(super) fn join_tail(text: String, tail: &str) -> String {
+    match (text.is_empty(), tail.is_empty()) {
+        (_, true) => text,
+        (true, false) => tail.to_string(),
+        (false, false) => format!("{text}\n\n{tail}"),
+    }
+}
+
+/// Resolves a native-loop message's files: the body's content becomes the
+/// typed text with anchored files in place, and the returned tail holds the
+/// lines that go after it. The two together stay within `max_bytes` (the
+/// loop's message cap) as long as the text alone does; a tail line that
+/// does not fit is left out.
 pub(super) async fn resolve_for_loop(
     root: Option<&Path>,
     thread: &ThreadId,
     body: &mut ProductSubmitTurnRequest,
     local: Vec<PathAttachment>,
-) -> std::io::Result<()> {
+    max_bytes: usize,
+) -> std::io::Result<String> {
     let budgets = DEFAULT_ATTACHMENT_BUDGETS;
     let mut labels: HashMap<usize, String> = upload_slots(&local)
         .zip(&body.attachments)
@@ -152,14 +184,15 @@ pub(super) async fn resolve_for_loop(
         }
     }
     let text = body.content.take().unwrap_or_default();
-    body.content = Some(if by_path.is_empty() {
-        prompt_text(&text, &[], &labels)
+    let prompt = if by_path.is_empty() {
+        prompt_text(&text, &[], &labels, max_bytes)
     } else {
         let root = root.ok_or_else(|| std::io::Error::other("no attachments folder"))?;
         let landed = land(root, thread, Vec::new(), by_path).await?;
-        prompt_text(&text, &landed, &labels)
-    });
-    Ok(())
+        prompt_text(&text, &landed, &labels, max_bytes)
+    };
+    body.content = Some(prompt.text);
+    Ok(prompt.tail)
 }
 
 /// Lands `files` and `local` for `thread` and returns `text` with the
@@ -170,9 +203,9 @@ pub(super) async fn prompt_with_files(
     text: &str,
     files: Vec<InboundAttachment>,
     local: Vec<PathAttachment>,
-) -> std::io::Result<String> {
+) -> std::io::Result<Prompt> {
     let landed = land(root, thread, files, local).await?;
-    Ok(prompt_text(text, &landed, &HashMap::new()))
+    Ok(prompt_text(text, &landed, &HashMap::new(), usize::MAX))
 }
 
 /// Copies `local` and writes `files` under the thread's folder.
@@ -227,9 +260,15 @@ async fn land(
 }
 
 /// `text` with each anchor replaced by its file's line (or by `labels`, for
-/// files the loop carries itself), then the unanchored files and any
-/// SnapShot window text. Anchors naming no file are dropped.
-fn prompt_text(text: &str, landed: &[Landed], labels: &HashMap<usize, String>) -> String {
+/// files the loop carries itself), then, as the tail, the unanchored files
+/// and any SnapShot window text, each kept only while the whole stays under
+/// [`MAX_PROMPT_CHARS`] and `max_bytes`. Anchors naming no file are dropped.
+fn prompt_text(
+    text: &str,
+    landed: &[Landed],
+    labels: &HashMap<usize, String>,
+    max_bytes: usize,
+) -> Prompt {
     let lines: HashMap<usize, String> = landed
         .iter()
         .map(|f| {
@@ -250,15 +289,13 @@ fn prompt_text(text: &str, landed: &[Landed], labels: &HashMap<usize, String>) -
             }
         }
     }
-    let mut out = out.trim().to_string();
+    let out = out.trim().to_string();
+    let mut tail = String::new();
     let mut append = |context: String| {
-        let joined = if out.is_empty() {
-            context
-        } else {
-            format!("{out}\n\n{context}")
-        };
-        if joined.chars().count() <= MAX_PROMPT_CHARS {
-            out = joined;
+        let grown = join_tail(tail.clone(), &context);
+        let whole = join_tail(out.clone(), &grown);
+        if whole.chars().count() <= MAX_PROMPT_CHARS && whole.len() <= max_bytes {
+            tail = grown;
         }
     };
     for file in landed.iter().filter(|f| !placed.contains(&f.slot)) {
@@ -275,7 +312,7 @@ fn prompt_text(text: &str, landed: &[Landed], labels: &HashMap<usize, String>) -
             ));
         }
     }
-    out
+    Prompt { text: out, tail }
 }
 
 /// `[Attached image "a.png" is saved at: /path]`, or without the path for a
@@ -371,7 +408,8 @@ mod tests {
         ];
         let text = prompt_with_files(dir.path(), &thread, "what is this", files, Vec::new())
             .await
-            .unwrap();
+            .unwrap()
+            .joined();
         assert!(
             text.starts_with(
                 "what is this\n\n[Attached image \"Safari.snapshot.jpg\" is saved at: "
@@ -411,7 +449,7 @@ mod tests {
         assert!(body.attachments.is_empty());
         let root = dir.path().join("attachments");
         let thread = ThreadId::new("t-2").unwrap();
-        resolve_for_loop(Some(&root), &thread, &mut body, local)
+        let tail = resolve_for_loop(Some(&root), &thread, &mut body, local, usize::MAX)
             .await
             .unwrap();
 
@@ -419,7 +457,7 @@ mod tests {
         assert_eq!(body.attachments.len(), 1);
         assert_eq!(body.attachments[0].filename.as_deref(), Some("note.txt"));
         assert!(body.attachments[0].path.is_none());
-        let content = body.content.unwrap();
+        let content = join_tail(body.content.unwrap(), &tail);
         assert!(content.starts_with("look\n\n[Attached file \"video.mov\" is saved at: "));
         let copied: Vec<_> = std::fs::read_dir(root.join("t-2")).unwrap().collect();
         assert_eq!(copied.len(), 1);
@@ -468,10 +506,10 @@ mod tests {
             ..Default::default()
         };
         let local = take_local(&mut body).await.unwrap();
-        resolve_for_loop(Some(&root), &thread, &mut body, local)
+        let tail = resolve_for_loop(Some(&root), &thread, &mut body, local, usize::MAX)
             .await
             .unwrap();
-        let content = body.content.unwrap();
+        let content = join_tail(body.content.unwrap(), &tail);
         assert!(
             content.starts_with("compare [Attached file \"a.mov\" is saved at: "),
             "{content}"
@@ -497,7 +535,8 @@ mod tests {
             Vec::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .joined();
         assert!(text.starts_with("read [Attached file \"n.txt\" is saved at: "));
         assert!(text.ends_with("] now"), "{text}");
     }

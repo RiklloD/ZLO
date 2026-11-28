@@ -57,6 +57,11 @@ use ironclaw_product_contracts::workspace_views::{
     PROJECT_FS_INDEX_VIEW, RebornProjectFsIndexRequest,
 };
 
+mod outgoing;
+
+use outgoing::Outgoing;
+pub(super) use outgoing::QueuedMentions;
+
 pub struct OrchestratedProductSurface {
     inner: Arc<dyn ProductSurface>,
     engine: Arc<Engine>,
@@ -385,6 +390,7 @@ impl OrchestratedProductSurface {
             .map_err(ProductSurfaceError::internal_from)?;
         super::cli_attachments::prompt_with_files(&root, id, text, files, local)
             .await
+            .map(super::cli_attachments::Prompt::joined)
             .map_err(ProductSurfaceError::internal_from)
     }
 
@@ -683,7 +689,13 @@ impl OrchestratedProductSurface {
                         let item = || -> Result<QueueItemId, OrchestratorError> {
                             QueueItemId::new(req.item_id.clone().unwrap_or_default())
                         };
-                        let text = landed.as_deref().or(req.text.as_deref()).unwrap_or("");
+                        // A pasted context opener is defused, so a queued
+                        // message never reads as already expanded
+                        // (`QueuedMentions`).
+                        let text = super::mentions::escape_openers(
+                            landed.as_deref().or(req.text.as_deref()).unwrap_or(""),
+                        );
+                        let text = text.as_str();
                         match req.action.as_str() {
                             "add" => engine.queue_add(id, text, Author::User).await,
                             "edit" => engine.queue_edit(id, &item()?, text).await,
@@ -982,9 +994,6 @@ impl ProductSurface for OrchestratedProductSurface {
                             None
                         }
                     };
-                    // @-mentions in the typed text expand once the sender is
-                    // known to own the thread, inside what the final message
-                    // may hold once any handoff context is in front of it.
                     // An opener the user typed or pasted is defused, so the
                     // only one in a message is the one appended below
                     // (`mention::selection_text` cuts there). A resent
@@ -997,59 +1006,6 @@ impl ProductSurface for OrchestratedProductSurface {
                         // safety: a prefix `strip_mention_context` returned ends on a char boundary
                         let (typed, tail) = content.split_at(typed_len);
                         *content = format!("{}{tail}", super::mentions::escape_openers(typed));
-                        changed = true;
-                    }
-                    if let Some(typed) = body.content.as_deref().filter(|t| t.contains("[@"))
-                        && self.caller_reads_thread(&caller, &id).await
-                    {
-                        let cli = self.external(&id, &scope).await.is_some();
-                        let (runtime, cap) = if cli {
-                            (super::mentions::MentionRuntime::Cli, MENTION_CLI_LIMIT)
-                        } else {
-                            (super::mentions::MentionRuntime::Loop, MENTION_LOOP_LIMIT)
-                        };
-                        let current_profile = if typed.contains("](zlo://profile/") {
-                            self.engine
-                                .owned_thread(&id, &scope)
-                                .await
-                                .ok()
-                                .and_then(|t| t.profile_id)
-                        } else {
-                            None
-                        };
-                        let threads = CallerThreads {
-                            surface: self,
-                            caller: &caller,
-                            scope: &scope,
-                            current_profile: current_profile.as_ref().map(|p| p.as_str()),
-                        };
-                        let in_front = handoff.as_ref().map_or(0, |c| c.len() + HANDOFF_SEP.len());
-                        let home = std::env::home_dir();
-                        let folder = self.workspace.host_folder(&caller);
-                        let host = super::mentions::HostFolders {
-                            home: home.as_deref(),
-                            workspace: folder.as_deref(),
-                            triage: self.triage_sessions.as_deref(),
-                        };
-                        let expanded = super::mentions::expand(
-                            typed,
-                            &roots,
-                            host,
-                            runtime,
-                            &threads,
-                            cap.saturating_sub(in_front),
-                        )
-                        .await;
-                        body.content = Some(expanded);
-                        changed = true;
-                    }
-                    if let Some(context) = handoff {
-                        // An earlier message's expanded mentions may ride in
-                        // the handoff: defused, they never read as this
-                        // message's own (`mention::selection_text`).
-                        let context = super::mentions::escape_openers(&context);
-                        let typed = body.content.take().unwrap_or_default();
-                        body.content = Some(format!("{context}{HANDOFF_SEP}{typed}"));
                         changed = true;
                     }
                     // A message without a model runs on the thread's pick
@@ -1107,22 +1063,36 @@ impl ProductSurface for OrchestratedProductSurface {
                             .map(|home| home.attachments())
                             .map_err(ProductSurfaceError::internal_from)
                     };
+                    // Files resolve first, so @-mention context is sized with
+                    // room for their lines; then the handoff goes in front.
+                    let outgoing = Outgoing {
+                        caller: &caller,
+                        scope: &scope,
+                        id: &id,
+                        roots: &roots,
+                        handoff: handoff.as_deref(),
+                        owner: false,
+                    };
                     if let Some(thread) = self.external(&id, &scope).await {
                         // CLI engines take text: files land on disk and the
                         // prompt names their paths (T3 Code's model).
                         let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
-                        let mut text = body.content.unwrap_or_default();
+                        let mut prompt = super::cli_attachments::Prompt {
+                            text: body.content.unwrap_or_default(),
+                            tail: String::new(),
+                        };
                         if !files.is_empty() || !local.is_empty() {
-                            text = super::cli_attachments::prompt_with_files(
+                            prompt = super::cli_attachments::prompt_with_files(
                                 &root()?,
                                 &id,
-                                &text,
+                                &prompt.text,
                                 files,
                                 local,
                             )
                             .await
                             .map_err(ProductSurfaceError::internal_from)?;
                         }
+                        let text = self.finish_message(&outgoing, prompt, true).await;
                         // A retried submit answers what the first one did.
                         let turn = self
                             .engine
@@ -1141,21 +1111,33 @@ impl ProductSurface for OrchestratedProductSurface {
                             .iter()
                             .any(|part| matches!(part, AnchoredPart::Attachment(_)))
                     });
+                    let mut tail = String::new();
                     if !local.is_empty() || anchored {
                         let root = if local.is_empty() {
                             None
                         } else {
                             Some(root()?)
                         };
-                        super::cli_attachments::resolve_for_loop(
+                        tail = super::cli_attachments::resolve_for_loop(
                             root.as_deref(),
                             &id,
                             &mut body,
                             local,
+                            MENTION_LOOP_LIMIT,
                         )
                         .await
                         .map_err(ProductSurfaceError::internal_from)?;
                         changed = true;
+                    }
+                    let typed = body.content.take();
+                    if typed.is_some() || handoff.is_some() {
+                        let prompt = super::cli_attachments::Prompt {
+                            text: typed.clone().unwrap_or_default(),
+                            tail,
+                        };
+                        let finished = self.finish_message(&outgoing, prompt, false).await;
+                        changed |= typed.as_deref() != Some(finished.as_str());
+                        body.content = Some(finished);
                     }
                     if changed && let Ok(input) = serde_json::to_value(&body) {
                         request.input = input;

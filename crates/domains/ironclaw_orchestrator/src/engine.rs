@@ -69,6 +69,9 @@ pub struct Engine {
     pub(crate) turn_memory: crate::turn_memory::TurnMemoryHooks,
     /// Told after every completed turn (thread titles), plugged in by the host.
     turn_listener: OnceLock<Arc<dyn TurnCompletedListener>>,
+    /// Gives a person's queued message the text a typed one would carry
+    /// (the host expands its @-mentions), plugged in by the host.
+    pub(crate) queued_text: OnceLock<Arc<dyn crate::queued_text::QueuedMessageText>>,
     /// Runs goal checks (`crate::goal_checks`), plugged in by the host.
     pub(crate) goal_check_runner: OnceLock<Arc<dyn crate::goal_checks::GoalCheckRunner>>,
     /// Goal check executions in flight, cancelled on Stop, turn start, shutdown.
@@ -164,6 +167,7 @@ impl Engine {
             profile_context: OnceLock::new(),
             turn_memory: Default::default(),
             turn_listener: OnceLock::new(),
+            queued_text: OnceLock::new(),
             goal_check_runner: OnceLock::new(),
             goal_check_tasks: StdMutex::new(HashMap::new()),
             me: me.clone(),
