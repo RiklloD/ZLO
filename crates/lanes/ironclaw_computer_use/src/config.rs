@@ -58,6 +58,9 @@ pub struct ComputerUseConfig {
     /// (`cache/computer-use/{captures,cursor}`), validated from here down.
     /// `None` (the default) turns window capture and cursor following off.
     pub zlo_home: Option<PathBuf>,
+    /// The Computer Use plugin's hold on the engine generation this backend
+    /// started with: while computer use lives, no sweep deletes it.
+    pub(crate) engine_lease: Option<std::sync::Arc<crate::plugin::EngineLease>>,
 }
 
 impl ComputerUseConfig {
@@ -68,6 +71,7 @@ impl ComputerUseConfig {
             live_preview: true,
             trace_path: None,
             zlo_home: None,
+            engine_lease: None,
             binary,
             args: vec!["mcp".to_string()],
             env: vec![(IN_PROCESS_ENV.0.to_string(), IN_PROCESS_ENV.1.to_string())],
@@ -92,8 +96,22 @@ impl ComputerUseConfig {
     /// engine bundled next to the backend wins over the plugin's copy under
     /// `zlo_home` (the host-resolved ZLO data folder).
     pub fn from_env(zlo_home: Option<&Path>) -> Result<Option<Self>, ComputerUseError> {
-        let found = bundled_engine().or_else(|| zlo_home.and_then(crate::plugin::installed_engine));
-        Self::from_lookup(|name| std::env::var(name).ok(), found)
+        let (found, lease) = match bundled_engine() {
+            Some(engine) => (Some(engine), None),
+            None => match zlo_home.and_then(crate::plugin::open_installed_engine) {
+                Some((engine, lease)) => (Some(engine), Some(std::sync::Arc::new(lease))),
+                None => (None, None),
+            },
+        };
+        let config = Self::from_lookup(|name| std::env::var(name).ok(), found.clone())?;
+        // The lease only matters when the plugin's engine is the one in use
+        // (`COMPUTER_USE_BINARY` wins over it).
+        Ok(config.map(|mut config| {
+            if found.as_ref() == Some(&config.binary) {
+                config.engine_lease = lease;
+            }
+            config
+        }))
     }
 
     pub(crate) fn from_lookup(

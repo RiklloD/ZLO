@@ -474,33 +474,108 @@ fn the_pinned_release_is_our_repository_over_https() {
     assert!(ENGINE_RELEASE.hosts.contains(&"github.com"));
 }
 
-/// `tools/ironclaw_rune/install_app.sh` keeps an older ZLO.app's bundled
-/// engine as the first generation, in this exact layout: the next start must
-/// find it, and the plugin must see it as installed and running.
+/// Backend A runs G1 while backend B (same home) moves on: B's installs and
+/// removals never delete G1 while A holds its lease; once A is gone, the
+/// next sweep does.
 #[cfg(target_os = "macos")]
-#[test]
-fn the_engine_kept_from_an_older_app_is_the_plugins_engine() {
-    use std::os::unix::fs::DirBuilderExt;
+#[tokio::test]
+async fn a_generation_another_backend_runs_is_never_swept() {
     let home = tempfile::tempdir().unwrap();
-    let plugin_dir = home.path().join(PLUGIN_DIR);
-    let generation = "migrated-20261128140000";
-    let app = plugin_dir
-        .join(ENGINES_DIR)
-        .join(generation)
-        .join(ENGINE_APP);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&app)
-        .unwrap();
-    std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-    std::fs::write(app.join(ENGINE_EXE), b"#!/bin/sh\n").unwrap();
-    std::fs::write(plugin_dir.join(CURRENT_FILE), generation).unwrap();
+    let (setup, _) = plugin(home.path(), None, engine_zip());
+    install(&setup).await;
+    let g1 = current(home.path()).unwrap();
+    // Backend A starts on G1 and holds its lease.
+    let (a_engine, a_lease) = open_installed_engine(home.path()).unwrap();
+    let (a, _) = plugin(home.path(), Some(a_engine.clone()), engine_zip());
+    install(&a).await;
+    let g2 = current(home.path()).unwrap();
 
-    let engine = installed_engine(home.path()).expect("the kept engine starts");
-    assert_eq!(engine, app.join(ENGINE_EXE));
-    let (host, _) = plugin(home.path(), Some(engine), Vec::new());
-    let status = host.status();
-    assert_eq!(status.state, ComputerUsePluginState::Installed);
-    assert!(status.active && !status.restart_needed);
+    // Backend B starts on G2, installs G3 and then removes it.
+    let (b_engine, b_lease) = open_installed_engine(home.path()).unwrap();
+    let (b, _) = plugin(home.path(), Some(b_engine), engine_zip());
+    install(&b).await;
+    assert!(a_engine.is_file(), "A's engine survives B's install");
+    remove(&b).await;
+    assert!(a_engine.is_file(), "A's engine survives B's removal");
+    assert!(engines(home.path()).contains(&g1));
+    assert!(
+        engines(home.path()).contains(&g2),
+        "B's own running engine stays too"
+    );
+
+    // A and B stop; the next sweep finds nothing in use.
+    drop(a_lease);
+    drop(b_lease);
+    let (later, _) = plugin(home.path(), None, Vec::new());
+    remove(&later).await;
+    assert!(engines(home.path()).is_empty());
+}
+
+/// Startup follows no link and accepts only this user's folders and a
+/// non-empty executable engine, all the way down.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn startup_refuses_a_linked_or_empty_engine() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let (host, _) = plugin(home.path(), None, engine_zip());
+    install(&host).await;
+    let engine = installed_engine(home.path()).unwrap();
+    let macos = engine.parent().unwrap().to_path_buf();
+
+    // The engine replaced by a link to some other program.
+    std::fs::remove_file(&engine).unwrap();
+    std::os::unix::fs::symlink("/bin/sh", &engine).unwrap();
+    assert!(installed_engine(home.path()).is_none());
+    assert!(open_installed_engine(home.path()).is_none());
+
+    // An empty or non-executable engine.
+    std::fs::remove_file(&engine).unwrap();
+    std::fs::write(&engine, b"").unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(installed_engine(home.path()).is_none());
+    std::fs::write(&engine, b"x").unwrap();
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(installed_engine(home.path()).is_none());
+
+    // `Contents/MacOS` as a link to a folder elsewhere.
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(installed_engine(home.path()).is_some());
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::rename(&macos, elsewhere.path().join("MacOS")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join("MacOS"), &macos).unwrap();
+    assert!(installed_engine(home.path()).is_none());
+    assert_eq!(host.status().state, ComputerUsePluginState::NotInstalled);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn special_or_empty_entries_are_refused() {
+    let exe = "A.app/Contents/MacOS/OpenComputerUse";
+    let cases: [(&str, Vec<u8>); 2] = [
+        ("empty engine", zip_of(&[(exe, Some(b""), 0o755)])),
+        ("engine not executable", zip_of(&[(exe, Some(b"x"), 0o644)])),
+    ];
+    for (what, bytes) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let (host, _) = plugin(home.path(), None, bytes);
+        let status = install(&host).await;
+        assert!(status.last_error.is_some(), "{what}");
+        assert!(current(home.path()).is_none(), "{what}");
+    }
+
+    // Only folders and regular files are unpacked.
+    for (mode, plain) in [
+        (None, true),
+        (Some(0o100_755), true),
+        (Some(0o040_755), true),
+        (Some(0o755), true),
+        (Some(0o010_644), false),
+        (Some(0o020_644), false),
+        (Some(0o060_644), false),
+        (Some(0o120_777), false),
+        (Some(0o140_755), false),
+    ] {
+        assert_eq!(plain_kind(mode), plain, "{mode:?}");
+    }
 }

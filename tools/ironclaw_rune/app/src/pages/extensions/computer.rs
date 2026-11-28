@@ -173,6 +173,8 @@ fn poll_job(s: &mut State, generation: u64) {
                         let done = answer.status.busy.is_none();
                         if done {
                             tx.animated();
+                            // The backend's own result now speaks for the job.
+                            st(s).error = None;
                             st(s).status = Some(answer.status);
                         } else {
                             st(s).status = Some(answer.status);
@@ -185,7 +187,12 @@ fn poll_job(s: &mut State, generation: u64) {
                         poll_job(s, generation);
                         false
                     }
-                    jobs::Reply::Rerouted => false,
+                    // Another connection now: read its status afresh (which
+                    // polls again while its job runs).
+                    jobs::Reply::Rerouted => {
+                        refresh(s);
+                        false
+                    }
                 }
             },
         );
