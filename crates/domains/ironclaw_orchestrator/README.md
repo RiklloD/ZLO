@@ -49,6 +49,14 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   parent's results. Any turn starting on the thread clears its back-off.
   A peer link's hidden parent (verified through `orch_link_origins`)
   never receives result turns, even for a child's late reply.
+  The same per-item isolation covers cancels, steer recovery, deferred
+  steers, goal checks and request expiry. Once a runtime accepted a wake
+  (a turn started, a steer landed), a failed write after it never fails
+  the delivery: result acks, handoff consumption, fired continuations and
+  queue-row settles go to `wakes::AckLedger`, retried first on each tick
+  and holding their items out of every pass until written (so nothing is
+  resent and no row stays `sending`). The ledger is in memory: a crash in
+  that window replays the wake once rather than losing it.
   `profile_runtime::UserTurn` is the typed delivery (started / steered /
   queued / restarted); `Engine::user_turn_once` answers a retried client
   action id without reaching the runtime again.

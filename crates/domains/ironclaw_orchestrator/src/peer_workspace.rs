@@ -1,5 +1,5 @@
 //! The thread's folder as it travels with a remote delegation: where it is
-//! on GitHub (its pushed base) plus what is only here (unpushed commits,
+//! on its git remote (its pushed base) plus what is only here (unpushed commits,
 //! uncommitted and untracked files) as one binary patch. Best effort: any
 //! failure leaves the field out, never the delegation.
 

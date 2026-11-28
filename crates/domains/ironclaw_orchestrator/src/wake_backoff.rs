@@ -29,6 +29,10 @@ pub(crate) enum WakePath {
     Transfers,
     Restart,
     UsageLimit,
+    Cancel,
+    SteerRecovery,
+    DeferredSteers,
+    GoalCheck,
 }
 
 impl WakePath {
@@ -39,6 +43,10 @@ impl WakePath {
             Self::Transfers => "transfers",
             Self::Restart => "restarts",
             Self::UsageLimit => "usage limits",
+            Self::Cancel => "cancels",
+            Self::SteerRecovery => "steer recovery",
+            Self::DeferredSteers => "deferred steers",
+            Self::GoalCheck => "goal checks",
         }
     }
 }

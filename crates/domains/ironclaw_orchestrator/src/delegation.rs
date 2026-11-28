@@ -748,7 +748,10 @@ impl Engine {
                 "the child thread did not accept its brief",
             ));
         }
-        self.store
+        // The child runs its brief: a failed write must not mark it as
+        // never started. The task stays `starting` until its turn ends.
+        if let Err(error) = self
+            .store
             .move_task(
                 &task.id,
                 &[TaskStatus::Starting],
@@ -759,7 +762,10 @@ impl Engine {
                     ..TaskPatch::default()
                 },
             )
-            .await?;
+            .await
+        {
+            tracing::warn!(%error, task = %task.id, "child started; running state not saved");
+        }
         Ok(())
     }
 

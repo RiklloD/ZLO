@@ -611,7 +611,7 @@ async fn a_reply_after_cancel_or_a_follow_up_still_reaches_the_parent() {
     assert!(cards.last().is_some_and(|c| c.contains("second pass")));
 }
 
-async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, ThreadId) {
+pub(crate) async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, ThreadId) {
     let task = h
         .engine
         .delegate(
@@ -626,7 +626,7 @@ async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, Thread
     )
 }
 
-async fn delivery_of(h: &Harness, id: &TaskId) -> Delivery {
+pub(crate) async fn delivery_of(h: &Harness, id: &TaskId) -> Delivery {
     h.engine.store().task(id).await.unwrap().unwrap().delivery
 }
 

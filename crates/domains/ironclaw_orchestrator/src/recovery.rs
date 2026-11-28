@@ -70,7 +70,10 @@ impl Engine {
             .armed_recoveries(RecoveryKind::UsageLimit)
             .await?
         {
-            if r.reset_at > due || !self.wake_backoff.ready(&r.thread_id, WakePath::UsageLimit) {
+            if r.reset_at > due
+                || self.acks.holds_recovery(&r.id)
+                || !self.wake_backoff.ready(&r.thread_id, WakePath::UsageLimit)
+            {
                 continue;
             }
             let outcome = self.fire_usage_limit(&r).await;
@@ -106,11 +109,12 @@ impl Engine {
         {
             return Ok(false);
         }
-        self.store
-            .settle_recovery(&r.id, RecoveryStatus::Fired, None)
-            .await?;
-        if let Some(task) = self.store.task_for_child(&r.thread_id).await? {
-            self.store
+        // The turn runs: from here a failed write never fires it again.
+        self.settle_ack(crate::wakes::Ack::RecoveryFired(r.id.clone()))
+            .await;
+        if let Ok(Some(task)) = self.store.task_for_child(&r.thread_id).await
+            && let Err(error) = self
+                .store
                 .move_task(
                     &task.id,
                     &[TaskStatus::Waiting],
@@ -121,9 +125,43 @@ impl Engine {
                         ..TaskPatch::default()
                     },
                 )
-                .await?;
+                .await
+        {
+            tracing::debug!(%error, "resumed child's task not moved back to running");
         }
         Ok(true)
+    }
+
+    /// A restart intent that will not continue: settle it, and finalize a
+    /// delegated child that still owes its parent a result.
+    async fn settle_skipped_restart(
+        &self,
+        r: &RecoveryRecord,
+        status: RecoveryStatus,
+        note: Option<&'static str>,
+        keep_task: bool,
+    ) -> Result<()> {
+        if !self.store.settle_recovery(&r.id, status, note).await? || keep_task {
+            return Ok(());
+        }
+        if let Some(task) = self.store.task_for_child(&r.thread_id).await?
+            && matches!(
+                task.status,
+                TaskStatus::Starting | TaskStatus::Running | TaskStatus::WaitingChildren
+            )
+        {
+            let why = note.unwrap_or("not continued").replace('_', " ");
+            self.finalize(
+                &task,
+                TaskStatus::Interrupted,
+                task.result.clone(),
+                Some(format!(
+                    "The backend restarted and the task was not continued ({why})."
+                )),
+            )
+            .await?;
+        }
+        Ok(())
     }
 
     /// Record (or merge into) the armed restart intent for `thread`.
@@ -165,7 +203,9 @@ impl Engine {
     pub(crate) async fn fire_restarts(&self) -> Result<()> {
         let settings = self.store.settings().await?;
         for r in self.store.armed_recoveries(RecoveryKind::Restart).await? {
-            if !self.wake_backoff.ready(&r.thread_id, WakePath::Restart) {
+            if self.acks.holds_recovery(&r.id)
+                || !self.wake_backoff.ready(&r.thread_id, WakePath::Restart)
+            {
                 continue;
             }
             let outcome = match self.continue_restarted(&r, &settings).await {
@@ -193,29 +233,18 @@ impl Engine {
                     Some(skip_note(reason)),
                 ),
             };
-            if !self.store.settle_recovery(&r.id, status, note).await?
-                || status == RecoveryStatus::Fired
-                || keep_task
-            {
+            if status == RecoveryStatus::Fired {
+                // The continuation runs: a failed write never fires it again.
+                self.settle_ack(crate::wakes::Ack::RecoveryFired(r.id.clone()))
+                    .await;
                 continue;
             }
-            // A delegated child that will not continue still owes its parent a result.
-            if let Some(task) = self.store.task_for_child(&r.thread_id).await?
-                && matches!(
-                    task.status,
-                    TaskStatus::Starting | TaskStatus::Running | TaskStatus::WaitingChildren
-                )
+            if let Err(error) = self
+                .settle_skipped_restart(&r, status, note, keep_task)
+                .await
             {
-                let why = note.unwrap_or("not continued").replace('_', " ");
-                self.finalize(
-                    &task,
-                    TaskStatus::Interrupted,
-                    task.result.clone(),
-                    Some(format!(
-                        "The backend restarted and the task was not continued ({why})."
-                    )),
-                )
-                .await?;
+                self.wake_backoff
+                    .settle(&r.thread_id, WakePath::Restart, Err(error));
             }
         }
         Ok(())

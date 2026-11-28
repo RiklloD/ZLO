@@ -21,6 +21,7 @@ use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::runtime::*;
 use crate::store::{Cols, Store, opt, s};
+use crate::wake_backoff::WakePath;
 
 pub(crate) const STEERS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_steers (
@@ -846,7 +847,12 @@ impl Engine {
     /// failed at the turn's end is retried here).
     pub(crate) async fn recover_all_stranded(&self) -> Result<()> {
         for thread in self.store.threads_with_open_steers().await? {
-            self.recover_stranded(&thread).await?;
+            if !self.wake_backoff.ready(&thread, WakePath::SteerRecovery) {
+                continue;
+            }
+            let outcome = self.recover_stranded(&thread).await.map(|_| false);
+            self.wake_backoff
+                .settle(&thread, WakePath::SteerRecovery, outcome);
         }
         Ok(())
     }
