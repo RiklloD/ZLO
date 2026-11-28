@@ -83,6 +83,21 @@ impl Engine {
         .await;
     }
 
+    /// Record a refused send. A refusal that cannot be recorded is an
+    /// error, never a silent "refused" (the row is still retried).
+    async fn settle_refusal(&self, item: &QueueItemId, claim: &str) -> Result<()> {
+        let settle = Settle::to(QueueStatus::Cancelled);
+        if let Err(error) = self.store.queue_settle(item, claim, &settle).await {
+            self.acks.push(crate::wakes::Ack::Queue {
+                item: item.clone(),
+                claim: claim.to_string(),
+                settle,
+            });
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// The run a turn the runtime accepted became: read for bookkeeping
     /// only, so a failed read never fails the delivery that already ran.
     async fn run_after_accept(&self, thread: &ThreadId) -> Option<String> {
@@ -218,6 +233,11 @@ impl Engine {
         let thread = self.store.thread(thread_id).await?.ok_or_else(|| {
             OrchestratorError::not_found("thread_not_found", format!("No thread {thread_id}."))
         })?;
+        // A compaction turn takes no explicit steer: refused before any
+        // delivery row exists, so nothing can run it later.
+        if thread.is_running() && intent != SendIntent::Auto && self.compacting(thread_id).await? {
+            return Ok(Admitted::Refused);
+        }
         if !thread.is_running() {
             if intent != SendIntent::Auto {
                 return Err(OrchestratorError::request(
@@ -279,8 +299,7 @@ impl Engine {
         // A compaction turn takes no steer: the message waits behind it.
         if self.compacting(thread_id).await? {
             if intent != SendIntent::Auto {
-                self.settle_delivery(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
-                    .await;
+                self.settle_refusal(&delivery, &claim).await?;
                 return Ok(Admitted::Refused);
             }
             return self
@@ -335,8 +354,7 @@ impl Engine {
                     tracing::debug!(%error, "steer failed; the message is kept");
                 }
                 if intent != SendIntent::Auto {
-                    self.settle_delivery(&delivery, &claim, &Settle::to(QueueStatus::Cancelled))
-                        .await;
+                    self.settle_refusal(&delivery, &claim).await?;
                     return Ok(Admitted::Refused);
                 }
                 // The turn may have ended while the steer was refused.
@@ -511,9 +529,13 @@ impl Engine {
                 };
                 // Delivered: a failed write must not turn into a resend (boot
                 // settles the claim as unconfirmed).
-                if let Err(error) = self.store.settle_steered(&steer, state, claim).await {
-                    tracing::warn!(%error, "steered delivery not settled; boot reconciles it");
-                }
+                // Retried by the tick until written (`crate::wakes`).
+                self.settle_ack(crate::wakes::Ack::Steered {
+                    steer: Box::new(steer.clone()),
+                    state,
+                    claim: claim.to_string(),
+                })
+                .await;
                 // The run ended (or was stopped) while the call was out:
                 // nobody else recovers a steer settled after that end. The
                 // steer landed, so an unreadable thread is not an error:

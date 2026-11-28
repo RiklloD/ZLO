@@ -580,7 +580,10 @@ impl Engine {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
-        if thread.is_running() || self.goal_check_running(thread_id) {
+        if thread.is_running()
+            || self.goal_check_running(thread_id)
+            || self.acks.holds_running(thread_id)
+        {
             return Ok(false);
         }
         // A worktree lifecycle step (merge, removal, settle) holds the
@@ -636,11 +639,20 @@ impl Engine {
                 // The turn runs: a failed write here must not read as "not
                 // delivered" (the caller would send it again). The runtime's
                 // own start event marks it running too.
+                let at = now_ms();
                 if let Err(error) = self
-                    .mark_running(&thread, run_id.as_deref(), now_ms(), maintenance)
+                    .mark_running(&thread, run_id.as_deref(), at, maintenance)
                     .await
                 {
+                    // Owed: the thread stays busy (`AckLedger::holds_running`)
+                    // until it is written, so nothing else starts beside it.
                     tracing::warn!(%error, "turn started; running state not saved yet");
+                    self.acks.push(crate::wakes::Ack::Running {
+                        thread: thread_id.clone(),
+                        run: run_id.clone(),
+                        at,
+                        maintenance,
+                    });
                 }
                 if !maintenance && remember {
                     self.turn_memory
@@ -684,6 +696,20 @@ impl Engine {
             }
         };
         self.turn_memory.recall(&thread, text, origin).await
+    }
+
+    /// [`Self::mark_running`] for a thread known by id (an owed write).
+    pub(crate) async fn mark_running_by_id(
+        &self,
+        thread: &ThreadId,
+        run_id: Option<&str>,
+        at: Millis,
+        maintenance: bool,
+    ) -> Result<()> {
+        match self.store.thread(thread).await? {
+            Some(record) => self.mark_running(&record, run_id, at, maintenance).await,
+            None => Ok(()),
+        }
     }
 
     async fn mark_running(
@@ -925,8 +951,11 @@ impl Engine {
         }
         let reply = format!("Reply from the child chat after the task ended:\n\n{text}");
         // Replies the parent has not seen yet are kept, the new one appended.
+        // One the parent already got (its ack still owed) is not resent.
         let result = match (&task.delivery, &task.result) {
-            (Delivery::Pending, Some(earlier)) => format!("{earlier}\n\n---\n\n{reply}"),
+            (Delivery::Pending, Some(earlier)) if !self.acks.holds_task(&task.id) => {
+                format!("{earlier}\n\n---\n\n{reply}")
+            }
             _ => reply,
         };
         // A link's hidden parent takes no turns: the link reads the reply.
@@ -1222,6 +1251,8 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        // An owed "running" write of this run is moot once it ended.
+        self.acks.drop_running(thread_id);
         let completed = outcome.status == TurnEndStatus::Completed;
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {

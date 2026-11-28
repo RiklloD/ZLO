@@ -28,7 +28,21 @@ pub(crate) enum Ack {
     /// A context handoff delivered.
     Transfer(TransferId),
     /// A continuation (restart or usage limit) whose turn started.
-    RecoveryFired(RecoveryId),
+    RecoveryFired { id: RecoveryId, thread: ThreadId },
+    /// A steer the runtime took: its ledger row and queue row to settle.
+    Steered {
+        steer: Box<crate::steers::SteerRecord>,
+        state: SteerState,
+        claim: String,
+    },
+    /// A turn the runtime started whose running state is not saved yet:
+    /// the thread counts as busy until it is.
+    Running {
+        thread: ThreadId,
+        run: Option<String>,
+        at: Millis,
+        maintenance: bool,
+    },
     /// A queue delivery row to settle under its claim.
     Queue {
         item: QueueItemId,
@@ -41,10 +55,19 @@ pub(crate) enum Ack {
 pub(crate) struct AckLedger(Mutex<Vec<Ack>>);
 
 impl AckLedger {
-    fn push(&self, ack: Ack) {
+    pub(crate) fn push(&self, ack: Ack) {
         if let Ok(mut owed) = self.0.lock() {
             owed.push(ack);
         }
+    }
+
+    fn take_where(&self, f: impl Fn(&Ack) -> bool) -> Vec<Ack> {
+        let Ok(mut owed) = self.0.lock() else {
+            return Vec::new(); // silent-ok: a poisoned ledger only loses retries
+        };
+        let (taken, kept) = std::mem::take(&mut *owed).into_iter().partition(|a| f(a));
+        *owed = kept;
+        taken
     }
 
     fn take(&self) -> Vec<Ack> {
@@ -63,7 +86,17 @@ impl AckLedger {
     }
 
     pub(crate) fn holds_recovery(&self, id: &RecoveryId) -> bool {
-        self.any(|a| matches!(a, Ack::RecoveryFired(r) if r == id))
+        self.any(|a| matches!(a, Ack::RecoveryFired { id: r, .. } if r == id))
+    }
+
+    /// The thread's run ended: an owed running write must not land.
+    pub(crate) fn drop_running(&self, thread: &ThreadId) {
+        self.take_where(|a| matches!(a, Ack::Running { thread: t, .. } if t == thread));
+    }
+
+    /// A turn started on `thread` whose running state is still owed.
+    pub(crate) fn holds_running(&self, thread: &ThreadId) -> bool {
+        self.any(|a| matches!(a, Ack::Running { thread: t, .. } if t == thread))
     }
 
     pub(crate) fn holds_transfer(&self, id: &TransferId) -> bool {
@@ -78,6 +111,22 @@ impl Engine {
             tracing::warn!(%error, "delivered wake not acknowledged yet; retrying, never resending");
             self.acks.push(ack);
         }
+    }
+
+    /// Write now every owed "fired" mark of `thread`'s continuations, before
+    /// a new one is armed: a late mark must never land on the new attempt.
+    pub(crate) async fn flush_recovery_acks(&self, thread: &ThreadId) -> Result<()> {
+        let owed = self
+            .acks
+            .take_where(|a| matches!(a, Ack::RecoveryFired { thread: t, .. } if t == thread));
+        let mut failed = None;
+        for ack in owed {
+            if let Err(error) = self.write_ack(&ack).await {
+                self.acks.push(ack);
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// Tick step: retry every owed acknowledgement.
@@ -106,9 +155,27 @@ impl Engine {
             Ack::Transfer(id) => {
                 self.store.consume_transfer(id).await?;
             }
-            Ack::RecoveryFired(id) => {
+            Ack::RecoveryFired { id, .. } => {
                 self.store
                     .settle_recovery(id, RecoveryStatus::Fired, None)
+                    .await?;
+            }
+            Ack::Steered {
+                steer,
+                state,
+                claim,
+            } => {
+                // Only a still-`sending` steer moves: a read or unread report
+                // that landed meanwhile is kept.
+                self.store.settle_steered(steer, *state, claim).await?;
+            }
+            Ack::Running {
+                thread,
+                run,
+                at,
+                maintenance,
+            } => {
+                self.mark_running_by_id(thread, run.as_deref(), *at, *maintenance)
                     .await?;
             }
             Ack::Queue {

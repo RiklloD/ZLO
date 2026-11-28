@@ -27,6 +27,7 @@ impl Engine {
             return Ok(false);
         }
         let detail = json!({"error": error.map(|e| clip(e, 500))});
+        self.flush_recovery_acks(thread).await?;
         match self
             .store
             .recovery_at(thread, RecoveryKind::UsageLimit, reset_at)
@@ -110,8 +111,11 @@ impl Engine {
             return Ok(false);
         }
         // The turn runs: from here a failed write never fires it again.
-        self.settle_ack(crate::wakes::Ack::RecoveryFired(r.id.clone()))
-            .await;
+        self.settle_ack(crate::wakes::Ack::RecoveryFired {
+            id: r.id.clone(),
+            thread: r.thread_id.clone(),
+        })
+        .await;
         if let Ok(Some(task)) = self.store.task_for_child(&r.thread_id).await
             && let Err(error) = self
                 .store
@@ -176,6 +180,7 @@ impl Engine {
         {
             return Ok(());
         }
+        self.flush_recovery_acks(thread).await?;
         if self
             .store
             .armed_recovery(thread, RecoveryKind::Restart)
@@ -235,8 +240,11 @@ impl Engine {
             };
             if status == RecoveryStatus::Fired {
                 // The continuation runs: a failed write never fires it again.
-                self.settle_ack(crate::wakes::Ack::RecoveryFired(r.id.clone()))
-                    .await;
+                self.settle_ack(crate::wakes::Ack::RecoveryFired {
+                    id: r.id.clone(),
+                    thread: r.thread_id.clone(),
+                })
+                .await;
                 continue;
             }
             if let Err(error) = self
