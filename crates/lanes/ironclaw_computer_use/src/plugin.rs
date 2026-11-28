@@ -561,23 +561,6 @@ impl HostComputerUsePlugin {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        zlo_home: Option<PathBuf>,
-        active_binary: Option<PathBuf>,
-        bundled: bool,
-        release: EngineRelease,
-        downloader: Arc<dyn EngineDownloader>,
-    ) -> Self {
-        let host = HostFacts {
-            bundled,
-            turned_off: false,
-            release,
-            verify_signature: false,
-        };
-        Self::build(zlo_home, active_binary, downloader, host)
-    }
-
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -642,18 +625,6 @@ impl HostComputerUsePlugin {
             progress.last_error = result.err().map(str::to_string);
         });
         self.compute_status()
-    }
-
-    /// Wait for the background job (tests).
-    #[cfg(test)]
-    pub(crate) async fn settle(&self) -> ComputerUsePluginStatus {
-        for _ in 0..500 {
-            if self.progress().busy.is_none() {
-                return self.compute_status();
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("computer-use plugin job did not finish");
     }
 }
 

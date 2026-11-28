@@ -8,6 +8,36 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
+/// Test-only construction and waiting, kept out of the production impl.
+impl HostComputerUsePlugin {
+    pub(crate) fn for_test(
+        zlo_home: Option<PathBuf>,
+        active_binary: Option<PathBuf>,
+        bundled: bool,
+        release: EngineRelease,
+        downloader: Arc<dyn EngineDownloader>,
+    ) -> Self {
+        let host = HostFacts {
+            bundled,
+            turned_off: false,
+            release,
+            verify_signature: false,
+        };
+        Self::build(zlo_home, active_binary, downloader, host)
+    }
+
+    /// Wait for the background job (tests).
+    pub(crate) async fn settle(&self) -> ComputerUsePluginStatus {
+        for _ in 0..500 {
+            if self.progress().busy.is_none() {
+                return self.compute_status();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("computer-use plugin job did not finish");
+    }
+}
+
 /// Serves fixed bytes and records every request.
 struct Fake {
     bytes: Vec<u8>,
