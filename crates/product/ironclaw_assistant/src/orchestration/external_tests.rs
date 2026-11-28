@@ -56,6 +56,45 @@ impl ProductSurface for Inner {
     }
 }
 
+/// IronClaw's own surface holding a CLI thread's session: its timeline
+/// reads for callers in the owner's scope (no project) and no one else.
+struct SessionInner;
+
+#[async_trait]
+impl ProductSurface for SessionInner {
+    async fn invoke(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        if request.view_id != crate::reborn_services::TIMELINE_VIEW.id
+            || caller.project_id.is_some()
+        {
+            return Err(ProductSurfaceError::not_found());
+        }
+        let page = json!({"messages": [], "summary_artifacts": []});
+        Ok(serde_json::from_value(json!({"items": [page]})).unwrap())
+    }
+    async fn stream_events(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Ok(ProductSurfaceStreamResponse {
+            events: Vec::new(),
+            next_cursor: None,
+            subscription: None,
+        })
+    }
+}
+
 fn caller(user: &str) -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(
         TenantId::new("t").unwrap(),
@@ -770,11 +809,11 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
     });
     engine.register_runtime(steering.clone());
     let home = tempfile::tempdir().unwrap();
-    let surface = OrchestratedProductSurface::new(Arc::new(Inner), engine.clone(), None)
+    let surface = OrchestratedProductSurface::new(Arc::new(SessionInner), engine.clone(), None)
         .with_home(super::profiles::ProfileHome::new(home.path().to_path_buf()));
-    let mutate = |input: serde_json::Value| {
+    let mutate_as = |who: ProductSurfaceCaller, input: serde_json::Value| {
         surface.invoke(
-            owner.clone(),
+            who,
             ProductSurfaceInvokeRequest {
                 operation_id: CapabilityId::new(
                     ironclaw_product_contracts::orchestration::ORCHESTRATOR_QUEUE_MUTATE_COMMAND_ID,
@@ -785,6 +824,7 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
             },
         )
     };
+    let mutate = |input: serde_json::Value| mutate_as(owner.clone(), input);
     let data = base64::engine::general_purpose::STANDARD.encode(b"hello notes");
     let out = mutate(json!({"thread_id": thread.as_str(), "action": "add",
         "text": "read the notes",
@@ -845,10 +885,26 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         }
         .to_link("Research"),
     );
+    // The same user in another project's scope does not read this thread
+    // (its session timeline), so nothing expands for it, as on a send.
+    let elsewhere = ProductSurfaceCaller::new(
+        TenantId::new("t").unwrap(),
+        UserId::new("owner").unwrap(),
+        None,
+        Some(ironclaw_host_api::ids::ProjectId::new("other").unwrap()),
+    );
+    let granted_roots = vec![project.to_string_lossy().into_owned()];
     let mut sent = Vec::new();
-    for roots in [vec![project.to_string_lossy().into_owned()], Vec::new()] {
-        let out = mutate(json!({"thread_id": thread.as_str(), "action": "add",
-            "text": typed, "mention_roots": roots}))
+    for (who, roots) in [
+        (owner.clone(), granted_roots.clone()),
+        (owner.clone(), Vec::new()),
+        (elsewhere, granted_roots),
+    ] {
+        let out = mutate_as(
+            who,
+            json!({"thread_id": thread.as_str(), "action": "add",
+            "text": typed, "mention_roots": roots}),
+        )
         .await
         .unwrap()
         .output;
@@ -880,6 +936,7 @@ async fn queue_route_takes_files_and_sends_one_item_now_once() {
         !ungranted.contains("(8 bytes)") && ungranted.contains("not expanded"),
         "{ungranted}"
     );
+    assert_eq!(&sent[2], &typed, "another scope expands nothing");
 }
 
 /// CLI timeline rows carry the time the runtime recorded, so a client can

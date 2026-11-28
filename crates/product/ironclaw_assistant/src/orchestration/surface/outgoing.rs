@@ -28,9 +28,6 @@ pub(super) struct Outgoing<'a> {
     pub(super) roots: &'a [String],
     /// Pending next-message context, put in front of the message.
     pub(super) handoff: Option<&'a str>,
-    /// The sender is known to own the thread (checked by the caller), so no
-    /// read probe is needed.
-    pub(super) owner: bool,
 }
 
 impl OrchestratedProductSurface {
@@ -76,9 +73,7 @@ impl OrchestratedProductSurface {
         cli: bool,
         room: usize,
     ) -> String {
-        if !text.contains("[@")
-            || !(out.owner || self.caller_reads_thread(out.caller, out.id).await)
-        {
+        if !text.contains("[@") || !self.caller_reads_thread(out.caller, out.id).await {
             return text;
         }
         let runtime = if cli {

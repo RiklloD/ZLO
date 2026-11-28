@@ -377,6 +377,11 @@ async fn prepared_text_follows_the_text_it_was_made_from() {
     );
     let read = store.queue_item(&a, &id).await.unwrap().unwrap();
     assert_eq!(read.delivery_text(), "edited by an older backend");
+    // Edited back to what it was: the old expansion stays gone.
+    assert!(store.queue_edit(&id, "typed").await.unwrap());
+    let read = store.queue_item(&a, &id).await.unwrap().unwrap();
+    assert_eq!(read.delivery_text(), "typed");
+    assert!(read.prepared.is_none());
 
     // Read, then an edit lands, then the claim: the edit goes out.
     let view = h

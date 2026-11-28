@@ -379,6 +379,7 @@ impl OrchestratedProductSurface {
     /// with `roots` the sender grants.
     async fn queued_message(
         &self,
+        caller: &ProductSurfaceCaller,
         thread: &ThreadRecord,
         scope: &ThreadScope,
         typed: String,
@@ -389,7 +390,7 @@ impl OrchestratedProductSurface {
         let prompt = if attachments.is_empty() {
             super::cli_attachments::Prompt {
                 text: typed,
-                tail: String::new(),
+                ..Default::default()
             }
         } else {
             let mut body = ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest {
@@ -418,6 +419,7 @@ impl OrchestratedProductSurface {
         // A native thread's loop refuses a longer message; refused now, it
         // never blocks the queue later.
         if !cli && shown.len() > QUEUED_CAP {
+            prompt.discard_files().await;
             return Err(ProductSurfaceError::validation(
                 "text",
                 ProductSurfaceValidationCode::TooLong,
@@ -426,20 +428,14 @@ impl OrchestratedProductSurface {
         if !prompt.text.contains("[@") {
             return Ok((shown, None));
         }
-        let caller = ProductSurfaceCaller::new(
-            scope.tenant_id.clone(),
-            scope.user_id.clone(),
-            scope.agent_id.clone(),
-            scope.project_id.clone(),
-        );
+        // As on a send: the sender's own scope reads the thread, or nothing
+        // expands (`owned` checks the user, not the agent or project).
         let out = Outgoing {
-            caller: &caller,
+            caller,
             scope,
             id: &thread.thread_id,
             roots,
             handoff: None,
-            // `owned` established the sender owns the thread.
-            owner: true,
         };
         let prepared = self.finish_message(&out, prompt, cli, QUEUED_CAP).await;
         Ok((shown, Some(prepared)))
@@ -651,6 +647,7 @@ impl OrchestratedProductSurface {
 
     async fn orchestrator_command(
         &self,
+        caller: &ProductSurfaceCaller,
         operation: &str,
         input: Value,
         scope: &ThreadScope,
@@ -729,7 +726,7 @@ impl OrchestratedProductSurface {
                     let roots = std::mem::take(&mut req.mention_roots);
                     let typed = super::mentions::defuse_markers(req.text.as_deref().unwrap_or(""));
                     written = Some(
-                        self.queued_message(&thread, scope, typed, attachments, &roots)
+                        self.queued_message(caller, &thread, scope, typed, attachments, &roots)
                             .await?,
                     );
                 }
@@ -1013,7 +1010,7 @@ impl ProductSurface for OrchestratedProductSurface {
             return Ok(ProductSurfaceInvokeResponse { output: output? });
         }
         if let Some(output) = self
-            .orchestrator_command(&operation, request.input.clone(), &scope)
+            .orchestrator_command(&caller, &operation, request.input.clone(), &scope)
             .await?
         {
             return Ok(ProductSurfaceInvokeResponse { output });
@@ -1137,7 +1134,6 @@ impl ProductSurface for OrchestratedProductSurface {
                         id: &id,
                         roots: &roots,
                         handoff: handoff.as_deref(),
-                        owner: false,
                     };
                     if let Some(thread) = self.external(&id, &scope).await {
                         // CLI engines take text: files land on disk and the
@@ -1145,7 +1141,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         let files = crate::DecodeInboundAttachments::decode_attachments(&body)?;
                         let mut prompt = super::cli_attachments::Prompt {
                             text: body.content.unwrap_or_default(),
-                            tail: String::new(),
+                            ..Default::default()
                         };
                         if !files.is_empty() || !local.is_empty() {
                             prompt = super::cli_attachments::prompt_with_files(
@@ -1203,6 +1199,7 @@ impl ProductSurface for OrchestratedProductSurface {
                         let prompt = super::cli_attachments::Prompt {
                             text: typed.clone().unwrap_or_default(),
                             tail,
+                            ..Default::default()
                         };
                         let finished = self
                             .finish_message(&outgoing, prompt, false, outgoing::cap(false))

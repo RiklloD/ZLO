@@ -94,12 +94,19 @@ impl SteerRecord {
         )
     }
 
-    /// The notice body of an unconfirmed steer (t3code's wording).
+    /// What the person typed: the steer's text without the context ZLO
+    /// expanded from its @-mentions.
+    pub fn typed_text(&self) -> std::borrow::Cow<'_, str> {
+        ironclaw_product_contracts::mention::strip_mention_context(&self.text)
+    }
+
+    /// The notice body of an unconfirmed steer (t3code's wording), quoting
+    /// what was typed.
     pub fn unconfirmed_notice(&self) -> String {
         format!(
             "The agent did not confirm reading your steer before its turn ended. It may not \
              have been delivered. Resend it if needed: \"{}\"",
-            self.text
+            self.typed_text()
         )
     }
 }
@@ -292,6 +299,19 @@ impl Store {
         // Rows from before the column keep their insertion order.
         self.exec(
             "UPDATE orch_queue SET seq = rowid WHERE seq IS NULL",
+            vec![],
+        )
+        .await?;
+        // A text edit that does not prepare the item again (an older
+        // backend sharing this database writes the text alone) drops what
+        // was prepared, so an old expansion never comes back, not even when
+        // the text is edited back to what it was.
+        self.exec(
+            "CREATE TRIGGER IF NOT EXISTS orch_queue_text_unprepares \
+             AFTER UPDATE OF text ON orch_queue \
+             WHEN NEW.text IS NOT OLD.text AND NEW.prepared_for IS OLD.prepared_for \
+             AND OLD.prepared IS NOT NULL \
+             BEGIN UPDATE orch_queue SET prepared = NULL, prepared_for = NULL WHERE id = NEW.id; END",
             vec![],
         )
         .await?;

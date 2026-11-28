@@ -118,6 +118,20 @@ fn upload_slots(local: &[PathAttachment]) -> impl Iterator<Item = usize> {
 pub(super) struct Prompt {
     pub(super) text: String,
     pub(super) tail: String,
+    /// Files landed for it, so a message refused after landing them can
+    /// take them back ([`Prompt::discard_files`]).
+    pub(super) landed: Vec<std::path::PathBuf>,
+}
+
+impl Prompt {
+    /// Removes the files landed for a message that was refused.
+    pub(super) async fn discard_files(&self) {
+        for path in &self.landed {
+            if let Err(error) = tokio::fs::remove_file(path).await {
+                tracing::debug!(%error, "refused message's landed file not removed");
+            }
+        }
+    }
 }
 
 /// `tail` after `text`, a blank line between; either may be empty.
@@ -197,7 +211,9 @@ pub(super) async fn prompt_with_files(
     room: usize,
 ) -> std::io::Result<Prompt> {
     let landed = land(root, thread, files, local).await?;
-    Ok(prompt_text(text, &landed, &HashMap::new(), room))
+    let mut prompt = prompt_text(text, &landed, &HashMap::new(), room);
+    prompt.landed = landed.into_iter().map(|f| f.path).collect();
+    Ok(prompt)
 }
 
 /// Copies `local` and writes `files` under the thread's folder.
@@ -306,7 +322,11 @@ fn prompt_text(
             }
         }
     }
-    Prompt { text: out, tail }
+    Prompt {
+        text: out,
+        tail,
+        landed: Vec::new(),
+    }
 }
 
 /// `[Attached image "a.png" is saved at: /path]`, or without the path for a

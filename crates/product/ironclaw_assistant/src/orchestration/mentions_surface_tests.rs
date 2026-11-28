@@ -1011,7 +1011,8 @@ async fn queued_messages_fit_the_native_cap() {
     );
     let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
     let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
-    let thread = ThreadId::new("t-native").unwrap();
+    // `t-current`: the thread `Recording`'s timeline serves (the read check).
+    let thread = ThreadId::new("t-current").unwrap();
     let owner = caller("owner");
     engine
         .store()
@@ -1022,8 +1023,10 @@ async fn queued_messages_fit_the_native_cap() {
         ))
         .await
         .unwrap();
+    let home = dir.path().join("home");
     let surface =
-        OrchestratedProductSurface::new(Arc::new(Recording::default()), engine.clone(), None);
+        OrchestratedProductSurface::new(Arc::new(Recording::default()), engine.clone(), None)
+            .with_home(super::profiles::ProfileHome::new(home.clone()));
     let project = dir.path().join("project");
     std::fs::create_dir(&project).unwrap();
     let mut typed = String::from("compare");
@@ -1039,7 +1042,7 @@ async fn queued_messages_fit_the_native_cap() {
             .to_link(&format!("big{i}.txt")),
         );
     }
-    let queue = |text: String| {
+    let queue = |text: String, attachments: serde_json::Value| {
         surface.invoke(
             owner.clone(),
             ProductSurfaceInvokeRequest {
@@ -1048,12 +1051,12 @@ async fn queued_messages_fit_the_native_cap() {
                 )
                 .unwrap(),
                 input: json!({"thread_id": thread.as_str(), "action": "add", "text": text,
-                    "mention_roots": [project.to_string_lossy()]}),
+                    "mention_roots": [project.to_string_lossy()], "attachments": attachments}),
                 activity_id: ActivityId::new(),
             },
         )
     };
-    queue(typed.clone()).await.unwrap();
+    queue(typed.clone(), json!([])).await.unwrap();
     let items = engine.store().queue(&thread, false).await.unwrap();
     let prepared = items[0].prepared.as_deref().expect("prepared");
     assert!(prepared.len() <= 64 * 1024, "{} bytes", prepared.len());
@@ -1063,7 +1066,15 @@ async fn queued_messages_fit_the_native_cap() {
     );
     assert_eq!(items[0].text, typed);
 
-    let refused = queue("x".repeat(70 * 1024)).await;
-    assert!(refused.is_err(), "a native thread refuses it when queued");
+    // Refused with a file attached: the file's copy is taken back.
+    let note = json!([{"mime_type": "text/plain", "filename": "notes.txt",
+        "data_base64": "bm90ZXM="}]);
+    let refused = queue("x".repeat(70 * 1024), note).await;
+    let refused = refused.expect_err("a native thread refuses it when queued");
+    assert_eq!(refused.field.as_deref(), Some("text"), "{refused:?}");
     assert_eq!(engine.store().queue(&thread, false).await.unwrap().len(), 1);
+    let landed = home.join(".ironclaw/attachments/t-current");
+    assert!(landed.exists(), "the file was landed before the refusal");
+    let left = std::fs::read_dir(&landed).map_or(0, |d| d.count());
+    assert_eq!(left, 0, "no copy left in {}", landed.display());
 }
