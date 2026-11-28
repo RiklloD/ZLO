@@ -22,6 +22,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// enable waits behind it and a client gives those 20 seconds.
 pub(crate) const BACKGROUND_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Writing a whole tree (the first worktree of a big repository).
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Most bytes kept of one git command's output.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -426,6 +428,68 @@ impl Checkout {
         )
         .map_err(|e| e.refusal("merge --ff-only"))?;
         self.head()
+    }
+
+    /// The worktree update jobs build in: `dir`, a worktree of this
+    /// checkout detached at `commit`, its tracked files exactly that commit
+    /// (ignored build output kept, so later builds are incremental). Edits in
+    /// this checkout, during a build or after, never reach it. Created on
+    /// first use; a missing or broken one is made again.
+    pub(crate) fn build_tree(&self, dir: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
+        if !is_full_hash(commit) {
+            return Err(GitRefusal::GitFailed {
+                command: "worktree".into(),
+                reason: format!("{commit} is not a full commit hash"),
+            });
+        }
+        let usable = dir.join(".git").is_file() && Checkout::open(dir).is_ok();
+        if !usable {
+            if dir.exists() {
+                std::fs::remove_dir_all(dir).map_err(|e| GitRefusal::GitFailed {
+                    command: "worktree".into(),
+                    reason: format!("remove {}: {e}", dir.display()),
+                })?;
+            }
+            // Forget a registration whose folder is gone.
+            self.git(&["worktree", "prune"], LOCAL_TIMEOUT)
+                .map_err(|e| e.refusal("worktree prune"))?;
+            let path = dir.to_string_lossy();
+            self.git(
+                &["worktree", "add", "--detach", "--force", &path, commit],
+                CHECKOUT_TIMEOUT,
+            )
+            .map_err(|e| e.refusal("worktree add"))?;
+        }
+        let tree = Checkout::open(dir)?;
+        tree.git(
+            &["checkout", "--detach", "--force", commit],
+            CHECKOUT_TIMEOUT,
+        )
+        .map_err(|e| e.refusal("checkout"))?;
+        tree.git(&["clean", "-fdq"], CHECKOUT_TIMEOUT)
+            .map_err(|e| e.refusal("clean"))?;
+        tree.at_clean(commit)?;
+        Ok(tree)
+    }
+
+    /// Refuse unless this tree is at `commit` with no tracked file changed.
+    pub(crate) fn at_clean(&self, commit: &str) -> Result<(), GitRefusal> {
+        let head = self.head()?;
+        let dirty = self.dirty()?;
+        if head == commit && dirty.is_none() {
+            return Ok(());
+        }
+        Err(GitRefusal::GitFailed {
+            command: "build tree".into(),
+            reason: match dirty {
+                Some(files) => format!("{} has changes: {files}", self.repo.display()),
+                None => format!("{} moved to {head}", self.repo.display()),
+            },
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.repo
     }
 
     fn git(&self, args: &[&str], timeout: Duration) -> Result<String, GitRun> {

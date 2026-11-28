@@ -35,7 +35,8 @@ use zlo_client::environments::{
 };
 use zlo_client::keychain::TokenStore;
 use zlo_client::self_update::{
-    AvailableUpdate, StagedUpdate, UpdateJob, UpdateMethod, UpdateRunState, UpdateStatus,
+    AvailableUpdate, StagedUpdate, UpdateCommit, UpdateJob, UpdateMethod, UpdateRunState,
+    UpdateStatus,
 };
 use zlo_client::update_calls::UpdateCallError;
 use zlo_client::{Client, Connection, Token};
@@ -240,6 +241,45 @@ pub fn waiting(updates: &UpdatesState) -> usize {
         .count()
 }
 
+/// The job a client follows: the one its start was answered with, by id
+/// when the backend names jobs, else by start time (older backends).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Since {
+    pub at: Option<DateTime<Utc>>,
+    pub id: Option<String>,
+}
+
+impl Since {
+    fn of(status: &UpdateStatus) -> Self {
+        Self {
+            at: status.last_run.started_at,
+            id: status.last_run.id.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    fn at(at: DateTime<Utc>) -> Self {
+        Self {
+            at: Some(at),
+            id: None,
+        }
+    }
+}
+
+/// One job to run on one computer: what, and for an install the staged
+/// commit the person confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub job: UpdateJob,
+    pub expect: Option<UpdateCommit>,
+}
+
+impl From<UpdateJob> for Task {
+    fn from(job: UpdateJob) -> Self {
+        Self { job, expect: None }
+    }
+}
+
 /// Keep polling, or the job is over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Poll {
@@ -250,9 +290,19 @@ pub enum Poll {
 /// One status read while a job runs. `job`: what we started; `since`: when
 /// the job we started (or found running) began; an older record is the
 /// previous job's.
-pub fn after_poll(job: UpdateJob, since: Option<DateTime<Utc>>, status: &UpdateStatus) -> Poll {
+pub fn after_poll(job: UpdateJob, since: &Since, status: &UpdateStatus) -> Poll {
     let run = &status.last_run;
-    let ours = match (since, run.started_at) {
+    // Both name their job: only that job is ours, and one that replaced it
+    // (ours ended between two reads, another client's began) ends ours
+    // with no outcome to report.
+    if let (Some(mine), Some(theirs)) = (&since.id, &run.id)
+        && mine != theirs
+    {
+        return Poll::Done(RowState::Failed(
+            "another update job started there; check for updates again".into(),
+        ));
+    }
+    let ours = match (since.at, run.started_at) {
         (Some(since), Some(started)) => started >= since,
         (None, _) => true,
         (Some(_), None) => false,
@@ -292,7 +342,10 @@ pub(crate) trait Machine: Send + Sync {
     fn key(&self) -> &str;
     fn start(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn download(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
-    fn install(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
+    fn install(
+        &self,
+        expect: Option<UpdateCommit>,
+    ) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn status(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn enable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
@@ -332,19 +385,19 @@ pub(crate) async fn check_all(machines: Vec<Arc<dyn Machine>>, report: Report) {
 /// The other computers in parallel, then This Mac: each with the job it
 /// runs (a whole update, or installing its download).
 pub(crate) async fn update_all(
-    remotes: Vec<(Arc<dyn Machine>, UpdateJob)>,
-    this_mac: Option<(Arc<dyn Machine>, UpdateJob)>,
+    remotes: Vec<(Arc<dyn Machine>, Task)>,
+    this_mac: Option<(Arc<dyn Machine>, Task)>,
     report: Report,
     timing: Timing,
 ) {
     join_all(
         remotes
             .into_iter()
-            .map(|(m, job)| run_one(m, job, report.clone(), timing)),
+            .map(|(m, task)| run_one(m, task, report.clone(), timing)),
     )
     .await;
-    if let Some((mac, job)) = this_mac {
-        run_one(mac, job, report, timing).await;
+    if let Some((mac, task)) = this_mac {
+        run_one(mac, task, report, timing).await;
     }
 }
 
@@ -359,7 +412,7 @@ pub(crate) async fn download_all(
         let report = report.clone();
         async move {
             let key = m.key().to_string();
-            run_one(m, UpdateJob::Download, report, timing)
+            run_one(m, UpdateJob::Download.into(), report, timing)
                 .await
                 .then_some(key)
         }
@@ -373,7 +426,8 @@ pub(crate) async fn download_all(
 /// Run `job` on `m` and watch it to its end. True when the backend
 /// predates the job's route and nothing ran (only a download reports
 /// that; a whole update or install says so as a failure).
-async fn run_one(m: Arc<dyn Machine>, job: UpdateJob, report: Report, timing: Timing) -> bool {
+async fn run_one(m: Arc<dyn Machine>, task: Task, report: Report, timing: Timing) -> bool {
+    let Task { job, expect } = task;
     let key = m.key().to_string();
     let say = |state: RowState| report(key.clone(), state);
     let started = match job {
@@ -383,7 +437,7 @@ async fn run_one(m: Arc<dyn Machine>, job: UpdateJob, report: Report, timing: Ti
         }
         UpdateJob::Install => {
             say(RowState::Updating("Installing".into()));
-            m.install().await
+            m.install(expect).await
         }
         UpdateJob::Download => match m.download().await {
             Err(UpdateCallError::TooOld) => return true,
@@ -394,14 +448,14 @@ async fn run_one(m: Arc<dyn Machine>, job: UpdateJob, report: Report, timing: Ti
         },
     };
     let since = match started {
-        Ok(status) => status.last_run.started_at,
+        Ok(status) => Since::of(&status),
         // Someone else started a whole update: watch that job, it does
         // what we asked. A download or install of ours cannot be another
         // client's job (it may be the other half): say what the computer
         // says now and stop.
         Err(UpdateCallError::Running) if job == UpdateJob::Update => match m.status().await {
-            Ok(status) => status.last_run.started_at,
-            Err(_) => None,
+            Ok(status) => Since::of(&status),
+            Err(_) => Since::default(),
         },
         Err(UpdateCallError::Running) => {
             say(match m.status().await {
@@ -423,7 +477,7 @@ async fn run_one(m: Arc<dyn Machine>, job: UpdateJob, report: Report, timing: Ti
     loop {
         tokio::time::sleep(timing.poll_every).await;
         match m.status().await {
-            Ok(status) => match after_poll(job, since, &status) {
+            Ok(status) => match after_poll(job, &since, &status) {
                 Poll::Continue(state) => say(state),
                 Poll::Done(state) => {
                     say(state);
@@ -572,8 +626,14 @@ impl Machine for LiveMachine {
         Box::pin(self.call(|c| Box::pin(c.download_update())))
     }
 
-    fn install(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
-        Box::pin(self.call(|c| Box::pin(c.install_update())))
+    fn install(
+        &self,
+        expect: Option<UpdateCommit>,
+    ) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+        Box::pin(self.call(move |c| {
+            let expect = expect.clone();
+            Box::pin(async move { c.install_update(expect.as_ref()).await })
+        }))
     }
 
     fn status(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
@@ -814,7 +874,7 @@ const TOAST_FOR: Duration = Duration::from_secs(8);
 
 /// "Update all machines": every computer in one go (fetch, build, install).
 pub fn update_everything(s: &mut State) {
-    run_update(s, |_| Some(UpdateJob::Update));
+    run_update(s, |_| Some(UpdateJob::Update.into()));
 }
 
 /// The computers that can download an update: behind, on a backend that
@@ -895,28 +955,32 @@ pub fn download_waiting(s: &mut State) {
 /// downloaded build is installed; a backend too old to download updates in
 /// one go.
 pub fn install_keys(s: &mut State, keys: Vec<String>) {
-    let jobs: HashMap<String, UpdateJob> = keys
+    let tasks: HashMap<String, Task> = keys
         .iter()
         .filter_map(|key| Some((key.clone(), install_job(&s.remote.updates, key)?)))
         .collect();
-    run_update(s, move |key| jobs.get(key).copied());
+    run_update(s, move |key| tasks.get(key).cloned());
 }
 
 /// What "restart to install" runs on `key` now, from its current row (the
 /// dialog lists exactly the computers this names a job for): a download is
 /// installed; a computer behind on a backend too old to download updates in
-/// one go; anything else is left alone.
-pub fn install_job(updates: &UpdatesState, key: &str) -> Option<UpdateJob> {
+/// one go; anything else is left alone. An install names the downloaded
+/// commit the dialog shows, and the backend refuses any other.
+pub fn install_job(updates: &UpdatesState, key: &str) -> Option<Task> {
     match updates.rows.get(key)? {
-        RowState::Downloaded(_) => Some(UpdateJob::Install),
-        RowState::Behind(_) if updates.no_download.contains(key) => Some(UpdateJob::Update),
+        RowState::Downloaded(p) => Some(Task {
+            job: UpdateJob::Install,
+            expect: UpdateCommit::new(p.to.clone()).ok(),
+        }),
+        RowState::Behind(_) if updates.no_download.contains(key) => Some(UpdateJob::Update.into()),
         _ => None,
     }
 }
 
 /// Start `job_for` on each computer it names a job for (the others are
 /// left alone): the others in parallel, This Mac last.
-fn run_update(s: &mut State, job_for: impl Fn(&str) -> Option<UpdateJob>) {
+fn run_update(s: &mut State, job_for: impl Fn(&str) -> Option<Task>) {
     if s.fixture || s.remote.updates.updating || s.remote.updates.downloading {
         return;
     }
@@ -972,6 +1036,7 @@ mod tests {
             available: None,
             last_run: UpdateRun {
                 state,
+                id: None,
                 job: UpdateJob::Update,
                 started_at: started.map(at),
                 finished_at: None,
@@ -1142,11 +1207,11 @@ mod tests {
 
     #[test]
     fn polls_ignore_the_previous_job_and_end_on_ours() {
-        let since = Some(at(10));
+        let since = Since::at(at(10));
         assert_eq!(
             after_poll(
                 UpdateJob::Update,
-                since,
+                &since,
                 &status(UpdateRunState::Succeeded, Some(1), "old")
             ),
             Poll::Continue(RowState::Updating("Starting".into())),
@@ -1155,7 +1220,7 @@ mod tests {
         assert_eq!(
             after_poll(
                 UpdateJob::Update,
-                since,
+                &since,
                 &status(UpdateRunState::Running, Some(10), "Building")
             ),
             Poll::Continue(RowState::Updating("Building".into()))
@@ -1163,7 +1228,7 @@ mod tests {
         assert_eq!(
             after_poll(
                 UpdateJob::Update,
-                since,
+                &since,
                 &status(UpdateRunState::Succeeded, Some(11), "Updated to b")
             ),
             Poll::Done(RowState::Updated("Updated to b".into()))
@@ -1171,7 +1236,7 @@ mod tests {
         assert_eq!(
             after_poll(
                 UpdateJob::Update,
-                since,
+                &since,
                 &status(UpdateRunState::Failed, Some(11), "dirty")
             ),
             Poll::Done(RowState::Failed("dirty".into()))
@@ -1236,8 +1301,14 @@ mod tests {
             Box::pin(async move { answer })
         }
 
-        fn install(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+        fn install(
+            &self,
+            expect: Option<UpdateCommit>,
+        ) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
             self.note("install");
+            if let Some(expect) = expect {
+                self.note(&format!("expect={}", short(expect.as_str())));
+            }
             let answer = self.start.clone();
             Box::pin(async move { answer })
         }
@@ -1352,7 +1423,7 @@ mod tests {
             ))],
         );
         let (report, seen) = recorder();
-        let whole = |m| (m, UpdateJob::Update);
+        let whole = |m| (m, Task::from(UpdateJob::Update));
         update_all(
             vec![whole(studio), whole(mini), whole(off)],
             Some(whole(mac)),
@@ -1473,13 +1544,13 @@ mod tests {
         done.last_run = status(UpdateRunState::Succeeded, Some(10), "Downloaded").last_run;
         done.last_run.job = UpdateJob::Download;
         assert!(matches!(
-            after_poll(UpdateJob::Download, Some(at(10)), &done),
+            after_poll(UpdateJob::Download, &Since::at(at(10)), &done),
             Poll::Done(RowState::Downloaded(_))
         ));
         let mut building = status(UpdateRunState::Running, Some(10), "Building");
         building.last_run.job = UpdateJob::Download;
         assert_eq!(
-            after_poll(UpdateJob::Download, Some(at(10)), &building),
+            after_poll(UpdateJob::Download, &Since::at(at(10)), &building),
             Poll::Continue(RowState::Downloading("Building".into()))
         );
     }
@@ -1548,8 +1619,14 @@ mod tests {
         let mac = Fake::machine(THIS_MAC, &log, Ok(ok.clone()), vec![Ok(ok)]);
         let (report, seen) = recorder();
         update_all(
-            vec![(studio, UpdateJob::Install)],
-            Some((mac, UpdateJob::Install)),
+            vec![(studio, UpdateJob::Install.into())],
+            Some((
+                mac,
+                Task {
+                    job: UpdateJob::Install,
+                    expect: UpdateCommit::new("b".repeat(40)).ok(),
+                },
+            )),
             report,
             fast(),
         )
@@ -1557,6 +1634,10 @@ mod tests {
         let log = log.lock().unwrap().clone();
         assert_eq!(log.first().map(String::as_str), Some("install:studio"));
         assert!(log.contains(&"install:this-mac".to_string()));
+        assert!(
+            log.contains(&"expect=bbbbbbb:this-mac".to_string()),
+            "the confirmed commit rides the install: {log:?}"
+        );
         assert!(!log.iter().any(|e| e.starts_with("start:")), "{log:?}");
         assert_eq!(
             last(&seen.lock().unwrap(), THIS_MAC),
@@ -1579,7 +1660,13 @@ mod tests {
             vec![Ok(theirs), Ok(done.clone())],
         );
         let (report, seen) = recorder();
-        update_all(vec![(studio, UpdateJob::Install)], None, report, fast()).await;
+        update_all(
+            vec![(studio, UpdateJob::Install.into())],
+            None,
+            report,
+            fast(),
+        )
+        .await;
         let seen = seen.lock().unwrap().clone();
         assert_eq!(
             last(&seen, "studio"),
@@ -1592,8 +1679,36 @@ mod tests {
         );
         // And a poll that finds another kind of job after ours stops there.
         assert!(matches!(
-            after_poll(UpdateJob::Install, Some(at(10)), &done),
+            after_poll(UpdateJob::Install, &Since::at(at(10)), &done),
             Poll::Done(RowState::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn a_poll_follows_its_own_job_by_id() {
+        let mut mine = status(UpdateRunState::Running, Some(10), "Building");
+        mine.last_run.job = UpdateJob::Download;
+        mine.last_run.id = Some("mine".into());
+        let since = Since::of(&mine);
+        assert_eq!(
+            after_poll(UpdateJob::Download, &since, &mine),
+            Poll::Continue(RowState::Downloading("Building".into()))
+        );
+        // Ours ended between two reads and another client's download
+        // began: same kind, later start, but not ours.
+        let mut theirs = mine.clone();
+        theirs.last_run.id = Some("theirs".into());
+        theirs.last_run.started_at = Some(at(12));
+        theirs.last_run.state = UpdateRunState::Succeeded;
+        assert!(matches!(
+            after_poll(UpdateJob::Download, &since, &theirs),
+            Poll::Done(RowState::Failed(_))
+        ));
+        // An older backend names no job: the start time decides.
+        theirs.last_run.id = None;
+        assert!(matches!(
+            after_poll(UpdateJob::Download, &since, &theirs),
+            Poll::Done(_)
         ));
     }
 
@@ -1606,9 +1721,16 @@ mod tests {
         u.no_download.extend(["a".to_string(), "c".to_string()]);
         // A download wins over an old "too old to download" note (the
         // backend was updated since); a plain behind row is not installed.
-        assert_eq!(install_job(&u, "a"), Some(UpdateJob::Install));
+        assert_eq!(
+            install_job(&u, "a"),
+            Some(Task {
+                job: UpdateJob::Install,
+                expect: UpdateCommit::new("b".repeat(40)).ok(),
+            }),
+            "the install names the commit the dialog shows"
+        );
         assert_eq!(install_job(&u, "b"), None);
-        assert_eq!(install_job(&u, "c"), Some(UpdateJob::Update));
+        assert_eq!(install_job(&u, "c"), Some(UpdateJob::Update.into()));
         assert_eq!(install_job(&u, "gone"), None);
         assert_eq!(installable_keys(&u), vec!["a".to_string(), "c".to_string()]);
     }
@@ -1626,7 +1748,7 @@ mod tests {
             ],
         );
         let (report, seen) = recorder();
-        update_all(vec![(busy, UpdateJob::Update)], None, report, fast()).await;
+        update_all(vec![(busy, UpdateJob::Update.into())], None, report, fast()).await;
         assert_eq!(
             last(&seen.lock().unwrap(), "studio"),
             RowState::Updated("Updated".into())
@@ -1644,7 +1766,7 @@ mod tests {
         );
         let (report, seen) = recorder();
         update_all(
-            vec![(gone, UpdateJob::Update)],
+            vec![(gone, UpdateJob::Update.into())],
             None,
             report,
             Timing {

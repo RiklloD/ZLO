@@ -84,6 +84,11 @@ impl UpdatePaths {
         self.dir.join("staged.json")
     }
 
+    /// The worktree update jobs build in (`git::Checkout::build_tree`).
+    pub(crate) fn build_dir(&self) -> PathBuf {
+        self.dir.join("build")
+    }
+
     /// The folder a download job leaves its build in.
     pub(crate) fn staged_dir(&self) -> PathBuf {
         self.dir.join("staged")
@@ -94,6 +99,9 @@ impl UpdatePaths {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
     pub state: UpdateRunState,
+    /// From the reservation to the outcome (absent from older records).
+    #[serde(default)]
+    pub id: Option<String>,
     /// Absent from records older jobs wrote: those were full updates.
     #[serde(default)]
     pub job: UpdateJob,
@@ -106,6 +114,7 @@ impl RunRecord {
     pub(crate) fn running(message: &str) -> Self {
         Self {
             state: UpdateRunState::Running,
+            id: Some(uuid::Uuid::new_v4().to_string()),
             job: UpdateJob::Update,
             started_at: Some(Utc::now()),
             finished_at: None,
@@ -344,6 +353,19 @@ pub(crate) fn reserve(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Res
 /// The message of a reserved, not yet started job.
 pub(crate) const STARTING: &str = "Starting the update";
 
+/// The id a starting job carries on: the reservation's, when `run.json`
+/// still holds a fresh reservation of `job` (the job a client was answered
+/// for), else none (a job nobody reserved, such as the CLI's own run).
+pub(crate) fn reserved_id(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Option<String>> {
+    Ok(read_run(paths)?
+        .filter(|run| {
+            run.job == job
+                && run.message.as_deref() == Some(STARTING)
+                && run.just_started(Utc::now())
+        })
+        .and_then(|run| run.id))
+}
+
 /// Mark a reservation whose job could not be started as failed.
 pub(crate) fn reservation_failed(paths: &UpdatePaths, message: &str) -> anyhow::Result<()> {
     let job = read_run(paths)?.map(|run| run.job).unwrap_or_default();
@@ -421,6 +443,7 @@ pub(crate) fn last_run(
     };
     let mut run = UpdateRun {
         state: record.state,
+        id: record.id.clone(),
         job: record.job,
         started_at: record.started_at,
         finished_at: record.finished_at,

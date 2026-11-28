@@ -37,8 +37,43 @@ pub const OPERATOR_UPDATE_DISABLE_PATH: &str = "/api/operator/update/disable";
 /// (`202`).
 pub const OPERATOR_UPDATE_DOWNLOAD_PATH: &str = "/api/operator/update/download";
 /// `POST` starts an install job: swap the downloaded build in and restart
-/// (`202`; `409 nothing_staged` when nothing is downloaded).
+/// (`202`; `409 nothing_staged` when nothing is downloaded). The optional
+/// query parameter [`INSTALL_EXPECT_PARAM`] names the staged commit the
+/// person confirmed; another one answers `409 staged_changed`.
 pub const OPERATOR_UPDATE_INSTALL_PATH: &str = "/api/operator/update/install";
+/// The install route's query parameter: a [`UpdateCommit`].
+pub const INSTALL_EXPECT_PARAM: &str = "expect";
+
+/// A full git commit hash (40 or 64 lowercase hex characters): the only
+/// request input any update route takes, and only to compare.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct UpdateCommit(String);
+
+impl UpdateCommit {
+    pub fn new(raw: impl Into<String>) -> Result<Self, String> {
+        let raw = raw.into();
+        let hex = raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        if hex && matches!(raw.len(), 40 | 64) {
+            Ok(Self(raw))
+        } else {
+            Err("not a full commit hash".into())
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for UpdateCommit {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        Self::new(value)
+    }
+}
 /// Most commit subjects an [`AvailableUpdate`] carries.
 pub const MAX_UPDATE_SUBJECTS: usize = 20;
 /// Most characters of one commit subject.
@@ -115,6 +150,11 @@ pub struct StagedUpdate {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateRun {
     pub state: UpdateRunState,
+    /// Names this job from its reservation to its outcome, so a client
+    /// follows the job its own start returned and no other. Absent from
+    /// older backends (a client falls back to the start time).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// What the job does. Absent from older backends (reads as
     /// [`UpdateJob::Update`]).
     #[serde(default)]
@@ -165,6 +205,8 @@ pub enum UpdateErrorCode {
     /// This build cannot download and install later (it does not know its
     /// own commit); it updates in one go ([`OPERATOR_UPDATE_PATH`]).
     DownloadUnsupported,
+    /// The staged build is not the one the install named.
+    StagedChanged,
 }
 
 impl UpdateErrorCode {
@@ -176,6 +218,7 @@ impl UpdateErrorCode {
             Self::NoCheckout => "no_checkout",
             Self::NothingStaged => "nothing_staged",
             Self::DownloadUnsupported => "download_unsupported",
+            Self::StagedChanged => "staged_changed",
         }
     }
 }
@@ -237,6 +280,17 @@ mod tests {
         assert_eq!(parsed.staged, None, "an older backend downloads nothing");
         assert_eq!(parsed.last_run.job, UpdateJob::Update);
         assert_eq!(UpdateErrorCode::NothingStaged.as_str(), "nothing_staged");
+        assert_eq!(parsed.last_run.id, None, "an older backend names no run");
+        assert!(UpdateCommit::new("b".repeat(40)).is_ok());
+        assert!(UpdateCommit::new("b".repeat(64)).is_ok());
+        for bad in [
+            "bbbb",
+            "B".repeat(40).as_str(),
+            "g".repeat(40).as_str(),
+            "../x",
+        ] {
+            assert!(UpdateCommit::new(bad).is_err(), "{bad}");
+        }
         assert_eq!(
             serde_json::to_value(UpdateErrorCode::NotConfigured).unwrap(),
             UpdateErrorCode::NotConfigured.as_str()

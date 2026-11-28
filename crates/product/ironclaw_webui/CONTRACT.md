@@ -214,7 +214,7 @@ build steps come only from the host's `[update]` config.
 | `POST /api/operator/update/enable` | 5/min per caller | Turn self-update on from the source checkout this backend was built from (the path comes from the binary; the request has no body) and answer the status. Already on: a no-op. `409 no_checkout` with what to run instead when the backend has no usable checkout. `UpdateStatus.can_enable` says beforehand whether this will work. |
 | `POST /api/operator/update` | 5/min per caller | `202` + status with `last_run.state = running`: the job runs detached. `409 update_running` while a job holds the lock; `409 not_configured`. |
 | `POST /api/operator/update/download` | 5/min per caller | `202` + status: a detached download job fetches, fast-forwards and builds the new version into the backend's staging folder; nothing running is touched. `409 update_running`; `409 not_configured`. |
-| `POST /api/operator/update/install` | 5/min per caller | `202` + status: a detached install job swaps the downloaded build in and restarts (no fetch, no build). `409 nothing_staged` when nothing is downloaded; `409 update_running`; `409 not_configured`. |
+| `POST /api/operator/update/install` | 5/min per caller | `202` + status: a detached install job swaps the downloaded build in and restarts (no fetch, no build). `409 nothing_staged` when nothing is downloaded; `409 update_running`; `409 not_configured`. Optional `?expect=<full commit hash>`: the staged commit the person confirmed — another one answers `409 staged_changed` (checked again by the job under the lock), a malformed value `400 invalid_expect`. |
 
 Tests: `tests/self_update_routes.rs` (operator-only, `202` then `409`, a
 finished job read back, `not_configured`, a body refused); the port's real
