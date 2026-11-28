@@ -29,6 +29,8 @@ const RESTART_WAIT: Duration = Duration::from_millis(300);
 const RESTART_POLL: Duration = Duration::from_secs(1);
 /// How often a running install or removal is read again.
 const JOB_POLL: Duration = Duration::from_secs(1);
+/// Failed status reads a reconcile retries before it gives up.
+const RECONCILE_TRIES: u32 = 10;
 
 #[derive(Default)]
 pub struct ComputerPlugin {
@@ -37,8 +39,11 @@ pub struct ComputerPlugin {
     pub status: Option<ComputerUsePluginStatus>,
     /// The action the person just asked for, until the backend answered.
     pub busy: Option<ComputerUsePluginAction>,
-    /// The poll of a running backend job; a newer poll ends an older one.
+    /// The reconcile under way; a newer one ends an older one.
     poll_generation: u64,
+    /// An action whose outcome this card has not seen yet (its request
+    /// timed out or moved to another connection, or its job still runs).
+    pending: Option<ComputerUsePluginAction>,
     pub confirm_remove: bool,
     /// Waiting for the restarted backend.
     pub restarting: bool,
@@ -85,7 +90,13 @@ pub fn refresh(s: &mut State) {
         "computer-plugin",
         |c| async move { c.computer_plugin().await },
         |s, result, _| match result {
-            Ok(answer) => took(s, answer.status),
+            Ok(answer) => {
+                let running = answer.status.busy.is_some();
+                st(s).status = Some(answer.status);
+                if running {
+                    reconcile(s, JOB_POLL);
+                }
+            }
             // Not an operator, or a backend without the plugin route: no card.
             Err(e) => {
                 tracing::debug!(error = %e, "computer-use plugin status unavailable");
@@ -119,44 +130,53 @@ fn act(s: &mut State, action: ComputerUsePluginAction) {
         s,
         "computer-plugin",
         move |c| async move { c.computer_plugin_action(action).await },
-        |s, reply, tx| {
+        move |s, reply, tx| {
             // The reply to the person's own action: let it move.
             tx.animated();
-            st(s).busy = None;
+            let plugin = st(s);
+            plugin.busy = None;
             match reply {
                 jobs::Reply::Fresh(Ok(answer)) => {
                     let ComputerUsePluginAnswer { status, error } = answer;
-                    st(s).error = error;
-                    took(s, status);
+                    let running = status.busy.is_some();
+                    plugin.error = error;
+                    plugin.status = Some(status);
+                    if running {
+                        plugin.pending = Some(action);
+                        reconcile(s, JOB_POLL);
+                    }
                 }
-                // The backend may have started it anyway (a timeout): read
-                // the status rather than ask again.
+                // The backend may have started it anyway (a timeout), or the
+                // answer went to another connection: read the status, never
+                // ask again.
                 jobs::Reply::Fresh(Err(e)) => {
-                    st(s).error = Some(e.to_string());
-                    refresh(s);
+                    plugin.error = Some(e.to_string());
+                    plugin.pending = Some(action);
+                    reconcile(s, Duration::ZERO);
                 }
-                // Another computer now: read its status.
-                jobs::Reply::Rerouted => refresh(s),
+                jobs::Reply::Rerouted => {
+                    plugin.pending = Some(action);
+                    reconcile(s, Duration::ZERO);
+                }
             }
             true
         },
     );
 }
 
-/// A fresh status: keep it, and keep reading while a job runs.
-fn took(s: &mut State, status: ComputerUsePluginStatus) {
-    let running = status.busy.is_some();
+/// The one way this card catches up with the backend: read the status after
+/// `delay`, again every second while a job runs, retrying failed reads, and
+/// across a computer switch. Once the job is over, the backend's result
+/// speaks for a pending action (and clears this card's own error about it).
+fn reconcile(s: &mut State, delay: Duration) {
     let plugin = st(s);
-    plugin.status = Some(status);
-    if running {
-        plugin.poll_generation += 1;
-        let generation = plugin.poll_generation;
-        poll_job(s, generation);
-    }
+    plugin.poll_generation += 1;
+    let generation = plugin.poll_generation;
+    read_status(s, generation, delay, RECONCILE_TRIES);
 }
 
-fn poll_job(s: &mut State, generation: u64) {
-    jobs::after_if(s, JOB_POLL, move |s, _| {
+fn read_status(s: &mut State, generation: u64, delay: Duration, tries: u32) {
+    jobs::after_if(s, delay, move |s, _| {
         if st(s).poll_generation != generation {
             return false;
         }
@@ -170,27 +190,41 @@ fn poll_job(s: &mut State, generation: u64) {
                 }
                 match reply {
                     jobs::Reply::Fresh(Ok(answer)) => {
-                        let done = answer.status.busy.is_none();
-                        if done {
-                            tx.animated();
-                            // The backend's own result now speaks for the job.
-                            st(s).error = None;
-                            st(s).status = Some(answer.status);
-                        } else {
-                            st(s).status = Some(answer.status);
-                            poll_job(s, generation);
+                        let status = answer.status;
+                        if status.busy.is_some() {
+                            st(s).status = Some(status);
+                            read_status(s, generation, JOB_POLL, RECONCILE_TRIES);
+                            return true;
                         }
+                        tx.animated();
+                        let plugin = st(s);
+                        if let Some(action) = plugin.pending.take()
+                            && (outcome_shown(action, &status) || status.last_error.is_some())
+                        {
+                            plugin.error = None;
+                        }
+                        plugin.status = Some(status);
                         true
                     }
-                    // A blip: try again on the next tick.
-                    jobs::Reply::Fresh(Err(_)) => {
-                        poll_job(s, generation);
+                    // A blip: read again, a bounded number of times.
+                    jobs::Reply::Fresh(Err(e)) if tries > 0 => {
+                        tracing::debug!(error = %e, "computer-use plugin status read failed");
+                        read_status(s, generation, JOB_POLL, tries - 1);
                         false
                     }
-                    // Another connection now: read its status afresh (which
-                    // polls again while its job runs).
+                    jobs::Reply::Fresh(Err(_)) => {
+                        tx.animated();
+                        let plugin = st(s);
+                        plugin.pending = None;
+                        plugin.error = Some(
+                            "Lost touch with ZLO's backend. Reopen Plugins to see where Computer Use stands."
+                                .to_string(),
+                        );
+                        true
+                    }
+                    // Another connection now: the same reconcile reads there.
                     jobs::Reply::Rerouted => {
-                        refresh(s);
+                        read_status(s, generation, Duration::ZERO, tries);
                         false
                     }
                 }
@@ -198,6 +232,14 @@ fn poll_job(s: &mut State, generation: u64) {
         );
         false
     });
+}
+
+/// The status shows `action` took effect.
+fn outcome_shown(action: ComputerUsePluginAction, status: &ComputerUsePluginStatus) -> bool {
+    match action {
+        ComputerUsePluginAction::Install => status.state == ComputerUsePluginState::Installed,
+        ComputerUsePluginAction::Remove => status.state == ComputerUsePluginState::NotInstalled,
+    }
 }
 
 /// The backend can be restarted from here: this Mac's, and run by this app
@@ -319,6 +361,16 @@ mod tests {
         let mut off = status(ComputerUsePluginState::Installed, false);
         off.turned_off = true;
         assert!(summary(&off).contains("COMPUTER_USE_ENABLED"));
+    }
+
+    #[test]
+    fn a_pending_action_counts_as_done_once_the_status_shows_it() {
+        let installed = status(ComputerUsePluginState::Installed, true);
+        let removed = status(ComputerUsePluginState::NotInstalled, true);
+        assert!(outcome_shown(ComputerUsePluginAction::Install, &installed));
+        assert!(!outcome_shown(ComputerUsePluginAction::Install, &removed));
+        assert!(outcome_shown(ComputerUsePluginAction::Remove, &removed));
+        assert!(!outcome_shown(ComputerUsePluginAction::Remove, &installed));
     }
 
     #[test]

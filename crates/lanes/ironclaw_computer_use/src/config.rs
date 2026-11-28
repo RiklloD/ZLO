@@ -103,6 +103,15 @@ impl ComputerUseConfig {
                 None => (None, None),
             },
         };
+        // An override never points into the plugin's managed engines: those
+        // are leased and swept by generation, which an override bypasses.
+        if let (Some(raw), Some(home)) = (std::env::var_os("COMPUTER_USE_BINARY"), zlo_home)
+            && crate::plugin::is_managed(home, Path::new(&raw))
+        {
+            return Err(ComputerUseError::InvalidConfig {
+                reason: "COMPUTER_USE_BINARY must not point into the Computer Use plugin's folder; install or remove the plugin from Settings → Plugins instead".to_string(),
+            });
+        }
         let config = Self::from_lookup(|name| std::env::var(name).ok(), found.clone())?;
         // The lease only matters when the plugin's engine is the one in use
         // (`COMPUTER_USE_BINARY` wins over it).

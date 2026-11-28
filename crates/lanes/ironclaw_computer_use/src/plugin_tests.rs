@@ -579,3 +579,62 @@ async fn special_or_empty_entries_are_refused() {
         assert_eq!(plain_kind(mode), plain, "{mode:?}");
     }
 }
+
+/// A sweep moves a generation aside before deleting it, and a leftover from
+/// one interrupted mid-delete is cleared by the next.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_half_deleted_generation_is_cleared_and_never_restarted() {
+    let home = tempfile::tempdir().unwrap();
+    let (host, _) = plugin(home.path(), None, engine_zip());
+    install(&host).await;
+    let trash = home
+        .path()
+        .join(PLUGIN_DIR)
+        .join(ENGINES_DIR)
+        .join(".trash-dead");
+    std::fs::create_dir_all(trash.join("ZLO Computer Use.app")).unwrap();
+    install(&host).await;
+    assert!(!trash.exists());
+    let left = engines(home.path());
+    assert_eq!(
+        left,
+        [current(home.path()).unwrap()],
+        "no trash, no old generation"
+    );
+}
+
+#[test]
+fn an_override_into_the_managed_folder_is_recognised_through_aliases() {
+    let home = tempfile::tempdir().unwrap();
+    let managed = home.path().join(PLUGIN_DIR).join("engines/g/x");
+    std::fs::create_dir_all(&managed).unwrap();
+    assert!(is_managed(home.path(), &managed.join("OpenComputerUse")));
+    // The same folder reached through a link still counts.
+    let alias = tempfile::tempdir().unwrap();
+    let link = alias.path().join("cu");
+    std::os::unix::fs::symlink(home.path().join(PLUGIN_DIR), &link).unwrap();
+    assert!(is_managed(home.path(), &link.join("engines/g/x")));
+    assert!(!is_managed(home.path(), Path::new("/bin/sh")));
+}
+
+/// A home below a folder another account could write is never trusted: that
+/// account could swap the home after the checks.
+#[cfg(unix)]
+#[test]
+fn a_home_under_a_folder_others_can_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let outer = tempfile::tempdir().unwrap();
+    let shared = outer.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let home = shared.join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(Paths::new(&home).check_home(), Err(say::UNSAFE_DIR));
+    assert_eq!(Paths::new(&home).ensure_tree(), Err(say::UNSAFE_DIR));
+    assert!(!home.join("plugins").exists(), "nothing created under it");
+    // Sticky (like /tmp): others cannot rename what is ours.
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    assert_eq!(Paths::new(&home).check_home(), Ok(()));
+}

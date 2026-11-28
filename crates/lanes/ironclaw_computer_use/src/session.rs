@@ -357,10 +357,15 @@ pub struct ComputerUse {
     cursor_dir: Option<Arc<PrivateDir>>,
     /// Cursor files whose delete failed, retried by sweeps (fd-relative).
     cursor_leftovers: Arc<Leftovers>,
+    /// The plugin's hold on the engine generation in use. Declared last, so
+    /// it is released only after the sessions (and their engine processes)
+    /// are torn down.
+    _engine_lease: Option<Arc<crate::plugin::EngineLease>>,
 }
 
 impl ComputerUse {
-    pub fn new(config: ComputerUseConfig) -> Self {
+    pub fn new(mut config: ComputerUseConfig) -> Self {
+        let engine_lease = config.engine_lease.take();
         let live = Arc::new(Live::new(config.live_preview));
         let capture = Arc::new(Capture::new(config.zlo_home.as_deref()));
         let cursor_dir = config.zlo_home.as_deref().and_then(|zlo_home| {
@@ -384,6 +389,7 @@ impl ComputerUse {
             capture,
             cursor_dir,
             cursor_leftovers,
+            _engine_lease: engine_lease,
         }
     }
 
