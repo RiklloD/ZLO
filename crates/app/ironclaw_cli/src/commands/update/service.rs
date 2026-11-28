@@ -15,7 +15,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use ironclaw_config::{RebornConfigFile, SourceUpdateSettings};
-use ironclaw_product_contracts::self_update::{BuildInfo, UpdateJob, UpdateMethod, UpdateStatus};
+use ironclaw_product_contracts::self_update::{
+    BuildInfo, UpdateCommit, UpdateJob, UpdateMethod, UpdateStatus,
+};
 use ironclaw_webui::{SelfUpdateError, SelfUpdateService};
 
 use super::git::{Checkout, GitRefusal, Scope};
@@ -30,18 +32,37 @@ const CHECK_EVERY: Duration = Duration::from_secs(120);
 /// Starts the detached job. The production spawner copies the running
 /// binary and launches it (`job::spawn_detached`); tests record instead.
 pub(crate) trait JobSpawner: Send + Sync {
-    fn spawn(&self, job: UpdateJob, paths: &UpdatePaths) -> anyhow::Result<()>;
+    fn spawn(
+        &self,
+        job: UpdateJob,
+        expect: Option<&UpdateCommit>,
+        paths: &UpdatePaths,
+    ) -> anyhow::Result<()>;
 }
 
 /// Launches `<running binary> update --run-job --install-path <running binary>`.
 struct DetachedSpawner {
     exe: PathBuf,
+    /// This backend's own binary, kept at start (`job::keep_updater`).
+    kept: Option<PathBuf>,
     reborn_home: PathBuf,
 }
 
 impl JobSpawner for DetachedSpawner {
-    fn spawn(&self, job: UpdateJob, paths: &UpdatePaths) -> anyhow::Result<()> {
-        job::spawn_detached(job, paths, &self.exe, &self.reborn_home)
+    fn spawn(
+        &self,
+        job: UpdateJob,
+        expect: Option<&UpdateCommit>,
+        paths: &UpdatePaths,
+    ) -> anyhow::Result<()> {
+        job::spawn_detached(
+            job,
+            expect,
+            paths,
+            &self.exe,
+            self.kept.as_deref(),
+            &self.reborn_home,
+        )
     }
 }
 
@@ -102,6 +123,7 @@ impl SourceSelfUpdate {
             build_checkout,
             spawner: Some(Arc::new(DetachedSpawner {
                 exe: exe.clone(),
+                kept: keep_updater(reborn_home, &exe),
                 reborn_home: reborn_home.to_path_buf(),
             })),
             ..Self::new(reborn_home, None, build, job::InstallKind::scope_of(&exe))
@@ -233,7 +255,11 @@ impl SourceSelfUpdate {
         Ok((self.status_blocking()?, outcome.not_for_this_install))
     }
 
-    fn start_blocking(&self, job: UpdateJob) -> Result<UpdateStatus, SelfUpdateError> {
+    fn start_blocking(
+        &self,
+        job: UpdateJob,
+        expect: Option<&UpdateCommit>,
+    ) -> Result<UpdateStatus, SelfUpdateError> {
         if !self.configured() {
             return Err(SelfUpdateError::NotConfigured);
         }
@@ -244,21 +270,23 @@ impl SourceSelfUpdate {
         if job == UpdateJob::Download && self.build.commit.is_none() {
             return Err(SelfUpdateError::DownloadUnsupported);
         }
-        if job == UpdateJob::Install
-            && self
-                .status_blocking()
-                .map_err(unavailable)?
-                .staged
-                .is_none()
-        {
-            return Err(SelfUpdateError::NothingStaged);
+        if job == UpdateJob::Install {
+            let staged = self.status_blocking().map_err(unavailable)?.staged;
+            let Some(staged) = staged else {
+                return Err(SelfUpdateError::NothingStaged);
+            };
+            // Answered at once when it is already another build; the job
+            // checks again under the lock, right before the swap.
+            if expect.is_some_and(|expect| expect.as_str() != staged.commit) {
+                return Err(SelfUpdateError::StagedChanged);
+            }
         }
         if records::reserve(&self.paths, job).map_err(unavailable)?
             == records::Reservation::AlreadyRunning
         {
             return Err(SelfUpdateError::AlreadyRunning);
         }
-        if let Err(error) = spawner.spawn(job, &self.paths) {
+        if let Err(error) = spawner.spawn(job, expect, &self.paths) {
             tracing::error!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "update job did not start");
             records::reservation_failed(
                 &self.paths,
@@ -299,6 +327,18 @@ impl SourceSelfUpdate {
                 Err(other) => unavailable(other),
             })?;
         self.status_blocking().map_err(unavailable)
+    }
+}
+
+/// [`job::keep_updater`] for `serve`; without it, jobs copy the installed
+/// binary when they start (as before).
+fn keep_updater(reborn_home: &Path, exe: &Path) -> Option<PathBuf> {
+    match job::keep_updater(&UpdatePaths::new(reborn_home), exe) {
+        Ok(kept) => Some(kept),
+        Err(error) => {
+            tracing::debug!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "could not keep the updater binary");
+            None
+        }
     }
 }
 
@@ -397,17 +437,20 @@ impl SelfUpdateService for SelfUpdateRoutes {
 
     async fn start(&self) -> Result<UpdateStatus, SelfUpdateError> {
         let _guard = self.0.starting.lock().await;
-        blocking(&self.0, |s| s.start_blocking(UpdateJob::Update)).await
+        blocking(&self.0, |s| s.start_blocking(UpdateJob::Update, None)).await
     }
 
     async fn download(&self) -> Result<UpdateStatus, SelfUpdateError> {
         let _guard = self.0.starting.lock().await;
-        blocking(&self.0, |s| s.start_blocking(UpdateJob::Download)).await
+        blocking(&self.0, |s| s.start_blocking(UpdateJob::Download, None)).await
     }
 
-    async fn install(&self) -> Result<UpdateStatus, SelfUpdateError> {
+    async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError> {
         let _guard = self.0.starting.lock().await;
-        blocking(&self.0, |s| s.start_blocking(UpdateJob::Install)).await
+        blocking(&self.0, move |s| {
+            s.start_blocking(UpdateJob::Install, expect.as_ref())
+        })
+        .await
     }
 
     async fn enable(&self) -> Result<UpdateStatus, SelfUpdateError> {
@@ -453,7 +496,12 @@ mod tests {
     }
 
     impl JobSpawner for RecordingSpawner {
-        fn spawn(&self, job: UpdateJob, _paths: &UpdatePaths) -> anyhow::Result<()> {
+        fn spawn(
+            &self,
+            job: UpdateJob,
+            _expect: Option<&UpdateCommit>,
+            _paths: &UpdatePaths,
+        ) -> anyhow::Result<()> {
             *self.spawned.lock().expect("lock") += 1;
             self.jobs.lock().expect("lock").push(job);
             if self.fail {
@@ -547,7 +595,7 @@ mod tests {
         // Nothing downloaded: install is refused before anything starts.
         assert_eq!(routes.status().await.expect("status").staged, None);
         assert_eq!(
-            routes.install().await.expect_err("nothing staged"),
+            routes.install(None).await.expect_err("nothing staged"),
             SelfUpdateError::NothingStaged
         );
         assert_eq!(*spawner.spawned.lock().expect("lock"), 0);
@@ -577,7 +625,17 @@ mod tests {
         let status = routes.status().await.expect("status");
         assert_eq!(status.staged.map(|s| s.commit), Some(tip.clone()));
 
-        let installing = routes.install().await.expect("install");
+        assert_eq!(
+            routes
+                .install(Some(UpdateCommit::new("c".repeat(40)).expect("commit")))
+                .await
+                .expect_err("another build"),
+            SelfUpdateError::StagedChanged
+        );
+        let installing = routes
+            .install(Some(UpdateCommit::new(tip.clone()).expect("commit")))
+            .await
+            .expect("install");
         assert_eq!(installing.last_run.job, UpdateJob::Install);
         assert_eq!(
             *spawner.jobs.lock().expect("lock"),

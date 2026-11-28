@@ -22,6 +22,8 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// enable waits behind it and a client gives those 20 seconds.
 pub(crate) const BACKGROUND_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+/// Writing a whole tree (the first worktree of a big repository).
+const CHECKOUT_TIMEOUT: Duration = Duration::from_secs(300);
 /// Most bytes kept of one git command's output.
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
@@ -428,6 +430,105 @@ impl Checkout {
         self.head()
     }
 
+    /// The worktree update jobs build in: `dir`, a worktree of this
+    /// checkout detached at `commit`, its tracked files exactly that commit
+    /// (ignored build output kept, so later builds are incremental). Edits in
+    /// this checkout, during a build or after, never reach it. Created on
+    /// first use; a missing or broken one is made again.
+    pub(crate) fn build_tree(&self, dir: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
+        if !is_full_hash(commit) {
+            return Err(GitRefusal::GitFailed {
+                command: "worktree".into(),
+                reason: format!("{commit} is not a full commit hash"),
+            });
+        }
+        // A tree of this checkout only: one left by another clone (the
+        // configured checkout was moved or cloned again) shares nothing with
+        // it and would never see the commits this one fetches.
+        let ours = dir.join(".git").is_file()
+            && Checkout::open(dir)
+                .ok()
+                .zip(self.common_dir().ok())
+                .is_some_and(|(tree, mine)| tree.common_dir().ok() == Some(mine));
+        if !ours {
+            self.new_build_tree(dir, commit)?;
+        }
+        match self.set_build_tree(dir, commit) {
+            Ok(tree) => Ok(tree),
+            // Broken in some other way: made again, once.
+            Err(_) if ours => {
+                self.new_build_tree(dir, commit)?;
+                self.set_build_tree(dir, commit)
+            }
+            Err(refusal) => Err(refusal),
+        }
+    }
+
+    fn new_build_tree(&self, dir: &Path, commit: &str) -> Result<(), GitRefusal> {
+        if dir.exists() {
+            std::fs::remove_dir_all(dir).map_err(|e| GitRefusal::GitFailed {
+                command: "worktree".into(),
+                reason: format!("remove {}: {e}", dir.display()),
+            })?;
+        }
+        // Forget a registration whose folder is gone.
+        self.git(&["worktree", "prune"], LOCAL_TIMEOUT)
+            .map_err(|e| e.refusal("worktree prune"))?;
+        let path = dir.to_string_lossy();
+        self.git(
+            &["worktree", "add", "--detach", "--force", &path, commit],
+            CHECKOUT_TIMEOUT,
+        )
+        .map_err(|e| e.refusal("worktree add"))?;
+        Ok(())
+    }
+
+    fn set_build_tree(&self, dir: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
+        let tree = Checkout::open(dir)?;
+        tree.git(
+            &["checkout", "--detach", "--force", commit],
+            CHECKOUT_TIMEOUT,
+        )
+        .map_err(|e| e.refusal("checkout"))?;
+        tree.git(&["clean", "-fdq"], CHECKOUT_TIMEOUT)
+            .map_err(|e| e.refusal("clean"))?;
+        tree.at_clean(commit)?;
+        Ok(tree)
+    }
+
+    /// The repository's shared `.git` (the same for every worktree of it),
+    /// resolved.
+    fn common_dir(&self) -> Result<PathBuf, GitRefusal> {
+        let out = self
+            .git(&["rev-parse", "--git-common-dir"], LOCAL_TIMEOUT)
+            .map_err(|e| e.refusal("rev-parse"))?;
+        let dir = self.repo.join(out.trim());
+        std::fs::canonicalize(&dir).map_err(|e| GitRefusal::GitFailed {
+            command: "rev-parse".into(),
+            reason: format!("resolve {}: {e}", dir.display()),
+        })
+    }
+
+    /// Refuse unless this tree is at `commit` with no tracked file changed.
+    pub(crate) fn at_clean(&self, commit: &str) -> Result<(), GitRefusal> {
+        let head = self.head()?;
+        let dirty = self.dirty()?;
+        if head == commit && dirty.is_none() {
+            return Ok(());
+        }
+        Err(GitRefusal::GitFailed {
+            command: "build tree".into(),
+            reason: match dirty {
+                Some(files) => format!("{} has changes: {files}", self.repo.display()),
+                None => format!("{} moved to {head}", self.repo.display()),
+            },
+        })
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.repo
+    }
+
     fn git(&self, args: &[&str], timeout: Duration) -> Result<String, GitRun> {
         let mut command = Command::new("git");
         command
@@ -661,6 +762,41 @@ pub(crate) mod tests {
             checkout,
             other,
         }
+    }
+
+    #[test]
+    fn a_build_tree_left_by_another_clone_is_made_again_from_this_one() {
+        let r = repos();
+        // An old clone (the checkout before it was cloned again) left the
+        // build tree; it never sees what the new checkout fetches.
+        let old = r._root.path().join("old-clone");
+        let origin = r._root.path().join("origin.git");
+        sh(
+            r._root.path(),
+            &[
+                "clone",
+                "-q",
+                origin.to_str().expect("utf8"),
+                old.to_str().expect("utf8"),
+            ],
+        );
+        let tree = r._root.path().join("build");
+        let head = sh(&old, &["rev-parse", "HEAD"]);
+        Checkout::open(&old)
+            .expect("old")
+            .build_tree(&tree, &head)
+            .expect("old tree");
+        let tip = push_upstream(&r, &["New"]);
+        let checkout = Checkout::open(&r.checkout).expect("checkout");
+        let tracking = checkout.tracking(None).expect("tracking");
+        checkout.fetch(&tracking).expect("fetch");
+        let built = checkout.build_tree(&tree, &tip).expect("made again");
+        assert_eq!(built.head().expect("head"), tip);
+        assert_eq!(
+            built.common_dir().expect("common"),
+            checkout.common_dir().expect("common"),
+            "a tree of this checkout now"
+        );
     }
 
     pub(crate) fn push_upstream(r: &Repos, subjects: &[&str]) -> String {

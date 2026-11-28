@@ -5,9 +5,9 @@
 use std::time::Duration;
 
 use ironclaw_product_contracts::self_update::{
-    OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH, OPERATOR_UPDATE_DOWNLOAD_PATH,
-    OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH,
-    UpdateErrorCode, UpdateStatus,
+    INSTALL_EXPECT_PARAM, OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH,
+    OPERATOR_UPDATE_DOWNLOAD_PATH, OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH,
+    OPERATOR_UPDATE_PATH, UpdateCommit, UpdateErrorCode, UpdateStatus,
 };
 use reqwest::Method;
 use serde::Deserialize;
@@ -69,7 +69,8 @@ fn classify(status: u16, text: &str) -> UpdateCallError {
         (_, Some(c))
             if c == UpdateErrorCode::CheckFailed.as_str()
                 || c == UpdateErrorCode::NoCheckout.as_str()
-                || c == UpdateErrorCode::NothingStaged.as_str() =>
+                || c == UpdateErrorCode::NothingStaged.as_str()
+                || c == UpdateErrorCode::StagedChanged.as_str() =>
         {
             UpdateCallError::Refused(message)
         }
@@ -141,9 +142,20 @@ impl Client {
 
     /// `POST /api/operator/update/install`: install the downloaded build
     /// and restart (`202`).
-    pub async fn install_update(&self) -> Result<UpdateStatus, UpdateCallError> {
-        self.update_call(Method::POST, OPERATOR_UPDATE_INSTALL_PATH, CALL_TIMEOUT)
-            .await
+    /// `expect`: the staged commit the person confirmed; the backend
+    /// refuses to install another (`staged_changed`).
+    pub async fn install_update(
+        &self,
+        expect: Option<&UpdateCommit>,
+    ) -> Result<UpdateStatus, UpdateCallError> {
+        let path = match expect {
+            Some(commit) => format!(
+                "{OPERATOR_UPDATE_INSTALL_PATH}?{INSTALL_EXPECT_PARAM}={}",
+                commit.as_str()
+            ),
+            None => OPERATOR_UPDATE_INSTALL_PATH.to_string(),
+        };
+        self.update_call(Method::POST, &path, CALL_TIMEOUT).await
     }
 
     /// `POST /api/operator/update`: start the update (`202`).
@@ -182,10 +194,19 @@ mod tests {
         c.enable_update().await.unwrap();
         c.disable_update().await.unwrap();
         c.download_update().await.unwrap();
-        c.install_update().await.unwrap();
+        c.install_update(None).await.unwrap();
+        let tip = UpdateCommit::new("b".repeat(40)).unwrap();
+        c.install_update(Some(&tip)).await.unwrap();
         let seen = seen.lock().unwrap();
         assert_eq!(seen[5].line, "POST /api/operator/update/download HTTP/1.1");
         assert_eq!(seen[6].line, "POST /api/operator/update/install HTTP/1.1");
+        assert_eq!(
+            seen[7].line,
+            format!(
+                "POST /api/operator/update/install?expect={} HTTP/1.1",
+                "b".repeat(40)
+            )
+        );
         assert_eq!(seen[4].line, "POST /api/operator/update/disable HTTP/1.1");
         assert_eq!(seen[0].line, "GET /api/operator/update HTTP/1.1");
         assert_eq!(seen[1].line, "POST /api/operator/update/check HTTP/1.1");

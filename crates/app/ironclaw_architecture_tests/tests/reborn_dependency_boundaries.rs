@@ -1819,7 +1819,12 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // lines: `busy` and `last_error` on the plugin
         // status, so install/remove run in the background and the app reads
         // their outcome instead of waiting on one long request.
-        ("ironclaw_product_contracts", 18_150),
+        // 18_150 -> 18_196 (2026-11-28, update hardening): +46 lines in
+        // `self_update.rs`: `UpdateRun::id` (a client follows its own job),
+        // the validated `UpdateCommit` the install's `expect` query carries,
+        // and the `staged_changed` / `invalid_expect` error codes. Wire only;
+        // no behavior.
+        ("ironclaw_product_contracts", 18_196),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

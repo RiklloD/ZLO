@@ -22,10 +22,10 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use chrono::{TimeZone, Utc};
 use ironclaw_host_api::ids::{AgentId, ProjectId, TenantId, UserId};
 use ironclaw_product_contracts::self_update::{
-    BuildInfo, OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH,
+    BuildInfo, INSTALL_EXPECT_PARAM, OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH,
     OPERATOR_UPDATE_DOWNLOAD_PATH, OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH,
-    OPERATOR_UPDATE_PATH, StagedUpdate, UpdateJob, UpdateMethod, UpdateRun, UpdateRunState,
-    UpdateStatus,
+    OPERATOR_UPDATE_PATH, StagedUpdate, UpdateCommit, UpdateJob, UpdateMethod, UpdateRun,
+    UpdateRunState, UpdateStatus,
 };
 use ironclaw_webui::{
     SelfUpdateError, SelfUpdateService, WebuiAuthentication, WebuiAuthenticator, WebuiServeConfig,
@@ -38,6 +38,8 @@ use tower::ServiceExt;
 mod harness;
 use harness::{AGENT, PROJECT, StubServices, TENANT};
 
+/// The fake's staged commit.
+const STAGED: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const OPERATOR: &str = "operator-token-0123456789";
 const MEMBER: &str = "member-token-0123456789";
 
@@ -137,7 +139,7 @@ impl FakeUpdates {
             available: None,
             last_run,
             staged: (*self.staged.lock().expect("lock")).then(|| StagedUpdate {
-                commit: "bbbb".into(),
+                commit: STAGED.into(),
                 staged_at: Utc.with_ymd_and_hms(2026, 11, 8, 20, 0, 0).unwrap(),
             }),
         }
@@ -171,10 +173,13 @@ impl SelfUpdateService for FakeUpdates {
         self.run(UpdateJob::Download)
     }
 
-    async fn install(&self) -> Result<UpdateStatus, SelfUpdateError> {
+    async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError> {
         self.calls.lock().expect("lock").push("install");
         if !*self.staged.lock().expect("lock") {
             return Err(SelfUpdateError::NothingStaged);
+        }
+        if expect.is_some_and(|e| e.as_str() != STAGED) {
+            return Err(SelfUpdateError::StagedChanged);
         }
         self.run(UpdateJob::Install)
     }
@@ -343,8 +348,42 @@ async fn download_answers_202_and_install_needs_a_downloaded_build() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["last_run"]["job"], "install");
-    assert_eq!(body["staged"]["commit"], "bbbb");
-    assert_eq!(service.calls(), vec!["install", "download", "install"]);
+    assert_eq!(body["staged"]["commit"], STAGED);
+
+    // The confirmed commit rides the query: another one is refused, a
+    // malformed one never reaches the port.
+    *service.running.lock().expect("lock") = false;
+    let install =
+        |expect: &str| format!("{OPERATOR_UPDATE_INSTALL_PATH}?{INSTALL_EXPECT_PARAM}={expect}");
+    let (status, body) = send(
+        &app,
+        request(
+            Method::POST,
+            &install(&"c".repeat(40)),
+            Some(OPERATOR),
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "staged_changed");
+    let (status, body) = send(
+        &app,
+        request(Method::POST, &install("..%2Fetc"), Some(OPERATOR), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_expect");
+    let (status, body) = send(
+        &app,
+        request(Method::POST, &install(STAGED), Some(OPERATOR), None),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        service.calls(),
+        vec!["install", "download", "install", "install", "install"]
+    );
 }
 
 #[tokio::test]

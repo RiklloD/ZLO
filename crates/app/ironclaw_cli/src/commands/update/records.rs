@@ -84,6 +84,11 @@ impl UpdatePaths {
         self.dir.join("staged.json")
     }
 
+    /// The worktree update jobs build in (`git::Checkout::build_tree`).
+    pub(crate) fn build_dir(&self) -> PathBuf {
+        self.dir.join("build")
+    }
+
     /// The folder a download job leaves its build in.
     pub(crate) fn staged_dir(&self) -> PathBuf {
         self.dir.join("staged")
@@ -94,6 +99,9 @@ impl UpdatePaths {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RunRecord {
     pub state: UpdateRunState,
+    /// From the reservation to the outcome (absent from older records).
+    #[serde(default)]
+    pub id: Option<String>,
     /// Absent from records older jobs wrote: those were full updates.
     #[serde(default)]
     pub job: UpdateJob,
@@ -106,6 +114,7 @@ impl RunRecord {
     pub(crate) fn running(message: &str) -> Self {
         Self {
             state: UpdateRunState::Running,
+            id: Some(uuid::Uuid::new_v4().to_string()),
             job: UpdateJob::Update,
             started_at: Some(Utc::now()),
             finished_at: None,
@@ -270,14 +279,31 @@ pub(crate) fn try_lock(paths: &UpdatePaths) -> anyhow::Result<Option<UpdateLock>
         .write(true)
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(UpdateLock { _file: file })),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(e).with_context(|| format!("lock {}", path.display()))
+    // A lock just released can read as held for a moment: a process this
+    // one forks (`git` in a process group of its own, any child of the
+    // backend) shares every open file until it execs, and the OS lock
+    // belongs to the open file, so it lasts until that child's exec closes
+    // it. A few short retries ride that out; a job holds the lock for
+    // minutes, so "held" after them is real.
+    let mut tries = 0;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(UpdateLock { _file: file })),
+            Err(std::fs::TryLockError::WouldBlock) if tries < LOCK_RETRIES => {
+                tries += 1;
+                std::thread::sleep(LOCK_RETRY_EVERY);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("lock {}", path.display()));
+            }
         }
     }
 }
+
+/// [`try_lock`]'s retries: up to ~120 ms in all.
+const LOCK_RETRIES: u32 = 6;
+const LOCK_RETRY_EVERY: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// How long a starting job waits for the lock: a status probe
 /// ([`is_locked`]) holds it for an instant, a running job for minutes.
@@ -327,15 +353,30 @@ pub(crate) fn reserve(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Res
 /// The message of a reserved, not yet started job.
 pub(crate) const STARTING: &str = "Starting the update";
 
+/// The id a starting job carries on: the reservation's, when `run.json`
+/// still holds a fresh reservation of `job` (the job a client was answered
+/// for), else none (a job nobody reserved, such as the CLI's own run).
+pub(crate) fn reserved_id(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Option<String>> {
+    Ok(read_run(paths)?
+        .filter(|run| {
+            run.job == job
+                && run.message.as_deref() == Some(STARTING)
+                && run.just_started(Utc::now())
+        })
+        .and_then(|run| run.id))
+}
+
 /// Mark a reservation whose job could not be started as failed.
 pub(crate) fn reservation_failed(paths: &UpdatePaths, message: &str) -> anyhow::Result<()> {
-    let job = read_run(paths)?.map(|run| run.job).unwrap_or_default();
-    write_run(
-        paths,
-        &RunRecord::running(STARTING)
-            .for_job(job)
-            .finish(UpdateRunState::Failed, message.to_string()),
-    )
+    // The reservation's job and id carry on: a client follows that id.
+    let reserved = read_run(paths)?;
+    let mut failed = RunRecord::running(STARTING)
+        .for_job(reserved.as_ref().map(|run| run.job).unwrap_or_default())
+        .finish(UpdateRunState::Failed, message.to_string());
+    if let Some(id) = reserved.and_then(|run| run.id) {
+        failed.id = Some(id);
+    }
+    write_run(paths, &failed)
 }
 
 /// Whether a job holds the lock right now (probes and releases at once).
@@ -404,6 +445,7 @@ pub(crate) fn last_run(
     };
     let mut run = UpdateRun {
         state: record.state,
+        id: record.id.clone(),
         job: record.job,
         started_at: record.started_at,
         finished_at: record.finished_at,
@@ -482,8 +524,11 @@ mod tests {
             reserve(&paths, UpdateJob::Download).expect("reserve"),
             Reservation::Reserved
         );
+        let reserved_id = read_run(&paths).expect("read").and_then(|run| run.id);
         reservation_failed(&paths, "did not start").expect("fail");
         let run = last_run(&paths, false, Utc::now()).expect("view");
+        assert!(reserved_id.is_some());
+        assert_eq!(run.id, reserved_id, "the failure is the reserved job's");
         assert_eq!(
             (run.job, run.state),
             (UpdateJob::Download, UpdateRunState::Failed)
@@ -493,6 +538,22 @@ mod tests {
         )
         .expect("old record");
         assert_eq!(old.job, UpdateJob::Update);
+    }
+
+    #[test]
+    fn a_lock_released_a_moment_later_is_taken_not_reported_held() {
+        // The window a forked child leaves: the lock is still held for a
+        // moment after its owner let go.
+        let home = tempfile::tempdir().expect("tempdir");
+        let paths = UpdatePaths::new(home.path());
+        let held = try_lock(&paths).expect("lock").expect("free");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(held);
+        });
+        let taken = try_lock(&paths).expect("lock");
+        release.join().expect("thread");
+        assert!(taken.is_some(), "a lock freed 40 ms later is free");
     }
 
     #[test]

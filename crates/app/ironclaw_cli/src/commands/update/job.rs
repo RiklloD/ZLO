@@ -36,13 +36,15 @@ use std::process::{Command, Stdio};
 
 use anyhow::Context as _;
 use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings};
-use ironclaw_product_contracts::self_update::{UpdateJob, UpdateRunState};
+use ironclaw_product_contracts::self_update::{UpdateCommit, UpdateJob, UpdateRunState};
 
 use super::git::{Checkout, Scope};
 use super::records::{self, RunRecord, StagedRecord, UpdatePaths};
 
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
 const BUILT_BINARY: &str = "target/release/zlo";
+/// The script that builds ZLO.app.
+const BUNDLE_SCRIPT: &str = "tools/ironclaw_rune/bundle.sh";
 /// Where `bundle.sh --no-install` leaves the app.
 const BUILT_APP: &str = "tools/ironclaw_rune/target/ZLO.app";
 /// The scripts that swap a built ZLO.app in (quit, replace, reopen), as
@@ -81,10 +83,7 @@ pub(crate) enum InstallKind {
     /// `tools/ironclaw_rune/bundle.sh`, which installs over `app` (wherever
     /// that bundle lives, `ZLO_INSTALL_DEST`) and reopens it; ZLO then
     /// starts its new backend.
-    Zlo {
-        bundle_script: PathBuf,
-        app: PathBuf,
-    },
+    Zlo { app: PathBuf },
     /// A plain `zlo` binary (or a pre-ZLO `ironclaw` one): `cargo build
     /// --release -p ironclaw` (the package keeps that name; its binary is
     /// `zlo`), then the file at `target` is replaced atomically.
@@ -115,7 +114,7 @@ impl InstallKind {
         }
     }
 
-    pub(crate) fn detect(install_path: &Path, repo: &Path) -> Self {
+    pub(crate) fn detect(install_path: &Path) -> Self {
         // `scope_of` checked the shape `<app>/Contents/MacOS/zlo-backend`.
         let app = install_path
             .parent()
@@ -124,7 +123,6 @@ impl InstallKind {
             .filter(|_| Self::scope_of(install_path) == Scope::App);
         if let Some(app) = app {
             Self::Zlo {
-                bundle_script: repo.join("tools/ironclaw_rune/bundle.sh"),
                 app: app.to_path_buf(),
             }
         } else {
@@ -176,6 +174,8 @@ pub(crate) trait UpdateHost {
 /// Everything one job needs, all from local config and the process itself.
 pub(crate) struct JobInput<'a> {
     pub job: UpdateJob,
+    /// An install's confirmed staged commit: any other is refused.
+    pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
     pub settings: &'a SourceUpdateSettings,
     /// The commit the running build came from, when known.
@@ -215,6 +215,10 @@ pub(crate) fn run_locked(
         UpdateJob::Update | UpdateJob::Download => "Fetching the source",
     };
     let mut record = RunRecord::running(first).for_job(input.job);
+    // The reservation's id carries on, so a client follows this job.
+    if let Some(id) = records::reserved_id(input.paths, input.job)? {
+        record.id = Some(id);
+    }
     let mut step = |record: &mut RunRecord, message: &str, log: &mut std::fs::File| {
         record.message = Some(message.to_string());
         if let Err(error) = writeln!(log, "== {message}") {
@@ -319,7 +323,9 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
 
 /// Build `head` into a fresh staging folder and record it there. The old
 /// staged build (if any) is forgotten first, so a failed build never leaves
-/// a record naming a half-built folder.
+/// a record naming a half-built folder. The build runs in the build
+/// worktree (`UpdatePaths::build_dir`), so the record's commit is exactly
+/// what was built.
 fn stage(
     input: &JobInput<'_>,
     host: &dyn UpdateHost,
@@ -329,20 +335,14 @@ fn stage(
     records::clear_staged(input.paths)?;
     let staging = input.paths.staged_dir();
     std::fs::create_dir_all(&staging).with_context(|| format!("create {}", staging.display()))?;
-    host.build_staged(&input.install, &input.settings.repo, &staging, log)?;
-    // The checkout must still be at `head`: the build read it, and the
-    // record names it. A checkout moved under the build (by hand) would
-    // stage one commit's build under another's name.
-    let built = Checkout::open(&input.settings.repo)
-        .and_then(|c| c.head())
+    // Built from a worktree of its own pinned to `head`, never from the
+    // checkout: edits there (during the build or not) cannot reach it.
+    let tree = Checkout::open(&input.settings.repo)
+        .and_then(|c| c.build_tree(&input.paths.build_dir(), head))
         .map_err(anyhow::Error::new)?;
-    if built != head {
-        anyhow::bail!(
-            "the checkout moved to {} while {} was building; try again",
-            short(&built),
-            short(head)
-        );
-    }
+    host.build_staged(&input.install, tree.path(), &staging, log)?;
+    // Still exactly `head` after the build, or it is not that build.
+    tree.at_clean(head).map_err(anyhow::Error::new)?;
     records::write_staged(
         input.paths,
         &StagedRecord {
@@ -373,7 +373,17 @@ fn install(
             short(&downloaded.commit)
         );
     };
+    let confirmed = input.expect.as_ref().map(|c| short(c.as_str()).to_string());
     let short = short(&staged.commit).to_string();
+    // The person confirmed one build; another client may have replaced it
+    // since. Checked here, under the lock, right before the swap.
+    if let (Some(expect), Some(confirmed)) = (&input.expect, &confirmed)
+        && expect.as_str() != staged.commit
+    {
+        anyhow::bail!(
+            "The downloaded update changed to {short} after {confirmed} was confirmed; nothing was installed."
+        );
+    }
     step(record, &format!("Installing {short}; restarting"), log)?;
     host.install_staged(&input.install, &input.paths.staged_dir(), log)
         .map_err(|e| anyhow::anyhow!("Installing {short} failed: {e:#}. See the log."))?;
@@ -409,6 +419,7 @@ pub(crate) struct DetachedCommand {
 
 pub(crate) fn detached_command(
     job: UpdateJob,
+    expect: Option<&UpdateCommit>,
     updater: &Path,
     install_path: &Path,
     reborn_home: &Path,
@@ -431,6 +442,9 @@ pub(crate) fn detached_command(
     // A full update keeps the command line older updaters understand.
     if let Some(kind) = job_flag(job) {
         job_args.extend(["--job".into(), kind.into()]);
+    }
+    if let Some(expect) = expect {
+        job_args.extend(["--expect".into(), expect.as_str().into()]);
     }
     if under_systemd {
         // A unit of its own, so restarting the backend's unit (whose
@@ -470,19 +484,99 @@ pub(crate) fn job_flag(job: UpdateJob) -> Option<&'static str> {
     }
 }
 
-/// Copy `exe` to the updater path (atomically) and start the job detached.
-pub(crate) fn spawn_detached(
-    job: UpdateJob,
+/// Keep this process's own binary for the jobs it starts, taken while the
+/// installed file still is the running one: a hard link (free, and it keeps
+/// that file even after an install replaces the installed one, as every
+/// install here swaps in a new file), else a copy. Copying the installed
+/// path at spawn time instead would hand a job whatever is installed then
+/// (after a rollback, an older updater that does not know `--job`).
+/// Earlier backends' kept binaries are removed.
+pub(crate) fn keep_updater(paths: &UpdatePaths, exe: &Path) -> anyhow::Result<PathBuf> {
+    paths.ensure_dir()?;
+    let exe = std::fs::canonicalize(exe).with_context(|| format!("resolve {}", exe.display()))?;
+    let name = format!("{KEPT_UPDATER_PREFIX}{}", std::process::id());
+    let kept = paths.dir().join(&name);
+    for entry in
+        std::fs::read_dir(paths.dir()).with_context(|| format!("read {}", paths.dir().display()))?
+    {
+        let entry = entry?;
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else { continue };
+        // Another backend on this home that still runs keeps its own; one
+        // whose backend is gone goes (a job still running from it keeps
+        // running: unlinking a running binary leaves its process alone).
+        let Some(pid) = file
+            .strip_prefix(KEPT_UPDATER_PREFIX)
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != std::process::id() && !process_alive(pid) {
+            std::fs::remove_file(entry.path())
+                .with_context(|| format!("remove {}", entry.path().display()))?;
+        }
+    }
+    if let Err(error) = std::fs::hard_link(&exe, &kept) {
+        tracing::debug!(%error, "update: no hard link for the kept updater; copying");
+        copy_executable(&exe, &kept)?;
+    }
+    Ok(kept)
+}
+
+const KEPT_UPDATER_PREFIX: &str = "zlo-updater-";
+
+/// Whether process `pid` exists (signal 0 checks without sending one).
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: `kill` takes plain integers; signal 0 delivers nothing.
+    let sent = unsafe { libc::kill(pid, 0) };
+    // EPERM: it exists, owned by someone else.
+    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(not(unix))]
+fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+/// The binary a job runs, and whether it is this process's own
+/// ([`keep_updater`]): `kept` when it is there, else a fresh copy of `exe`
+/// at the updater path (whatever is installed now, perhaps older).
+pub(crate) fn updater_for(
     paths: &UpdatePaths,
     exe: &Path,
-    reborn_home: &Path,
-) -> anyhow::Result<()> {
+    kept: Option<&Path>,
+) -> anyhow::Result<(PathBuf, bool)> {
     paths.ensure_dir()?;
+    if let Some(kept) = kept.filter(|kept| kept.is_file()) {
+        return Ok((kept.to_path_buf(), true));
+    }
     let updater = paths.updater_binary();
     copy_executable(exe, &updater)?;
+    Ok((updater, false))
+}
+
+/// Start the job detached, from [`updater_for`].
+pub(crate) fn spawn_detached(
+    job: UpdateJob,
+    expect: Option<&UpdateCommit>,
+    paths: &UpdatePaths,
+    exe: &Path,
+    kept: Option<&Path>,
+    reborn_home: &Path,
+) -> anyhow::Result<()> {
+    let (updater, own) = updater_for(paths, exe, kept)?;
+    // `--expect` is newer than some updaters: only this process's own
+    // binary surely knows it. Without it the job still installs only what
+    // the route checked a moment ago.
+    let expect = expect.filter(|_| own);
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
         job,
+        expect,
         &updater,
         exe,
         reborn_home,
@@ -653,9 +747,10 @@ impl UpdateHost for SystemUpdateHost {
         log: &std::fs::File,
     ) -> anyhow::Result<()> {
         match kind {
-            InstallKind::Zlo { bundle_script, app } => {
+            InstallKind::Zlo { app } => {
+                let bundle_script = repo.join(BUNDLE_SCRIPT);
                 if !bundle_script.is_file() {
-                    anyhow::bail!("{} is missing from the checkout", bundle_script.display());
+                    anyhow::bail!("{} is missing from the source", bundle_script.display());
                 }
                 // An earlier build's app must never pass for this one.
                 let built = repo.join(BUILT_APP);
@@ -743,755 +838,5 @@ impl UpdateHost for SystemUpdateHost {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-
-    use super::super::git::tests::{commit, push_upstream, repos};
-    use super::*;
-
-    #[derive(Default)]
-    struct RecordingHost {
-        builds: RefCell<Vec<InstallKind>>,
-        /// What each install found in the staging folder.
-        installs: RefCell<Vec<Vec<u8>>>,
-        fail_build: bool,
-        restarted: Option<Restarted>,
-    }
-
-    impl UpdateHost for RecordingHost {
-        fn build_staged(
-            &self,
-            kind: &InstallKind,
-            _repo: &Path,
-            staging: &Path,
-            log: &std::fs::File,
-        ) -> anyhow::Result<()> {
-            self.builds.borrow_mut().push(kind.clone());
-            writeln!(&*log, "Finished `release` profile")?;
-            if self.fail_build {
-                anyhow::bail!("cargo build exited with exit status: 101");
-            }
-            let n = self.builds.borrow().len();
-            std::fs::write(staging.join("zlo"), format!("build {n}"))?;
-            Ok(())
-        }
-
-        fn install_staged(
-            &self,
-            _kind: &InstallKind,
-            staging: &Path,
-            _log: &std::fs::File,
-        ) -> anyhow::Result<()> {
-            self.installs
-                .borrow_mut()
-                .push(std::fs::read(staging.join("zlo"))?);
-            Ok(())
-        }
-
-        fn restart(&self, _kind: &InstallKind) -> anyhow::Result<Restarted> {
-            Ok(self.restarted.unwrap_or(Restarted::No))
-        }
-    }
-
-    fn binary() -> InstallKind {
-        InstallKind::Binary {
-            target: PathBuf::from("/opt/ironclaw/bin/ironclaw"),
-        }
-    }
-
-    #[test]
-    fn install_kind_follows_the_backend_path() {
-        let repo = Path::new("/src/ironclaw");
-        assert_eq!(
-            InstallKind::detect(
-                Path::new("/Users/me/Applications/ZLO.app/Contents/MacOS/zlo-backend"),
-                repo
-            ),
-            InstallKind::Zlo {
-                bundle_script: PathBuf::from("/src/ironclaw/tools/ironclaw_rune/bundle.sh"),
-                app: PathBuf::from("/Users/me/Applications/ZLO.app"),
-            }
-        );
-        for plain in [
-            "/Users/me/.ironclaw/bin/ironclaw",
-            "/Users/me/zlo-backend",
-            "/Users/me/ZLO.app/Contents/MacOS/zlo",
-        ] {
-            assert_eq!(
-                InstallKind::detect(Path::new(plain), repo),
-                InstallKind::Binary {
-                    target: PathBuf::from(plain)
-                },
-                "{plain}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_moved_or_ad_hoc_signed_app_is_rebuilt_where_it_is_and_the_same_way() {
-        let moved = Path::new("/Volumes/Work/Apps/ZLO.app/Contents/MacOS/zlo-backend");
-        let InstallKind::Zlo { app, .. } = InstallKind::detect(moved, Path::new("/src")) else {
-            panic!("a bundle backend is a ZLO install");
-        };
-        assert_eq!(app, Path::new("/Volumes/Work/Apps/ZLO.app"));
-        assert_eq!(
-            bundle_env(&app, false),
-            vec![(
-                "ZLO_INSTALL_DEST",
-                OsString::from("/Volumes/Work/Apps/ZLO.app")
-            )]
-        );
-        assert!(bundle_env(&app, true).contains(&("ZLO_ALLOW_ADHOC", OsString::from("1"))));
-
-        let adhoc = "Executable=/x/ZLO.app/Contents/MacOS/zlo\nCodeDirectory v=20400 size=1 flags=0x2(adhoc) hashes=1+7 location=embedded\nSignature=adhoc\nTeamIdentifier=not set\n";
-        assert!(is_adhoc_signature(adhoc));
-        let developer = "Executable=/x/ZLO.app/Contents/MacOS/zlo\nCodeDirectory v=20500 size=1 flags=0x0(none) hashes=1+7 location=embedded\nAuthority=Apple Development: Someone (ABCDE12345)\nTeamIdentifier=ABCDE12345\n";
-        assert!(!is_adhoc_signature(developer));
-        assert!(!is_adhoc_signature(
-            "/x/ZLO.app: code object is not signed at all"
-        ));
-    }
-
-    #[test]
-    fn a_standalone_binary_is_replaced_at_its_own_path_and_a_symlink_is_refused() {
-        let dir = tempfile::tempdir().expect("dir");
-        let real = dir.path().join("zlo");
-        std::fs::write(&real, b"bin").expect("binary");
-        let link = dir.path().join("zlo-link");
-        std::os::unix::fs::symlink(&real, &link).expect("link");
-
-        // The path as started is kept for a standalone binary, never its
-        // resolved target; only a bundle backend resolves through the link.
-        assert_eq!(super::super::install_path_for(real.clone()), real);
-        assert_eq!(super::super::install_path_for(link.clone()), link);
-        assert!(refuse_symlinked_binary(&real).is_ok());
-        let refused = refuse_symlinked_binary(&link).expect_err("a symlink is refused");
-        assert!(refused.to_string().contains("is a symlink"), "{refused}");
-        // And the refusal comes before any build: nothing was run or replaced.
-        let log = tempfile::tempfile().expect("log");
-        let kind = InstallKind::Binary {
-            target: link.clone(),
-        };
-        let err = SystemUpdateHost
-            .build_staged(&kind, dir.path(), dir.path(), &log)
-            .expect_err("refused");
-        assert!(err.to_string().contains("is a symlink"), "{err}");
-        let staging = dir.path().join("staged");
-        std::fs::create_dir_all(&staging).expect("staging");
-        std::fs::write(staging.join("zlo"), b"new").expect("staged");
-        let err = SystemUpdateHost
-            .install_staged(&kind, &staging, &log)
-            .expect_err("refused");
-        assert!(err.to_string().contains("is a symlink"), "{err}");
-        assert!(
-            std::fs::symlink_metadata(&link)
-                .expect("link")
-                .file_type()
-                .is_symlink()
-        );
-
-        // A link into a ZLO.app resolves to the bundle, so update rebuilds the app.
-        let macos = dir.path().join("Apps/ZLO.app/Contents/MacOS");
-        std::fs::create_dir_all(&macos).expect("bundle");
-        std::fs::write(macos.join("zlo-backend"), b"bin").expect("backend");
-        let cli = dir.path().join("bin/zlo");
-        std::fs::create_dir_all(cli.parent().expect("bin")).expect("bin");
-        std::os::unix::fs::symlink(macos.join("zlo-backend"), &cli).expect("cli link");
-        let resolved = super::super::install_path_for(cli);
-        assert_eq!(
-            resolved,
-            std::fs::canonicalize(macos.join("zlo-backend")).expect("canonical")
-        );
-        assert_eq!(InstallKind::scope_of(&resolved), Scope::App);
-    }
-
-    #[test]
-    fn a_job_fast_forwards_builds_and_records_success() {
-        let r = repos();
-        let built = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        let tip = push_upstream(&r, &["New feature"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let host = RecordingHost {
-            restarted: Some(Restarted::Service),
-            ..Default::default()
-        };
-        let mut steps = Vec::new();
-        let record = run_job(
-            JobInput {
-                job: UpdateJob::Update,
-                paths: &paths,
-                settings: &settings,
-                running_commit: Some(&built),
-                install: binary(),
-            },
-            &host,
-            &mut |m| steps.push(m.to_string()),
-        )
-        .expect("runs")
-        .expect("not locked");
-        assert_eq!(record.state, UpdateRunState::Succeeded);
-        let message = record.message.clone().expect("message");
-        assert!(
-            message.contains(short(&tip)) && message.contains("restarted"),
-            "{message}"
-        );
-        assert_eq!(*host.builds.borrow(), vec![binary()]);
-        assert_eq!(*host.installs.borrow(), vec![b"build 1".to_vec()]);
-        assert_eq!(
-            records::read_staged(&paths).expect("staged"),
-            None,
-            "a full update leaves nothing staged"
-        );
-        assert_eq!(
-            super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]),
-            tip
-        );
-        assert_eq!(records::read_run(&paths).expect("read"), Some(record));
-        assert!(
-            records::log_tail(&paths)
-                .expect("tail")
-                .contains("Finished `release` profile")
-        );
-        assert!(steps.iter().any(|s| s.starts_with("Building")), "{steps:?}");
-    }
-
-    #[test]
-    fn a_download_builds_without_installing_and_install_swaps_it_in() {
-        let r = repos();
-        let built = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        let tip = push_upstream(&r, &["New feature"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let host = RecordingHost {
-            restarted: Some(Restarted::ByZlo),
-            ..Default::default()
-        };
-        let run = |job: UpdateJob| {
-            run_job(
-                JobInput {
-                    job,
-                    paths: &paths,
-                    settings: &settings,
-                    running_commit: Some(&built),
-                    install: binary(),
-                },
-                &host,
-                &mut |_| {},
-            )
-            .expect("runs")
-            .expect("not locked")
-        };
-
-        // Install before anything is downloaded: refused, nothing touched.
-        let early = run(UpdateJob::Install);
-        assert_eq!(early.state, UpdateRunState::Failed);
-        assert_eq!(early.job, UpdateJob::Install);
-        assert!(
-            early
-                .message
-                .expect("message")
-                .contains("Nothing is downloaded"),
-            "says why"
-        );
-        assert!(host.installs.borrow().is_empty());
-
-        // Download: built and staged, nothing installed or restarted.
-        let downloaded = run(UpdateJob::Download);
-        assert_eq!(downloaded.state, UpdateRunState::Succeeded);
-        assert_eq!(downloaded.job, UpdateJob::Download);
-        assert!(
-            downloaded
-                .message
-                .expect("message")
-                .contains("Restart to install"),
-        );
-        assert_eq!(host.builds.borrow().len(), 1);
-        assert!(host.installs.borrow().is_empty(), "nothing installed yet");
-        let staged = records::read_staged(&paths).expect("read").expect("staged");
-        assert_eq!(staged.commit, tip);
-
-        // A second download of the same commit builds nothing.
-        let again = run(UpdateJob::Download);
-        assert!(again.message.expect("message").contains("is downloaded"));
-        assert_eq!(host.builds.borrow().len(), 1, "not rebuilt");
-
-        // Install: the staged build goes in, then the restart.
-        let installed = run(UpdateJob::Install);
-        assert_eq!(installed.state, UpdateRunState::Succeeded);
-        assert_eq!(installed.job, UpdateJob::Install);
-        let message = installed.message.expect("message");
-        assert!(
-            message.contains(short(&tip)) && message.contains("ZLO reopened"),
-            "{message}"
-        );
-        assert_eq!(*host.installs.borrow(), vec![b"build 1".to_vec()]);
-        assert_eq!(host.builds.borrow().len(), 1, "install builds nothing");
-        assert_eq!(records::read_staged(&paths).expect("read"), None, "spent");
-    }
-
-    #[test]
-    fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
-        let r = repos();
-        let built = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        let tip = push_upstream(&r, &["New feature"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        fn download<'a>(
-            paths: &'a UpdatePaths,
-            settings: &'a SourceUpdateSettings,
-            running: &'a str,
-        ) -> JobInput<'a> {
-            JobInput {
-                job: UpdateJob::Download,
-                paths,
-                settings,
-                running_commit: Some(running),
-                install: binary(),
-            }
-        }
-        let input = |running| download(&paths, &settings, running);
-        // An older staged build is replaced, not kept, when the build fails.
-        std::fs::create_dir_all(paths.staged_dir()).expect("dir");
-        records::write_staged(
-            &paths,
-            &StagedRecord {
-                commit: "c".repeat(40),
-                staged_at: chrono::Utc::now(),
-                base: None,
-            },
-        )
-        .expect("old staged");
-        let failing = RecordingHost {
-            fail_build: true,
-            ..Default::default()
-        };
-        let failed = run_job(input(&built), &failing, &mut |_| {})
-            .expect("runs")
-            .expect("not locked");
-        assert_eq!(failed.state, UpdateRunState::Failed);
-        assert_eq!(records::read_staged(&paths).expect("read"), None);
-
-        // Staged, then the running build catches up (installed some other
-        // way): the next download drops the staged copy.
-        let host = RecordingHost::default();
-        run_job(input(&built), &host, &mut |_| {})
-            .expect("runs")
-            .expect("not locked");
-        assert!(records::read_staged(&paths).expect("read").is_some());
-        let caught_up = run_job(input(&tip), &host, &mut |_| {})
-            .expect("runs")
-            .expect("not locked");
-        assert!(
-            caught_up
-                .message
-                .expect("message")
-                .contains("Already up to date")
-        );
-        assert_eq!(records::read_staged(&paths).expect("read"), None);
-    }
-
-    #[test]
-    fn a_download_over_another_build_is_never_installed() {
-        let r = repos();
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        // Downloaded over A; then C got installed some other way.
-        std::fs::create_dir_all(paths.staged_dir()).expect("dir");
-        records::write_staged(
-            &paths,
-            &StagedRecord {
-                commit: "b".repeat(40),
-                staged_at: chrono::Utc::now(),
-                base: Some("a".repeat(40)),
-            },
-        )
-        .expect("staged");
-        let host = RecordingHost::default();
-        let running = "c".repeat(40);
-        let refused = run_job(
-            JobInput {
-                job: UpdateJob::Install,
-                paths: &paths,
-                settings: &settings,
-                running_commit: Some(&running),
-                install: binary(),
-            },
-            &host,
-            &mut |_| {},
-        )
-        .expect("runs")
-        .expect("not locked");
-        assert_eq!(refused.state, UpdateRunState::Failed);
-        assert!(
-            refused
-                .message
-                .expect("message")
-                .contains("no longer applies"),
-        );
-        assert!(host.installs.borrow().is_empty(), "nothing went backwards");
-        assert_eq!(records::read_staged(&paths).expect("read"), None, "spent");
-    }
-
-    #[test]
-    fn an_up_to_date_build_is_not_rebuilt() {
-        let r = repos();
-        let head = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let host = RecordingHost::default();
-        let record = run_job(
-            JobInput {
-                job: UpdateJob::Update,
-                paths: &paths,
-                settings: &settings,
-                running_commit: Some(&head),
-                install: binary(),
-            },
-            &host,
-            &mut |_| {},
-        )
-        .expect("runs")
-        .expect("not locked");
-        assert_eq!(record.state, UpdateRunState::Succeeded);
-        assert!(
-            record
-                .message
-                .expect("message")
-                .contains("Already up to date")
-        );
-        assert!(host.builds.borrow().is_empty());
-    }
-
-    #[test]
-    fn commits_that_change_nothing_here_are_pulled_but_not_built() {
-        let r = repos();
-        let built = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        std::fs::create_dir_all(r.other.join("tools/ironclaw_rune/app")).expect("dirs");
-        let tip = commit(
-            &r.other,
-            "tools/ironclaw_rune/app/main.rs",
-            "app\n",
-            "App only",
-        );
-        super::super::git::tests::sh(&r.other, &["push", "-q", "origin", "main"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let run = |install: InstallKind, host: &RecordingHost| {
-            run_job(
-                JobInput {
-                    job: UpdateJob::Update,
-                    paths: &paths,
-                    settings: &settings,
-                    running_commit: Some(&built),
-                    install,
-                },
-                host,
-                &mut |_| {},
-            )
-            .expect("runs")
-            .expect("not locked")
-        };
-
-        // A plain backend: the app's sources are not its own.
-        let host = RecordingHost::default();
-        let record = run(binary(), &host);
-        assert_eq!(record.state, UpdateRunState::Succeeded);
-        assert!(
-            record
-                .message
-                .expect("message")
-                .contains("nothing new for this computer")
-        );
-        assert!(
-            host.builds.borrow().is_empty(),
-            "nothing built or restarted"
-        );
-        assert_eq!(
-            super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]),
-            tip,
-            "the checkout still follows its branch"
-        );
-
-        // ZLO.app is built from them: it rebuilds.
-        let app = InstallKind::Zlo {
-            bundle_script: r.checkout.join("tools/ironclaw_rune/bundle.sh"),
-            app: PathBuf::from("/Users/me/Applications/ZLO.app"),
-        };
-        let host = RecordingHost::default();
-        let record = run(app.clone(), &host);
-        assert_eq!(record.state, UpdateRunState::Succeeded);
-        assert_eq!(*host.builds.borrow(), vec![app]);
-    }
-
-    #[test]
-    fn refusals_and_build_failures_are_recorded_as_failed() {
-        let r = repos();
-        push_upstream(&r, &["Upstream"]);
-        commit(&r.checkout, "mine.txt", "x", "Local");
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let host = RecordingHost::default();
-        let input = || JobInput {
-            job: UpdateJob::Update,
-            paths: &paths,
-            settings: &settings,
-            running_commit: None,
-            install: binary(),
-        };
-        let diverged = run_job(input(), &host, &mut |_| {})
-            .expect("runs")
-            .expect("not locked");
-        assert_eq!(diverged.state, UpdateRunState::Failed);
-        assert!(
-            diverged.message.expect("message").contains("fast-forward"),
-            "the diverged refusal is the message"
-        );
-        assert!(host.builds.borrow().is_empty(), "nothing built");
-
-        super::super::git::tests::sh(&r.checkout, &["reset", "-q", "--hard", "origin/main"]);
-        push_upstream(&r, &["More"]);
-        let failing = RecordingHost {
-            fail_build: true,
-            ..Default::default()
-        };
-        let failed = run_job(input(), &failing, &mut |_| {})
-            .expect("runs")
-            .expect("not locked");
-        assert_eq!(failed.state, UpdateRunState::Failed);
-        assert!(failed.message.expect("message").contains("See the log"));
-        assert!(
-            records::log_tail(&paths)
-                .expect("tail")
-                .contains("exit status: 101")
-        );
-    }
-
-    #[test]
-    fn a_status_probe_holding_the_lock_does_not_refuse_a_starting_job() {
-        let r = repos();
-        let head = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let probe = records::try_lock(&paths).expect("lock").expect("free");
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            drop(probe);
-        });
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let record = run_job(
-            JobInput {
-                job: UpdateJob::Update,
-                paths: &paths,
-                settings: &settings,
-                running_commit: Some(&head),
-                install: binary(),
-            },
-            &RecordingHost::default(),
-            &mut |_| {},
-        )
-        .expect("runs")
-        .expect("the job waited out the probe");
-        release.join().expect("probe thread");
-        assert_eq!(record.state, UpdateRunState::Succeeded);
-    }
-
-    #[test]
-    fn one_job_at_a_time() {
-        let r = repos();
-        let home = tempfile::tempdir().expect("home");
-        let paths = UpdatePaths::new(home.path());
-        let _held = records::try_lock(&paths).expect("lock").expect("free");
-        let settings = SourceUpdateSettings {
-            repo: r.checkout.clone(),
-            branch: None,
-        };
-        let host = RecordingHost::default();
-        let refused = run_job(
-            JobInput {
-                job: UpdateJob::Update,
-                paths: &paths,
-                settings: &settings,
-                running_commit: None,
-                install: binary(),
-            },
-            &host,
-            &mut |_| {},
-        )
-        .expect("runs");
-        assert_eq!(refused, Err(JobRefused::AlreadyRunning));
-        assert_eq!(
-            records::read_run(&paths).expect("read"),
-            None,
-            "nothing recorded"
-        );
-    }
-
-    #[test]
-    fn the_detached_command_carries_only_local_values() {
-        let spec = detached_command(
-            UpdateJob::Update,
-            Path::new("/home/me/.ironclaw/reborn/update/zlo-updater"),
-            Path::new("/home/me/.ironclaw/bin/ironclaw"),
-            Path::new("/home/me/.ironclaw/reborn"),
-            None,
-            false,
-        );
-        assert_eq!(
-            spec.program,
-            PathBuf::from("/home/me/.ironclaw/reborn/update/zlo-updater")
-        );
-        assert_eq!(
-            spec.args,
-            [
-                "update",
-                "--run-job",
-                "--install-path",
-                "/home/me/.ironclaw/bin/ironclaw"
-            ]
-            .map(OsString::from)
-        );
-        assert_eq!(
-            spec.env,
-            vec![(
-                REBORN_HOME_ENV.to_string(),
-                OsString::from("/home/me/.ironclaw/reborn")
-            )]
-        );
-
-        let download = detached_command(
-            UpdateJob::Download,
-            Path::new("/u/zlo-updater"),
-            Path::new("/u/ironclaw"),
-            Path::new("/u/home"),
-            None,
-            false,
-        );
-        assert_eq!(
-            &download.args[download.args.len() - 2..],
-            ["--job", "download"].map(OsString::from)
-        );
-        assert_eq!(job_flag(UpdateJob::Install), Some("install"));
-
-        let systemd = detached_command(
-            UpdateJob::Update,
-            Path::new("/u/zlo-updater"),
-            Path::new("/u/ironclaw"),
-            Path::new("/u/home"),
-            Some("local".into()),
-            true,
-        );
-        assert_eq!(systemd.program, PathBuf::from("systemd-run"));
-        let args: Vec<String> = systemd
-            .args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(&args[..3], ["--user", "--collect", "--quiet"]);
-        assert!(args[3].starts_with("--unit=zlo-update-"));
-        assert!(args.contains(&format!("--setenv={REBORN_HOME_ENV}=/u/home")));
-        assert!(args.contains(&format!("--setenv={REBORN_PROFILE_ENV}=local")));
-        assert_eq!(
-            &args[args.len() - 5..],
-            [
-                "/u/zlo-updater",
-                "update",
-                "--run-job",
-                "--install-path",
-                "/u/ironclaw"
-            ]
-        );
-    }
-
-    #[test]
-    fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
-        let running =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_rune/running.sh");
-        // An outer shell stands in for the updater; the inner one is the
-        // install script. Without the variable the walk climbs past the
-        // updater into whatever started it (the ZLO that must quit).
-        let walk = |updater_env: bool| {
-            let inner = format!(
-                ". '{}'; zlo_self_and_ancestors; echo; echo \"parent=$PPID\"",
-                running.display()
-            );
-            // `; true` keeps the outer shell alive (no exec into the
-            // inner one), as the updater stays alive under its script.
-            let outer = if updater_env {
-                format!("{UPDATER_PID_ENV}=$$ /bin/sh -c \"$0\"; true")
-            } else {
-                "/bin/sh -c \"$0\"; true".to_string()
-            };
-            let out = Command::new("/bin/sh")
-                .args(["-c", &outer, &inner])
-                .output()
-                .expect("sh");
-            String::from_utf8(out.stdout).expect("utf8")
-        };
-        let stopped = walk(true);
-        let mut lines = stopped.lines();
-        let pids: Vec<&str> = lines.next().expect("walk").split_whitespace().collect();
-        let updater = lines
-            .next()
-            .and_then(|l| l.strip_prefix("parent="))
-            .expect("parent");
-        assert_eq!(pids.len(), 2, "self and the updater only: {stopped}");
-        assert_eq!(pids[1], updater);
-        let climbed = walk(false);
-        let pids = climbed
-            .lines()
-            .next()
-            .expect("walk")
-            .split_whitespace()
-            .count();
-        assert!(pids > 2, "without it the walk climbs on: {climbed}");
-    }
-
-    #[test]
-    fn executables_are_replaced_atomically() {
-        let dir = tempfile::tempdir().expect("dir");
-        let src = dir.path().join("new");
-        let dest = dir.path().join("ironclaw");
-        std::fs::write(&src, b"new build").expect("src");
-        std::fs::write(&dest, b"old build").expect("dest");
-        copy_executable(&src, &dest).expect("copy");
-        assert_eq!(std::fs::read(&dest).expect("read"), b"new build");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&dest).expect("meta").permissions().mode();
-            assert_eq!(mode & 0o777, 0o755);
-        }
-    }
-}
+#[path = "job_tests.rs"]
+mod tests;

@@ -14,7 +14,9 @@
 //!   `202`, `409 update_running`.
 //! - `POST /api/operator/update/install` — start an install job: swap the
 //!   downloaded build in and restart; `202`, `409 nothing_staged` when
-//!   nothing is downloaded.
+//!   nothing is downloaded. `?expect=<commit>` names the staged commit the
+//!   person confirmed: another one answers `409 staged_changed`, a value
+//!   that is not a full commit hash `400 invalid_expect`.
 //! - `POST /api/operator/update/enable` — turn self-update on from the
 //!   checkout this backend was built from; `409 no_checkout` when there is
 //!   none.
@@ -22,13 +24,15 @@
 //! All of them are bearer-authenticated and operator-only, and none takes a
 //! body (`BodyLimitPolicy::NoBody`, so a body is refused before the
 //! handler): the repository, branch and build steps come only from the
-//! host's local `[update]` config, behind [`SelfUpdateService`]. The binary
+//! host's local `[update]` config, behind [`SelfUpdateService`]. The one
+//! request input is the install's `expect`, a validated [`UpdateCommit`] that is
+//! only ever compared with the staged commit. The binary
 //! implements the port; this module owns HTTP and the operator check.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use axum::extract::{Extension, State};
+use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -43,7 +47,7 @@ use ironclaw_host_api::ingress::{
 use ironclaw_host_ingress::ProtectedRouteMount;
 use ironclaw_product_contracts::self_update::{
     OPERATOR_UPDATE_CHECK_PATH, OPERATOR_UPDATE_DISABLE_PATH, OPERATOR_UPDATE_DOWNLOAD_PATH,
-    OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH,
+    OPERATOR_UPDATE_ENABLE_PATH, OPERATOR_UPDATE_INSTALL_PATH, OPERATOR_UPDATE_PATH, UpdateCommit,
     UpdateErrorCode, UpdateStatus,
 };
 use serde::Serialize;
@@ -84,6 +88,9 @@ pub enum SelfUpdateError {
     /// This build cannot download now and install later.
     #[error("this build updates in one go")]
     DownloadUnsupported,
+    /// The staged build is not the one the install named.
+    #[error("the downloaded update changed")]
+    StagedChanged,
     /// The update records or the job could not be read or started; the
     /// implementor logged the cause.
     #[error("self-update is unavailable")]
@@ -109,7 +116,7 @@ pub trait SelfUpdateService: Send + Sync {
     /// Start an install job for the downloaded build, detached like
     /// [`Self::start`]; [`SelfUpdateError::NothingStaged`] when nothing is
     /// downloaded.
-    async fn install(&self) -> Result<UpdateStatus, SelfUpdateError>;
+    async fn install(&self, expect: Option<UpdateCommit>) -> Result<UpdateStatus, SelfUpdateError>;
     /// Turn self-update on from the checkout this backend was built from
     /// (already on: a no-op) and answer the status.
     async fn enable(&self) -> Result<UpdateStatus, SelfUpdateError>;
@@ -169,6 +176,11 @@ fn service_error(error: SelfUpdateError) -> Response {
             StatusCode::CONFLICT,
             UpdateErrorCode::DownloadUnsupported.as_str(),
             "This build does not know its commit, so it updates in one go.".into(),
+        ),
+        SelfUpdateError::StagedChanged => error_response(
+            StatusCode::CONFLICT,
+            UpdateErrorCode::StagedChanged.as_str(),
+            "The downloaded update changed since it was confirmed; nothing was installed.".into(),
         ),
         SelfUpdateError::CheckFailed(message) => error_response(
             StatusCode::BAD_GATEWAY,
@@ -247,14 +259,35 @@ async fn download_update(
     }
 }
 
+/// The install route's query: the staged commit the person confirmed.
+#[derive(serde::Deserialize)]
+struct InstallQuery {
+    expect: Option<String>,
+}
+
 async fn install_update(
     State(service): State<Arc<dyn SelfUpdateService>>,
     capabilities: Option<Extension<WebUiV2Capabilities>>,
+    Query(query): Query<InstallQuery>,
 ) -> Response {
     if !is_operator(capabilities) {
         return operator_required();
     }
-    match service.install().await {
+    // Only a full commit hash, and only to compare with the staged one.
+    let expect = match query.expect {
+        None => None,
+        Some(raw) => match UpdateCommit::new(raw) {
+            Ok(commit) => Some(commit),
+            Err(why) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    UpdateErrorCode::InvalidExpect.as_str(),
+                    why,
+                );
+            }
+        },
+    };
+    match service.install(expect).await {
         Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
         Err(error) => service_error(error),
     }

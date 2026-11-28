@@ -43,7 +43,9 @@ use ironclaw_config::{
     RebornConfigFile, SourceUpdateSettings, UpdateMethodSetting, UpdateSection,
     write_update_section,
 };
-use ironclaw_product_contracts::self_update::{BuildInfo, UpdateJob, UpdateMethod, UpdateStatus};
+use ironclaw_product_contracts::self_update::{
+    BuildInfo, UpdateCommit, UpdateJob, UpdateMethod, UpdateStatus,
+};
 
 use crate::context::RebornCliContext;
 
@@ -100,6 +102,13 @@ pub(crate) struct UpdateCommand {
     /// What the detached job does (internal; default: the whole update).
     #[arg(long, hide = true, requires = "run_job", value_enum)]
     job: Option<JobArg>,
+    /// An install's confirmed staged commit (internal).
+    #[arg(long, hide = true, requires = "run_job", value_parser = parse_commit)]
+    expect: Option<UpdateCommit>,
+}
+
+fn parse_commit(raw: &str) -> Result<UpdateCommit, String> {
+    UpdateCommit::new(raw)
 }
 
 /// `--job` (`job::job_flag` writes it).
@@ -300,11 +309,12 @@ impl UpdateCommand {
                 records::reservation_failed(&paths, ENABLE_HINT)?;
                 anyhow::bail!("{ENABLE_HINT}");
             };
-            let install = job::InstallKind::detect(&install_path, &settings.repo);
+            let install = job::InstallKind::detect(&install_path);
             job::run_locked(
                 &lock,
                 job::JobInput {
                     job: self.job.map_or(UpdateJob::Update, UpdateJob::from),
+                    expect: self.expect.clone(),
                     paths: &paths,
                     settings: &settings,
                     running_commit: build.commit.as_deref(),
@@ -376,7 +386,7 @@ impl UpdateCommand {
                 exe.display()
             );
         }
-        let install = job::InstallKind::detect(&exe, &settings.repo);
+        let install = job::InstallKind::detect(&exe);
         if matches!(install, job::InstallKind::Zlo { .. }) {
             return self.hand_off(&paths, &exe, &home, &service);
         }
@@ -384,6 +394,7 @@ impl UpdateCommand {
         let outcome = job::run_job(
             job::JobInput {
                 job: UpdateJob::Update,
+                expect: self.expect.clone(),
                 paths: &paths,
                 settings: &settings,
                 running_commit: build.commit.as_deref(),
@@ -434,7 +445,7 @@ impl UpdateCommand {
         if records::reserve(paths, UpdateJob::Update)? == records::Reservation::AlreadyRunning {
             anyhow::bail!("another update is already running");
         }
-        if let Err(error) = job::spawn_detached(UpdateJob::Update, paths, exe, home) {
+        if let Err(error) = job::spawn_detached(UpdateJob::Update, None, paths, exe, None, home) {
             records::reservation_failed(
                 paths,
                 &format!("The update job could not be started: {error:#}"),
