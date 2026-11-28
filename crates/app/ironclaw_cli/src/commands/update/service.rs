@@ -36,6 +36,7 @@ pub(crate) trait JobSpawner: Send + Sync {
         &self,
         job: UpdateJob,
         expect: Option<&UpdateCommit>,
+        run_id: Option<&str>,
         paths: &UpdatePaths,
     ) -> anyhow::Result<()>;
 }
@@ -53,11 +54,15 @@ impl JobSpawner for DetachedSpawner {
         &self,
         job: UpdateJob,
         expect: Option<&UpdateCommit>,
+        run_id: Option<&str>,
         paths: &UpdatePaths,
     ) -> anyhow::Result<()> {
         job::spawn_detached(
-            job,
-            expect,
+            job::JobOrder {
+                job,
+                expect,
+                run_id,
+            },
             paths,
             &self.exe,
             self.kept.as_deref(),
@@ -286,7 +291,9 @@ impl SourceSelfUpdate {
         {
             return Err(SelfUpdateError::AlreadyRunning);
         }
-        if let Err(error) = spawner.spawn(job, expect, &self.paths) {
+        // The job is told which reservation is its own.
+        let run_id = records::reservation_id(&self.paths).map_err(unavailable)?;
+        if let Err(error) = spawner.spawn(job, expect, run_id.as_deref(), &self.paths) {
             tracing::error!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "update job did not start");
             records::reservation_failed(
                 &self.paths,
@@ -500,6 +507,7 @@ mod tests {
             &self,
             job: UpdateJob,
             _expect: Option<&UpdateCommit>,
+            _run_id: Option<&str>,
             _paths: &UpdatePaths,
         ) -> anyhow::Result<()> {
             *self.spawned.lock().expect("lock") += 1;

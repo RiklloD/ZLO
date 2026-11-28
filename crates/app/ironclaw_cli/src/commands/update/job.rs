@@ -174,6 +174,8 @@ pub(crate) trait UpdateHost {
 /// Everything one job needs, all from local config and the process itself.
 pub(crate) struct JobInput<'a> {
     pub job: UpdateJob,
+    /// Who this job is ([`records::claim`]).
+    pub claim: records::Claim,
     /// An install's confirmed staged commit: any other is refused.
     pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
@@ -198,7 +200,7 @@ pub(crate) fn run_job(
     let Some(lock) = records::lock_for_job(input.paths)? else {
         return Ok(Err(JobRefused::AlreadyRunning));
     };
-    run_locked(&lock, input, host, progress).map(Ok)
+    run_locked(&lock, input, host, progress)
 }
 
 /// [`run_job`] for a caller that already holds the lock (the detached job,
@@ -208,7 +210,12 @@ pub(crate) fn run_locked(
     input: JobInput<'_>,
     host: &dyn UpdateHost,
     progress: &mut dyn FnMut(&str),
-) -> anyhow::Result<RunRecord> {
+) -> anyhow::Result<Result<RunRecord, JobRefused>> {
+    // Before anything is written: is this the job `run.json` waits for?
+    let id = match records::claim(input.paths, input.job, &input.claim)? {
+        records::Claimed::Run(id) => id,
+        records::Claimed::Refused => return Ok(Err(JobRefused::AlreadyRunning)),
+    };
     let mut log = records::fresh_log(input.paths)?;
     let first = match input.job {
         UpdateJob::Install => "Installing the downloaded update",
@@ -216,7 +223,7 @@ pub(crate) fn run_locked(
     };
     let mut record = RunRecord::running(first).for_job(input.job);
     // The reservation's id carries on, so a client follows this job.
-    if let Some(id) = records::reserved_id(input.paths, input.job)? {
+    if let Some(id) = id {
         record.id = Some(id);
     }
     let mut step = |record: &mut RunRecord, message: &str, log: &mut std::fs::File| {
@@ -240,7 +247,7 @@ pub(crate) fn run_locked(
     };
     records::write_run(input.paths, &finished)?;
     progress(finished.message.as_deref().unwrap_or_default());
-    Ok(finished)
+    Ok(Ok(finished))
 }
 
 type Step<'s> = dyn FnMut(&mut RunRecord, &str, &mut std::fs::File) -> anyhow::Result<()> + 's;
@@ -417,9 +424,26 @@ pub(crate) struct DetachedCommand {
     pub env: Vec<(String, OsString)>,
 }
 
+/// What a detached job is asked to do: its kind, for an install the
+/// confirmed staged commit, and the reservation it is ([`records::Claim`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct JobOrder<'a> {
+    pub job: UpdateJob,
+    pub expect: Option<&'a UpdateCommit>,
+    pub run_id: Option<&'a str>,
+}
+
+impl JobOrder<'_> {
+    /// A whole update, as every updater understands it.
+    pub(crate) const UPDATE: JobOrder<'static> = JobOrder {
+        job: UpdateJob::Update,
+        expect: None,
+        run_id: None,
+    };
+}
+
 pub(crate) fn detached_command(
-    job: UpdateJob,
-    expect: Option<&UpdateCommit>,
+    order: JobOrder<'_>,
     updater: &Path,
     install_path: &Path,
     reborn_home: &Path,
@@ -440,11 +464,14 @@ pub(crate) fn detached_command(
         install_path.as_os_str().to_owned(),
     ];
     // A full update keeps the command line older updaters understand.
-    if let Some(kind) = job_flag(job) {
+    if let Some(kind) = job_flag(order.job) {
         job_args.extend(["--job".into(), kind.into()]);
     }
-    if let Some(expect) = expect {
+    if let Some(expect) = order.expect {
         job_args.extend(["--expect".into(), expect.as_str().into()]);
+    }
+    if let Some(id) = order.run_id {
+        job_args.extend(["--run-id".into(), id.into()]);
     }
     if under_systemd {
         // A unit of its own, so restarting the backend's unit (whose
@@ -561,22 +588,24 @@ pub(crate) fn updater_for(
 
 /// Start the job detached, from [`updater_for`].
 pub(crate) fn spawn_detached(
-    job: UpdateJob,
-    expect: Option<&UpdateCommit>,
+    order: JobOrder<'_>,
     paths: &UpdatePaths,
     exe: &Path,
     kept: Option<&Path>,
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
     let (updater, own) = updater_for(paths, exe, kept)?;
-    // `--expect` is newer than some updaters: only this process's own
-    // binary surely knows it. Without it the job still installs only what
-    // the route checked a moment ago.
-    let expect = expect.filter(|_| own);
+    // A copy of whatever is installed now may be older than this process
+    // and know none of `--job`, `--expect` or `--run-id`. A whole update
+    // runs on it as updaters always did; a download or an install (which
+    // must install only the confirmed build) never does.
+    if !own && order.job != UpdateJob::Update {
+        anyhow::bail!("this backend could not keep its own updater; restart it, then try again");
+    }
+    let order = if own { order } else { JobOrder::UPDATE };
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
-        job,
-        expect,
+        order,
         &updater,
         exe,
         reborn_home,

@@ -353,16 +353,57 @@ pub(crate) fn reserve(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Res
 /// The message of a reserved, not yet started job.
 pub(crate) const STARTING: &str = "Starting the update";
 
-/// The id a starting job carries on: the reservation's, when `run.json`
-/// still holds a fresh reservation of `job` (the job a client was answered
-/// for), else none (a job nobody reserved, such as the CLI's own run).
-pub(crate) fn reserved_id(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Option<String>> {
+/// Who a starting job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// The detached job a start reserved, by the id it was answered with.
+    Reserved(String),
+    /// A job nobody reserved (the CLI's own run).
+    Unreserved,
+    /// A detached job from an updater that predates run ids.
+    Legacy,
+}
+
+/// What a starting job may do, decided under the lock.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claimed {
+    /// Run, under this id (`None`: a new one).
+    Run(Option<String>),
+    /// Not this job's turn: another start holds the reservation (or took
+    /// over from this one). Nothing is written.
+    Refused,
+}
+
+/// Decide, holding the lock, whether a starting job is the one `run.json`
+/// was reserved for: a reserved job only by its own id, never a newer
+/// reservation's; an unreserved one never over a fresh reservation.
+pub(crate) fn claim(paths: &UpdatePaths, job: UpdateJob, who: &Claim) -> anyhow::Result<Claimed> {
+    let reservation = read_run(paths)?.filter(|run| {
+        run.state == UpdateRunState::Running && run.message.as_deref() == Some(STARTING)
+    });
+    let fresh = reservation
+        .as_ref()
+        .is_some_and(|run| run.just_started(Utc::now()));
+    Ok(match who {
+        Claim::Reserved(id) => match reservation {
+            Some(run) if run.id.as_deref() == Some(id.as_str()) => Claimed::Run(Some(id.clone())),
+            _ => Claimed::Refused,
+        },
+        Claim::Unreserved if fresh => Claimed::Refused,
+        Claim::Unreserved => Claimed::Run(None),
+        Claim::Legacy => match reservation {
+            Some(run) if fresh && run.job == job => Claimed::Run(run.id),
+            Some(_) if fresh => Claimed::Refused,
+            _ => Claimed::Run(None),
+        },
+    })
+}
+
+/// The id the reservation just made carries (read back under no lock: a
+/// second reservation cannot land while this one is fresh).
+pub(crate) fn reservation_id(paths: &UpdatePaths) -> anyhow::Result<Option<String>> {
     Ok(read_run(paths)?
-        .filter(|run| {
-            run.job == job
-                && run.message.as_deref() == Some(STARTING)
-                && run.just_started(Utc::now())
-        })
+        .filter(|run| run.message.as_deref() == Some(STARTING))
         .and_then(|run| run.id))
 }
 
