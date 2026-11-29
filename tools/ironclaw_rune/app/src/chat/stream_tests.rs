@@ -475,3 +475,93 @@ fn a_late_answer_longer_than_the_room_is_followed() {
         "the list follows the answer's end: reply ends at {reply_end:.1}, list at {list_end:.1}"
     );
 }
+
+/// The 2026-11-29 recording: a send after a long answer jumped the whole
+/// list to the prompt in one frame, and the prompt then faded in late, see-
+/// through. Rune lands any commit no input caused at once, and the climb's
+/// own layout commits (the reserve resized from measured rows) and the
+/// send's ack are such commits. Under the app's real runtime rules the climb
+/// must move a little on every frame, ack included, and the prompt must be
+/// solid well before it lands.
+#[test]
+fn a_send_after_a_long_answer_climbs_without_a_jump() {
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1352., 878.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    super::fixtures::running(&mut s);
+    s.prefs.ui_font_size = 17.;
+    s.prefs.conversation_width = 800.;
+    let long = format!(
+        "> {}",
+        "A long answer paragraph that wraps across the reading column several times over. "
+            .repeat(60)
+    );
+    {
+        let c = s.chat.as_mut().expect("chat");
+        c.fixture_run = None;
+        c.composer.clear();
+        c.transcript = Default::default();
+        c.transcript.set_timeline(page(&["first question", &long]));
+    }
+    // The app's own headless runtime: unlike `Runtime::new`, it lands
+    // commits no input caused, as the window does.
+    let mut rt = app
+        .init(move || s)
+        .headless_runtime((1352., 878.), Env::new(true, 2.));
+    let dt = 1. / 120.;
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    for _ in 0..60 {
+        rt.frame(dt);
+    }
+    let mut first = 0;
+    // The Enter press: input, so it animates.
+    rt.update(|s, tx| {
+        tx.animated();
+        first = send_like(s, "what does err.txt do?", tx);
+    });
+    let key = format!("row:pending:{first}");
+    let mut last: Option<f32> = None;
+    let mut worst: f32 = 0.;
+    let mut solid_at = None;
+    for f in 0..90 {
+        if f == 6 {
+            // The gateway's ack lands mid-climb: a job reply, no input.
+            let long = long.clone();
+            rt.update(move |s, tx| {
+                let c = s.chat.as_mut().expect("chat");
+                c.transcript.ack_pending_user(first);
+                c.transcript.set_timeline(page(&[
+                    "first question",
+                    &long,
+                    "what does err.txt do?",
+                ]));
+                super::refresh_rows(s, "t1", tx);
+            });
+        }
+        rt.frame(dt);
+        let (r, opacity) = rt.presented(&key).expect("the prompt is drawn");
+        if let Some(y) = last {
+            worst = worst.max((r[1] - y).abs());
+        }
+        last = Some(r[1]);
+        if opacity >= 0.99 && solid_at.is_none() {
+            solid_at = Some(f);
+        }
+    }
+    eprintln!("largest per-frame step {worst:.1} pt, solid at frame {solid_at:?}");
+    let landed = last.expect("drawn");
+    assert!(landed < 120., "the prompt climbs to the top: {landed}");
+    // A 700 pt climb over ~0.6 s moves at most ~40 pt per 120 Hz frame.
+    assert!(worst < 60., "the climb jumped {worst:.1} pt in one frame");
+    assert!(
+        solid_at.is_some_and(|f| f < 40),
+        "the prompt is solid well before the climb lands: {solid_at:?}"
+    );
+}

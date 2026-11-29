@@ -811,7 +811,11 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             })
             .flatten();
     } else if c.climbing() {
-        // Mid-climb: keep heading for the end as rows change under it.
+        // Mid-climb: keep heading for the end as rows change under it. What
+        // changed them (the send's ack, the run starting) is no input, so
+        // Rune would land this commit at once and cut the climb short: it
+        // still belongs to the person's send.
+        tx.animated();
         tx.scroll_to_bottom(view::transcript_key(id));
     } else if let Some(anchor) = view::prompt_anchor(c) {
         // Rows of the held turn changed (the server copy took the bubble's

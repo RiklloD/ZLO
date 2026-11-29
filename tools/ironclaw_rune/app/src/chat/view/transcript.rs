@@ -29,7 +29,9 @@ const ROW_ESTIMATE: f32 = 72.;
 /// MonoCode's prompt rise, in seconds: the sent message's climb from the
 /// composer, then the slide-in of the rows after it.
 const PROMPT_RISE: f32 = 0.56;
-const PROMPT_FADE: f32 = 0.48;
+/// The prompt goes solid early in its climb: a see-through message riding
+/// up the list reads as a lagging copy, not the one just sent.
+const PROMPT_FADE: f32 = 0.16;
 const PROMPT_RISE_TOTAL: f32 = 0.88;
 /// How long after a send the list follows its end while the prompt climbs
 /// (the rise's scroll, with a margin for the reserve's last correction).
@@ -312,8 +314,12 @@ impl Rows {
                     // The send's climb is under way: holding the prompt
                     // where it was first drawn would cancel it, so follow
                     // the end, which the resized reserve keeps at the
-                    // prompt.
+                    // prompt. No input caused this layout commit, so Rune
+                    // would land it at once: the resized reserve and the
+                    // glide to the end would cut the climb short in one
+                    // frame. It is still the person's send playing out.
                     Some(_) if c.climbing() => {
+                        tx.animated();
                         tx.scroll_to_bottom(transcript_key(&thread));
                     }
                     Some(anchor) => {
