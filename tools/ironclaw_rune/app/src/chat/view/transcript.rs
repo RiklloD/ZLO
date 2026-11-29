@@ -320,6 +320,8 @@ impl Rows {
                     // frame. It is still the person's send playing out.
                     Some(_) if c.climbing() => {
                         tx.animated();
+                        // The reserve's resize keeps the send's curve.
+                        tx.motion(PROMPT_RISE_SPRING);
                         tx.scroll_to_bottom(transcript_key(&thread));
                     }
                     Some(anchor) => {

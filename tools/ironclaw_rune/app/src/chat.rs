@@ -816,6 +816,7 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         // Rune would land this commit at once and cut the climb short: it
         // still belongs to the person's send.
         tx.animated();
+        tx.motion(view::PROMPT_RISE_SPRING);
         tx.scroll_to_bottom(view::transcript_key(id));
     } else if let Some(anchor) = view::prompt_anchor(c) {
         // Rows of the held turn changed (the server copy took the bubble's

@@ -528,6 +528,7 @@ fn a_send_after_a_long_answer_climbs_without_a_jump() {
     });
     let key = format!("row:pending:{first}");
     let mut last: Option<f32> = None;
+    let mut start: Option<f32> = None;
     let mut worst: f32 = 0.;
     let mut solid_at = None;
     for f in 0..90 {
@@ -550,6 +551,7 @@ fn a_send_after_a_long_answer_climbs_without_a_jump() {
         if let Some(y) = last {
             worst = worst.max((r[1] - y).abs());
         }
+        start.get_or_insert(r[1]);
         last = Some(r[1]);
         if opacity >= 0.99 && solid_at.is_none() {
             solid_at = Some(f);
@@ -557,11 +559,16 @@ fn a_send_after_a_long_answer_climbs_without_a_jump() {
     }
     eprintln!("largest per-frame step {worst:.1} pt, solid at frame {solid_at:?}");
     let landed = last.expect("drawn");
+    // It starts low, by the composer: landing on the first frame is the bug.
+    assert!(
+        start.is_some_and(|y| y > 400.),
+        "the prompt starts by the composer: {start:?}"
+    );
     assert!(landed < 120., "the prompt climbs to the top: {landed}");
     // A 700 pt climb over ~0.6 s moves at most ~40 pt per 120 Hz frame.
     assert!(worst < 60., "the climb jumped {worst:.1} pt in one frame");
     assert!(
-        solid_at.is_some_and(|f| f < 40),
+        solid_at.is_some_and(|f| f > 0 && f < 40),
         "the prompt is solid well before the climb lands: {solid_at:?}"
     );
 }
