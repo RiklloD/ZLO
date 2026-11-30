@@ -122,6 +122,31 @@ mod tests {
         assert!(engine_descriptor(&default).is_some());
     }
 
+    /// Every shipped engine is installable on the platforms ZLO ships
+    /// first, from a real pin: a placeholder checksum would make Install
+    /// fail for everyone.
+    #[test]
+    fn shipped_engines_pin_real_packages_for_macos_and_linux() {
+        for descriptor in engine_descriptors() {
+            for platform in [
+                EnginePlatform::MacosArm64,
+                EnginePlatform::LinuxX86_64,
+                EnginePlatform::LinuxArm64,
+            ] {
+                let asset = descriptor
+                    .asset(Some(platform))
+                    .unwrap_or_else(|| panic!("{} has no {platform:?} package", descriptor.engine));
+                assert!(
+                    asset.sha256.bytes().any(|b| b != b'0'),
+                    "{} {platform:?}: placeholder checksum",
+                    descriptor.engine
+                );
+                assert!(asset.url.contains(&descriptor.release), "{}", asset.url);
+                assert!(asset.url.starts_with(&descriptor.source), "{}", asset.url);
+            }
+        }
+    }
+
     #[test]
     fn a_broken_or_duplicate_descriptor_is_left_out() {
         let good = include_str!("../engines/open-computer-use.json");

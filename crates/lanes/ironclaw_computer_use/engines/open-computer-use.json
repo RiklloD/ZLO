@@ -6,8 +6,16 @@
   "release": "engine-v0.8.0",
   "assets": {
     "macos-arm64": {
-      "url": "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.8.0/open-computer-use-engine-v0.8.0-macos-arm64.zip",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+      "url": "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.8.0/zlo-open-computer-use-0.8.0-macos-arm64.zip",
+      "sha256": "b81f66d7286ad5556a90a1c8b8a8662a52896f05ab504e00bbec801e597587d2"
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.8.0/zlo-open-computer-use-0.8.0-linux-x86_64.zip",
+      "sha256": "9959ff0d2f47ff9cb3e9eca66b155d48adcb66dd89c01c8d41bc34b964f8b576"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.8.0/zlo-open-computer-use-0.8.0-linux-arm64.zip",
+      "sha256": "ebb883b44dc94892ea519c2ebe2d5ca63eb80b60d33b2e6e870a15c59e0114bd"
     }
   },
   "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
