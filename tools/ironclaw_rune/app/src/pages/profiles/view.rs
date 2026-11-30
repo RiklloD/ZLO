@@ -186,6 +186,7 @@ fn section_field(s: &State, k: &Kit) -> El {
                 .press_scale(motion::PRESS)
                 .on_press(move |s: &mut State| {
                     s.pages.profiles.section.replace_text(pick.clone());
+                    save_section(s);
                 })
                 .child(styled(name, xs(), p.text_muted))
         })
@@ -195,6 +196,7 @@ fn section_field(s: &State, k: &Kit) -> El {
         .placeholder("None (e.g. Work, School)")
         .label("Section")
         .on_edit(|s: &mut State| &mut s.pages.profiles.section)
+        .on_submit(|s: &mut State, _: &mut rune::Tx| save_section(s))
         .build(k)
         .key("profile-section");
     let mut field = col().w(CONTROL_WIDTH).gap(6.0).child(input);
@@ -270,7 +272,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         p,
         "row-section",
         "Section",
-        Some("Groups profiles into tabs in the New thread picker. Type a new name to make one."),
+        Some("A tab in the New thread picker. Pick one, or type a new name and press Return."),
         section_field(s, k),
     ));
 

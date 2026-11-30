@@ -535,7 +535,10 @@ mod tests {
                 "terminal_reason": reason,
                 "user_message_uuids": ["a"],
             }));
-            assert!(!l.may_close(), "{reason}: must not settle before steer runs");
+            assert!(
+                !l.may_close(),
+                "{reason}: must not settle before steer runs"
+            );
             l.observe(&life("b", "started"));
             assert!(texts(&l).is_empty(), "{reason}: b was read");
             l.observe(&result("b"));
