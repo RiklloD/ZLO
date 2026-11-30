@@ -254,9 +254,9 @@ async fn dropping_an_unstopped_worker_drops_its_handle() {
 }
 
 #[test]
-fn production_ships_no_runtime_modules_yet() {
+fn production_ships_exactly_the_migrated_modules() {
     let registry = ModuleRegistry::new(runtime_modules()).expect("built-in modules register");
-    assert!(registry.ids().is_empty());
+    assert_eq!(registry.ids(), vec!["hooks"]);
 }
 
 #[tokio::test]

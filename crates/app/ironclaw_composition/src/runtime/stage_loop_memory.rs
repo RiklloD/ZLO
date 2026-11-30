@@ -131,15 +131,17 @@ pub(super) fn memory_wiring(
             )) as _
         }),
         supermemory: Arc::clone(&kernel.supermemory),
-        hooks: Arc::new(crate::observability::hooks::catalog::CallerHookCatalog {
-            base: crate::observability::hooks::catalog::hook_catalog(
-                hooks_config,
-                hooks.projection_registry.as_ref(),
-                after_turn_hook_wiring.is_some(),
-            ),
-            config: hooks_config,
-            live: hooks.live_sources,
-        }),
+        hooks: Arc::new(
+            ironclaw_extension_manager::hooks::catalog::CallerHookCatalog {
+                base: ironclaw_extension_manager::hooks::catalog::hook_catalog(
+                    hooks_config,
+                    hooks.projection_registry.as_ref(),
+                    after_turn_hook_wiring.is_some(),
+                ),
+                config: hooks_config,
+                live: hooks.live_sources,
+            },
+        ),
     };
     let consumers = crate::memory_provider_factory::memory_lifecycle_consumers(
         resolved_memory_provider,

@@ -468,10 +468,12 @@ fn reborn_binary_main_is_thin_bootstrap() {
 /// `HookBinding { trust_class: Installed, .. }` and calls `insert_binding`, or
 /// that calls the generic `install_observer(.. HookTrustClass::Installed ..)`.
 /// This test therefore scans EVERY non-test source line of
-/// `ironclaw_composition` (the crate that owns the untrusted projection
-/// path) and forbids ALL of those Installed-tier-minting primitives crate-wide.
-/// The only sanctioned way for this crate to install an installed-tier binding
-/// is `HookRegistrar::install`.
+/// `ironclaw_composition` (the assembly root that wires hook activation) and of
+/// `ironclaw_extension_manager` (which has owned the untrusted projection path,
+/// `src/hooks/`, since 2026-11-30) and forbids ALL of those
+/// Installed-tier-minting primitives crate-wide in both. The only sanctioned way
+/// for either crate to install an installed-tier binding is
+/// `HookRegistrar::install`.
 ///
 /// # Known residual
 ///
@@ -483,12 +485,23 @@ fn reborn_binary_main_is_thin_bootstrap() {
 /// variant (a private constructor in `ironclaw_hooks`), not a text gate.
 #[test]
 fn composition_crate_installs_installed_tier_only_through_registrar() {
-    let crate_src = crate_path(&workspace_root(), "crates/ironclaw_composition/src");
-    let sources = rust_sources(&crate_src);
-    assert!(
-        !sources.is_empty(),
-        "expected to find composition crate source files under {crate_src:?}"
-    );
+    // Every crate on the hook-projection path: the assembly root and the
+    // projection's owner. Each must resolve to a non-empty tree (fail closed).
+    let scanned: Vec<(PathBuf, Vec<(PathBuf, String)>)> = [
+        "crates/ironclaw_composition/src",
+        "crates/ironclaw_extension_manager/src",
+    ]
+    .into_iter()
+    .map(|relative| {
+        let crate_src = crate_path(&workspace_root(), relative);
+        let sources = rust_sources(&crate_src);
+        assert!(
+            !sources.is_empty(),
+            "expected to find crate source files under {crate_src:?}"
+        );
+        (crate_src, sources)
+    })
+    .collect();
 
     // Direct builder/dispatcher primitives that can mint an Installed-tier
     // binding while accepting `owning_extension` (or a hand-built trust class)
@@ -527,31 +540,33 @@ fn composition_crate_installs_installed_tier_only_through_registrar() {
     // declared `pub mod tests;` ships and is scanned. The inline
     // `#[cfg(test)] mod tests { .. }` stripping below covers same-file test
     // modules.
-    let test_only = cfg_test_only_files(&crate_src);
-    for (path, contents) in &sources {
-        if is_under_tests_dir(path) || test_only.contains(path) {
-            continue;
-        }
-        let production = production_tokens(contents);
-        if aliases_hook_trust_class(&production) {
-            panic!(
-                "{path:?}: `type … = HookTrustClass;` aliases the trust class, so \
+    for (crate_src, sources) in &scanned {
+        let test_only = cfg_test_only_files(crate_src);
+        for (path, contents) in sources {
+            if is_under_tests_dir(path) || test_only.contains(path) {
+                continue;
+            }
+            let production = production_tokens(contents);
+            if aliases_hook_trust_class(&production) {
+                panic!(
+                    "{path:?}: `type … = HookTrustClass;` aliases the trust class, so \
                  `Alias::Installed` would mint an installed-tier binding past this \
                  gate. Install through HookRegistrar::install."
-            );
-        }
-        if production.contains("registrar.install(") {
-            saw_registrar_install = true;
-        }
-        for forbidden in FORBIDDEN_INSTALLED_PRIMITIVES {
-            assert!(
-                !production.contains(forbidden),
-                "{path:?}: third-party hook projection must install installed-tier \
+                );
+            }
+            if production.contains("registrar.install(") {
+                saw_registrar_install = true;
+            }
+            for forbidden in FORBIDDEN_INSTALLED_PRIMITIVES {
+                assert!(
+                    !production.contains(forbidden),
+                    "{path:?}: third-party hook projection must install installed-tier \
                  bindings ONLY through HookRegistrar::install, never the direct \
                  primitive `{forbidden}` (registrar-only invariant: ceiling + \
                  spoof-blocked owning_extension). Move this into the registrar or \
                  use HookRegistrar::install."
-            );
+                );
+            }
         }
     }
 
@@ -560,7 +575,7 @@ fn composition_crate_installs_installed_tier_only_through_registrar() {
     assert!(
         saw_registrar_install,
         "the projection path must install through HookRegistrar::install \
-         somewhere in the composition crate"
+         somewhere in the scanned crates"
     );
 }
 

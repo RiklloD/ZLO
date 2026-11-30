@@ -11,7 +11,7 @@
 
 use ironclaw_extension_registry::ExtensionRegistry;
 
-use crate::error::RebornBuildError;
+use super::HookActivationError;
 
 use super::HooksActivationConfig;
 
@@ -171,9 +171,9 @@ impl std::fmt::Debug for HookProjectionRegistry {
 /// property against symlink/`..` escapes below the virtual layer.
 pub(crate) fn tenant_extension_root(
     _tenant_id: &ironclaw_host_api::ids::TenantId,
-) -> Result<ironclaw_host_api::path::VirtualPath, RebornBuildError> {
+) -> Result<ironclaw_host_api::path::VirtualPath, HookActivationError> {
     ironclaw_host_api::path::VirtualPath::new("/system/extensions").map_err(|error| {
-        RebornBuildError::InvalidConfig {
+        HookActivationError::InvalidConfig {
             reason: format!("could not derive extension discovery root: {error}"),
         }
     })
@@ -231,7 +231,7 @@ pub(super) fn enforce_root_containment(
 pub async fn build_hook_projection_registry(
     builtin: ExtensionRegistry,
     _config: HooksActivationConfig,
-) -> Result<HookProjectionRegistry, RebornBuildError> {
+) -> Result<HookProjectionRegistry, HookActivationError> {
     // The builtin `ExtensionRegistry` is consumed here and dropped; only hook
     // projections survive into the hook-only registry (structural
     // containment). A builtin registry entry from any other source is not

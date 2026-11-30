@@ -38,7 +38,7 @@ use ironclaw_turn_runner::runtime::{
 };
 
 use crate::input::RebornHostBindings;
-use crate::observability::hooks::HooksActivationConfig;
+use ironclaw_extension_manager::hooks::HooksActivationConfig;
 
 /// Caller-owned identity for an assembled Reborn runtime.
 ///
