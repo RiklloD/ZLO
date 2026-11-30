@@ -155,7 +155,9 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 finds: &[
                     "New profile",
                     "SOUL.md",
+                    "Copy SOUL.md from another profile",
                     "Display name",
+                    "Profile section",
                     "Default model",
                     "Working folder",
                     "Profile approvals",
