@@ -21,7 +21,8 @@
 //!
 //! This file keeps the public types, the [`RebornRuntime`] struct, and the
 //! `build_*` entrypoints. The rest lives in submodules: `assembly`
-//! (`assemble_runtime`) and `assembly_support` (its helpers), `store_parts`,
+//! (`assemble_runtime`, sequencing the `stage_*` boot stages) and
+//! `assembly_support` (their helpers), `store_parts`,
 //! `startup_guards`, `skill_context`; the handle's methods are split across
 //! `handles` (production accessors and `shutdown`), `turns` (submission),
 //! `turn_settlement` (waiting and cancellation), and `harness_accessors`.
@@ -43,9 +44,9 @@ use ironclaw_assistant::{
     ApprovalNotificationBackfillProcessCommitObserver, ApprovalResolverPort,
     ApprovalTurnRunLocator, AuthInteractionService, AuthNotificationBackfillProcessCommitObserver,
     DefaultApprovalInteractionService, DefaultAuthInteractionService,
-    OutboundPreferencesProductService, PersistentApprovalGranteeResolver,
-    ResourceBlockBackfillProcessCommitObserver, RunOutcomeProcessCommitObserver,
-    RunStateApprovalInteractionReadModel, SuggestionsProcessCommitObserver,
+    PersistentApprovalGranteeResolver, ResourceBlockBackfillProcessCommitObserver,
+    RunOutcomeProcessCommitObserver, RunStateApprovalInteractionReadModel,
+    SuggestionsProcessCommitObserver,
 };
 use ironclaw_event_log::{
     DurableAuditLog, DurableEventLog, EventError, NonBlockingEventSink, RuntimeEvent,
@@ -73,11 +74,10 @@ use ironclaw_host_api::{
 use ironclaw_loop_contracts::{LoopHostMilestoneSink, LoopRunContext, RunProfileResolutionRequest};
 use ironclaw_loop_host::ToolDisclosureMode;
 use ironclaw_loop_host::{
-    AwaitEdgeSettler, AwaitEdgeWriter, CapabilityResolveError, CapabilitySurfaceProfileResolver,
+    AwaitEdgeWriter, CapabilityResolveError, CapabilitySurfaceProfileResolver,
     EmptyUserProfileSource, FilesystemSkillBundleSource, HostIdentityContextSource,
-    HostSkillContextSource, HostUserProfileSource, JsonSpawnSubagentInputCodec,
-    LoopCapabilityInputResolver, LoopCapabilityPortFactory, LoopCapabilityResultWriter,
-    ModelGatewayBackedSystemInferencePort,
+    HostSkillContextSource, JsonSpawnSubagentInputCodec, LoopCapabilityInputResolver,
+    LoopCapabilityPortFactory, LoopCapabilityResultWriter, ModelGatewayBackedSystemInferencePort,
 };
 use ironclaw_loop_host::{
     FirstPartySkillsExtension, FirstPartySkillsExtensionHandles, SelectableSkillContextSource,
@@ -115,7 +115,7 @@ use ironclaw_turn_runner::subagent::flavors::StaticSubagentDefinitionResolver;
 use ironclaw_turns::{
     AgentTurnProcessRuntime, AgentTurnSpawnTreeRuntimePort, CancelRunRequest, CancelRunResponse,
     GetRunStateRequest, SubmitTurnRequest, SubmitTurnResponse, TurnCoordinator, TurnError,
-    TurnEventProjectionSource, TurnRunState, TurnRunWake,
+    TurnRunState, TurnRunWake,
 };
 
 #[cfg(any(test, feature = "test-support"))]
@@ -215,11 +215,7 @@ use crate::{RebornBuildError, RebornReadiness};
 use ironclaw_triggers::{
     CompositeTriggerFireChecker, StaticOwnerTriggerFireChecker, TriggerFireAccessChecker,
 };
-use production::{
-    EmptyCapabilitySurfaceResolver, EmptyIdentityContextSource,
-    UnavailableApprovalInteractionService, UnavailableCapabilityIo,
-    UnavailableCapabilityPortFactory,
-};
+use production::EmptyIdentityContextSource;
 
 mod approval;
 mod approval_interaction_assembly;
@@ -252,6 +248,12 @@ mod production;
 mod runtime_turn_scheduler;
 mod skill_context;
 mod skills;
+mod stage_kernel;
+mod stage_loop;
+mod stage_loop_memory;
+mod stage_substrate;
+mod stage_surfaces;
+mod stage_trigger_poller;
 mod startup_guards;
 mod store_parts;
 #[cfg(any(test, feature = "test-support"))]
@@ -428,6 +430,9 @@ fn cli_model_resolution_error(error: LlmConfigServiceError) -> RebornRuntimeErro
 pub(crate) struct OutboundTestStores {
     state: Arc<dyn ironclaw_outbound::OutboundStateStorePort>,
     reply_attachment_intents: Arc<dyn ironclaw_outbound::ReplyAttachmentIntentPort>,
+    /// Present exactly when channel egress is configured. Production reaches
+    /// it only through the publication workers (lease handback at shutdown).
+    delivery_coordinator: Option<Arc<ironclaw_assistant::DeliveryCoordinator>>,
 }
 
 /// Started, running Reborn agent runtime.
@@ -540,13 +545,9 @@ pub struct RebornRuntime {
     pub(crate) session_channel_directory:
         Arc<dyn ironclaw_product_contracts::session_ingress::SessionChannelDirectory>,
     pub(crate) session_channel_extension_id: Option<String>,
-    /// Boot-time reply-publication recovery sweep, owned so shutdown stops
-    /// it before releasing publication leases.
-    pub(crate) reply_publication_recovery: Option<tokio::task::JoinHandle<()>>,
-    /// Native memory's re-embed backfill (`[embeddings]` + native binding)
-    /// and its boot-time background run, which stops when the runtime drops.
+    /// Native memory's re-embed backfill (`[embeddings]` + native binding);
+    /// its boot-time background run is one of `background_workers`.
     pub(crate) memory_reembed: Option<ironclaw_memory_native::MemoryReembedJob>,
-    pub(crate) memory_reembed_background: Option<ironclaw_memory_native::MemoryReembedTask>,
     /// The deployment's single workspace scoping decision, carried so the WebUI
     /// attachment handle addresses the same subtree as agent tool writes.
     pub(crate) workspace_mount_policy: crate::runtime_mounts::WorkspaceMountPolicy,
@@ -559,11 +560,6 @@ pub struct RebornRuntime {
     pub(crate) triggered_run_delivery: Arc<dyn ironclaw_outbound::TriggeredRunDeliveryStore>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) delivered_gate_routes: Arc<dyn ironclaw_outbound::DeliveredGateRouteStore>,
-    /// The delivery coordinator (present exactly when channel egress is
-    /// configured). It owns reply publication; shutdown hands held
-    /// publication leases back so another publisher can resume open replies
-    /// at once.
-    pub(crate) delivery_coordinator: Option<Arc<ironclaw_assistant::DeliveryCoordinator>>,
     pub(crate) channel_facade_slot:
         Arc<std::sync::OnceLock<Arc<dyn ironclaw_auth::ChannelConnectionService>>>,
     pub(crate) admin_configuration: Arc<ComposedAdminConfigurationService>,
@@ -613,17 +609,19 @@ pub struct RebornRuntime {
     pub(crate) subagent_delivery: SubagentDeliveryRuntime,
     pub(crate) thread_scope: ThreadScope,
     turn_scheduler: RuntimeTurnScheduler,
-    trigger_poller_handle: Option<TriggerPollerRuntimeHandle>,
-    credential_refresh_worker_handle: Option<ironclaw_auth::KeepaliveSweepHandle>,
-    trace_flush_worker: ironclaw_trace_commons::capture::TraceQueueFlushWorkerHandle,
-    skill_learning_extraction_tasks:
-        Option<Arc<ironclaw_extension_host::skill_learning::SkillLearningExtractionTasks>>,
+    /// Trigger poller, credential keepalive, trace flush, skill learning,
+    /// memory re-embed, then module workers: stopped before the scheduler.
+    pub(crate) background_workers: crate::modules::ManagedWorkerList,
+    /// Reply-publication recovery sweep, publication-lease handback, and the
+    /// budget-event projection: stopped after the scheduler, in that order.
+    publication_workers: crate::modules::ManagedWorkerList,
+    /// The runtime modules this runtime was assembled with.
+    pub(crate) modules: crate::modules::ModuleRegistry,
     #[cfg(any(test, feature = "test-support"))]
     trigger_conversation_pairing:
         Option<Arc<dyn ironclaw_conversations::ConversationActorPairingService>>,
     pub(crate) outbound_delivery_target_registry:
         Option<Arc<MutableOutboundDeliveryTargetRegistry>>,
-    budget_event_projection: Option<crate::observability::budget_events::BudgetEventProjection>,
     poll_settings: PollSettings,
     /// Mints the one-time API bearer on admin user creation. Read by
     /// `runtime.product_surface` when wiring the admin surface. `None` leaves the

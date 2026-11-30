@@ -425,12 +425,19 @@ pub(crate) fn build_product_surface_with_channel_connection(
             runtime.extension_management.clone(),
         ),
     );
-    Ok(Arc::new(
-        ironclaw_assistant::extension_settings_page::ExtensionSettingsSurface::new(
-            surface,
-            settings_source,
+    // Runtime modules decorate last, in registry order.
+    runtime.modules.apply_surface_decorators(
+        &crate::modules::SurfaceDecorationContext {
+            thread_scope: &runtime.thread_scope,
+            actor_user_id: &runtime.actor_user_id,
+        },
+        Arc::new(
+            ironclaw_assistant::extension_settings_page::ExtensionSettingsSurface::new(
+                surface,
+                settings_source,
+            ),
         ),
-    ))
+    )
 }
 
 /// Compose the operator LLM-config settings service from the runtime's boot

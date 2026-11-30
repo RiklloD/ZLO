@@ -557,9 +557,9 @@ impl RebornRuntime {
         Some(Arc::clone(&self.broadcast_budget_event_sink))
     }
 
-    /// Stop the turn-runner worker and the budget-event projection.
-    /// Awaits both tasks before returning so background state is fully
-    /// drained when the runtime drops.
+    /// Stop every runtime worker, the turn runner, and the budget-event
+    /// projection, awaiting each in its declared order so background state is
+    /// fully drained when the runtime drops.
     pub async fn shutdown(self) -> Result<(), RebornRuntimeError> {
         // Before turns are interrupted: a clean quit holds running threads
         // as interrupted so reopening never auto-continues them.
@@ -568,44 +568,14 @@ impl RebornRuntime {
         {
             tracing::warn!(%error, "orchestrator shutdown bookkeeping failed");
         }
-        if let Some(trigger_poller) = self.trigger_poller_handle {
-            trigger_poller
-                .shutdown(TRIGGER_POLLER_SHUTDOWN_TIMEOUT)
-                .await;
-        }
-        if let Some(credential_refresh_worker) = self.credential_refresh_worker_handle {
-            credential_refresh_worker
-                .shutdown(ironclaw_auth::KEEPALIVE_SWEEP_SHUTDOWN_TIMEOUT)
-                .await;
-        }
-        self.trace_flush_worker.shutdown().await;
-        if let Some(skill_learning_extraction_tasks) = self.skill_learning_extraction_tasks {
-            skill_learning_extraction_tasks.shutdown().await;
-        }
-        // Stop the boot-time memory backfill; its cursor holds the place.
-        drop(self.memory_reembed_background);
+        // Trigger poller, credential keepalive, trace flush, skill learning,
+        // the memory backfill (its cursor holds the place), module workers.
+        self.background_workers.shutdown_all().await;
         self.turn_scheduler.shutdown().await;
-        // Stop the boot-recovery sweep before its leases are released below.
-        if let Some(recovery) = self.reply_publication_recovery {
-            recovery.abort();
-            if let Err(error) = recovery.await {
-                // An aborted join is normally `Cancelled`; a panic that beat
-                // the abort is the one outcome worth a trace.
-                tracing::debug!(
-                    panicked = error.is_panic(),
-                    "reply publication recovery sweep join failed at shutdown"
-                );
-            }
-        }
-        // Hand open reply publications back: their leases are released so
-        // a publisher on the next process (or another node) resumes them
-        // immediately instead of waiting for the lease to lapse.
-        if let Some(coordinator) = &self.delivery_coordinator {
-            coordinator.shutdown_reply_publication().await;
-        }
-        if let Some(projection) = self.budget_event_projection {
-            projection.shutdown().await;
-        }
+        // Stop the boot-recovery sweep, then hand open reply publications
+        // back (their leases are released so a publisher on the next process
+        // or another node resumes them at once), then the budget projection.
+        self.publication_workers.shutdown_all().await;
         if let Some(process_port) = self.user_sandbox_process_port {
             process_port
                 .shutdown()

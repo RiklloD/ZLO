@@ -114,7 +114,10 @@ pub fn memory_filesystem_for_test(
 
 /// Whether `runtime` started the background memory re-embed worker.
 pub fn memory_reembed_background_started_for_test(runtime: &crate::RebornRuntime) -> bool {
-    runtime.memory_reembed_background.is_some()
+    runtime
+        .background_workers
+        .names()
+        .contains(&"memory_reembed_background")
 }
 
 /// Native memory's re-embed backfill over the same production `[embeddings]`

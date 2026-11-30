@@ -201,7 +201,7 @@ impl RebornRuntime {
     /// through the factory, never through this accessor.
     #[cfg(any(test, feature = "test-support"))]
     pub fn delivery_coordinator(&self) -> Option<Arc<ironclaw_assistant::DeliveryCoordinator>> {
-        self.delivery_coordinator.clone()
+        self.outbound_state.delivery_coordinator.clone()
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -234,7 +234,7 @@ impl RebornRuntime {
             workflow_filesystem: self.extension_filesystem.clone(),
             inbound_attachments,
             project_filesystem,
-            delivery_coordinator: self.delivery_coordinator.clone(),
+            delivery_coordinator: self.outbound_state.delivery_coordinator.clone(),
             outbound_state: Arc::clone(&self.outbound_state.state),
             delivered_gate_routes: Arc::clone(&self.delivered_gate_routes),
             outbound_preferences: Arc::clone(&self.outbound_preferences),
