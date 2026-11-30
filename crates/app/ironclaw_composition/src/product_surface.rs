@@ -358,33 +358,26 @@ pub(crate) fn build_product_surface_with_channel_connection(
     }
     // ... and this host's computer use, so a CLI thread drives the same
     // engine and session as the API-model agent.
-    if let (Some(bridge), Some(computer_use)) =
-        (runtime.cli_bridge.as_ref(), runtime.computer_use.as_ref())
-    {
+    if let Some(bridge) = runtime.cli_bridge.as_ref() {
         ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(
             bridge,
-            Arc::clone(computer_use),
+            Arc::clone(&runtime.computer_use),
         );
     }
     // This host's computer-use readiness (engine, macOS permissions of this
-    // process), probed whether or not computer use is on.
-    let readiness = Arc::new(ironclaw_computer_use::HostComputerUseReadiness::from_env(
-        runtime
-            .computer_use
-            .as_ref()
-            .map(|computer_use| computer_use.config()),
+    // process) and the Computer Use plugins' one-click install into
+    // ZLO_HOME, attached to the running host at once.
+    let readiness = Arc::new(ironclaw_computer_use::HostComputerUseReadiness::for_host(
+        Arc::clone(&runtime.computer_use),
     ));
-    // ... and the Computer Use plugin's one-click install into ZLO_HOME.
-    let home = runtime.webui_boot_config().map(|b| b.home().path().into());
-    let active = runtime
-        .computer_use
-        .as_ref()
-        .map(|c| c.config().binary.clone());
-    let downloader = Arc::new(crate::computer_use_plugin::EgressEngineDownloader::for_host());
-    let plugin = ironclaw_computer_use::HostComputerUsePlugin::for_host(home, active, downloader);
+    let plugin = ironclaw_computer_use::HostComputerUsePlugin::for_host(
+        runtime.webui_boot_config().map(|b| b.home().path().into()),
+        Arc::clone(&runtime.computer_use),
+        Arc::new(crate::computer_use_plugin::EgressEngineDownloader::for_host()),
+    );
     let surface = ironclaw_assistant::computer_use::wrap_surface(
         surface,
-        runtime.computer_use.clone(),
+        Some(Arc::clone(&runtime.computer_use)),
         readiness,
         Arc::new(plugin),
     );

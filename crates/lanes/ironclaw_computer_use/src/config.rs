@@ -25,8 +25,10 @@ pub(crate) const INHERITED_ENV: &[&str] = &[
     // Linux desktops: where the display and the accessibility bus are.
     "DISPLAY",
     "WAYLAND_DISPLAY",
+    "XAUTHORITY",
     "XDG_RUNTIME_DIR",
     "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
     "DBUS_SESSION_BUS_ADDRESS",
     // Windows: what any process needs to start.
     "SystemRoot",

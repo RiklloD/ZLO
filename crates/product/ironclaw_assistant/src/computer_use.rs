@@ -63,6 +63,29 @@ use serde_json::{Value, json};
 /// one approval covers the task's later calls of any of them.
 const APPROVAL_SUMMARY: &str = "computer use requires approval";
 
+/// Where a system prompt reads the computer-use pointer from: the attached
+/// engine's sentence, read when the prompt is built (an engine can be
+/// installed, switched or removed while the backend runs).
+#[derive(Clone, Default)]
+pub struct ComputerUsePointer(Option<Arc<dyn ComputerUseSessions>>);
+
+impl ComputerUsePointer {
+    pub fn new(sessions: Arc<impl ComputerUseSessions + 'static>) -> Self {
+        Self(Some(sessions))
+    }
+
+    /// The sentence now, or `None` while no engine is attached.
+    pub fn pointer(&self) -> Option<String> {
+        self.0.as_ref()?.pointer()
+    }
+}
+
+impl std::fmt::Debug for ComputerUsePointer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ComputerUsePointer")
+    }
+}
+
 /// One approval-gated capability per server tool.
 pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
     sessions: Arc<S>,
@@ -476,7 +499,9 @@ impl ProductSurface for ComputerUseProductSurface {
             require_operator(&caller)?;
             let command: ComputerUsePluginCommandRequest = decode(request.input)?;
             let result = match command.action {
-                ComputerUsePluginAction::Install => self.plugin.install().await,
+                ComputerUsePluginAction::Install => {
+                    self.plugin.install(command.engine.as_deref()).await
+                }
                 ComputerUsePluginAction::Remove => self.plugin.remove().await,
             };
             let output = match result {

@@ -44,7 +44,11 @@ pub(crate) fn manifest(engine: &str, dialect: &str, args: &[&str]) -> String {
 /// Write a package for `engine` into `root`: `script` becomes its executable.
 pub(crate) fn write_package(root: &Path, engine: &str, dialect: &str, script: &str, args: &[&str]) {
     std::fs::create_dir_all(root.join("bin")).unwrap();
-    std::fs::write(root.join("zlo-engine.json"), manifest(engine, dialect, args)).unwrap();
+    std::fs::write(
+        root.join("zlo-engine.json"),
+        manifest(engine, dialect, args),
+    )
+    .unwrap();
     std::fs::write(root.join("catalog.json"), OCU_CATALOG).unwrap();
     std::fs::write(root.join("guidance.md"), GUIDE).unwrap();
     let exe = root.join("bin/engine.sh");

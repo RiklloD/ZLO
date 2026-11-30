@@ -44,7 +44,13 @@ struct Fake {
 /// A package of the fake engine (`dialect` as its manifest says) in `dir`.
 fn fake_engine(dir: &Path, engine: &str, dialect: &str, log: &Path) -> Engine {
     let root = dir.join(engine);
-    write_package(&root, engine, dialect, FAKE_SERVER, &[&log.display().to_string()]);
+    write_package(
+        &root,
+        engine,
+        dialect,
+        FAKE_SERVER,
+        &[&log.display().to_string()],
+    );
     Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
 }
 
@@ -377,15 +383,23 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let package = dir.path().join("pkg");
     write_package(&package, "fake", "generic", "exit 0", &[]);
-    let source = |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, None, platform);
+    let source =
+        |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, None, platform);
 
-    assert!(matches!(source(vec![], None).unwrap(), EngineSource::Plugin));
+    assert!(matches!(
+        source(vec![], None).unwrap(),
+        EngineSource::Plugin
+    ));
     assert!(matches!(
         source(vec![], Some(package.clone())).unwrap(),
         EngineSource::BuiltIn(_)
     ));
     assert!(matches!(
-        source(vec![("COMPUTER_USE_ENABLED", "false".into())], Some(package.clone())).unwrap(),
+        source(
+            vec![("COMPUTER_USE_ENABLED", "false".into())],
+            Some(package.clone())
+        )
+        .unwrap(),
         EngineSource::TurnedOff
     ));
     // `true` without an engine waits for the plugin.
@@ -415,13 +429,14 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
         EngineSource::Plugin
     ));
 
-    let on = ComputerUseConfig::from_lookup(env(vec![(
-        "COMPUTER_USE_CALL_TIMEOUT_SECS",
-        "30".into(),
-    )]))
-    .unwrap();
+    let on =
+        ComputerUseConfig::from_lookup(env(vec![("COMPUTER_USE_CALL_TIMEOUT_SECS", "30".into())]))
+            .unwrap();
     assert_eq!(on.call_timeout, Duration::from_secs(30));
-    assert!(ComputerUseConfig::from_lookup(env(vec![("COMPUTER_USE_LIVE_PREVIEW", "x".into())])).is_err());
+    assert!(
+        ComputerUseConfig::from_lookup(env(vec![("COMPUTER_USE_LIVE_PREVIEW", "x".into())]))
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -534,8 +549,16 @@ async fn without_an_engine_calls_say_how_to_install_one() {
     assert!(cu.tools().is_empty());
     assert!(cu.pointer().is_none());
     let outcome = click(&cu, &key("alice")).await;
-    assert_eq!(outcome, ComputerUseOutcome::Refused(RefusalCode::NotInstalled));
-    assert!(outcome.to_json()["error"].as_str().unwrap().contains("Settings"));
+    assert_eq!(
+        outcome,
+        ComputerUseOutcome::Refused(RefusalCode::NotInstalled)
+    );
+    assert!(
+        outcome.to_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("Settings")
+    );
 }
 
 /// A generic engine gets none of Open Computer Use's result handling: its
@@ -546,17 +569,32 @@ async fn a_generic_engine_gets_its_results_as_they_are() {
     let fake = fake_speaking("generic", |_| {});
     let cu = &fake.computer_use;
     let alice = key("alice");
-    let read = || cu.call(&alice, "get_app_state", json!({"app": "Calculator"}), 64 * 1024);
+    let read = || {
+        cu.call(
+            &alice,
+            "get_app_state",
+            json!({"app": "Calculator"}),
+            64 * 1024,
+        )
+    };
     let text = |outcome: ComputerUseOutcome| match outcome {
-        ComputerUseOutcome::Completed { text, frame_seq, .. } => {
+        ComputerUseOutcome::Completed {
+            text, frame_seq, ..
+        } => {
             assert!(frame_seq.is_some(), "screenshots still become frames");
             text
         }
         other => panic!("call did not complete: {other:?}"),
     };
     read().await;
-    assert!(text(read().await).contains("0 standard window"), "no unchanged-tree rewrite");
-    assert!(cu.status(&alice).app.is_none(), "no Open Computer Use header parsing");
+    assert!(
+        text(read().await).contains("0 standard window"),
+        "no unchanged-tree rewrite"
+    );
+    assert!(
+        cu.status(&alice).app.is_none(),
+        "no Open Computer Use header parsing"
+    );
     cu.turn_ended(&alice.tenant_id, &alice.thread_id).await;
     let log = std::fs::read_to_string(&fake.log).unwrap();
     assert!(!log.contains("turn-ended"));
@@ -571,13 +609,27 @@ async fn a_switched_engine_ends_old_sessions_and_starts_fresh() {
     let log_a = dir.path().join("a.log");
     let log_b = dir.path().join("b.log");
     let host = ComputerUse::new(ComputerUseConfig::default());
-    host.attach(fake_engine(dir.path(), "first", "open_computer_use", &log_a))
-        .await;
+    host.attach(fake_engine(
+        dir.path(),
+        "first",
+        "open_computer_use",
+        &log_a,
+    ))
+    .await;
     click(&host, &alice).await;
     assert_eq!(starts(&log_a), 1);
-    host.attach(fake_engine(dir.path(), "second", "open_computer_use", &log_b))
-        .await;
-    assert_eq!(host.status(&alice).state, SessionState::None, "old session ended");
+    host.attach(fake_engine(
+        dir.path(),
+        "second",
+        "open_computer_use",
+        &log_b,
+    ))
+    .await;
+    assert_eq!(
+        host.status(&alice).state,
+        SessionState::None,
+        "old session ended"
+    );
     let outcome = click(&host, &alice).await;
     assert!(matches!(&outcome, ComputerUseOutcome::Completed { text, .. } if text.contains(GUIDE)));
     assert_eq!(starts(&log_b), 1);
@@ -725,4 +777,37 @@ fn the_lane_never_derives_the_zlo_home_from_the_environment() {
 
     let passed = ComputerUseConfig::default().with_zlo_home(PathBuf::from("/resolved/zlo"));
     assert_eq!(passed.zlo_home.as_deref(), Some(Path::new("/resolved/zlo")));
+}
+
+/// An engine whose launcher left a helper running (a daemon it started):
+/// Stop ends the whole process group, so nothing outlives the engine.
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_ends_helpers_the_engine_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("calls.log");
+    let root = dir.path().join("helper-engine");
+    let script = format!("sleep 300 &\necho $! > \"$1.helper\"\n{FAKE_SERVER}");
+    write_package(&root, "helper", "generic", &script, &[&log.display().to_string()]);
+    let engine = Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap();
+    let cu = ComputerUse::from_engine(ComputerUseConfig::default(), engine);
+    let alice = key("alice");
+    click(&cu, &alice).await;
+    let helper = std::fs::read_to_string(format!("{}.helper", log.display())).unwrap();
+    let helper = helper.trim().to_string();
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive(&helper), "the helper runs while the engine does");
+    cu.stop(&alice).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while alive(&helper) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!alive(&helper), "the helper went with the engine");
 }

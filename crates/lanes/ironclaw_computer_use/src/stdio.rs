@@ -19,6 +19,10 @@ const SERVER_ERROR_CHARS: usize = 300;
 
 pub(crate) struct StdioServer {
     child: Child,
+    /// The engine's process group (it leads one), killed whole on drop so a
+    /// helper it started cannot outlive it.
+    #[cfg(unix)]
+    group: Option<rustix::process::Pid>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
@@ -56,13 +60,21 @@ impl StdioServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|error| ComputerUseError::Spawn { kind: error.kind() })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(ComputerUseError::Exited);
         };
+        #[cfg(unix)]
+        let group = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
         let mut server = Self {
+            #[cfg(unix)]
+            group,
             child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -186,3 +198,18 @@ impl StdioServer {
         }
     }
 }
+impl Drop for StdioServer {
+    /// `kill_on_drop` ends the engine itself; this ends anything it started
+    /// in its process group (a daemon its launcher script ran, say).
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(group) = self.group
+            && let Err(error) =
+                rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::debug!(%error, "computer-use engine process group not killed");
+        }
+    }
+}
+

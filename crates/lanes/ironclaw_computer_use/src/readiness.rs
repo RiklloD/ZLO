@@ -179,8 +179,12 @@ mod tests {
         ax: Option<bool>,
         screen: Option<bool>,
     ) -> ComputerUseReadiness {
-        HostComputerUseReadiness::new(platform, Box::new(move || engine), Arc::new(Fixed(ax, screen)))
-            .readiness()
+        HostComputerUseReadiness::new(
+            platform,
+            Box::new(move || engine),
+            Arc::new(Fixed(ax, screen)),
+        )
+        .readiness()
     }
 
     #[test]
@@ -239,7 +243,10 @@ mod tests {
                 Arc::new(Panics),
             )
             .readiness();
-            assert_eq!(with.accessibility, ComputerUsePermissionState::NotApplicable);
+            assert_eq!(
+                with.accessibility,
+                ComputerUsePermissionState::NotApplicable
+            );
             assert!(with.ready(), "{platform:?} with an engine is ready");
             let without = HostComputerUseReadiness::new(
                 platform,
@@ -262,6 +269,9 @@ mod tests {
     fn the_engine_state_follows_the_host_as_it_changes() {
         let host = Arc::new(ComputerUse::new(crate::ComputerUseConfig::default()));
         let readiness = HostComputerUseReadiness::for_host(Arc::clone(&host));
-        assert_eq!(readiness.readiness().engine, ComputerUseEngineState::Missing);
+        assert_eq!(
+            readiness.readiness().engine,
+            ComputerUseEngineState::Missing
+        );
     }
 }

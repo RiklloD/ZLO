@@ -72,9 +72,9 @@ devices, pipes and absolute links are refused.
 |---|---|
 | `engine` | Same id as the descriptor (`[a-z0-9-]`, ≤ 48). A package for another engine is refused. |
 | `platform` | Must equal the platform the descriptor listed it under. |
-| `launch.executable` | Relative path (forward slashes) to the program ZLO starts. Must be a regular executable file inside the package. |
+| `launch.executable` | Relative path (forward slashes) to the program ZLO starts. Must be a regular executable file inside the package. It may be a script that `exec`s the MCP server; any helper it starts must exit with it. |
 | `launch.args` | Arguments that start the MCP server on stdio. ZLO starts the executable with the package root as its working directory, so relative paths work. |
-| `launch.env` | Fixed, non-secret variables. The process otherwise gets a scrubbed environment (`HOME`, `USER`, `LOGNAME`, `PATH`, `TMPDIR`, locale; on Windows also `SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`). |
+| `launch.env` | Fixed, non-secret variables. The process otherwise gets a scrubbed environment (`HOME`, `USER`, `LOGNAME`, `PATH`, `TMPDIR`, locale; on Linux also `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP`, `DBUS_SESSION_BUS_ADDRESS`; on Windows also `SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`). |
 | `macos_app` | Optional. On macOS ZLO runs `codesign --verify --strict` on this bundle before switching to the package. |
 | `catalog` | File with `{"instructions": "<the server's initialize instructions>", "tools": [<tools/list entries verbatim>]}`. ZLO offers these tools without starting the engine; generate it from the built engine, never by hand. |
 | `guidance` | Markdown usage guide written for ZLO. ZLO hands it to the agent once per session, with the first result, so it costs nothing in threads that never use computer use. Write it for a model that sees each tool as `computer_use_<name>`. |
@@ -96,6 +96,8 @@ live view and gives it to vision models with the result. A result with
 
 ZLO starts one engine process per thread when the thread first uses computer
 use, kills it on Stop, after 15 minutes idle, or when the person switches or
-removes the engine. The process runs as a child of ZLO's backend, so on macOS
+removes the engine. On macOS and Linux the engine starts as the leader of its
+own process group, and ZLO kills the whole group, so a helper the engine left
+behind goes with it. The process runs as a child of ZLO's backend, so on macOS
 the Accessibility and Screen Recording grants belong to ZLO. An engine that
 needs a daemon must still answer on stdio and must not ask for its own grants.

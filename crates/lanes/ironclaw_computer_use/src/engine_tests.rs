@@ -10,7 +10,13 @@ fn platform() -> EnginePlatform {
 /// A good package in a temp folder, with its manifest edited by `edit`.
 fn package(edit: impl FnOnce(&mut Value)) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    write_package(dir.path(), "test-engine", "open_computer_use", "exit 0", &["mcp"]);
+    write_package(
+        dir.path(),
+        "test-engine",
+        "open_computer_use",
+        "exit 0",
+        &["mcp"],
+    );
     let mut manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join(MANIFEST_FILE)).unwrap())
             .unwrap();
@@ -67,9 +73,18 @@ fn a_package_for_another_engine_or_platform_is_refused() {
 
 #[test]
 fn paths_never_leave_the_package() {
-    for bad in ["../escape.sh", "/bin/sh", "bin/../../x", "bin\\engine.sh", ""] {
+    for bad in [
+        "../escape.sh",
+        "/bin/sh",
+        "bin/../../x",
+        "bin\\engine.sh",
+        "",
+    ] {
         let reason = refused(|m| m["launch"]["executable"] = json!(bad));
-        assert!(reason.contains("leaves the package") || reason.contains("missing"), "{bad}: {reason}");
+        assert!(
+            reason.contains("leaves the package") || reason.contains("missing"),
+            "{bad}: {reason}"
+        );
     }
     assert!(refused(|m| m["guidance"] = json!("../guidance.md")).contains("leaves the package"));
     assert!(refused(|m| m["catalog"] = json!("nope.json")).contains("missing"));
@@ -103,15 +118,28 @@ fn unknown_fields_bad_names_and_bad_catalogs_are_refused() {
 
     let dir = package(|_| {});
     let catalog = |tools: Value| {
-        std::fs::write(dir.path().join("catalog.json"), json!({"tools": tools}).to_string())
-            .unwrap();
+        std::fs::write(
+            dir.path().join("catalog.json"),
+            json!({"tools": tools}).to_string(),
+        )
+        .unwrap();
         Engine::load(dir.path(), None, platform())
     };
-    let tool = |name: &str| json!({"name": name, "description": "d", "inputSchema": {"type": "object"}});
+    let tool =
+        |name: &str| json!({"name": name, "description": "d", "inputSchema": {"type": "object"}});
     assert!(catalog(json!([])).is_err(), "no tools");
-    assert!(catalog(json!([tool("click"), tool("click")])).is_err(), "duplicate");
-    assert!(catalog(json!([tool("Click")])).is_err(), "not a lowercase name");
-    assert!(catalog(json!([tool("click.now")])).is_err(), "not a capability-safe name");
+    assert!(
+        catalog(json!([tool("click"), tool("click")])).is_err(),
+        "duplicate"
+    );
+    assert!(
+        catalog(json!([tool("Click")])).is_err(),
+        "not a lowercase name"
+    );
+    assert!(
+        catalog(json!([tool("click.now")])).is_err(),
+        "not a capability-safe name"
+    );
     assert!(
         catalog(json!([{"name": "x", "description": "d", "inputSchema": "nope"}])).is_err(),
         "no schema"

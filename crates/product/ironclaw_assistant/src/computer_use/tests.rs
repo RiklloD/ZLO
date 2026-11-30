@@ -33,8 +33,12 @@ impl FakeSessions {
 
 #[async_trait]
 impl ComputerUseSessions for FakeSessions {
-    fn tools(&self) -> &[ComputerUseToolSpec] {
-        &self.tools
+    fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+        self.tools.clone().into()
+    }
+
+    fn pointer(&self) -> Option<String> {
+        None
     }
 
     async fn call_tool(&self, _scope: ResourceScope, tool: &str, _input: Value) -> Value {
@@ -343,7 +347,7 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
 
 /// Records install/remove; the second install fails like a lost download.
 struct FakePlugin {
-    calls: Mutex<Vec<&'static str>>,
+    calls: Mutex<Vec<String>>,
     installed: Mutex<bool>,
 }
 
@@ -364,13 +368,17 @@ impl FakePlugin {
             } else {
                 ComputerUsePluginState::NotInstalled
             },
-            active: false,
-            restart_needed: installed,
+            active: installed,
+            restart_needed: false,
             turned_off: false,
             busy: None,
+            busy_engine: None,
             last_error: None,
             release: "engine-v0".to_string(),
             source: "https://github.com/example/engine".to_string(),
+            engine: installed.then(|| "open-computer-use".to_string()),
+            engine_name: None,
+            engines: Vec::new(),
         }
     }
 }
@@ -381,9 +389,9 @@ impl ComputerUsePluginHost for FakePlugin {
         self.snapshot()
     }
 
-    async fn install(&self) -> Result<ComputerUsePluginStatus, String> {
+    async fn install(&self, engine: Option<&str>) -> Result<ComputerUsePluginStatus, String> {
         let mut calls = self.calls.lock().unwrap();
-        calls.push("install");
+        calls.push(format!("install:{}", engine.unwrap_or("default")));
         if calls.len() > 1 {
             return Err("Could not download the engine.".to_string());
         }
@@ -393,7 +401,7 @@ impl ComputerUsePluginHost for FakePlugin {
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
-        self.calls.lock().unwrap().push("remove");
+        self.calls.lock().unwrap().push("remove".to_string());
         *self.installed.lock().unwrap() = false;
         Ok(self.snapshot())
     }
@@ -425,11 +433,12 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
         cursor: None,
         limit: None,
     };
-    let command = |action: &str| ProductSurfaceInvokeRequest {
+    let command_with = |input: Value| ProductSurfaceInvokeRequest {
         operation_id: CapabilityId::new(COMPUTER_USE_PLUGIN_COMMAND_ID).unwrap(),
-        input: json!({"action": action}),
+        input,
         activity_id: ironclaw_host_api::ids::ActivityId::new(),
     };
+    let command = |action: &str| command_with(json!({"action": action}));
 
     assert_eq!(
         surface
@@ -462,17 +471,23 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
         installed,
         json!({
             "state": "installed",
-            "active": false,
-            "restart_needed": true,
+            "active": true,
+            "restart_needed": false,
             "turned_off": false,
             "release": "engine-v0",
             "source": "https://github.com/example/engine",
+            "engine": "open-computer-use",
+            "engines": [],
             "ok": true,
         })
     );
 
+    // The engine the person picked reaches the host.
     let failed = surface
-        .invoke(operator.clone(), command("install"))
+        .invoke(
+            operator.clone(),
+            command_with(json!({"action": "install", "engine": "cua-driver"})),
+        )
         .await
         .unwrap()
         .output;
@@ -494,7 +509,7 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
     );
     assert_eq!(
         *plugin.calls.lock().unwrap(),
-        ["install", "install", "remove"]
+        ["install:default", "install:cua-driver", "remove"]
     );
 }
 

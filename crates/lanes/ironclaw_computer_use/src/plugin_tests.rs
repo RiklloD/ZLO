@@ -177,13 +177,22 @@ async fn install_attaches_the_engine_at_once_without_a_restart() {
     assert!(!status.engines[0].update_available);
 
     // The running backend offers the tools and pointer now.
-    assert!(rig.host.tools().iter().any(|tool| tool.name == "get_app_state"));
+    assert!(
+        rig.host
+            .tools()
+            .iter()
+            .any(|tool| tool.name == "get_app_state")
+    );
     assert!(rig.host.pointer().unwrap().contains("alpha"));
 
     let generation = current(home.path()).unwrap();
     assert!(generation.starts_with("alpha-r1-"), "{generation}");
     assert_eq!(engines(home.path()), [generation.clone()]);
-    let root = home.path().join(PLUGIN_DIR).join(ENGINES_DIR).join(&generation);
+    let root = home
+        .path()
+        .join(PLUGIN_DIR)
+        .join(ENGINES_DIR)
+        .join(&generation);
     assert!(!root.join("__MACOSX").exists(), "macOS metadata skipped");
     #[cfg(unix)]
     {
@@ -266,10 +275,16 @@ async fn another_backend_sharing_the_home_follows_the_switch() {
     let second = alpha(home.path());
     install(&first, None).await;
     assert!(second.host.attached().is_none());
-    assert_eq!(second.plugin.status().state, ComputerUsePluginState::Installed);
+    assert_eq!(
+        second.plugin.status().state,
+        ComputerUsePluginState::Installed
+    );
     assert!(second.host.attached().is_some());
     remove(&first).await;
-    assert_eq!(second.plugin.status().state, ComputerUsePluginState::NotInstalled);
+    assert_eq!(
+        second.plugin.status().state,
+        ComputerUsePluginState::NotInstalled
+    );
     assert!(second.host.attached().is_none());
 }
 
@@ -279,7 +294,10 @@ async fn a_failed_install_keeps_the_engine_in_use() {
     let home = tempfile::tempdir().unwrap();
     let good = package_zip("alpha", &[]);
     let mut wrong = offer("alpha", "r2", &good);
-    wrong.assets.values_mut().for_each(|asset| asset.sha256 = "0".repeat(64));
+    wrong
+        .assets
+        .values_mut()
+        .for_each(|asset| asset.sha256 = "0".repeat(64));
     let rig = rig(
         home.path(),
         vec![(offer("alpha", "r1", &good), good.clone())],
@@ -292,7 +310,10 @@ async fn a_failed_install_keeps_the_engine_in_use() {
     assert_eq!(status.last_error.as_deref(), Some(say::CHECKSUM));
     assert_eq!(current(home.path()), Some(generation.clone()));
     assert_eq!(engines(home.path()), [generation]);
-    assert!(broken.host.attached().is_some(), "the installed engine stays");
+    assert!(
+        broken.host.attached().is_some(),
+        "the installed engine stays"
+    );
 }
 
 #[cfg(unix)]
@@ -306,7 +327,11 @@ async fn a_bad_archive_installs_nothing() {
             zip_of(&[("bin/engine.sh", Some(b"#!/bin/sh\n"), 0o755)]),
             say::BAD_ARCHIVE,
         ),
-        ("a package for another engine", other_engine, say::BAD_PACKAGE),
+        (
+            "a package for another engine",
+            other_engine,
+            say::BAD_PACKAGE,
+        ),
         (
             "a reserved lease file",
             package_zip("alpha", &[(".lease", Some(b"x"), 0o644)]),
@@ -315,8 +340,16 @@ async fn a_bad_archive_installs_nothing() {
         (
             "an empty executable",
             zip_of(&[
-                ("zlo-engine.json", Some(crate::test_package::manifest("alpha", "generic", &[]).as_bytes()), 0o644),
-                ("catalog.json", Some(crate::test_package::OCU_CATALOG.as_bytes()), 0o644),
+                (
+                    "zlo-engine.json",
+                    Some(crate::test_package::manifest("alpha", "generic", &[]).as_bytes()),
+                    0o644,
+                ),
+                (
+                    "catalog.json",
+                    Some(crate::test_package::OCU_CATALOG.as_bytes()),
+                    0o644,
+                ),
                 ("guidance.md", Some(b"guide"), 0o644),
                 ("bin/engine.sh", Some(b""), 0o755),
             ]),
@@ -325,8 +358,16 @@ async fn a_bad_archive_installs_nothing() {
         (
             "an executable without the executable bit",
             zip_of(&[
-                ("zlo-engine.json", Some(crate::test_package::manifest("alpha", "generic", &[]).as_bytes()), 0o644),
-                ("catalog.json", Some(crate::test_package::OCU_CATALOG.as_bytes()), 0o644),
+                (
+                    "zlo-engine.json",
+                    Some(crate::test_package::manifest("alpha", "generic", &[]).as_bytes()),
+                    0o644,
+                ),
+                (
+                    "catalog.json",
+                    Some(crate::test_package::OCU_CATALOG.as_bytes()),
+                    0o644,
+                ),
                 ("guidance.md", Some(b"guide"), 0o644),
                 ("bin/engine.sh", Some(b"#!/bin/sh\n"), 0o644),
             ]),
@@ -373,11 +414,17 @@ async fn links_stay_inside_the_package() {
                 .compression_method(zip::CompressionMethod::Stored);
             for (file, body, mode) in [
                 ("zlo-engine.json", manifest.as_bytes(), 0o644),
-                ("catalog.json", crate::test_package::OCU_CATALOG.as_bytes(), 0o644),
+                (
+                    "catalog.json",
+                    crate::test_package::OCU_CATALOG.as_bytes(),
+                    0o644,
+                ),
                 ("guidance.md", b"guide".as_slice(), 0o644),
                 ("bin/engine.sh", b"#!/bin/sh\n".as_slice(), 0o755),
             ] {
-                writer.start_file(file, opts.unix_permissions(mode)).unwrap();
+                writer
+                    .start_file(file, opts.unix_permissions(mode))
+                    .unwrap();
                 writer.write_all(body).unwrap();
             }
             writer.add_symlink(name, target, opts).unwrap();
@@ -406,7 +453,11 @@ async fn links_stay_inside_the_package() {
         let home = tempfile::tempdir().unwrap();
         let bad = self::rig(home.path(), vec![(offer("alpha", "r1", &bytes), bytes)]);
         let status = install(&bad, None).await;
-        assert_eq!(status.last_error.as_deref(), Some(say::BAD_ARCHIVE), "{name}");
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some(say::BAD_ARCHIVE),
+            "{name}"
+        );
     }
     assert!(link_stays_inside(Path::new("a/b/link"), Path::new("../c")));
     assert!(!link_stays_inside(Path::new("link"), Path::new("../c")));
@@ -425,8 +476,16 @@ async fn a_linked_or_shared_plugin_folder_is_refused() {
     let rig = alpha(home.path());
     let status = install(&rig, None).await;
     assert_eq!(status.last_error.as_deref(), Some(say::UNSAFE_DIR));
-    assert!(std::fs::read_dir(elsewhere.path()).unwrap().next().is_none());
-    assert!(rig.fake.asked.lock().unwrap().is_empty(), "refused before downloading");
+    assert!(
+        std::fs::read_dir(elsewhere.path())
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        rig.fake.asked.lock().unwrap().is_empty(),
+        "refused before downloading"
+    );
 
     // A good install whose generation folder later turns world-writable is
     // not started by the next backend.
@@ -434,12 +493,19 @@ async fn a_linked_or_shared_plugin_folder_is_refused() {
     let rig = alpha(home.path());
     install(&rig, None).await;
     let generation = current(home.path()).unwrap();
-    let folder = home.path().join(PLUGIN_DIR).join(ENGINES_DIR).join(&generation);
+    let folder = home
+        .path()
+        .join(PLUGIN_DIR)
+        .join(ENGINES_DIR)
+        .join(&generation);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
     let platform = EnginePlatform::current().unwrap();
     assert!(open_installed_engine(home.path(), platform).is_none());
     let next = alpha(home.path());
-    assert_eq!(next.plugin.status().state, ComputerUsePluginState::NotInstalled);
+    assert_eq!(
+        next.plugin.status().state,
+        ComputerUsePluginState::NotInstalled
+    );
 }
 
 /// Another backend holding the home lock: this one refuses, and changes
@@ -484,7 +550,10 @@ async fn unknown_unavailable_built_in_and_turned_off_engines_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     crate::test_package::write_package(dir.path(), "alpha", "generic", "exit 0", &[]);
     let engine = Engine::load(dir.path(), None, EnginePlatform::current().unwrap()).unwrap();
-    let host = Arc::new(ComputerUse::from_engine(ComputerUseConfig::default(), engine));
+    let host = Arc::new(ComputerUse::from_engine(
+        ComputerUseConfig::default(),
+        engine,
+    ));
     let fake = Arc::new(Fake::default());
     let built_in = HostComputerUsePlugin::for_test(
         Arc::clone(&host),
@@ -515,8 +584,14 @@ fn only_well_formed_generations_are_followed() {
     assert_eq!(current(home.path()).as_deref(), Some("engine-ok"));
     std::fs::write(plugin_dir.join(CURRENT_FILE), "../../outside").unwrap();
     assert!(current(home.path()).is_none());
-    assert!(generation_engine("alpha-r1-x", &EngineId::new("alpha").unwrap()));
-    assert!(!generation_engine("alphabet-r1-x", &EngineId::new("alpha").unwrap()));
+    assert!(generation_engine(
+        "alpha-r1-x",
+        &EngineId::new("alpha").unwrap()
+    ));
+    assert!(!generation_engine(
+        "alphabet-r1-x",
+        &EngineId::new("alpha").unwrap()
+    ));
 }
 
 /// An install from before engine packages (an `.app` without a manifest) is
@@ -532,9 +607,15 @@ async fn an_install_from_before_engine_packages_needs_installing_again() {
     write_current(&paths, Some("engine-v0.7.0-0123")).unwrap();
     let rig = alpha(home.path());
     assert!(rig.host.attached().is_none());
-    assert_eq!(rig.plugin.status().state, ComputerUsePluginState::NotInstalled);
+    assert_eq!(
+        rig.plugin.status().state,
+        ComputerUsePluginState::NotInstalled
+    );
     assert_eq!(install(&rig, None).await.last_error, None);
-    assert!(!engines(home.path()).contains(&"engine-v0.7.0-0123".to_string()), "swept");
+    assert!(
+        !engines(home.path()).contains(&"engine-v0.7.0-0123".to_string()),
+        "swept"
+    );
 }
 
 /// Backend A runs G1 while backend B (same home) moves on: B's installs and
@@ -554,9 +635,15 @@ async fn a_generation_another_backend_runs_is_never_swept() {
 
     let b = alpha(home.path());
     install(&b, None).await;
-    assert!(engines(home.path()).contains(&g1), "A's engine survives B's install");
+    assert!(
+        engines(home.path()).contains(&g1),
+        "A's engine survives B's install"
+    );
     remove(&b).await;
-    assert!(engines(home.path()).contains(&g1), "A's engine survives B's removal");
+    assert!(
+        engines(home.path()).contains(&g1),
+        "A's engine survives B's removal"
+    );
     assert!(a_engine.executable().is_file());
 
     drop(a_engine);

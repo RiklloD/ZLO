@@ -61,10 +61,10 @@ mod tests;
 
 pub use client::COMPUTER_USE_TRANSPORT;
 pub use config::ComputerUseConfig;
-pub use error::ComputerUseError;
-pub use frame::Frame;
 pub use descriptor::{EngineAsset, EngineDescriptor, engine_descriptor, engine_descriptors};
 pub use engine::{Engine, EngineError, EngineId, EnginePlatform};
+pub use error::ComputerUseError;
+pub use frame::Frame;
 pub use plugin::{EngineDownloader, HostComputerUsePlugin, MAX_ENGINE_DOWNLOAD_BYTES};
 pub use readiness::{HostComputerUseReadiness, HostPermissionPreflight, PermissionPreflight};
 pub use session::{ComputerUse, ComputerUseOutcome, RefusalCode, SessionState, SessionStatus};

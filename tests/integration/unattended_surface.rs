@@ -168,11 +168,57 @@ fn test_supermemory() -> HarnessResult<Arc<Supermemory>> {
     )))
 }
 
-fn test_computer_use() -> Arc<ironclaw_computer_use::ComputerUse> {
-    // The binary is never spawned: listing tools needs no session.
-    Arc::new(ironclaw_computer_use::ComputerUse::new(
-        ironclaw_computer_use::ComputerUseConfig::new("/nonexistent/computer-use-engine"),
-    ))
+const COMPUTER_USE_POINTER: &str =
+    "Computer use drives apps on this computer: start with computer_use_click.";
+
+/// A computer-use engine package (`zlo.computer_use_engine.v1`) in `root`.
+/// Its program is never started: offering tools needs no session.
+fn write_engine_package(root: &std::path::Path) -> HarnessResult<()> {
+    std::fs::create_dir_all(root.join("bin"))?;
+    let platform = serde_json::to_value(
+        ironclaw_computer_use::EnginePlatform::current().ok_or("no engine platform here")?,
+    )?;
+    std::fs::write(
+        root.join("zlo-engine.json"),
+        json!({
+            "schema": "zlo.computer_use_engine.v1",
+            "engine": "itest-engine",
+            "name": "Test engine",
+            "version": "1.0.0",
+            "platform": platform,
+            "launch": {"executable": "bin/engine", "args": ["mcp"]},
+            "catalog": "catalog.json",
+            "guidance": "guidance.md",
+            "pointer": COMPUTER_USE_POINTER,
+        })
+        .to_string(),
+    )?;
+    std::fs::write(
+        root.join("catalog.json"),
+        json!({"tools": [{"name": "click", "description": "Click.", "inputSchema": {"type": "object"}}]})
+            .to_string(),
+    )?;
+    std::fs::write(root.join("guidance.md"), "Read the app first.")?;
+    let exe = root.join("bin/engine");
+    std::fs::write(&exe, "#!/bin/sh\nexit 0\n")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+/// Computer use with an engine attached for good, as a bundled one is.
+fn test_computer_use(root: &std::path::Path) -> HarnessResult<Arc<ironclaw_computer_use::ComputerUse>> {
+    let package = root.join("computer-use-engine");
+    write_engine_package(&package)?;
+    let platform = ironclaw_computer_use::EnginePlatform::current().ok_or("no engine platform")?;
+    let engine = ironclaw_computer_use::Engine::load(&package, None, platform)?;
+    Ok(Arc::new(ironclaw_computer_use::ComputerUse::from_engine(
+        ironclaw_computer_use::ComputerUseConfig::default(),
+        engine,
+    )))
 }
 
 struct Fixture {
@@ -183,6 +229,7 @@ struct Fixture {
     user_id: UserId,
     scripted_llm: Arc<TraceLlm>,
     gateway: Arc<dyn HostManagedModelGateway>,
+    computer_use: Arc<ironclaw_computer_use::ComputerUse>,
 }
 
 impl Fixture {
@@ -207,8 +254,11 @@ impl Fixture {
             provider,
             LlmModelProfilePolicy::new().allow_model_profile(model_profile_id, None),
         ));
+        let root = tempdir()?;
+        let computer_use = test_computer_use(root.path())?;
         Ok(Self {
-            root: tempdir()?,
+            root,
+            computer_use,
             _session_root: session_root,
             tenant_id: TenantId::new("unattended-itest-tenant")?,
             agent_id: AgentId::new("unattended-itest-agent")?,
@@ -239,7 +289,7 @@ impl Fixture {
             .with_model_gateway_override(Arc::clone(&self.gateway))
             .with_tool_disclosure(ironclaw_loop_host::ToolDisclosureMode::Off)
             .with_supermemory_for_test(test_supermemory()?)
-            .with_computer_use_for_test(test_computer_use());
+            .with_computer_use_for_test(Arc::clone(&self.computer_use));
         if with_trigger_poller {
             input = input.with_trigger_poller_settings(
                 TriggerPollerSettings::enabled_with_tenant_scoped_authorizer_for_test()
@@ -1002,4 +1052,74 @@ async fn projects_of(fixture: &Fixture, runtime: &RebornRuntime) -> HarnessResul
         .map(|project| project.name)
         .filter(|name| name.contains("Project"))
         .collect())
+}
+
+/// Install a computer-use engine while the runtime runs (here as another
+/// backend on the same ZLO home does it: a package under the plugin folder
+/// and `current` switched to it): the next chat run is offered its tools and
+/// its system prompt carries the engine's pointer — no restart. The run
+/// before had neither. A new test because every other scenario here starts
+/// with an engine attached for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_installed_while_running_reaches_the_next_run() -> HarnessResult<()> {
+    let mut fixture = Fixture::new([
+        RebornScriptedReply::text("Before."),
+        RebornScriptedReply::text("After."),
+    ])
+    .await?;
+    let home = fixture.root.path().join("zlo-home");
+    std::fs::create_dir_all(&home)?;
+    fixture.computer_use = Arc::new(ironclaw_computer_use::ComputerUse::new(
+        ironclaw_computer_use::ComputerUseConfig::default().with_zlo_home(home.clone()),
+    ));
+    let runtime = fixture.runtime(false).await?;
+    let system_prompt = |index: usize| -> HarnessResult<String> {
+        let calls = fixture.scripted_llm.captured_requests();
+        let call = calls
+            .get(index)
+            .ok_or_else(|| format!("no model call #{index}; captured {}", calls.len()))?;
+        Ok(call
+            .iter()
+            .filter(|message| message.role == Role::System)
+            .map(|message| message.content.clone())
+            .collect::<Vec<_>>()
+            .join("\n"))
+    };
+
+    let (scope, run_id) = fixture.submit_chat(&runtime, "hello").await?;
+    wait_for_status(
+        &runtime.product_turn_coordinator_for_test(),
+        scope,
+        run_id,
+        TurnStatus::Completed,
+    )
+    .await?;
+    let before = fixture.tools_at(0)?;
+    assert!(
+        !before
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "no engine yet, no computer use; got {before:?}"
+    );
+    assert!(!system_prompt(0)?.contains(COMPUTER_USE_POINTER));
+
+    let generation = "itest-engine-r1-0001";
+    write_engine_package(&home.join("plugins/computer-use/engines").join(generation))?;
+    std::fs::write(home.join("plugins/computer-use/current"), generation)?;
+
+    let (scope, run_id) = fixture.submit_chat(&runtime, "hello again").await?;
+    wait_for_status(
+        &runtime.product_turn_coordinator_for_test(),
+        scope,
+        run_id,
+        TurnStatus::Completed,
+    )
+    .await?;
+    let after = fixture.tools_at(1)?;
+    assert!(
+        after.contains("computer_use_click"),
+        "the installed engine's tools reach the next run; got {after:?}"
+    );
+    assert!(system_prompt(1)?.contains(COMPUTER_USE_POINTER));
+    Ok(())
 }

@@ -84,7 +84,8 @@ mod say {
     pub(super) const UNSUPPORTED: &str = "Computer use has no engine for this computer yet.";
     pub(super) const NOT_HERE: &str = "That engine is not available for this computer.";
     pub(super) const UNKNOWN: &str = "ZLO does not offer that computer-use engine.";
-    pub(super) const BUILT_IN: &str = "Computer use is built into this ZLO and cannot be changed here.";
+    pub(super) const BUILT_IN: &str =
+        "Computer use is built into this ZLO and cannot be changed here.";
     pub(super) const TURNED_OFF: &str =
         "Computer use is turned off on this backend (COMPUTER_USE_ENABLED=false).";
     pub(super) const DOWNLOAD: &str =
@@ -96,8 +97,12 @@ mod say {
 /// `max_bytes` long. The error is a sentence the person can read.
 #[async_trait]
 pub trait EngineDownloader: Send + Sync {
-    async fn download(&self, url: &str, hosts: &[String], max_bytes: u64)
-    -> Result<Vec<u8>, String>;
+    async fn download(
+        &self,
+        url: &str,
+        hosts: &[String],
+        max_bytes: u64,
+    ) -> Result<Vec<u8>, String>;
 }
 
 /// A backend's shared hold on the generation it runs: while it lives, no
@@ -272,7 +277,9 @@ impl Paths {
         })?;
         let root = std::fs::canonicalize(&root).map_err(|_gone| say::UNSAFE_DIR)?;
         let exe = engine.executable();
-        let rel = exe.strip_prefix(&root).map_err(|_outside| say::UNSAFE_DIR)?;
+        let rel = exe
+            .strip_prefix(&root)
+            .map_err(|_outside| say::UNSAFE_DIR)?;
         let mut dir = root.clone();
         let parts: Vec<_> = rel.components().collect();
         for part in parts.iter().take(parts.len().saturating_sub(1)) {
@@ -468,7 +475,13 @@ impl HostComputerUsePlugin {
         host: Arc<ComputerUse>,
         downloader: Arc<dyn EngineDownloader>,
     ) -> Self {
-        Self::build(zlo_home, host, downloader, true, engine_descriptors().to_vec())
+        Self::build(
+            zlo_home,
+            host,
+            downloader,
+            true,
+            engine_descriptors().to_vec(),
+        )
     }
 
     fn build(
@@ -518,11 +531,7 @@ impl HostComputerUsePlugin {
         // Another backend sharing this home may have switched engines.
         self.host.refresh_from_disk();
         let platform = self.job.platform;
-        let current = self
-            .job
-            .paths
-            .as_ref()
-            .and_then(Paths::current_generation);
+        let current = self.job.paths.as_ref().and_then(Paths::current_generation);
         let attached = self.host.attached();
         let state = if platform.is_none() {
             ComputerUsePluginState::Unsupported
@@ -548,15 +557,14 @@ impl HostComputerUsePlugin {
                     source: descriptor.source.clone(),
                     available: descriptor.asset(platform).is_some(),
                     installed: running.is_some()
-                        || current
-                            .as_deref()
-                            .is_some_and(|generation| generation_engine(generation, &descriptor.engine)),
+                        || current.as_deref().is_some_and(|generation| {
+                            generation_engine(generation, &descriptor.engine)
+                        }),
                     version: running.map(|engine| engine.version().to_string()),
                     update_available: running.is_some_and(|engine| {
-                        engine
-                            .generation
-                            .as_deref()
-                            .is_some_and(|generation| !generation_is_release(generation, descriptor))
+                        engine.generation.as_deref().is_some_and(|generation| {
+                            !generation_is_release(generation, descriptor)
+                        })
                     }),
                 }
             })
@@ -695,12 +703,11 @@ impl Job {
         let paths = job.paths()?.clone();
         // Opening takes this backend's lease; then sessions of the engine it
         // replaces end and their lease goes with them.
-        let engine = tokio::task::spawn_blocking(move || {
-            open_installed_engine(&paths.home, platform)
-        })
-        .await
-        .map_err(|_join| say::STORAGE)?
-        .ok_or(say::BAD_PACKAGE)?;
+        let engine =
+            tokio::task::spawn_blocking(move || open_installed_engine(&paths.home, platform))
+                .await
+                .map_err(|_join| say::STORAGE)?
+                .ok_or(say::BAD_PACKAGE)?;
         host.attach(engine).await;
         // The engine replaced is no longer held here (unless a session still
         // runs it): reclaim its folder now rather than on the next install.

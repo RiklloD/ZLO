@@ -4,14 +4,14 @@
 #   ZLO.app/Contents/MacOS/zlo                        the window (Rune)
 #   ZLO.app/Contents/MacOS/zlo-backend                IronClaw, started by zlo
 #
-# Computer use is a plugin: Settings → Plugins → Computer Use → Install
-# downloads the pinned engine release from our git repository into
-# <ZLO_HOME>/plugins/computer-use (crates/lanes/ironclaw_computer_use,
-# `ENGINE_RELEASE`). An app upgraded from a build that bundled the engine
-# starts with computer use off until Install is pressed once (then Restart).
-# ZLO_ENGINE_APP=/path/to/Some.app still bundles a local
-# engine build as Contents/Helpers/ZLO Computer Use.app (it is then built in
-# and wins over the plugin).
+# Computer use is a plugin: Settings → Plugins → Computer Use lists the
+# engines ZLO offers (crates/lanes/ironclaw_computer_use/engines/) and
+# Install downloads the chosen engine's pinned package into
+# <ZLO_HOME>/plugins/computer-use; it is on at once, no restart.
+# ZLO_ENGINE_PACKAGE=/path/to/package (a folder with zlo-engine.json, see
+# crates/lanes/ironclaw_computer_use/ENGINE_PACKAGE.md) still bundles a local
+# engine as Contents/Helpers/computer-use-engine (it is then built in and
+# wins over the plugin). ZLO_ENGINE_APP is no longer read.
 #
 # Bundle id com.numoh.desktop, unchanged since the first release, so macOS
 # keeps the permissions (microphone, speech, Accessibility, Screen
@@ -75,7 +75,7 @@ case "$dest" in
   /*.app) dest=${dest%/} ;;
   *) echo "ZLO_INSTALL_DEST must be an absolute path to a .app (got $dest)" >&2; exit 2 ;;
 esac
-engine_name="ZLO Computer Use.app"
+engine_name="computer-use-engine"
 
 if [ -z "$light" ]; then
   backend="${ZLO_BACKEND:-}"
@@ -100,13 +100,14 @@ fi
 # Engine: only a local build is bundled; otherwise the Computer Use plugin
 # installs the release at runtime. The backend starts it, so a Light bundle
 # has none.
-engine=
-if [ -z "$light" ] && [ -n "${ZLO_ENGINE_APP:-}" ]; then
-  cp -R "$ZLO_ENGINE_APP" "$app/Contents/Helpers/$engine_name"
-  engine_plist="$app/Contents/Helpers/$engine_name/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleName ZLO Computer Use" \
-    -c "Set :CFBundleDisplayName ZLO Computer Use" "$engine_plist"
-  engine=1
+if [ -n "${ZLO_ENGINE_APP:-}" ]; then
+  echo "ZLO_ENGINE_APP is no longer read: set ZLO_ENGINE_PACKAGE to an engine package folder" >&2
+  exit 2
+fi
+if [ -z "$light" ] && [ -n "${ZLO_ENGINE_PACKAGE:-}" ]; then
+  [ -f "$ZLO_ENGINE_PACKAGE/zlo-engine.json" ] || {
+    echo "ZLO_ENGINE_PACKAGE has no zlo-engine.json" >&2; exit 2; }
+  cp -R "$ZLO_ENGINE_PACKAGE" "$app/Contents/Helpers/$engine_name"
 fi
 
 # Icon: every size macOS asks for, scaled from the 1024 px app icon.
@@ -159,6 +160,10 @@ cat > "$app/Contents/Info.plist" <<EOF
     <string>ZLO’s agents want to work with files in your Downloads folder. To share only one folder instead, choose Don’t Allow and add it in ZLO Settings → Permissions → Folders on this Mac.</string>
     <key>NSRemovableVolumesUsageDescription</key>
     <string>ZLO’s agents want to work with files in this drive. To share only one folder instead, choose Don’t Allow and add it in ZLO Settings → Permissions → Folders on this Mac.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>ZLO’s computer use asks an app to do something through its scripting interface (for example, to save a document) when you let an agent use your apps.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>ZLO’s computer use takes pictures of the windows an agent works in, so it can see them and so you can watch it.</string>
     <key>NSNetworkVolumesUsageDescription</key>
     <string>ZLO’s agents want to work with files in this network drive. To share only one folder instead, choose Don’t Allow and add it in ZLO Settings → Permissions → Folders on this Mac.</string>
 </dict>
@@ -175,9 +180,6 @@ if [ -z "$identity" ]; then
 fi
 # Inside out: nested code first, the outer seal last.
 if [ -z "$light" ]; then
-  if [ -n "$engine" ]; then
-    codesign --force --sign "${identity:--}" --timestamp=none "$app/Contents/Helpers/$engine_name"
-  fi
   codesign --force --sign "${identity:--}" --timestamp=none --identifier com.numoh.backend \
     "$app/Contents/MacOS/zlo-backend"
 fi

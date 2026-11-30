@@ -18,7 +18,7 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_CATALOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_GUIDANCE_BYTES: u64 = 64 * 1024;
 const MAX_POINTER_CHARS: usize = 300;
-const MAX_TOOLS: usize = 64;
+const MAX_TOOLS: usize = 128;
 
 /// An engine's id (`open-computer-use`, `cua-driver`): `[a-z0-9-]`, at most
 /// 48 characters, starting with a letter.
@@ -209,9 +209,11 @@ impl Engine {
     ) -> Result<Self, EngineError> {
         let root = std::fs::canonicalize(root)
             .map_err(|error| EngineError::new(format!("package folder unreadable: {error}")))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&read_bounded(&root.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?)
-                .map_err(|error| EngineError::new(format!("manifest: {error}")))?;
+        let manifest: Manifest = serde_json::from_slice(&read_bounded(
+            &root.join(MANIFEST_FILE),
+            MAX_MANIFEST_BYTES,
+        )?)
+        .map_err(|error| EngineError::new(format!("manifest: {error}")))?;
         if manifest.schema != SCHEMA {
             return Err(EngineError::new(format!(
                 "manifest schema {:?}",
@@ -371,9 +373,8 @@ fn is_regular_file(path: &Path) -> bool {
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, EngineError> {
-    let file = std::fs::File::open(path).map_err(|error| {
-        EngineError::new(format!("{} unreadable: {error}", display_name(path)))
-    })?;
+    let file = std::fs::File::open(path)
+        .map_err(|error| EngineError::new(format!("{} unreadable: {error}", display_name(path))))?;
     let mut bytes = Vec::new();
     file.take(max + 1)
         .read_to_end(&mut bytes)
@@ -388,8 +389,10 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, EngineError> {
 }
 
 fn display_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| "file".to_string(), |name| name.to_string_lossy().into_owned())
+    path.file_name().map_or_else(
+        || "file".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
 }
 
 fn env_name(name: &str) -> Result<(), EngineError> {
@@ -422,7 +425,9 @@ fn check_tools(tools: &[ComputerUseToolSpec]) -> Result<(), EngineError> {
             return Err(EngineError::new(format!("catalog tool name {name:?}")));
         }
         if !tool.input_schema.is_object() {
-            return Err(EngineError::new(format!("catalog tool {name} has no schema")));
+            return Err(EngineError::new(format!(
+                "catalog tool {name} has no schema"
+            )));
         }
     }
     Ok(())

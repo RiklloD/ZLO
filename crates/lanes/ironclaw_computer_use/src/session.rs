@@ -20,9 +20,9 @@ use tokio::sync::watch;
 
 use crate::capture::{Capture, Refusal};
 use crate::config::{ComputerUseConfig, EngineSource};
-use crate::engine::{Engine, EnginePlatform};
 use crate::cursor::CursorFile;
 use crate::cursor::{CursorWatch, pointer_before, pointer_kind};
+use crate::engine::{Engine, EnginePlatform};
 use crate::error::ComputerUseError;
 use crate::frame::{Frame, split_content};
 use crate::leftovers::Leftovers;
@@ -422,6 +422,17 @@ impl ComputerUse {
         Ok(Self::from_source(config, platform, source))
     }
 
+    /// This backend's computer use: host settings from the environment, the
+    /// private folders and the plugin's engines under `zlo_home` (the
+    /// host-resolved ZLO data folder, never derived here), and the engine
+    /// bundled, named or installed. Built whether or not an engine exists, so
+    /// one can be installed while the backend runs.
+    pub fn for_host(zlo_home: Option<std::path::PathBuf>) -> Result<Self, ComputerUseError> {
+        let mut config = ComputerUseConfig::from_env()?;
+        config.zlo_home = zlo_home;
+        Self::from_env(config)
+    }
+
     /// No engine yet; the plugin can attach one under `config.zlo_home`.
     pub fn new(config: ComputerUseConfig) -> Self {
         Self::from_source(config, EnginePlatform::current(), EngineSource::Plugin)
@@ -498,7 +509,9 @@ impl ComputerUse {
     }
 
     fn attachment(&self) -> std::sync::RwLockReadGuard<'_, Attachment> {
-        self.attachment.read().unwrap_or_else(PoisonError::into_inner)
+        self.attachment
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The engine attached now.
@@ -516,15 +529,21 @@ impl ComputerUse {
         self.attachment().source == AttachmentSource::TurnedOff
     }
 
-    /// The system-prompt sentence while an engine is attached.
+    /// The system-prompt sentence while an engine is attached (following
+    /// an install, switch or removal by another backend on this ZLO home).
     pub fn pointer(&self) -> Option<String> {
+        self.refresh_from_disk();
         self.attached().map(|engine| engine.pointer().to_string())
     }
 
-    /// The attached engine's tools; empty when none is.
+    /// The attached engine's tools; empty when none is. Read by every run,
+    /// so it follows `current` like [`Self::pointer`].
     pub fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
-        self.attached()
-            .map_or_else(|| Arc::from(Vec::new()), |engine| Arc::clone(engine.tools()))
+        self.refresh_from_disk();
+        self.attached().map_or_else(
+            || Arc::from(Vec::new()),
+            |engine| Arc::clone(engine.tools()),
+        )
     }
 
     /// Attach `engine` (the plugin installed it). Sessions of the engine it
@@ -532,7 +551,10 @@ impl ComputerUse {
     /// with the last of them.
     pub(crate) async fn attach(&self, engine: Engine) {
         {
-            let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+            let mut attachment = self
+                .attachment
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
             if attachment.source != AttachmentSource::Plugin {
                 return;
             }
@@ -545,7 +567,10 @@ impl ComputerUse {
     /// ends.
     pub(crate) async fn detach(&self) {
         {
-            let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+            let mut attachment = self
+                .attachment
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
             if attachment.source != AttachmentSource::Plugin {
                 return;
             }
@@ -576,7 +601,10 @@ impl ComputerUse {
             return;
         }
         let engine = crate::plugin::open_installed_engine(home, platform).map(Arc::new);
-        let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+        let mut attachment = self
+            .attachment
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         attachment.engine = engine;
         // Sessions of the engine replaced end on their next call (see
         // `session`), which is all a synchronous caller can do here.
@@ -791,7 +819,7 @@ impl ComputerUse {
         let running = RunningMark(&session);
         let reused = slot.take();
         let arguments = if ocu {
-            self.prepare_args(tool, arguments, images)
+            self.prepare_args(spec, arguments, images)
         } else {
             arguments
         };
@@ -873,10 +901,20 @@ impl ComputerUse {
 
     /// A model that cannot see images gets no `get_app_state` screenshot
     /// unless it asks: capture and encoding are the slowest part of a state
-    /// read. Kept while the live view is on, which uses it as its fallback
-    /// picture.
-    fn prepare_args(&self, tool: &str, mut arguments: Value, images: bool) -> Value {
-        if tool == "get_app_state"
+    /// read. Only when the engine's own schema takes `include_screenshot`, and
+    /// kept while the live view is on, which uses it as its fallback picture.
+    fn prepare_args(
+        &self,
+        spec: &ComputerUseToolSpec,
+        mut arguments: Value,
+        images: bool,
+    ) -> Value {
+        let takes_switch = spec
+            .input_schema
+            .pointer("/properties/include_screenshot")
+            .is_some();
+        if spec.name == "get_app_state"
+            && takes_switch
             && !images
             && !self.live.enabled()
             && let Some(object) = arguments.as_object_mut()

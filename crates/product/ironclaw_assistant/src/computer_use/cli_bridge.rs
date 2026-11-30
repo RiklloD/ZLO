@@ -67,6 +67,16 @@ fn text_result(text: String, is_error: bool) -> Value {
 
 #[async_trait]
 impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeTools<S> {
+    fn provider_id(&self) -> Option<&'static str> {
+        Some("computer_use")
+    }
+
+    /// The engine's pointer while one is attached; its full guide comes
+    /// with the first result of each session.
+    fn instructions(&self) -> Option<String> {
+        self.sessions.pointer()
+    }
+
     fn tools(&self) -> Vec<Value> {
         self.sessions
             .tools()
@@ -151,8 +161,11 @@ mod tests {
 
     #[async_trait]
     impl ComputerUseSessions for RecordingSessions {
-        fn tools(&self) -> &[ComputerUseToolSpec] {
-            &self.tools
+        fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+            self.tools.clone().into()
+        }
+        fn pointer(&self) -> Option<String> {
+            (!self.tools.is_empty()).then(|| "Start with computer_use_get_app_state.".to_string())
         }
         async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value {
             self.calls
