@@ -70,6 +70,14 @@ pub trait HostInputQueue: Send + Sync {
         let _ = (run_id, tokens);
         Ok(())
     }
+
+    /// Resolves when a drainable user steering input is pending strictly after
+    /// `after` for `run_id`. Queues without live wakeups keep the default
+    /// pending future.
+    async fn wait_for_steering(&self, run_id: TurnRunId, after: LoopInputCursorToken) {
+        let _ = (run_id, after);
+        std::future::pending::<()>().await;
+    }
 }
 
 /// Host-side terminal reconciliation surface, separate from the loop-facing
@@ -629,6 +637,35 @@ impl RunQueueModel {
         })
     }
 
+    /// Whether at least one unconsumed user steering input (`Steering` or
+    /// `UserMessage`) is reachable in `Steering` drain mode strictly after
+    /// `after_sequence`. Stops at the same barrier variants as the executor's
+    /// `consume_drainable_inputs` so a wakeup guarantees the cursor advances.
+    pub(crate) fn has_drainable_steering_after(&self, after_sequence: u64) -> bool {
+        if self.closed || after_sequence >= self.next_sequence {
+            return false;
+        }
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| entry.sequence > after_sequence)
+        {
+            if self.is_acked(entry.sequence) {
+                continue;
+            }
+            match entry.input {
+                LoopInput::Steering { .. } | LoopInput::UserMessage { .. } => return true,
+                LoopInput::SubagentSettled { .. } => continue,
+                LoopInput::FollowUp { .. }
+                | LoopInput::Cancel { .. }
+                | LoopInput::Interrupt { .. }
+                | LoopInput::GateResolved { .. }
+                | LoopInput::CapabilitySurfaceChanged { .. } => return false,
+            }
+        }
+        false
+    }
+
     /// Validate `tokens` and record their acks, pruning the consumed entries'
     /// payloads to bound state size. Each newly acked binding moves to
     /// [`Self::pending_submit_flips`] until the caller confirms its
@@ -972,6 +1009,52 @@ fn poisoned_lock(operation: &'static str) -> HostInputQueueError {
     HostInputQueueError::Internal
 }
 
+/// Per-run wakeups for `HostInputQueue::wait_for_steering`.
+#[derive(Default)]
+pub(crate) struct SteerWaiters {
+    by_run: Mutex<HashMap<TurnRunId, Arc<tokio::sync::Notify>>>,
+}
+
+impl SteerWaiters {
+    pub(crate) fn notifier(&self, run_id: TurnRunId) -> Arc<tokio::sync::Notify> {
+        let mut map = self
+            .by_run
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Arc::clone(map.entry(run_id).or_default())
+    }
+
+    pub(crate) fn wake(&self, run_id: TurnRunId) {
+        let notify = {
+            let map = self
+                .by_run
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.get(&run_id).cloned()
+        };
+        if let Some(notify) = notify {
+            notify.notify_waiters();
+        }
+    }
+
+    pub(crate) fn remove(&self, run_id: TurnRunId) {
+        let mut map = self
+            .by_run
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(notify) = map.remove(&run_id) {
+            notify.notify_waiters();
+        }
+    }
+}
+
+pub(crate) fn is_user_steering_input(input: &LoopInput) -> bool {
+    matches!(
+        input,
+        LoopInput::Steering { .. } | LoopInput::UserMessage { .. }
+    )
+}
+
 // ---------------------------------------------------------------------------
 // In-memory backend: the shared model in a per-run map under a mutex
 // ---------------------------------------------------------------------------
@@ -981,6 +1064,7 @@ pub struct InMemoryHostInputQueue {
     thread_service: Arc<dyn SessionThreadService>,
     ack_effect_handler: OnceLock<Arc<dyn HostInputAckEffectHandler>>,
     handoff: SteerHandoffWiring,
+    steer_waiters: SteerWaiters,
 }
 
 impl std::fmt::Debug for InMemoryHostInputQueue {
@@ -998,6 +1082,7 @@ impl InMemoryHostInputQueue {
             thread_service,
             ack_effect_handler: OnceLock::new(),
             handoff: SteerHandoffWiring::default(),
+            steer_waiters: SteerWaiters::default(),
         }
     }
 
@@ -1061,9 +1146,16 @@ impl InMemoryHostInputQueue {
             }
             disposition
         };
+        let wake_steer = matches!(&disposition, EnqueueDisposition::Inserted { .. })
+            && is_user_steering_input(&request.input);
         let envelope = match disposition {
             EnqueueDisposition::Inserted { sequence }
-            | EnqueueDisposition::Duplicate { sequence } => envelope_for(sequence, request.input),
+            | EnqueueDisposition::Duplicate { sequence } => {
+                if wake_steer {
+                    self.steer_waiters.wake(request.run_id);
+                }
+                envelope_for(sequence, request.input)
+            }
             EnqueueDisposition::AlreadyConsumed { flip } => {
                 // Idempotent replay of a consumed message whose `Submitted`
                 // flip is still pending: repair the stale row instead of
@@ -1180,6 +1272,31 @@ impl HostInputQueue for InMemoryHostInputQueue {
         Ok(())
     }
 
+    async fn wait_for_steering(&self, run_id: TurnRunId, after: LoopInputCursorToken) {
+        let Ok(after_sequence) = cursor_sequence(&after) else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        let notify = self.steer_waiters.notifier(run_id);
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            let ready = {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state
+                    .get(&run_id)
+                    .is_some_and(|model| model.has_drainable_steering_after(after_sequence))
+            };
+            if ready {
+                return;
+            }
+            notified.await;
+        }
+    }
+
     async fn next_after(
         &self,
         run_id: TurnRunId,
@@ -1288,6 +1405,7 @@ impl HostInputQueueReconcile for InMemoryHostInputQueue {
                 }
             }
         }
+        self.steer_waiters.remove(run_id);
         self.retry_pending_ack_effects(run_id, &[]).await?;
         Ok(reject_outcome.flipped)
     }
@@ -1581,5 +1699,89 @@ mod tests {
             overflow,
             Err(HostInputQueueError::CapacityExhausted)
         ));
+    }
+
+    #[tokio::test]
+    async fn wait_for_steering_wakes_on_steer_and_respects_followup_barrier() {
+        use std::time::Duration;
+
+        use ironclaw_threads::InMemorySessionThreadService;
+
+        let thread_service = Arc::new(InMemorySessionThreadService::default());
+        let queue = Arc::new(InMemoryHostInputQueue::new(thread_service));
+        let run_id = TurnRunId::new();
+        let scope = ThreadScope {
+            tenant_id: TenantId::new("tenant-steer-wake").unwrap(),
+            agent_id: AgentId::new("agent-steer-wake").unwrap(),
+            project_id: None,
+            owner_user_id: None,
+            mission_id: None,
+        };
+        let thread_id = ThreadId::new("thread-steer-wake").unwrap();
+
+        // A FollowUp alone does not wake steering_available.
+        queue
+            .enqueue_queued_message(EnqueueQueuedMessageRequest {
+                run_id,
+                turn_id: TurnId::new(),
+                scope: scope.clone(),
+                thread_id: thread_id.clone(),
+                message_id: ThreadMessageId::new(),
+                input: LoopInput::FollowUp {
+                    message_ref: LoopMessageRef::new("msg:followup").unwrap(),
+                },
+                ack_effect: None,
+            })
+            .await
+            .expect("enqueue followup");
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(30),
+                queue.wait_for_steering(run_id, LoopInputCursorToken::origin()),
+            )
+            .await
+            .is_err(),
+            "FollowUp must not wake wait_for_steering"
+        );
+
+        // On a fresh run, wait_for_steering wakes as soon as a Steering input
+        // is enqueued, and once acked does not wake again for the advanced cursor.
+        let run_id_2 = TurnRunId::new();
+        let q_wait = Arc::clone(&queue);
+        let waiter = tokio::spawn(async move {
+            q_wait
+                .wait_for_steering(run_id_2, LoopInputCursorToken::origin())
+                .await;
+        });
+        tokio::task::yield_now().await;
+        let env = queue
+            .enqueue_queued_message(EnqueueQueuedMessageRequest {
+                run_id: run_id_2,
+                turn_id: TurnId::new(),
+                scope,
+                thread_id,
+                message_id: ThreadMessageId::new(),
+                input: LoopInput::Steering {
+                    message_ref: LoopMessageRef::new("msg:live-steer").unwrap(),
+                },
+                ack_effect: None,
+            })
+            .await
+            .expect("enqueue steer");
+        tokio::time::timeout(Duration::from_millis(200), waiter)
+            .await
+            .expect("wait_for_steering should wake on steer")
+            .expect("waiter task");
+
+        // After advancing past that cursor, wait_for_steering stays pending.
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(30),
+                queue.wait_for_steering(run_id_2, env.cursor),
+            )
+            .await
+            .is_err(),
+            "wait_for_steering must not re-fire once cursor advanced past the steer"
+        );
     }
 }

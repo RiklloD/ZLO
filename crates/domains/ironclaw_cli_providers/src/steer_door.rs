@@ -326,6 +326,8 @@ struct Entry {
 pub(crate) struct Settled {
     /// Transcript entries, in order, under the run.
     pub(crate) entries: Vec<HistoryMessage>,
+    /// Person-authored steer ids whose delivery the agent acknowledged.
+    pub(crate) read: Vec<String>,
     /// Steers that never reached the agent and whose requester was already
     /// told `Steered` (held, or told on a late answer).
     pub(crate) unread: Vec<UnreadSteer>,
@@ -337,6 +339,7 @@ pub(crate) struct Settled {
 impl Settled {
     pub(crate) fn extend(&mut self, other: Settled) {
         self.entries.extend(other.entries);
+        self.read.extend(other.read);
         self.unread.extend(other.unread);
         self.unconfirmed.extend(other.unconfirmed);
     }
@@ -579,6 +582,7 @@ impl SteerPipe {
         match entry.outcome.unwrap_or(Delivery::Refused) {
             Delivery::Delivered => {
                 if journal {
+                    settled.read.push(steer_id.clone());
                     settled.entries.push(self.steer_row(text, steer_id));
                 }
                 entry.request.tell(SteerOutcome::Steered);

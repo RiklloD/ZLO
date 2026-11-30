@@ -106,6 +106,17 @@ pub trait LoopInputPort: Send + Sync {
         let _ = tokens;
         Ok(())
     }
+
+    /// Resolves when a drainable user steering input (`LoopInput::Steering` or
+    /// `LoopInput::UserMessage`) is pending strictly after `after`. Allows the
+    /// executor to interrupt an in-flight model stream or pure read-only tool
+    /// batch immediately on user steer instead of waiting for the full turn
+    /// boundary. Hosts without live wakeups keep the default pending future;
+    /// decorators must forward it.
+    async fn steering_available(&self, after: LoopInputCursor) {
+        let _ = after;
+        std::future::pending::<()>().await;
+    }
 }
 
 #[cfg(test)]

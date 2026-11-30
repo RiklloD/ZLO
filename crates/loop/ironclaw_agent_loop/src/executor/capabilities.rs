@@ -428,22 +428,90 @@ impl ExecutorStage<CapabilityInput> for CapabilityStage {
         // Reads that already ran while the model streamed resolve from their
         // pre-executed result instead of dispatching again.
         let pre_executed = speculative_reads.harvest(effect_class, &visible_calls);
-        // Race the batch against Stop. Dropping it drops every in-flight
-        // invocation (dispatch reservations release, host processes are
-        // killed by their group guard), so Stop ends a long tool at once.
-        let batch_result = {
+        // Check non-blockingly for an already-pending user steer BEFORE
+        // launching ANY tool batch (read-only OR side-effecting): if the user
+        // steered while the model was finishing, skip launching the stale
+        // batch completely so zero side-effecting tools run ahead of the steer.
+        let steer_enabled = ctx
+            .host
+            .run_context()
+            .resolved_run_profile
+            .steering_policy
+            .allow_steering
+            && ctx.planner.drain().drain_steering(&state).await;
+        if steer_enabled {
+            let pending_steer = {
+                let steering = ctx.host.steering_available(state.input_cursor.clone());
+                tokio::pin!(steering);
+                tokio::select! {
+                    biased;
+                    () = &mut steering => true,
+                    () = std::future::ready(()) => false,
+                }
+            };
+            if pending_steer {
+                return self
+                    .steered_mid_batch(
+                        ctx,
+                        state,
+                        &visible_calls,
+                        result_refs_start,
+                        capability_batch,
+                    )
+                    .await;
+            }
+        }
+
+        // Race the batch against Stop — and, for provably read-only batches
+        // when steering is enabled, live user steering. Dropping the batch
+        // drops every in-flight invocation (dispatch reservations release,
+        // host processes are killed by their group guard). Side-effecting
+        // batches are never aborted mid-flight by a steer so partial mutations
+        // cannot be left behind; the steer is drained on the next iteration.
+        let steer_interrupts_batch = effect_class == BatchEffectClass::ReadOnly && steer_enabled;
+        enum BatchRace<T> {
+            Done(T),
+            Stopped,
+            Steered,
+        }
+        let batch_race = {
             let batch = self.invoke_batch(ctx, policy, effect_class, invocations, pre_executed);
             tokio::pin!(batch);
             let cancellation = ctx.host.cancellation_requested();
             tokio::pin!(cancellation);
+            let steering = async {
+                if steer_interrupts_batch {
+                    ctx.host
+                        .steering_available(state.input_cursor.clone())
+                        .await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::pin!(steering);
             tokio::select! {
                 biased;
-                result = &mut batch => Some(result),
-                _signal = &mut cancellation => None,
+                result = &mut batch => BatchRace::Done(result),
+                _signal = &mut cancellation => BatchRace::Stopped,
+                () = &mut steering => BatchRace::Steered,
             }
         };
-        let Some(batch_result) = batch_result else {
-            return self.stopped_mid_batch(ctx, state, &visible_calls).await;
+        let batch_result = match batch_race {
+            BatchRace::Done(result) => result,
+            BatchRace::Stopped => {
+                return self.stopped_mid_batch(ctx, state, &visible_calls).await;
+            }
+            BatchRace::Steered => {
+                return self
+                    .steered_mid_batch(
+                        ctx,
+                        state,
+                        &visible_calls,
+                        result_refs_start,
+                        capability_batch,
+                    )
+                    .await;
+            }
         };
         if let Ok(batch) = &batch_result
             && (batch.outcomes.is_empty()

@@ -104,6 +104,16 @@ impl LoopInputPort for HostQueueLoopInputPort {
             .await
             .map_err(host_queue_error_into_host_error)
     }
+
+    async fn steering_available(&self, after: LoopInputCursor) {
+        if validate_cursor_for_run(&after, &self.run_context).is_err() {
+            std::future::pending::<()>().await;
+            return;
+        }
+        self.queue
+            .wait_for_steering(self.run_context.run_id, after.token().clone())
+            .await;
+    }
 }
 
 impl HostQueueLoopInputPort {

@@ -101,11 +101,13 @@ pub(super) struct MockHost {
     fail_append_result_ref: bool,
     cancellation: Arc<Mutex<Option<LoopCancellationSignal>>>,
     cancellation_notify: Arc<tokio::sync::Notify>,
+    live_steer_notify: Arc<tokio::sync::Notify>,
     cancel_after_poll_inputs: Arc<Mutex<bool>>,
     cancel_after_prompt_bundle_count: Arc<Mutex<Option<usize>>>,
     cancel_after_checkpoint: Arc<Mutex<Option<LoopCheckpointKind>>>,
     crash_after_checkpoint_progress: Arc<Mutex<Option<LoopCheckpointKind>>>,
     cancel_after_model_response: Arc<Mutex<bool>>,
+    steer_after_model_response: Arc<Mutex<Option<LoopInputBatch>>>,
     cancel_after_batch_invocation: Arc<Mutex<bool>>,
     fail_checkpoint: Arc<Mutex<Option<LoopCheckpointKind>>>,
     fail_checkpoint_on_occurrence: Arc<Mutex<Option<(LoopCheckpointKind, usize)>>>,
@@ -164,11 +166,13 @@ impl MockHost {
             fail_append_result_ref: false,
             cancellation: Arc::new(Mutex::new(None)),
             cancellation_notify: Arc::new(tokio::sync::Notify::new()),
+            live_steer_notify: Arc::new(tokio::sync::Notify::new()),
             cancel_after_poll_inputs: Arc::new(Mutex::new(false)),
             cancel_after_prompt_bundle_count: Arc::new(Mutex::new(None)),
             cancel_after_checkpoint: Arc::new(Mutex::new(None)),
             crash_after_checkpoint_progress: Arc::new(Mutex::new(None)),
             cancel_after_model_response: Arc::new(Mutex::new(false)),
+            steer_after_model_response: Arc::new(Mutex::new(None)),
             cancel_after_batch_invocation: Arc::new(Mutex::new(false)),
             fail_checkpoint: Arc::new(Mutex::new(None)),
             fail_checkpoint_on_occurrence: Arc::new(Mutex::new(None)),
@@ -235,6 +239,24 @@ impl MockHost {
             .resolved_run_profile
             .steering_policy
             .allow_driver_specific_nudges = true;
+        self
+    }
+
+    pub(super) fn with_steering_enabled(mut self) -> Self {
+        self.context
+            .resolved_run_profile
+            .steering_policy
+            .allow_steering = true;
+        self
+    }
+
+    pub(super) fn push_live_steer_batch(&self, batch: LoopInputBatch) {
+        self.input_batches.lock().expect("lock").push_back(batch);
+        self.live_steer_notify.notify_waiters();
+    }
+
+    pub(super) fn with_steer_after_model_response(self, batch: LoopInputBatch) -> Self {
+        *self.steer_after_model_response.lock().expect("lock") = Some(batch);
         self
     }
 
@@ -917,6 +939,28 @@ impl ironclaw_loop_contracts::LoopInputPort for MockHost {
         self.read_input_tokens.lock().expect("lock").extend(tokens);
         Ok(())
     }
+
+    async fn steering_available(&self, _after: LoopInputCursor) {
+        loop {
+            let notified = self.live_steer_notify.notified();
+            tokio::pin!(notified);
+            let has_steer = self.input_batches.lock().expect("lock").front().is_some_and(
+                |batch| {
+                    batch.inputs.iter().any(|input| {
+                        matches!(
+                            input,
+                            ironclaw_loop_contracts::LoopInput::Steering { .. }
+                                | ironclaw_loop_contracts::LoopInput::UserMessage { .. }
+                        )
+                    })
+                },
+            );
+            if has_steer {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 #[async_trait]
@@ -942,6 +986,9 @@ impl ironclaw_loop_contracts::LoopModelPort for MockHost {
             })?;
         if *self.cancel_after_model_response.lock().expect("lock") {
             self.request_cancellation(LoopCancelReasonKind::UserRequested);
+        }
+        if let Some(batch) = self.steer_after_model_response.lock().expect("lock").take() {
+            self.push_live_steer_batch(batch);
         }
         Ok(response)
     }

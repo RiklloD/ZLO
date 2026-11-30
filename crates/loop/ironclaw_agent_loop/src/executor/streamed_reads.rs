@@ -309,17 +309,38 @@ impl<'a> StreamingReadOnlyPreExecutor<'a> {
     }
 }
 
-/// One model call raced against Stop, pre-executing streamed read-only
-/// calls when the host announces any. `None` means cancellation won; every
-/// in-flight read is aborted by the drop.
+/// Outcome of racing one model stream against Stop and (when enabled) live user
+/// steering.
+pub(super) enum StreamModelRace {
+    Completed(
+        Result<LoopModelResponse, AgentLoopHostError>,
+        SpeculativeReads,
+    ),
+    Cancelled,
+    Steered,
+}
+
+/// One model call raced against Stop (and, when `interrupt_on_steer` is set,
+/// live user steering), pre-executing streamed read-only calls when the host
+/// announces any. Dropping the pre-executor on cancellation or steer aborts
+/// every in-flight speculative read cleanly.
 pub(super) async fn stream_model_with_read_only_pre_execution(
     ctx: StageContext<'_>,
     state: &LoopExecutionState,
     request: LoopModelRequest,
-) -> Option<(
-    Result<LoopModelResponse, AgentLoopHostError>,
-    SpeculativeReads,
-)> {
+    interrupt_on_steer: bool,
+) -> StreamModelRace {
+    let steering = async {
+        if interrupt_on_steer {
+            ctx.host
+                .steering_available(state.input_cursor.clone())
+                .await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(steering);
+
     let Some(mut pre) = StreamingReadOnlyPreExecutor::for_model_call(ctx, state, &request) else {
         let model_call = ctx.host.stream_model(request);
         tokio::pin!(model_call);
@@ -327,8 +348,9 @@ pub(super) async fn stream_model_with_read_only_pre_execution(
         tokio::pin!(cancellation);
         return tokio::select! {
             biased;
-            result = &mut model_call => Some((result, SpeculativeReads::default())),
-            _signal = &mut cancellation => None,
+            result = &mut model_call => StreamModelRace::Completed(result, SpeculativeReads::default()),
+            _signal = &mut cancellation => StreamModelRace::Cancelled,
+            () = &mut steering => StreamModelRace::Steered,
         };
     };
 
@@ -344,7 +366,8 @@ pub(super) async fn stream_model_with_read_only_pre_execution(
         tokio::select! {
             biased;
             result = &mut model_call => break result,
-            _signal = &mut cancellation => return None,
+            _signal = &mut cancellation => return StreamModelRace::Cancelled,
+            () = &mut steering => return StreamModelRace::Steered,
             candidate = announced.next(), if listening => match candidate {
                 Some(candidate) => pre.admit(candidate),
                 None => listening = false,
@@ -363,14 +386,19 @@ pub(super) async fn stream_model_with_read_only_pre_execution(
             ParentLoopOutput::CapabilityCalls(calls)
                 if has_no_pending_gate_resume(state) && calls.iter().all(is_read_only_call) =>
             {
-                pre.settle(calls, &mut cancellation).await?
+                let Some(settled) = pre.settle(calls, &mut cancellation).await else {
+                    return StreamModelRace::Cancelled;
+                };
+                settled
             }
             // A side-effecting batch reuses nothing, but it dispatches the
             // confirmed reads again under the same activity identity: let
             // those finish first rather than abort them mid-dispatch, so the
             // host replays a clean record instead of a torn one.
             ParentLoopOutput::CapabilityCalls(calls) => {
-                pre.settle(calls, &mut cancellation).await?;
+                let Some(_) = pre.settle(calls, &mut cancellation).await else {
+                    return StreamModelRace::Cancelled;
+                };
                 SpeculativeReads::default()
             }
             _ => SpeculativeReads::default(),
@@ -383,7 +411,7 @@ pub(super) async fn stream_model_with_read_only_pre_execution(
             "streamed read-only calls finished during the model call"
         );
     }
-    Some((result, reads))
+    StreamModelRace::Completed(result, reads)
 }
 
 #[cfg(test)]
