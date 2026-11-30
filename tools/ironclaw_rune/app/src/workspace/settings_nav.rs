@@ -75,6 +75,11 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Dark theme",
                     "Accent color",
                     "Wallpaper",
+                    "Wallpaper effect",
+                    "Show wallpaper on",
+                    "Wallpaper opacity",
+                    "Wallpaper size",
+                    "Next picture",
                     "Translucent window",
                     "Reduce motion",
                     "Interface size",
@@ -94,11 +99,15 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Speech recognition",
                     "Dictation key",
                     "Send on release",
+                    "On this Mac only",
                     "Read replies aloud",
                     "Spoken replies",
+                    "Reading pace",
                     "Talk mode",
+                    "Pause before sending",
                     "Wake word",
                     "Hey ZLO",
+                    "Wake phrase",
                 ],
             },
             NavPage {
@@ -174,6 +183,9 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Clean up worktrees",
                     "Compact idle Claude threads",
                     "Import terminal sessions",
+                    "Keep imports up to date",
+                    "Import now",
+                    "Rescan for new terminal sessions",
                     "Claude Code sessions",
                     "Codex sessions",
                 ],
@@ -505,5 +517,37 @@ mod tests {
         assert_eq!(hits[0].1[0].setting, None);
 
         assert!(search(&s, "no such setting zz").is_empty());
+    }
+
+    /// GPT review: settings always open on the whole list, also when they
+    /// were left another way than Back (a thread opened from ⌘K).
+    #[test]
+    fn settings_open_without_an_old_search() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = true;
+        s.page = Page::Chat;
+        s.workspace.settings_search = rune::TextEdit::new("worktree");
+        crate::workspace::show(&mut s, Page::Settings);
+        assert!(s.workspace.settings_search.text.is_empty());
+
+        // Moving between settings pages keeps the search.
+        s.workspace.settings_search = rune::TextEdit::new("worktree");
+        crate::workspace::show(&mut s, Page::Threads);
+        assert_eq!(s.workspace.settings_search.text, "worktree");
+    }
+
+    /// Every row Appearance draws can be found by name.
+    #[test]
+    fn appearance_rows_are_searchable() {
+        let s = crate::chat::fixtures::test_state();
+        for name in ["opacity", "effect", "next picture", "status bar", "accent"] {
+            let hits = search(&s, name);
+            assert!(
+                hits.iter()
+                    .flat_map(|(_, h)| h)
+                    .any(|h| h.item.0 == Page::Appearance),
+                "{name} does not find Appearance"
+            );
+        }
     }
 }

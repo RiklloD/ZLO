@@ -52,6 +52,8 @@ enum Cmd {
     /// Pick a folder and make a profile for it.
     AddProfile,
     Page(Page),
+    /// One setting on a settings page (`settings_nav`): opens its page.
+    Setting(Page, &'static str),
     Scheme(&'static str),
     StatusBar,
     ToggleScheme,
@@ -70,6 +72,7 @@ impl Cmd {
             Cmd::NewThreadIn => "new-thread-in".into(),
             Cmd::AddProfile => "add-profile".into(),
             Cmd::Page(page) => format!("page:{page:?}"),
+            Cmd::Setting(page, name) => format!("setting:{page:?}:{name}"),
             Cmd::Scheme(value) => format!("scheme:{value}"),
             Cmd::StatusBar => "status-bar".into(),
             Cmd::ToggleScheme => "toggle-scheme".into(),
@@ -317,7 +320,7 @@ fn entries(s: &State) -> Vec<Entry> {
     if typed {
         for (setting, page) in super::settings_nav::all_settings(s) {
             out.push(Entry {
-                cmd: Cmd::Page(page.page),
+                cmd: Cmd::Setting(page.page, setting),
                 icon: page.icon,
                 title: setting.into(),
                 hint: format!("Settings › {}", page.label),
@@ -377,6 +380,10 @@ fn entries(s: &State) -> Vec<Entry> {
     out
 }
 
+/// How far a single setting's entry ranks under any other entry with the
+/// same score (a word-start match is worth 500).
+const SETTING_PENALTY: i32 = 600;
+
 /// Entries matching the query, best first. An empty query keeps the natural
 /// order: new thread, recent threads, settings, actions.
 fn matches(s: &State) -> Vec<Entry> {
@@ -397,7 +404,16 @@ fn matches(s: &State) -> Vec<Entry> {
     }
     let mut scored: Vec<(i32, Entry)> = all
         .into_iter()
-        .filter_map(|e| score(&query, &e.title.to_lowercase()).map(|sc| (sc, e)))
+        .filter_map(|e| {
+            // A setting ranks under a page, thread or action that matches
+            // as well: "status bar" still toggles the bar first.
+            let penalty = if matches!(e.cmd, Cmd::Setting(..)) {
+                SETTING_PENALTY
+            } else {
+                0
+            };
+            score(&query, &e.title.to_lowercase()).map(|sc| (sc - penalty, e))
+        })
         .collect();
     scored.sort_by_key(|(sc, _)| std::cmp::Reverse(*sc));
     let mut out: Vec<Entry> = scored.into_iter().take(RESULTS).map(|(_, e)| e).collect();
@@ -482,7 +498,7 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
             message_id,
         } => super::open_thread_at(s, thread_id, message_id),
         Cmd::NewThread(profile) => super::start_in_profile(s, profile),
-        Cmd::Page(page) => super::show(s, page),
+        Cmd::Page(page) | Cmd::Setting(page, _) => super::show(s, page),
         Cmd::Scheme(value) => {
             crate::design::motion::color_morph(tx);
             s.update_prefs(|p| p.scheme = value.into());
@@ -928,6 +944,29 @@ mod tests {
         assert_eq!(titles(&s), ["B"]);
         run_selected(&mut s, &mut Tx::default());
         assert_eq!(s.workspace.draft.as_ref().expect("draft").profile, "b");
+    }
+
+    /// GPT review: typed, each setting is its own row (two settings of one
+    /// page never share a key), and a setting never outranks the action or
+    /// page it is named after ("status bar" still toggles the bar first).
+    #[test]
+    fn settings_rows_are_unique_and_rank_under_actions() {
+        let mut s = state();
+        open(&mut s, Mode::Root);
+        if let Some(m) = s.workspace.command.as_mut() {
+            m.input.replace_text("port");
+        }
+        let keys: Vec<String> = matches(&s).iter().map(|e| e.cmd.key()).collect();
+        let mut unique = keys.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(keys.len(), unique.len(), "duplicate row keys: {keys:?}");
+
+        if let Some(m) = s.workspace.command.as_mut() {
+            m.input.replace_text("status bar");
+        }
+        let first = matches(&s).into_iter().next().expect("a match");
+        assert!(matches!(first.cmd, Cmd::StatusBar), "got {}", first.title);
     }
 
     /// Clicking "New thread in…" keeps the keys in the search field, so

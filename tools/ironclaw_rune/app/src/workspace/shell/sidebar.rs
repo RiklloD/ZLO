@@ -267,6 +267,12 @@ fn settings_nav(s: &State, k: &Kit) -> El {
         .text_style(ui::sidebar_style(design::SIDEBAR_TITLE_SIZE, ui::REGULAR))
         .on_edit(|s: &mut State| &mut s.workspace.settings_search)
         .on_key(move |s: &mut State, ev: &rune::KeyEvent, _| {
+            // The field's own Esc would only blur it: clear the search
+            // first, and the next Esc closes settings.
+            if ev.key == rune::Key::Escape && !s.workspace.settings_search.text.is_empty() {
+                s.workspace.settings_search = rune::TextEdit::default();
+                return true;
+            }
             if ev.key == rune::Key::Enter
                 && let Some(page) = first
             {

@@ -668,14 +668,17 @@ pub fn show(s: &mut State, page: Page) {
             .map(|r| r.thread_id.clone());
         crate::pages::providers::set_catalog_thread(s, catalog);
     }
+    // Settings open on the whole list, never an old search, however they
+    // were left (Back, Esc, ⌘K, a sidebar thread).
+    if !in_settings(s) {
+        s.workspace.settings_search = rune::TextEdit::default();
+    }
     s.page = page;
     crate::pages::opened(s, page);
 }
 
 /// Leave settings for the open thread, or the new-thread screen.
 pub fn back_to_threads(s: &mut State) {
-    // Settings open next time on the whole list, not an old search.
-    s.workspace.settings_search = rune::TextEdit::default();
     match active_id(s).map(str::to_string) {
         Some(id) => open_thread(s, id),
         None => draft::open(s),

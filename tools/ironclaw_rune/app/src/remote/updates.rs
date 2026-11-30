@@ -1,8 +1,9 @@
 //! Updates for every computer: a quiet background read for the rows in
-//! Settings → Computers and the sidebar footer's update button
+//! Settings → General → Updates and Settings → Computers, and the sidebar
+//! footer's update button
 //! (`workspace::shell::update_button`), "Turn on" for a computer that has
 //! updates off, and "Check for updates" / "Update all machines". An update
-//! starts from Settings → Computers or from the footer button, which always
+//! starts from Settings → General or from the footer button, which always
 //! asks first in a dialog listing what changes:
 //! every saved computer, and This Mac, through its own backend's operator
 //! self-update routes (`zlo_client::update_calls`). Each machine updates

@@ -7,7 +7,7 @@ use zlo_client::FilePreview;
 use zlo_client::workspace_views::{FsMount, ProjectFsEntry, ProjectFsEntryKind, RebornFsMountInfo};
 
 use super::common::{
-    SM, XL, XS, choice, empty_state, error_line, font, glyph, label, refresh_button,
+    SM, XL, XS, choice, empty_state, error_line, font, glyph, label, para, refresh_button,
 };
 use crate::design::motion;
 use crate::icons;
@@ -422,7 +422,17 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                 .w_full()
                 .justify_between()
                 .center_y()
-                .child(label("Files", XL, 600., p.text))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.)
+                        .gap(4.)
+                        .child(label("Files", XL, 600., p.text))
+                        .children(
+                            crate::workspace::settings_nav::blurb_for_title("Files")
+                                .map(|b| para(b, SM, p.text_muted).key("page-blurb")),
+                        ),
+                )
                 .child(
                     row()
                         .gap(8.)
