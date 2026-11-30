@@ -37,6 +37,7 @@ mod message_search;
 mod motion_tests;
 pub mod profile_icons;
 pub mod quick;
+pub mod settings_nav;
 mod shell;
 mod sidebar_pane;
 mod status;
@@ -128,6 +129,8 @@ pub struct WorkspaceState {
     /// Whether the "New threads start on" select menu on Settings → Computers
     /// is open.
     pub default_computer_menu: bool,
+    /// The settings sidebar's search (`settings_nav::search`).
+    pub settings_search: rune::TextEdit,
     /// The ⌘K menu while open.
     pub command: Option<command::CommandMenu>,
     pub command_opens: u64,
@@ -194,6 +197,7 @@ impl Default for WorkspaceState {
             triage: None,
             carried_draft: None,
             default_computer_menu: false,
+            settings_search: rune::TextEdit::default(),
             command: None,
             command_opens: 0,
             started: None,
@@ -670,6 +674,8 @@ pub fn show(s: &mut State, page: Page) {
 
 /// Leave settings for the open thread, or the new-thread screen.
 pub fn back_to_threads(s: &mut State) {
+    // Settings open next time on the whole list, not an old search.
+    s.workspace.settings_search = rune::TextEdit::default();
     match active_id(s).map(str::to_string) {
         Some(id) => open_thread(s, id),
         None => draft::open(s),
@@ -701,86 +707,18 @@ fn dismiss(s: &mut State) -> bool {
         return true;
     }
     if in_settings(s) {
+        // A search in the settings sidebar clears before settings close.
+        if !s.workspace.settings_search.text.is_empty() {
+            s.workspace.settings_search = rune::TextEdit::default();
+            return true;
+        }
         back_to_threads(s);
         return true;
     }
     false
 }
 
-fn projects_enabled(s: &State) -> bool {
-    s.session
-        .as_ref()
-        .and_then(|s| s.features.get("reborn_projects"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
-/// A settings sidebar row: page, icon, label.
-pub type NavItem = (Page, &'static rune::Icon, &'static str);
-
-/// Settings pages in sidebar order, under named groups (T3's settings
-/// regroup): the app, what the agent can use, what it works on, and what it
-/// reports.
-pub fn settings_groups(s: &State) -> Vec<(&'static str, Vec<NavItem>)> {
-    use crate::icons as i;
-    let mut work: Vec<NavItem> = vec![
-        (Page::Automations, &i::CALENDAR, "Automations"),
-        (Page::Files, &i::FOLDER, "Files"),
-    ];
-    if projects_enabled(s) {
-        work.push((Page::Projects, &i::LAYOUT_DASHBOARD, "Projects"));
-    }
-    vec![
-        (
-            "App",
-            vec![
-                (Page::Settings, &i::SETTINGS, "General"),
-                (Page::Computers, &i::MONITOR, "Computers"),
-                (Page::Appearance, &i::PALETTE, "Appearance"),
-                (Page::Voice, &i::MIC, "Voice"),
-                (Page::Notifications, &i::BELL, "Notifications"),
-            ],
-        ),
-        (
-            "Agent",
-            vec![
-                (Page::Providers, &i::BOT, "Providers"),
-                (Page::Keys, &i::KEY_ROUND, "Keys"),
-                (Page::Profiles, &i::USER, "Profiles"),
-                (Page::Memory, &i::FILE_TEXT, "Memory"),
-                (Page::Skills, &i::BOOK_OPEN, "Skills"),
-                (Page::Extensions, &i::PUZZLE, "Plugins"),
-                (Page::Permissions, &i::CIRCLE_CHECK, "Permissions"),
-                (Page::Hooks, &i::REPLACE, "Hooks"),
-            ],
-        ),
-        ("Work", work),
-        (
-            "Reports",
-            vec![
-                (Page::Usage, &i::CHART_PIE, "Usage"),
-                (Page::Traces, &i::NETWORK, "Trace Commons"),
-                (Page::Operator, &i::SQUARE_TERMINAL, "Operator"),
-            ],
-        ),
-    ]
-}
-
-/// A settings page's name for the breadcrumb, also when the sidebar hides
-/// it (Projects behind its feature flag).
-pub fn page_label(page: Page) -> &'static str {
-    match page {
-        Page::Projects => "Projects",
-        _ => "Settings",
-    }
-}
-
-pub fn settings_pages(s: &State) -> Vec<NavItem> {
-    settings_groups(s)
-        .into_iter()
-        .flat_map(|(_, pages)| pages)
-        .collect()
-}
+pub use settings_nav::{page_label, settings_pages};
 
 /// The gateway's web UI in the browser.
 pub fn open_in_browser(s: &State, tx: &mut Tx) {

@@ -321,6 +321,10 @@ pub const SCENES: &[Scene] = &[
         page_with(s, Page::Settings, crate::pages::settings::fixture)
     }),
     ("settings-nav", ws::fixture_settings_nav),
+    ("settings-search", ws::fixture_settings_search),
+    ("settings-threads", |s| {
+        page_with(s, Page::Threads, crate::pages::settings::fixture)
+    }),
     ("shell", ws::fixture_shell),
     ("side-activity", crate::chat::side::fixtures::activity),
     ("chat-place-local", crate::chat::side::fixtures::local_place),

@@ -82,13 +82,6 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
     body = body
         .child(group_header(
             p,
-            "Updates",
-            Some("Each computer updates itself from its own source checkout, others first, this Mac last."),
-        ))
-        .child(updates_card(s, k));
-    body = body
-        .child(group_header(
-            p,
             "Add a computer",
             Some("Pair another computer that runs IronClaw. Over Tailscale it stays private and encrypted end to end."),
         ))
@@ -772,8 +765,9 @@ fn devices(s: &State, k: &Kit) -> El {
     rows_card(p, rows)
 }
 
-/// "Check for updates" and "Update all machines".
-fn updates_card(s: &State, k: &Kit) -> El {
+/// "Check for updates" and "Update all machines", on Settings → General
+/// (each computer's own update state stays under its row here).
+pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let u = &s.remote.updates;
     let busy = u.busy();

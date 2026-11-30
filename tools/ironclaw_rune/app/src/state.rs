@@ -35,6 +35,8 @@ pub enum Page {
     Extensions,
     Skills,
     Settings,
+    /// Settings → Threads (`pages::settings`).
+    Threads,
     Appearance,
     Permissions,
     Traces,

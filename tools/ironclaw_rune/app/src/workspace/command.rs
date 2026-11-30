@@ -312,6 +312,20 @@ fn entries(s: &State) -> Vec<Entry> {
             profile: None,
         });
     }
+    // Typed, every single setting finds its page too ("Wallpaper" →
+    // Appearance); unsearched, the pages stand for them.
+    if typed {
+        for (setting, page) in super::settings_nav::all_settings(s) {
+            out.push(Entry {
+                cmd: Cmd::Page(page.page),
+                icon: page.icon,
+                title: setting.into(),
+                hint: format!("Settings › {}", page.label),
+                hit: None,
+                profile: None,
+            });
+        }
+    }
     for (value, icon, label) in [
         ("system", &icons::SETTINGS_2, "Theme: System"),
         ("light", &icons::SUN, "Theme: Light"),

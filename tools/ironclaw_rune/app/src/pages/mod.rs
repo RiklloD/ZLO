@@ -52,7 +52,9 @@ pub struct PagesState {
 pub fn opened(s: &mut State, page: Page) {
     match page {
         Page::Chat | Page::Draft => {}
-        Page::Settings | Page::Appearance | Page::Permissions | Page::Traces => settings::opened(s),
+        Page::Settings | Page::Threads | Page::Appearance | Page::Permissions | Page::Traces => {
+            settings::opened(s)
+        }
         Page::Voice => crate::voice::settings_opened(s),
         Page::Notifications => notifications::opened(s),
         Page::Automations => automations::opened(s),
@@ -74,7 +76,7 @@ pub fn opened(s: &mut State, page: Page) {
 pub fn view(s: &State, page: Page, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     match page {
         Page::Chat | Page::Draft => crate::chat::view(s, cx, k, layer),
-        Page::Settings | Page::Appearance | Page::Permissions | Page::Traces => {
+        Page::Settings | Page::Threads | Page::Appearance | Page::Permissions | Page::Traces => {
             settings::view(s, page, cx, k, layer)
         }
         Page::Voice => crate::voice::settings_view(s, cx, k, layer),

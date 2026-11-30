@@ -1,7 +1,9 @@
-//! The app's own settings, one topic per sidebar page (Zeron's layout): General
-//! (the desktop app), Appearance, Permissions (what tools may do without
-//! asking) and Trace Commons. Models and provider logins live on the Providers
-//! page; Voice is `voice::settings_view` (area F).
+//! The app's own settings, one topic per sidebar page (Zeron's layout):
+//! General (startup, updates, SnapShots), Threads (how threads run),
+//! Appearance, Permissions (what tools may do without asking, and folder
+//! access) and Trace Commons. Models and provider logins live on the
+//! Providers page; Voice is `voice::settings_view` (area F). Which page
+//! holds what is `workspace::settings_nav`.
 
 mod appearance;
 mod compaction;
@@ -46,6 +48,7 @@ const STATES: [(SettingsToolPermissionState, &str); 4] = [
 pub enum Section {
     #[default]
     General,
+    Threads,
     Appearance,
     Permissions,
     Traces,
@@ -54,6 +57,7 @@ pub enum Section {
 impl Section {
     pub fn of(page: Page) -> Self {
         match page {
+            Page::Threads => Self::Threads,
             Page::Appearance => Self::Appearance,
             Page::Permissions => Self::Permissions,
             Page::Traces => Self::Traces,
@@ -199,39 +203,24 @@ fn render_desktop(s: &State, k: &Kit) -> El {
             }
         },
     );
-    let status_bar = switch(
-        k,
-        !s.prefs.status_bar_hidden,
-        false,
-        "Show the status bar",
-        |s: &mut State| s.update_prefs(|p| p.status_bar_hidden = !p.status_bar_hidden),
-    );
     rows_card(
         p,
-        [
-            setting_row(
-                p,
-                "Open at login",
-                Some(if bundled {
-                    "Starts ZLO when you log in to your Mac."
-                } else {
-                    "Available when ZLO runs from ZLO.app (tools/ironclaw_rune/bundle.sh)."
-                }),
-                login,
-            ),
-            setting_row(
-                p,
-                "Status bar",
-                Some("Connection, model and token use along the bottom of the window."),
-                status_bar,
-            ),
-        ],
+        [setting_row(
+            p,
+            "Open at login",
+            Some(if bundled {
+                "Starts ZLO when you log in to your Mac."
+            } else {
+                "Available when ZLO runs from ZLO.app (tools/ironclaw_rune/bundle.sh)."
+            }),
+            login,
+        )],
     )
 }
 
-/// Follow-ups: what a message sent while the agent works does (t3code's
-/// Settings → Follow-ups). Kept with the app's other preferences.
-fn render_follow_ups(s: &State, k: &Kit) -> El {
+/// The composer: what a message sent while the agent works does (t3code's
+/// Settings → Follow-ups), and how the model picker looks.
+fn render_composer(s: &State, k: &Kit) -> El {
     use crate::design::prefs::FollowUps;
     let p = &s.palette;
     let picked = match s.prefs.follow_ups {
@@ -312,6 +301,7 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
     let section = Section::of(page);
     let title = match section {
         Section::General => "General",
+        Section::Threads => "Threads",
         Section::Appearance => "Appearance",
         Section::Permissions => "Permissions",
         Section::Traces => "Trace Commons",
@@ -327,27 +317,46 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
     }
     let body = match section {
         Section::General => body
-            .child(group_header(p, "Desktop app", None))
+            .child(group_header(p, "Startup", None))
             .child(render_desktop(s, k))
-            .child(snapshots::view(s, k))
-            .child(group_header(p, "Conversations", None))
-            .child(render_follow_ups(s, k))
-            .child(compaction::view(s, k))
+            .child(group_header(
+                p,
+                "Updates",
+                Some("Each computer updates itself from its own source checkout, others first, this Mac last."),
+            ))
+            .child(crate::pages::computers::updates_card(s, k))
+            .child(snapshots::view(s, k)),
+        Section::Threads => body
+            .child(group_header(
+                p,
+                "Composer",
+                Some("What a message sent mid-run does, and how you pick a model."),
+            ))
+            .child(render_composer(s, k))
             .child(worktrees::view(s, k))
             .child(group_header(
                 p,
-                "Thread details",
-                Some("What the thread details card in the titlebar shows. Right-click the card for the same list."),
+                "Idle compaction",
+                Some("Keeps long Claude threads cheap to pick up again."),
             ))
-            .child(render_thread_details(s, k))
+            .child(compaction::view(s, k))
             .child(group_header(
                 p,
                 "Import terminal sessions",
                 Some("Claude Code and Codex sessions you ran in a terminal, as threads you can search and continue."),
             ))
-            .child(session_import::view(s, k)),
+            .child(session_import::view(s, k))
+            .child(group_header(
+                p,
+                "Thread details card",
+                Some("What the thread details card in the titlebar shows. Right-click the card for the same list."),
+            ))
+            .child(render_thread_details(s, k)),
         Section::Appearance => body.child(appearance::view(s, k, layer)),
-        Section::Permissions => body.child(folders::view(s, k)).child(tools::view(s, k)),
+        Section::Permissions => body
+            .child(tools::approvals(s, k))
+            .child(folders::view(s, k))
+            .child(tools::per_tool(s, k)),
         Section::Traces => body
             .child(group_header(
                 p,

@@ -44,12 +44,18 @@ fn every_appearance_select_opens_a_readable_listbox() {
     for &menu in MENUS {
         let rt = open(menu);
         let list = format!("select-{menu}-content");
-        let (r, _) = rt.presented(&list).unwrap_or_else(|| panic!("{menu}: no listbox"));
+        let (r, _) = rt
+            .presented(&list)
+            .unwrap_or_else(|| panic!("{menu}: no listbox"));
         assert!(r[2] >= 180., "{menu}: listbox only {} points wide", r[2]);
         let first = format!("{list}/select-{menu}-scroll-area/scroll/rows/option0/label");
         let label = rt
             .presented(&first)
             .unwrap_or_else(|| panic!("{menu}: no option label"));
-        assert!(label.0[2] > 0., "{menu}: first option's label is {} points wide", label.0[2]);
+        assert!(
+            label.0[2] > 0.,
+            "{menu}: first option's label is {} points wide",
+            label.0[2]
+        );
     }
 }

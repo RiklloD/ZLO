@@ -609,6 +609,13 @@ pub fn fixture_settings_nav(s: &mut State) {
     s.workspace.unread = 3;
 }
 
+/// The settings nav searching for a setting by name ("work"): pages that
+/// hold a match, each found setting under its page.
+pub fn fixture_settings_search(s: &mut State) {
+    fixture_settings_nav(s);
+    s.workspace.settings_search = rune::TextEdit::new("work");
+}
+
 /// The connection error screen.
 pub fn fixture_disconnected(s: &mut State) {
     base(s);

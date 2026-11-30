@@ -44,15 +44,24 @@ pub fn para(s: impl Into<String>, size: f32, color: Color) -> El {
 
 /// Title row with page-level actions on the right: Zeron's 20 px medium
 /// page title, flush with the cards and text below it so every page keeps
-/// one left edge.
+/// one left edge. A settings page's one-line summary
+/// (`workspace::settings_nav`) sits under its title.
 pub fn header(p: &Palette, title: &str, actions: El) -> El {
+    let mut heading = col()
+        .grow(1.0)
+        .min_w(0.)
+        .gap(4.)
+        .child(label(title, XL, 500., p.text));
+    if let Some(blurb) = crate::workspace::settings_nav::blurb_for_title(title) {
+        heading = heading.child(para(blurb, SM, p.text_muted).key("page-blurb"));
+    }
     row()
         .key("page-header")
         .w_full()
         .justify_between()
-        .center_y()
+        .gap(16.)
         .pb(8.)
-        .child(label(title, XL, 500., p.text))
+        .child(heading)
         .child(actions)
 }
 
