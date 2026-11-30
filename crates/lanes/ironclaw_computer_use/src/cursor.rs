@@ -62,13 +62,13 @@ pub(crate) fn pointer_before(
     match tool {
         "click" => {
             if let Some(at) = target.shot_fraction(args.get("x"), args.get("y")) {
-                live.pointer(key, owner, click_kind(args), at, None, pid, window_id);
+                live.pointer(key, owner, click_kind(args), (at, None), (pid, window_id));
             }
         }
         "drag" => {
             if let Some(from) = target.shot_fraction(args.get("from_x"), args.get("from_y")) {
                 let to = target.shot_fraction(args.get("to_x"), args.get("to_y"));
-                live.pointer(key, owner, "drag", from, to, pid, window_id);
+                live.pointer(key, owner, "drag", (from, to), (pid, window_id));
             }
         }
         _ => {}
@@ -161,10 +161,8 @@ impl Follow {
             &self.key,
             self.owner,
             kind,
-            at,
-            None,
-            self.pid,
-            self.window_id,
+            (at, None),
+            (self.pid, self.window_id),
         );
         Some(at)
     }

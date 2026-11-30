@@ -997,7 +997,7 @@ impl ComputerUse {
                 ComputerUseOutcome::Refused(code) => (code.viewer_status(), false),
             };
             self.live
-                .activity_end(key, session.id, tool, &label, status, ok, outcome.code());
+                .activity_end(key, session.id, tool, &label, (status, ok, outcome.code()));
         }
         outcome
     }

@@ -388,15 +388,14 @@ impl Live {
         }
     }
 
+    /// `(status, ok, code)`: how the call ended, for the viewer.
     pub(crate) fn activity_end(
         &self,
         key: &ComputerUseSession,
         owner: u64,
         action: &str,
         label: &str,
-        status: &'static str,
-        ok: bool,
-        code: Option<&str>,
+        (status, ok, code): (&'static str, bool, Option<&str>),
     ) {
         if !self.enabled {
             return;
@@ -430,16 +429,14 @@ impl Live {
     }
 
     /// Where input is about to land, as fractions of the window (0..1,
-    /// origin top-left).
+    /// origin top-left), in window `(pid, window_id)`.
     pub(crate) fn pointer(
         &self,
         key: &ComputerUseSession,
         owner: u64,
         kind: &'static str,
-        at: (f64, f64),
-        to: Option<(f64, f64)>,
-        pid: i64,
-        window_id: u32,
+        (at, to): ((f64, f64), Option<(f64, f64)>),
+        (pid, window_id): (i64, u32),
     ) {
         if !self.enabled {
             return;
