@@ -151,6 +151,14 @@ pub(crate) fn current_generation(zlo_home: &Path) -> Option<String> {
     Paths::new(zlo_home).current_generation()
 }
 
+/// [`current_generation`], or `None` when `current` could not be read for a
+/// passing reason (no file handles left, a read error): that says nothing
+/// about what is installed, so a follower keeps what it has. Missing, a
+/// link, or not a well-formed generation all read as nothing installed.
+pub(crate) fn read_current(zlo_home: &Path) -> Option<Option<String>> {
+    Paths::new(zlo_home).read_current()
+}
+
 /// `dir` lies inside the plugin's managed folder under `zlo_home`, by what
 /// it resolves to or by where its own name sits (a link in the managed
 /// folder pointing elsewhere is reached through that folder), compared
@@ -234,19 +242,50 @@ impl Paths {
     /// once the folders on the way are trusted, without following a link,
     /// from the opened file itself, and bounded.
     fn current_generation(&self) -> Option<String> {
-        self.check_tree().ok()?;
-        let file = open_no_follow(&self.plugin().join(CURRENT_FILE))?;
-        let meta = file.metadata().ok()?; // silent-ok: no readable `current` means nothing installed
+        self.read_current().flatten()
+    }
+
+    /// See [`read_current`].
+    fn read_current(&self) -> Option<Option<String>> {
+        // An untrusted folder on the way names nothing.
+        if self.check_tree().is_err() {
+            return Some(None);
+        }
+        let passing = |error: std::io::Error| {
+            tracing::debug!(%error, "computer-use current not read");
+        };
+        let file = match open_no_follow_io(&self.plugin().join(CURRENT_FILE)) {
+            Ok(file) => file,
+            Err(error) if names_nothing(&error) => return Some(None),
+            Err(error) => {
+                passing(error);
+                return None;
+            }
+        };
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(error) => {
+                passing(error);
+                return None;
+            }
+        };
         if !meta.is_file() {
-            return None;
+            return Some(None);
         }
         let mut raw = String::new();
-        file.take(257).read_to_string(&mut raw).ok()?; // silent-ok: as above
-        if raw.len() > 256 {
+        if let Err(error) = file.take(257).read_to_string(&mut raw) {
+            // Not UTF-8 is a malformed `current`, not a passing failure.
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                return Some(None);
+            }
+            passing(error);
             return None;
         }
+        if raw.len() > 256 {
+            return Some(None);
+        }
         let generation = raw.trim();
-        valid_generation(generation).then(|| generation.to_string())
+        Some(valid_generation(generation).then(|| generation.to_string()))
     }
 
     /// The plugin folders from `plugins` down to `engines` are real folders
@@ -318,7 +357,9 @@ impl Paths {
 
 /// Open `path` for reading without following a final link (and without
 /// blocking on a pipe).
-fn open_no_follow(path: &Path) -> Option<std::fs::File> {
+/// Open `path` for reading without following a final link; a link is
+/// refused (see [`names_nothing`]).
+fn open_no_follow_io(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -327,16 +368,28 @@ fn open_no_follow(path: &Path) -> Option<std::fs::File> {
             .read(true)
             .custom_flags(flags.bits() as i32)
             .open(path)
-            .ok() // silent-ok: missing or a link both read as "no current"
     }
     #[cfg(not(unix))]
     {
-        let meta = std::fs::symlink_metadata(path).ok()?; // silent-ok: missing reads as "no current"
+        let meta = std::fs::symlink_metadata(path)?;
         if meta.file_type().is_symlink() {
-            return None;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a link is never followed",
+            ));
         }
-        std::fs::File::open(path).ok() // silent-ok: as above
+        std::fs::File::open(path)
     }
+}
+
+/// An open refused because the file is missing or is a link: it names
+/// nothing (any other failure is a passing one).
+fn names_nothing(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let link = error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
+    #[cfg(not(unix))]
+    let link = error.kind() == std::io::ErrorKind::InvalidInput;
+    link || error.kind() == std::io::ErrorKind::NotFound
 }
 
 /// A generation is `<engine>-<release>-<id>`: letters, digits, `.`, `_`,

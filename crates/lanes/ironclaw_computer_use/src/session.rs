@@ -411,6 +411,8 @@ impl ComputerUse {
                         let engine = seen.as_deref().and_then(|generation| {
                             crate::plugin::open_generation(home, generation, platform)
                         });
+                        // One that would not open is tried again later.
+                        let seen = seen.filter(|_| engine.is_some());
                         (engine.map(Arc::new), seen)
                     }
                     _ => (None, None),
@@ -483,14 +485,6 @@ impl ComputerUse {
         )
     }
 
-    /// Follow the plugin's `current`: attach the generation it names (the
-    /// plugin installed or switched it, here or in another backend sharing
-    /// this ZLO home), or none once it is cleared. The one place a plugin
-    /// engine is published: the generation is loaded and leased outside the
-    /// lock, then published only if `current` still names it, so a slow
-    /// reader can never bring back an engine that was switched or removed
-    /// meanwhile. Sessions of the engine replaced are retired at once.
-    /// Cheap when nothing changed: one small file read.
     /// Re-read the plugin's `current` every [`FOLLOW_CURRENT`] for as long
     /// as it is polled (never finishes on its own).
     async fn follow_current(&self) {
@@ -500,6 +494,14 @@ impl ComputerUse {
         }
     }
 
+    /// Follow the plugin's `current`: attach the generation it names (the
+    /// plugin installed or switched it, here or in another backend sharing
+    /// this ZLO home), or none once it is cleared. The one place a plugin
+    /// engine is published: the generation is loaded and leased outside the
+    /// lock, then published only if `current` still names it, so a slow
+    /// reader can never bring back an engine that was switched or removed
+    /// meanwhile. Sessions of the engine replaced are retired at once.
+    /// Cheap when nothing changed: one small file read.
     pub(crate) fn refresh_from_disk(&self) {
         let (Some(home), Some(platform)) = (self.config.zlo_home.as_deref(), self.platform) else {
             return;
@@ -511,7 +513,10 @@ impl ComputerUse {
             }
             attachment.seen.clone()
         };
-        let current = crate::plugin::current_generation(home);
+        // A read that failed for a passing reason changes nothing.
+        let Some(current) = crate::plugin::read_current(home) else {
+            return;
+        };
         if current == seen {
             return;
         }
@@ -523,12 +528,21 @@ impl ComputerUse {
                 .attachment
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
-            if attachment.seen == current || crate::plugin::current_generation(home) != current {
-                // Another reader decided it, or `current` moved on: the next
-                // refresh follows it.
+            if attachment.seen == current
+                || crate::plugin::read_current(home).as_ref() != Some(&current)
+            {
+                // Another reader decided it, or `current` moved on (or could
+                // not be read again): the next refresh follows it.
                 return;
             }
-            attachment.seen = current;
+            // A named generation that would not open (being swept, or a
+            // passing failure) detaches for now and is tried again on the
+            // next refresh, rather than counted as followed.
+            attachment.seen = if current.is_some() && loaded.is_none() {
+                None
+            } else {
+                current
+            };
             attachment.engine = loaded.map(Arc::new);
         };
         self.retire_other_engines();

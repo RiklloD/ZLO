@@ -147,15 +147,19 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
                 return Vec::new();
             }
         }
-        // Decided once for the session's life (an empty first listing
-        // included): a listing made while one of its calls waits for
-        // approval never moves that call to another build, and the
-        // session is only ever shown tools of the build it is bound to (a
-        // later run is shown the new one).
-        let entry = listed
-            .entry(grant.clone())
-            .or_insert_with(|| (current.clone(), Instant::now()));
-        let shown = entry.0.is_some() && entry.0 == current;
+        // Decided once for the session's life, by its first listing with an
+        // engine attached: a listing made while one of its calls waits for
+        // approval never moves that call to another build, and the session
+        // is only ever shown tools of the build it is bound to (a later run
+        // is shown the new one). A listing with none attached takes no slot.
+        let shown = match (listed.get(grant), &current) {
+            (Some((bound, _)), _) => bound.is_some() && *bound == current,
+            (None, Some(_)) => {
+                listed.insert(grant.clone(), (current.clone(), Instant::now()));
+                true
+            }
+            (None, None) => false,
+        };
         drop(listed);
         if shown {
             tool_entries(&snapshot)
@@ -572,7 +576,8 @@ mod tests {
         assert_eq!(bound[6].as_deref(), Some("eng-a@g1"));
 
         // A run that listed while no engine was attached has no binding:
-        // its calls are refused, never run unbound.
+        // a call it makes is refused, never run unbound. Once an engine is
+        // attached, its next listing binds it to that engine.
         sessions.tools.lock().unwrap().clear();
         let bare = format!(
             "Bearer {}",
@@ -584,44 +589,27 @@ mod tests {
                 Duration::from_secs(60),
             )
         );
-        serve_mcp(
-            &bridge,
-            &engine,
-            true,
-            Some(&bare),
-            json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})
-                .to_string()
-                .as_bytes(),
-        )
-        .await
-        .unwrap();
+        let send_bare = |body: Value| {
+            let (bridge, engine, auth) = (Arc::clone(&bridge), Arc::clone(&engine), bare.clone());
+            async move {
+                serve_mcp(
+                    &bridge,
+                    &engine,
+                    true,
+                    Some(&auth),
+                    body.to_string().as_bytes(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        let empty = send_bare(json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})).await;
+        assert_eq!(offered(&empty), 0);
         sessions.tools.lock().unwrap().push(spec("get_app_state"));
-        let relisted = serve_mcp(
-            &bridge,
-            &engine,
-            true,
-            Some(&bare),
-            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list"})
-                .to_string()
-                .as_bytes(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(offered(&relisted), 0, "decided empty for this run");
-        let refused = serve_mcp(
-            &bridge,
-            &engine,
-            true,
-            Some(&bare),
-            json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
-                "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}})
-            .to_string()
-            .as_bytes(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let refused = send_bare(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
         assert_eq!(refused["result"]["isError"], true, "{refused}");
         assert!(
             refused["result"]["content"][0]["text"]
@@ -630,5 +618,14 @@ mod tests {
                 .contains("engine_changed")
         );
         assert_eq!(sessions.calls.lock().unwrap().len(), 7, "never dispatched");
+        let listed = send_bare(json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list"})).await;
+        assert_eq!(offered(&listed), 1, "bound once an engine is attached");
+        send_bare(json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[7].1.as_deref(),
+            Some("eng-a@g1")
+        );
     }
 }
