@@ -67,11 +67,12 @@ impl RebornRuntime {
     ) -> Result<Option<ironclaw_host_ingress::PublicRouteMount>, RebornBuildError> {
         self.ironhub_link_service()
             .map(|service| {
-                crate::ironhub_link_serve::ironhub_register_route_mount(
-                    crate::ironhub_link_serve::IronhubRegisterRouteState::new(service),
+                ironclaw_operator::ironhub_link_serve::ironhub_register_route_mount(
+                    ironclaw_operator::ironhub_link_serve::IronhubRegisterRouteState::new(service),
                 )
             })
             .transpose()
+            .map_err(RebornBuildError::from)
     }
 
     /// The loopback MCP route for CLI agents (orchestrator tools), serving on

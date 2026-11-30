@@ -26,9 +26,6 @@ use ironclaw_assistant::{
     RebornSubmitTurnResponse, RebornTimelineResponse, RebornTraceCreditsResponse,
     THREAD_DELETE_CAPABILITY_ID, THREADS_VIEW, TIMELINE_VIEW, TRACE_CREDITS_VIEW,
 };
-use ironclaw_composition::{
-    IRONHUB_REGISTER_PATH, IronhubRegisterRouteState, ironhub_register_route_mount,
-};
 use ironclaw_extension_contracts::state::LifecyclePublicState;
 use ironclaw_host_api::{
     action::NetworkMethod,
@@ -38,6 +35,9 @@ use ironclaw_host_api::{
     safe_summary::SafeSummary,
 };
 use ironclaw_host_ingress::{ProtectedRouteMount, PublicRouteMount};
+use ironclaw_operator::ironhub_link_serve::{
+    IRONHUB_REGISTER_PATH, IronhubRegisterRouteState, ironhub_register_route_mount,
+};
 use ironclaw_product_contracts::inbound_requests::{
     ProductCreateThreadRequest, ProductListThreadsRequest, ProductResolveGateRequest,
     ProductSubmitTurnRequest,

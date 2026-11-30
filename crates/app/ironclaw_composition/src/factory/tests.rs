@@ -2417,9 +2417,9 @@ async fn standalone_nearai_mcp_rebootstrap_reuses_existing_account() {
         .local_runtime_for_test()
         .expect("local runtime")
         .extension_management;
-    let outcome = crate::llm_admin::nearai_mcp::bootstrap_nearai_mcp(
+    let outcome = ironclaw_extension_manager::nearai_bootstrap::bootstrap_nearai_mcp(
         Some(
-            ironclaw_operator::llm_admin::nearai_mcp::NearAiMcpBootstrapConfig::new(
+            ironclaw_extension_host::NearAiMcpBootstrapConfig::new(
                 "https://private.nearai.example",
                 secrecy::SecretString::from("nearai-second-key"),
             )
@@ -2433,7 +2433,7 @@ async fn standalone_nearai_mcp_rebootstrap_reuses_existing_account() {
     .expect("second NEAR AI MCP bootstrap");
     assert_eq!(
         outcome,
-        ironclaw_operator::llm_admin::nearai_mcp::NearAiMcpBootstrapOutcome::ReusedCredential
+        ironclaw_extension_manager::nearai_bootstrap::NearAiMcpBootstrapOutcome::ReusedCredential
     );
     let accounts = first
         .product_auth
@@ -2490,9 +2490,9 @@ async fn standalone_nearai_mcp_bootstrap_reinstalls_discovered_reused_credential
         )
         .await
         .expect("disable NEAR AI MCP extension");
-    let outcome = crate::llm_admin::nearai_mcp::bootstrap_nearai_mcp(
+    let outcome = ironclaw_extension_manager::nearai_bootstrap::bootstrap_nearai_mcp(
         Some(
-            ironclaw_operator::llm_admin::nearai_mcp::NearAiMcpBootstrapConfig::new(
+            ironclaw_extension_host::NearAiMcpBootstrapConfig::new(
                 "https://private.nearai.example",
                 secrecy::SecretString::from("nearai-test-key"),
             )
@@ -2506,7 +2506,7 @@ async fn standalone_nearai_mcp_bootstrap_reinstalls_discovered_reused_credential
     .expect("bootstrap should reinstall discovered extension");
     assert_eq!(
         outcome,
-        ironclaw_operator::llm_admin::nearai_mcp::NearAiMcpBootstrapOutcome::Activated
+        ironclaw_extension_manager::nearai_bootstrap::NearAiMcpBootstrapOutcome::Activated
     );
     // #6520 lifecycle projection is caller-scoped and takes the production
     // credential gate; the owner is the operator this runtime was built with.

@@ -39,6 +39,7 @@ pub mod history_sources;
 pub mod inbox;
 mod migrate;
 pub mod model;
+pub mod operator_vault;
 pub mod peer;
 pub(crate) mod peer_workspace;
 pub mod profile_runtime;

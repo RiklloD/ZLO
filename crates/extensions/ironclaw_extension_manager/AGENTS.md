@@ -36,6 +36,7 @@ port the host declares — never to add the dependency.
 | `operator_config_capability` | operator auto-approve / tool-permission capabilities |
 | `skill_auto_activate_capability` | the skill auto-activate capability |
 | `webui_extension_credentials` | `ProductAuthExtensionCredentialSetup` — the credential setup/status views |
+| `nearai_bootstrap` | first-boot NEAR AI MCP auto-enable: store the operator's NEAR AI key as the `nearai` extension's product-auth credential, then install/activate through the host's lifecycle authority (moved from composition 2026-11-30; composition only decides whether a bootstrap config exists) |
 | `ironhub` | the extension hub: search / info / install, as capabilities and as a CLI command |
 | `hooks` | installed-extension `[[hooks]]` activation: the `HooksActivationConfig` flag, boot projection, consent-bound live per-run install, the per-run dispatcher factory, the hooks catalog and `hook.quarantined` audit (moved from composition 2026-11-30; installed-tier hooks go through `HookRegistrar::install` only) |
 | `lifecycle_test_support` (feature `test-support`) | the full lifecycle service bundle downstream integration tests drive |

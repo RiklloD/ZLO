@@ -7,15 +7,16 @@ use ironclaw_assistant::{
     ExtensionCredentialSubmitRequest,
 };
 use ironclaw_auth::{
-    AuthContinuationRef, AuthErrorCode, AuthProductError, CredentialAccountLabel,
-    CredentialAccountSelectionRequest, RebornAuthProductError, RebornManualTokenSetupRequest,
-    RebornManualTokenSubmitRequest, RebornProductAuthServices,
-    RuntimeCredentialAccountSelectionRequest,
+    AuthContinuationRef, AuthErrorCode, AuthProductError, AuthProductScope, AuthProviderId,
+    CredentialAccountLabel, CredentialAccountSelectionRequest, CredentialAccountUpdateBinding,
+    RebornAuthProductError, RebornManualTokenSetupRequest, RebornManualTokenSubmitRequest,
+    RebornProductAuthServices, RuntimeCredentialAccountSelectionRequest,
 };
 use ironclaw_product_contracts::package_lifecycle::LifecycleExtensionCredentialSetup;
 use ironclaw_product_contracts::surface::{
     ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
 };
+use secrecy::SecretString;
 
 const EXTENSION_CREDENTIAL_SETUP_TTL_SECONDS: i64 = 300;
 
@@ -27,6 +28,48 @@ pub struct ProductAuthExtensionCredentialSetup {
 impl ProductAuthExtensionCredentialSetup {
     pub fn new(product_auth: Arc<RebornProductAuthServices>) -> Self {
         Self { product_auth }
+    }
+
+    /// Store `secret` as a manual-token credential for `provider` in `scope`,
+    /// updating `existing_account` when one is bound. The
+    /// `ExtensionCredentialSetupService` port and the host-side NEAR AI MCP
+    /// boot bootstrap (`crate::nearai_bootstrap`) both submit through here.
+    pub async fn submit_manual_token_setup(
+        &self,
+        scope: AuthProductScope,
+        provider: AuthProviderId,
+        label: String,
+        existing_account: Option<CredentialAccountUpdateBinding>,
+        secret: SecretString,
+    ) -> Result<ironclaw_auth::CredentialAccountId, ProductSurfaceError> {
+        let label = CredentialAccountLabel::new(label).map_err(|_| invalid_auth_setup_request())?;
+        let expires_at =
+            Utc::now() + ChronoDuration::seconds(EXTENSION_CREDENTIAL_SETUP_TTL_SECONDS);
+        let mut setup = RebornManualTokenSetupRequest::new(
+            scope.clone(),
+            provider,
+            label,
+            AuthContinuationRef::SetupOnly,
+            expires_at,
+        );
+        if let Some(binding) = existing_account {
+            setup = setup.with_update_binding(binding);
+        }
+        let challenge = self
+            .product_auth
+            .request_manual_token_setup(setup)
+            .await
+            .map_err(map_auth_error)?;
+        let submitted = self
+            .product_auth
+            .submit_manual_token(RebornManualTokenSubmitRequest::new(
+                scope,
+                challenge.interaction_id,
+                secret,
+            ))
+            .await
+            .map_err(map_auth_error)?;
+        Ok(submitted.account_id)
     }
 }
 
@@ -106,35 +149,14 @@ impl ExtensionCredentialSetupService for ProductAuthExtensionCredentialSetup {
         &self,
         request: ExtensionCredentialSubmitRequest,
     ) -> Result<ironclaw_auth::CredentialAccountId, ProductSurfaceError> {
-        let label =
-            CredentialAccountLabel::new(request.label).map_err(|_| invalid_auth_setup_request())?;
-        let expires_at =
-            Utc::now() + ChronoDuration::seconds(EXTENSION_CREDENTIAL_SETUP_TTL_SECONDS);
-        let mut setup = RebornManualTokenSetupRequest::new(
-            request.scope.clone(),
+        self.submit_manual_token_setup(
+            request.scope,
             request.provider,
-            label,
-            AuthContinuationRef::SetupOnly,
-            expires_at,
-        );
-        if let Some(binding) = request.existing_account {
-            setup = setup.with_update_binding(binding);
-        }
-        let challenge = self
-            .product_auth
-            .request_manual_token_setup(setup)
-            .await
-            .map_err(map_auth_error)?;
-        let submitted = self
-            .product_auth
-            .submit_manual_token(RebornManualTokenSubmitRequest::new(
-                request.scope,
-                challenge.interaction_id,
-                request.secret,
-            ))
-            .await
-            .map_err(map_auth_error)?;
-        Ok(submitted.account_id)
+            request.label,
+            request.existing_account,
+            request.secret,
+        )
+        .await
     }
 }
 

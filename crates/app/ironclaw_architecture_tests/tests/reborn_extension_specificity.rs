@@ -1435,19 +1435,20 @@ const ALLOWLIST: &[(&str, &str)] = &[
     ),
     ("crates/ironclaw_composition/src/deployment.rs", "nearaimcp"),
     (
-        "crates/ironclaw_composition/src/llm_admin/mod.rs",
-        "nearai_mcp",
-    ),
-    (
         "crates/ironclaw_operator/src/llm_admin/mod.rs",
         "nearai_mcp",
     ),
+    // ✎ 2026-11-30: was `ironclaw_composition/src/llm_admin/nearai_mcp.rs`.
+    // The first-boot bootstrap moved verbatim to the manager (which already
+    // names the host's NEAR AI MCP fork); a 1-for-1 repoint following the
+    // file, not a new carve-out. The composition `llm_admin/mod.rs` row went
+    // with it (its only hit was the deleted `mod nearai_mcp;`).
     (
-        "crates/ironclaw_composition/src/llm_admin/nearai_mcp.rs",
+        "crates/ironclaw_extension_manager/src/nearai_bootstrap.rs",
         "nearai_mcp",
     ),
     (
-        "crates/ironclaw_composition/src/llm_admin/nearai_mcp.rs",
+        "crates/ironclaw_extension_manager/src/nearai_bootstrap.rs",
         "nearaimcp",
     ),
     (
@@ -1765,7 +1766,11 @@ const ALLOWLIST: &[(&str, &str)] = &[
 // 97 -> 96 (2026-11-24, workspace dep centralization): `ironclaw_assistant`'s
 // unused `ironclaw_telegram_extension` dev-dependency was pruned, retiring the
 // manifest's "telegram" carve-out.
-const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 96;
+// 96 -> 95 (2026-11-30, composition eviction): the first-boot NEAR AI MCP
+// bootstrap left `ironclaw_composition/src/llm_admin/` for
+// `ironclaw_extension_manager/src/nearai_bootstrap.rs`; its two rows were
+// repointed 1-for-1 and the `llm_admin/mod.rs` row retired with the module.
+const WS0_EXTENSION_SPECIFICITY_ALLOWLIST_BASELINE: usize = 95;
 
 /// §11.2.8 vendor-scope shrink, armed at the WS0 baseline.
 ///
