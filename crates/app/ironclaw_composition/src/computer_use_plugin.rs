@@ -6,9 +6,14 @@ use ironclaw_network::{PolicyNetworkHttpEgress, ReqwestNetworkTransport};
 pub(crate) struct EgressEngineDownloader(PolicyNetworkHttpEgress<ReqwestNetworkTransport>);
 
 impl EgressEngineDownloader {
+    /// A package can be tens of megabytes: the transport is made for
+    /// downloads (the default one stops at 10 MiB and 30 s).
     pub(crate) fn for_host() -> Self {
         Self(PolicyNetworkHttpEgress::new(
-            ReqwestNetworkTransport::default(),
+            ReqwestNetworkTransport::for_downloads(
+                std::time::Duration::from_secs(600),
+                ironclaw_computer_use::MAX_ENGINE_DOWNLOAD_BYTES,
+            ),
         ))
     }
 }

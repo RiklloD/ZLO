@@ -23,6 +23,8 @@ const MAX_REQWEST_CLIENT_CACHE_ENTRIES: usize = 128;
 #[derive(Clone)]
 pub struct ReqwestNetworkTransport {
     timeout: Duration,
+    /// The most any response may carry, whatever a request asks for.
+    max_response_body: u64,
     client_cache: Arc<Mutex<HashMap<ReqwestClientKey, reqwest::Client>>>,
 }
 
@@ -38,6 +40,7 @@ impl std::fmt::Debug for ReqwestNetworkTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReqwestNetworkTransport")
             .field("timeout", &self.timeout)
+            .field("max_response_body", &self.max_response_body)
             .finish_non_exhaustive()
     }
 }
@@ -52,7 +55,20 @@ impl ReqwestNetworkTransport {
     pub fn new(timeout: Duration) -> Self {
         Self {
             timeout,
+            max_response_body: MAX_RESPONSE_BODY_LIMIT,
             client_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// A transport for one host-owned file download (an engine package,
+    /// tens of megabytes): the same policy, address and redirect checks,
+    /// with its own ceiling on a response's size and on how long a request
+    /// may take. Never hand it to runtime or extension traffic, which keeps
+    /// the default ceiling.
+    pub fn for_downloads(timeout: Duration, max_response_body: u64) -> Self {
+        Self {
+            max_response_body,
+            ..Self::new(timeout)
         }
     }
 
@@ -214,7 +230,8 @@ impl NetworkHttpTransport for ReqwestNetworkTransport {
             .iter()
             .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_string())))
             .collect::<Vec<_>>();
-        let limit = effective_response_body_limit(request.response_body_limit);
+        let limit =
+            effective_response_body_limit(request.response_body_limit, self.max_response_body);
         let mut body = Vec::new();
         while let Some(chunk) =
             response
@@ -282,10 +299,10 @@ impl NetworkHttpTransport for ReqwestNetworkTransport {
     }
 }
 
-fn effective_response_body_limit(requested: Option<u64>) -> u64 {
+fn effective_response_body_limit(requested: Option<u64>, ceiling: u64) -> u64 {
     requested
         .unwrap_or(DEFAULT_RESPONSE_BODY_LIMIT)
-        .min(MAX_RESPONSE_BODY_LIMIT)
+        .min(ceiling)
 }
 
 fn effective_request_timeout(requested_ms: Option<u32>, default: Duration) -> Duration {
@@ -420,6 +437,35 @@ mod tests {
         assert_eq!(headers[0], (String::new(), String::new()));
         assert_eq!(headers[1], (String::new(), String::new()));
         drop(req);
+    }
+
+    /// A runtime's request can never ask past the default ceiling; only a
+    /// transport made for downloads carries a larger one (a 26 MB engine
+    /// package was refused at 10 MiB).
+    #[test]
+    fn only_a_download_transport_lifts_the_response_ceiling() {
+        let package = 26 * 1024 * 1024;
+        let default = ReqwestNetworkTransport::default();
+        assert_eq!(
+            effective_response_body_limit(Some(package), default.max_response_body),
+            MAX_RESPONSE_BODY_LIMIT
+        );
+        assert_eq!(
+            effective_response_body_limit(None, default.max_response_body),
+            DEFAULT_RESPONSE_BODY_LIMIT
+        );
+        let downloads =
+            ReqwestNetworkTransport::for_downloads(Duration::from_secs(600), 256 * 1024 * 1024);
+        assert_eq!(
+            effective_response_body_limit(Some(package), downloads.max_response_body),
+            package
+        );
+        assert_eq!(
+            effective_response_body_limit(None, downloads.max_response_body),
+            DEFAULT_RESPONSE_BODY_LIMIT,
+            "asking for nothing keeps the default"
+        );
+        assert_eq!(downloads.timeout, Duration::from_secs(600));
     }
 
     #[test]
