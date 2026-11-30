@@ -47,8 +47,16 @@ This crate is a product/API route surface, not a host runtime:
   recreating v1 `/v1/chat/completions` LLM proxy behavior.
 - Do not execute client-supplied OpenAI tools as Reborn capabilities.
 - **BoundaryRule** forbids `ironclaw_turns`, `ironclaw_event_streams`, and
-  runtime/lane crates — which is why the projection adapters live in
-  composition and arrive as ports. `ironclaw_threads` is the one domain
+  runtime/lane crates — which is why the runtime adapters live in
+  composition and arrive as ports. The **Responses projection itself**
+  (`src/run_projection.rs`: the wait/retrieve loop, transcript → `output`
+  items, projected run status, usage/cost rendering, the resume scope and
+  idempotency key) is this crate's (Wave 4C, 2026-11-30); it reads the runtime
+  through `OpenAiCompatRunReadPort`, which composition implements over the
+  thread service, turn coordinator and external-tool catalog. The chat
+  projection reader and prepared-turn gateway stay in composition: they name
+  `ironclaw_assistant` behavior (`UnboundTurnService`, `TIMELINE_VIEW`) beyond
+  the three frozen command constants. `ironclaw_threads` is the one domain
   carve-in: the prepared lane speaks the accept door's seed vocabulary and
   runs the door's own `validate_prepared_seed_content` pre-reservation (one
   authoritative validator, no mirrored bound); thread services still arrive

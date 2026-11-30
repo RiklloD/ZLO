@@ -26,7 +26,8 @@
 //!   a decode onto `ProductOutboundEnvelope`. Contracts vocabulary end to end.
 //! - **[`product_surface_caller_from_openai_scope`]** — the scope→caller
 //!   projection between two types this crate and `product_contracts` own. It is
-//!   `pub` because composition's surviving projection readers still need it.
+//!   `pub` because composition's surviving chat projection reader and
+//!   prepared-turn gateway still need it.
 
 use std::sync::Arc;
 

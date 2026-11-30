@@ -50,9 +50,11 @@ to `ironclaw_operator` (`crates/product/ironclaw_operator/src/llm_admin/`);
 this crate's `src/llm_admin/` holds only `nearai_mcp.rs` (first-boot
 provisioning, PROPOSAL §6.10.1's open mechanism decision) and
 `openai_compat_serve` (the port *implementations* the OpenAI-compat mount
-consumes — they name `ironclaw_threads`/`ironclaw_turns`/
-`ironclaw_event_streams`, which the owner crate's BoundaryRule forbids, so
-composition holding them is the target state, not debt).
+consumes — they name `ironclaw_turns`, which the owner crate's BoundaryRule
+forbids, or `ironclaw_assistant` behavior its frozen product-symbol residue
+forbids, so composition holding them is the target state, not debt; the
+Responses projection logic they feed lives in
+`ironclaw_openai_compat::run_projection` since Wave 4C).
 
 ## Depends on / consumed by
 
