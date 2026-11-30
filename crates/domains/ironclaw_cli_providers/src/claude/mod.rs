@@ -1038,6 +1038,7 @@ impl ClaudeCliRuntime {
 
     /// Kill the turn's process group and wait until it is reported finished.
     async fn stop(&self, thread: &ThreadId) {
+        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         let entry = self.active.lock().ok().and_then(|a| {
             a.get(thread).map(|t| {
                 (

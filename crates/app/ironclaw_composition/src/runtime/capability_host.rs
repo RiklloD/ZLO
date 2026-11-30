@@ -226,6 +226,7 @@ pub(super) fn capability_wiring(
             trajectory_observer,
             outbound_preferences_service,
             orchestrator: services.orchestrator.clone(),
+            extension_registry: Arc::clone(&services.shared_extension_registry),
             supermemory,
             computer_use,
             outbound_preference_write_requires_approval,
@@ -266,6 +267,7 @@ struct RefreshingLoopCapabilityPortFactory {
     trajectory_observer: Option<Arc<dyn crate::RebornTrajectoryObserver>>,
     outbound_preferences_service: Option<Arc<dyn OutboundPreferencesProductService>>,
     orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    extension_registry: Arc<ironclaw_extension_registry::SharedExtensionRegistry>,
     supermemory: Option<Arc<ironclaw_supermemory::Supermemory>>,
     computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
     outbound_preference_write_requires_approval: bool,
@@ -373,6 +375,7 @@ impl LoopCapabilityPortFactory for RefreshingLoopCapabilityPortFactory {
             trajectory_observer: self.trajectory_observer.clone(),
             outbound_preferences_service: self.outbound_preferences_service.clone(),
             orchestrator: self.orchestrator.clone(),
+            extension_registry: Arc::clone(&self.extension_registry),
             supermemory: self.supermemory.clone(),
             computer_use: self.computer_use.clone(),
             outbound_preference_write_requires_approval: self

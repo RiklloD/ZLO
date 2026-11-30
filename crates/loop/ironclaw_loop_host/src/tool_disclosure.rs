@@ -49,6 +49,10 @@ pub(crate) const CORE_TOOL_NAMES: &[&str] = &[
     "shell",
     // planning
     "plan_update",
+    // on-demand plugins: offered only while the thread's profile leaves an
+    // installed plugin out, and its description names those plugins. Deferred
+    // behind tool_search, the agent could not know they exist.
+    "plugins",
     // outbound delivery lane. Kept core deliberately: the loop driver host
     // renders the delivery-guidance block only while BOTH tools are on the
     // visible surface (`delivery_tools_visible`), and that surface is the
@@ -1045,6 +1049,8 @@ mod tests {
             TOOL_DESCRIBE_NAME,
             TOOL_CALL_NAME,
             "result_read",
+            // ironclaw_assistant's on-demand `plugins` (ironclaw.plugins).
+            "plugins",
         ];
         let mut covered_names = BTreeSet::new();
 
@@ -1752,8 +1758,11 @@ mod tests {
             .iter()
             .filter(|name| !is_bridge_name(name))
             .count();
+        // 15/12 since `plugins` (2026-11-30): it exists only on runs whose
+        // profile leaves installed plugins out, and stands in for every
+        // schema those plugins would otherwise advertise.
         assert!(
-            CORE_TOOL_NAMES.len() <= 14 && non_bridge_core <= 11,
+            CORE_TOOL_NAMES.len() <= 15 && non_bridge_core <= 12,
             "core grew to {} names ({non_bridge_core} non-bridge): {CORE_TOOL_NAMES:?}",
             CORE_TOOL_NAMES.len()
         );

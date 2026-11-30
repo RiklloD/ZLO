@@ -450,6 +450,20 @@ impl BridgedTurn {
         call_id: Option<&str>,
     ) -> bool {
         match tool {
+            // ZLO's own route asks about the exact call itself (`plugin_call`
+            // gates the plugin tool and its input); asking here too would
+            // show the person the same call twice. Only the route's own
+            // server can match: Claude runs with `--strict-mcp-config`.
+            t if t
+                .strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))
+                .is_some_and(|name| {
+                    crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name)
+                }) =>
+            {
+                self.input
+                    .frame_unawaited(hook_answer(request_id, &ToolDecision::Allow));
+                true
+            }
             // Bookkeeping in the session's own task store, or loading those
             // tools' schemas: no approval. The plan follows once a call ran.
             t if interaction::CLAUDE_TASK_TOOLS.contains(&t)

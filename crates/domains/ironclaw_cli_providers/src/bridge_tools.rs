@@ -29,6 +29,30 @@ pub trait BridgeToolProvider: Send + Sync {
     fn handles(&self, name: &str) -> bool;
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
+    /// [`Self::call`] with the run the session token was minted for — the
+    /// route's authenticated binding, not the thread's current run. A tool
+    /// that acts for the turn (asks the person, dispatches) overrides this.
+    async fn call_in_run(
+        &self,
+        thread: &ThreadRecord,
+        _run_id: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
+        self.call(thread, name, arguments).await
+    }
+}
+
+/// Bridge tools that hold their own approval gate for the exact call they
+/// make (`plugin_call` asks about the plugin tool and its input), so a
+/// driver that can verify the call reaches ZLO's route lets the outer MCP
+/// call through instead of asking twice. Claude can (`--strict-mcp-config`:
+/// ZLO's is its only MCP server); Antigravity cannot, and asks twice.
+pub const SELF_GATED_BRIDGE_TOOLS: [&str; 1] = ["plugin_call"];
+
+/// Whether `server`'s tool `tool` is one of ZLO's self-gated bridge tools.
+pub fn is_self_gated(server: &str, tool: &str) -> bool {
+    server == crate::bridge::MCP_SERVER_NAME && SELF_GATED_BRIDGE_TOOLS.contains(&tool)
 }
 
 /// [`handle_mcp`] plus the bridge's extra tools, when it has any.
@@ -55,7 +79,7 @@ pub(crate) async fn handle_with_tools(
                     Some(Value::Null) | None => json!({}),
                     Some(args) => args.clone(),
                 };
-                json!({"jsonrpc": "2.0", "id": id, "result": provider.call(&thread, name, &arguments).await})
+                json!({"jsonrpc": "2.0", "id": id, "result": provider.call_in_run(&thread, &grant.run_id, name, &arguments).await})
             }
             Ok(None) => json!({"jsonrpc": "2.0", "id": id,
                 "error": {"code": -32602, "message": "thread not found"}}),

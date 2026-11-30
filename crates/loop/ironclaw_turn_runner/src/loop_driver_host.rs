@@ -259,7 +259,12 @@ impl SurfaceTrackingLoopCapabilityPort {
 fn capability_may_change_visible_surface(capability_id: &CapabilityId) -> bool {
     matches!(
         capability_id.as_str(),
-        "builtin.extension_install" | "builtin.extension_remove" | "builtin.ironhub_install"
+        "builtin.extension_install"
+            | "builtin.extension_remove"
+            | "builtin.ironhub_install"
+            // ironclaw_assistant's on-demand plugin load: the next surface
+            // carries the loaded plugin's tools.
+            | "ironclaw.plugins"
     )
 }
 
@@ -2749,6 +2754,14 @@ mod tests {
 
     #[tokio::test]
     async fn ironhub_install_success_invalidates_cached_visible_surface() {
+        for capability in ["builtin.ironhub_install", "ironclaw.plugins"] {
+            surface_changing_success_invalidates_cached_visible_surface(capability).await;
+        }
+    }
+
+    /// A successful IronHub install, or an on-demand plugin load
+    /// (`ironclaw.plugins`), must make the next model step refresh.
+    async fn surface_changing_success_invalidates_cached_visible_surface(capability: &str) {
         let surface_state = Arc::new(CapabilitySurfaceState::default());
         let port = SurfaceTrackingLoopCapabilityPort::new(
             Arc::new(SuccessfulCapabilityPort),
@@ -2767,8 +2780,7 @@ mod tests {
                 activity_id: ironclaw_turns::CapabilityActivityId::new(),
                 surface_version: CapabilitySurfaceVersion::new("surface-before-ironhub-install")
                     .expect("valid surface version"),
-                capability_id: CapabilityId::new("builtin.ironhub_install")
-                    .expect("valid capability id"),
+                capability_id: CapabilityId::new(capability).expect("valid capability id"),
                 input_ref: CapabilityInputRef::new("input:ironhub-install")
                     .expect("valid input ref"),
                 approval_resume: None,
@@ -2783,7 +2795,7 @@ mod tests {
         );
         assert!(
             surface_state.current().expect("surface state").is_none(),
-            "a successful IronHub install must force the next model step to refresh capabilities"
+            "a successful {capability} must force the next model step to refresh capabilities"
         );
     }
 

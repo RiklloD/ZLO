@@ -1370,20 +1370,11 @@ pub(super) async fn assemble_runtime(
         let parts = &mut planned_runtime_parts;
         parts.identity_context_source =
             profile_identity_source(Arc::clone(&parts.identity_context_source), engine);
-        let registry = Arc::clone(&services.shared_extension_registry);
-        let mcp_capabilities: ironclaw_assistant::orchestration::McpCapabilityLister =
-            Arc::new(move || {
-                registry
-                    .snapshot()
-                    .capabilities()
-                    .filter(|c| c.runtime == ironclaw_host_api::runtime::RuntimeKind::Mcp)
-                    .map(|c| (c.provider.clone(), c.id.clone()))
-                    .collect()
-            });
+        let plugins = Arc::new(crate::plugin_host::RuntimePluginHost::for_stores(&services));
         parts.capability_surface_resolver = profile_surface_resolver(
             Arc::clone(&parts.capability_surface_resolver),
             engine,
-            mcp_capabilities,
+            plugins,
         );
     }
     let composition = build_default_planned_runtime(planned_runtime_parts)?;

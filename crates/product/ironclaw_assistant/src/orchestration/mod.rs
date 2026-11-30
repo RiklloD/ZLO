@@ -17,6 +17,7 @@ mod mentions;
 #[cfg(test)]
 mod mentions_surface_tests;
 mod observer;
+mod plugins;
 mod profile_context;
 mod profile_icon;
 mod profiles;
@@ -41,10 +42,15 @@ pub use history::{
     wrap_surface as wrap_history_search,
 };
 pub use observer::OrchestratorProcessObserver;
+pub use plugins::{
+    PLUGIN_CALL_TOOL_NAME, PLUGINS_CAPABILITY_ID, PLUGINS_TOOL_NAME, PluginCall, PluginCallOutcome,
+    PluginHost, PluginHostError, PluginInfo, RunPlugins, ThreadPlugins, always_asks,
+    apply_to_grants as apply_plugins_to_grants, group_plugins, plugins_capability,
+    profile_autoloads, register_plugin_bridge_tools,
+};
 pub use profile_context::{CliProfileContext, ProfileSkillFilter, SkillFiles, UserSkillFiles};
 pub use profiles::{
-    McpCapabilityLister, ProfileHome, ProfileSupermemoryBindings, profile_identity_source,
-    profile_surface_resolver,
+    ProfileHome, ProfileSupermemoryBindings, profile_identity_source, profile_surface_resolver,
 };
 pub use runtime::{AgentLoopRuntime, IRONCLAW_RUNTIME_ID};
 pub use surface::OrchestratedProductSurface;

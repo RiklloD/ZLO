@@ -678,7 +678,12 @@ loc_observed_date = "2026-11-25"
 # 705, zero hidden headroom. The two sites are `config_sync_assembly::wrap`
 # taking and returning the product surface it decorates, the same seam every
 # other surface decorator in `product_surface.rs` uses.
-arc_dyn_ceiling = 690
+# ✎ 2026-11-30 (on-demand plugins): 690 -> 691, observed 705 -> 706, zero
+# hidden headroom. `plugin_host::RuntimePluginHost` holds the host runtime
+# (`Arc<dyn HostRuntime>`), like `product_capability.rs`'s invoker, and is
+# handed to the CLI bridge as the assistant's `PluginHost` port (a recording
+# fake is the test seam).
+arc_dyn_ceiling = 691
 arc_dyn_tolerance = 15
 # ✎ 2026-11-19: observed corrected 689 -> 699 (the measured count; the merge
 # entry above recorded 699 in its note but left this field at 689).

@@ -356,6 +356,22 @@ pub(crate) fn build_product_surface_with_channel_connection(
             runtime.product_thread_service(),
         );
     }
+    // ... and the installed plugins, found, loaded and run on demand.
+    if let (Some(bridge), Some(engine)) =
+        (runtime.cli_bridge.as_ref(), runtime.orchestrator.as_ref())
+    {
+        ironclaw_assistant::orchestration::register_plugin_bridge_tools(
+            bridge,
+            engine,
+            Arc::new(crate::plugin_host::RuntimePluginHost::new(
+                Arc::clone(&runtime.host_runtime),
+                Arc::clone(&runtime.shared_extension_registry),
+                ironclaw_extension_host::capability_surface::ExtensionCapabilitySurfaceSource::new(
+                    Some(Arc::clone(&runtime.extension_management)),
+                ),
+            )),
+        );
+    }
     // ... and this host's computer use, so a CLI thread drives the same
     // engine and session as the API-model agent.
     if let (Some(bridge), Some(computer_use)) =
