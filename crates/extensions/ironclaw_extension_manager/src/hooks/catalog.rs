@@ -24,9 +24,9 @@ use super::factory::project_extension_hook_sets;
 use super::projection::HookProjectionRegistry;
 
 /// Id of the memory upkeep hook in the catalog.
-pub(crate) const MEMORY_UPKEEP_HOOK_ID: &str = "memory.scheduled_ops.after_turn";
+pub const MEMORY_UPKEEP_HOOK_ID: &str = "memory.scheduled_ops.after_turn";
 
-pub(crate) fn hook_catalog(
+pub fn hook_catalog(
     config: HooksActivationConfig,
     registry: Option<&HookProjectionRegistry>,
     memory_upkeep_wired: bool,
@@ -134,10 +134,10 @@ pub(crate) fn hook_catalog(
 /// same consent-filtered owner projection a run's live installer applies —
 /// with any live quarantine recorded for it. Another user's private plugin
 /// is absent, exactly like an unknown one.
-pub(crate) struct CallerHookCatalog {
-    pub(crate) base: HookCatalog,
-    pub(crate) config: HooksActivationConfig,
-    pub(crate) live: Option<super::live::LiveHookSources>,
+pub struct CallerHookCatalog {
+    pub base: HookCatalog,
+    pub config: HooksActivationConfig,
+    pub live: Option<super::live::LiveHookSources>,
 }
 
 #[async_trait::async_trait]
@@ -160,7 +160,7 @@ impl ironclaw_product_contracts::hooks_catalog::HookCatalogSource for CallerHook
             if package.manifest.source.allows_first_party() || package.manifest.hooks.is_empty() {
                 continue;
             }
-            if !ironclaw_extension_manager::installation_visibility::installation_visible_to(
+            if !crate::installation_visibility::installation_visible_to(
                 &owners,
                 &package.id,
                 caller,

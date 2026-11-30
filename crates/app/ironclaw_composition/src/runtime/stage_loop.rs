@@ -56,8 +56,9 @@ pub(super) struct Stage3LoopBundle {
 pub(super) struct HookWiring {
     pub(super) factory:
         Option<ironclaw_turn_runner::loop_driver_host::HookDispatcherBuilderFactory>,
-    pub(super) projection_registry: Option<crate::observability::hooks::HookProjectionRegistry>,
-    pub(super) live_sources: Option<crate::observability::hooks::live::LiveHookSources>,
+    pub(super) projection_registry:
+        Option<ironclaw_extension_manager::hooks::HookProjectionRegistry>,
+    pub(super) live_sources: Option<ironclaw_extension_manager::hooks::live::LiveHookSources>,
 }
 
 pub(super) async fn assemble_loop(
@@ -182,7 +183,7 @@ async fn hook_wiring(
 ) -> Result<HookWiring, RebornRuntimeError> {
     let hooks_config = input.hooks;
     let local_runtime = &sub.services;
-    let projection_registry = crate::observability::hooks::build_hook_projection_registry(
+    let projection_registry = ironclaw_extension_manager::hooks::build_hook_projection_registry(
         builtin_extension_registry()?,
         hooks_config,
     )
@@ -190,22 +191,23 @@ async fn hook_wiring(
     .map_err(|error| RebornRuntimeError::InvalidArgument {
         reason: format!("hook projection registry assembly failed: {error}"),
     })?;
-    let live_sources = crate::observability::hooks::live::LiveHookSources {
+    let live_sources = ironclaw_extension_manager::hooks::live::LiveHookSources {
         active: Arc::clone(&local_runtime.shared_extension_registry),
         filesystem: Arc::clone(&local_runtime.extension_filesystem) as _,
         settings: Arc::clone(&local_runtime.extension_settings) as _,
         owners: local_runtime.extension_management.clone(),
         quarantines: Default::default(),
     };
-    let factory = crate::observability::hooks::build_hook_dispatcher_builder_factory_for_tenant(
-        hooks_config,
-        &projection_registry,
-        &sub.identity.tenant_id,
-        Some(live_sources.clone()),
-    )
-    .map_err(|error| RebornRuntimeError::InvalidArgument {
-        reason: format!("hook framework activation failed: {error}"),
-    })?;
+    let factory =
+        ironclaw_extension_manager::hooks::build_hook_dispatcher_builder_factory_for_tenant(
+            hooks_config,
+            &projection_registry,
+            &sub.identity.tenant_id,
+            Some(live_sources.clone()),
+        )
+        .map_err(|error| RebornRuntimeError::InvalidArgument {
+            reason: format!("hook framework activation failed: {error}"),
+        })?;
     Ok(HookWiring {
         factory,
         projection_registry: Some(projection_registry),

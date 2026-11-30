@@ -9,8 +9,8 @@ use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_product_contracts::memory_page::MemoryDocumentKind;
 
 use super::*;
-use crate::observability::hooks::HooksActivationConfig;
-use crate::observability::hooks::catalog::{MEMORY_UPKEEP_HOOK_ID, hook_catalog};
+use ironclaw_extension_manager::hooks::HooksActivationConfig;
+use ironclaw_extension_manager::hooks::catalog::{MEMORY_UPKEEP_HOOK_ID, hook_catalog};
 
 fn caller(user: &str) -> ProductSurfaceCaller {
     ProductSurfaceCaller::new(

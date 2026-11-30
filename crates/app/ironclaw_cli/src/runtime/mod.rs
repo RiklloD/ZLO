@@ -9,13 +9,13 @@ use ironclaw_composition::TriggerFireAccessPolicy;
 use ironclaw_composition::host_api::{AgentId, TenantId, UserId};
 use ironclaw_composition::hosted_single_tenant_runtime_policy;
 use ironclaw_composition::{
-    HooksActivationConfig, KeepaliveSweepSettings, OAuthClientConfig, PollSettings,
-    RebornCompositionProfile, RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput,
-    RebornRuntimeProfileOptions, TurnRunnerSettings, build_reborn_runtime,
-    local_runtime_build_input_with_options,
+    KeepaliveSweepSettings, OAuthClientConfig, PollSettings, RebornCompositionProfile,
+    RebornHostBindings, RebornRuntimeIdentity, RebornRuntimeInput, RebornRuntimeProfileOptions,
+    TurnRunnerSettings, build_reborn_runtime, local_runtime_build_input_with_options,
 };
 use ironclaw_config::{RebornBootConfig, RebornProfile, seed_default_config_file_if_missing};
 use ironclaw_extension_host::FirstPartyPackageBundle;
+use ironclaw_extension_manager::hooks::HooksActivationConfig;
 use ironclaw_operator::OperatorLogLayer;
 use ironclaw_operator::llm_admin::nearai_mcp::nearai_mcp_bootstrap_config_from_env;
 use secrecy::SecretString;

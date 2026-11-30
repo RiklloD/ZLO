@@ -29,9 +29,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_composition::{
-    HooksActivationConfig, RebornRuntimeIdentity, RebornRuntimeInput, TurnRunnerSettings,
-    build_reborn_runtime,
+    RebornRuntimeIdentity, RebornRuntimeInput, TurnRunnerSettings, build_reborn_runtime,
 };
+use ironclaw_extension_manager::hooks::HooksActivationConfig;
 use ironclaw_host_api::ids::{ActivityId, CapabilityId, TenantId, UserId};
 use ironclaw_loop_contracts::{
     LoopCapabilityPort, ProviderToolCall, RegisterProviderToolCallRequest,

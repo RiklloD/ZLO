@@ -1,7 +1,10 @@
 //! What each boot stage lends a [`super::RuntimeModule`]: typed borrows, so
 //! every context is constructible in a unit test without a substrate.
 
+use std::sync::Arc;
+
 use ironclaw_host_api::ids::UserId;
+use ironclaw_product_contracts::hooks_catalog::HookCatalogSource;
 use ironclaw_threads::ThreadScope;
 use ironclaw_turn_runner::runtime::ProcessRuntimeSystem;
 
@@ -17,8 +20,11 @@ pub(crate) struct RuntimeModuleContext<'a> {
     pub(crate) actor_user_id: &'a UserId,
 }
 
-/// Product-surface decoration: the identity the surface serves.
+/// Product-surface decoration: the identity the surface serves, and the
+/// runtime's read-only views a decorator answers from.
 pub(crate) struct SurfaceDecorationContext<'a> {
     pub(crate) thread_scope: &'a ThreadScope,
     pub(crate) actor_user_id: &'a UserId,
+    /// The Settings hook inventory, assembled with the loop's hook wiring.
+    pub(crate) hook_catalog: &'a Arc<dyn HookCatalogSource>,
 }

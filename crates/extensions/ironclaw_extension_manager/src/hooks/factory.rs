@@ -15,7 +15,7 @@ use ironclaw_hooks::predicate_state::{InMemoryPredicateStateBackend, PredicateSt
 use ironclaw_hooks::registrar::HookRegistrar;
 use ironclaw_hooks::registry::HookRegistry;
 
-use crate::error::RebornBuildError;
+use super::HookActivationError;
 
 use super::HookDispatcherBuilderFactory;
 use super::HooksActivationConfig;
@@ -53,7 +53,7 @@ fn reborn_replay_error(
 /// end-to-end by test-only hooks.
 pub(super) fn install_first_party_hooks(
     builder: HookDispatcherBuilder,
-) -> Result<HookDispatcherBuilder, RebornBuildError> {
+) -> Result<HookDispatcherBuilder, HookActivationError> {
     // Empty production catalog. See the module docs (item 2) for why no no-op
     // hook is shipped here.
     Ok(builder)
@@ -108,7 +108,7 @@ pub(super) fn project_extension_hook_sets(
     registrar: &HookRegistrar,
     tenant_root: Option<&ironclaw_host_api::path::VirtualPath>,
     on_quarantine: &mut dyn FnMut(&str, &str, usize),
-) -> Result<Vec<ProjectedExtensionHooks>, RebornBuildError> {
+) -> Result<Vec<ProjectedExtensionHooks>, HookActivationError> {
     let mut survivors: Vec<ProjectedExtensionHooks> = Vec::new();
     let mut considered = 0usize;
     let mut third_party_hook_total = 0usize;
@@ -159,7 +159,7 @@ pub(super) fn project_extension_hook_sets(
             Ok(entries) => entries,
             Err(reason) => {
                 if trusted {
-                    return Err(RebornBuildError::InvalidConfig { reason });
+                    return Err(HookActivationError::InvalidConfig { reason });
                 }
                 on_quarantine(&extension_id_str, &reason, hook_count);
                 continue;
@@ -188,7 +188,7 @@ pub(super) fn project_extension_hook_sets(
                     "failed to install hooks declared by extension `{extension_id_str}`: {error}"
                 );
                 if trusted {
-                    return Err(RebornBuildError::InvalidConfig { reason });
+                    return Err(HookActivationError::InvalidConfig { reason });
                 }
                 on_quarantine(&extension_id_str, &reason, hook_count);
             }
@@ -245,7 +245,7 @@ pub(super) fn project_hook_entries(
 pub fn build_hook_dispatcher_builder_factory(
     config: HooksActivationConfig,
     registry: &HookProjectionRegistry,
-) -> Result<Option<HookDispatcherBuilderFactory>, RebornBuildError> {
+) -> Result<Option<HookDispatcherBuilderFactory>, HookActivationError> {
     // Production path: the first-party catalog is empty
     // (`install_first_party_hooks` is a no-op). All other wiring lives in the
     // shared helper.
@@ -267,7 +267,7 @@ pub fn build_hook_dispatcher_builder_factory(
 /// Identical to [`build_hook_dispatcher_builder_factory`] except the
 /// authenticated `tenant_id` (and its derived extension root) are threaded into
 /// install-time quarantine audit attribution. The production composition root
-/// ([`crate::runtime::build_reborn_runtime`]) holds the real `tenant_id`, so it
+/// (`ironclaw_composition`'s `build_reborn_runtime`) holds the real `tenant_id`, so it
 /// MUST use this path rather than the no-tenant convenience entry point — a
 /// quarantine emitted while validating a tenant's hook install set is attributed
 /// to that tenant, not the synthetic `"reborn-hook-projection"` fallback. This
@@ -279,12 +279,12 @@ pub fn build_hook_dispatcher_builder_factory(
 /// run start* (see [`super::live`]) instead of replaying the boot-time
 /// projection, loads WASM hook modules from the package roots, and binds the
 /// acting user's settings.
-pub(crate) fn build_hook_dispatcher_builder_factory_for_tenant(
+pub fn build_hook_dispatcher_builder_factory_for_tenant(
     config: HooksActivationConfig,
     registry: &HookProjectionRegistry,
     tenant_id: &ironclaw_host_api::ids::TenantId,
     live: Option<super::live::LiveHookSources>,
-) -> Result<Option<HookDispatcherBuilderFactory>, RebornBuildError> {
+) -> Result<Option<HookDispatcherBuilderFactory>, HookActivationError> {
     // The tenant-derived extension root is the same root discovery/admission
     // computed; recomputing it here is deterministic (pure function of the
     // tenant id) and keeps the audit-context seam tenant-aware end to end.
@@ -317,9 +317,9 @@ pub(super) fn build_hook_dispatcher_builder_factory_with<F>(
     )>,
     live: Option<super::live::LiveHookSources>,
     install_first_party: F,
-) -> Result<Option<HookDispatcherBuilderFactory>, RebornBuildError>
+) -> Result<Option<HookDispatcherBuilderFactory>, HookActivationError>
 where
-    F: Fn(HookDispatcherBuilder) -> Result<HookDispatcherBuilder, RebornBuildError>
+    F: Fn(HookDispatcherBuilder) -> Result<HookDispatcherBuilder, HookActivationError>
         + Send
         + Sync
         + 'static,
@@ -352,7 +352,7 @@ where
     // no explicit tenant context is threaded (the convenience entry point).
     let fallback_tenant =
         ironclaw_host_api::ids::TenantId::new("reborn-hook-projection").map_err(|error| {
-            RebornBuildError::InvalidConfig {
+            HookActivationError::InvalidConfig {
                 reason: format!("could not build fallback audit tenant id: {error}"),
             }
         })?;

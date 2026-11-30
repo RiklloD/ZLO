@@ -27,6 +27,7 @@ mod extension_consent_tests;
 pub mod extension_lifecycle_capabilities;
 pub mod extension_lifecycle_command;
 pub mod extension_settings_product_service;
+pub mod hooks;
 mod install_guidance;
 pub mod installation_visibility;
 pub mod ironhub;

@@ -66,11 +66,12 @@
 //! the durable Postgres/libSQL backends (#3933 + follow-ups) can drop in
 //! without touching this module's wiring.
 
-pub(crate) mod audit;
-pub(crate) mod catalog;
-pub(crate) mod factory;
-pub(crate) mod live;
-pub(crate) mod projection;
+mod audit;
+pub mod catalog;
+mod error;
+mod factory;
+pub mod live;
+mod projection;
 
 #[cfg(test)]
 mod tests;
@@ -81,14 +82,15 @@ mod tests;
 /// fresh [`HookDispatcherBuilder`] (no pre-attached milestone sink — the host
 /// factory wires a run-scoped one).
 ///
-/// Re-exported from `ironclaw_turn_runner` so the type is identical to the one
-/// `DefaultPlannedRuntimeParts::hook_dispatcher_builder_factory` accepts; this
-/// crate just gives it a local name at its public surface.
-pub use ironclaw_turn_runner::loop_driver_host::HookDispatcherBuilderFactory;
+/// Owned by `ironclaw_turn_runner`, the type
+/// `DefaultPlannedRuntimeParts::hook_dispatcher_builder_factory` accepts.
+use ironclaw_turn_runner::loop_driver_host::HookDispatcherBuilderFactory;
 
-// Public surface of the activation path (consumed by `crate::runtime`).
-pub use factory::build_hook_dispatcher_builder_factory;
-pub(crate) use factory::build_hook_dispatcher_builder_factory_for_tenant;
+// Public surface of the activation path (consumed by the assembly root).
+pub use error::HookActivationError;
+pub use factory::{
+    build_hook_dispatcher_builder_factory, build_hook_dispatcher_builder_factory_for_tenant,
+};
 pub use projection::{
     HookProjectionRegistry, MAX_INSTALLED_EXTENSIONS_CONSIDERED, build_hook_projection_registry,
 };
@@ -123,7 +125,7 @@ pub struct HooksActivationConfig {
     ///    documented gating follow-up.
     /// 2. **Durable quarantine surfacing:** `hook.quarantined` security-audit
     ///    events are emitted only via `tracing` at the `security_audit` target
-    ///    and at `debug!` level (see [`crate::observability::hooks::audit`]). Production
+    ///    and at `debug!` level (see [`crate::hooks::audit`]). Production
     ///    typically disables debug logging, so operators would have no
     ///    visibility into active quarantine activity (e.g. an extension
     ///    attempting a scope escalation) unless `RUST_LOG=security_audit=debug`

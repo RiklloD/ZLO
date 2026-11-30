@@ -35,7 +35,7 @@ non-empty unique `id`, count ≤ 32, entry ≤ 8 KiB, `module` a package-relativ
 asset path that cannot escape the root, and `module` present exactly when the
 body is `wasm`. The hook vocabulary itself is validated by the hook registrar.
 
-Lifecycle (`ironclaw_composition::observability::hooks::live`): the per-run
+Lifecycle (`ironclaw_extension_manager::hooks::live`): the per-run
 hook dispatcher factory reads the **active** extension registry — the one the
 activation transaction publishes into and deactivation/removal clears — so a
 package's hooks register from the next run after activation and are gone from

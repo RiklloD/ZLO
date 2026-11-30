@@ -48,9 +48,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use crate::installation_visibility::InstallationOwnerSource;
+use crate::installation_visibility::installation_visible_to;
 use ironclaw_extension_contracts::runtime::ExtensionAssetPath;
-use ironclaw_extension_manager::installation_visibility::InstallationOwnerSource;
-use ironclaw_extension_manager::installation_visibility::installation_visible_to;
 use ironclaw_extension_registry::settings::{ExtensionSettingsReader, effective_setting_values};
 use ironclaw_extension_registry::{SharedExtensionRegistry, resolve_asset_under};
 use ironclaw_filesystem::RootFilesystem;
@@ -84,7 +84,7 @@ pub(crate) const MAX_HOOK_MODULE_BYTES: usize = 2 * 1024 * 1024;
 /// so a user sees why their plugin's hooks are off. Cleared when a package's
 /// hooks next validate or it leaves the active set.
 #[derive(Clone, Default)]
-pub(crate) struct LiveHookQuarantines(Arc<Mutex<HashMap<String, String>>>);
+pub struct LiveHookQuarantines(Arc<Mutex<HashMap<String, String>>>);
 
 impl LiveHookQuarantines {
     fn record(&self, extension: &str, reason: Option<&str>) {
@@ -103,30 +103,30 @@ impl LiveHookQuarantines {
     }
 
     /// The recorded quarantine reason for `extension`, if any.
-    pub(crate) fn reason(&self, extension: &str) -> Option<String> {
+    pub fn reason(&self, extension: &str) -> Option<String> {
         self.0.lock().ok()?.get(extension).cloned()
     }
 }
 
 /// The live inputs a run's hook set is derived from.
 #[derive(Clone)]
-pub(crate) struct LiveHookSources {
+pub struct LiveHookSources {
     /// The active extension set (written by activation, cleared by
     /// deactivation/removal).
-    pub(crate) active: Arc<SharedExtensionRegistry>,
+    pub active: Arc<SharedExtensionRegistry>,
     /// The filesystem package roots resolve against (module bytes).
-    pub(crate) filesystem: Arc<dyn RootFilesystem>,
+    pub filesystem: Arc<dyn RootFilesystem>,
     /// Per-user setting values.
-    pub(crate) settings: Arc<dyn ExtensionSettingsReader>,
+    pub settings: Arc<dyn ExtensionSettingsReader>,
     /// Installation owners: which users each active package is visible to
     /// (consent-filtered in production).
-    pub(crate) owners: Arc<dyn InstallationOwnerSource>,
+    pub owners: Arc<dyn InstallationOwnerSource>,
     /// Where live quarantines are recorded for the hook inventory.
-    pub(crate) quarantines: LiveHookQuarantines,
+    pub quarantines: LiveHookQuarantines,
 }
 
 type FirstPartyInstaller = Arc<
-    dyn Fn(HookDispatcherBuilder) -> Result<HookDispatcherBuilder, crate::error::RebornBuildError>
+    dyn Fn(HookDispatcherBuilder) -> Result<HookDispatcherBuilder, super::HookActivationError>
         + Send
         + Sync,
 >;
@@ -179,12 +179,12 @@ impl LiveHookInstaller {
         evaluator: Arc<PredicateEvaluator>,
         first_party: FirstPartyInstaller,
         trusted: Vec<ProjectedExtensionHooks>,
-    ) -> Result<Self, crate::error::RebornBuildError> {
+    ) -> Result<Self, super::HookActivationError> {
         let runtime = Arc::new(
             // Every install brings the bytes its run admitted (`registrar_for`);
             // nothing resolves from shared mutable state.
             WasmHookRuntime::new(Arc::new(PinnedHookModules::none())).map_err(|error| {
-                crate::error::RebornBuildError::InvalidConfig {
+                super::HookActivationError::InvalidConfig {
                     reason: format!("hook WASM runtime could not start: {error}"),
                 }
             })?,

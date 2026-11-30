@@ -2,7 +2,7 @@
 //!
 //! Third-party (`InstalledLocal` / `RegistryInstalled`) packages contribute
 //! hooks only through the live, consent-bound installer
-//! (`observability::hooks::live`): per run, from the active extension
+//! (`ironclaw_extension_manager::hooks::live`): per run, from the active extension
 //! registry, for users whose own consent grant covers the package's files,
 //! from module bytes verified against that grant. The boot projection
 //! ([`build_hook_projection_registry`]) and the non-live replay factory
@@ -12,12 +12,12 @@
 //!
 //! The registrar's trust-tier rules (Installed tier, restricted sinks,
 //! quarantine of an invalid set) are pinned on the live path in
-//! `src/observability/hooks/tests.rs`, and on a real run by
+//! `ironclaw_extension_manager`'s `src/hooks/tests/`, and on a real run by
 //! `tests/plugin_package_surfaces.rs`.
 
 #![deny(clippy::let_underscore_must_use)]
 
-use ironclaw_composition::{
+use ironclaw_extension_manager::hooks::{
     HooksActivationConfig, build_hook_dispatcher_builder_factory, build_hook_projection_registry,
 };
 use ironclaw_extension_registry::{

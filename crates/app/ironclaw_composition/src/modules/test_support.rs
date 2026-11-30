@@ -4,7 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use ironclaw_extension_manager::hooks::HooksActivationConfig;
+use ironclaw_extension_manager::hooks::catalog::{CallerHookCatalog, hook_catalog};
 use ironclaw_host_api::ids::{AgentId, TenantId, UserId};
+use ironclaw_product_contracts::hooks_catalog::HookCatalogSource;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
@@ -30,6 +33,8 @@ pub(crate) struct TestModuleHarness {
     pub(crate) thread_scope: ThreadScope,
     pub(crate) actor_user_id: UserId,
     pub(crate) trail: SurfaceTrail,
+    /// The hook inventory a default-OFF deployment shows.
+    pub(crate) hook_catalog: Arc<dyn HookCatalogSource>,
 }
 
 impl TestModuleHarness {
@@ -46,6 +51,11 @@ impl TestModuleHarness {
             },
             actor_user_id,
             trail: Arc::default(),
+            hook_catalog: Arc::new(CallerHookCatalog {
+                base: hook_catalog(HooksActivationConfig::disabled(), None, false),
+                config: HooksActivationConfig::disabled(),
+                live: None,
+            }),
         }
     }
 
@@ -66,6 +76,7 @@ impl TestModuleHarness {
         SurfaceDecorationContext {
             thread_scope: &self.thread_scope,
             actor_user_id: &self.actor_user_id,
+            hook_catalog: &self.hook_catalog,
         }
     }
 
