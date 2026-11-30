@@ -252,6 +252,12 @@ impl RunPlugins {
             }
             list.retain(|plugin| !plugin.tools.is_empty());
         }
+        // An on-demand plugin whose only tools left are ones the profile
+        // already picks has nothing to load: a load would spend a slot.
+        let picked = &self.plugins.picked;
+        self.plugins
+            .on_demand
+            .retain(|plugin| plugin.tools.iter().any(|t| !picked.contains(&t.id)));
         self
     }
 
@@ -777,6 +783,14 @@ const HARD_FLOOR_EFFECTS: [ironclaw_host_api::capability::EffectKind; 3] = [
     ironclaw_host_api::capability::EffectKind::ModifyBudget,
 ];
 
+/// Whether a CLI agent's `plugin_call` (a loop-run origin) could run `tool`.
+fn cli_can_run(tool: &CapabilityDescriptor) -> bool {
+    !always_asks(tool)
+        && tool.origin_gate_matrix.as_ref().is_some_and(|m| {
+            m.loop_run != ironclaw_host_api::capability::OriginGatePolicy::Forbidden
+        })
+}
+
 /// Whether `tool` always asks in the agent loop (hard-floor effect or an
 /// `ask_always` loop-run gate).
 pub fn always_asks(tool: &CapabilityDescriptor) -> bool {
@@ -834,6 +848,17 @@ impl PluginBridgeTools {
             .plugins(&thread.scope)
             .await
             .map_err(|e| unavailable(&e))?;
+        // Tools a CLI agent could never run are not offered: ones that
+        // always ask in the agent loop, and ones whose loop-run gate forbids
+        // a model caller (or that declare no gate: denied fail-closed).
+        let plugins = plugins
+            .into_iter()
+            .map(|mut plugin| {
+                plugin.tools.retain(cli_can_run);
+                plugin
+            })
+            .filter(|plugin| !plugin.tools.is_empty())
+            .collect();
         Ok(ThreadPlugins::classify(settings.as_ref(), &loaded, plugins))
     }
 
@@ -968,13 +993,18 @@ impl PluginBridgeTools {
         if !bridge.is_live(&thread.thread_id, run_id) {
             return bridge_result("plugin_call: not run. The turn ended.".into(), true);
         }
-        let call = self.host.call(PluginCall {
+        // Its own task: once admitted, the call runs to its end so the host
+        // settles it (reservations, invocation records) even when the turn
+        // stops waiting for it.
+        let host = Arc::clone(&self.host);
+        let call = PluginCall {
             scope: thread.scope.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: typed_run,
             capability: tool.id.clone(),
             input,
-        });
+        };
+        let call = tokio::spawn(async move { host.call(call).await });
         let ended = async {
             loop {
                 match events.recv().await {
@@ -997,11 +1027,19 @@ impl PluginBridgeTools {
             }
         };
         tokio::select! {
-            outcome = call => call_result(outcome),
+            // A turn already over wins a tie.
+            biased;
             () = ended => bridge_result(
                 "plugin_call: the turn ended while the tool ran; it may or may not have completed".into(),
                 true,
             ),
+            joined = call => match joined {
+                Ok(outcome) => call_result(outcome),
+                Err(error) => {
+                    tracing::debug!(%error, "plugin_call task did not finish");
+                    bridge_result("plugin_call: the tool could not finish".into(), true)
+                }
+            },
         }
     }
 }

@@ -36,7 +36,11 @@ fn tool(plugin: &str, name: &str, runtime: RuntimeKind, description: &str) -> Ca
         network_targets: Vec::new(),
         max_egress_bytes: None,
         resource_profile: None,
-        origin_gate_matrix: None,
+        // What real manifests declare (e.g. gmail's tools).
+        origin_gate_matrix: Some(ironclaw_host_api::capability::OriginGateMatrix {
+            loop_run: ironclaw_host_api::capability::OriginGatePolicy::GatedUnlessGranted,
+            ..Default::default()
+        }),
         standard_op: None,
     }
 }
@@ -618,4 +622,98 @@ fn offer_only_keeps_the_hosts_view() {
         json!({"resolved": true})
     );
     assert!(offered.clone().offer_only(Vec::new()).is_empty());
+}
+
+/// Stop asked for while the person answers the gate: the approved call
+/// never starts, though teardown has not ended the turn yet.
+#[tokio::test]
+async fn stop_requested_before_dispatch_refuses_the_approved_call() {
+    let w = world().await;
+    let host = Arc::new(RecordingHost::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    let tools = Arc::new(PluginBridgeTools {
+        engine: Arc::downgrade(&w.engine),
+        bridge: Arc::downgrade(&bridge),
+        host: host.clone(),
+    });
+    let thread = ThreadRecord::new(
+        w.narrowed.clone(),
+        w.scope.clone(),
+        ironclaw_orchestrator::model::RuntimeId::new("claude-cli").unwrap(),
+    );
+    let run = RunId::new().to_string();
+    bridge.turn_started(&w.narrowed, &run);
+    let pending = {
+        let (tools, thread, run) = (Arc::clone(&tools), thread.clone(), run.clone());
+        tokio::spawn(async move {
+            tools
+                .call_in_run(
+                    &thread,
+                    &run,
+                    PLUGIN_CALL_TOOL_NAME,
+                    &json!({"tool": "github.search_code"}),
+                )
+                .await
+        })
+    };
+    let gate = loop {
+        if let Some(g) = bridge
+            .snapshot(&w.narrowed)
+            .and_then(|s| s.gates.first().cloned())
+        {
+            break g;
+        }
+        tokio::task::yield_now().await;
+    };
+    bridge.stop_requested(&w.narrowed);
+    assert!(bridge.resolve_gate(&w.narrowed, &gate.gate_ref, GateAnswer::Approve));
+    let result = pending.await.unwrap();
+    assert_eq!(result["isError"], true, "{}", text(&result));
+    assert!(host.calls.lock().unwrap().is_empty());
+}
+
+/// After filtering, a plugin whose only tools left are already picked has
+/// nothing to load and is not offered (a load would spend a slot).
+#[test]
+fn a_plugin_left_with_only_picked_tools_is_not_offered() {
+    let sorted = ThreadPlugins::classify(
+        Some(&ProfileSettings {
+            allowed_capabilities: Some(vec!["github.search_code".into()]),
+            ..ProfileSettings::default()
+        }),
+        &[],
+        catalog(),
+    );
+    let run = RunPlugins::new(ThreadId::new("t").unwrap(), sorted);
+    // The host refuses create_issue (disabled in Settings): only the picked
+    // search_code is left of github.
+    let shown: Vec<CapabilityDescriptor> = catalog()
+        .into_iter()
+        .flat_map(|p| p.tools)
+        .filter(|t| t.id.as_str() != "github.create_issue")
+        .collect();
+    let offered = run.offer_only(shown);
+    assert!(
+        offered
+            .plugins
+            .on_demand
+            .iter()
+            .all(|p| p.id.as_str() != "github")
+    );
+}
+
+/// CLI agents are not offered tools their `plugin_call` could never run.
+#[test]
+fn cli_agents_only_see_tools_a_model_caller_may_run() {
+    let ok = tool("github", "search_code", RuntimeKind::Wasm, "Search.");
+    assert!(cli_can_run(&ok));
+    let mut forbidden = ok.clone();
+    forbidden.origin_gate_matrix = Some(ironclaw_host_api::capability::OriginGateMatrix::default());
+    assert!(!cli_can_run(&forbidden));
+    let mut undeclared = ok.clone();
+    undeclared.origin_gate_matrix = None;
+    assert!(!cli_can_run(&undeclared));
+    let mut pays = ok;
+    pays.effects.push(EffectKind::Financial);
+    assert!(!cli_can_run(&pays));
 }

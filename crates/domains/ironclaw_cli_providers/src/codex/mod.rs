@@ -1,3 +1,4 @@
+// arch-exempt: large_file, +1 Stop line shared by every driver (bridge::stop_requested); the turn driver still awaits decomposition, plan #25
 //! OpenAI's Codex CLI (`codex app-server`, JSON-RPC over stdio) as an
 //! orchestrator runtime, on the user's own `codex login` (their ChatGPT
 //! plan): `thread/start` on the first turn and `thread/resume` after,
@@ -385,6 +386,7 @@ impl CodexRuntime {
     /// `turn/interrupt`, then the process group if the turn does not settle
     /// within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
+        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         let entry = self.active.lock().ok().and_then(|a| {
             a.get(thread)
                 .map(|t| (t.pgid, Arc::clone(&t.cancelled), t.done.clone()))

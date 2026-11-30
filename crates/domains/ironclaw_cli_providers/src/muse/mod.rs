@@ -1,3 +1,4 @@
+// arch-exempt: large_file, +1 Stop line shared by every driver (bridge::stop_requested); the turn driver still awaits decomposition, plan #25
 //! Meta's Muse Code (`muse serve`, the Muse Session Protocol) as an
 //! orchestrator runtime, driven like the Hermes t3code driver: a minted
 //! UUIDv7 session id, `session/start` on the first turn and
@@ -413,6 +414,7 @@ impl MuseRuntime {
     /// `turn/interrupt`, then the process group if the turn does not settle
     /// within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
+        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         // Sets the turn's cancelled flag; a turn still preparing never runs.
         if !self.active.stop_admitted(thread).await {
             return;
