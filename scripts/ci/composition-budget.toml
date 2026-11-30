@@ -530,6 +530,16 @@ observed_date = "2026-11-17"
 # and composition is the one crate naming both; install, checksum and unpack
 # live in `ironclaw_computer_use`, redirect handling in `ironclaw_network`.
 loc_ceiling = 34776
+# TEMPORARY RAISE (both keys or neither; see check-composition-budget.sh).
+# While today (UTC) is on or before loc_temporary_until, the gate binds at
+# loc_temporary_ceiling + loc_tolerance instead of loc_ceiling + loc_tolerance;
+# from the next day the plain loc_ceiling binds again on its own, so growth
+# made in the window must have moved out of composition (or been re-pinned
+# with a rationale above) by then. The ratchet notes above stay the record.
+# ✎ 2026-11-30: composition sat exactly at its effective ceiling (34926);
+# owner allowed it past ~35k for a short while: 40000 through 2026-12-31.
+loc_temporary_ceiling = 40000
+loc_temporary_until = "2026-12-31"
 # Working slack for in-flight PRs. Deliberately small: the inflow this gate
 # exists to catch was +619 lines, and a tolerance that would have absorbed it
 # is a gate that constrains nothing. A change adding more than this to

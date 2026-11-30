@@ -502,6 +502,24 @@ assert_rc       "L11 ungated tests.rs breaches"    1 "${CAP_RC}"
 assert_contains "L11 ungated tests.rs counts"      "${CAP_OUT}" "[abs] composition src  : 8002 LOC"
 make_fixture "${tmp}/crates" 3000 7000  # restore clean fixture
 
+# L12: a TEMPORARY raise lets composition past loc_ceiling until its date,
+#      and the plain ceiling binds again the day after (3000 LOC, ceiling 2900).
+budget true 3000 30 0 0 2900 1000000
+printf 'loc_temporary_ceiling = 3500\nloc_temporary_until = "2026-12-31"\n' >> "${tmp}/budget.toml"
+COMPOSITION_BUDGET_TODAY=2026-12-31 run_gate
+assert_rc       "L12 temporary raise passes on its last day" 0 "${CAP_RC}"
+assert_contains "L12 reports the temporary ceiling" "${CAP_OUT}" "3500 TEMPORARY until 2026-12-31"
+COMPOSITION_BUDGET_TODAY=2027-01-01 run_gate
+assert_rc       "L12 expired raise breaches"       1 "${CAP_RC}"
+assert_contains "L12 expired raise is reported"    "${CAP_OUT}" "expired after 2026-12-31"
+
+# L13: SCHEMA — half a temporary raise is a manifest bug.
+budget true 3000 30 0 0 2900 1000000
+printf 'loc_temporary_ceiling = 3500\n' >> "${tmp}/budget.toml"
+run_gate
+assert_rc       "L13 temporary ceiling without date exits 1" 1 "${CAP_RC}"
+assert_contains "L13 reports missing date"         "${CAP_OUT}" "loc_temporary_until must be a YYYY-MM-DD date"
+
 # C10: guard against committing a red gate — the REAL repo budget file must pass
 #      against the REAL tree right now.
 capture bash "${gate}"
