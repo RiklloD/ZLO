@@ -17,7 +17,7 @@ mod refresh_tests;
 mod section_tests;
 mod view;
 
-pub use fixtures::{fixture_editor, fixture_list, fixture_pickers};
+pub use fixtures::{fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy};
 
 use crate::design::kit::hover_wash;
 use crate::pages::common::controls::{

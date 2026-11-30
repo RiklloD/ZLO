@@ -272,6 +272,7 @@ pub const SCENES: &[Scene] = &[
         page_with(s, Page::Permissions, crate::pages::settings::fixture)
     }),
     ("profile-editor", profile_editor),
+    ("profile-soul-copy", profile_soul_copy),
     ("profile-menu", ws::fixture_profile_menu),
     ("profile-menu-search", ws::fixture_profile_menu_search),
     ("profile-menu-sections", ws::fixture_profile_menu_sections),
@@ -543,6 +544,12 @@ fn profiles(s: &mut State) {
 fn profile_editor(s: &mut State) {
     page(s, Page::Profiles);
     crate::pages::profiles::fixture_editor(s);
+}
+
+/// Profiles: the editor with "Copy from…" open beside SOUL.md.
+fn profile_soul_copy(s: &mut State) {
+    profile_editor(s);
+    crate::pages::profiles::fixture_soul_copy(s);
 }
 
 /// Profiles: the editor with the tools checklist open.

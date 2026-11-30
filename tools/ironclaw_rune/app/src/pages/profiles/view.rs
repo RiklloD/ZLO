@@ -372,6 +372,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .build(k),
         );
 
+    let soul_import = pickers::soul_import(s, k, layer);
     let can_delete = profile.is_some_and(|p| !p.is_default);
     let busy = ps.saving || ps.deleting;
     let mut footer = row()
@@ -451,7 +452,16 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         )
         .child(rows_card(p, capabilities).key("c-capabilities"))
         .child(
-            group_header(p, "SOUL.md", Some("Who this profile is and how it works.")).key("g-soul"),
+            row()
+                .key("g-soul")
+                .w_full()
+                .items_end()
+                .child(
+                    group_header(p, "SOUL.md", Some("Who this profile is and how it works."))
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .children(soul_import.map(|b| el().pb(8.0).child(b))),
         )
         .child(soul)
         .child(footer)
