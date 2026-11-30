@@ -4,7 +4,7 @@
 //! and for the computer in use its pairing codes and paired devices.
 //! Behaviour lives in `remote::pairing`; this file only draws.
 
-use rune::{Cx, El, col, row, text};
+use rune::{Cx, El, col, el, row, text};
 use rune_kit::Kit;
 
 use super::common::controls::{input, muted, press_button, styled};
@@ -79,13 +79,6 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
             ));
     }
     body = body.children(default_computer::section(s, k, layer));
-    body = body
-        .child(group_header(
-            p,
-            "Updates",
-            Some("Each computer updates itself from its own source checkout, others first, this Mac last."),
-        ))
-        .child(updates_card(s, k));
     body = body
         .child(group_header(
             p,
@@ -772,8 +765,9 @@ fn devices(s: &State, k: &Kit) -> El {
     rows_card(p, rows)
 }
 
-/// "Check for updates" and "Update all machines".
-fn updates_card(s: &State, k: &Kit) -> El {
+/// "Check for updates" and "Update all machines", on Settings → General
+/// (each computer's own update state stays under its row here).
+pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let u = &s.remote.updates;
     let busy = u.busy();
@@ -816,7 +810,34 @@ fn updates_card(s: &State, k: &Kit) -> El {
     {
         card = card.child(styled(updates::ENABLE_HINT, MONO_XS, p.text_muted).wrap());
     }
-    rows_card(p, [card])
+    // Each computer's state with its name, so a check shows its result
+    // here (Computers shows the same line under each computer's row).
+    let mut machines: Vec<(String, String)> = Vec::new();
+    if !s.remote.app_only {
+        machines.push((THIS_MAC.to_string(), "This Mac".into()));
+    }
+    machines.extend(
+        remote::saved(s)
+            .iter()
+            .map(|env| (env.environment_id.clone(), env.label.clone())),
+    );
+    let mut rows = vec![card];
+    for (key, name) in machines {
+        if let Some(line) = update_line(s, k, &key) {
+            rows.push(
+                row()
+                    .key(format!("updates-machine-{key}"))
+                    .w_full()
+                    .gap(12.)
+                    .pl(16.)
+                    .py(12.)
+                    .center_y()
+                    .child(styled(&name, sm_medium(), p.text).w(140.))
+                    .child(el().grow(1.).min_w(0.).child(line.px(0.).pr(16.).pb(0.))),
+            );
+        }
+    }
+    rows_card(p, rows)
 }
 
 /// One computer's update state, under its row.

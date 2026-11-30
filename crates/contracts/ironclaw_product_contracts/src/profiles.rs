@@ -36,6 +36,11 @@ pub struct ProfileSupermemory {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSettings {
     pub display_name: String,
+    /// The section the pickers group this profile under ("Work",
+    /// "School"…): free text the person names, no presets. `None` is
+    /// unsectioned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
     /// SOUL.md text, added to the system prompt of every turn on the
     /// profile's threads. Empty means none.
     #[serde(default)]

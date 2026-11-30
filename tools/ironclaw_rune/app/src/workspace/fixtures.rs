@@ -129,6 +129,7 @@ fn inbox() -> InboxListResponse {
                 last_used_at: None,
                 folder: None,
                 icon_revision: None,
+                section: None,
             },
             InboxProfile {
                 profile_id: "work".into(),
@@ -137,6 +138,7 @@ fn inbox() -> InboxListResponse {
                 last_used_at: None,
                 folder: None,
                 icon_revision: None,
+                section: None,
             },
         ],
         last_used_profile_id: Some("work".into()),
@@ -222,6 +224,7 @@ pub fn fixture_profile_menu(s: &mut State) {
         last_used_at: mins.map(|m| now - m * 60_000),
         folder: folder.map(|f| home.join(f).to_string_lossy().into_owned()),
         icon_revision: None,
+        section: None,
     };
     s.workspace.inbox.list.profiles = vec![
         profile("default", "Default", Some(".zlo/default"), Some(0)),
@@ -253,6 +256,22 @@ pub fn fixture_profile_menu(s: &mut State) {
         br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#0f172a"/><path d="M8 9l8 15 8-15" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
     );
     super::inbox::picker::new_thread(s, false);
+}
+
+/// "New thread in…" once profiles name sections: the tab strip, on Work.
+pub fn fixture_profile_menu_sections(s: &mut State) {
+    fixture_profile_menu(s);
+    for p in &mut s.workspace.inbox.list.profiles {
+        p.section = match p.profile_id.as_str() {
+            "work" | "verpin" | "flat" | "cyber" => Some("Work".into()),
+            "thesis" | "avallon" => Some("School".into()),
+            "finance" | "notion" => Some("Life".into()),
+            _ => None,
+        };
+    }
+    if let Some(menu) = s.workspace.command.as_mut() {
+        menu.fixture_section("Work");
+    }
 }
 
 /// The new-thread screen's heading and its profile combobox, filtered by
@@ -609,6 +628,13 @@ pub fn fixture_settings_nav(s: &mut State) {
     s.workspace.unread = 3;
 }
 
+/// The settings nav searching for a setting by name ("work"): pages that
+/// hold a match, each found setting under its page.
+pub fn fixture_settings_search(s: &mut State) {
+    fixture_settings_nav(s);
+    s.workspace.settings_search = rune::TextEdit::new("work");
+}
+
 /// The connection error screen.
 pub fn fixture_disconnected(s: &mut State) {
     base(s);
@@ -799,6 +825,7 @@ pub fn fixture_inbox_two_computers(s: &mut State) {
                 last_used_at: None,
                 folder: None,
                 icon_revision: None,
+                section: None,
             },
             InboxProfile {
                 profile_id: "infra".into(),
@@ -807,6 +834,7 @@ pub fn fixture_inbox_two_computers(s: &mut State) {
                 last_used_at: None,
                 folder: None,
                 icon_revision: None,
+                section: None,
             },
         ],
         last_used_profile_id: Some("infra".into()),

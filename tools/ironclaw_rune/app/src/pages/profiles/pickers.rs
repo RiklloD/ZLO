@@ -121,6 +121,8 @@ pub(super) enum Menu {
     Skills,
     Mcp,
     Approval,
+    /// "Copy from…" beside SOUL.md: another profile's SOUL.md.
+    Soul,
 }
 
 /// One row of a multi-choice list.
@@ -211,6 +213,7 @@ pub(super) fn trigger(s: &State, k: &Kit, layer: &mut Vec<El>, menu: Menu, summa
             Menu::Tools => checklist_popover(s, k, menu, "All tools (no allowlist)"),
             Menu::Skills => checklist_popover(s, k, menu, "No hidden skills"),
             Menu::Mcp => checklist_popover(s, k, menu, "All MCP servers"),
+            Menu::Soul => soul_popover(s),
         };
         let width = if menu == Menu::Model { 460.0 } else { 380.0 };
         layer.push(rune_kit::scrim(format!("{key}-scrim"), close));
@@ -448,6 +451,105 @@ fn memory_popover(s: &State) -> El {
                 ps.picks.memory = Some(container.clone());
                 ps.menu = None;
             }),
+        );
+    }
+    c
+}
+
+/// The other profiles with a SOUL.md to copy, in list order.
+pub(super) fn soul_sources(ps: &ProfilesState) -> Vec<&ProfileInfo> {
+    ps.items
+        .iter()
+        .filter(|p| ps.selected.as_deref() != Some(p.profile_id.as_str()))
+        .filter(|p| !p.settings.soul.trim().is_empty())
+        .collect()
+}
+
+/// Put `id`'s SOUL.md in the editor in place of what is there; saving
+/// keeps it.
+pub(super) fn copy_soul(s: &mut State, id: &str) {
+    let ps = pr(s);
+    ps.menu = None;
+    if let Some(soul) = ps
+        .items
+        .iter()
+        .find(|p| p.profile_id == id)
+        .map(|p| p.settings.soul.clone())
+    {
+        ps.soul.replace_text(soul);
+    }
+}
+
+/// The small "Copy from…" button beside SOUL.md, or nothing when no other
+/// profile has one. Open, its menu of profiles goes into `layer`.
+pub(super) fn soul_import(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let p = &s.palette;
+    let ps = &s.pages.profiles;
+    if soul_sources(ps).is_empty() {
+        return None;
+    }
+    let key = "profile-soul-import";
+    let open = ps.menu == Some(Menu::Soul);
+    if open {
+        layer.push(rune_kit::scrim(format!("{key}-scrim"), close));
+        layer.push(anchored(
+            k,
+            floating(k, soul_popover(s).w(300.0).key(format!("{key}-pop"))),
+            key,
+        ));
+    }
+    Some(
+        row()
+            .key(key)
+            .role("button")
+            .label("Copy SOUL.md from another profile")
+            .expanded(open)
+            .h(24.0)
+            .px(8.0)
+            .gap(6.0)
+            .center_y()
+            .radius(6.0)
+            .cursor(Cursor::Pointer)
+            .fill(if open { p.hover } else { Color::TRANSPARENT })
+            .hover(p.hover)
+            .hover_motion(motion::HOVER, motion::HOVER)
+            .press_scale(motion::PRESS)
+            .on_press(|s: &mut State| toggle_menu(s, Menu::Soul))
+            .child(glyph(&icons::COPY, 12.0, p.text_muted))
+            .child(styled("Copy from…", xs(), p.text_muted)),
+    )
+}
+
+/// The profiles whose SOUL.md "Copy from…" can take, each with its opening
+/// line.
+fn soul_popover(s: &State) -> El {
+    let p = &s.palette;
+    let mut c = col().padding(4.0);
+    for profile in soul_sources(&s.pages.profiles) {
+        let id = profile.profile_id.clone();
+        let first = profile
+            .settings
+            .soul
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or_default()
+            .to_string();
+        c = c.child(
+            hover_row(p, format!("soul-from-{id}"), false)
+                .role("menuitem")
+                .py(6.0)
+                .on_press(move |s: &mut State| copy_soul(s, &id))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            styled(profile.settings.display_name.clone(), sm(), p.text).truncate(),
+                        )
+                        .child(styled(first, xs(), p.text_muted).truncate()),
+                ),
         );
     }
     c

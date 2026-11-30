@@ -104,13 +104,16 @@ fn user_line(run_id: &str, content: serde_json::Value) -> String {
     .to_string()
 }
 
-/// A steer as a user message. `priority: "next"`: the CLI reads it once the
-/// tool calls in flight finish (`"now"` cancels them and reports a refusal).
+/// A steer as a user message. `priority: "now"` (matching T3 Code's
+/// `ClaudeAdapterV2.steerTurn`): interrupts in-flight streaming or tool
+/// execution so Claude reads the steer immediately rather than waiting for
+/// the entire tool loop to finish. The intermediate `aborted_streaming` /
+/// `aborted_tools` `result` frame is absorbed by `SteerLedger` and `TurnFold`.
 pub(super) async fn steer_message(uuid: &str, text: &str) -> String {
     let line = prompt_with_images(uuid, text).await;
     match serde_json::from_str::<Value>(&line) {
         Ok(mut frame) => {
-            frame["priority"] = json!("next");
+            frame["priority"] = json!("now");
             frame.to_string()
         }
         Err(error) => {

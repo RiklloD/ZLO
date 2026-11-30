@@ -74,6 +74,18 @@ struct Steer {
     stage: Stage,
 }
 
+/// An intermediate `result` Claude emits when a `priority: "now"` steer
+/// interrupts in-flight streaming or tool execution (matches T3 Code's
+/// `isClaudeActiveSteeringAbortResult`). This aborts the interrupted step so
+/// Claude can immediately process the steer; it is not the turn's final
+/// outcome and must not close stdin.
+pub(super) fn is_active_steering_abort_result(frame: &Value) -> bool {
+    matches!(
+        frame.get("terminal_reason").and_then(Value::as_str),
+        Some("aborted_streaming" | "aborted_tools")
+    )
+}
+
 #[derive(Debug, Default)]
 pub(super) struct SteerLedger {
     /// Commands written to stdin that have not completed or been dropped.
@@ -94,6 +106,11 @@ pub(super) struct SteerLedger {
 }
 
 impl SteerLedger {
+    /// At least one steer was accepted into this turn.
+    pub(super) fn has_steers(&self) -> bool {
+        !self.steers.is_empty()
+    }
+
     /// The turn's prompt, written once the hook is registered.
     pub(super) fn prompt(&mut self, uuid: &str) {
         self.open.insert(uuid.to_string());
@@ -177,12 +194,18 @@ impl SteerLedger {
                 }
             }
             Some("result") => {
-                self.settled = true;
                 // The result settles the commands it answers.
                 if let Some(uuids) = frame.get("user_message_uuids").and_then(Value::as_array) {
                     for uuid in uuids.iter().filter_map(Value::as_str) {
                         self.open.remove(uuid);
                     }
+                }
+                // A `priority: "now"` steer aborts in-flight streaming/tools
+                // with an intermediate `aborted_streaming` / `aborted_tools`
+                // result before Claude starts the steer. Keep stdin open and
+                // wait for the steer's own result.
+                if self.steers.is_empty() || !is_active_steering_abort_result(frame) {
+                    self.settled = true;
                 }
             }
             _ => {}
@@ -492,5 +515,34 @@ mod tests {
         l.observe(&json!({"type": "result", "subtype": "success"}));
         assert!(l.may_close());
         assert!(texts(&l).is_empty());
+    }
+
+    /// A `priority: "now"` steer interrupts in-flight streaming or tool calls
+    /// with an intermediate `aborted_streaming` / `aborted_tools` result:
+    /// stdin must stay open so Claude can process the steer and emit its final
+    /// result.
+    #[test]
+    fn active_steering_abort_result_keeps_stdin_open_for_the_steer() {
+        for reason in ["aborted_streaming", "aborted_tools"] {
+            let mut l = SteerLedger::default();
+            l.prompt("a");
+            l.observe(&life("a", "started"));
+            l.sent(&steer("b", "write a word doc"));
+            l.observe(&json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "terminal_reason": reason,
+                "user_message_uuids": ["a"],
+            }));
+            assert!(
+                !l.may_close(),
+                "{reason}: must not settle before steer runs"
+            );
+            l.observe(&life("b", "started"));
+            assert!(texts(&l).is_empty(), "{reason}: b was read");
+            l.observe(&result("b"));
+            assert!(l.may_close(), "{reason}: final result settles the turn");
+        }
     }
 }

@@ -249,6 +249,8 @@ pub(crate) fn view(s: &State, chat: &ChatState) -> Option<El> {
             .on_press_tx(move |s: &mut State, tx| {
                 if let Some(c) = super::chat_for(s, &thread) {
                     c.outline.hovered = None;
+                    // Somewhere to go: a send's climb stops chasing the end.
+                    c.climb_until = None;
                 }
                 tx.scroll_into_view(target.clone());
             });

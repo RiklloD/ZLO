@@ -43,8 +43,8 @@ use crate::input_queue::{
     EnqueueDisposition, EnqueueQueuedMessageRequest, HostInputAckEffectHandler, HostInputBatch,
     HostInputEnqueuePort, HostInputEnvelope, HostInputQueue, HostInputQueueError,
     HostInputQueueReconcile, QueuedMessageStatusUpdate, RunQueueEnding, RunQueueModel,
-    SteerHandoffWiring, SteerWithdrawal, cursor_sequence, envelope_for, flip_rejected_busy,
-    flip_submitted,
+    SteerHandoffWiring, SteerWaiters, SteerWithdrawal, cursor_sequence, envelope_for,
+    flip_rejected_busy, flip_submitted, is_user_steering_input,
 };
 
 /// Bounds the CAS retry loop so persistent contention surfaces as a host error
@@ -62,6 +62,7 @@ where
     thread_service: Arc<dyn SessionThreadService>,
     ack_effect_handler: OnceLock<Arc<dyn HostInputAckEffectHandler>>,
     handoff: SteerHandoffWiring,
+    steer_waiters: SteerWaiters,
 }
 
 impl<F> std::fmt::Debug for FilesystemHostInputQueue<F>
@@ -101,6 +102,7 @@ where
             thread_service,
             ack_effect_handler: OnceLock::new(),
             handoff: SteerHandoffWiring::default(),
+            steer_waiters: SteerWaiters::default(),
         }
     }
 
@@ -388,6 +390,9 @@ where
                     model.attach_ack_effect(sequence, request.ack_effect.clone())?;
                     match self.store(request.run_id, &model, version).await {
                         Ok(()) => {
+                            if is_user_steering_input(&request.input) {
+                                self.steer_waiters.wake(request.run_id);
+                            }
                             let envelope = envelope_for(sequence, request.input)?;
                             self.retry_pending_ack_effects(request.run_id).await;
                             return Ok(envelope);
@@ -436,6 +441,26 @@ where
         })
         .await
         .map(|_| ())
+    }
+
+    async fn wait_for_steering(&self, run_id: TurnRunId, after: LoopInputCursorToken) {
+        let Ok(after_sequence) = cursor_sequence(&after) else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        let notify = self.steer_waiters.notifier(run_id);
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            let ready = match self.load(run_id).await {
+                Ok((model, Some(_))) => model.has_drainable_steering_after(after_sequence),
+                Ok((_, None)) | Err(_) => false,
+            };
+            if ready {
+                return;
+            }
+            notified.await;
+        }
     }
 
     async fn next_after(
@@ -522,6 +547,7 @@ where
                 if ending == RunQueueEnding::Stopped {
                     self.handoff.stop(run_id).await?;
                 }
+                self.steer_waiters.remove(run_id);
                 return Ok(Vec::new());
             };
             let claimed = model.close_and_claim(self.handoff.enabled());
@@ -577,6 +603,7 @@ where
         self.confirm_flips(run_id, &submitted, &reject_outcome.confirmable(), &[])
             .await;
         self.retry_pending_ack_effects(run_id).await;
+        self.steer_waiters.remove(run_id);
         Ok(reject_outcome.flipped)
     }
 }

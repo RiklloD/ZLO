@@ -859,3 +859,89 @@ async fn cancellation_checkpoint_failure_propagates_executor_error_for_strict_pr
     );
     assert_eq!(host.checkpoint_kinds(), vec![LoopCheckpointKind::Final]);
 }
+
+#[tokio::test]
+async fn live_steer_interrupts_in_flight_model_stream_and_drains_immediately() {
+    let host = std::sync::Arc::new(
+        MockHost::new(vec![reply_response(), reply_response()])
+            .with_steering_enabled()
+            .with_model_delay(std::time::Duration::from_millis(250)),
+    );
+    let run_context = host.run_context().clone();
+    let steer_host = std::sync::Arc::clone(&host);
+    let steer_ctx = run_context.clone();
+    let injector = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        steer_host.push_live_steer_batch(LoopInputBatch {
+            inputs: vec![LoopInput::Steering {
+                message_ref: message_ref("msg:live-mid-stream-steer"),
+            }],
+            input_acks: vec![input_ack(
+                &steer_ctx,
+                "input-cursor:mid-stream-steer",
+                "input-ack:mid-stream-steer",
+            )],
+            next_cursor: input_cursor(&steer_ctx, "input-cursor:mid-stream-steer"),
+        });
+    });
+
+    let executor = CanonicalAgentLoopExecutor;
+    let state = LoopExecutionState::initial_for_run(host.run_context());
+    let exit = executor
+        .execute_family(&crate::families::default(), host.as_ref(), state)
+        .await
+        .expect("execute");
+    injector.await.expect("injector");
+
+    assert!(matches!(exit, LoopExit::Completed(_)));
+    // First model call was interrupted mid-stream; second model call ran after
+    // draining the steer and confirmed it read.
+    assert_eq!(host.model_requests().len(), 2);
+    assert_eq!(
+        host.acked_input_tokens(),
+        vec![LoopInputAckToken::new("input-ack:mid-stream-steer").expect("valid")]
+    );
+    assert_eq!(
+        host.read_input_tokens(),
+        vec![LoopInputAckToken::new("input-ack:mid-stream-steer").expect("valid")]
+    );
+}
+
+#[tokio::test]
+async fn pending_steer_skips_side_effecting_batch_before_launch() {
+    // First model response returns a side-effecting tool call, and a user
+    // steer arrives right as the model finishes (before CapabilityStage
+    // dispatches the batch). CapabilityStage must skip launching the stale
+    // side-effecting tool completely, record a paired skipped result, and
+    // drain + confirm the steer on the next iteration.
+    let base = MockHost::new(vec![calls_response(), reply_response()]).with_steering_enabled();
+    let run_context = base.run_context().clone();
+    let host = base.with_steer_after_model_response(LoopInputBatch {
+        inputs: vec![LoopInput::Steering {
+            message_ref: message_ref("msg:pre-launch-steer"),
+        }],
+        input_acks: vec![input_ack(
+            &run_context,
+            "input-cursor:pre-launch-steer",
+            "input-ack:pre-launch-steer",
+        )],
+        next_cursor: input_cursor(&run_context, "input-cursor:pre-launch-steer"),
+    });
+    let executor = CanonicalAgentLoopExecutor;
+    let state = LoopExecutionState::initial_for_run(host.run_context());
+    let exit = executor
+        .execute_family(&crate::families::default(), &host, state)
+        .await
+        .expect("execute");
+
+    assert!(matches!(exit, LoopExit::Completed(_)));
+    assert!(
+        host.batch_invocations().is_empty(),
+        "stale side-effecting batch must not launch when a user steer is already waiting"
+    );
+    assert_eq!(host.model_requests().len(), 2);
+    assert_eq!(
+        host.read_input_tokens(),
+        vec![LoopInputAckToken::new("input-ack:pre-launch-steer").expect("valid")]
+    );
+}

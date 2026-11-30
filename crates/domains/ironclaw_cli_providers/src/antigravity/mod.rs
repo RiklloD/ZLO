@@ -409,6 +409,7 @@ impl AntigravityRuntime {
             steer_tx,
             permissions: Arc::new(AtomicUsize::new(0)),
             bridge: self.bridge.clone(),
+            sink: self.sink.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: run_id.clone(),
             skills: Arc::clone(&self.skills),
@@ -514,6 +515,18 @@ impl AntigravityRuntime {
         if let Some(bridge) = &self.bridge {
             let gates = bridge.steer_at_gates(thread, &run_id, text, false);
             if !gates.is_empty() && gates.settle().await {
+                if let Some(sink) = self.sink.upgrade()
+                    && let Ok(steer_id) = ironclaw_orchestrator::runtime::SteerId::new(id)
+                {
+                    sink.steer_updated(
+                        thread,
+                        &run_id,
+                        &steer_id,
+                        ironclaw_orchestrator::runtime::SteerReadState::Read,
+                        now_ms(),
+                    )
+                    .await;
+                }
                 return SteerOutcome::Steered;
             }
         }
@@ -591,9 +604,21 @@ struct AgentTraits {
 
 pub(super) type PromptFuture = Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>;
 
+struct SteerReadReport {
+    sink: Weak<dyn TurnEventSink>,
+    thread_id: ThreadId,
+    run_id: String,
+    steer_id: String,
+}
+
 /// A steer's prompt that notes its answer in the ledger: answered, refused
-/// (an error answer), or gone (the connection ended first).
-fn reply_noted(pending: PromptFuture, reply: Option<Arc<Mutex<steer::Reply>>>) -> PromptFuture {
+/// (an error answer), or gone (the connection ended first). When answered for
+/// a user steer, reports `SteerReadState::Read` to the engine immediately.
+fn reply_noted(
+    pending: PromptFuture,
+    reply: Option<Arc<Mutex<steer::Reply>>>,
+    read_report: Option<SteerReadReport>,
+) -> PromptFuture {
     Box::pin(async move {
         let answer = pending.await;
         if let Some(reply) = reply {
@@ -604,6 +629,20 @@ fn reply_noted(pending: PromptFuture, reply: Option<Arc<Mutex<steer::Reply>>>) -
                 Err(RpcError::Remote { .. }) => steer::Reply::Refused,
                 Err(_) => steer::Reply::Gone,
             };
+        }
+        if answer.is_ok()
+            && let Some(report) = read_report
+            && let Some(sink) = report.sink.upgrade()
+            && let Ok(steer_id) = ironclaw_orchestrator::runtime::SteerId::new(report.steer_id)
+        {
+            sink.steer_updated(
+                &report.thread_id,
+                &report.run_id,
+                &steer_id,
+                ironclaw_orchestrator::runtime::SteerReadState::Read,
+                now_ms(),
+            )
+            .await;
         }
         answer
     })
@@ -664,6 +703,7 @@ struct Turn {
     permissions: Arc<AtomicUsize>,
     // arch-exempt: optional_arc, a host without the gateway denies every permission, plan #25
     bridge: Option<Arc<CliBridge>>,
+    sink: Weak<dyn TurnEventSink>,
     thread_id: ThreadId,
     run_id: String,
     /// ZLO's MCP server for this turn; revoked when the turn is dropped.
@@ -1062,7 +1102,13 @@ impl Turn {
                             let at = request.answer(Taken::Queued(written), ledger);
                             // This steer's own prompt: its answer is the
                             // evidence the ledger settles it on.
-                            let pending = reply_noted(pending, ledger.reply(at));
+                            let read_report = journaled.as_ref().map(|(_, id)| SteerReadReport {
+                                sink: self.sink.clone(),
+                                thread_id: self.thread_id.clone(),
+                                run_id: self.run_id.clone(),
+                                steer_id: id.clone(),
+                            });
+                            let pending = reply_noted(pending, ledger.reply(at), read_report);
                             // The earlier prompt's answer (`end_turn`, by
                             // design of a steer) is still awaited for an error.
                             if let Some(earlier) = prompt.replace(pending) {
@@ -1895,6 +1941,13 @@ impl TurnRuntime for AntigravityRuntime {
                 .await);
         }
         self.steer(thread, &request.text, request.how).await
+    }
+
+    /// Antigravity reports `SteerReadState::Read` once its mid-turn
+    /// `session/prompt` is acknowledged (so held or in-flight steers show
+    /// "waiting to be read" until accepted).
+    fn reports_steer_reads(&self) -> bool {
+        true
     }
 
     /// A steer is another `session/prompt`: the running prompt ends and the

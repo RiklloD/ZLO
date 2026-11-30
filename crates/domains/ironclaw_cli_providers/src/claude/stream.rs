@@ -48,8 +48,30 @@ struct ResultFold {
 
 impl TurnFold {
     pub(crate) fn push_line(&mut self, line: &str, now: Instant) {
+        self.push_line_steered(line, now, false, false);
+    }
+
+    /// Fold one stream-json line, ignoring Claude's intermediate
+    /// `aborted_streaming` / `aborted_tools` `result` emitted when a
+    /// `priority: "now"` steer interrupts in-flight work (matching T3 Code's
+    /// `isClaudeActiveSteeringAbortResult`).
+    pub(crate) fn push_line_steered(
+        &mut self,
+        line: &str,
+        now: Instant,
+        was_steered: bool,
+        cancelled: bool,
+    ) {
         let line = line.trim();
         if line.is_empty() {
+            return;
+        }
+        if !cancelled
+            && was_steered
+            && let Ok(raw) = serde_json::from_str::<serde_json::Value>(line)
+            && raw.get("type").and_then(serde_json::Value::as_str) == Some("result")
+            && super::steer::is_active_steering_abort_result(&raw)
+        {
             return;
         }
         match ClaudeOutput::parse_json_tolerant(line) {
@@ -445,5 +467,46 @@ mod tests {
             single.outcome(false, Some(0)).final_text.as_deref(),
             Some("Only reply")
         );
+    }
+
+    /// A `priority: "now"` steer interrupts streaming/tools with an intermediate
+    /// `aborted_streaming` or `aborted_tools` result. When steered and not
+    /// user-cancelled, `TurnFold` ignores that intermediate abort so the turn
+    /// stays open and completes cleanly with the steer's final result.
+    #[test]
+    fn active_steering_abort_result_is_ignored_until_steer_finishes() {
+        let t = Instant::now();
+        for reason in ["aborted_streaming", "aborted_tools"] {
+            let abort = format!(
+                r#"{{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"{reason}","duration_ms":5,"duration_api_ms":0,"num_turns":1,"result":"","session_id":"s","total_cost_usd":0}}"#
+            );
+            let final_ok = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":5,"duration_api_ms":0,"num_turns":1,"result":"Word doc written.","session_id":"s","total_cost_usd":0}"#;
+
+            let mut fold = TurnFold::default();
+            fold.push_line_steered(&abort, t, true, false);
+            assert!(!fold.has_result(), "{reason}: abort must not settle fold");
+            fold.push_line_steered(final_ok, t + Duration::from_millis(5), true, false);
+            assert!(fold.has_result());
+            let outcome = fold.outcome(false, Some(0));
+            assert_eq!(outcome.status, TurnEndStatus::Completed);
+            assert_eq!(outcome.final_text.as_deref(), Some("Word doc written."));
+
+            // Without a steer, the same error result is NOT ignored.
+            let mut unsteered = TurnFold::default();
+            unsteered.push_line_steered(&abort, t, false, false);
+            assert!(unsteered.has_result());
+            assert_eq!(
+                unsteered.outcome(false, Some(1)).status,
+                TurnEndStatus::Failed
+            );
+
+            // When user-cancelled, outcome is Cancelled.
+            let mut stopped = TurnFold::default();
+            stopped.push_line_steered(&abort, t, true, true);
+            assert_eq!(
+                stopped.outcome(true, Some(0)).status,
+                TurnEndStatus::Cancelled
+            );
+        }
     }
 }

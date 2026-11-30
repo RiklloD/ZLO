@@ -1106,9 +1106,10 @@ async fn a_steer_is_read_in_turn_and_a_dropped_one_comes_back_unread() {
     assert_eq!(answers.len(), 2, "{answers:?}");
     assert!(answers[0].contains(r#""request_id":"h0""#) && answers[0].contains("allow"));
     assert!(answers[1].contains(r#""request_id":"h2""#) && answers[1].contains("allow"));
-    // A steer waits for the tools in flight instead of cancelling them.
+    // A steer uses `priority: "now"` (matching T3 Code) to interrupt in-flight
+    // streaming/tools so Claude reads it immediately.
     let steer = std::fs::read_to_string(dir.path().join("input.log")).unwrap();
-    assert!(steer.contains(r#""priority":"next""#), "{steer}");
+    assert!(steer.contains(r#""priority":"now""#), "{steer}");
 
     let outcome = sink.finished.lock().unwrap()[0].clone();
     assert_eq!(outcome.status, TurnEndStatus::Completed);
@@ -1390,7 +1391,7 @@ async fn a_steer_before_the_prompt_is_written_joins_the_turn_or_comes_back_unrea
             assert_eq!(lines.len(), 2, "{log}");
             assert!(!lines[0].contains("early words"), "prompt first: {log}");
             assert!(lines[1].contains("early words"), "{log}");
-            assert!(lines[1].contains(r#""priority":"next""#), "{log}");
+            assert!(lines[1].contains(r#""priority":"now""#), "{log}");
             assert!(sink.unread.lock().unwrap().is_empty());
             assert_eq!(outcome.status, TurnEndStatus::Completed);
             assert_eq!(outcome.final_text.as_deref(), Some("first\n\nsteered"));

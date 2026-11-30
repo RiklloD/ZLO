@@ -39,6 +39,7 @@ fn picked(id: &str, name: &str, used: Option<i64>) -> InboxProfile {
         last_used_at: used,
         folder: None,
         icon_revision: None,
+        section: None,
     }
 }
 
@@ -85,33 +86,56 @@ fn picker_ids(s: &State) -> Vec<&str> {
 }
 
 /// The bug: a new profile stayed out of the picker until a thread
-/// started in it. Saving lists it at once, then re-reads the inbox.
+/// started in it. Saving lists it at once, then re-reads the inbox. Its
+/// section, typed in any case, joins the section another profile named.
 #[test]
 fn a_saved_new_profile_is_in_the_picker_without_a_thread() {
+    let mut saved = info("thesis", "Thesis");
+    saved.settings.section = Some("School".into());
     let reread = inbox(
         vec![
             picked("default", "Default", Some(900)),
             InboxProfile {
                 git_branch: Some("thesis-draft".into()),
+                section: Some("School".into()),
                 ..picked("thesis", "Thesis", None)
             },
         ],
         Some("default"),
     );
+    let mut start = state(false);
+    start.pages.profiles.items[0].settings.section = Some("School".into());
     let (mut s, mut pump, gateway) = live(
-        state(false),
+        start,
         vec![
-            Answer::ok(serde_json::to_string(&info("thesis", "Thesis")).expect("json")),
+            Answer::ok(serde_json::to_string(&saved).expect("json")),
             Answer::ok(reread),
         ],
     );
     super::select(&mut s, None);
     s.pages.profiles.id.replace_text("thesis");
     s.pages.profiles.name.replace_text("Thesis");
+    s.pages.profiles.section.replace_text(" school ");
     super::save(&mut s);
 
     assert!(pump.until(&mut s, WAIT, |s| !s.pages.profiles.saving));
     assert_eq!(s.pages.profiles.error, None);
+    let sent: Vec<serde_json::Value> = gateway
+        .bodies_to("/profiles")
+        .iter()
+        .map(|b| serde_json::from_str(b).expect("json body"))
+        .collect();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["section"], "School");
+    assert!(
+        s.workspace
+            .inbox
+            .list
+            .profiles
+            .iter()
+            .any(|p| p.profile_id == "thesis" && p.section.as_deref() == Some("School")),
+        "the picker tabs it at once"
+    );
     assert!(
         picker_ids(&s).contains(&"thesis"),
         "the saved reply lists it: {:?}",

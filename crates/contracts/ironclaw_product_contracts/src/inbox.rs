@@ -117,6 +117,10 @@ pub struct InboxProfile {
     /// the app fetches `profiles.icon` again. Absent: draw the letters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_revision: Option<String>,
+    /// The profile's section (`ProfileSettings::section`), for the
+    /// picker's tabs. Absent: unsectioned, or an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

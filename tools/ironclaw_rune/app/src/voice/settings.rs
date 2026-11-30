@@ -330,12 +330,9 @@ fn page_body(key: &'static str, content: El) -> El {
         )
 }
 
+/// The page's title, the shared page header (with the page's summary).
 fn header(s: &State, title: &'static str) -> El {
-    row().justify_between().items_center().pb(8.).child(
-        text(title)
-            .font(TextStyle::new(crate::design::styles::rem(20.), 500.))
-            .color(s.palette.text),
-    )
+    crate::pages::common::header(&s.palette, title, row())
 }
 
 /// A settings group's label: 32 px above the group, an optional line of

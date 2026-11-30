@@ -13,9 +13,11 @@ mod motion_tests;
 mod pickers;
 #[cfg(test)]
 mod refresh_tests;
+#[cfg(test)]
+mod section_tests;
 mod view;
 
-pub use fixtures::{fixture_editor, fixture_list, fixture_pickers};
+pub use fixtures::{fixture_editor, fixture_list, fixture_pickers, fixture_soul_copy};
 
 use crate::design::kit::hover_wash;
 use crate::pages::common::controls::{
@@ -47,6 +49,9 @@ pub struct ProfilesState {
     // The free-text fields; every other field is a picker (`pickers.rs`).
     id: TextEdit,
     name: TextEdit,
+    /// The section, typed: an existing one is picked from the chips under
+    /// it, a new name makes a new section on save.
+    section: TextEdit,
     soul: TextEdit,
     picks: Picks,
     /// The picks the form opened with, to tell edited fields apart.
@@ -81,10 +86,16 @@ impl ProfilesState {
         let mut settings = ProfileSettings {
             display_name: self.name.text.trim().to_string(),
             soul: self.soul.text.clone(),
+            section: resolve_section(&self.section.text, &self.known_sections()),
             ..ProfileSettings::default()
         };
         self.picks.apply(&mut settings, base);
         settings
+    }
+
+    /// Every section a profile names.
+    fn known_sections(&self) -> Vec<String> {
+        sections(self.items.iter().map(|p| p.settings.section.as_deref()))
     }
 
     fn fill(&mut self) {
@@ -98,6 +109,8 @@ impl ProfilesState {
         );
         self.name
             .replace_text(s.map(|s| s.display_name.clone()).unwrap_or_default());
+        self.section
+            .replace_text(s.and_then(|s| s.section.clone()).unwrap_or_default());
         self.soul
             .replace_text(s.map(|s| s.soul.clone()).unwrap_or_default());
     }
@@ -227,6 +240,131 @@ pub fn known_ids(s: &State) -> Vec<String> {
         .iter()
         .map(|p| p.profile_id.clone())
         .collect()
+}
+
+/// Longest section name the backend takes (`MAX_SECTION_CHARS`).
+const MAX_SECTION_CHARS: usize = 40;
+
+/// The sections `profiles` name, each once (its first spelling, matched
+/// case-insensitively), in name order. Sections are made by naming them on
+/// a profile; there are no presets.
+pub fn sections<'a>(profiles: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in profiles.into_iter().flatten() {
+        let name = name.trim();
+        if !name.is_empty() && !out.iter().any(|s| s.to_lowercase() == name.to_lowercase()) {
+            out.push(name.to_string());
+        }
+    }
+    out.sort_by_key(|s| s.to_lowercase());
+    out
+}
+
+/// What typing `typed` in a profile's Section field saves: nothing when
+/// blank, an existing section's own spelling when it names one ("work"
+/// joins "Work"), else a new section.
+pub fn resolve_section(typed: &str, existing: &[String]) -> Option<String> {
+    let typed: String = typed.trim().chars().take(MAX_SECTION_CHARS).collect();
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return None;
+    }
+    let lower = typed.to_lowercase();
+    Some(
+        existing
+            .iter()
+            .find(|s| s.to_lowercase() == lower)
+            .cloned()
+            .unwrap_or_else(|| typed.to_string()),
+    )
+}
+
+/// Put profile `id` in `section` (`None`: out of every section) on the
+/// server, keeping its other settings as the server has them. The pickers
+/// move it at once; a failed save re-reads them.
+pub fn set_section(s: &mut State, id: String, section: Option<String>) {
+    if let Some(p) = s
+        .workspace
+        .inbox
+        .list
+        .profiles
+        .iter_mut()
+        .find(|p| p.profile_id == id)
+    {
+        p.section = section.clone();
+    }
+    jobs::run(
+        s,
+        "profiles",
+        move |c| async move {
+            let list = c.profiles().await?;
+            let current = list
+                .profiles
+                .into_iter()
+                .find(|p| p.profile_id == id)
+                .ok_or_else(|| zlo_client::ClientError::Config(format!("no profile {id}")))?;
+            let mut settings = current.settings;
+            settings.section = section;
+            c.update_profile(&id, &settings).await
+        },
+        |s, result, tx| {
+            tx.animated();
+            match result {
+                Ok(saved) => {
+                    crate::workspace::profiles_changed(
+                        s,
+                        crate::workspace::ProfileChange::Saved(&saved),
+                    );
+                    let ps = &mut s.pages.profiles;
+                    if let Some(row) = ps
+                        .items
+                        .iter_mut()
+                        .find(|p| p.profile_id == saved.profile_id)
+                    {
+                        row.settings.section = saved.settings.section.clone();
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "saving a profile's section failed");
+                    s.pages.profiles.error = Some(format!("Section not saved: {e}"));
+                    crate::workspace::profiles_changed(
+                        s,
+                        crate::workspace::ProfileChange::Reloaded,
+                    );
+                }
+            }
+        },
+    );
+}
+
+/// The editor's Section field, saved on its own as soon as it is picked or
+/// entered (and on Done), so leaving the profile never loses it.
+fn save_section(s: &mut State) {
+    let ps = &mut s.pages.profiles;
+    let Some(id) = ps.selected.clone() else {
+        return;
+    };
+    let section = resolve_section(&ps.section.text, &ps.known_sections());
+    ps.section.replace_text(section.clone().unwrap_or_default());
+    let saved = ps
+        .selected_profile()
+        .and_then(|p| p.settings.section.clone());
+    if saved == section {
+        return;
+    }
+    if let Some(row) = ps.items.iter_mut().find(|p| p.profile_id == id) {
+        row.settings.section = section.clone();
+    }
+    ps.notice = Some("Section saved.".into());
+    set_section(s, id, section);
+}
+
+/// Whether `profile` sits in the section tab `section` (`None`: All).
+pub fn in_section(profile: Option<&str>, section: Option<&str>) -> bool {
+    match section {
+        None => true,
+        Some(tab) => profile.is_some_and(|p| p.to_lowercase() == tab.to_lowercase()),
+    }
 }
 
 /// A profile made outside the editor (the pickers' "Add profile") joins
@@ -411,6 +549,7 @@ fn import(s: &mut State) {
 
 /// Leave the detail view for the list.
 fn back(s: &mut State) {
+    save_section(s);
     let ps = &mut s.pages.profiles;
     ps.open = false;
     ps.selected = None;

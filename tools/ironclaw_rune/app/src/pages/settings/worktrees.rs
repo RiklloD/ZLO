@@ -1,4 +1,4 @@
-//! Settings → General → Worktrees: whether new threads of a git-folder
+//! Settings → Threads → Worktrees: whether new threads of a git-folder
 //! profile start in their own worktree (off by default: they work in the
 //! profile's folder), and removing the thread worktrees that hold no work.
 

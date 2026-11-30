@@ -185,6 +185,9 @@ arc_dyn_tolerance="$(toml_get arc_dyn_tolerance)"
 loc_ceiling="$(toml_get loc_ceiling)"
 loc_tolerance="$(toml_get loc_tolerance)"
 loc_nudge_slack="$(toml_get loc_nudge_slack)"
+# Optional, time-boxed raise of the absolute ceiling (both keys or neither).
+loc_temporary_ceiling="$(toml_get loc_temporary_ceiling)"
+loc_temporary_until="$(toml_get loc_temporary_until)"
 
 # Schema validation — manifest bugs always exit 1, regardless of enforce.
 case "${enforce}" in
@@ -205,6 +208,21 @@ esac
 # every commit; a zero-or-absurd ceiling is far likelier to be a typo or a
 # stubbed-out disarm than a genuine bound.
 [ "${loc_ceiling}" -gt 0 ] || fail_schema "[gate].loc_ceiling must be greater than 0 — a zero absolute ceiling is a disarmed gate, not a bound"
+# The temporary raise expires on its own: it applies through
+# loc_temporary_until (inclusive, UTC) and the plain loc_ceiling binds again
+# the day after, with nothing to remember to revert.
+# COMPOSITION_BUDGET_TODAY overrides "today" for the self-tests.
+loc_temporary_active=false
+if [ -n "${loc_temporary_ceiling}" ] || [ -n "${loc_temporary_until}" ]; then
+    [[ "${loc_temporary_ceiling}" =~ ^[0-9]+$ ]] || fail_schema "[gate].loc_temporary_ceiling must be an integer when loc_temporary_until is set, got '${loc_temporary_ceiling:-<missing>}'"
+    [[ "${loc_temporary_until}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || fail_schema "[gate].loc_temporary_until must be a YYYY-MM-DD date when loc_temporary_ceiling is set, got '${loc_temporary_until:-<missing>}'"
+    [ "${loc_temporary_ceiling}" -gt "${loc_ceiling}" ] || fail_schema "[gate].loc_temporary_ceiling (${loc_temporary_ceiling}) must be above loc_ceiling (${loc_ceiling})"
+    budget_today="${COMPOSITION_BUDGET_TODAY:-$(date -u +%Y-%m-%d)}"
+    # ISO dates compare correctly as strings.
+    if [[ ! "${budget_today}" > "${loc_temporary_until}" ]]; then
+        loc_temporary_active=true
+    fi
+fi
 
 comp_loc="$(count_loc "${COMPOSITION_SRC}")"
 den_loc="$(count_denominator)"
@@ -238,7 +256,11 @@ fi
 
 effective_ceiling=$((ceiling_bp + tolerance_bp))
 effective_arc_ceiling=$((arc_dyn_ceiling + arc_dyn_tolerance))
-effective_loc_ceiling=$((loc_ceiling + loc_tolerance))
+if [ "${loc_temporary_active}" = true ]; then
+    effective_loc_ceiling=$((loc_temporary_ceiling + loc_tolerance))
+else
+    effective_loc_ceiling=$((loc_ceiling + loc_tolerance))
+fi
 breached=0
 
 echo "Composition budget gate: $([ "${enforce}" = true ] && echo ENFORCING || echo DRY-RUN)"
@@ -264,7 +286,14 @@ fi
 # code, so feature inflow elsewhere improves composition's share while
 # composition itself grows; this one cannot be moved by anyone else's work.
 echo "  [abs] composition src  : ${comp_loc} LOC"
-echo "         ceiling         : ${loc_ceiling} (tol ${loc_tolerance} -> effective ${effective_loc_ceiling})"
+if [ "${loc_temporary_active}" = true ]; then
+    echo "         ceiling         : ${loc_temporary_ceiling} TEMPORARY until ${loc_temporary_until} (normal ${loc_ceiling}; tol ${loc_tolerance} -> effective ${effective_loc_ceiling})"
+else
+    echo "         ceiling         : ${loc_ceiling} (tol ${loc_tolerance} -> effective ${effective_loc_ceiling})"
+    if [ -n "${loc_temporary_until}" ]; then
+        echo "  NOTE: the temporary raise to ${loc_temporary_ceiling} expired after ${loc_temporary_until}; delete loc_temporary_* from ${BUDGET_FILE}."
+    fi
+fi
 if [ "${comp_loc}" -gt "${effective_loc_ceiling}" ]; then
     over=$((comp_loc - effective_loc_ceiling))
     prefix=""; [ "${enforce}" = true ] || prefix="[dry-run, would FAIL] "

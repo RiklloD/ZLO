@@ -1824,7 +1824,12 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // the validated `UpdateCommit` the install's `expect` query carries,
         // and the `staged_changed` / `invalid_expect` error codes. Wire only;
         // no behavior.
-        ("ironclaw_product_contracts", 18_196),
+        // 18_196 -> 18_211 (2026-11-30, profile sections): +9 lines:
+        // `ProfileSettings::section` and `InboxProfile::section`, the free-text
+        // section the pickers tab profiles under. Wire only; validation is the
+        // orchestrator's, the tabs the app's. Also absorbs 6 lines main had
+        // already spent of the working slack.
+        ("ironclaw_product_contracts", 18_211),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

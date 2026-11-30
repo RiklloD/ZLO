@@ -12,11 +12,12 @@
 
 use rune::{Color, Cursor, Cx, El, col, el, row};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarSection};
-use rune_kit::{ControlSize, Kit};
+use rune_kit::{ControlSize, Kit, TextInput};
 
+use super::super::in_settings;
 use super::super::inbox::view as inbox_view;
+use super::super::settings_nav::{self, Hit};
 use super::super::ui::{self, SEMIBOLD, SM, tw};
-use super::super::{in_settings, settings_groups};
 use super::frame::{BAND, CLUSTER_END, PAST_CLUSTER};
 use crate::design::{self, Palette, kit};
 use crate::icons;
@@ -45,12 +46,12 @@ const SECTION_GAP: f32 = 2.;
 
 /// The offset of `page`'s row in the settings nav's list, from the list's
 /// top: each section is a kit header then its rows, `SECTION_GAP` apart.
-fn nav_pill_top(groups: &[(&'static str, Vec<super::super::NavItem>)], page: Page) -> Option<f32> {
+fn nav_pill_top(groups: &[(&'static str, Vec<Hit>)], page: Page) -> Option<f32> {
     let row = design::ROW_HEIGHT + SECTION_GAP;
     let mut top = 0.;
     for (_, group) in groups {
         top += rune_kit::shell::ROW_HEIGHT;
-        if let Some(ix) = group.iter().position(|(p, _, _)| *p == page) {
+        if let Some(ix) = group.iter().position(|h| h.item.0 == page) {
             return Some(top + SECTION_GAP + ix as f32 * row);
         }
         top += group.len() as f32 * row;
@@ -230,30 +231,89 @@ fn footer(s: &State, p: &Palette) -> El {
         )
 }
 
-/// The settings pages as a source list: a section per group, a row per
-/// page (its glyph in the accent while open, Notifications with its unread
-/// count), Back to the threads under it. Up and Down step through the pages.
+/// The settings pages as a source list: a search field, a section per
+/// group, a row per page (its glyph in the accent while open, Notifications
+/// with its unread count), Back to the threads under it. Up and Down step
+/// through the pages. Typing in the search keeps only the pages that hold a
+/// match, each found setting named under its page; Return opens the first.
 fn settings_nav(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let unread = s.workspace.unread;
-    let groups = settings_groups(s);
+    let query = s.workspace.settings_search.text.trim().to_string();
+    let searching = !query.is_empty();
+    let groups = settings_nav::search(s, &query);
     // The selection is one pill gliding behind the rows (arrowing through
-    // the pages slides it) rather than each row's own fill.
-    let pill = nav_pill_top(&groups, s.page).and_then(|top| {
-        kit::slide_pill_sized(s, "nav-pill", Some(top), design::ROW_HEIGHT).map(|pill| {
-            pill.pin(Some(NAV_INSET), Some(top), Some(NAV_INSET), None)
-                .radius(k.radius.md)
+    // the pages slides it) rather than each row's own fill. A search's
+    // rows vary in height, so there each row keeps its own fill.
+    let pill = (!searching)
+        .then(|| nav_pill_top(&groups, s.page))
+        .flatten()
+        .and_then(|top| {
+            kit::slide_pill_sized(s, "nav-pill", Some(top), design::ROW_HEIGHT).map(|pill| {
+                pill.pin(Some(NAV_INSET), Some(top), Some(NAV_INSET), None)
+                    .radius(k.radius.md)
+            })
+        });
+    let first = groups
+        .first()
+        .and_then(|(_, hits)| hits.first())
+        .map(|h| h.item.0);
+    let search = TextInput::new(&s.workspace.settings_search)
+        .width(None)
+        .placeholder("Search settings")
+        .plain()
+        .leading_icon(&icons::SEARCH)
+        .leading_icon_size(16.)
+        .text_style(ui::sidebar_style(design::SIDEBAR_TITLE_SIZE, ui::REGULAR))
+        .on_edit(|s: &mut State| &mut s.workspace.settings_search)
+        .on_key(move |s: &mut State, ev: &rune::KeyEvent, _| {
+            // The field's own Esc would only blur it: clear the search
+            // first, and the next Esc closes settings.
+            if ev.key == rune::Key::Escape && !s.workspace.settings_search.text.is_empty() {
+                s.workspace.settings_search = rune::TextEdit::default();
+                return true;
+            }
+            if ev.key == rune::Key::Enter
+                && let Some(page) = first
+            {
+                super::super::show(s, page);
+                return true;
+            }
+            false
         })
-    });
+        .build(k);
     let mut nav = Sidebar::new()
         .label("Settings")
         .inset(NAV_INSET)
-        .row_gap(0.);
+        .row_gap(0.)
+        .header(
+            row()
+                .key("settings-search")
+                .w_full()
+                .h(36.)
+                .px(4.)
+                .center_y()
+                .child(el().grow(1.0).min_w(0.0).child(search)),
+        );
     if let Some(pill) = pill {
         nav = nav.child(pill);
     }
-    for (gx, (heading, group)) in groups.into_iter().enumerate() {
-        let rows = group.into_iter().map(|(page, icon, label)| {
+    if groups.is_empty() {
+        nav = nav.child(
+            el().key("settings-search-none").px(8.).py(8.).child(
+                tw(
+                    format!("No setting matches \u{201c}{query}\u{201d}."),
+                    SM,
+                    ui::REGULAR,
+                    p.text_muted,
+                )
+                .wrap(),
+            ),
+        );
+    }
+    for (heading, group) in groups.into_iter() {
+        let rows = group.into_iter().map(|hit| {
+            let (page, icon, label) = hit.item;
             let on = s.page == page;
             let mut r = SidebarRow::new(label)
                 .avatar(ui::glyph(
@@ -265,6 +325,9 @@ fn settings_nav(s: &State, k: &Kit) -> El {
                 .title_style(rune::TextStyle::new(design::styles::rem(SM), ui::REGULAR))
                 .selected(on)
                 .on_select(move |s: &mut State, _| super::super::show(s, page));
+            if let Some(setting) = hit.setting {
+                r = r.subtitle(setting).height(44.);
+            }
             if page == Page::Notifications && unread > 0 {
                 r = r.trailing(
                     row()
@@ -279,7 +342,7 @@ fn settings_nav(s: &State, k: &Kit) -> El {
                 );
             }
             let built = r.build(k).key(format!("nav-{label}"));
-            if on {
+            if on && !searching {
                 built.fill(Color::TRANSPARENT)
             } else {
                 built
@@ -287,7 +350,7 @@ fn settings_nav(s: &State, k: &Kit) -> El {
         });
         nav = nav.section(
             SidebarSection::new(heading)
-                .key(format!("nav-group-{gx}"))
+                .key(format!("nav-group-{heading}"))
                 .rows(rows.collect::<Vec<_>>()),
         );
     }

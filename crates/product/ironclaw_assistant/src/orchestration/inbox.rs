@@ -347,6 +347,7 @@ pub(super) async fn list(
         .into_iter()
         .map(|record| {
             let last_used_at = record.last_used_at;
+            let section = record.settings.section.clone();
             let (git_branch, display_name, profile_id, folder, icon_revision) = match home {
                 Some(home) => {
                     let info = profiles::info(home, record);
@@ -375,6 +376,7 @@ pub(super) async fn list(
                 last_used_at,
                 folder,
                 icon_revision,
+                section,
             }
         })
         .collect();

@@ -6,7 +6,7 @@
 //! models without a thinking knob stay put. Press or drag anywhere on the
 //! plot to scrub to the nearest model, and let go to pick it. Models with no
 //! published score are listed under the plot rather than placed on a guess.
-//! Enabled from Settings → General.
+//! Enabled from Settings → Threads → Composer.
 
 use std::collections::HashSet;
 

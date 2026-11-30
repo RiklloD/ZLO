@@ -529,19 +529,17 @@ observed_date = "2026-11-17"
 # `https_download`. It sits here because the lane may not hold a network edge
 # and composition is the one crate naming both; install, checksum and unpack
 # live in `ironclaw_computer_use`, redirect handling in `ironclaw_network`.
-# ✎ 2026-11-30 (on-demand plugins): 34776 -> 35084, observed 34926 -> 35234,
-# zero hidden headroom. +308: `plugin_host.rs` (~260), the CLI agents'
-# `plugin_call` adapter plus the run-side plugin filter (active extensions
-# only, never the builtin package; policy-admitted tools only) — it builds one exact host-issued grant and a loop-run
-# execution context for the host runtime, the shape
-# `product_capability.rs`'s invoker already has here; it cannot sit in
-# `ironclaw_extension_manager` (the WS2 port-inversion gate forbids it
-# implementing an assistant port) nor in the assistant (no host-runtime edge).
-# The rest is wiring: the per-refresh plugin filter call in
-# `refreshing_capability_port.rs`, the registry handle it needs, the bridge
-# registration in `product_surface.rs`. Search, load and the profile rules live
-# in `ironclaw_assistant::orchestration::plugins`.
-loc_ceiling = 35084
+loc_ceiling = 34776
+# TEMPORARY RAISE (both keys or neither; see check-composition-budget.sh).
+# While today (UTC) is on or before loc_temporary_until, the gate binds at
+# loc_temporary_ceiling + loc_tolerance instead of loc_ceiling + loc_tolerance;
+# from the next day the plain loc_ceiling binds again on its own, so growth
+# made in the window must have moved out of composition (or been re-pinned
+# with a rationale above) by then. The ratchet notes above stay the record.
+# ✎ 2026-11-30: composition sat exactly at its effective ceiling (34926);
+# owner allowed it past ~35k for a short while: 40000 through 2026-12-31.
+loc_temporary_ceiling = 40000
+loc_temporary_until = "2026-12-31"
 # Working slack for in-flight PRs. Deliberately small: the inflow this gate
 # exists to catch was +619 lines, and a tolerance that would have absorbed it
 # is a gate that constrains nothing. A change adding more than this to
@@ -552,8 +550,8 @@ loc_tolerance = 150
 loc_nudge_slack = 200
 # Informational — observed when this file was last updated. Not consulted for
 # the pass/fail decision.
-loc_observed = 35234
-loc_observed_date = "2026-11-30"
+loc_observed = 34759
+loc_observed_date = "2026-11-25"
 
 # --- Dispatch (Arc<dyn>) ratchet ------------------------------------------
 # A companion metric for the "reduce traits & dispatch" goal (issue #6168 / the

@@ -877,7 +877,9 @@ impl ClaudeCliRuntime {
                         report_reads(&sink, &thread_id, &run, &steers).await;
                     }
                     Ok(Some(line)) => {
-                        fold.push_line(&line, Instant::now());
+                        let was_steered = control::with_ledger(&steers, |l| l.has_steers());
+                        let is_cancelled = cancelled.load(std::sync::atomic::Ordering::SeqCst);
+                        fold.push_line_steered(&line, Instant::now(), was_steered, is_cancelled);
                         skill_watch.push_line(&line);
                         if let Some(turn) = bridged.as_mut()
                             && turn.on_line(&line).await == Step::InitRefused
@@ -1004,6 +1006,15 @@ impl ClaudeCliRuntime {
         {
             let gates = bridge.steer_at_gates(thread, &run_id, text, true);
             if !gates.is_empty() && gates.settle().await {
+                // Delivered directly in the approval/question reply; no user
+                // message frame is written to stdin, so mark it read now so it
+                // never stays stuck as "waiting to be read" or gets requeued.
+                if let Some(sink) = self.sink.upgrade()
+                    && let Ok(steer_id) = SteerId::new(id)
+                {
+                    sink.steer_updated(thread, &run_id, &steer_id, SteerReadState::Read, now_ms())
+                        .await;
+                }
                 return SteerOutcome::Steered;
             }
         }
@@ -1192,9 +1203,9 @@ impl TurnRuntime for ClaudeCliRuntime {
         self.bridge.is_some()
     }
 
-    /// `priority: "next"` waits for the tool calls in flight, but the CLI's
-    /// own queue may cut them short (t3code: Claude steering interrupts
-    /// tools), so automatic input never steers it.
+    /// `priority: "now"` interrupts in-flight streaming and tool calls
+    /// (matching T3 Code's `activeSteeringInterruptsTools: true`), so
+    /// automatic input never steers it.
     fn steer_interrupts_tools(&self) -> bool {
         true
     }

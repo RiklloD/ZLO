@@ -100,6 +100,41 @@ impl CapabilityStage {
         })
     }
 
+    /// A user steer arrived while a pure read-only capability batch was in
+    /// flight and the batch was dropped. Record a paired model-visible skipped
+    /// result for each call so the next iteration immediately drains the steer
+    /// with valid `tool_use` / `tool_result` history.
+    pub(super) fn steered_mid_batch(
+        &self,
+        ctx: StageContext<'_>,
+        mut state: LoopExecutionState,
+        calls: &[CapabilityCallCandidate],
+        result_refs_start: usize,
+        capability_batch: crate::strategies::CapabilityBatchTurnSummary,
+    ) -> Pin<Box<impl Future<Output = Result<TurnCompletedStep, AgentLoopExecutorError>>>> {
+        Box::pin(async move {
+            if !state
+                .budget_ledger
+                .settle_invocation_reservation(calls.len(), calls.len())
+            {
+                return Err(AgentLoopExecutorError::PlannerContract {
+                    detail: "steered capability batch cannot settle its budget reservation",
+                });
+            }
+            for call in calls {
+                append_capability_safe_summary_ref(
+                    ctx.host,
+                    &mut state,
+                    call,
+                    "capability skipped because the user sent a new steering message".to_string(),
+                )
+                .await?;
+            }
+            self.completed_turn(ctx, state, result_refs_start, capability_batch)
+                .await
+        })
+    }
+
     pub(super) fn cancelled_for_batch_drain_with_reason(
         &self,
         ctx: StageContext<'_>,
