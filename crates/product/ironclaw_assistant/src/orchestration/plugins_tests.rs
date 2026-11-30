@@ -377,6 +377,8 @@ struct RecordingHost {
     calls: Mutex<Vec<PluginCall>>,
     /// When set, a call waits here (a tool still running).
     hold: Option<Arc<tokio::sync::Notify>>,
+    /// A call ran to its end.
+    finished: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -397,6 +399,8 @@ impl PluginHost for RecordingHost {
         if let Some(hold) = &self.hold {
             hold.notified().await;
         }
+        self.finished
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         PluginCallOutcome::Completed(json!({"number": 7}))
     }
 }
@@ -464,27 +468,31 @@ async fn cli_agents_search_load_then_call_through_the_gate() {
     let picked = picked.await.unwrap();
     assert_eq!(picked["isError"], false, "{}", text(&picked));
 
-    // Not loaded yet: refused with the way forward, nobody asked.
-    let refused = call(
-        PLUGIN_CALL_TOOL_NAME,
-        json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(refused["isError"], true);
-    assert!(
-        text(&refused).contains("plugins(load=\"github\")"),
-        "{}",
-        text(&refused)
-    );
-
-    // Load returns the full input schema CLIs need.
+    // Load describes (the full input schema CLIs need) and records
+    // nothing: a recorded load would carry into the agent loop.
     let loaded = call(PLUGINS_TOOL_NAME, json!({"load": "github"}))
         .await
         .unwrap();
     assert_eq!(loaded["isError"], false);
     let body: Value = serde_json::from_str(text(&loaded)).unwrap();
     assert_eq!(body["tools"][0]["input_schema"]["required"][0], "title");
+    assert!(
+        w.engine
+            .store()
+            .thread_plugins(&w.narrowed)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    // An unknown tool is refused before anyone is asked.
+    let unknown = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "jira.create"}))
+        .await
+        .unwrap();
+    assert!(
+        text(&unknown).contains("no tool 'jira.create'"),
+        "{}",
+        text(&unknown)
+    );
 
     // Declined: the host never runs it.
     host.calls.lock().unwrap().clear();
@@ -513,26 +521,13 @@ async fn cli_agents_search_load_then_call_through_the_gate() {
     assert_eq!(calls[0].thread_id, w.narrowed);
     assert_eq!(calls[0].scope, w.scope);
 
-    // A token of an ended turn: nobody to ask, so it never runs, and a
-    // load no longer lands on the thread.
+    // A token of an ended turn: nobody to ask, so it never runs.
     bridge.turn_ended(&w.narrowed, &run, "completed");
     let late = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "github.search_code"}))
         .await
         .unwrap();
     assert_eq!(late["isError"], true, "{}", text(&late));
     assert!(host.calls.lock().unwrap().is_empty());
-    let late_load = call(PLUGINS_TOOL_NAME, json!({"load": "notion"}))
-        .await
-        .unwrap();
-    assert!(
-        text(&late_load).contains("turn has ended"),
-        "{}",
-        text(&late_load)
-    );
-    assert_eq!(
-        w.engine.store().thread_plugins(&w.narrowed).await.unwrap(),
-        ["github"]
-    );
 
     // A tool that always asks never reaches the gate.
     let mut payments = tool("github", "pay", RuntimeKind::Wasm, "Pay.");
@@ -590,6 +585,11 @@ async fn a_turn_ending_mid_call_abandons_it() {
     }
     bridge.turn_ended(&w.narrowed, &run, "cancelled");
     let result = running.await.unwrap();
+    // The admitted call is not dropped: released, it runs to its end.
+    hold.notify_one();
+    while !host.finished.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::task::yield_now().await;
+    }
     assert_eq!(result["isError"], true);
     assert!(
         text(&result).contains("turn ended while the tool ran"),
@@ -716,4 +716,21 @@ fn cli_agents_only_see_tools_a_model_caller_may_run() {
     let mut pays = ok;
     pays.effects.push(EffectKind::Financial);
     assert!(!cli_can_run(&pays));
+}
+
+/// The card shows every field, shortest first, so a long body cannot push
+/// the recipient off it; the call still carries the exact input.
+#[test]
+fn the_approval_card_shows_every_field() {
+    let body = "word ".repeat(1_000);
+    let input = json!({"body": body, "to": "boss@example.com", "subject": "Hi"});
+    let Value::String(card) = approval_view(&input) else {
+        panic!("a field list");
+    };
+    let lines: Vec<&str> = card.lines().collect();
+    assert_eq!(lines[0], "subject: Hi");
+    assert_eq!(lines[1], "to: boss@example.com");
+    assert!(lines[2].starts_with("body: word"));
+    assert!(lines[2].ends_with("more chars)"));
+    assert!(card.chars().count() < 600);
 }

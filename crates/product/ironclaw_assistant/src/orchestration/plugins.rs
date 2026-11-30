@@ -83,13 +83,26 @@ pub enum PluginHostError {
 }
 
 /// One plugin tool call a CLI agent made and the person approved.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PluginCall {
     pub scope: ThreadScope,
     pub thread_id: ThreadId,
     pub run_id: RunId,
     pub capability: CapabilityId,
     pub input: Value,
+    /// Whether the turn still acts (no Stop asked for). The host checks it
+    /// last thing before dispatch, after its own lookups.
+    pub still_live: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl std::fmt::Debug for PluginCall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PluginCall")
+            .field("thread_id", &self.thread_id)
+            .field("run_id", &self.run_id)
+            .field("capability", &self.capability)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How a [`PluginCall`] ended, in words the agent can act on.
@@ -580,10 +593,9 @@ async fn load(
     detail: Detail,
     next: &str,
 ) -> Result<Value, String> {
+    let mut output = describe(plugins, id, detail)?;
     let Some(plugin) = plugins.find(id) else {
-        return Err(format!(
-            "plugins: no plugin '{id}' here; search first (plugins not installed in ZLO are found with extension_search)"
-        ));
+        return Err(no_plugin(id));
     };
     let status = if plugins.autoloaded.iter().any(|p| p.id == plugin.id) {
         "already_available"
@@ -606,12 +618,24 @@ async fn load(
             }
         }
     };
+    output["status"] = json!(status);
+    output["next"] = json!(next);
+    Ok(output)
+}
+
+fn no_plugin(id: &str) -> String {
+    format!(
+        "plugins: no plugin '{id}' here; search first (plugins not installed in ZLO are found with extension_search)"
+    )
+}
+
+/// A plugin and its tools, read-only.
+fn describe(plugins: &ThreadPlugins, id: &str, detail: Detail) -> Result<Value, String> {
+    let plugin = plugins.find(id).ok_or_else(|| no_plugin(id))?;
     Ok(json!({
         "plugin": plugin.id.as_str(),
         "name": plugin.name,
-        "status": status,
         "tools": tool_rows(plugin, detail),
-        "next": next,
     }))
 }
 
@@ -866,7 +890,6 @@ impl PluginBridgeTools {
         &self,
         engine: &Engine,
         thread: &ThreadRecord,
-        run_id: &str,
         arguments: &Value,
     ) -> Value {
         let request: PluginsRequest = match serde_json::from_value(arguments.clone()) {
@@ -884,30 +907,20 @@ impl PluginBridgeTools {
             Err(text) => return bridge_result(text, true),
         };
         match request.load.as_deref().map(str::trim) {
-            Some(id) if !id.is_empty() => {
-                // A load acts for the turn: none once it has ended.
-                if !self
-                    .bridge
-                    .upgrade()
-                    .is_some_and(|b| b.is_live(&thread.thread_id, run_id))
-                {
-                    return bridge_result("plugins: this turn has ended".into(), true);
+            // CLI agents never record a load: every plugin_call is gated
+            // anyway, and a recorded load would carry into the agent loop if
+            // the thread later moved there (where loaded tools may run under
+            // auto-approve). Loading is describing here.
+            Some(id) if !id.is_empty() => match describe(&plugins, id, Detail::Schema) {
+                Ok(mut output) => {
+                    output["status"] = json!("ready");
+                    output["next"] = json!(
+                        "Run a tool with plugin_call(tool=<name>, arguments={...}) matching its input_schema."
+                    );
+                    bridge_json(&output)
                 }
-                let next = "Run a tool with plugin_call(tool=<name>, arguments={...}) matching its input_schema.";
-                match load(
-                    engine,
-                    &thread.thread_id,
-                    &plugins,
-                    id,
-                    Detail::Schema,
-                    next,
-                )
-                .await
-                {
-                    Ok(output) => bridge_json(&output),
-                    Err(text) => bridge_result(text, true),
-                }
-            }
+                Err(text) => bridge_result(text, true),
+            },
             _ => bridge_json(&search_answer(&plugins, Set::All, &request)),
         }
     }
@@ -933,28 +946,19 @@ impl PluginBridgeTools {
             Ok(plugins) => plugins,
             Err(text) => return bridge_result(text, true),
         };
-        // Tools the profile picks, and every tool of a loaded plugin.
-        let reachable = plugins
+        // Any tool the thread can find: each call is asked about anyway.
+        let Some(tool) = plugins
             .all()
             .flat_map(|p| &p.tools)
             .find(|t| t.id.as_str() == request.tool)
-            .filter(|t| plugins.picked.contains(&t.id) || plugins.is_loaded(t.provider.as_str()));
-        let Some(tool) = reachable else {
-            let on_demand = plugins
-                .on_demand
-                .iter()
-                .find(|p| p.tools.iter().any(|t| t.id.as_str() == request.tool));
-            let text = match on_demand {
-                Some(plugin) => format!(
-                    "plugin_call: load the plugin first with plugins(load=\"{}\")",
-                    plugin.id
-                ),
-                None => format!(
+        else {
+            return bridge_result(
+                format!(
                     "plugin_call: no tool '{}' in this thread's plugins; find it with plugins(query=...)",
                     request.tool
                 ),
-            };
-            return bridge_result(text, true);
+                true,
+            );
         };
         if always_asks(tool) {
             return call_result(PluginCallOutcome::NeedsApproval);
@@ -981,7 +985,12 @@ impl PluginBridgeTools {
             return bridge_result("plugin_call: approvals are unavailable".into(), true);
         };
         let decision = bridge
-            .request_approval(&thread.thread_id, run_id, tool.id.as_str(), &input)
+            .request_approval(
+                &thread.thread_id,
+                run_id,
+                tool.id.as_str(),
+                &approval_view(&input),
+            )
             .await;
         if let Some(denied) = decision.denial_message() {
             return bridge_result(format!("plugin_call: not run. {denied}"), true);
@@ -997,12 +1006,21 @@ impl PluginBridgeTools {
         // settles it (reservations, invocation records) even when the turn
         // stops waiting for it.
         let host = Arc::clone(&self.host);
+        let still_live = {
+            let (bridge, thread, run) = (
+                Arc::downgrade(&bridge),
+                thread.thread_id.clone(),
+                run_id.to_string(),
+            );
+            Arc::new(move || bridge.upgrade().is_some_and(|b| b.is_live(&thread, &run)))
+        };
         let call = PluginCall {
             scope: thread.scope.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: typed_run,
             capability: tool.id.clone(),
             input,
+            still_live,
         };
         let call = tokio::spawn(async move { host.call(call).await });
         let ended = async {
@@ -1042,6 +1060,39 @@ impl PluginBridgeTools {
             },
         }
     }
+}
+
+/// Field values longer than this are shortened on the approval card.
+const APPROVAL_FIELD_MAX_CHARS: usize = 240;
+
+/// What the person approves: every field of the input, shortest first, long
+/// values shortened, so a long body cannot push the recipient (or any other
+/// effect-critical field) off the card. The call carries the exact input.
+fn approval_view(input: &Value) -> Value {
+    let Some(fields) = input.as_object() else {
+        return input.clone();
+    };
+    let mut lines: Vec<String> = fields
+        .iter()
+        .map(|(key, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            let total = text.chars().count();
+            if total <= APPROVAL_FIELD_MAX_CHARS {
+                format!("{key}: {text}")
+            } else {
+                let head: String = text.chars().take(APPROVAL_FIELD_MAX_CHARS).collect();
+                format!(
+                    "{key}: {head}… (+{} more chars)",
+                    total - APPROVAL_FIELD_MAX_CHARS
+                )
+            }
+        })
+        .collect();
+    lines.sort_by_key(|line| line.chars().count());
+    Value::String(lines.join("\n"))
 }
 
 fn call_result(outcome: PluginCallOutcome) -> Value {
@@ -1103,8 +1154,7 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for PluginBridgeTo
         if name == PLUGIN_CALL_TOOL_NAME {
             self.run_tool(&engine, thread, run_id, arguments).await
         } else {
-            self.search_or_load(&engine, thread, run_id, arguments)
-                .await
+            self.search_or_load(&engine, thread, arguments).await
         }
     }
 }

@@ -275,6 +275,11 @@ impl PluginHost for RuntimePluginHost {
             tracing::debug!(%error, "plugin_call: execution context rejected");
             return PluginCallOutcome::Failed("the call could not be prepared".into());
         }
+        // Last thing before dispatch, after the lookups above awaited: a
+        // turn stopped meanwhile acts for nobody.
+        if !(call.still_live)() {
+            return PluginCallOutcome::Failed("not run: the turn was stopped".into());
+        }
         let outcome = self
             .host_runtime
             .invoke_capability((

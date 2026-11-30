@@ -234,6 +234,7 @@ fn call(user: &str, capability: &str) -> PluginCall {
         run_id: RunId::new(),
         capability: CapabilityId::new(capability).unwrap(),
         input: json!({"title": "x"}),
+        still_live: Arc::new(|| true),
     }
 }
 
@@ -400,4 +401,17 @@ async fn builtins_are_never_plugins_and_only_visible_tools_are_offered() {
         on_demand,
         vec![CapabilityId::new("github.create_issue").unwrap()]
     );
+}
+
+/// A turn stopped while the host looked the call up: never dispatched.
+#[tokio::test]
+async fn a_call_whose_turn_stopped_is_not_dispatched() {
+    let (runtime, host) = host();
+    let mut stopped = call("alice", "github.create_issue");
+    stopped.still_live = Arc::new(|| false);
+    assert!(matches!(
+        host.call(stopped).await,
+        PluginCallOutcome::Failed(_)
+    ));
+    assert!(runtime.requests.lock().unwrap().is_empty());
 }
