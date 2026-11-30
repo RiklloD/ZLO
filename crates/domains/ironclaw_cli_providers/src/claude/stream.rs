@@ -495,12 +495,18 @@ mod tests {
             let mut unsteered = TurnFold::default();
             unsteered.push_line_steered(&abort, t, false, false);
             assert!(unsteered.has_result());
-            assert_eq!(unsteered.outcome(false, Some(1)).status, TurnEndStatus::Failed);
+            assert_eq!(
+                unsteered.outcome(false, Some(1)).status,
+                TurnEndStatus::Failed
+            );
 
             // When user-cancelled, outcome is Cancelled.
             let mut stopped = TurnFold::default();
             stopped.push_line_steered(&abort, t, true, true);
-            assert_eq!(stopped.outcome(true, Some(0)).status, TurnEndStatus::Cancelled);
+            assert_eq!(
+                stopped.outcome(true, Some(0)).status,
+                TurnEndStatus::Cancelled
+            );
         }
     }
 }
