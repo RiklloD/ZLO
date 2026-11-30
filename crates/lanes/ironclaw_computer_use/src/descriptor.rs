@@ -11,7 +11,10 @@ use serde::Deserialize;
 use crate::engine::{EngineId, EnginePlatform};
 
 /// The descriptors, in the order the plugin card lists them.
-const DESCRIPTORS: &[&str] = &[include_str!("../engines/open-computer-use.json")];
+const DESCRIPTORS: &[&str] = &[
+    include_str!("../engines/open-computer-use.json"),
+    include_str!("../engines/cua-driver.json"),
+];
 
 /// The engine an install without a named engine installs (older clients).
 pub(crate) const DEFAULT_ENGINE: &str = "open-computer-use";
