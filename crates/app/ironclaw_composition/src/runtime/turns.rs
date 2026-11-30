@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// A skill-aware turn's reply and the activation plan its prompt was built
+/// with. The plan vocabulary is `ironclaw_loop_host`'s; the reply is this
+/// runtime's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RebornSkillExecutionResult {
+    pub plan: RebornSkillExecutionPlan,
+    pub reply: AssistantReply,
+}
+
 impl RebornRuntime {
     /// Create a fresh conversation. Returns the opaque conversation id used
     /// in subsequent `send_user_message` calls.
@@ -499,7 +508,7 @@ impl RebornRuntime {
             )
             .await
             .map(RebornSkillAsset::from)
-            .map_err(skill_asset_error)
+            .map_err(|error| RebornRuntimeError::SkillExecution(error.to_string()))
     }
 
     pub(super) fn turn_scope_for(&self, thread_id: &ThreadId) -> TurnScope {

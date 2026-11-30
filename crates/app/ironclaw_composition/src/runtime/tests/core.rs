@@ -614,8 +614,6 @@ mod production_build;
 mod scheduler;
 #[path = "core/send_message.rs"]
 mod send_message;
-#[path = "core/skill_selection.rs"]
-mod skill_selection;
 #[path = "core/skills.rs"]
 mod skills;
 #[path = "core/startup_guards.rs"]

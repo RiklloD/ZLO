@@ -1,12 +1,20 @@
+//! The structured skill-activation plan a Reborn runtime hands its callers
+//! after a skill-aware turn, and the activation/asset vocabulary it carries.
+//!
+//! Moved out of `ironclaw_composition` (`runtime/skills.rs`): these are
+//! projections of this module's `SkillExecutionPlan` / `SkillActivationRequest`
+//! / `SkillBundleAsset`, so they live beside them. Composition re-exports them
+//! on `RebornRuntime`'s public signatures.
+
 use ironclaw_loop_contracts::LoopRunContext;
-use ironclaw_loop_host::{
+
+use crate::{SkillBundleId, SkillBundleSource, SkillSourceKind};
+
+use super::{
     SkillActivationMode as FirstPartySkillActivationMode, SkillActivationPlan,
     SkillActivationRequest as FirstPartySkillActivationRequest,
-    SkillBundleAsset as FirstPartySkillBundleAsset, SkillBundleAssetReadError, SkillExecutionPlan,
+    SkillBundleAsset as FirstPartySkillBundleAsset, SkillExecutionPlan,
 };
-use ironclaw_loop_host::{SkillBundleId, SkillBundleSource, SkillSourceKind};
-
-use super::{AssistantReply, RebornRuntimeError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebornSkillExecutionPlan {
@@ -35,19 +43,13 @@ impl RebornSkillExecutionPlan {
         &self.active_bundles
     }
 
-    pub(super) fn first_party_plan(&self) -> &SkillActivationPlan {
+    pub fn first_party_plan(&self) -> &SkillActivationPlan {
         &self.first_party_plan
     }
 
-    pub(super) fn run_context(&self) -> &LoopRunContext {
+    pub fn run_context(&self) -> &LoopRunContext {
         &self.run_context
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RebornSkillExecutionResult {
-    pub plan: RebornSkillExecutionPlan,
-    pub reply: AssistantReply,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +61,7 @@ pub struct RebornSkillActivation {
 }
 
 impl RebornSkillActivation {
-    pub(super) fn to_first_party_request(&self) -> FirstPartySkillActivationRequest {
+    pub fn to_first_party_request(&self) -> FirstPartySkillActivationRequest {
         FirstPartySkillActivationRequest {
             name: self.name.clone(),
             source: self.source.map(SkillSourceKind::from),
@@ -152,7 +154,7 @@ impl RebornSkillAsset {
 }
 
 impl RebornSkillExecutionPlan {
-    pub(super) fn from_first_party<S>(value: SkillExecutionPlan<S>) -> Self
+    pub fn from_first_party<S>(value: SkillExecutionPlan<S>) -> Self
     where
         S: SkillBundleSource + ?Sized,
     {
@@ -208,8 +210,4 @@ impl From<FirstPartySkillBundleAsset> for RebornSkillAsset {
             bytes: value.bytes,
         }
     }
-}
-
-pub(super) fn skill_asset_error(error: SkillBundleAssetReadError) -> RebornRuntimeError {
-    RebornRuntimeError::SkillExecution(error.to_string())
 }

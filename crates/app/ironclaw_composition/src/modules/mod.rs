@@ -21,6 +21,7 @@ use crate::runtime::RebornRuntimeError;
 )]
 mod context;
 mod hooks;
+mod skills;
 #[cfg(test)]
 mod tests;
 // `cfg(test)`, not `test-support`: the harness has no in-crate non-test caller.
@@ -32,7 +33,7 @@ pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDe
 /// The runtime modules this build assembles, in boot order. Vertical modules
 /// join this list as they migrate out of the assembly stages.
 pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
-    vec![Box::new(hooks::HooksModule)]
+    vec![Box::new(hooks::HooksModule), Box::new(skills::SkillsModule)]
 }
 
 /// One vertical slice of the runtime, plugged into the boot stages.

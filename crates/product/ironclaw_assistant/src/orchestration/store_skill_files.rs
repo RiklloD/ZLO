@@ -1,13 +1,17 @@
 //! The owner's installed skills read straight from the skill store, so the
 //! orchestrator can mirror each profile's set for CLI agents.
+//!
+//! Moved out of `ironclaw_composition` (`runtime/cli_skills.rs`): it is the
+//! store-backed implementation of this module's [`UserSkillFiles`] port.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_assistant::orchestration::{SkillFiles, UserSkillFiles};
-use ironclaw_filesystem::{CompositeRootFilesystem, FileType, ScopedFilesystem};
+use ironclaw_filesystem::{FileType, RootFilesystem, ScopedFilesystem};
 use ironclaw_host_api::path::ScopedPath;
 use ironclaw_host_api::resource::ResourceScope;
+
+use super::{SkillFiles, UserSkillFiles};
 
 /// Same root the first-party skill extension reads user skills from.
 const USER_SKILLS_ROOT: &str = "/skills";
@@ -16,16 +20,19 @@ const MAX_FILES_PER_SKILL: usize = 64;
 const MAX_DEPTH: usize = 4;
 const MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) struct StoreUserSkillFiles {
-    filesystem: Arc<ScopedFilesystem<CompositeRootFilesystem>>,
+pub struct StoreUserSkillFiles<F>
+where
+    F: RootFilesystem + 'static,
+{
+    filesystem: Arc<ScopedFilesystem<F>>,
     owner: ResourceScope,
 }
 
-impl StoreUserSkillFiles {
-    pub(crate) fn new(
-        filesystem: Arc<ScopedFilesystem<CompositeRootFilesystem>>,
-        owner: ResourceScope,
-    ) -> Self {
+impl<F> StoreUserSkillFiles<F>
+where
+    F: RootFilesystem + 'static,
+{
+    pub fn new(filesystem: Arc<ScopedFilesystem<F>>, owner: ResourceScope) -> Self {
         Self { filesystem, owner }
     }
 
@@ -81,7 +88,10 @@ impl StoreUserSkillFiles {
 }
 
 #[async_trait]
-impl UserSkillFiles for StoreUserSkillFiles {
+impl<F> UserSkillFiles for StoreUserSkillFiles<F>
+where
+    F: RootFilesystem + 'static,
+{
     async fn user_skills(&self) -> Result<Vec<SkillFiles>, String> {
         let entries = self
             .filesystem
@@ -108,3 +118,7 @@ impl UserSkillFiles for StoreUserSkillFiles {
         Ok(skills)
     }
 }
+
+#[cfg(test)]
+#[path = "store_skill_files_tests.rs"]
+mod tests;

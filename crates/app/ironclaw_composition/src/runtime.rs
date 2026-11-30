@@ -79,10 +79,7 @@ use ironclaw_loop_host::{
     HostSkillContextSource, JsonSpawnSubagentInputCodec, LoopCapabilityInputResolver,
     LoopCapabilityPortFactory, LoopCapabilityResultWriter, ModelGatewayBackedSystemInferencePort,
 };
-use ironclaw_loop_host::{
-    FirstPartySkillsExtension, FirstPartySkillsExtensionHandles, SelectableSkillContextSource,
-    SkillActivationSelectorConfig, SkillExecutionAdapter, SkillInjectionMode,
-};
+use ironclaw_loop_host::{SelectableSkillContextSource, SkillExecutionAdapter};
 use ironclaw_observability::live_latency_started_at;
 use ironclaw_processes::{
     ProcessConcurrencyClass, ProcessConcurrencyLimits, ProcessGateQuery, ProcessGateQuerySource,
@@ -234,7 +231,6 @@ mod auth_interaction;
 #[path = "runtime/tests/auth_interaction.rs"]
 mod auth_interaction_tests;
 pub(crate) mod capability_host;
-mod cli_skills;
 #[cfg(test)]
 #[path = "runtime/tests/default_system_prompt.rs"]
 mod default_system_prompt_tests;
@@ -246,8 +242,6 @@ mod latency;
 mod outbound_delivery_tests;
 mod production;
 mod runtime_turn_scheduler;
-mod skill_context;
-mod skills;
 mod stage_kernel;
 mod stage_loop;
 mod stage_loop_memory;
@@ -271,12 +265,11 @@ pub(crate) use capability_host::RESULT_READ_CAPABILITY_ID_FOR_TEST;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use capability_host::SKILL_ACTIVATE_CAPABILITY_ID;
 
-pub use skills::{
+pub use ironclaw_loop_host::{
     RebornSkillActivation, RebornSkillActivationMode, RebornSkillActivationSource,
-    RebornSkillAsset, RebornSkillBundle, RebornSkillExecutionPlan, RebornSkillExecutionResult,
+    RebornSkillAsset, RebornSkillBundle, RebornSkillExecutionPlan,
 };
-
-use skills::skill_asset_error;
+pub use turns::RebornSkillExecutionResult;
 
 use ironclaw_operator::ResolvedRebornLlm;
 // Named only by `#[cfg(any(test, feature = "test-support"))]` accessors below,

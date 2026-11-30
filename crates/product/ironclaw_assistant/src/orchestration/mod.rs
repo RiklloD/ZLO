@@ -29,6 +29,7 @@ mod schedule_surface_tests;
 mod schedules;
 mod session_import;
 mod stitched;
+mod store_skill_files;
 mod surface;
 mod telemetry;
 mod tools;
@@ -47,6 +48,7 @@ pub use profiles::{
     profile_surface_resolver,
 };
 pub use runtime::{AgentLoopRuntime, IRONCLAW_RUNTIME_ID};
+pub use store_skill_files::StoreUserSkillFiles;
 pub use surface::OrchestratedProductSurface;
 pub use telemetry::OrchestratorTelemetrySink;
 pub use tools::orchestrator_capabilities;

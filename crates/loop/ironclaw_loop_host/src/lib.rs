@@ -151,6 +151,12 @@ pub use skill_activation::{
     SkillExecutionAdapterError, SkillExecutionPlan, SkillInjectionMode, StagedBundleFile,
     WorkspaceSkillBundleStager, skill_activation_capability,
 };
+pub use skill_activation::{
+    FilesystemSkillContext, FilesystemSkillContextInput, RebornSkillActivation,
+    RebornSkillActivationMode, RebornSkillActivationSource, RebornSkillAsset, RebornSkillBundle,
+    RebornSkillExecutionPlan, SkillSelectorEnvError, filesystem_skill_context,
+    skill_activation_selector_config, skill_selector_env,
+};
 pub use skill_bundle_context_source::SkillBundleContextSource;
 pub use skill_bundle_source::{
     SkillBundleDescriptor, SkillBundleId, SkillBundleProvenance, SkillBundleSource,
