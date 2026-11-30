@@ -39,6 +39,10 @@ pub trait BridgeToolProvider: Send + Sync {
     fn instructions(&self) -> Option<String> {
         None
     }
+    /// `tools/list` just answered a CLI session of `thread` with this
+    /// provider's tools: what the CLI's model and its approval prompts see
+    /// from now on in this turn.
+    fn listed(&self, _thread: &ironclaw_host_api::ids::ThreadId) {}
     fn handles(&self, name: &str) -> bool;
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
@@ -96,6 +100,9 @@ pub(crate) async fn handle_with_tools(
     if method == "tools/list"
         && let Some(tools) = answer["result"]["tools"].as_array_mut()
     {
+        for provider in &providers {
+            provider.listed(&grant.thread_id);
+        }
         let mut seen: std::collections::HashSet<String> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))
@@ -367,7 +374,11 @@ mod tests {
         bridge.add_tool_provider(first.clone());
         bridge.add_tool_provider(second.clone());
         let init = json!({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}});
-        assert!(call(init.clone()).await["result"].get("instructions").is_none());
+        assert!(
+            call(init.clone()).await["result"]
+                .get("instructions")
+                .is_none()
+        );
         *first.0.lock().unwrap() = true;
         *second.0.lock().unwrap() = true;
         assert_eq!(
@@ -382,7 +393,11 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(bridge.tool_providers().len(), 2, "history + one computer use");
+        assert_eq!(
+            bridge.tool_providers().len(),
+            2,
+            "history + one computer use"
+        );
     }
 
     /// A runtime whose threads never start.

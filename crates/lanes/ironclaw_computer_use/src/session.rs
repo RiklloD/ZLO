@@ -210,7 +210,6 @@ impl SessionStatus {
 
 #[derive(Default)]
 struct Flags {
-    stopped_at: Option<Instant>,
     last_used: Option<Instant>,
     last_activity_ms: Option<i64>,
     current_tool: Option<String>,
@@ -270,14 +269,11 @@ impl Session {
         self.flags.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn stopped(&self, config: &ComputerUseConfig) -> bool {
-        self.flags()
-            .stopped_at
-            .is_some_and(|at| at.elapsed() < config.stop_hold)
+    fn retired(&self) -> bool {
+        self.retired.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    fn status(&self, config: &ComputerUseConfig, taken_over: bool) -> SessionStatus {
-        let stopped = self.stopped(config);
+    fn status(&self, stopped: bool, taken_over: bool) -> SessionStatus {
         let flags = self.flags();
         let state = if stopped {
             SessionState::Stopped
@@ -418,9 +414,10 @@ pub struct ComputerUse {
     /// Threads whose session was retired by an engine switch: their next
     /// call is refused once with `EngineChanged`.
     switched: Mutex<std::collections::HashSet<ComputerUseSession>>,
-    /// Stop holds of retired sessions, handed to the thread's next session
-    /// so a switch never cuts a Stop short.
-    stop_holds: Mutex<HashMap<ComputerUseSession, Instant>>,
+    /// When Stop was pressed, per thread: the hold belongs to the thread,
+    /// not to an engine's session, so a switch never cuts it short. Written
+    /// under the sessions lock, with admission and retirement.
+    stops: Mutex<HashMap<ComputerUseSession, Instant>>,
     live: Arc<Live>,
     capture: Arc<Capture>,
     /// The validated, descriptor-held cursor directory, if any.
@@ -526,7 +523,7 @@ impl ComputerUse {
             attachment: RwLock::new(attachment),
             sessions: Mutex::new(HashMap::new()),
             switched: Mutex::new(std::collections::HashSet::new()),
-            stop_holds: Mutex::new(HashMap::new()),
+            stops: Mutex::new(HashMap::new()),
             live,
             capture,
             cursor_dir,
@@ -671,14 +668,6 @@ impl ComputerUse {
         session
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        if let Some(stopped_at) = session.flags().stopped_at
-            && stopped_at.elapsed() < self.config.stop_hold
-        {
-            self.stop_holds
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key.clone(), stopped_at);
-        }
         session.stop.send_modify(|epoch| *epoch += 1);
         self.live.ended(key);
         // Idle: its process goes now. Busy: the call in flight is aborted by
@@ -689,6 +678,18 @@ impl ComputerUse {
         if let Some(cursor_file) = &session.cursor_file {
             self.cursor_leftovers.remove_soon(&cursor_file.path());
         }
+    }
+
+    fn stops(&self) -> MutexGuard<'_, HashMap<ComputerUseSession, Instant>> {
+        self.stops.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Stop was pressed for `key` less than the hold time ago.
+    fn stopped(&self, key: &ComputerUseSession) -> bool {
+        let mut stops = self.stops();
+        let hold = self.config.stop_hold;
+        stops.retain(|_, at| at.elapsed() < hold);
+        stops.contains_key(key)
     }
 
     fn switched(&self) -> MutexGuard<'_, std::collections::HashSet<ComputerUseSession>> {
@@ -780,12 +781,6 @@ impl ComputerUse {
             .as_ref()
             .map(|dir| CursorFile::new(Arc::clone(dir), safe_file_name(key)));
         let session = Arc::new(Session::new(Arc::clone(engine), cursor_file));
-        let held = self
-            .stop_holds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(key);
-        session.flags().stopped_at = held;
         sessions.insert(key.clone(), Arc::clone(&session));
         Ok(session)
     }
@@ -931,7 +926,8 @@ impl ComputerUse {
             _ = stop.changed() => Err(ComputerUseError::Exited),
             result = self.run(&engine, reused, params, &env) => result,
         };
-        let stopped = session.stopped(&self.config);
+        let stopped = self.stopped(key);
+        let retired = session.retired();
         let (server, result) = match result {
             Ok((server, result)) => (Some(server), result),
             Err(error) => {
@@ -959,9 +955,7 @@ impl ComputerUse {
                     refused => refused,
                 }
             }
-            Err(_) if session.retired.load(std::sync::atomic::Ordering::SeqCst) => {
-                ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight)
-            }
+            Err(_) if retired => ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight),
             Err(_) if stopped => ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
             Err(ComputerUseError::Timeout) => ComputerUseOutcome::Refused(RefusalCode::Timeout),
             Err(ComputerUseError::Server { message }) => ComputerUseOutcome::Completed {
@@ -974,7 +968,9 @@ impl ComputerUse {
         if let Some(watch) = watch {
             watch.finish().await;
         }
-        if watching {
+        // A retired session's viewer entry is over: an aborted call must not
+        // reopen it, nor touch the entry of the session replacing it.
+        if watching && !session.retired() {
             let (status, ok) = match &outcome {
                 ComputerUseOutcome::Completed { is_error, .. } => {
                     if *is_error {
@@ -998,7 +994,7 @@ impl ComputerUse {
         tool: &str,
     ) -> Option<RefusalCode> {
         let quiet = session.engine.speaks_open_computer_use() && QUIET.contains(&tool);
-        if !quiet && session.stopped(&self.config) {
+        if !quiet && self.stopped(key) {
             return Some(RefusalCode::Cancelled);
         }
         self.taken_over(key).then_some(RefusalCode::HumanHasControl)
@@ -1077,7 +1073,11 @@ impl ComputerUse {
         let ocu = session.engine.speaks_open_computer_use();
         let mut flags = session.flags();
         flags.last_activity_ms = Some(now_ms());
-        if ocu && tool != "list_apps" && flags.target.absorb(&text, png.as_deref()) {
+        if ocu
+            && !session.retired()
+            && tool != "list_apps"
+            && flags.target.absorb(&text, png.as_deref())
+        {
             let target = flags.target.clone();
             drop(flags);
             self.learn_window(key, &target, png);
@@ -1162,18 +1162,37 @@ impl ComputerUse {
     }
 
     /// Stop: abort the call in flight, kill the process, refuse new actions
-    /// for the hold time. Take over is cleared; the user ended the session.
+    /// for the hold time (the thread's, whatever engine runs it). Take over is
+    /// cleared; the user ended the session.
     pub async fn stop(&self, key: &ComputerUseSession) -> SessionStatus {
         self.live.hand_back(&desk(key));
-        match self.existing(key) {
+        let session = {
+            let sessions = self.sessions();
+            self.stops().insert(key.clone(), Instant::now());
+            sessions.get(key).cloned()
+        };
+        match session {
             Some(session) => self.stop_session(key, &session).await,
-            None => SessionStatus::none(false),
+            None => self.status(key),
         }
     }
 
     /// The thread's Stop fired: end its session, whoever's run it was.
     pub async fn stop_thread(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
-        for (key, session) in self.matching(tenant_id, thread_id) {
+        let stopped: Vec<(ComputerUseSession, Arc<Session>)> = {
+            let sessions = self.sessions();
+            let matching: Vec<(ComputerUseSession, Arc<Session>)> = sessions
+                .iter()
+                .filter(|(key, _)| &key.tenant_id == tenant_id && &key.thread_id == thread_id)
+                .map(|(key, session)| (key.clone(), Arc::clone(session)))
+                .collect();
+            let mut stops = self.stops();
+            for (key, _) in &matching {
+                stops.insert(key.clone(), Instant::now());
+            }
+            matching
+        };
+        for (key, session) in stopped {
             self.stop_session(&key, &session).await;
         }
     }
@@ -1190,8 +1209,8 @@ impl ComputerUse {
             .collect()
     }
 
+    /// The process side of Stop (the hold is already recorded).
     async fn stop_session(&self, key: &ComputerUseSession, session: &Session) -> SessionStatus {
-        session.flags().stopped_at = Some(Instant::now());
         session.stop.send_modify(|epoch| *epoch += 1);
         // A call in flight owns the process and kills it itself.
         if let Ok(mut slot) = session.server.try_lock()
@@ -1200,7 +1219,7 @@ impl ComputerUse {
             server.shutdown().await;
             session.flags().process_running = false;
         }
-        session.status(&self.config, self.taken_over(key))
+        session.status(self.stopped(key), self.taken_over(key))
     }
 
     /// A turn on the thread ended: Open Computer Use's
@@ -1244,10 +1263,15 @@ impl ComputerUse {
 
     pub fn status(&self, key: &ComputerUseSession) -> SessionStatus {
         let taken_over = self.taken_over(key);
-        self.existing(key).map_or_else(
-            || SessionStatus::none(taken_over),
-            |session| session.status(&self.config, taken_over),
-        )
+        let stopped = self.stopped(key);
+        match self.existing(key) {
+            Some(session) => session.status(stopped, taken_over),
+            None if stopped => SessionStatus {
+                state: SessionState::Stopped,
+                ..SessionStatus::none(taken_over)
+            },
+            None => SessionStatus::none(taken_over),
+        }
     }
 
     /// Tie frame `seq` to the tool result that reported it.
@@ -1289,12 +1313,12 @@ impl ComputerUse {
     pub(crate) fn viewer_state(&self, desk: &Desk, viewer: Option<&str>) -> Value {
         // Read the sessions before the live view takes its own lock, so the
         // two locks are never held in opposite orders.
-        let stopped: std::collections::HashSet<ComputerUseSession> = self
-            .sessions()
-            .iter()
-            .filter(|(_, session)| session.stopped(&self.config))
-            .map(|(key, _)| key.clone())
-            .collect();
+        let stopped: std::collections::HashSet<ComputerUseSession> = {
+            let mut stops = self.stops();
+            let hold = self.config.stop_hold;
+            stops.retain(|_, at| at.elapsed() < hold);
+            stops.keys().cloned().collect()
+        };
         self.live
             .snapshot(desk, viewer, |key| stopped.contains(key))
     }

@@ -694,6 +694,36 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
     assert!(matches!(&outcome, ComputerUseOutcome::Completed { text, .. } if text.contains(GUIDE)));
     assert_eq!(starts(&log_b), 1);
     assert_eq!(starts(&log_a), 1, "the old engine is not started again");
+    // Stop belongs to the thread, not the engine's session: pressed now, it
+    // holds across the next switch and refuses the next engine's actions.
+    host.stop(&alice).await;
+    install_on_disk(
+        home.path(),
+        "first-r2-c",
+        "first",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&log_a.display().to_string()],
+    );
+    host.tools();
+    assert_eq!(
+        click(&host, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::EngineChanged)
+    );
+    assert_eq!(
+        click(&host, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled),
+        "the Stop hold survived the switch"
+    );
+    install_on_disk(
+        home.path(),
+        "second-r1-b",
+        "second",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&log_b.display().to_string()],
+    );
+    host.tools();
     // A thread that never used the old engine is not refused.
     assert!(matches!(
         click(&host, &key("bob")).await,
@@ -792,6 +822,18 @@ async fn a_call_in_flight_when_the_engine_is_replaced_is_aborted() {
             .contains("unknown")
     );
     assert_eq!(starts(&log_a), 1);
+    // The aborted call leaves the retired session's live view ended.
+    let state =
+        ComputerUseSessions::viewer_state(host.as_ref(), &alice.tenant_id, &alice.user_id, None);
+    let view = state["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["thread_id"] == "thread-cu")
+        .cloned()
+        .expect("the session is listed");
+    assert_eq!(view["ended"], true, "{view}");
+    assert_eq!(view["inflight"], 0, "{view}");
 }
 
 /// Stop's exception for reads is Open Computer Use's: a generic engine's

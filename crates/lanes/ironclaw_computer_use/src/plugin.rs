@@ -85,6 +85,8 @@ mod say {
         "Computer use is built into this ZLO and cannot be changed here.";
     pub(super) const TURNED_OFF: &str =
         "Computer use is turned off on this backend (COMPUTER_USE_ENABLED=false).";
+    pub(super) const REMOVED_ELSEWHERE: &str =
+        "Installed, but another ZLO backend on this computer removed computer use right after.";
     pub(super) const SUPERSEDED: &str = "Installed, but another ZLO backend on this computer switched engines right after; that one is in use now.";
     pub(super) const DOWNLOAD: &str =
         "Could not download the engine. Check the internet connection and try again.";
@@ -736,17 +738,13 @@ impl Job {
         host.refresh_from_disk();
         let attached = host.attached().and_then(|engine| engine.generation.clone());
         if attached.as_deref() != Some(generation.as_str()) {
-            let still_current = job
-                .paths()
-                .ok()
-                .and_then(Paths::current_generation)
-                .is_some_and(|current| current == generation);
-            // Committed, then replaced by another backend's switch; or it is
-            // current here but would not load.
-            return Err(if still_current {
-                say::BAD_PACKAGE
-            } else {
-                say::SUPERSEDED
+            let current = job.paths().ok().and_then(Paths::current_generation);
+            // Current here but would not load; or, committed, then removed or
+            // replaced by another backend.
+            return Err(match current {
+                Some(current) if current == generation => say::BAD_PACKAGE,
+                Some(_) => say::SUPERSEDED,
+                None => say::REMOVED_ELSEWHERE,
             });
         }
         // The engine replaced is no longer held here (unless a session still

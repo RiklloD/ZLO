@@ -16,7 +16,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ironclaw_cli_providers::bridge::CliBridge;
 use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
-use ironclaw_host_api::ids::InvocationId;
+use ironclaw_host_api::ids::{InvocationId, ThreadId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::computer_use::{
@@ -30,17 +30,35 @@ pub fn register_computer_use_bridge_tools<S: ComputerUseSessions + 'static>(
     bridge: &CliBridge,
     sessions: Arc<S>,
 ) {
-    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools { sessions }));
+    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools {
+        sessions,
+        listed: std::sync::Mutex::new(std::collections::HashMap::new()),
+    }));
 }
 
 struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
+    /// The engine each thread's CLI was last shown tools of. A call goes to
+    /// that engine, so one approved in the CLI before an engine switch is
+    /// refused (`engine_changed`) instead of running on the new engine.
+    listed: std::sync::Mutex<std::collections::HashMap<ThreadId, Option<String>>>,
 }
+
+/// Threads remembered at most; the oldest entries go first.
+const LISTED_THREADS: usize = 1024;
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
     /// The engine's tool behind an MCP name, when it is one of ours: its
     /// name and the engine offering it now (the CLI's approval hook runs at
     /// call time, so the call goes to the engine it was approved for).
+    fn listed_engines(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<ThreadId, Option<String>>> {
+        self.listed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn engine_tool(&self, name: &str) -> Option<(String, Option<String>)> {
         let tool = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX)?;
         self.sessions
@@ -79,6 +97,19 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         self.sessions.pointer()
     }
 
+    fn listed(&self, thread: &ThreadId) {
+        let engine = self
+            .sessions
+            .tools()
+            .first()
+            .and_then(|spec| spec.engine.clone());
+        let mut listed = self.listed_engines();
+        if listed.len() >= LISTED_THREADS && !listed.contains_key(thread) {
+            listed.clear();
+        }
+        listed.insert(thread.clone(), engine);
+    }
+
     fn tools(&self) -> Vec<Value> {
         self.sessions
             .tools()
@@ -98,9 +129,16 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     }
 
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
-        let Some((tool, engine)) = self.engine_tool(name) else {
+        let Some((tool, offered)) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
+        // The engine this thread's CLI was shown (and approved the call
+        // for); the one offering the tool now only when none was recorded.
+        let engine = self
+            .listed_engines()
+            .get(&thread.thread_id)
+            .cloned()
+            .unwrap_or(offered);
         if !arguments.is_object() {
             return text_result("computer-use arguments must be an object".into(), true);
         }
@@ -159,7 +197,7 @@ mod tests {
     /// screenshot number, and keeps bound frames like the session does.
     #[derive(Default)]
     struct RecordingSessions {
-        tools: Vec<ComputerUseToolSpec>,
+        tools: Mutex<Vec<ComputerUseToolSpec>>,
         calls: Mutex<Vec<RecordedCall>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
     }
@@ -167,10 +205,11 @@ mod tests {
     #[async_trait]
     impl ComputerUseSessions for RecordingSessions {
         fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
-            self.tools.clone().into()
+            self.tools.lock().unwrap().clone().into()
         }
         fn pointer(&self) -> Option<String> {
-            (!self.tools.is_empty()).then(|| "Start with computer_use_get_app_state.".to_string())
+            (!self.tools.lock().unwrap().is_empty())
+                .then(|| "Start with computer_use_get_app_state.".to_string())
         }
         async fn call_tool(
             &self,
@@ -272,7 +311,7 @@ mod tests {
             .await
             .unwrap();
         let sessions = Arc::new(RecordingSessions {
-            tools: vec![spec("get_app_state"), spec("click")],
+            tools: Mutex::new(vec![spec("get_app_state"), spec("click")]),
             ..RecordingSessions::default()
         });
         let bridge = CliBridge::new(Duration::from_secs(10));
@@ -355,5 +394,29 @@ mod tests {
         .await;
         assert_ne!(unknown["result"]["isError"], false);
         assert_eq!(sessions.calls.lock().unwrap().len(), 2);
+
+        // The engine is switched after this CLI was shown its tools (and
+        // approved a call): the call still names the engine it was shown, so
+        // the lane refuses it rather than running it on the new engine.
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.engine = Some("eng-b".into());
+        }
+        send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[2].1.as_deref(),
+            Some("eng-a"),
+            "the engine this CLI was shown, not the one attached now"
+        );
+        // Its next turn lists again and is shown the new engine.
+        send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+        send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[3].1.as_deref(),
+            Some("eng-b")
+        );
     }
 }
