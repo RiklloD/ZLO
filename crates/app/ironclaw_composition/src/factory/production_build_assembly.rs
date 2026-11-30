@@ -446,7 +446,7 @@ pub(super) struct RebornProductionBuildContext {
     pub(super) resolved_memory: crate::ResolvedMemoryProvider,
     /// The configured embedding provider (`[embeddings]`); its key store is
     /// bound once the secret store exists.
-    pub(super) embeddings: Option<crate::embeddings::EmbeddingAssembly>,
+    pub(super) embeddings: Option<ironclaw_operator::embeddings::EmbeddingAssembly>,
     pub(super) scheduler_wake_wiring: ironclaw_turn_runner::runtime::SchedulerWakeWiring,
     pub(super) account_setup_descriptors: Vec<ExtensionAccountSetupDescriptor>,
     pub(super) nearai_mcp_bootstrap_config:

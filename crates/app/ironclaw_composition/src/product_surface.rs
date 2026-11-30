@@ -393,19 +393,6 @@ pub(crate) fn build_product_surface_with_channel_connection(
     let surface: Arc<dyn ProductSurface> = Arc::new(
         ironclaw_assistant::usage::UsageProductSurface::new(surface, Arc::new(usage)),
     );
-    // Memory page (local + Supermemory), Settings → Keys, CLI memory tools, hooks.
-    let parts = runtime.memory_page.clone();
-    let surface = ironclaw_assistant::memory_page::wrap(
-        surface,
-        parts.documents,
-        parts.supermemory,
-        runtime.orchestrator.clone(),
-        secrets,
-        runtime.cli_bridge.as_deref(),
-    );
-    let surface: Arc<dyn ProductSurface> = Arc::new(
-        ironclaw_assistant::hooks_page::HooksPageSurface::new(surface, parts.hooks),
-    );
     // Plugin UI slots: listed from the live active set, rendered through the
     // product-origin capability path.
     let surface: Arc<dyn ProductSurface> =
@@ -430,6 +417,12 @@ pub(crate) fn build_product_surface_with_channel_connection(
         &crate::modules::SurfaceDecorationContext {
             thread_scope: &runtime.thread_scope,
             actor_user_id: &runtime.actor_user_id,
+            memory: Some(crate::modules::MemorySurfaceInputs {
+                parts: &runtime.memory_page,
+                profiles: runtime.orchestrator.clone(),
+                secrets,
+                cli_bridge: runtime.cli_bridge.as_deref(),
+            }),
         },
         Arc::new(
             ironclaw_assistant::extension_settings_page::ExtensionSettingsSurface::new(

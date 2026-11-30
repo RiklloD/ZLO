@@ -31,8 +31,7 @@ pub use llm_admin::openai_compat_serve::build_openai_compat_route_mount;
 pub use embeddings::openai_compat_embeddings_port;
 pub use memory_binding::{memory_binding_diagnostics, resolve_memory_binding_policy};
 pub use memory_provider_factory::{
-    Mem0ConnectionConfig, MemoryLifecycleConsumers, MemoryProviderDeps, ResolvedMemoryProvider,
-    memory_lifecycle_consumers, resolve_memory_provider,
+    Mem0ConnectionConfig, MemoryProviderDeps, ResolvedMemoryProvider, resolve_memory_provider,
 };
 pub use operator_secret_store::RuntimeOperatorSecretValueStore;
 pub use sandbox::{build_local_docker_user_sandbox_binding, build_railway_user_sandbox_binding};

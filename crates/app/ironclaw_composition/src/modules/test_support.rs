@@ -66,6 +66,7 @@ impl TestModuleHarness {
         SurfaceDecorationContext {
             thread_scope: &self.thread_scope,
             actor_user_id: &self.actor_user_id,
+            memory: None,
         }
     }
 

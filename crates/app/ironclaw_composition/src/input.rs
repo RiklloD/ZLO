@@ -249,7 +249,7 @@ pub struct RebornHostBindings {
     /// The deployment's embedding provider, from the `[embeddings]` config
     /// section. `None` — the default — means no provider: `/v1/embeddings`
     /// stays fail-closed and memory search stays full-text only.
-    pub(crate) embeddings: Option<crate::embeddings::EmbeddingAssembly>,
+    pub(crate) embeddings: Option<ironclaw_operator::embeddings::EmbeddingAssembly>,
 }
 
 /// One channel extension's binary-assembled vendor binding

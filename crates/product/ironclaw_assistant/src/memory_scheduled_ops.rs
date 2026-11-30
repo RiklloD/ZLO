@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ironclaw_extension_contracts::memory::{
-    MIN_SCHEDULED_OP_INTERVAL_TURNS, MemoryScheduledOp, MemoryScheduledOpKind,
+    MIN_SCHEDULED_OP_INTERVAL_TURNS, MemoryDescriptor, MemoryScheduledOp, MemoryScheduledOpKind,
     MemoryScheduledTrigger,
 };
 use ironclaw_hooks::dispatch::{HookDispatcher, HookDispatcherBuilder};
@@ -441,6 +441,116 @@ pub fn after_turn_scheduled_op_dispatcher_factory(
     }))
 }
 
+/// The bound provider's after-turn upkeep, armed for this deployment: the
+/// declared op, its resolved prompt, and the operator's cadence override.
+#[derive(Debug, Clone)]
+pub struct ArmedAfterTurnOp {
+    declared: MemoryScheduledOp,
+    prompt: String,
+    interval_override: Option<NonZeroU32>,
+}
+
+impl ArmedAfterTurnOp {
+    /// Decide whether the bound provider's after-turn upkeep runs here.
+    ///
+    /// The provider's DECLARATION arms it — validated shape, resolved prompt,
+    /// recommended cadence — and `[memory].curation_interval_turns`
+    /// (`interval_turns`) ENABLES it (owner decision, 2026-08-22: background
+    /// model spend stays opt-in). `Ok(None)`: nothing runs — no provider is
+    /// resolved, nothing is declared, or the operator did not opt in. `Err`:
+    /// config set while the bound provider declares nothing (see
+    /// [`scheduled_after_turn_interval_override`]), or a declared op whose
+    /// prompt asset did not resolve.
+    pub fn resolve(
+        lifecycle: &MemoryDescriptor,
+        prompts: &[(MemoryScheduledTrigger, String)],
+        provider_resolved: bool,
+        interval_turns: Option<NonZeroU32>,
+        bound_provider: &str,
+    ) -> Result<Option<Self>, String> {
+        let interval_override =
+            scheduled_after_turn_interval_override(interval_turns, lifecycle, bound_provider)?;
+        // Opt-in: an armed declaration with no configured interval stays
+        // dormant. The declared `interval_turns` is the provider's RECOMMENDED
+        // cadence for the config key, not an activation.
+        let Some(declared) = lifecycle
+            .scheduled_op(MemoryScheduledTrigger::AfterTurn)
+            .filter(|_| provider_resolved && interval_override.is_some())
+        else {
+            return Ok(None);
+        };
+        // The prompt was resolved fail-closed at bundle construction, so a
+        // declared op always has one here; its absence is the configuration
+        // error it would be, not a pass with no instruction.
+        let prompt = prompts
+            .iter()
+            .find(|(trigger, _)| *trigger == declared.trigger)
+            .map(|(_, prompt)| prompt.clone())
+            .ok_or_else(|| {
+                "the bound memory provider declares an after_turn scheduled op whose \
+                 prompt asset did not resolve"
+                    .to_string()
+            })?;
+        Ok(Some(Self {
+            declared: declared.clone(),
+            prompt,
+            interval_override,
+        }))
+    }
+
+    /// The per-run dispatcher factory over `submitter`. Fail closed: the bound
+    /// provider declared this work, so a hook that cannot install is a startup
+    /// error, never a deployment that believes memory is being tidied while
+    /// nothing runs.
+    pub fn dispatcher_factory(
+        &self,
+        submitter: Arc<dyn CurationPassSubmitter>,
+    ) -> Result<AfterTurnDispatcherFactory, String> {
+        after_turn_scheduled_op_dispatcher_factory(
+            submitter,
+            &self.declared,
+            &self.prompt,
+            self.interval_override,
+        )
+    }
+}
+
+/// The after-turn cadence a deployment actually runs the bound provider's
+/// declared upkeep at, or an operator-facing reason there is nothing to run.
+///
+/// The DECLARATION decides whether scheduled upkeep can happen at all: a
+/// provider that declares an `after_turn` op gets one, a provider that declares
+/// none gets nothing. `Ok(None)` means no interval is configured; `Ok(Some)` is
+/// the operator's cadence.
+///
+/// `Err` is the one dishonest combination: an operator configured an interval
+/// while the bound provider schedules nothing. Silently ignoring it would leave
+/// a deployment believing memory is being tidied while nothing ever runs, so
+/// the build fails naming `bound_provider` (the binding's operator label). A provider only schedules the
+/// upkeep it can actually perform; one that declares a pass whose writes its
+/// own backend rejects is a provider lying in its own manifest.
+pub fn scheduled_after_turn_interval_override(
+    interval_turns: Option<NonZeroU32>,
+    lifecycle: &MemoryDescriptor,
+    bound_provider: &str,
+) -> Result<Option<NonZeroU32>, String> {
+    if lifecycle
+        .scheduled_op(MemoryScheduledTrigger::AfterTurn)
+        .is_some()
+    {
+        return Ok(interval_turns);
+    }
+    if interval_turns.is_none() {
+        return Ok(None);
+    }
+    Err(format!(
+        "[memory].curation_interval_turns is set, but the bound memory provider ({bound_provider}) \
+         declares no after_turn scheduled op, so there is no upkeep to run at that interval. \
+         Bind a memory provider that declares one, or remove \
+         [memory].curation_interval_turns."
+    ))
+}
+
 #[async_trait]
 impl PrivilegedAfterTurnHook for MemoryScheduledOpRunner {
     async fn on_turn(&self, ctx: &AfterTurnHookContext) {
@@ -497,7 +607,6 @@ impl PrivilegedAfterTurnHook for MemoryScheduledOpRunner {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use ironclaw_extension_contracts::memory::MemoryDescriptor;
     use ironclaw_host_api::turn::TurnRunId;
 
     use super::*;
@@ -987,5 +1096,92 @@ pass = {{ prompt = "prompts/memory_curation.md", tools = [{tool_list}], max_mode
             !Arc::ptr_eq(&dispatchers(), &dispatchers()),
             "a shared dispatcher would let one run's poison disable upkeep until restart"
         );
+    }
+
+    /// A descriptor declaring one after-turn pass, parsed the way a manifest
+    /// carries it so the fixture cannot drift from what the parser accepts.
+    fn after_turn_pass_descriptor() -> MemoryDescriptor {
+        toml::from_str(
+            r#"
+lifecycle = ["read_long_term"]
+
+[[scheduled_ops]]
+trigger = "after_turn"
+interval_turns = 10
+pass = { prompt = "prompts/memory_curation.md", tools = ["ironclaw.memory.read"], max_model_calls = 10 }
+"#,
+        )
+        .expect("the declaration parses")
+    }
+
+    const NATIVE: &str = "the host-bundled native memory provider";
+
+    /// The DECLARATION decides whether upkeep runs; config only re-times it.
+    /// A provider that declares an op needs no operator opt-in, and an
+    /// operator who set an interval gets that interval instead of the
+    /// declared one.
+    #[test]
+    fn a_declared_op_runs_at_its_own_cadence_unless_config_overrides_it() {
+        let declaring = after_turn_pass_descriptor();
+        assert_eq!(
+            scheduled_after_turn_interval_override(None, &declaring, NATIVE),
+            Ok(None),
+            "no interval configured: the armed declaration stays dormant (opt-in)"
+        );
+        assert_eq!(
+            scheduled_after_turn_interval_override(Some(interval(4)), &declaring, NATIVE),
+            Ok(Some(interval(4))),
+            "a configured interval overrides the declared one"
+        );
+    }
+
+    /// Fail closed, loudly. An operator who configured a cadence for upkeep the
+    /// bound provider does not declare gets a startup error naming the provider
+    /// — not a quiet deployment that believes memory is being tidied while
+    /// nothing is scheduled at all. No interval against a provider that
+    /// declares nothing is silence, not an error: nobody asked for anything.
+    #[test]
+    fn a_configured_interval_without_a_declared_op_fails_the_build() {
+        let silent = MemoryDescriptor::default();
+        for provider in ["some-provider", "memory is disabled", NATIVE] {
+            let error =
+                scheduled_after_turn_interval_override(Some(interval(10)), &silent, provider)
+                    .expect_err("a provider declaring nothing must not accept an interval");
+            assert!(error.contains("curation_interval_turns"), "{error}");
+            assert!(
+                error.contains(provider),
+                "must name the bound provider: {error}"
+            );
+            assert_eq!(
+                scheduled_after_turn_interval_override(None, &silent, provider),
+                Ok(None)
+            );
+        }
+    }
+
+    /// The armed op carries the declaration and its resolved prompt only when
+    /// a provider is resolved AND the operator opted in; a declared op whose
+    /// prompt did not resolve is a startup error, not a pass with no prompt.
+    #[test]
+    fn an_after_turn_op_is_armed_only_when_resolved_and_opted_in() {
+        let declaring = after_turn_pass_descriptor();
+        let prompts = vec![(MemoryScheduledTrigger::AfterTurn, PASS_PROMPT.to_string())];
+        let native = NATIVE;
+        let armed =
+            ArmedAfterTurnOp::resolve(&declaring, &prompts, true, Some(interval(4)), native)
+                .expect("resolves")
+                .expect("armed");
+        assert_eq!(armed.prompt, PASS_PROMPT);
+        assert_eq!(armed.interval_override, Some(interval(4)));
+        for (resolved, configured) in [(false, Some(interval(4))), (true, None)] {
+            assert!(
+                ArmedAfterTurnOp::resolve(&declaring, &prompts, resolved, configured, native)
+                    .expect("resolves")
+                    .is_none()
+            );
+        }
+        let error = ArmedAfterTurnOp::resolve(&declaring, &[], true, Some(interval(4)), native)
+            .expect_err("a missing prompt fails the build");
+        assert!(error.contains("prompt asset"), "{error}");
     }
 }

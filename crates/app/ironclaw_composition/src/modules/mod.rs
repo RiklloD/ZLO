@@ -16,22 +16,25 @@ use crate::runtime::RebornRuntimeError;
     not(test),
     expect(
         dead_code,
-        reason = "read by runtime modules; this build ships none yet"
+        reason = "stage contexts carry borrows no shipped module reads yet"
     )
 )]
 mod context;
+mod memory;
 #[cfg(test)]
 mod tests;
 // `cfg(test)`, not `test-support`: the harness has no in-crate non-test caller.
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext};
+pub(crate) use context::{
+    MemorySurfaceInputs, RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext,
+};
 
 /// The runtime modules this build assembles, in boot order. Vertical modules
 /// join this list as they migrate out of the assembly stages.
 pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
-    Vec::new()
+    vec![Box::new(memory::MemoryModule)]
 }
 
 /// One vertical slice of the runtime, plugged into the boot stages.

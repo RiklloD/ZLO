@@ -4,9 +4,9 @@
 /// the group's single planned runtime in `into_group`
 /// (`tests/support/reborn/group.rs`, E-PROFILE seam).
 ///
-/// Reuses the production `MemoryBackedUserProfileSourceAdapter` (the single
-/// orphan-rule wrapper around `MemoryBackedUserProfileSource`) so the test path
-/// never drifts from production wiring (runtime.rs ~line 3167). When `filesystem`
+/// Uses the production `MemoryBackedUserProfileSource` (which implements the
+/// loop-host trait in `ironclaw_loop_host::memory_consumers`) so the test path
+/// never drifts from production wiring. When `filesystem`
 /// is `Some`, profile reads flow through the native memory service over that
 /// raw standalone memory filesystem; `None` (non-HostRuntime backends) falls back
 /// to `EmptyUserProfileSource`.
@@ -16,9 +16,7 @@ pub fn build_user_profile_source_for_test(
 ) -> std::sync::Arc<dyn ironclaw_loop_host::HostUserProfileSource> {
     match filesystem {
         Some(fs) => std::sync::Arc::new(
-            crate::memory_provider_factory::MemoryBackedUserProfileSourceAdapter(
-                ironclaw_host_runtime::MemoryBackedUserProfileSource::from_filesystem(fs),
-            ),
+            ironclaw_host_runtime::MemoryBackedUserProfileSource::from_filesystem(fs),
         ),
         None => std::sync::Arc::new(ironclaw_loop_host::EmptyUserProfileSource),
     }

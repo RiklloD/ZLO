@@ -31,7 +31,7 @@ pub(super) struct LoopParts {
     pub(super) after_turn_hook_wiring: Option<ironclaw_turn_runner::runtime::AfterTurnHookWiring>,
     pub(super) communication_context_provider:
         Option<Arc<dyn ironclaw_loop_contracts::CommunicationContextProvider>>,
-    pub(super) memory: crate::memory_provider_factory::MemoryLifecycleConsumers,
+    pub(super) memory: ironclaw_loop_host::memory_consumers::MemoryLifecycleConsumers,
     pub(super) scheduler_wake_wiring: Option<ironclaw_turn_runner::runtime::SchedulerWakeWiring>,
 }
 

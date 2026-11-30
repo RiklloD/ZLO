@@ -69,6 +69,25 @@ pub enum EmbeddingError {
 }
 
 impl EmbeddingError {
+    /// Whether a retry of the same request may succeed: the provider throttled
+    /// it, failed server-side (HTTP 5xx), or the transport broke. Credential,
+    /// configuration, request and response-shape failures are permanent.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::RateLimited { .. } | Self::Transport { .. } => true,
+            Self::Http { status } => *status >= 500,
+            _ => false,
+        }
+    }
+
+    /// The provider's requested back-off, when it sent one.
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::RateLimited { retry_after } => *retry_after,
+            _ => None,
+        }
+    }
+
     fn invalid_request(reason: impl Into<String>) -> Self {
         Self::InvalidRequest {
             reason: reason.into(),
@@ -469,6 +488,34 @@ mod tests {
             model: model.to_string(),
             dimension: None,
             base_url: None,
+        }
+    }
+
+    #[test]
+    fn only_throttling_server_and_transport_failures_are_transient() {
+        let wait = Duration::from_secs(3);
+        let throttled = EmbeddingError::RateLimited {
+            retry_after: Some(wait),
+        };
+        assert!(throttled.is_transient());
+        assert_eq!(throttled.retry_after(), Some(wait));
+        assert!(EmbeddingError::Http { status: 503 }.is_transient());
+        assert!(
+            EmbeddingError::Transport {
+                reason: "reset".to_string()
+            }
+            .is_transient()
+        );
+        for permanent in [
+            EmbeddingError::Http { status: 404 },
+            EmbeddingError::Unauthorized { status: 401 },
+            EmbeddingError::invalid_response("shape"),
+            EmbeddingError::CredentialUnavailable {
+                reason: "store".to_string(),
+            },
+        ] {
+            assert!(!permanent.is_transient(), "{permanent}");
+            assert_eq!(permanent.retry_after(), None);
         }
     }
 

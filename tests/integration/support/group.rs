@@ -987,7 +987,7 @@ pub struct RebornIntegrationGroupBuilder {
     /// declares. When set, `into_group` derives the three memory consumers
     /// (prompt-context service, after-turn writer, profile source) through
     /// the PRODUCTION decision helper
-    /// (`ironclaw_composition::memory_lifecycle_consumers`), so the
+    /// (`ironclaw_loop_host::memory_consumers::memory_lifecycle_consumers`), so the
     /// integration tier drives the same lifecycle gating runtime assembly
     /// wires. Default `None` (no memory consumers, today's behavior).
     bound_memory: Option<(
@@ -1394,7 +1394,10 @@ impl RebornIntegrationGroupBuilder {
         // decision helper so an undeclared lifecycle hook is never wired here
         // either — the same gate `build_reborn_runtime` applies.
         let memory_consumers = self.bound_memory.as_ref().map(|(provider, lifecycle)| {
-            ironclaw_composition::memory_lifecycle_consumers(Some(Arc::clone(provider)), lifecycle)
+            ironclaw_loop_host::memory_consumers::memory_lifecycle_consumers(
+                Some(Arc::clone(provider)),
+                lifecycle,
+            )
         });
         // E-PROFILE / E-MEMORY: resolve ONE effective profile source and wire
         // the SAME `Arc` into the runtime parts and `GroupSharedStorage` (so

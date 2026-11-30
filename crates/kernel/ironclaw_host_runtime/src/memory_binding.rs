@@ -95,6 +95,17 @@ pub enum MemoryProviderBinding {
     ThirdParty { extension_id: ExtensionId },
 }
 
+impl MemoryProviderBinding {
+    /// Operator-facing name of the bound provider, for startup diagnostics.
+    pub fn operator_label(&self) -> String {
+        match self {
+            Self::Native => "the host-bundled native memory provider".to_string(),
+            Self::ThirdParty { extension_id } => extension_id.as_str().to_string(),
+            Self::Disabled => "memory is disabled".to_string(),
+        }
+    }
+}
+
 /// One admin override authorizing an otherwise-rejected production binding,
 /// scoped to `(extension_id, deployment_profile)`.
 #[derive(Debug, Clone)]
@@ -285,6 +296,24 @@ fn resolve_third_party(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn operator_label_names_the_bound_provider() {
+        let third_party = MemoryProviderBinding::ThirdParty {
+            extension_id: ExtensionId::new("acme.honcho").expect("valid extension id"),
+        };
+        assert_eq!(third_party.operator_label(), "acme.honcho");
+        assert!(
+            MemoryProviderBinding::Native
+                .operator_label()
+                .contains("native")
+        );
+        assert!(
+            MemoryProviderBinding::Disabled
+                .operator_label()
+                .contains("disabled")
+        );
+    }
 
     const MEM0: &str = "mem0";
 
