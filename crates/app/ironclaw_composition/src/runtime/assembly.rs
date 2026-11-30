@@ -1188,7 +1188,7 @@ pub(super) async fn assemble_runtime(
             )) as Arc<dyn ironclaw_loop_host::LoopAttachmentReadPort>
         }),
         tool_image_port: computer_use.clone().map(|computer_use| {
-            Arc::new(computer_use_images::ComputerUseToolImages(computer_use))
+            Arc::new(ironclaw_loop_host::ComputerUseToolImages::new(computer_use))
                 as Arc<dyn ironclaw_loop_host::LoopToolImagePort>
         }),
         prompt_diagnostic_sink: Some(prompt_diagnostic_sink),

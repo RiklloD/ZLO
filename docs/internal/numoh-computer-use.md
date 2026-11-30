@@ -72,7 +72,7 @@ A side-by-side with Hermes on the same Outlook prompt showed three differences:
 
 | | Hermes | Numoh then | Fix |
 |---|---|---|---|
-| Screenshot placement | Inside each tool result | One frame as a separate message after the last result. The model said "no image came back to me" while reading it | Each result carries its own screenshot, the newest 3 stay in context (`MODEL_FRAMES` in `session.rs`, `runtime/computer_use_images.rs`) |
+| Screenshot placement | Inside each tool result | One frame as a separate message after the last result. The model said "no image came back to me" while reading it | Each result carries its own screenshot, the newest 3 stay in context (`MODEL_FRAMES` in `session.rs`, `ironclaw_loop_host/src/computer_use_images.rs`) |
 | First step | Calls the tools directly | Called `tool_search` first | `prompts/tool_names.md` says the tools are loaded, and `prompt.rs` strips the engine's "use tool_search" sentence |
 | Approvals | None per call | Every click, key and read waited for the user | One approval per task (`approved_turns` in `ironclaw_assistant/src/computer_use.rs`) |
 

@@ -18,7 +18,7 @@ pub use llm_admin::{
 };
 pub use metrics::{
     MetricsApprovalRequestStore, MetricsDurableEventLog, MetricsLlmProvider, OperatorMetrics,
-    TurnRunOutcome, operator_metrics,
+    TurnRunMetrics, TurnRunOutcome, operator_metrics,
 };
 pub use operator_logs::{OperatorLogLayer, capture_tracing_log, operator_log_buffer};
 pub use operator_service_lifecycle::OperatorServiceLifecycle;

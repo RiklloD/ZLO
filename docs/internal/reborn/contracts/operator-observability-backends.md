@@ -145,7 +145,7 @@ with the process-wide registry and the integration harness calls with its own.
 
 | Family | Labels | Folded from |
 |---|---|---|
-| `ironclaw_turn_runs_total` | `outcome` = completed / failed / cancelled | committed `TurnLifecycleEvent` terminals, via composition's `OperatorMetricsTurnEventSink` in the runtime's turn-event fan-out (`ironclaw_operator` may not name `ironclaw_turns`) |
+| `ironclaw_turn_runs_total` | `outcome` = completed / failed / cancelled | committed `TurnLifecycleEvent` terminals, via composition's `OperatorMetricsTurnEventSink` (a thin mapping onto `ironclaw_operator::TurnRunMetrics`, which owns run-start bookkeeping) in the runtime's turn-event fan-out (`ironclaw_operator` may not name `ironclaw_turns`) |
 | `ironclaw_turn_run_duration_seconds` (histogram) | `outcome` | `occurred_at` of the run's first observed lifecycle transition (normally `Submitted`) to its terminal — wall clock, gate waits included; at most 10 000 open runs are tracked and the oldest remembered start is evicted past that (a run whose start was evicted, or never observed, counts without a duration sample) |
 | `ironclaw_model_calls_total`, `ironclaw_model_call_duration_seconds` | `outcome` | `ModelCompleted` / `ModelFailed` runtime events **durably committed** to the event log, observed by `MetricsDurableEventLog` beneath the write-behind `CoalescingEventSink`'s drain. Events that sink drops while its bounded queue is full (its `try_emit` still answers `Ok`) and rows the backend rejects are not counted; events lost in a crash before the drain flushes are not counted either |
 | `ironclaw_capability_invocations_total` | `capability_id`, `outcome` | `CapabilityActivitySucceeded` / `CapabilityActivityFailed` runtime events, committed as above |

@@ -4,15 +4,21 @@
 
 use std::sync::Arc;
 
+use crate::{HostManagedModelImagePart, LoopToolImagePort};
 use base64::Engine as _;
 use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_host_api::resource::ResourceScope;
-use ironclaw_loop_host::{HostManagedModelImagePart, LoopToolImagePort};
 use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_CAPABILITY_PREFIX, ComputerUseSession,
 };
 
-pub(crate) struct ComputerUseToolImages(pub(crate) Arc<ironclaw_computer_use::ComputerUse>);
+pub struct ComputerUseToolImages(Arc<ironclaw_computer_use::ComputerUse>);
+
+impl ComputerUseToolImages {
+    pub fn new(computer_use: Arc<ironclaw_computer_use::ComputerUse>) -> Self {
+        Self(computer_use)
+    }
+}
 
 #[async_trait::async_trait]
 impl LoopToolImagePort for ComputerUseToolImages {

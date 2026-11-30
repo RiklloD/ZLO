@@ -35,6 +35,11 @@ tracing = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 ironclaw_capabilities = { path = "../../kernel/ironclaw_capabilities", version = "0.1.0" }
 ironclaw_common = { path = "../../contracts/ironclaw_common", version = "0.4.2" }
+# The computer-use tool image port (`src/computer_use_images.rs`): reads the
+# lane's newest screenshot frame for a `computer_use.*` result and hands it to
+# the vision model as an image part. Session vocabulary from product contracts.
+ironclaw_computer_use = { path = "../../lanes/ironclaw_computer_use", version = "0.1.0" }
+ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", version = "0.1.0" }
 # The model gateway calls `LlmProvider` directly (WS3 runner sheds, PROPOSAL
 # §6.7.2 "gains: runner's model-gateway adapter"). `default-features = false`
 # keeps the provider cone out of the default build, matching every other
