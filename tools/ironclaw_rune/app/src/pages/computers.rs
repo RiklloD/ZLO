@@ -4,7 +4,7 @@
 //! and for the computer in use its pairing codes and paired devices.
 //! Behaviour lives in `remote::pairing`; this file only draws.
 
-use rune::{Cx, El, col, row, text};
+use rune::{Cx, El, col, el, row, text};
 use rune_kit::Kit;
 
 use super::common::controls::{input, muted, press_button, styled};
@@ -810,7 +810,34 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     {
         card = card.child(styled(updates::ENABLE_HINT, MONO_XS, p.text_muted).wrap());
     }
-    rows_card(p, [card])
+    // Each computer's state with its name, so a check shows its result
+    // here (Computers shows the same line under each computer's row).
+    let mut machines: Vec<(String, String)> = Vec::new();
+    if !s.remote.app_only {
+        machines.push((THIS_MAC.to_string(), "This Mac".into()));
+    }
+    machines.extend(
+        remote::saved(s)
+            .iter()
+            .map(|env| (env.environment_id.clone(), env.label.clone())),
+    );
+    let mut rows = vec![card];
+    for (key, name) in machines {
+        if let Some(line) = update_line(s, k, &key) {
+            rows.push(
+                row()
+                    .key(format!("updates-machine-{key}"))
+                    .w_full()
+                    .gap(12.)
+                    .pl(16.)
+                    .py(12.)
+                    .center_y()
+                    .child(styled(&name, sm_medium(), p.text).w(140.))
+                    .child(el().grow(1.).min_w(0.).child(line.px(0.).pr(16.).pb(0.))),
+            );
+        }
+    }
+    rows_card(p, rows)
 }
 
 /// One computer's update state, under its row.

@@ -4,7 +4,7 @@
 //! repositories; here the person's whole history comes in unless they
 //! narrow it). "Import N projects" limits the session import to the picked
 //! folders and runs it; "Do not import projects" limits it to none (with
-//! nothing listed it saves nothing: a CLI found later still imports). Settings → General → Import terminal
+//! nothing listed it saves nothing: a CLI found later still imports). Settings → Threads → Import terminal
 //! sessions shows the limit and imports every folder again
 //! (`pages/settings/session_import.rs`).
 

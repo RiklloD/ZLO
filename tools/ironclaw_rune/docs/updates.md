@@ -74,7 +74,7 @@ When nothing is waiting, the same button checks for updates. Settings → Comput
 
 ## Update all machines from ZLO
 
-**Settings → Computers → Updates**:
+**Settings → General → Updates** (Settings → Computers shows the same state under each computer):
 
 - **Check for updates** asks every saved computer to fetch right now, instead of waiting for its next check. Each row shows **up to date**, **N commits behind**, or **Updates are off**.
 - **Update all machines** updates the other computers in parallel, then This Mac last, because its update reinstalls and reopens ZLO. Each row shows **updating…** with the current step, then **updated** or **failed:** with the reason. The sidebar's update button does the same for the computers that are behind, after its confirm dialog.
