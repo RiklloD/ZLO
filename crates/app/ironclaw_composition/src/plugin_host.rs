@@ -13,7 +13,7 @@ use ironclaw_assistant::orchestration::{
 use ironclaw_extension_host::capability_surface::ExtensionCapabilitySurfaceSource;
 use ironclaw_extension_registry::{ExtensionRegistry, SharedExtensionRegistry};
 use ironclaw_host_api::{
-    capability::{CapabilitySet, EffectKind, OriginGatePolicy},
+    capability::CapabilitySet,
     ids::{CapabilityId, CorrelationId, ExtensionId, InvocationId, UserId},
     invocation::InvocationOrigin,
     mount::MountView,
@@ -26,23 +26,20 @@ use ironclaw_host_runtime::{HostRuntime, RuntimeCapabilityOutcome};
 /// The principal a CLI agent's plugin calls are granted to.
 const CLI_AGENT_EXTENSION_ID: &str = "zlo_cli_agent";
 
-/// Effects the approval hard floor gates on every call. A CLI agent's call
-/// was approved at the CLI's own gate, so such a tool would ask twice; it
-/// runs only in an IronClaw agent thread.
-const HARD_FLOOR_EFFECTS: [EffectKind; 3] = [
-    EffectKind::Financial,
-    EffectKind::ModifyApproval,
-    EffectKind::ModifyBudget,
-];
-
 /// Group `capabilities` into plugins with the registry's descriptors and
-/// package names; ids the registry does not hold (builtins) are skipped.
+/// package names, keeping the tools `admit` accepts. Callers pass active
+/// extension capabilities only: the registry also holds the host's builtin
+/// and bound memory packages, which are never plugins.
 pub(crate) fn plugin_infos<'a>(
     capabilities: impl IntoIterator<Item = &'a CapabilityId>,
     registry: &ExtensionRegistry,
+    admit: impl Fn(&ironclaw_host_api::capability::CapabilityDescriptor) -> bool,
 ) -> Vec<PluginInfo> {
     group_plugins(capabilities, |id| {
         let descriptor = registry.get_capability(id)?.clone();
+        if !admit(&descriptor) {
+            return None;
+        }
         let (name, description) = registry
             .get_extension(&descriptor.provider)
             .map(|package| {
@@ -54,6 +51,24 @@ pub(crate) fn plugin_infos<'a>(
             .unwrap_or_else(|| (descriptor.provider.to_string(), String::new()));
         Some((descriptor, name, description))
     })
+}
+
+/// The plugins behind `grants`: active extension capabilities whose tools
+/// this run's policy admits.
+pub(crate) fn run_plugin_infos(
+    grants: &[ironclaw_host_api::capability::CapabilityGrant],
+    extension_surface: &ironclaw_extension_host::capability_surface::ExtensionCapabilitySurface,
+    registry: &ironclaw_extension_registry::ExtensionRegistry,
+    policy: &ironclaw_host_api::capability_surface::CapabilitySurfacePolicy,
+) -> Vec<ironclaw_assistant::orchestration::PluginInfo> {
+    plugin_infos(
+        grants
+            .iter()
+            .map(|grant| &grant.capability)
+            .filter(|id| extension_surface.capability(id).is_some()),
+        registry,
+        |tool| policy.allows_runtime(tool.runtime) && policy.allows_effects(&tool.effects),
+    )
 }
 
 pub(crate) struct RuntimePluginHost {
@@ -73,6 +88,16 @@ impl RuntimePluginHost {
             registry,
             surface,
         }
+    }
+
+    /// Over the runtime's stores, before the runtime is assembled (the
+    /// profile surface resolver needs it).
+    pub(crate) fn for_stores(services: &crate::factory::RebornRuntimeStores) -> Self {
+        Self::new(
+            Arc::clone(&services.host_runtime),
+            Arc::clone(&services.shared_extension_registry),
+            ExtensionCapabilitySurfaceSource::new(Some(Arc::clone(&services.extension_management))),
+        )
     }
 
     fn grantee() -> Result<ExtensionId, PluginHostError> {
@@ -98,7 +123,19 @@ impl PluginHost for RuntimePluginHost {
         Ok(plugin_infos(
             grants.iter().map(|g| &g.capability),
             &registry,
+            |_| true,
         ))
+    }
+
+    async fn plugin_capability_ids(&self) -> Result<Vec<CapabilityId>, PluginHostError> {
+        let surface =
+            self.surface
+                .snapshot()
+                .await
+                .map_err(|error| PluginHostError::Unavailable {
+                    reason: error.to_string(),
+                })?;
+        Ok(surface.capability_ids().cloned().collect())
     }
 
     async fn call(&self, call: PluginCall) -> PluginCallOutcome {
@@ -131,16 +168,9 @@ impl PluginHost for RuntimePluginHost {
         let Some(descriptor) = registry.get_capability(&call.capability) else {
             return PluginCallOutcome::Unavailable(format!("{} is not installed", call.capability));
         };
-        let asks_always = descriptor
-            .origin_gate_matrix
-            .as_ref()
-            .is_some_and(|m| m.loop_run == OriginGatePolicy::AskAlways);
-        if asks_always
-            || descriptor
-                .effects
-                .iter()
-                .any(|effect| HARD_FLOOR_EFFECTS.contains(effect))
-        {
+        // Checked before the person is asked too; kept here so the host
+        // never runs one whatever the caller.
+        if ironclaw_assistant::orchestration::always_asks(descriptor) {
             return PluginCallOutcome::NeedsApproval;
         }
         let invocation_id = InvocationId::new();

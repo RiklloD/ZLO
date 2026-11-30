@@ -560,10 +560,6 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
     }
 }
 
-/// Lists every capability installed plugins (extensions) declare, builtins
-/// excluded.
-pub type PluginCapabilityLister = Arc<dyn Fn() -> Vec<CapabilityId> + Send + Sync>;
-
 /// Narrows the inner surface to the thread profile's capability allowlist.
 /// Plugin capabilities stay permitted here: a profile autoloads the plugins it
 /// picks and keeps the rest on demand, and the run's capability port drops the
@@ -575,19 +571,19 @@ pub type PluginCapabilityLister = Arc<dyn Fn() -> Vec<CapabilityId> + Send + Syn
 pub struct ProfileCapabilitySurfaceResolver {
     inner: Arc<dyn CapabilitySurfaceProfileResolver>,
     engine: Arc<Engine>,
-    plugin_capabilities: PluginCapabilityLister,
+    plugins: Arc<dyn super::plugins::PluginHost>,
 }
 
 impl ProfileCapabilitySurfaceResolver {
     pub fn new(
         inner: Arc<dyn CapabilitySurfaceProfileResolver>,
         engine: Arc<Engine>,
-        plugin_capabilities: PluginCapabilityLister,
+        plugins: Arc<dyn super::plugins::PluginHost>,
     ) -> Self {
         Self {
             inner,
             engine,
-            plugin_capabilities,
+            plugins,
         }
     }
 }
@@ -624,7 +620,16 @@ impl CapabilitySurfaceProfileResolver for ProfileCapabilitySurfaceResolver {
                         .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            ids.extend((self.plugin_capabilities)());
+            // The discovery tool itself, whatever the list holds.
+            ids.push(
+                CapabilityId::new(super::plugins::PLUGINS_CAPABILITY_ID)
+                    .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))?,
+            );
+            // Active plugins stay permitted; on failure they stay off.
+            match self.plugins.plugin_capability_ids().await {
+                Ok(plugin_ids) => ids.extend(plugin_ids),
+                Err(error) => tracing::debug!(%error, "plugin ids unreadable: plugins stay off"),
+            }
             policy = policy.narrow_to_capability_ids(ids);
         }
         Ok(policy)
@@ -643,12 +648,12 @@ pub fn profile_identity_source(
 pub fn profile_surface_resolver(
     inner: Arc<dyn CapabilitySurfaceProfileResolver>,
     engine: &Arc<Engine>,
-    plugin_capabilities: PluginCapabilityLister,
+    plugins: Arc<dyn super::plugins::PluginHost>,
 ) -> Arc<dyn CapabilitySurfaceProfileResolver> {
     Arc::new(ProfileCapabilitySurfaceResolver::new(
         inner,
         Arc::clone(engine),
-        plugin_capabilities,
+        plugins,
     ))
 }
 
@@ -905,9 +910,35 @@ mod tests {
             .unwrap();
 
         let id = |raw: &str| CapabilityId::new(raw).unwrap();
-        let plugins: PluginCapabilityLister =
-            Arc::new(move || vec![id("notion.search"), id("linear.issues")]);
-        let resolver = profile_surface_resolver(Arc::new(AllowAll), &engine, plugins);
+        struct TwoPlugins;
+        #[async_trait]
+        impl super::super::plugins::PluginHost for TwoPlugins {
+            async fn plugins(
+                &self,
+                _user: &ironclaw_host_api::ids::UserId,
+            ) -> std::result::Result<
+                Vec<super::super::plugins::PluginInfo>,
+                super::super::plugins::PluginHostError,
+            > {
+                Ok(Vec::new())
+            }
+            async fn plugin_capability_ids(
+                &self,
+            ) -> std::result::Result<Vec<CapabilityId>, super::super::plugins::PluginHostError>
+            {
+                Ok(vec![
+                    CapabilityId::new("notion.search").unwrap(),
+                    CapabilityId::new("linear.issues").unwrap(),
+                ])
+            }
+            async fn call(
+                &self,
+                _call: super::super::plugins::PluginCall,
+            ) -> super::super::plugins::PluginCallOutcome {
+                super::super::plugins::PluginCallOutcome::Failed("unused".into())
+            }
+        }
+        let resolver = profile_surface_resolver(Arc::new(AllowAll), &engine, Arc::new(TwoPlugins));
         let run_profile = InMemoryRunProfileResolver::default()
             .resolve_run_profile(RunProfileResolutionRequest::interactive_default())
             .await
@@ -928,6 +959,8 @@ mod tests {
         assert!(work_policy.permits_capability_id(&id("linear.issues")));
         assert!(work_policy.permits_capability_id(&id("builtin.read_file")));
         assert!(!work_policy.permits_capability_id(&id("builtin.shell")));
+        // The discovery tool survives any tool list.
+        assert!(work_policy.permits_capability_id(&id("ironclaw.plugins")));
 
         let default_policy = policy_for(&on_default).await;
         assert!(default_policy.permits_capability_id(&id("linear.issues")));

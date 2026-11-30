@@ -289,9 +289,14 @@ impl RefreshingCapabilityPort {
                     &self.run_context,
                     &mut visible_request.context.grants.grants,
                     |grants| {
-                        crate::plugin_host::plugin_infos(
-                            grants.iter().map(|grant| &grant.capability),
+                        // Active extensions only (the registry also holds the
+                        // builtin package), and only tools this run's policy
+                        // would show, so a load never promises a refused tool.
+                        crate::plugin_host::run_plugin_infos(
+                            grants,
+                            &extension_surface,
                             &registry,
+                            &self.surface_policy,
                         )
                     },
                 )
@@ -403,6 +408,12 @@ impl RefreshingCapabilityPort {
             );
         }
         if let (Some(engine), Some(plugins)) = (&self.orchestrator, on_demand_plugins) {
+            // A run nobody can approve for may search but not load.
+            let plugins = if self.surface_policy.include_requires_approval {
+                plugins
+            } else {
+                plugins.search_only()
+            };
             synthetic_capabilities.push(ironclaw_assistant::orchestration::plugins_capability(
                 Arc::clone(engine),
                 plugins,

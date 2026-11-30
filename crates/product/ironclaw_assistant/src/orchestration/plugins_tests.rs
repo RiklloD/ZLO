@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use ironclaw_cli_providers::bridge::{CliBridge, DEFAULT_APPROVAL_TIMEOUT, GateAnswer};
 use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
 use ironclaw_host_api::{
     action::NetworkPolicy,
@@ -341,6 +342,9 @@ async fn grants_follow_the_profile_and_the_threads_loads() {
     );
     assert_eq!(state.plugins.loaded[0].id.as_str(), "github");
 
+    // A run nobody can approve for searches but never loads.
+    assert!(!state.clone().search_only().can_load);
+
     // An unknown plugin is a correctable failure, not a load.
     let err = load(
         &w.engine,
@@ -375,6 +379,13 @@ impl PluginHost for RecordingHost {
         Ok(catalog())
     }
 
+    async fn plugin_capability_ids(&self) -> Result<Vec<CapabilityId>, PluginHostError> {
+        Ok(catalog()
+            .into_iter()
+            .flat_map(|p| p.tools.into_iter().map(|t| t.id))
+            .collect())
+    }
+
     async fn call(&self, call: PluginCall) -> PluginCallOutcome {
         self.calls.lock().unwrap().push(call);
         PluginCallOutcome::Completed(json!({"number": 7}))
@@ -385,32 +396,50 @@ fn text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap()
 }
 
+/// Approve (or decline) the next gate `thread` shows, once it appears.
+async fn answer_next_gate(bridge: &CliBridge, thread: &ThreadId, answer: GateAnswer) -> String {
+    loop {
+        if let Some(gate) = bridge
+            .snapshot(thread)
+            .and_then(|s| s.gates.first().cloned())
+        {
+            assert!(bridge.resolve_gate(thread, &gate.gate_ref, answer));
+            return gate.tool_name;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 /// A CLI agent finds an on-demand plugin, must load it before calling it,
-/// and the call reaches the host as this thread's running turn.
+/// and every call waits at the bridge for the person, about the plugin
+/// tool itself, as the run the route's token belongs to.
 #[tokio::test]
-async fn cli_agents_search_load_then_call() {
+async fn cli_agents_search_load_then_call_through_the_gate() {
     let w = world().await;
     let host = Arc::new(RecordingHost::default());
-    let tools = PluginBridgeTools {
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    let tools = Arc::new(PluginBridgeTools {
         engine: Arc::downgrade(&w.engine),
+        bridge: Arc::downgrade(&bridge),
         host: host.clone(),
-    };
-    let mut thread = ThreadRecord::new(
+    });
+    let thread = ThreadRecord::new(
         w.narrowed.clone(),
         w.scope.clone(),
         ironclaw_orchestrator::model::RuntimeId::new("claude-cli").unwrap(),
     );
     let run_id = RunId::new();
-    thread.active_run_id = Some(run_id.to_string());
+    let run = run_id.to_string();
+    bridge.turn_started(&w.narrowed, &run);
+    let call = |name: &'static str, args: Value| {
+        let (tools, thread, run) = (Arc::clone(&tools), thread.clone(), run.clone());
+        tokio::spawn(async move { tools.call_in_run(&thread, &run, name, &args).await })
+    };
 
     // Search lists every plugin for CLIs, autoloaded ones marked loaded.
-    let found = tools
-        .call(
-            &thread,
-            PLUGINS_TOOL_NAME,
-            &json!({"query": "github issue"}),
-        )
-        .await;
+    let found = call(PLUGINS_TOOL_NAME, json!({"query": "github issue"}))
+        .await
+        .unwrap();
     assert_eq!(found["isError"], false);
     assert!(
         text(&found).contains("\"plugin\":\"github\""),
@@ -418,48 +447,53 @@ async fn cli_agents_search_load_then_call() {
         text(&found)
     );
 
-    // The tool the profile picks runs without a load.
-    let picked = tools
-        .call(
-            &thread,
-            PLUGIN_CALL_TOOL_NAME,
-            &json!({"tool": "github.search_code"}),
-        )
-        .await;
+    // The tool the profile picks runs without a load, once approved; the
+    // gate names the plugin tool, not plugin_call.
+    let picked = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "github.search_code"}));
+    let asked = answer_next_gate(&bridge, &w.narrowed, GateAnswer::Approve).await;
+    assert_eq!(asked, "github.search_code");
+    let picked = picked.await.unwrap();
     assert_eq!(picked["isError"], false, "{}", text(&picked));
-    host.calls.lock().unwrap().clear();
 
-    // Not loaded yet: refused with the way forward, the host is not called.
-    let refused = tools
-        .call(
-            &thread,
-            PLUGIN_CALL_TOOL_NAME,
-            &json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
-        )
-        .await;
+    // Not loaded yet: refused with the way forward, nobody asked.
+    let refused = call(
+        PLUGIN_CALL_TOOL_NAME,
+        json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
+    )
+    .await
+    .unwrap();
     assert_eq!(refused["isError"], true);
     assert!(
         text(&refused).contains("plugins(load=\"github\")"),
         "{}",
         text(&refused)
     );
-    assert!(host.calls.lock().unwrap().is_empty());
 
     // Load returns the full input schema CLIs need.
-    let loaded = tools
-        .call(&thread, PLUGINS_TOOL_NAME, &json!({"load": "github"}))
-        .await;
+    let loaded = call(PLUGINS_TOOL_NAME, json!({"load": "github"}))
+        .await
+        .unwrap();
     assert_eq!(loaded["isError"], false);
     let body: Value = serde_json::from_str(text(&loaded)).unwrap();
     assert_eq!(body["tools"][0]["input_schema"]["required"][0], "title");
 
-    let ran = tools
-        .call(
-            &thread,
-            PLUGIN_CALL_TOOL_NAME,
-            &json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
-        )
-        .await;
+    // Declined: the host never runs it.
+    host.calls.lock().unwrap().clear();
+    let declined = call(
+        PLUGIN_CALL_TOOL_NAME,
+        json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
+    );
+    answer_next_gate(&bridge, &w.narrowed, GateAnswer::Decline { feedback: None }).await;
+    assert_eq!(declined.await.unwrap()["isError"], true);
+    assert!(host.calls.lock().unwrap().is_empty());
+
+    // Approved: it runs once, as this run, with the exact input.
+    let ran = call(
+        PLUGIN_CALL_TOOL_NAME,
+        json!({"tool": "github.create_issue", "arguments": {"title": "x"}}),
+    );
+    answer_next_gate(&bridge, &w.narrowed, GateAnswer::Approve).await;
+    let ran = ran.await.unwrap();
     assert_eq!(ran["isError"], false);
     assert_eq!(text(&ran), "{\"number\":7}");
     let calls = std::mem::take(&mut *host.calls.lock().unwrap());
@@ -470,38 +504,18 @@ async fn cli_agents_search_load_then_call() {
     assert_eq!(calls[0].thread_id, w.narrowed);
     assert_eq!(calls[0].scope, w.scope);
 
-    // The tool the profile picks from an otherwise on-demand plugin needs no
-    // load (the lean profile picks slack.send_message in full; this checks a
-    // half-picked plugin through classify).
-    let half = ThreadPlugins::classify(
-        Some(&ProfileSettings {
-            allowed_capabilities: Some(vec!["github.search_code".into()]),
-            ..ProfileSettings::default()
-        }),
-        &[],
-        catalog(),
-    );
-    assert!(half.on_demand.iter().any(|p| p.id.as_str() == "github"));
-    assert!(
-        half.picked
-            .contains(&CapabilityId::new("github.search_code").unwrap())
-    );
-    assert!(
-        !half
-            .picked
-            .contains(&CapabilityId::new("github.create_issue").unwrap())
-    );
+    // A token of an ended turn: nobody to ask, so it never runs.
+    bridge.turn_ended(&w.narrowed, &run, "completed");
+    let late = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "github.search_code"}))
+        .await
+        .unwrap();
+    assert_eq!(late["isError"], true, "{}", text(&late));
+    assert!(host.calls.lock().unwrap().is_empty());
 
-    // An autoloaded plugin needs no load; a thread with no running turn cannot call.
-    thread.active_run_id = None;
-    let idle = tools
-        .call(
-            &thread,
-            PLUGIN_CALL_TOOL_NAME,
-            &json!({"tool": "slack.send_message"}),
-        )
-        .await;
-    assert!(text(&idle).contains("no running turn"), "{}", text(&idle));
+    // A tool that always asks never reaches the gate.
+    let mut payments = tool("github", "pay", RuntimeKind::Wasm, "Pay.");
+    payments.effects.push(EffectKind::Financial);
+    assert!(always_asks(&payments));
 }
 
 #[test]

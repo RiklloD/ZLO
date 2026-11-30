@@ -282,10 +282,10 @@ const WS0_COMPOSITION_SHARE_BP: usize = 642;
 /// the merges since the last record (steering, skill manager) measured 34_940;
 /// the Skills product service's move to `ironclaw_assistant` takes -271.
 /// Breakdown in the manifest.
-/// ✎ Re-measured 34_669 -> 35_201 on 2026-11-30 (on-demand plugins): the base
+/// ✎ Re-measured 34_669 -> 35_234 on 2026-11-30 (on-demand plugins): the base
 /// measured 34_926 (merges since the last record, each noted in the
-/// manifest); the CLI agents' plugin host and its wiring add +275.
-const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 35_201;
+/// manifest); the plugin host, its run-side filter and wiring add +308.
+const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 35_234;
 
 /// Composition dispatch, from the same `--print` run: "composition dispatch:
 /// 827 Arc<dyn> (governed prod, excl slack/extension_host)".

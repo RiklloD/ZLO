@@ -111,6 +111,9 @@ pub enum PluginCallOutcome {
 pub trait PluginHost: Send + Sync {
     /// Active plugins `user` can reach, with their model-visible tools.
     async fn plugins(&self, user: &UserId) -> Result<Vec<PluginInfo>, PluginHostError>;
+    /// Every active plugin capability (any owner): the ids a profile's tool
+    /// list may leave on demand rather than off. Builtins are never in it.
+    async fn plugin_capability_ids(&self) -> Result<Vec<CapabilityId>, PluginHostError>;
     /// Run one plugin tool for a CLI agent turn. The person has already
     /// approved this exact call at the CLI's gate (or the profile runs with
     /// full access); the host issues that consent as a one-shot grant, so
@@ -199,6 +202,17 @@ impl ThreadPlugins {
 pub struct RunPlugins {
     thread: ThreadId,
     plugins: ThreadPlugins,
+    /// False on a run nobody can approve for (scheduled, unattended): it may
+    /// search, but a load would enable tools for later turns unasked.
+    can_load: bool,
+}
+
+impl RunPlugins {
+    /// Search only, no load (see [`Self::can_load`](RunPlugins)).
+    pub fn search_only(mut self) -> Self {
+        self.can_load = false;
+        self
+    }
 }
 
 /// Drop the grants of on-demand plugins `run`'s thread has not loaded.
@@ -252,7 +266,11 @@ pub async fn apply_to_grants(
     if plugins.on_demand.is_empty() && plugins.loaded.is_empty() {
         return None;
     }
-    Some(RunPlugins { thread, plugins })
+    Some(RunPlugins {
+        thread,
+        plugins,
+        can_load: true,
+    })
 }
 
 // ── search and load, shared by both tools ──────────────────────────────
@@ -645,6 +663,11 @@ impl SyntheticCapabilityHandler for PluginsToolHandler {
             }
         };
         let (output, summary) = match request.load.as_deref().map(str::trim) {
+            Some(_) if !self.run.can_load => {
+                return Ok(model_failure(
+                    "plugins: this run cannot load plugins (nobody can approve here); search only",
+                ));
+            }
             Some(id) if !id.is_empty() => {
                 let next = "These tools are callable from your next step by these names; use tool_call(name=..., arguments={...}) for any that is not in your tool list, or tool_describe(name=...) for its full schema.";
                 match load(
@@ -694,7 +717,27 @@ impl SyntheticCapabilityHandler for PluginsToolHandler {
 
 struct PluginBridgeTools {
     engine: Weak<Engine>,
+    /// Asks the person about each `plugin_call` (the provider lives inside
+    /// the bridge, hence weak).
+    bridge: Weak<ironclaw_cli_providers::bridge::CliBridge>,
     host: Arc<dyn PluginHost>,
+}
+
+/// Effects the approval hard floor gates on every call: such a tool asks in
+/// the agent loop's own approval flow, so CLI agents cannot run it.
+const HARD_FLOOR_EFFECTS: [ironclaw_host_api::capability::EffectKind; 3] = [
+    ironclaw_host_api::capability::EffectKind::Financial,
+    ironclaw_host_api::capability::EffectKind::ModifyApproval,
+    ironclaw_host_api::capability::EffectKind::ModifyBudget,
+];
+
+/// Whether `tool` always asks in the agent loop (hard-floor effect or an
+/// `ask_always` loop-run gate).
+pub fn always_asks(tool: &CapabilityDescriptor) -> bool {
+    tool.effects.iter().any(|e| HARD_FLOOR_EFFECTS.contains(e))
+        || tool.origin_gate_matrix.as_ref().is_some_and(|m| {
+            m.loop_run == ironclaw_host_api::capability::OriginGatePolicy::AskAlways
+        })
 }
 
 fn bridge_result(text: String, is_error: bool) -> Value {
@@ -789,7 +832,13 @@ impl PluginBridgeTools {
         }
     }
 
-    async fn run_tool(&self, engine: &Engine, thread: &ThreadRecord, arguments: &Value) -> Value {
+    async fn run_tool(
+        &self,
+        engine: &Engine,
+        thread: &ThreadRecord,
+        run_id: &str,
+        arguments: &Value,
+    ) -> Value {
         let request: PluginCallRequest = match serde_json::from_value(arguments.clone()) {
             Ok(request) => request,
             Err(error) => {
@@ -827,23 +876,42 @@ impl PluginBridgeTools {
             };
             return bridge_result(text, true);
         };
-        let Some(run_id) = thread
-            .active_run_id
-            .as_deref()
-            .and_then(|raw| RunId::parse(raw).ok())
-        else {
-            return bridge_result("plugin_call: no running turn on this thread".into(), true);
+        if always_asks(tool) {
+            return call_result(PluginCallOutcome::NeedsApproval);
+        }
+        // The run the route's token was minted for, never the thread's
+        // current one: a call from an ended turn must not act for the next.
+        let Ok(typed_run) = RunId::parse(run_id) else {
+            return bridge_result(
+                "plugin_call: this turn cannot run plugin tools".into(),
+                true,
+            );
         };
         let input = match request.arguments {
             None | Some(Value::Null) => json!({}),
             Some(value) => value,
         };
+        // The gate for this exact call: the plugin tool and its input, held
+        // for the person (or allowed on a Full access profile), denied when
+        // the turn is gone. The outer MCP call is not asked about (see
+        // `ironclaw_cli_providers::bridge_tools::SELF_GATED_BRIDGE_TOOLS`), so
+        // this is the one approval, and the one-shot grant the host issues
+        // stands for it.
+        let Some(bridge) = self.bridge.upgrade() else {
+            return bridge_result("plugin_call: approvals are unavailable".into(), true);
+        };
+        let decision = bridge
+            .request_approval(&thread.thread_id, run_id, tool.id.as_str(), &input)
+            .await;
+        if let Some(denied) = decision.denial_message() {
+            return bridge_result(format!("plugin_call: not run. {denied}"), true);
+        }
         let outcome = self
             .host
             .call(PluginCall {
                 scope: thread.scope.clone(),
                 thread_id: thread.thread_id.clone(),
-                run_id,
+                run_id: typed_run,
                 capability: tool.id.clone(),
                 input,
             })
@@ -894,12 +962,22 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for PluginBridgeTo
         name == PLUGINS_TOOL_NAME || name == PLUGIN_CALL_TOOL_NAME
     }
 
-    async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
+    async fn call(&self, _thread: &ThreadRecord, _name: &str, _arguments: &Value) -> Value {
+        bridge_result("plugins need a running turn".into(), true)
+    }
+
+    async fn call_in_run(
+        &self,
+        thread: &ThreadRecord,
+        run_id: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
         let Some(engine) = self.engine.upgrade() else {
             return bridge_result("plugins are unavailable".into(), true);
         };
         if name == PLUGIN_CALL_TOOL_NAME {
-            self.run_tool(&engine, thread, arguments).await
+            self.run_tool(&engine, thread, run_id, arguments).await
         } else {
             self.search_or_load(&engine, thread, arguments).await
         }
@@ -908,12 +986,13 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for PluginBridgeTo
 
 /// Offer `plugins` and `plugin_call` to CLI runs through the bridge's MCP route.
 pub fn register_plugin_bridge_tools(
-    bridge: &ironclaw_cli_providers::bridge::CliBridge,
+    bridge: &Arc<ironclaw_cli_providers::bridge::CliBridge>,
     engine: &Arc<Engine>,
     host: Arc<dyn PluginHost>,
 ) {
     bridge.add_tool_provider(Arc::new(PluginBridgeTools {
         engine: Arc::downgrade(engine),
+        bridge: Arc::downgrade(bridge),
         host,
     }));
 }

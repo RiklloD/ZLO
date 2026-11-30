@@ -5,6 +5,7 @@ use ironclaw_extension_host::capability_surface::ExtensionCapabilitySurface;
 use ironclaw_extension_registry::{
     ExtensionManifest, ExtensionPackage, InstallationOwner, ManifestSource,
 };
+use ironclaw_host_api::capability::EffectKind;
 use ironclaw_host_api::{
     host_port::HostPortCatalog,
     ids::{RunId, TenantId, ThreadId},
@@ -263,4 +264,56 @@ async fn refused_calls_never_reach_the_kernel() {
         PluginCallOutcome::NeedsApproval
     );
     assert!(runtime.requests.lock().unwrap().is_empty());
+}
+
+/// The production registry also holds the host's builtin package: neither
+/// the run's plugin list nor the ids a profile leaves on demand may treat it
+/// as a plugin, or loading "builtin" would restore a tool the profile left out.
+#[tokio::test]
+async fn builtins_are_never_plugins_and_policy_hides_refused_tools() {
+    let mut registry = crate::factory::builtin_extension_registry().unwrap();
+    let builtin_ids: Vec<CapabilityId> = registry.capabilities().map(|c| c.id.clone()).collect();
+    assert!(!builtin_ids.is_empty());
+    let github = package("github", "create_issue", r#""network""#);
+    let active: Vec<ActiveExtensionCapability> = github
+        .capabilities
+        .iter()
+        .map(|d| ActiveExtensionCapability::from_descriptor(d, InstallationOwner::Tenant))
+        .collect();
+    registry.insert(github).unwrap();
+    let surface = ExtensionCapabilitySurface::from_active_capabilities(active);
+
+    // Grants as a run holds them: every builtin plus the extension's.
+    let grantee = ExtensionId::new("agent").unwrap();
+    let mut grants = surface.grants(&grantee, &UserId::new("alice").unwrap());
+    let template = grants[0].clone();
+    for id in &builtin_ids {
+        let mut grant = template.clone();
+        grant.capability = id.clone();
+        grants.push(grant);
+    }
+
+    let policy = ironclaw_host_api::capability_surface::CapabilitySurfacePolicy::allow_all();
+    let plugins = run_plugin_infos(&grants, &surface, &registry, &policy);
+    let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["github"]);
+
+    // A run whose policy refuses network tools is not offered them.
+    let mut offline = ironclaw_host_api::capability_surface::CapabilitySurfacePolicy::allow_all();
+    offline
+        .allowed_effects
+        .retain(|e| *e != EffectKind::Network);
+    assert!(run_plugin_infos(&grants, &surface, &registry, &offline).is_empty());
+
+    // The on-demand id set is the active extensions', never a builtin.
+    let host = RuntimePluginHost::new(
+        Arc::new(RecordingRuntime::default()),
+        Arc::new(SharedExtensionRegistry::new(registry)),
+        ExtensionCapabilitySurfaceSource::from_surface(surface),
+    );
+    let on_demand = host.plugin_capability_ids().await.unwrap();
+    assert_eq!(
+        on_demand,
+        vec![CapabilityId::new("github.create_issue").unwrap()]
+    );
 }
