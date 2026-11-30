@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_host_api::capability_surface::CapabilitySurfacePolicy;
-use ironclaw_host_api::ids::{CapabilityId, ExtensionId, ThreadId};
+use ironclaw_host_api::ids::{CapabilityId, ThreadId};
 use ironclaw_loop_contracts::{LoopRunContext, PromptMode};
 use ironclaw_loop_host::{
     CapabilityResolveError, CapabilitySurfaceProfileResolver, HostIdentityContextBuildError,
@@ -560,31 +560,34 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
     }
 }
 
-/// Lists the live MCP-runtime capabilities as `(server, capability)`; the
-/// server is the capability's provider extension.
-pub type McpCapabilityLister = Arc<dyn Fn() -> Vec<(ExtensionId, CapabilityId)> + Send + Sync>;
+/// Lists every capability installed plugins (extensions) declare, builtins
+/// excluded.
+pub type PluginCapabilityLister = Arc<dyn Fn() -> Vec<CapabilityId> + Send + Sync>;
 
-/// Narrows the inner surface to the thread profile's capability allowlist
-/// and hides the tools of MCP servers the profile does not enable. The
-/// loop's own `spawn_subagent` is always hidden: in an orchestrated thread
-/// every subagent is an orchestrator thread (`t3_delegate`) the person can
-/// see and steer.
+/// Narrows the inner surface to the thread profile's capability allowlist.
+/// Plugin capabilities stay permitted here: a profile autoloads the plugins it
+/// picks and keeps the rest on demand, and the run's capability port drops the
+/// grants of on-demand plugins the thread has not loaded on every refresh
+/// (`plugins::apply_to_grants`), so a load takes effect mid-run. The loop's
+/// own `spawn_subagent` is always hidden: in an orchestrated thread every
+/// subagent is an orchestrator thread (`t3_delegate`) the person can see and
+/// steer.
 pub struct ProfileCapabilitySurfaceResolver {
     inner: Arc<dyn CapabilitySurfaceProfileResolver>,
     engine: Arc<Engine>,
-    mcp_capabilities: McpCapabilityLister,
+    plugin_capabilities: PluginCapabilityLister,
 }
 
 impl ProfileCapabilitySurfaceResolver {
     pub fn new(
         inner: Arc<dyn CapabilitySurfaceProfileResolver>,
         engine: Arc<Engine>,
-        mcp_capabilities: McpCapabilityLister,
+        plugin_capabilities: PluginCapabilityLister,
     ) -> Self {
         Self {
             inner,
             engine,
-            mcp_capabilities,
+            plugin_capabilities,
         }
     }
 }
@@ -614,21 +617,15 @@ impl CapabilitySurfaceProfileResolver for ProfileCapabilitySurfaceResolver {
             return Ok(policy);
         };
         if let Some(allowed) = &settings.allowed_capabilities {
-            let ids = allowed
+            let mut ids = allowed
                 .iter()
                 .map(|raw| {
                     CapabilityId::new(raw.as_str())
                         .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
+            ids.extend((self.plugin_capabilities)());
             policy = policy.narrow_to_capability_ids(ids);
-        }
-        if let Some(enabled) = &settings.enabled_mcp_servers {
-            let denied = (self.mcp_capabilities)()
-                .into_iter()
-                .filter(|(server, _)| !enabled.iter().any(|e| e == server.as_str()))
-                .map(|(_, id)| id);
-            policy = policy.deny_capability_ids(denied);
         }
         Ok(policy)
     }
@@ -646,12 +643,12 @@ pub fn profile_identity_source(
 pub fn profile_surface_resolver(
     inner: Arc<dyn CapabilitySurfaceProfileResolver>,
     engine: &Arc<Engine>,
-    mcp_capabilities: McpCapabilityLister,
+    plugin_capabilities: PluginCapabilityLister,
 ) -> Arc<dyn CapabilitySurfaceProfileResolver> {
     Arc::new(ProfileCapabilitySurfaceResolver::new(
         inner,
         Arc::clone(engine),
-        mcp_capabilities,
+        plugin_capabilities,
     ))
 }
 
@@ -850,11 +847,13 @@ mod tests {
         }
     }
 
-    /// A profile that enables some MCP servers loses the tools of the
-    /// others; plain tools and profiles without the list are untouched. The
-    /// loop's own `spawn_subagent` is hidden everywhere.
+    /// A profile's tool list narrows builtins, but every plugin capability
+    /// stays permitted: plugins it leaves out are on demand, and the run's
+    /// capability port hides those per refresh until the thread loads one
+    /// (`plugins_tests::grants_follow_the_profile_and_the_threads_loads`).
+    /// The loop's own `spawn_subagent` is hidden everywhere.
     #[tokio::test]
-    async fn profile_hides_tools_of_mcp_servers_it_does_not_enable() {
+    async fn profile_narrows_builtins_and_leaves_plugins_to_the_port() {
         use ironclaw_host_api::ids::{TenantId, UserId};
         use ironclaw_loop_contracts::{
             InMemoryRunProfileResolver, RunProfileResolutionRequest, RunProfileResolver,
@@ -881,6 +880,7 @@ mod tests {
         let work = parse_profile_slug("work").unwrap();
         let settings = ProfileSettings {
             display_name: "Work".into(),
+            allowed_capabilities: Some(vec!["builtin.read_file".into()]),
             enabled_mcp_servers: Some(vec!["notion".into()]),
             ..ProfileSettings::default()
         };
@@ -905,13 +905,9 @@ mod tests {
             .unwrap();
 
         let id = |raw: &str| CapabilityId::new(raw).unwrap();
-        let mcp: McpCapabilityLister = Arc::new(move || {
-            vec![
-                (ExtensionId::new("notion").unwrap(), id("notion.search")),
-                (ExtensionId::new("linear").unwrap(), id("linear.issues")),
-            ]
-        });
-        let resolver = profile_surface_resolver(Arc::new(AllowAll), &engine, mcp);
+        let plugins: PluginCapabilityLister =
+            Arc::new(move || vec![id("notion.search"), id("linear.issues")]);
+        let resolver = profile_surface_resolver(Arc::new(AllowAll), &engine, plugins);
         let run_profile = InMemoryRunProfileResolver::default()
             .resolve_run_profile(RunProfileResolutionRequest::interactive_default())
             .await
@@ -929,8 +925,9 @@ mod tests {
 
         let work_policy = policy_for(&on_work).await;
         assert!(work_policy.permits_capability_id(&id("notion.search")));
-        assert!(!work_policy.permits_capability_id(&id("linear.issues")));
-        assert!(work_policy.permits_capability_id(&id("builtin.shell")));
+        assert!(work_policy.permits_capability_id(&id("linear.issues")));
+        assert!(work_policy.permits_capability_id(&id("builtin.read_file")));
+        assert!(!work_policy.permits_capability_id(&id("builtin.shell")));
 
         let default_policy = policy_for(&on_default).await;
         assert!(default_policy.permits_capability_id(&id("linear.issues")));

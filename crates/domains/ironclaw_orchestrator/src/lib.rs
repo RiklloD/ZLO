@@ -60,6 +60,7 @@ pub mod steers;
 pub mod store;
 pub mod telemetry;
 mod thread_ops;
+pub mod thread_plugins;
 pub mod tools;
 pub mod turn_memory;
 mod wake_backoff;

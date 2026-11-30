@@ -1,0 +1,1 @@
+Find and load ZLO plugins (MCP servers, integrations, tool packages installed in ZLO). Search with `query` (what you need, e.g. "create a github issue"), or omit it to list them. Load one with `load` set to its plugin id to get each tool's name and input schema, then run a tool with plugin_call. Load only what the task needs; a load lasts for this thread.

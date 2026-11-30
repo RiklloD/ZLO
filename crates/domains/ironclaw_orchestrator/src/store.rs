@@ -474,27 +474,26 @@ impl Store {
     pub async fn migrate(&self, legacy_runtime: &RuntimeId) -> Result<usize> {
         {
             let conn = self.db.write().await?;
-            conn.execute_batch(SCHEMA).await?;
-            conn.execute_batch(crate::profiles::PROFILES_SCHEMA).await?;
-            conn.execute_batch(crate::schedules::SCHEDULES_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::inbox::INBOX_SCHEMA).await?;
-            conn.execute_batch(crate::goals::GOALS_SCHEMA).await?;
-            conn.execute_batch(crate::segments::SEGMENTS_SCHEMA).await?;
-            conn.execute_batch(crate::cli_approvals::CLI_APPROVALS_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::session_imports::SESSION_IMPORTS_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::context_report::CONTEXT_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::worktree::WORKTREES_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::history_sources::RUN_ORIGINS_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::peer::PEER_SCHEMA).await?;
-            conn.execute_batch(crate::agent_requests::AGENT_REQUESTS_SCHEMA)
-                .await?;
-            conn.execute_batch(crate::steers::STEERS_SCHEMA).await?;
+            // In order: later schemas may reference earlier tables.
+            for schema in [
+                SCHEMA,
+                crate::profiles::PROFILES_SCHEMA,
+                crate::schedules::SCHEDULES_SCHEMA,
+                crate::inbox::INBOX_SCHEMA,
+                crate::goals::GOALS_SCHEMA,
+                crate::segments::SEGMENTS_SCHEMA,
+                crate::cli_approvals::CLI_APPROVALS_SCHEMA,
+                crate::session_imports::SESSION_IMPORTS_SCHEMA,
+                crate::context_report::CONTEXT_SCHEMA,
+                crate::worktree::WORKTREES_SCHEMA,
+                crate::history_sources::RUN_ORIGINS_SCHEMA,
+                crate::peer::PEER_SCHEMA,
+                crate::agent_requests::AGENT_REQUESTS_SCHEMA,
+                crate::steers::STEERS_SCHEMA,
+                crate::thread_plugins::THREAD_PLUGINS_SCHEMA,
+            ] {
+                conn.execute_batch(schema).await?;
+            }
         }
         crate::schedules::upgrade_schema(self).await?;
         self.upgrade_inbox_schema().await?;

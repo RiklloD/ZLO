@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use ironclaw_assistant::OutboundPreferencesProductService;
+use ironclaw_extension_registry::SharedExtensionRegistry;
 use ironclaw_host_api::{
     capability_surface::CapabilitySurfacePolicy,
     ids::{CapabilityId, ExtensionId, UserId},
@@ -65,6 +66,9 @@ pub(crate) struct RefreshingCapabilityPortConfig {
     pub(super) outbound_preferences_service: Option<Arc<dyn OutboundPreferencesProductService>>,
     /// The `t3_*` orchestrator tools are offered when the deployment has an engine.
     pub(super) orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    /// Installed plugins' descriptors, for the on-demand plugin filter and
+    /// the `plugins` tool (used only with an `orchestrator`).
+    pub(super) extension_registry: Arc<SharedExtensionRegistry>,
     /// Swaps local memory tools for Supermemory's on runs it is active for.
     pub(super) supermemory: Option<Arc<ironclaw_supermemory::Supermemory>>,
     pub(super) computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
@@ -131,6 +135,7 @@ pub(crate) async fn create_refreshing_capability_port(
         trajectory_observer: config.trajectory_observer,
         outbound_preferences_service: config.outbound_preferences_service,
         orchestrator: config.orchestrator,
+        extension_registry: config.extension_registry,
         supermemory: config.supermemory,
         computer_use: config.computer_use,
         outbound_preference_write_requires_approval: config
@@ -176,6 +181,7 @@ struct RefreshingCapabilityPort {
     trajectory_observer: Option<Arc<dyn crate::RebornTrajectoryObserver>>,
     outbound_preferences_service: Option<Arc<dyn OutboundPreferencesProductService>>,
     orchestrator: Option<Arc<ironclaw_orchestrator::engine::Engine>>,
+    extension_registry: Arc<SharedExtensionRegistry>,
     supermemory: Option<Arc<ironclaw_supermemory::Supermemory>>,
     computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
     outbound_preference_write_requires_approval: bool,
@@ -272,6 +278,27 @@ impl RefreshingCapabilityPort {
             .grants
             .grants
             .retain(|grant| !self.unavailable_capability_ids.contains(&grant.capability));
+        // Plugins the thread's profile leaves out stay on demand: their grants
+        // go until the thread loads them with the `plugins` tool. Read on
+        // every refresh, so a load reaches the very next model step.
+        let on_demand_plugins = match &self.orchestrator {
+            Some(engine) => {
+                let registry = self.extension_registry.snapshot();
+                ironclaw_assistant::orchestration::apply_plugins_to_grants(
+                    engine,
+                    &self.run_context,
+                    &mut visible_request.context.grants.grants,
+                    |grants| {
+                        crate::plugin_host::plugin_infos(
+                            grants.iter().map(|grant| &grant.capability),
+                            &registry,
+                        )
+                    },
+                )
+                .await
+            }
+            None => None,
+        };
         let supermemory = ironclaw_assistant::supermemory::active_for_run(
             self.supermemory.as_ref(),
             &self.run_context,
@@ -374,6 +401,12 @@ impl RefreshingCapabilityPort {
                     self.fallback_user_id.clone(),
                 )?,
             );
+        }
+        if let (Some(engine), Some(plugins)) = (&self.orchestrator, on_demand_plugins) {
+            synthetic_capabilities.push(ironclaw_assistant::orchestration::plugins_capability(
+                Arc::clone(engine),
+                plugins,
+            )?);
         }
         if let Some(supermemory) = supermemory {
             synthetic_capabilities.extend(
@@ -673,6 +706,9 @@ pub(crate) async fn create_refreshing_capability_port_for_test(
         trajectory_observer,
         outbound_preferences_service,
         orchestrator: None,
+        extension_registry: Arc::new(SharedExtensionRegistry::new(
+            ironclaw_extension_registry::ExtensionRegistry::new(),
+        )),
         supermemory: None,
         computer_use: None,
         outbound_preference_write_requires_approval,

@@ -1,0 +1,266 @@
+use std::sync::Mutex;
+
+use ironclaw_extension_host::ActiveExtensionCapability;
+use ironclaw_extension_host::capability_surface::ExtensionCapabilitySurface;
+use ironclaw_extension_registry::{
+    ExtensionManifest, ExtensionPackage, InstallationOwner, ManifestSource,
+};
+use ironclaw_host_api::{
+    host_port::HostPortCatalog,
+    ids::{RunId, TenantId, ThreadId},
+    path::VirtualPath,
+};
+use ironclaw_host_runtime::{
+    CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntimeError,
+    HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeCapabilityCompleted,
+    RuntimeInvocation, RuntimeStatusRequest, VisibleCapabilityRequest, VisibleCapabilitySurface,
+};
+use ironclaw_orchestrator::model::ThreadScope;
+use serde_json::json;
+
+use super::*;
+
+fn package(id: &str, tool: &str, effects: &str) -> ExtensionPackage {
+    let toml = format!(
+        r#"
+schema_version = "reborn.extension_manifest.v2"
+id = "{id}"
+name = "{id} plugin"
+version = "0.1.0"
+description = "Does {id} things."
+trust = "third_party"
+
+[runtime]
+kind = "wasm"
+module = "wasm/{id}.wasm"
+
+[[host_api]]
+id = "ironclaw.capability_provider/v1"
+section = "capability_provider.tools"
+
+[capability_provider.tools]
+
+[[capability_provider.tools.capabilities]]
+id = "{id}.{tool}"
+description = "{tool}"
+effects = [{effects}]
+default_permission = "ask"
+visibility = "model"
+input_schema_ref = "schemas/{tool}.input.json"
+output_schema_ref = "schemas/{tool}.output.json"
+"#
+    );
+    let mut contracts = ironclaw_extension_registry::HostApiContractRegistry::new();
+    contracts
+        .register(Arc::new(
+            ironclaw_extension_registry::CapabilityProviderHostApiContract::new().unwrap(),
+        ))
+        .unwrap();
+    let manifest = ExtensionManifest::parse(
+        &toml,
+        ManifestSource::HostBundled,
+        &HostPortCatalog::empty(),
+        &contracts,
+    )
+    .unwrap();
+    ExtensionPackage::from_manifest(
+        manifest,
+        VirtualPath::new(format!("/system/extensions/{id}")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct RecordingRuntime {
+    requests: Mutex<Vec<RuntimeInvocation>>,
+}
+
+#[async_trait]
+impl HostRuntime for RecordingRuntime {
+    async fn invoke_capability(
+        &self,
+        request: RuntimeInvocation,
+    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
+        let capability_id = request.1.clone();
+        self.requests.lock().unwrap().push(request);
+        Ok(RuntimeCapabilityOutcome::Completed(Box::new(
+            RuntimeCapabilityCompleted {
+                capability_id,
+                output: json!({"ok": true}),
+                display_preview: None,
+                usage: Default::default(),
+            },
+        )))
+    }
+
+    async fn resume_capability(
+        &self,
+        _request: RuntimeApprovalResume,
+    ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
+        Err(HostRuntimeError::unavailable("not used"))
+    }
+
+    async fn visible_capabilities(
+        &self,
+        _request: VisibleCapabilityRequest,
+    ) -> Result<VisibleCapabilitySurface, HostRuntimeError> {
+        Ok(VisibleCapabilitySurface {
+            version: CapabilitySurfaceVersion::new("plugin-host:v1").unwrap(),
+            capabilities: Vec::new(),
+        })
+    }
+
+    async fn cancel_work(
+        &self,
+        _request: CancelRuntimeWorkRequest,
+    ) -> Result<CancelRuntimeWorkOutcome, HostRuntimeError> {
+        Ok(CancelRuntimeWorkOutcome::default())
+    }
+
+    async fn runtime_status(
+        &self,
+        _request: RuntimeStatusRequest,
+    ) -> Result<HostRuntimeStatus, HostRuntimeError> {
+        Ok(HostRuntimeStatus::default())
+    }
+
+    async fn health(&self) -> Result<HostRuntimeHealth, HostRuntimeError> {
+        Ok(HostRuntimeHealth::default())
+    }
+}
+
+/// github (tenant-wide), mine (alice's own), payments (financial).
+fn host() -> (Arc<RecordingRuntime>, RuntimePluginHost) {
+    let registry = Arc::new(SharedExtensionRegistry::new(ExtensionRegistry::new()));
+    let alice = UserId::new("alice").unwrap();
+    let mut active = Vec::new();
+    for (id, tool, effects, owner) in [
+        (
+            "github",
+            "create_issue",
+            r#""network""#,
+            InstallationOwner::Tenant,
+        ),
+        (
+            "mine",
+            "notes",
+            r#""network""#,
+            InstallationOwner::user(alice),
+        ),
+        (
+            "payments",
+            "charge",
+            r#""network", "financial""#,
+            InstallationOwner::Tenant,
+        ),
+    ] {
+        let package = package(id, tool, effects);
+        for descriptor in &package.capabilities {
+            active.push(ActiveExtensionCapability::from_descriptor(
+                descriptor,
+                owner.clone(),
+            ));
+        }
+        registry.insert(package).unwrap();
+    }
+    let runtime = Arc::new(RecordingRuntime::default());
+    let host = RuntimePluginHost::new(
+        runtime.clone(),
+        registry,
+        ExtensionCapabilitySurfaceSource::from_surface(
+            ExtensionCapabilitySurface::from_active_capabilities(active),
+        ),
+    );
+    (runtime, host)
+}
+
+fn call(user: &str, capability: &str) -> PluginCall {
+    PluginCall {
+        scope: ThreadScope {
+            tenant_id: TenantId::new("t1").unwrap(),
+            user_id: UserId::new(user).unwrap(),
+            agent_id: None,
+            project_id: None,
+        },
+        thread_id: ThreadId::new("cli-thread").unwrap(),
+        run_id: RunId::new(),
+        capability: CapabilityId::new(capability).unwrap(),
+        input: json!({"title": "x"}),
+    }
+}
+
+#[tokio::test]
+async fn plugins_are_owner_filtered_and_named_from_the_package() {
+    let (_, host) = host();
+    let alice = host.plugins(&UserId::new("alice").unwrap()).await.unwrap();
+    let ids: Vec<&str> = alice.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["github", "mine", "payments"]);
+    assert_eq!(alice[0].name, "github plugin");
+    assert_eq!(alice[0].description, "Does github things.");
+    assert_eq!(alice[0].tools[0].id.as_str(), "github.create_issue");
+
+    let bob = host.plugins(&UserId::new("bob").unwrap()).await.unwrap();
+    assert!(bob.iter().all(|p| p.id.as_str() != "mine"));
+}
+
+/// The call the kernel receives: a loop-run origin on the thread's run,
+/// granted to the CLI principal for exactly one invocation of exactly
+/// this capability, with its effects (so the kernel reads it as the
+/// person's one-shot approval).
+#[tokio::test]
+async fn a_cli_call_reaches_the_kernel_as_a_one_shot_loop_run() {
+    let (runtime, host) = host();
+    let request = call("alice", "github.create_issue");
+    let run_id = request.run_id;
+    let outcome = host.call(request).await;
+    assert_eq!(outcome, PluginCallOutcome::Completed(json!({"ok": true})));
+
+    let requests = runtime.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    let (context, capability, _, input) = &requests[0];
+    assert_eq!(capability.as_str(), "github.create_issue");
+    assert_eq!(input, &json!({"title": "x"}));
+    assert_eq!(context.origin, Some(InvocationOrigin::LoopRun(run_id)));
+    assert_eq!(context.run_id, Some(run_id));
+    assert_eq!(
+        context.thread_id.as_ref().map(|t| t.as_str()),
+        Some("cli-thread")
+    );
+    assert_eq!(context.resource_scope.thread_id, context.thread_id);
+    assert_eq!(context.user_id.as_str(), "alice");
+    assert_eq!(context.grants.grants.len(), 1);
+    let grant = &context.grants.grants[0];
+    assert_eq!(grant.capability.as_str(), "github.create_issue");
+    assert_eq!(grant.constraints.max_invocations, Some(1));
+    assert_eq!(
+        grant.grantee,
+        ironclaw_host_api::scope::Principal::Extension(context.extension_id.clone())
+    );
+    assert_eq!(
+        grant.issued_by,
+        ironclaw_host_api::scope::Principal::HostRuntime
+    );
+    assert_eq!(grant.constraints.allowed_effects, vec![EffectKind::Network]);
+    context.validate().unwrap();
+}
+
+#[tokio::test]
+async fn refused_calls_never_reach_the_kernel() {
+    let (runtime, host) = host();
+    // Another user's private plugin.
+    assert!(matches!(
+        host.call(call("bob", "mine.notes")).await,
+        PluginCallOutcome::Unavailable(_)
+    ));
+    // Not installed.
+    assert!(matches!(
+        host.call(call("alice", "jira.create")).await,
+        PluginCallOutcome::Unavailable(_)
+    ));
+    // A hard-floor effect would ask twice: it runs only in a ZLO agent thread.
+    assert_eq!(
+        host.call(call("alice", "payments.charge")).await,
+        PluginCallOutcome::NeedsApproval
+    );
+    assert!(runtime.requests.lock().unwrap().is_empty());
+}
