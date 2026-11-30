@@ -7,7 +7,6 @@ use super::*;
 use super::assembly_support::{
     AllowAllCapabilitySurfaceResolver, append_trusted_laptop_access_audit,
 };
-use super::skill_context::{filesystem_skill_context_runtime, filesystem_skill_context_source};
 use super::stage_substrate::Stage1SubstrateBundle;
 
 /// The skill context the loop reads and the WebUI activation hooks drive.
@@ -224,9 +223,7 @@ async fn skill_sources(
             ..KernelSkills::default()
         });
     }
-    let Some(runtime) = filesystem_skill_context_runtime(services) else {
-        return Ok(KernelSkills::default());
-    };
+    let runtime = services;
     let filesystem_skills = filesystem_skill_context_source(
         runtime,
         &sub.identity.tenant_id,
@@ -250,7 +247,7 @@ async fn skill_sources(
             .bundle_source
             .set_run_filter(Arc::new(ProfileSkillFilter::new(Arc::clone(engine))));
         if let Some(home) = ProfileHome::from_env() {
-            let skills = cli_skills::StoreUserSkillFiles::new(
+            let skills = ironclaw_assistant::orchestration::StoreUserSkillFiles::new(
                 Arc::clone(&runtime.skill_filesystem),
                 skill_warm_scope,
             );
@@ -261,6 +258,53 @@ async fn skill_sources(
         context_source: Some(filesystem_skills.source),
         activation_source: Some(filesystem_skills.activation_source),
         execution_adapter: Some(filesystem_skills.execution_adapter),
+    })
+}
+
+/// The standalone first-party skill context over the runtime's skill and
+/// workspace mounts. Selector policy and the source recipe live in
+/// `ironclaw_loop_host`; this only lends the handles.
+pub(super) fn filesystem_skill_context_source(
+    runtime: &RebornRuntimeStores,
+    tenant_id: &TenantId,
+    regex_skill_activation_enabled: bool,
+) -> Result<ironclaw_loop_host::FilesystemSkillContext<CompositeRootFilesystem>, RebornRuntimeError>
+{
+    // Under `ProcessBackendKind::None` (hosted multi-tenant + secure default) a skill that says
+    // "run scripts/foo.py" instructs the model to do the impossible; see
+    // `SkillActivationSelectorConfig::process_execution_available` and
+    // docs/internal/skills/multi_tenant_enablement.md. `unwrap_or(true)` is not a fail-open:
+    // `build_runtime` rejects a services input with no resolved policy long before this, so only
+    // local test harnesses (which do have a shell) observe the fallback.
+    let process_execution_available = runtime.runtime_policy.as_ref().is_none_or(|policy| {
+        policy.process_backend != ironclaw_host_api::runtime_policy::ProcessBackendKind::None
+    });
+    let (injection_mode, activation_strategy) =
+        ironclaw_loop_host::skill_selector_env().map_err(|error| {
+            RebornRuntimeError::InvalidArgument {
+                reason: error.to_string(),
+            }
+        })?;
+    ironclaw_loop_host::filesystem_skill_context(ironclaw_loop_host::FilesystemSkillContextInput {
+        skill_filesystem: Arc::clone(&runtime.skill_filesystem),
+        tenant_id: tenant_id.clone(),
+        selector_config: ironclaw_loop_host::skill_activation_selector_config(
+            regex_skill_activation_enabled,
+            injection_mode,
+            activation_strategy,
+            process_execution_available,
+        ),
+        workspace_filesystem: Arc::clone(&runtime.workspace_filesystem),
+        // Staging needs the READ-WRITE workspace handle; `workspace_filesystem` is read-only.
+        staging_filesystem: crate::runtime_mounts::read_write_workspace_filesystem(
+            &runtime.extension_filesystem,
+            &runtime.workspace_mounts,
+        ),
+        auto_activate_flag: Arc::clone(&runtime.skill_auto_activate_learned),
+        skill_usage: runtime.skill_usage.clone(),
+    })
+    .map_err(|error| RebornRuntimeError::InvalidArgument {
+        reason: format!("first-party skills extension source: {error}"),
     })
 }
 

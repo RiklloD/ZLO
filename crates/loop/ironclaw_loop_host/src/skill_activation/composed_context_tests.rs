@@ -1,20 +1,20 @@
 //! Skill selector configuration and the `IRONCLAW_REBORN_SKILL_INJECTION` /
-//! `_ACTIVATION` env parsing.
+//! `_ACTIVATION` env parsing. Moved with the code from `ironclaw_composition`.
 
 /// Wiring guard: the `regex_skill_activation_enabled` flag from
-/// [`RebornRuntimeInput`] must reach
-/// [`SkillActivationSelectorConfig::regex_activation_enabled`]
+/// the runtime input must reach
+/// `SkillActivationSelectorConfig::regex_activation_enabled`
 /// unchanged, not get clobbered by a stray
 /// `..SkillActivationSelectorConfig::default()` spread or by the
 /// helper accidentally taking `Default::default()`. Covers the
 /// composition-level path that
-/// [`filesystem_skill_context_source`] depends on.
+/// `filesystem_skill_context` depends on.
 #[test]
 fn standalone_selector_config_propagates_regex_activation_disabled() {
-    let cfg = crate::runtime::skill_context::skill_activation_selector_config(
+    let cfg = super::skill_activation_selector_config(
         false,
-        ironclaw_loop_host::SkillInjectionMode::Listing,
-        crate::runtime::skill_context::DEFAULT_SKILL_ACTIVATION,
+        crate::SkillInjectionMode::Listing,
+        super::DEFAULT_SKILL_ACTIVATION,
         // Execution available: these cases assert selector config, not the no-process note.
         true,
     );
@@ -38,16 +38,16 @@ fn standalone_selector_config_propagates_regex_activation_disabled() {
     // behalf, which is the #5417 class.
     assert!(matches!(
         cfg.selection_mode,
-        ironclaw_loop_host::SkillActivationSelectionMode::ExplicitOnly
+        crate::SkillActivationSelectionMode::ExplicitOnly
     ));
 }
 
 #[test]
 fn standalone_selector_config_propagates_regex_activation_enabled() {
-    let cfg = crate::runtime::skill_context::skill_activation_selector_config(
+    let cfg = super::skill_activation_selector_config(
         true,
-        ironclaw_loop_host::SkillInjectionMode::Listing,
-        crate::runtime::skill_context::DEFAULT_SKILL_ACTIVATION,
+        crate::SkillInjectionMode::Listing,
+        super::DEFAULT_SKILL_ACTIVATION,
         // Execution available: these cases assert selector config, not the no-process note.
         true,
     );
@@ -61,46 +61,41 @@ fn standalone_selector_config_propagates_regex_activation_enabled() {
 /// previously unreachable, since unsetting the key in-process races the other tests here.
 #[test]
 fn skill_injection_mode_resolves_every_env_branch() {
-    use ironclaw_loop_host::SkillInjectionMode;
+    use crate::SkillInjectionMode;
 
     assert!(
         matches!(
-            crate::runtime::skill_context::skill_injection_mode_from_env_value(Err(std::env::VarError::NotPresent)),
-            Ok(mode) if mode == crate::runtime::skill_context::DEFAULT_SKILL_INJECTION_MODE
+            super::skill_injection_mode_from_env_value(Err(std::env::VarError::NotPresent)),
+            Ok(mode) if mode == super::DEFAULT_SKILL_INJECTION_MODE
         ),
         "an unset key must resolve to the product default, not an error"
     );
     assert!(matches!(
-        crate::runtime::skill_context::skill_injection_mode_from_env_value(Ok("full".to_string())),
+        super::skill_injection_mode_from_env_value(Ok("full".to_string())),
         Ok(SkillInjectionMode::Full)
     ));
     assert!(
         matches!(
-            crate::runtime::skill_context::skill_injection_mode_from_env_value(Ok(
-                "  Listing  ".to_string()
-            )),
+            super::skill_injection_mode_from_env_value(Ok("  Listing  ".to_string())),
             Ok(SkillInjectionMode::Listing)
         ),
         "values are trimmed and case-insensitive"
     );
     assert!(
         matches!(
-            crate::runtime::skill_context::skill_injection_mode_from_env_value(Ok(String::new())),
+            super::skill_injection_mode_from_env_value(Ok(String::new())),
             Ok(SkillInjectionMode::Listing)
         ),
         "an empty value is the same as asking for the listing, not an error"
     );
     assert!(
-        crate::runtime::skill_context::skill_injection_mode_from_env_value(
-            Ok("bodies".to_string())
-        )
-        .is_err(),
+        super::skill_injection_mode_from_env_value(Ok("bodies".to_string())).is_err(),
         "an unrecognized mode must fail loudly rather than silently pick one"
     );
     assert!(
-        crate::runtime::skill_context::skill_injection_mode_from_env_value(Err(
-            std::env::VarError::NotUnicode(std::ffi::OsString::from("full"))
-        ))
+        super::skill_injection_mode_from_env_value(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::from("full")
+        )))
         .is_err(),
         "an unreadable value must not be mistaken for an unset key"
     );
@@ -108,10 +103,10 @@ fn skill_injection_mode_resolves_every_env_branch() {
 
 #[test]
 fn standalone_selector_config_uses_large_skill_context_budget() {
-    let cfg = crate::runtime::skill_context::skill_activation_selector_config(
+    let cfg = super::skill_activation_selector_config(
         true,
-        ironclaw_loop_host::SkillInjectionMode::Listing,
-        crate::runtime::skill_context::DEFAULT_SKILL_ACTIVATION,
+        crate::SkillInjectionMode::Listing,
+        super::DEFAULT_SKILL_ACTIVATION,
         // Execution available: these cases assert selector config, not the no-process note.
         true,
     );
@@ -123,20 +118,20 @@ fn standalone_selector_config_uses_large_skill_context_budget() {
 
 /// Wiring guard for the `IRONCLAW_REBORN_SKILL_INJECTION` env switch: the
 /// parsed injection mode must reach
-/// [`SkillActivationSelectorConfig::injection_mode`] unchanged (not get
+/// `SkillActivationSelectorConfig::injection_mode` unchanged (not get
 /// clobbered by the `..default()` spread). The parser still maps an explicit
 /// empty value to `listing`; the ENV-ABSENT default is `full` (see
 /// `DEFAULT_SKILL_INJECTION_MODE`).
 #[test]
 fn standalone_selector_config_propagates_injection_mode() {
     for mode in [
-        ironclaw_loop_host::SkillInjectionMode::Listing,
-        ironclaw_loop_host::SkillInjectionMode::Full,
+        crate::SkillInjectionMode::Listing,
+        crate::SkillInjectionMode::Full,
     ] {
-        let cfg = crate::runtime::skill_context::skill_activation_selector_config(
+        let cfg = super::skill_activation_selector_config(
             true,
             mode,
-            crate::runtime::skill_context::DEFAULT_SKILL_ACTIVATION,
+            super::DEFAULT_SKILL_ACTIVATION,
             true,
         );
         assert_eq!(cfg.injection_mode, mode);
@@ -158,16 +153,16 @@ fn standalone_selector_config_propagates_injection_mode() {
 /// reinstating host-side matching.
 #[test]
 fn reborn_skill_selection_is_model_decided() {
-    let cfg = crate::runtime::skill_context::skill_activation_selector_config(
+    let cfg = super::skill_activation_selector_config(
         true,
-        ironclaw_loop_host::SkillInjectionMode::Listing,
-        crate::runtime::skill_context::DEFAULT_SKILL_ACTIVATION,
+        crate::SkillInjectionMode::Listing,
+        super::DEFAULT_SKILL_ACTIVATION,
         // Execution available: these cases assert selector config, not the no-process note.
         true,
     );
     assert_eq!(
         cfg.selection_mode,
-        ironclaw_loop_host::SkillActivationSelectionMode::ExplicitOnly,
+        crate::SkillActivationSelectionMode::ExplicitOnly,
         "Reborn must let the model choose the skill from the listing; pinning \
          ExplicitAndCriteria here makes the host keyword-match on the model's behalf"
     );
@@ -188,20 +183,20 @@ fn reborn_skill_selection_is_model_decided() {
 #[test]
 fn skill_injection_mode_default_is_documented_and_guarded() {
     assert_eq!(
-        crate::runtime::skill_context::DEFAULT_SKILL_INJECTION_MODE,
-        ironclaw_loop_host::SkillInjectionMode::Listing,
+        super::DEFAULT_SKILL_INJECTION_MODE,
+        crate::SkillInjectionMode::Listing,
         "flipping this default changes three local-dev expectations; see the doc comment"
     );
     // and the opt-in path must still resolve
     assert_eq!(
-        crate::runtime::skill_context::skill_injection_mode_from("full").expect("full parses"),
-        ironclaw_loop_host::SkillInjectionMode::Full
+        super::skill_injection_mode_from("full").expect("full parses"),
+        crate::SkillInjectionMode::Full
     );
 }
 
 #[test]
 fn skill_injection_mode_parses_listing_full_and_defaults() {
-    use ironclaw_loop_host::SkillInjectionMode;
+    use crate::SkillInjectionMode;
     for (value, expected) in [
         ("", SkillInjectionMode::Listing),
         ("listing", SkillInjectionMode::Listing),
@@ -210,14 +205,34 @@ fn skill_injection_mode_parses_listing_full_and_defaults() {
         ("FULL", SkillInjectionMode::Full),
     ] {
         assert_eq!(
-            crate::runtime::skill_context::skill_injection_mode_from(value)
-                .expect("valid mode parses"),
+            super::skill_injection_mode_from(value).expect("valid mode parses"),
             expected,
             "value {value:?}"
         );
     }
     assert!(
-        crate::runtime::skill_context::skill_injection_mode_from("bodies").is_err(),
+        super::skill_injection_mode_from("bodies").is_err(),
         "unknown values must fail loud, not silently pick a mode"
+    );
+}
+
+/// Every branch of the `IRONCLAW_REBORN_SKILL_ACTIVATION` decision.
+#[test]
+fn skill_activation_resolves_every_env_branch() {
+    assert_eq!(
+        super::skill_activation_from_env_value(Err(std::env::VarError::NotPresent)),
+        Ok(super::DEFAULT_SKILL_ACTIVATION),
+        "an unset key must resolve to the behavior-preserving default"
+    );
+    assert!(
+        super::skill_activation_from_env_value(Ok("no_such_strategy".to_string())).is_err(),
+        "an unknown strategy id must fail closed"
+    );
+    assert!(
+        super::skill_activation_from_env_value(Err(std::env::VarError::NotUnicode(
+            std::ffi::OsString::from("criteria_only")
+        )))
+        .is_err(),
+        "an unreadable value must not be mistaken for an unset key"
     );
 }
