@@ -12,11 +12,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use ironclaw_host_api::ids::{TenantId, ThreadId};
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_RESULT_FRAME, ComputerUseEngineBinding, ComputerUseSession, ComputerUseToolSpec,
+    ComputerUseEngineBinding, ComputerUseSession, ComputerUseToolSpec,
 };
 use serde::Serialize;
-
-use crate::stops::StopKey;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -29,137 +27,12 @@ use crate::error::ComputerUseError;
 use crate::frame::{Frame, split_content};
 use crate::leftovers::Leftovers;
 use crate::live::{Desk, Live, QUIET, WindowTarget, describe, desk, now_ms};
+use crate::outcome::{ComputerUseOutcome, RefusalCode};
 use crate::private_dir::{CURSOR_DIR, PrivateDir, PrivateDirRemover, current_uid};
 use crate::stdio::StdioServer;
+use crate::stops::StopKey;
 use crate::target::TargetState;
 use crate::windows::find_window;
-
-/// Why a call did not run, or did not finish. Model-visible codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RefusalCode {
-    /// Stop was pressed before the call.
-    Cancelled,
-    /// Stop was pressed while the call ran; its effect is unknown.
-    #[serde(rename = "cancelled")]
-    CancelledInFlight,
-    /// The user took over the desktop.
-    HumanHasControl,
-    Timeout,
-    Unavailable,
-    UnknownTool,
-    /// Too many live sessions.
-    Busy,
-    /// No engine is installed (or computer use is turned off).
-    NotInstalled,
-    /// The engine was switched since this thread last used computer use.
-    EngineChanged,
-    /// The engine was switched while this action ran.
-    #[serde(rename = "engine_changed")]
-    EngineChangedInFlight,
-}
-
-impl RefusalCode {
-    fn message(self) -> &'static str {
-        match self {
-            Self::Cancelled => {
-                "The user pressed Stop in the computer-use viewer. Stop driving the desktop and tell them where you got to."
-            }
-            Self::CancelledInFlight => {
-                "Stopped: the turn was interrupted or the user pressed Stop while this action was running. Whether it took effect is unknown; read the app's state again to check."
-            }
-            Self::HumanHasControl => {
-                "The user has taken over the desktop. Wait until they hand it back; do not retry now."
-            }
-            Self::Timeout => {
-                "The computer-use engine did not answer in time; the outcome is unknown. Read the app's state again before retrying."
-            }
-            Self::Unavailable => "Computer Use is unavailable right now.",
-            Self::UnknownTool => {
-                "That computer-use tool does not exist. The engine may have been switched: use the computer_use tools you are offered now, starting with a fresh read of the app's state."
-            }
-            Self::Busy => "Too many computer-use sessions are open; try again later.",
-            Self::NotInstalled => {
-                "Computer use is not set up on this computer. Tell the user they can install it in Settings → Plugins → Computer Use."
-            }
-            Self::EngineChanged => {
-                "The computer-use engine was switched, so nothing from before carries over (element references, window ids). This action did not run. Read the app's state again with the computer_use tools you are offered now."
-            }
-            Self::EngineChangedInFlight => {
-                "The computer-use engine was switched while this action ran: whether it took effect is unknown. Read the app's state again with the computer_use tools you are offered now before doing anything else."
-            }
-        }
-    }
-
-    /// The viewer's status for a call that ended this way.
-    fn viewer_status(self) -> &'static str {
-        match self {
-            Self::CancelledInFlight | Self::Timeout | Self::EngineChangedInFlight => "unknown",
-            Self::Cancelled | Self::HumanHasControl | Self::Busy | Self::EngineChanged => "refused",
-            Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ComputerUseOutcome {
-    /// The server answered. `is_error` is the tool's own failure flag.
-    Completed {
-        text: String,
-        is_error: bool,
-        frame_seq: Option<u64>,
-    },
-    Refused(RefusalCode),
-}
-
-impl ComputerUseOutcome {
-    /// The model-visible document. A failed action says so in the server's
-    /// own words; screenshots stay host-side unless the caller attaches them.
-    pub fn to_json(&self) -> Value {
-        match self {
-            Self::Completed {
-                text,
-                is_error: false,
-                frame_seq,
-            } => match frame_seq {
-                // The host strips the frame number before the model sees it.
-                Some(seq) => json!({"ok": true, "result": text, COMPUTER_USE_RESULT_FRAME: seq}),
-                None => json!({"ok": true, "result": text}),
-            },
-            Self::Completed {
-                text,
-                is_error: true,
-                ..
-            } => {
-                let text = if text.is_empty() {
-                    "The action failed."
-                } else {
-                    text
-                };
-                json!({"ok": false, "code": "action_failed", "error": text})
-            }
-            Self::Refused(code) => json!({"ok": false, "code": code, "error": code.message()}),
-        }
-    }
-
-    fn code(&self) -> Option<&'static str> {
-        match self {
-            Self::Completed { .. } => None,
-            Self::Refused(RefusalCode::Cancelled | RefusalCode::CancelledInFlight) => {
-                Some("cancelled")
-            }
-            Self::Refused(RefusalCode::HumanHasControl) => Some("human_has_control"),
-            Self::Refused(RefusalCode::Timeout) => Some("timeout"),
-            Self::Refused(RefusalCode::Unavailable) => Some("unavailable"),
-            Self::Refused(RefusalCode::UnknownTool) => Some("unknown_tool"),
-            Self::Refused(RefusalCode::Busy) => Some("busy"),
-            Self::Refused(RefusalCode::NotInstalled) => Some("not_installed"),
-            Self::Refused(RefusalCode::EngineChanged | RefusalCode::EngineChangedInFlight) => {
-                Some("engine_changed")
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,6 +112,9 @@ pub(crate) const MODEL_FRAMES: usize = 3;
 /// Session ids rise, so the live view can tell a newer session from an
 /// older one's late write.
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// How often a call in flight re-reads which engine is installed.
+const FOLLOW_CURRENT: Duration = Duration::from_secs(1);
 
 /// How long the turn-ended notification may take to write; a stuck engine
 /// is ended instead.
@@ -615,6 +491,15 @@ impl ComputerUse {
     /// reader can never bring back an engine that was switched or removed
     /// meanwhile. Sessions of the engine replaced are retired at once.
     /// Cheap when nothing changed: one small file read.
+    /// Re-read the plugin's `current` every [`FOLLOW_CURRENT`] for as long
+    /// as it is polled (never finishes on its own).
+    async fn follow_current(&self) {
+        loop {
+            tokio::time::sleep(FOLLOW_CURRENT).await;
+            self.refresh_from_disk();
+        }
+    }
+
     pub(crate) fn refresh_from_disk(&self) {
         let (Some(home), Some(platform)) = (self.config.zlo_home.as_deref(), self.platform) else {
             return;
@@ -965,6 +850,10 @@ impl ComputerUse {
             biased;
             _ = stop.changed() => Err(ComputerUseError::Exited),
             result = self.run(&engine, reused, params, &env) => result,
+            // Another backend sharing the ZLO home may switch or remove the
+            // engine while this call runs: following `current` retires this
+            // session, and `stop` above ends the call.
+            () = self.follow_current() => Err(ComputerUseError::Exited),
         };
         let stopped = self.stopped(key);
         let retired = session.retired();

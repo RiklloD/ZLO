@@ -631,7 +631,13 @@ impl Live {
             return None;
         }
         let state = self.state();
-        let session = state.sessions.get(key).filter(|s| s.watchable())?;
+        // An ended session stays listed for a moment, but nothing of its
+        // windows is captured once it ended: pixels drawn after a Stop or
+        // a removal are never its to show.
+        let session = state
+            .sessions
+            .get(key)
+            .filter(|s| s.watchable() && !s.closed)?;
         let app = session.apps.iter().find(|a| a.window_id == window_id)?;
         Some(WatchedWindow {
             session: key.clone(),

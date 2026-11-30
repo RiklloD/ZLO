@@ -622,7 +622,7 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
-      printf '{"jsonrpc":"2.0","id":"cu-1","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"zlo_bridge","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"computer_use_click"},"message":"Allow computer_use_click?","requestedSchema":{"type":"object","properties":{}}}}\n' ;;
+      printf '{"jsonrpc":"2.0","id":"cu-1","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"zlo_bridge","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"computer_use_click","tool_params":{"app":"Mail","element_index":"7"}},"message":"Allow computer_use_click?","requestedSchema":{"type":"object","properties":{}}}}\n' ;;
     *'"id":"cu-1"'*)
       emit item/completed '{"threadId":"cx-1","turnId":"tu-1","item":{"type":"agentMessage","id":"m1","text":"ok","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}'
       emit turn/completed '{"threadId":"cx-1","turn":{"id":"tu-1","status":"completed","error":null}}' ;;
@@ -662,6 +662,14 @@ async fn a_computer_use_call_on_the_route_waits_for_the_owners_approval() {
     .await
     .unwrap_or_else(|_| panic!("no approval gate for cu-1: {}", log(dir.path())));
     assert_eq!(gate.tool_name, "computer_use_click");
+    // The person sees what the action targets, not just the tool's name.
+    let shown = format!(
+        "{} {}",
+        gate.headline,
+        gate.body.clone().unwrap_or_default()
+    );
+    assert!(shown.contains("app: Mail"), "{shown}");
+    assert!(shown.contains("element_index: 7"), "{shown}");
     // Nothing answered cu-1 before the owner did (any reply message
     // carrying its id).
     let answered_cu1 = |log: &str| {

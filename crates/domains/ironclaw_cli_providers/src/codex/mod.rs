@@ -60,7 +60,7 @@ use crate::journal;
 use crate::permissions::{self, PermissionDecision, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
 use crate::steer_door::{Knock, Settled, SteerDoor, SteerPipe, SteerRequest, report_settlement};
-use asks::{Reply, computer_use_call, own_tool_call};
+use asks::{Reply, computer_use_call, computer_use_subject, own_tool_call};
 use fold::TurnFold;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
 
@@ -990,18 +990,8 @@ impl Turn {
             // Computer use drives the person's own apps: asked like the
             // shell, through the shared seam (the thread's profile decides),
             // never accepted just because the call came over ZLO's route.
-            "mcpServer/elicitation/request" if own_computer_use => {
-                computer_use_call(params).map(|tool| {
-                    (
-                        tool,
-                        params
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        Reply::Elicitation,
-                    )
-                })
-            }
+            "mcpServer/elicitation/request" if own_computer_use => computer_use_call(params)
+                .map(|tool| (tool, computer_use_subject(params), Reply::Elicitation)),
             "item/commandExecution/requestApproval" => Some((
                 "shell".to_string(),
                 params

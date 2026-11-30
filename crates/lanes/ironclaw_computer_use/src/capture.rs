@@ -663,6 +663,15 @@ mod tests {
             capture.frame(&live, old, 640, 5.0, None).await,
             Err(Refusal::Ended)
         ));
+        // Its stream also ends the moment the session itself ends.
+        let ending = live.watched(&alice, window_id).unwrap();
+        live.ended(&alice, 4);
+        assert!(live.watched(&alice, window_id).is_none());
+        assert!(matches!(
+            capture.frame(&live, ending, 640, 5.0, None).await,
+            Err(Refusal::Ended)
+        ));
+        use_window(5, 120);
         let new = live.watched(&alice, window_id).unwrap();
         let next = capture
             .frame(&live, new, 640, 5.0, Some(first.seq))

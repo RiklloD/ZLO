@@ -12,9 +12,11 @@
 //! before it reaches this provider, exactly like the CLI's own tools.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use async_trait::async_trait;
-use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
+
+use ironclaw_cli_providers::bridge::{CliBridge, SESSION_TOKEN_TTL, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
@@ -37,13 +39,16 @@ struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
 }
 
-/// CLI sessions remembered at most; the least recently listed goes first.
+/// CLI sessions remembered at most. A binding is never dropped while its
+/// session's token can still be live; a new session finding the store full
+/// of live ones is shown no computer-use tools.
 const LISTED_SESSIONS: usize = 4096;
 
 /// Each CLI session's binding (one run of a thread, by its session grant):
-/// the engine build it was last shown tools of, and when.
+/// the engine build it was first shown tools of (`None`: none was
+/// attached), and when.
 type ListedEngines =
-    std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, u64)>;
+    std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, Instant)>;
 
 /// The engine build each CLI session was first shown tools of. A call goes
 /// to that build, so one approved in the CLI before an engine switch or
@@ -59,9 +64,6 @@ fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-
-/// Rising listing numbers, to evict the least recently listed thread.
-static LISTING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
     /// The engine's tool name behind an MCP name, when it is one of ours.
@@ -130,21 +132,20 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// One snapshot of the engine's catalog: its tools are what this CLI
     /// session is shown, and its engine build what the session is bound to.
     fn tools_for(&self, grant: &SessionGrant) -> Vec<Value> {
-        let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // The catalog is read and the session's binding decided under one
         // lock, so two listings racing an engine switch can never show one
         // build's tools while pinning another.
         let mut listed = listed_engines();
         let snapshot = self.sessions.tools();
         let current = snapshot.first().and_then(ComputerUseToolSpec::binding);
-        if listed.len() >= LISTED_SESSIONS
-            && !listed.contains_key(grant)
-            && let Some(oldest) = listed
-                .iter()
-                .min_by_key(|(_, (_, at))| *at)
-                .map(|(grant, _)| grant.clone())
-        {
-            listed.remove(&oldest);
+        if listed.len() >= LISTED_SESSIONS && !listed.contains_key(grant) {
+            // Only sessions whose token has certainly expired (it was minted
+            // before their first listing) make room; a live one keeps its
+            // binding, so it can never be bound again to another engine.
+            listed.retain(|_, (_, first)| first.elapsed() < SESSION_TOKEN_TTL);
+            if listed.len() >= LISTED_SESSIONS {
+                return Vec::new();
+            }
         }
         // Decided once for the session's life (an empty first listing
         // included): a listing made while one of its calls waits for
@@ -153,8 +154,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         // later run is shown the new one).
         let entry = listed
             .entry(grant.clone())
-            .or_insert_with(|| (current.clone(), order));
-        entry.1 = order;
+            .or_insert_with(|| (current.clone(), Instant::now()));
         let shown = entry.0.is_some() && entry.0 == current;
         drop(listed);
         if shown {

@@ -925,6 +925,57 @@ async fn a_call_in_flight_when_the_engine_is_replaced_is_aborted() {
     assert_eq!(view["inflight"], 0, "{view}");
 }
 
+/// Another backend sharing the ZLO home removes the engine while this one
+/// is inside an action: the call in flight ends on its own (nothing here
+/// reads the catalog or the status), and the engine is not started again.
+#[tokio::test]
+async fn a_removal_by_another_backend_ends_a_call_in_flight() {
+    use crate::test_package::{clear_current, install_on_disk};
+    let alice = key("alice");
+    let (home, host) = plugin_host();
+    let host = Arc::new(host);
+    let log = home.path().join("a.log");
+    install_on_disk(
+        home.path(),
+        "first-r1-a",
+        "first",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&log.display().to_string()],
+    );
+    let busy = {
+        let host = Arc::clone(&host);
+        let alice = alice.clone();
+        tokio::spawn(async move {
+            host.call(
+                &alice,
+                "press_key",
+                json!({"app": "Calculator", "key": "a"}),
+                4096,
+            )
+            .await
+        })
+    };
+    for _ in 0..500 {
+        let logged = std::fs::read_to_string(&log).unwrap_or_default();
+        if logged.contains("\"name\":\"press_key\"") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // The other backend's removal, as it reaches this one: on disk only.
+    clear_current(home.path());
+    let outcome = tokio::time::timeout(Duration::from_secs(3), busy)
+        .await
+        .expect("the call in flight ends without anything here asking")
+        .unwrap();
+    assert_eq!(
+        outcome,
+        ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight)
+    );
+    assert_eq!(starts(&log), 1);
+}
+
 /// Stop's exception for reads is Open Computer Use's: a generic engine's
 /// tool of the same name is refused during the hold like any other.
 #[tokio::test]

@@ -45,6 +45,7 @@ mod error;
 mod frame;
 mod leftovers;
 mod live;
+mod outcome;
 mod plugin;
 mod private_dir;
 mod readiness;
@@ -66,6 +67,7 @@ pub use descriptor::{EngineAsset, EngineDescriptor, engine_descriptor, engine_de
 pub use engine::{Engine, EngineError, EngineId, EnginePlatform};
 pub use error::ComputerUseError;
 pub use frame::Frame;
+pub use outcome::{ComputerUseOutcome, RefusalCode};
 pub use plugin::{EngineDownloader, HostComputerUsePlugin, MAX_ENGINE_DOWNLOAD_BYTES};
 pub use readiness::{HostComputerUseReadiness, HostPermissionPreflight, PermissionPreflight};
-pub use session::{ComputerUse, ComputerUseOutcome, RefusalCode, SessionState, SessionStatus};
+pub use session::{ComputerUse, SessionState, SessionStatus};
