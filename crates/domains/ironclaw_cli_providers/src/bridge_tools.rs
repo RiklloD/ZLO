@@ -45,7 +45,9 @@ pub trait BridgeToolProvider: Send + Sync {
 
 /// Bridge tools that hold their own approval gate for the exact call they
 /// make (`plugin_call` asks about the plugin tool and its input), so a
-/// driver lets the outer MCP call through instead of asking twice.
+/// driver that can verify the call reaches ZLO's route lets the outer MCP
+/// call through instead of asking twice. Claude can (`--strict-mcp-config`:
+/// ZLO's is its only MCP server); Antigravity cannot, and asks twice.
 pub const SELF_GATED_BRIDGE_TOOLS: [&str; 1] = ["plugin_call"];
 
 /// Whether `server`'s tool `tool` is one of ZLO's self-gated bridge tools.

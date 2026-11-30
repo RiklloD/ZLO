@@ -1773,13 +1773,11 @@ async fn permission_answer(
         // what the model said before the call.
         reason: None,
     };
-    let self_gated = proxied
-        .as_ref()
-        .is_some_and(|(server, tool)| crate::bridge_tools::is_self_gated(server, tool));
-    let (decision, receipt) = if self_gated {
-        // ZLO's route asks about the exact call itself (`plugin_call`).
-        (PermissionDecision::AllowOnce, Receipt::none())
-    } else if AGY_SUBAGENT_TOOLS.contains(&request.tool.as_str()) {
+    // No exemption for ZLO's self-gated `plugin_call` here: ACP names the
+    // MCP server only in display metadata, which a third-party server's call
+    // can mimic. Antigravity asks twice (this outer call, then the call's own
+    // gate) until the resolved server can be verified.
+    let (decision, receipt) = if AGY_SUBAGENT_TOOLS.contains(&request.tool.as_str()) {
         let feedback = DenialFeedback::new(AGY_SUBAGENT_DENIAL)
             .inspect_err(|error| tracing::debug!(%error, "antigravity: subagent denial unsent"))
             .ok(); // silent-ok: the call is still refused, only the explanation is lost

@@ -915,7 +915,7 @@ mod tests {
         impl super::super::plugins::PluginHost for TwoPlugins {
             async fn plugins(
                 &self,
-                _user: &ironclaw_host_api::ids::UserId,
+                _scope: &ThreadScope,
             ) -> std::result::Result<
                 Vec<super::super::plugins::PluginInfo>,
                 super::super::plugins::PluginHostError,

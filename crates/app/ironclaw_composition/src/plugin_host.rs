@@ -1,45 +1,51 @@
 //! The on-demand plugin port (`ironclaw_assistant::orchestration::PluginHost`)
-//! over installed extensions: the registry's descriptors, the active
-//! extension surface (owner-filtered), and the host runtime's canonical
-//! invoke pipeline for CLI agents' `plugin_call` (the same shape as
+//! over installed extensions: the active extension surface (owner-filtered),
+//! the registry's package names, the host runtime's visibility check (what a
+//! caller is shown: authorized, policy-admitted, schemas resolved) and its
+//! canonical invoke pipeline for CLI agents' `plugin_call` (the same shape as
 //! `product_capability.rs`'s invoker: one exact host-issued grant).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_assistant::orchestration::{
-    PluginCall, PluginCallOutcome, PluginHost, PluginHostError, PluginInfo, group_plugins,
+    PluginCall, PluginCallOutcome, PluginHost, PluginHostError, PluginInfo, RunPlugins,
+    group_plugins,
 };
-use ironclaw_extension_host::capability_surface::ExtensionCapabilitySurfaceSource;
+use ironclaw_extension_host::capability_surface::{
+    ExtensionCapabilitySurface, ExtensionCapabilitySurfaceSource,
+};
 use ironclaw_extension_registry::{ExtensionRegistry, SharedExtensionRegistry};
 use ironclaw_host_api::{
-    capability::CapabilitySet,
-    ids::{CapabilityId, CorrelationId, ExtensionId, InvocationId, UserId},
+    capability::{CapabilityDescriptor, CapabilityGrant, CapabilitySet},
+    capability_surface::CapabilitySurfacePolicy,
+    ids::{CapabilityId, CorrelationId, ExtensionId, InvocationId, RunId, ThreadId},
     invocation::InvocationOrigin,
     mount::MountView,
     resource::{ResourceEstimate, ResourceScope},
     runtime::{RuntimeKind, TrustClass},
     scope::ExecutionContext,
 };
-use ironclaw_host_runtime::{HostRuntime, RuntimeCapabilityOutcome};
+use ironclaw_host_runtime::{
+    HostRuntime, RuntimeCapabilityOutcome, SurfaceKind, VisibleCapabilityRequest,
+};
+use ironclaw_orchestrator::model::ThreadScope;
 
 /// The principal a CLI agent's plugin calls are granted to.
 const CLI_AGENT_EXTENSION_ID: &str = "zlo_cli_agent";
 
-/// Group `capabilities` into plugins with the registry's descriptors and
-/// package names, keeping the tools `admit` accepts. Callers pass active
-/// extension capabilities only: the registry also holds the host's builtin
-/// and bound memory packages, which are never plugins.
-pub(crate) fn plugin_infos<'a>(
-    capabilities: impl IntoIterator<Item = &'a CapabilityId>,
+/// Group descriptors into plugins with their packages' names. Callers pass
+/// active extension capabilities only: the registry also holds the host's
+/// builtin and bound memory packages, which are never plugins.
+fn group(
+    descriptors: impl IntoIterator<Item = CapabilityDescriptor>,
     registry: &ExtensionRegistry,
-    admit: impl Fn(&ironclaw_host_api::capability::CapabilityDescriptor) -> bool,
 ) -> Vec<PluginInfo> {
-    group_plugins(capabilities, |id| {
-        let descriptor = registry.get_capability(id)?.clone();
-        if !admit(&descriptor) {
-            return None;
-        }
+    let by_id: BTreeMap<CapabilityId, CapabilityDescriptor> =
+        descriptors.into_iter().map(|d| (d.id.clone(), d)).collect();
+    group_plugins(by_id.keys(), |id| {
+        let descriptor = by_id.get(id)?.clone();
         let (name, description) = registry
             .get_extension(&descriptor.provider)
             .map(|package| {
@@ -53,22 +59,97 @@ pub(crate) fn plugin_infos<'a>(
     })
 }
 
-/// The plugins behind `grants`: active extension capabilities whose tools
-/// this run's policy admits.
+/// The plugins behind a run's grants: active extension capabilities only,
+/// with their registry descriptors. Which tools are hidden is decided from
+/// this; what is offered is vetted by [`offer_visible`].
 pub(crate) fn run_plugin_infos(
-    grants: &[ironclaw_host_api::capability::CapabilityGrant],
-    extension_surface: &ironclaw_extension_host::capability_surface::ExtensionCapabilitySurface,
-    registry: &ironclaw_extension_registry::ExtensionRegistry,
-    policy: &ironclaw_host_api::capability_surface::CapabilitySurfacePolicy,
-) -> Vec<ironclaw_assistant::orchestration::PluginInfo> {
-    plugin_infos(
+    grants: &[CapabilityGrant],
+    extension_surface: &ExtensionCapabilitySurface,
+    registry: &ExtensionRegistry,
+) -> Vec<PluginInfo> {
+    group(
         grants
             .iter()
-            .map(|grant| &grant.capability)
-            .filter(|id| extension_surface.capability(id).is_some()),
+            .filter(|grant| extension_surface.capability(&grant.capability).is_some())
+            .filter_map(|grant| registry.get_capability(&grant.capability).cloned()),
         registry,
-        |tool| policy.allows_runtime(tool.runtime) && policy.allows_effects(&tool.effects),
     )
+}
+
+/// Offer only the candidates the host would show this run — its policy,
+/// authorization (a tool disabled in Settings is gone) and resolved schemas
+/// — checked against their own grants (`grants`, taken before the hidden
+/// ones were dropped). A failed check offers nothing; hidden stays hidden.
+pub(crate) async fn offer_visible(
+    runtime: &dyn HostRuntime,
+    request: &VisibleCapabilityRequest,
+    grants: &[CapabilityGrant],
+    plugins: RunPlugins,
+) -> RunPlugins {
+    let candidates = plugins.candidate_tools();
+    let mut probe = request.clone();
+    probe.context.grants.grants = grants
+        .iter()
+        .filter(|grant| candidates.contains(&grant.capability))
+        .cloned()
+        .collect();
+    match runtime.visible_capabilities(probe).await {
+        Ok(surface) => plugins.offer_only(
+            surface
+                .capabilities
+                .into_iter()
+                .map(|c| c.descriptor)
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::debug!(%error, "plugin visibility unavailable: nothing offered");
+            plugins.offer_only(Vec::new())
+        }
+    }
+}
+
+/// A CLI agent's execution context for `scope`'s thread: a loop run when it
+/// acts (`run`), plain when only asking what it would be shown.
+fn cli_context(
+    scope: &ThreadScope,
+    thread: Option<&ThreadId>,
+    run: Option<RunId>,
+    grantee: ExtensionId,
+    grants: Vec<CapabilityGrant>,
+) -> ExecutionContext {
+    let invocation_id = InvocationId::new();
+    ExecutionContext {
+        invocation_id,
+        correlation_id: CorrelationId::new(),
+        process_id: None,
+        parent_process_id: None,
+        tenant_id: scope.tenant_id.clone(),
+        user_id: scope.user_id.clone(),
+        authenticated_actor_user_id: Some(scope.user_id.clone()),
+        agent_id: scope.agent_id.clone(),
+        project_id: scope.project_id.clone(),
+        mission_id: None,
+        thread_id: thread.cloned(),
+        run_id: run,
+        // The CLI agent is a model in a running turn of this thread.
+        origin: run.map(InvocationOrigin::LoopRun),
+        extension_id: grantee,
+        // Provisional, as for product calls: resolve/authorize derive the
+        // real lane and trust from the descriptor.
+        runtime: RuntimeKind::FirstParty,
+        trust: TrustClass::Sandbox,
+        grants: CapabilitySet { grants },
+        mounts: MountView::default(),
+        resource_scope: ResourceScope {
+            tenant_id: scope.tenant_id.clone(),
+            user_id: scope.user_id.clone(),
+            agent_id: scope.agent_id.clone(),
+            project_id: scope.project_id.clone(),
+            mission_id: None,
+            thread_id: thread.cloned(),
+            invocation_id,
+        },
+    }
 }
 
 pub(crate) struct RuntimePluginHost {
@@ -105,37 +186,48 @@ impl RuntimePluginHost {
             reason: error.to_string(),
         })
     }
+
+    async fn snapshot(&self) -> Result<ExtensionCapabilitySurface, PluginHostError> {
+        self.surface
+            .snapshot()
+            .await
+            .map_err(|error| PluginHostError::Unavailable {
+                reason: error.to_string(),
+            })
+    }
 }
 
 #[async_trait]
 impl PluginHost for RuntimePluginHost {
-    async fn plugins(&self, user: &UserId) -> Result<Vec<PluginInfo>, PluginHostError> {
-        let surface =
-            self.surface
-                .snapshot()
-                .await
-                .map_err(|error| PluginHostError::Unavailable {
-                    reason: error.to_string(),
-                })?;
+    async fn plugins(&self, scope: &ThreadScope) -> Result<Vec<PluginInfo>, PluginHostError> {
+        let surface = self.snapshot().await?;
+        let grantee = Self::grantee()?;
         // Owner-filtered exactly like the agent loop's grants.
-        let grants = surface.grants(&Self::grantee()?, user);
+        let grants = surface.grants(&grantee, &scope.user_id);
+        let kind =
+            SurfaceKind::new("cli_plugins").map_err(|error| PluginHostError::Unavailable {
+                reason: error.to_string(),
+            })?;
+        let request =
+            VisibleCapabilityRequest::new(cli_context(scope, None, None, grantee, grants), kind)
+                .with_provider_trust(surface.provider_trust(&scope.user_id))
+                .with_policy(CapabilitySurfacePolicy::allow_all());
+        let visible = self
+            .host_runtime
+            .visible_capabilities(request)
+            .await
+            .map_err(|error| PluginHostError::Unavailable {
+                reason: error.to_string(),
+            })?;
         let registry = self.registry.snapshot();
-        Ok(plugin_infos(
-            grants.iter().map(|g| &g.capability),
+        Ok(group(
+            visible.capabilities.into_iter().map(|c| c.descriptor),
             &registry,
-            |_| true,
         ))
     }
 
     async fn plugin_capability_ids(&self) -> Result<Vec<CapabilityId>, PluginHostError> {
-        let surface =
-            self.surface
-                .snapshot()
-                .await
-                .map_err(|error| PluginHostError::Unavailable {
-                    reason: error.to_string(),
-                })?;
-        Ok(surface.capability_ids().cloned().collect())
+        Ok(self.snapshot().await?.capability_ids().cloned().collect())
     }
 
     async fn call(&self, call: PluginCall) -> PluginCallOutcome {
@@ -143,18 +235,17 @@ impl PluginHost for RuntimePluginHost {
             Ok(grantee) => grantee,
             Err(error) => return PluginCallOutcome::Failed(error.to_string()),
         };
-        let surface = match self.surface.snapshot().await {
+        let surface = match self.snapshot().await {
             Ok(surface) => surface,
             Err(error) => {
                 tracing::debug!(%error, "plugin_call: active extensions unreadable");
                 return PluginCallOutcome::Failed("plugins are temporarily unavailable".into());
             }
         };
-        let user = call.scope.user_id.clone();
         // The same owner-filtered grant the agent loop would hold, limited to
         // this one call: the person's approval at the CLI gate is the consent.
         let Some(mut grant) = surface
-            .grants(&grantee, &user)
+            .grants(&grantee, &call.scope.user_id)
             .into_iter()
             .find(|grant| grant.capability == call.capability)
         else {
@@ -173,42 +264,13 @@ impl PluginHost for RuntimePluginHost {
         if ironclaw_assistant::orchestration::always_asks(descriptor) {
             return PluginCallOutcome::NeedsApproval;
         }
-        let invocation_id = InvocationId::new();
-        let resource_scope = ResourceScope {
-            tenant_id: call.scope.tenant_id.clone(),
-            user_id: user.clone(),
-            agent_id: call.scope.agent_id.clone(),
-            project_id: call.scope.project_id.clone(),
-            mission_id: None,
-            thread_id: Some(call.thread_id.clone()),
-            invocation_id,
-        };
-        let context = ExecutionContext {
-            invocation_id,
-            correlation_id: CorrelationId::new(),
-            process_id: None,
-            parent_process_id: None,
-            tenant_id: call.scope.tenant_id.clone(),
-            user_id: user.clone(),
-            authenticated_actor_user_id: Some(user),
-            agent_id: call.scope.agent_id.clone(),
-            project_id: call.scope.project_id.clone(),
-            mission_id: None,
-            thread_id: Some(call.thread_id.clone()),
-            run_id: Some(call.run_id),
-            // The CLI agent is a model in a running turn of this thread.
-            origin: Some(InvocationOrigin::LoopRun(call.run_id)),
-            extension_id: grantee,
-            // Provisional, as for product calls: resolve/authorize derive the
-            // real lane and trust from the descriptor.
-            runtime: RuntimeKind::FirstParty,
-            trust: TrustClass::Sandbox,
-            grants: CapabilitySet {
-                grants: vec![grant],
-            },
-            mounts: MountView::default(),
-            resource_scope,
-        };
+        let context = cli_context(
+            &call.scope,
+            Some(&call.thread_id),
+            Some(call.run_id),
+            grantee,
+            vec![grant],
+        );
         if let Err(error) = context.validate() {
             tracing::debug!(%error, "plugin_call: execution context rejected");
             return PluginCallOutcome::Failed("the call could not be prepared".into());

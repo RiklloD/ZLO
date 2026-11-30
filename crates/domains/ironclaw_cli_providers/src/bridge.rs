@@ -1040,7 +1040,9 @@ impl CliBridge {
         claim
     }
 
-    fn is_live(&self, thread: &ThreadId, run_id: &str) -> bool {
+    /// Whether `run_id` is `thread`'s live turn (a tool acting for a turn
+    /// re-checks this after an approval, before its effect).
+    pub fn is_live(&self, thread: &ThreadId, run_id: &str) -> bool {
         self.live
             .lock()
             .ok()

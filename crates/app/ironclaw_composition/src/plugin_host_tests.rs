@@ -1,14 +1,15 @@
 use std::sync::Mutex;
 
+use ironclaw_assistant::orchestration::RunPlugins;
 use ironclaw_extension_host::ActiveExtensionCapability;
 use ironclaw_extension_host::capability_surface::ExtensionCapabilitySurface;
 use ironclaw_extension_registry::{
     ExtensionManifest, ExtensionPackage, InstallationOwner, ManifestSource,
 };
-use ironclaw_host_api::capability::EffectKind;
+use ironclaw_host_api::capability::{CapabilityDescriptor, EffectKind};
 use ironclaw_host_api::{
     host_port::HostPortCatalog,
-    ids::{RunId, TenantId, ThreadId},
+    ids::{RunId, TenantId, ThreadId, UserId},
     path::VirtualPath,
 };
 use ironclaw_host_runtime::{
@@ -71,9 +72,18 @@ output_schema_ref = "schemas/{tool}.output.json"
     .unwrap()
 }
 
+/// Records invocations; shows the `visible` descriptors a request holds
+/// grants for, with a schema the host "resolved" (as packaged tools' `$ref`
+/// schemas are), and records each visibility probe.
 #[derive(Default)]
 struct RecordingRuntime {
     requests: Mutex<Vec<RuntimeInvocation>>,
+    visible: Mutex<Vec<CapabilityDescriptor>>,
+    probes: Mutex<Vec<VisibleCapabilityRequest>>,
+}
+
+fn resolved(id: &CapabilityId) -> serde_json::Value {
+    json!({"type": "object", "properties": {"resolved_for": {"type": "string"}}, "x": id.as_str()})
 }
 
 #[async_trait]
@@ -103,11 +113,36 @@ impl HostRuntime for RecordingRuntime {
 
     async fn visible_capabilities(
         &self,
-        _request: VisibleCapabilityRequest,
+        request: VisibleCapabilityRequest,
     ) -> Result<VisibleCapabilitySurface, HostRuntimeError> {
+        let granted: Vec<CapabilityId> = request
+            .context
+            .grants
+            .grants
+            .iter()
+            .map(|g| g.capability.clone())
+            .collect();
+        self.probes.lock().unwrap().push(request);
+        let capabilities = self
+            .visible
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|d| granted.contains(&d.id))
+            .map(|d| {
+                let mut descriptor = d.clone();
+                descriptor.parameters_schema = resolved(&d.id);
+                ironclaw_host_runtime::VisibleCapability {
+                    descriptor,
+                    description_trust: Default::default(),
+                    access: ironclaw_host_runtime::VisibleCapabilityAccess::Available,
+                    estimated_resources: Default::default(),
+                }
+            })
+            .collect();
         Ok(VisibleCapabilitySurface {
             version: CapabilitySurfaceVersion::new("plugin-host:v1").unwrap(),
-            capabilities: Vec::new(),
+            capabilities,
         })
     }
 
@@ -165,6 +200,14 @@ fn host() -> (Arc<RecordingRuntime>, RuntimePluginHost) {
         registry.insert(package).unwrap();
     }
     let runtime = Arc::new(RecordingRuntime::default());
+    // The host shows everything but payments (as for a tool disabled in
+    // Settings).
+    *runtime.visible.lock().unwrap() = registry
+        .snapshot()
+        .capabilities()
+        .filter(|d| d.id.as_str() != "payments.charge")
+        .cloned()
+        .collect();
     let host = RuntimePluginHost::new(
         runtime.clone(),
         registry,
@@ -175,14 +218,18 @@ fn host() -> (Arc<RecordingRuntime>, RuntimePluginHost) {
     (runtime, host)
 }
 
+fn scope(user: &str) -> ThreadScope {
+    ThreadScope {
+        tenant_id: TenantId::new("t1").unwrap(),
+        user_id: UserId::new(user).unwrap(),
+        agent_id: None,
+        project_id: None,
+    }
+}
+
 fn call(user: &str, capability: &str) -> PluginCall {
     PluginCall {
-        scope: ThreadScope {
-            tenant_id: TenantId::new("t1").unwrap(),
-            user_id: UserId::new(user).unwrap(),
-            agent_id: None,
-            project_id: None,
-        },
+        scope: scope(user),
         thread_id: ThreadId::new("cli-thread").unwrap(),
         run_id: RunId::new(),
         capability: CapabilityId::new(capability).unwrap(),
@@ -190,17 +237,31 @@ fn call(user: &str, capability: &str) -> PluginCall {
     }
 }
 
+/// CLI agents see what the host shows the thread's owner: owner-filtered
+/// grants, authorized (payments is refused here), schemas as the host
+/// resolved them, names from the package.
 #[tokio::test]
-async fn plugins_are_owner_filtered_and_named_from_the_package() {
-    let (_, host) = host();
-    let alice = host.plugins(&UserId::new("alice").unwrap()).await.unwrap();
+async fn plugins_are_what_the_host_shows_the_owner() {
+    let (runtime, host) = host();
+    let alice = host.plugins(&scope("alice")).await.unwrap();
     let ids: Vec<&str> = alice.iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["github", "mine", "payments"]);
+    assert_eq!(ids, ["github", "mine"]);
     assert_eq!(alice[0].name, "github plugin");
     assert_eq!(alice[0].description, "Does github things.");
     assert_eq!(alice[0].tools[0].id.as_str(), "github.create_issue");
+    assert_eq!(
+        alice[0].tools[0].parameters_schema,
+        resolved(&alice[0].tools[0].id)
+    );
+    let probe = runtime.probes.lock().unwrap().remove(0);
+    assert_eq!(probe.context.user_id.as_str(), "alice");
+    assert!(
+        probe
+            .provider_trust
+            .contains_key(&ExtensionId::new("github").unwrap())
+    );
 
-    let bob = host.plugins(&UserId::new("bob").unwrap()).await.unwrap();
+    let bob = host.plugins(&scope("bob")).await.unwrap();
     assert!(bob.iter().all(|p| p.id.as_str() != "mine"));
 }
 
@@ -270,7 +331,7 @@ async fn refused_calls_never_reach_the_kernel() {
 /// the run's plugin list nor the ids a profile leaves on demand may treat it
 /// as a plugin, or loading "builtin" would restore a tool the profile left out.
 #[tokio::test]
-async fn builtins_are_never_plugins_and_policy_hides_refused_tools() {
+async fn builtins_are_never_plugins_and_only_visible_tools_are_offered() {
     let mut registry = crate::factory::builtin_extension_registry().unwrap();
     let builtin_ids: Vec<CapabilityId> = registry.capabilities().map(|c| c.id.clone()).collect();
     assert!(!builtin_ids.is_empty());
@@ -293,17 +354,40 @@ async fn builtins_are_never_plugins_and_policy_hides_refused_tools() {
         grants.push(grant);
     }
 
-    let policy = ironclaw_host_api::capability_surface::CapabilitySurfacePolicy::allow_all();
-    let plugins = run_plugin_infos(&grants, &surface, &registry, &policy);
+    let plugins = run_plugin_infos(&grants, &surface, &registry);
     let ids: Vec<&str> = plugins.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["github"]);
 
-    // A run whose policy refuses network tools is not offered them.
-    let mut offline = ironclaw_host_api::capability_surface::CapabilitySurfacePolicy::allow_all();
-    offline
-        .allowed_effects
-        .retain(|e| *e != EffectKind::Network);
-    assert!(run_plugin_infos(&grants, &surface, &registry, &offline).is_empty());
+    // What a run is offered is what the host shows it, probed with the
+    // candidates' own grants only; a refused tool is not offered.
+    let runtime = RecordingRuntime::default();
+    let request = VisibleCapabilityRequest::new(
+        super::cli_context(&scope("alice"), None, None, grantee.clone(), Vec::new()),
+        ironclaw_host_runtime::SurfaceKind::new("agent_loop").unwrap(),
+    );
+    let run = |plugins: Vec<PluginInfo>| {
+        RunPlugins::new(
+            ThreadId::new("t").unwrap(),
+            ironclaw_assistant::orchestration::ThreadPlugins {
+                on_demand: plugins,
+                ..Default::default()
+            },
+        )
+    };
+    let refused = offer_visible(&runtime, &request, &grants, run(plugins.clone())).await;
+    assert!(refused.is_empty());
+    let probe = runtime.probes.lock().unwrap().remove(0);
+    let probed: Vec<&str> = probe
+        .context
+        .grants
+        .grants
+        .iter()
+        .map(|g| g.capability.as_str())
+        .collect();
+    assert_eq!(probed, ["github.create_issue"]);
+    *runtime.visible.lock().unwrap() = plugins[0].tools.clone();
+    let offered = offer_visible(&runtime, &request, &grants, run(plugins)).await;
+    assert_eq!(offered.candidate_tools().len(), 1);
 
     // The on-demand id set is the active extensions', never a builtin.
     let host = RuntimePluginHost::new(

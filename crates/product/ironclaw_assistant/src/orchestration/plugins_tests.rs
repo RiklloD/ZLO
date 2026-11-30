@@ -371,11 +371,13 @@ async fn grants_follow_the_profile_and_the_threads_loads() {
 #[derive(Default)]
 struct RecordingHost {
     calls: Mutex<Vec<PluginCall>>,
+    /// When set, a call waits here (a tool still running).
+    hold: Option<Arc<tokio::sync::Notify>>,
 }
 
 #[async_trait]
 impl PluginHost for RecordingHost {
-    async fn plugins(&self, _user: &UserId) -> Result<Vec<PluginInfo>, PluginHostError> {
+    async fn plugins(&self, _scope: &ThreadScope) -> Result<Vec<PluginInfo>, PluginHostError> {
         Ok(catalog())
     }
 
@@ -388,6 +390,9 @@ impl PluginHost for RecordingHost {
 
     async fn call(&self, call: PluginCall) -> PluginCallOutcome {
         self.calls.lock().unwrap().push(call);
+        if let Some(hold) = &self.hold {
+            hold.notified().await;
+        }
         PluginCallOutcome::Completed(json!({"number": 7}))
     }
 }
@@ -504,13 +509,26 @@ async fn cli_agents_search_load_then_call_through_the_gate() {
     assert_eq!(calls[0].thread_id, w.narrowed);
     assert_eq!(calls[0].scope, w.scope);
 
-    // A token of an ended turn: nobody to ask, so it never runs.
+    // A token of an ended turn: nobody to ask, so it never runs, and a
+    // load no longer lands on the thread.
     bridge.turn_ended(&w.narrowed, &run, "completed");
     let late = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "github.search_code"}))
         .await
         .unwrap();
     assert_eq!(late["isError"], true, "{}", text(&late));
     assert!(host.calls.lock().unwrap().is_empty());
+    let late_load = call(PLUGINS_TOOL_NAME, json!({"load": "notion"}))
+        .await
+        .unwrap();
+    assert!(
+        text(&late_load).contains("turn has ended"),
+        "{}",
+        text(&late_load)
+    );
+    assert_eq!(
+        w.engine.store().thread_plugins(&w.narrowed).await.unwrap(),
+        ["github"]
+    );
 
     // A tool that always asks never reaches the gate.
     let mut payments = tool("github", "pay", RuntimeKind::Wasm, "Pay.");
@@ -524,4 +542,80 @@ fn call_outcomes_read_as_next_steps() {
     let long = "x".repeat(CALL_OUTPUT_MAX_CHARS + 5);
     let cut = call_result(PluginCallOutcome::Completed(Value::String(long)));
     assert!(text(&cut).ends_with("(output cut)"));
+}
+
+/// Stop while an approved tool runs: the call is abandoned and the agent
+/// told the outcome is unknown, instead of waiting on a dead turn.
+#[tokio::test]
+async fn a_turn_ending_mid_call_abandons_it() {
+    let w = world().await;
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let host = Arc::new(RecordingHost {
+        hold: Some(Arc::clone(&hold)),
+        ..RecordingHost::default()
+    });
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    let tools = Arc::new(PluginBridgeTools {
+        engine: Arc::downgrade(&w.engine),
+        bridge: Arc::downgrade(&bridge),
+        host: host.clone(),
+    });
+    let thread = ThreadRecord::new(
+        w.narrowed.clone(),
+        w.scope.clone(),
+        ironclaw_orchestrator::model::RuntimeId::new("claude-cli").unwrap(),
+    );
+    let run = RunId::new().to_string();
+    bridge.turn_started(&w.narrowed, &run);
+    let running = {
+        let (tools, thread, run) = (Arc::clone(&tools), thread.clone(), run.clone());
+        tokio::spawn(async move {
+            tools
+                .call_in_run(
+                    &thread,
+                    &run,
+                    PLUGIN_CALL_TOOL_NAME,
+                    &json!({"tool": "github.search_code"}),
+                )
+                .await
+        })
+    };
+    answer_next_gate(&bridge, &w.narrowed, GateAnswer::Approve).await;
+    while host.calls.lock().unwrap().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    bridge.turn_ended(&w.narrowed, &run, "cancelled");
+    let result = running.await.unwrap();
+    assert_eq!(result["isError"], true);
+    assert!(
+        text(&result).contains("turn ended while the tool ran"),
+        "{}",
+        text(&result)
+    );
+}
+
+/// Only what the host shows a run is offered; a plugin with nothing left
+/// is dropped.
+#[test]
+fn offer_only_keeps_the_hosts_view() {
+    let sorted = ThreadPlugins::classify(
+        Some(&ProfileSettings {
+            allowed_capabilities: Some(vec![]),
+            ..ProfileSettings::default()
+        }),
+        &[],
+        catalog(),
+    );
+    let run = RunPlugins::new(ThreadId::new("t").unwrap(), sorted);
+    assert_eq!(run.candidate_tools().len(), 4);
+    let mut shown = catalog()[0].tools[0].clone();
+    shown.parameters_schema = json!({"resolved": true});
+    let offered = run.offer_only(vec![shown]);
+    assert_eq!(offered.plugins.on_demand.len(), 1);
+    assert_eq!(offered.plugins.on_demand[0].tools.len(), 1);
+    assert_eq!(
+        offered.plugins.on_demand[0].tools[0].parameters_schema,
+        json!({"resolved": true})
+    );
+    assert!(offered.clone().offer_only(Vec::new()).is_empty());
 }

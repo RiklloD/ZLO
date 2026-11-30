@@ -284,23 +284,29 @@ impl RefreshingCapabilityPort {
         let on_demand_plugins = match &self.orchestrator {
             Some(engine) => {
                 let registry = self.extension_registry.snapshot();
-                ironclaw_assistant::orchestration::apply_plugins_to_grants(
+                let before = visible_request.context.grants.grants.clone();
+                let plugins = ironclaw_assistant::orchestration::apply_plugins_to_grants(
                     engine,
                     &self.run_context,
                     &mut visible_request.context.grants.grants,
                     |grants| {
-                        // Active extensions only (the registry also holds the
-                        // builtin package), and only tools this run's policy
-                        // would show, so a load never promises a refused tool.
-                        crate::plugin_host::run_plugin_infos(
-                            grants,
-                            &extension_surface,
-                            &registry,
-                            &self.surface_policy,
-                        )
+                        crate::plugin_host::run_plugin_infos(grants, &extension_surface, &registry)
                     },
                 )
-                .await
+                .await;
+                match plugins {
+                    Some(plugins) => Some(
+                        crate::plugin_host::offer_visible(
+                            self.runtime.as_ref(),
+                            &visible_request,
+                            &before,
+                            plugins,
+                        )
+                        .await,
+                    )
+                    .filter(|plugins| !plugins.is_empty()),
+                    None => None,
+                }
             }
             None => None,
         };

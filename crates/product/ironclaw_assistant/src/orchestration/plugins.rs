@@ -26,7 +26,7 @@ use async_trait::async_trait;
 use ironclaw_host_api::{
     capability::CapabilityDescriptor,
     capability::CapabilityGrant,
-    ids::{CapabilityId, ExtensionId, InvocationId, RunId, ThreadId, UserId},
+    ids::{CapabilityId, ExtensionId, InvocationId, RunId, ThreadId},
     resolution::Resolution,
     result_meta::FailureKind,
     runtime::RuntimeKind,
@@ -109,8 +109,10 @@ pub enum PluginCallOutcome {
 /// extension registry, the active-extension surface and the host runtime.
 #[async_trait]
 pub trait PluginHost: Send + Sync {
-    /// Active plugins `user` can reach, with their model-visible tools.
-    async fn plugins(&self, user: &UserId) -> Result<Vec<PluginInfo>, PluginHostError>;
+    /// Active plugins the thread's owner can reach, with the tools the host
+    /// would show them: authorized (a tool disabled in Settings is gone) and
+    /// with their input schemas resolved.
+    async fn plugins(&self, scope: &ThreadScope) -> Result<Vec<PluginInfo>, PluginHostError>;
     /// Every active plugin capability (any owner): the ids a profile's tool
     /// list may leave on demand rather than off. Builtins are never in it.
     async fn plugin_capability_ids(&self) -> Result<Vec<CapabilityId>, PluginHostError>;
@@ -208,10 +210,54 @@ pub struct RunPlugins {
 }
 
 impl RunPlugins {
+    /// `plugins` of `thread`, loadable. Built by [`apply_to_grants`] in
+    /// production.
+    pub fn new(thread: ThreadId, plugins: ThreadPlugins) -> Self {
+        Self {
+            thread,
+            plugins,
+            can_load: true,
+        }
+    }
+
     /// Search only, no load (see [`Self::can_load`](RunPlugins)).
     pub fn search_only(mut self) -> Self {
         self.can_load = false;
         self
+    }
+
+    /// Tools the agent could find or has loaded: what the host must vet
+    /// before they are offered ([`Self::offer_only`]).
+    pub fn candidate_tools(&self) -> BTreeSet<CapabilityId> {
+        self.plugins
+            .findable()
+            .flat_map(|p| &p.tools)
+            .map(|t| t.id.clone())
+            .collect()
+    }
+
+    /// Offer only `visible`: the candidates the host shows this run (its
+    /// policy, authorization, resolved schemas). A plugin with none left is
+    /// not offered. Hidden grants stay hidden whatever this keeps.
+    pub fn offer_only(mut self, visible: Vec<CapabilityDescriptor>) -> Self {
+        let by_id: BTreeMap<CapabilityId, CapabilityDescriptor> =
+            visible.into_iter().map(|d| (d.id.clone(), d)).collect();
+        for list in [&mut self.plugins.on_demand, &mut self.plugins.loaded] {
+            for plugin in list.iter_mut() {
+                plugin.tools = plugin
+                    .tools
+                    .iter()
+                    .filter_map(|t| by_id.get(&t.id).cloned())
+                    .collect();
+            }
+            list.retain(|plugin| !plugin.tools.is_empty());
+        }
+        self
+    }
+
+    /// Whether anything is left to offer.
+    pub fn is_empty(&self) -> bool {
+        self.plugins.on_demand.is_empty() && self.plugins.loaded.is_empty()
     }
 }
 
@@ -785,7 +831,7 @@ impl PluginBridgeTools {
             .map_err(|e| unavailable(&e))?;
         let plugins = self
             .host
-            .plugins(&thread.scope.user_id)
+            .plugins(&thread.scope)
             .await
             .map_err(|e| unavailable(&e))?;
         Ok(ThreadPlugins::classify(settings.as_ref(), &loaded, plugins))
@@ -795,6 +841,7 @@ impl PluginBridgeTools {
         &self,
         engine: &Engine,
         thread: &ThreadRecord,
+        run_id: &str,
         arguments: &Value,
     ) -> Value {
         let request: PluginsRequest = match serde_json::from_value(arguments.clone()) {
@@ -813,6 +860,14 @@ impl PluginBridgeTools {
         };
         match request.load.as_deref().map(str::trim) {
             Some(id) if !id.is_empty() => {
+                // A load acts for the turn: none once it has ended.
+                if !self
+                    .bridge
+                    .upgrade()
+                    .is_some_and(|b| b.is_live(&thread.thread_id, run_id))
+                {
+                    return bridge_result("plugins: this turn has ended".into(), true);
+                }
                 let next = "Run a tool with plugin_call(tool=<name>, arguments={...}) matching its input_schema.";
                 match load(
                     engine,
@@ -906,17 +961,48 @@ impl PluginBridgeTools {
         if let Some(denied) = decision.denial_message() {
             return bridge_result(format!("plugin_call: not run. {denied}"), true);
         }
-        let outcome = self
-            .host
-            .call(PluginCall {
-                scope: thread.scope.clone(),
-                thread_id: thread.thread_id.clone(),
-                run_id: typed_run,
-                capability: tool.id.clone(),
-                input,
-            })
-            .await;
-        call_result(outcome)
+        // Stop may have landed while the approval was answered: the turn's
+        // end is watched from here on, and checked once more before the
+        // effect starts. An end mid-call abandons the call.
+        let mut events = bridge.subscribe();
+        if !bridge.is_live(&thread.thread_id, run_id) {
+            return bridge_result("plugin_call: not run. The turn ended.".into(), true);
+        }
+        let call = self.host.call(PluginCall {
+            scope: thread.scope.clone(),
+            thread_id: thread.thread_id.clone(),
+            run_id: typed_run,
+            capability: tool.id.clone(),
+            input,
+        });
+        let ended = async {
+            loop {
+                match events.recv().await {
+                    Ok(ironclaw_cli_providers::bridge::LiveEvent::Ended {
+                        thread: ended,
+                        run_id: ended_run,
+                        ..
+                    }) if ended == thread.thread_id && ended_run == run_id => return,
+                    Ok(_) => {}
+                    // Lagged: whether the turn ended is unknown; ask the bridge.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        if !bridge.is_live(&thread.thread_id, run_id) {
+                            return;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        std::future::pending::<()>().await
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            outcome = call => call_result(outcome),
+            () = ended => bridge_result(
+                "plugin_call: the turn ended while the tool ran; it may or may not have completed".into(),
+                true,
+            ),
+        }
     }
 }
 
@@ -979,7 +1065,8 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for PluginBridgeTo
         if name == PLUGIN_CALL_TOOL_NAME {
             self.run_tool(&engine, thread, run_id, arguments).await
         } else {
-            self.search_or_load(&engine, thread, arguments).await
+            self.search_or_load(&engine, thread, run_id, arguments)
+                .await
         }
     }
 }
