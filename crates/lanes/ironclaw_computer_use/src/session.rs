@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use ironclaw_host_api::ids::{TenantId, ThreadId};
@@ -256,6 +256,13 @@ impl StopKey {
 /// older one's late write.
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// How long the turn-ended notification may take to write; a stuck engine
+/// is ended instead.
+const TURN_ENDED_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Screenshot numbers, rising across every session of the process.
+static NEXT_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Session {
     /// This session's id (its live-view entry belongs to it).
     id: u64,
@@ -471,10 +478,23 @@ impl ComputerUse {
     /// private folders and the plugin's engines under `zlo_home` (the
     /// host-resolved ZLO data folder, never derived here), and the engine
     /// bundled, named or installed. Built whether or not an engine exists, so
-    /// one can be installed while the backend runs.
-    pub fn for_host(zlo_home: Option<std::path::PathBuf>) -> Result<Self, ComputerUseError> {
+    /// one can be installed while the backend runs. `desktop` says the
+    /// deployment is one person's own machine: a backend serving several
+    /// people never attaches or installs an engine (it would drive the
+    /// host's desktop as the backend's OS user, for all of them).
+    pub fn for_host(
+        zlo_home: Option<std::path::PathBuf>,
+        desktop: bool,
+    ) -> Result<Self, ComputerUseError> {
         let mut config = ComputerUseConfig::from_env()?;
         config.zlo_home = zlo_home;
+        if !desktop {
+            return Ok(Self::from_source(
+                config,
+                EnginePlatform::current(),
+                EngineSource::TurnedOff,
+            ));
+        }
         Self::from_env(config)
     }
 
@@ -1167,8 +1187,10 @@ impl ComputerUse {
         if let Some((mime_type, data)) = image
             && data.len() <= self.config.max_frame_bytes
         {
-            flags.next_frame_seq += 1;
-            let seq = flags.next_frame_seq;
+            // Numbers unique across sessions: a late result of a session
+            // that was replaced can never name the new session's frame.
+            let seq = NEXT_FRAME.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            flags.next_frame_seq = seq;
             let non_empty = |text: &str| (!text.is_empty()).then(|| text.to_string());
             let frame = Arc::new(Frame {
                 seq,
@@ -1316,14 +1338,29 @@ impl ComputerUse {
             if !session.engine.speaks_open_computer_use() {
                 continue;
             }
+            // Subscribed before taking the process: a Stop made while this
+            // holds it (and so could not end it) is seen below.
+            let stop = session.stop.subscribe();
             if let Ok(mut slot) = session.server.try_lock()
                 && let Some(server) = slot.as_mut()
                 && server.alive()
-                && let Err(error) = server.notify("notifications/turn-ended").await
             {
-                tracing::debug!(%error, "computer-use turn-ended notification failed");
-                *slot = None;
-                session.flags().process_running = false;
+                let sent = tokio::time::timeout(
+                    TURN_ENDED_TIMEOUT,
+                    server.notify("notifications/turn-ended"),
+                )
+                .await;
+                let failed = !matches!(sent, Ok(Ok(())));
+                if failed {
+                    tracing::debug!(?sent, "computer-use turn-ended notification failed");
+                }
+                let stop_unseen = stop.has_changed().unwrap_or(true); // silent-ok: the session's sender only goes with the session
+                if failed || stop_unseen {
+                    if let Some(server) = slot.take() {
+                        server.shutdown().await;
+                    }
+                    session.flags().process_running = false;
+                }
             }
         }
     }
@@ -1405,11 +1442,17 @@ impl ComputerUse {
             stops.retain(|_, at| at.elapsed() < hold);
             stops.keys().cloned().collect()
         };
-        self.live.snapshot(desk, viewer, |key| {
+        let mut state = self.live.snapshot(desk, viewer, |key| {
             StopKey::holding(key)
                 .iter()
                 .any(|stop| stopped.contains(stop))
-        })
+        });
+        // No engine attached (a fresh install, or after removal): nothing
+        // to watch, whatever the preview setting says.
+        if self.attached().is_none() {
+            state["enabled"] = Value::Bool(false);
+        }
+        state
     }
 
     /// The newest picture of one window `key`'s session used, after

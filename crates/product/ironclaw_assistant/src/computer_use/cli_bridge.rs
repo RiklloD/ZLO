@@ -45,10 +45,10 @@ const LISTED_SESSIONS: usize = 4096;
 type ListedEngines =
     std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, u64)>;
 
-/// The engine build each CLI session was last shown tools of. A call goes
+/// The engine build each CLI session was first shown tools of. A call goes
 /// to that build, so one approved in the CLI before an engine switch or
 /// update is refused (`engine_changed`) instead of running on another; a
-/// later run of the same thread never rebinds an earlier one. One store
+/// relisting, or a later run of the same thread, never rebinds it. One store
 /// for the process: a provider registered again (a second product surface)
 /// keeps the bindings.
 fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
@@ -143,7 +143,15 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         {
             listed.remove(&oldest);
         }
-        listed.insert(grant.clone(), (engine, order));
+        // Pinned for the session's life: the first engine build it was
+        // shown stays its binding, so a listing made while one of its calls
+        // waits for approval never moves that call to another build (a
+        // later run is shown the new one).
+        let entry = listed.entry(grant.clone()).or_insert((None, order));
+        entry.1 = order;
+        if entry.0.is_none() {
+            entry.0 = engine;
+        }
         drop(listed);
         tool_entries(&snapshot)
     }
@@ -173,9 +181,10 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
         // The engine build this CLI session was shown (and approved the
-        // call for). A call with no listing on record is refused: it cannot
-        // be tied to an engine.
-        let Some((engine, _)) = listed_engines().get(grant).cloned() else {
+        // call for). A call with no engine on record (never listed, or
+        // listed while none was attached) is refused: it cannot be tied to
+        // an engine.
+        let Some((Some(engine), _)) = listed_engines().get(grant).cloned() else {
             return unbound();
         };
         if !arguments.is_object() {
@@ -185,7 +194,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, engine.as_ref(), &tool, arguments.clone())
+            .call_tool(scope, Some(&engine), &tool, arguments.clone())
             .await;
         // The screenshot number is host bookkeeping; the picture itself goes
         // to the agent as an image block.
@@ -457,33 +466,20 @@ mod tests {
             Some("eng-a@g1"),
             "the engine this CLI was shown, not the one attached now"
         );
-        // Its next turn lists again and is shown the new engine.
+        // A listing later in the same run (while that call could still wait
+        // for approval) never moves the run to the new engine.
         send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
         send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
         .await;
         assert_eq!(
             sessions.calls.lock().unwrap()[3].1.as_deref(),
-            Some("eng-b@g7")
+            Some("eng-a@g1"),
+            "pinned for the run"
         );
 
-        // An update installs another build of the same engine: the call
-        // still names the build this CLI was shown.
-        for tool in sessions.tools.lock().unwrap().iter_mut() {
-            tool.generation = Some("g8".into());
-        }
-        send(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-        .await;
-        assert_eq!(
-            sessions.calls.lock().unwrap()[4].1.as_deref(),
-            Some("eng-b@g7"),
-            "the build this CLI was shown, not the update"
-        );
-
-        // A later run of the same thread lists the update; the earlier
-        // run's session stays bound to what it was shown.
-        let later = format!(
+        // The thread's next run is shown, and bound to, the new engine.
+        let next_run = format!(
             "Bearer {}",
             bridge.mint_token(
                 SessionGrant {
@@ -493,24 +489,102 @@ mod tests {
                 Duration::from_secs(60),
             )
         );
+        let send_next = |body: Value| {
+            let (bridge, engine, auth) =
+                (Arc::clone(&bridge), Arc::clone(&engine), next_run.clone());
+            async move {
+                serve_mcp(
+                    &bridge,
+                    &engine,
+                    true,
+                    Some(&auth),
+                    body.to_string().as_bytes(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        send_next(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})).await;
+        send_next(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[4].1.as_deref(),
+            Some("eng-b@g7")
+        );
+
+        // An update installs another build of the same engine: each run's
+        // calls still name the build it was shown.
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.generation = Some("g8".into());
+        }
+        send_next(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})).await;
+        send_next(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        send(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        let bound: Vec<Option<String>> = sessions
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.1.clone())
+            .collect();
+        assert_eq!(
+            bound[5].as_deref(),
+            Some("eng-b@g7"),
+            "the build this run was shown, not the update"
+        );
+        assert_eq!(bound[6].as_deref(), Some("eng-a@g1"));
+
+        // A run that listed while no engine was attached has no binding:
+        // its calls are refused, never run unbound.
+        sessions.tools.lock().unwrap().clear();
+        let bare = format!(
+            "Bearer {}",
+            bridge.mint_token(
+                SessionGrant {
+                    thread_id: thread.clone(),
+                    run_id: "r3".into(),
+                },
+                Duration::from_secs(60),
+            )
+        );
         serve_mcp(
             &bridge,
             &engine,
             true,
-            Some(&later),
-            json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})
                 .to_string()
                 .as_bytes(),
         )
         .await
         .unwrap();
-        send(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
-            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-        .await;
-        assert_eq!(
-            sessions.calls.lock().unwrap()[5].1.as_deref(),
-            Some("eng-b@g7"),
-            "another run's listing never rebinds this one"
+        sessions.tools.lock().unwrap().push(spec("get_app_state"));
+        let refused = serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}})
+            .to_string()
+            .as_bytes(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("engine_changed")
         );
+        assert_eq!(sessions.calls.lock().unwrap().len(), 7, "never dispatched");
     }
 }

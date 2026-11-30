@@ -153,7 +153,9 @@ async fn a_call_returns_the_tree_keeps_the_frame_and_reuses_the_process() {
     };
     assert!(!is_error);
     assert!(text.contains("0 standard window"));
-    assert_eq!(frame_seq, Some(1));
+    // Screenshot numbers rise across the process (never reused by another
+    // session), so only their order matters here.
+    let first = frame_seq.expect("a frame");
 
     let status = cu.status(&alice);
     assert_eq!(status.state, SessionState::Idle);
@@ -161,12 +163,18 @@ async fn a_call_returns_the_tree_keeps_the_frame_and_reuses_the_process() {
     assert_eq!(status.app.as_deref(), Some("com.apple.calculator"));
     assert_eq!(status.window.as_deref(), Some("Calculator"));
     let frame = cu.latest_frame(&alice, None).expect("frame kept");
-    assert_eq!((frame.seq, frame.data.as_str()), (1, "iVBORw0KGgo="));
-    assert!(cu.latest_frame(&alice, Some(1)).is_none(), "nothing newer");
+    assert_eq!((frame.seq, frame.data.as_str()), (first, "iVBORw0KGgo="));
+    assert!(
+        cu.latest_frame(&alice, Some(first)).is_none(),
+        "nothing newer"
+    );
 
     // The model gets each result's own screenshot, the newest MODEL_FRAMES.
-    cu.bind_result_frame(&alice, 1, "result:1");
-    assert_eq!(cu.result_frame(&alice, "result:1").map(|f| f.seq), Some(1));
+    cu.bind_result_frame(&alice, first, "result:1");
+    assert_eq!(
+        cu.result_frame(&alice, "result:1").map(|f| f.seq),
+        Some(first)
+    );
     for n in 2..=crate::session::MODEL_FRAMES as u64 + 1 {
         let ComputerUseOutcome::Completed { frame_seq, .. } = click(cu, &alice).await else {
             panic!("click did not complete");
@@ -191,9 +199,9 @@ async fn a_call_returns_the_tree_keeps_the_frame_and_reuses_the_process() {
     assert!(matches!(
         click(cu, &alice).await,
         ComputerUseOutcome::Completed {
-            frame_seq: Some(5),
+            frame_seq: Some(seq),
             ..
-        }
+        } if seq > first
     ));
     assert_eq!(starts(&fake.log), 1, "one process for the whole session");
 
@@ -431,9 +439,12 @@ fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
         EngineSource::Plugin
     ));
     assert!(source(vec![("COMPUTER_USE_ENABLED", "maybe".into())], None).is_err());
-    // The old binary override names what replaced it.
-    let old = source(vec![("COMPUTER_USE_BINARY", "/bin/sh".into())], None).unwrap_err();
-    assert!(old.to_string().contains("COMPUTER_USE_ENGINE_DIR"));
+    // The old binary override is ignored: an upgraded install that still
+    // sets it starts, and takes its engine from the plugin.
+    assert!(matches!(
+        source(vec![("COMPUTER_USE_BINARY", "/bin/sh".into())], None).unwrap(),
+        EngineSource::Plugin
+    ));
     let named = source(
         vec![("COMPUTER_USE_ENGINE_DIR", package.display().to_string())],
         None,
@@ -553,13 +564,13 @@ async fn the_product_port_drives_controls_and_the_session_view() {
 
     let view = port.session_view(&alice, None);
     assert_eq!(view["session"]["state"], "idle");
-    assert_eq!(view["frame"]["seq"], 1);
+    let seq = view["frame"]["seq"].as_u64().expect("a frame");
     assert_eq!(view["frame"]["mimeType"], "image/png");
-    assert!(port.session_view(&alice, Some(1))["frame"].is_null());
+    assert!(port.session_view(&alice, Some(seq))["frame"].is_null());
 
     port.thread_stopped(&alice.tenant_id, &alice.thread_id)
         .await;
-    let stopped = port.session_view(&alice, Some(1));
+    let stopped = port.session_view(&alice, Some(seq));
     assert_eq!(stopped["session"]["state"], "stopped");
     assert_eq!(stopped["session"]["processRunning"], false);
 }
@@ -607,6 +618,10 @@ async fn without_an_engine_calls_say_how_to_install_one() {
             .unwrap()
             .contains("Settings")
     );
+    // Nothing to watch: the viewer is off whatever the preview setting.
+    assert!(ComputerUseConfig::default().live_preview);
+    let view = cu.viewer_state(&crate::live::desk(&key("alice")), None);
+    assert_eq!(view["enabled"], false, "{view}");
 }
 
 /// A generic engine gets none of Open Computer Use's result handling: its
@@ -1167,4 +1182,27 @@ fn a_retired_sessions_late_view_writes_land_nowhere() {
     live.set_target(&alice, 6, target(13));
     assert_eq!(apps(&live), [1]);
     assert!(live.window_bounds(7, 13).is_none());
+}
+
+/// A backend serving several people (a hosted profile) never attaches an
+/// engine, even one installed on disk: it would drive the host's desktop
+/// as the backend's OS user for all of them.
+#[test]
+fn a_backend_serving_many_people_never_attaches_an_engine() {
+    use crate::test_package::install_on_disk;
+    let home = tempfile::tempdir().unwrap();
+    install_on_disk(
+        home.path(),
+        "first-r1-a",
+        "first",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&home.path().join("a.log").display().to_string()],
+    );
+    let served = ComputerUse::for_host(Some(home.path().to_path_buf()), false).unwrap();
+    assert!(served.turned_off());
+    assert!(served.tools().is_empty());
+    assert!(served.attached().is_none());
+    let desktop = ComputerUse::for_host(Some(home.path().to_path_buf()), true).unwrap();
+    assert_eq!(desktop.attached().unwrap().id().as_str(), "first");
 }

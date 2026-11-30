@@ -269,8 +269,8 @@ pub(crate) struct WatchedWindow {
     pub window_id: u32,
 }
 
-/// A screenshot's bytes and when it was kept.
-type Snapshot = (Arc<Vec<u8>>, Instant);
+/// A screenshot's bytes, the session (owner) that took it, and when.
+type Snapshot = (Arc<Vec<u8>>, u64, Instant);
 
 #[derive(Default)]
 struct State {
@@ -371,7 +371,7 @@ impl Live {
         if current {
             state.snapshots.insert(
                 (key.clone(), window_id),
-                (Arc::new(picture), Instant::now()),
+                (Arc::new(picture), owner, Instant::now()),
             );
         }
     }
@@ -381,10 +381,15 @@ impl Live {
         key: &ComputerUseSession,
         window_id: u32,
     ) -> Option<Arc<Vec<u8>>> {
-        self.state()
+        // Only the current session's own picture: one an earlier session of
+        // the thread took of the same window is never shown for it.
+        let state = self.state();
+        let owner = state.sessions.get(key)?.owner;
+        state
             .snapshots
             .get(&(key.clone(), window_id))
-            .map(|(picture, _)| Arc::clone(picture))
+            .filter(|(_, taken_by, _)| *taken_by == owner)
+            .map(|(picture, _, _)| Arc::clone(picture))
     }
 
     pub(crate) fn health(&self, window_id: u32) -> Health {

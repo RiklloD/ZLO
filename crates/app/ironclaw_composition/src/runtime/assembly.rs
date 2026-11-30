@@ -229,6 +229,8 @@ pub(super) async fn assemble_runtime(
     let computer_use = Arc::new(
         ironclaw_computer_use::ComputerUse::for_host(
             boot.as_ref().map(|boot| boot.home().path().to_path_buf()),
+            // Only one person's own machine: never a desktop for many.
+            !deployment.workspace_scoped_per_caller(),
         )
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: error.to_string(),
