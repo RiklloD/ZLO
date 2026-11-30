@@ -278,6 +278,10 @@ impl Engine {
         )?)
         .map_err(|error| EngineError::new(format!("catalog: {error}")))?;
         check_tools(&catalog.tools)?;
+        let mut tools = catalog.tools;
+        for tool in &mut tools {
+            tool.engine = Some(manifest.engine.to_string());
+        }
         let guidance = String::from_utf8(read_bounded(
             &inside(&root, &manifest.guidance)?,
             MAX_GUIDANCE_BYTES,
@@ -295,7 +299,7 @@ impl Engine {
             args: manifest.launch.args,
             env,
             macos_app,
-            tools: catalog.tools.into(),
+            tools: tools.into(),
             guidance: guidance.trim().to_string(),
             pointer: manifest.pointer.trim().to_string(),
             dialect: manifest.result_dialect,

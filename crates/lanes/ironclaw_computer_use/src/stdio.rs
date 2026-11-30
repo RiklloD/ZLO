@@ -101,16 +101,22 @@ impl StdioServer {
     pub(crate) fn alive(&mut self) -> bool {
         // An exited leader is still a zombie here (looked at, not reaped):
         // end its group while the id is still its own, then reap.
+        // The answer comes from the probe alone while it works, so the
+        // leader is never reaped between looking and signalling.
         #[cfg(unix)]
-        if let Some(group) = self.group
-            && let Ok(Some(_exited)) = rustix::process::waitid(
+        if let Some(group) = self.group {
+            match rustix::process::waitid(
                 rustix::process::WaitId::Pid(group),
                 rustix::process::WaitIdOptions::EXITED
                     | rustix::process::WaitIdOptions::NOHANG
                     | rustix::process::WaitIdOptions::NOWAIT,
-            )
-        {
-            self.kill_group();
+            ) {
+                Ok(None) => return true,
+                Ok(Some(_exited)) => self.kill_group(),
+                // Not ours to probe any more (reaped elsewhere): never
+                // signal the old id.
+                Err(_) => self.group = None,
+            }
         }
         matches!(self.child.try_wait(), Ok(None))
     }

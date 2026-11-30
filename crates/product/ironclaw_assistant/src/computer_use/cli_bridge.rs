@@ -38,14 +38,16 @@ struct ComputerUseBridgeTools<S> {
 }
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
-    /// The engine's tool name behind an MCP name, when it is one of ours.
-    fn engine_tool<'a>(&self, name: &'a str) -> Option<&'a str> {
+    /// The engine's tool behind an MCP name, when it is one of ours: its
+    /// name and the engine offering it now (the CLI's approval hook runs at
+    /// call time, so the call goes to the engine it was approved for).
+    fn engine_tool(&self, name: &str) -> Option<(String, Option<String>)> {
         let tool = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX)?;
         self.sessions
             .tools()
             .iter()
-            .any(|spec| spec.name == tool)
-            .then_some(tool)
+            .find(|spec| spec.name == tool)
+            .map(|spec| (spec.name.clone(), spec.engine.clone()))
     }
 }
 
@@ -96,7 +98,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     }
 
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
-        let Some(tool) = self.engine_tool(name) else {
+        let Some((tool, engine)) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
         if !arguments.is_object() {
@@ -106,7 +108,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, tool, arguments.clone())
+            .call_tool(scope, engine.as_deref(), &tool, arguments.clone())
             .await;
         // The screenshot number is host bookkeeping; the picture itself goes
         // to the agent as an image block.
@@ -155,7 +157,7 @@ mod tests {
     #[derive(Default)]
     struct RecordingSessions {
         tools: Vec<ComputerUseToolSpec>,
-        calls: Mutex<Vec<(ResourceScope, String, Value)>>,
+        calls: Mutex<Vec<(ResourceScope, Option<String>, String, Value)>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
     }
 
@@ -167,11 +169,19 @@ mod tests {
         fn pointer(&self) -> Option<String> {
             (!self.tools.is_empty()).then(|| "Start with computer_use_get_app_state.".to_string())
         }
-        async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((scope, tool.to_string(), input));
+        async fn call_tool(
+            &self,
+            scope: ResourceScope,
+            engine: Option<&str>,
+            tool: &str,
+            input: Value,
+        ) -> Value {
+            self.calls.lock().unwrap().push((
+                scope,
+                engine.map(str::to_string),
+                tool.to_string(),
+                input,
+            ));
             if tool == "click" {
                 json!({"ok": false, "code": "human_has_control", "error": "You have control."})
             } else {
@@ -224,6 +234,7 @@ mod tests {
             name: name.into(),
             description: format!("{name} desc"),
             input_schema: json!({"type": "object", "properties": {"app": {"type": "string"}}}),
+            engine: Some("eng-a".into()),
         }
     }
 
@@ -314,8 +325,13 @@ mod tests {
         );
         {
             let calls = sessions.calls.lock().unwrap();
-            let (scope, tool, input) = &calls[0];
+            let (scope, engine, tool, input) = &calls[0];
             assert_eq!(tool, "get_app_state");
+            assert_eq!(
+                engine.as_deref(),
+                Some("eng-a"),
+                "the call goes to the engine that offered the tool"
+            );
             assert_eq!(input, &json!({"app": "Finder"}));
             assert_eq!(scope.thread_id.as_ref(), Some(&thread));
             assert_eq!(scope.user_id.as_str(), "u");

@@ -86,6 +86,17 @@ impl std::fmt::Debug for ComputerUsePointer {
     }
 }
 
+/// `computer_use.<engine>.<tool>`: an approval, a per-tool permission or
+/// "always allow" given for one engine never covers another, and a call
+/// approved for one never runs on another (the lane checks the engine it
+/// names). A tool with no engine stamped keeps `computer_use.<tool>`.
+pub(crate) fn capability_id(tool: &ComputerUseToolSpec) -> String {
+    match &tool.engine {
+        Some(engine) => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{engine}.{}", tool.name),
+        None => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{}", tool.name),
+    }
+}
+
 /// One approval-gated capability per server tool.
 pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
     sessions: Arc<S>,
@@ -98,7 +109,7 @@ pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
         .map(|tool| {
             Ok(SyntheticCapability::new(
                 SyntheticCapabilityDescriptor::new(
-                    &format!("{COMPUTER_USE_CAPABILITY_PREFIX}{}", tool.name),
+                    &capability_id(tool),
                     // The model-protocol name, needed only by this descriptor.
                     &format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", tool.name),
                     &tool.description,
@@ -170,7 +181,12 @@ impl SyntheticCapabilityHandler for ToolHandler {
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, &self.tool.name, invocation.input.clone())
+            .call_tool(
+                scope,
+                self.tool.engine.as_deref(),
+                &self.tool.name,
+                invocation.input.clone(),
+            )
             .await;
         // The screenshot number is host bookkeeping, not model input.
         let frame = output

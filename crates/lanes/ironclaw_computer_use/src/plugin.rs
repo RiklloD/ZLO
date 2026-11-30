@@ -85,6 +85,7 @@ mod say {
         "Computer use is built into this ZLO and cannot be changed here.";
     pub(super) const TURNED_OFF: &str =
         "Computer use is turned off on this backend (COMPUTER_USE_ENABLED=false).";
+    pub(super) const SUPERSEDED: &str = "Installed, but another ZLO backend on this computer switched engines right after; that one is in use now.";
     pub(super) const DOWNLOAD: &str =
         "Could not download the engine. Check the internet connection and try again.";
 }
@@ -734,9 +735,19 @@ impl Job {
         // sessions of the engine it replaces are retired.
         host.refresh_from_disk();
         let attached = host.attached().and_then(|engine| engine.generation.clone());
-        if attached != Some(generation) {
-            // Another backend switched again meanwhile, or it did not load.
-            return Err(say::BAD_PACKAGE);
+        if attached.as_deref() != Some(generation.as_str()) {
+            let still_current = job
+                .paths()
+                .ok()
+                .and_then(Paths::current_generation)
+                .is_some_and(|current| current == generation);
+            // Committed, then replaced by another backend's switch; or it is
+            // current here but would not load.
+            return Err(if still_current {
+                say::BAD_PACKAGE
+            } else {
+                say::SUPERSEDED
+            });
         }
         // The engine replaced is no longer held here (unless a session still
         // runs it): reclaim its folder now rather than on the next install.
@@ -836,14 +847,19 @@ impl Job {
         .await?;
         host.refresh_from_disk();
         if cleared {
-            Self::blocking(job, |job| {
+            // Done already: reclaiming the folder now is a bonus (another
+            // backend may hold the lock; the next install or removal sweeps).
+            let swept = Self::blocking(job, |job| {
                 let paths = job.paths()?;
                 let _lock = lock_home(&paths.plugin())?;
                 // An engine another backend runs stays until it lets go.
                 sweep(paths);
                 Ok(())
             })
-            .await?;
+            .await;
+            if let Err(error) = swept {
+                tracing::debug!(error, "computer-use sweep after removal skipped");
+            }
         }
         Ok(())
     }
@@ -1073,16 +1089,32 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
             say::STORAGE
         })?;
     }
-    // Pass 3: links. Their parents are real folders: nothing sits under a
-    // link, so creating them follows none.
+    // Pass 3: links. Every link's parent folders are made while no link
+    // exists yet, and each link is made only when every folder on the way
+    // to it is a real folder: a name an earlier link aliases (another case,
+    // another Unicode spelling of it) cannot carry a link out.
+    for (_, name, kind) in &entries {
+        if matches!(kind, EntryKind::Link(_))
+            && let Some(parent) = dest.join(name).parent()
+        {
+            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+        }
+    }
     for (_, name, kind) in &entries {
         let EntryKind::Link(target) = kind else {
             continue;
         };
-        let link = dest.join(name);
-        if let Some(parent) = link.parent() {
-            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+        let mut folder = dest.to_path_buf();
+        let parents: Vec<_> = name.components().collect();
+        for part in parents.iter().take(parents.len().saturating_sub(1)) {
+            folder.push(part);
+            let real = std::fs::symlink_metadata(&folder)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
+            if !real {
+                return Err(bad("link under a link"));
+            }
         }
+        let link = dest.join(name);
         make_link(target, &link).map_err(|error| {
             tracing::debug!(%error, "computer-use package link not made");
             bad("link")

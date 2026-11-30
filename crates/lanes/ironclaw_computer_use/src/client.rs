@@ -32,18 +32,25 @@ impl McpClient for ComputerUse {
         &self,
         request: McpClientRequest,
     ) -> Result<McpClientOutput, McpClientError> {
-        let Some(tool) = request
+        // `computer_use.<engine>.<tool>`: the engine the call was approved
+        // for travels with it; `computer_use.<tool>` names none.
+        let Some(rest) = request
             .capability_id
             .as_str()
             .strip_prefix(COMPUTER_USE_CAPABILITY_PREFIX)
         else {
             return Err(McpClientError::client("computer_use_unknown_tool"));
         };
-        // A tool the attached engine lacks is the caller's mistake; with no
-        // engine at all, the call answers how to install one.
-        if self
-            .attached()
-            .is_some_and(|engine| engine.tool(tool).is_none())
+        let (engine, tool) = match rest.split_once('.') {
+            Some((engine, tool)) => (Some(engine), tool),
+            None => (None, rest),
+        };
+        // A tool the engine it names lacks is the caller's mistake; with no
+        // engine at all, or another one attached now, the call answers
+        // model-visibly.
+        if let Some(attached) = self.attached()
+            && engine.is_none_or(|engine| engine == attached.id().as_str())
+            && attached.tool(tool).is_none()
         {
             return Err(McpClientError::client("computer_use_unknown_tool"));
         }
@@ -52,7 +59,7 @@ impl McpClient for ComputerUse {
         };
         let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
         let outcome = self
-            .call_with_images(&session, tool, request.input, limit, true)
+            .call_with_images(&session, engine, tool, request.input, limit, true)
             .await;
         Ok(McpClientOutput::json(outcome.to_json()))
     }
@@ -60,6 +67,7 @@ impl McpClient for ComputerUse {
 
 fn client_request(
     scope: ResourceScope,
+    engine: Option<&str>,
     tool: &str,
     input: Value,
 ) -> Result<McpClientRequest, McpClientError> {
@@ -69,8 +77,11 @@ fn client_request(
     };
     Ok(McpClientRequest {
         provider: ExtensionId::new("computer_use").map_err(unknown)?,
-        capability_id: CapabilityId::new(format!("{COMPUTER_USE_CAPABILITY_PREFIX}{tool}"))
-            .map_err(unknown)?,
+        capability_id: CapabilityId::new(match engine {
+            Some(engine) => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{engine}.{tool}"),
+            None => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{tool}"),
+        })
+        .map_err(unknown)?,
         tool_name: None,
         scope,
         transport: COMPUTER_USE_TRANSPORT.to_string(),
@@ -92,8 +103,14 @@ impl ComputerUseSessions for ComputerUse {
         ComputerUse::pointer(self)
     }
 
-    async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value {
-        let result = match client_request(scope, tool, input) {
+    async fn call_tool(
+        &self,
+        scope: ResourceScope,
+        engine: Option<&str>,
+        tool: &str,
+        input: Value,
+    ) -> Value {
+        let result = match client_request(scope, engine, tool, input) {
             Ok(request) => McpClient::call_tool(self, request).await,
             Err(error) => Err(error),
         };

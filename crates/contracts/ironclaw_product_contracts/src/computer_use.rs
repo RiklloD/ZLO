@@ -18,7 +18,9 @@ use serde_json::Value;
 
 use crate::descriptors::{ProductSurfaceCommandDescriptor, ProductView};
 
-/// Capability ids are `computer_use.<tool>`; model tool names
+/// Capability ids are `computer_use.<engine>.<tool>` (so an approval, a
+/// per-tool permission or "always allow" belongs to one engine, and a call
+/// approved for one engine never runs on another); model tool names are
 /// `computer_use_<tool>`.
 pub const COMPUTER_USE_CAPABILITY_PREFIX: &str = "computer_use.";
 pub const COMPUTER_USE_TOOL_NAME_PREFIX: &str = "computer_use_";
@@ -45,13 +47,17 @@ impl ComputerUseSession {
     }
 }
 
-/// A server tool as its `tools/list` defines it.
+/// A server tool as its `tools/list` defines it, and the engine offering it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseToolSpec {
     pub name: String,
     pub description: String,
     #[serde(rename = "inputSchema")]
     pub input_schema: Value,
+    /// The engine id the host stamped on it when it loaded the engine (not
+    /// part of the engine's own catalog).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 /// A screenshot as the engine sent it: base64 bytes and their media type.
@@ -76,8 +82,16 @@ pub trait ComputerUseSessions: Send + Sync {
     /// agent with the first result of each session instead.
     fn pointer(&self) -> Option<String>;
     /// Run one already-approved tool call in the session of `scope`'s
-    /// thread. Returns the model-visible document.
-    async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value;
+    /// thread, on `engine` (the one the tool was offered and approved for;
+    /// another engine attached now refuses it). Returns the model-visible
+    /// document.
+    async fn call_tool(
+        &self,
+        scope: ResourceScope,
+        engine: Option<&str>,
+        tool: &str,
+        input: Value,
+    ) -> Value;
     /// The `computer_use.session` view item for `session`.
     fn session_view(&self, session: &ComputerUseSession, after_frame: Option<u64>) -> Value;
     /// The `computer_use.state` view item: the live view of every session

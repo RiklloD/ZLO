@@ -861,6 +861,17 @@ async fn link_chains_case_aliases_and_the_lease_name_are_refused() {
             package_with(&[("Readme", None), ("README", None)]),
         ),
     ];
+    // APFS takes the composed and decomposed spellings of a name as one: a
+    // link under the second must not land through a link named by the first.
+    #[cfg(target_os = "macos")]
+    let cases = {
+        let mut cases = cases;
+        cases.push((
+            "a link under another Unicode spelling of a link",
+            package_with(&[("\u{e9}", Some("bin")), ("e\u{301}/x", Some("../bin"))]),
+        ));
+        cases
+    };
     for (what, bytes) in cases {
         let home = tempfile::tempdir().unwrap();
         let outside = home.path().parent().unwrap().to_path_buf();

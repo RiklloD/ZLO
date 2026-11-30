@@ -352,6 +352,19 @@ async fn the_mcp_client_seam_needs_a_thread_and_a_known_capability() {
         .unwrap_err();
     assert_eq!(unknown.stable_reason(), "computer_use_unknown_tool");
 
+    // A capability id naming another engine (approved for it) is refused
+    // model-visibly; one naming this engine runs.
+    let elsewhere = client
+        .call_tool(request(scope.clone(), "computer_use.cua-driver.click"))
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.output["code"], "engine_changed");
+    let named = client
+        .call_tool(request(scope.clone(), "computer_use.fake.click"))
+        .await
+        .unwrap();
+    assert_eq!(named.output["ok"], true);
+
     // The request's command is ignored: the host-configured binary runs.
     let output = client
         .call_tool(request(scope, "computer_use.click"))
@@ -456,7 +469,12 @@ async fn the_product_port_drives_controls_and_the_session_view() {
         .await;
     assert_eq!(taken["session"]["state"], "taken_over");
     let refused = port
-        .call_tool(scope.clone(), "click", json!({"app": "Calculator"}))
+        .call_tool(
+            scope.clone(),
+            Some("fake"),
+            "click",
+            json!({"app": "Calculator"}),
+        )
         .await;
     assert_eq!(refused["code"], "human_has_control");
     port.control(&alice, ComputerUseControlAction::HandBack, None)
@@ -468,14 +486,24 @@ async fn the_product_port_drives_controls_and_the_session_view() {
     let mut other = scope.clone();
     other.thread_id = Some(ThreadId::new("thread-other").unwrap());
     let refused = port
-        .call_tool(other, "click", json!({"app": "Calculator"}))
+        .call_tool(other, Some("fake"), "click", json!({"app": "Calculator"}))
         .await;
     assert_eq!(refused["code"], "human_has_control");
     port.control(&alice, ComputerUseControlAction::HandBack, None)
         .await;
 
+    // Approved for another engine: refused, never run on this one.
+    let elsewhere = port
+        .call_tool(
+            scope.clone(),
+            Some("cua-driver"),
+            "click",
+            json!({"app": "Calculator"}),
+        )
+        .await;
+    assert_eq!(elsewhere["code"], "engine_changed");
     let done = port
-        .call_tool(scope, "click", json!({"app": "Calculator"}))
+        .call_tool(scope, Some("fake"), "click", json!({"app": "Calculator"}))
         .await;
     assert_eq!(done["ok"], true);
 
@@ -731,8 +759,10 @@ async fn a_call_in_flight_when_the_engine_is_replaced_is_aborted() {
             .await
         })
     };
-    for _ in 0..200 {
-        if host.status(&alice).state == SessionState::Running {
+    // In flight for real: the engine has the request.
+    for _ in 0..500 {
+        let logged = std::fs::read_to_string(&log_a).unwrap_or_default();
+        if logged.contains("\"name\":\"press_key\"") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -750,10 +780,17 @@ async fn a_call_in_flight_when_the_engine_is_replaced_is_aborted() {
         .await
         .expect("the call in flight ends promptly")
         .unwrap();
-    assert!(matches!(
+    // It was already dispatched: its outcome is unknown, never "did not run".
+    assert_eq!(
         outcome,
-        ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight | RefusalCode::EngineChanged)
-    ));
+        ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight)
+    );
+    assert!(
+        outcome.to_json()["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown")
+    );
     assert_eq!(starts(&log_a), 1);
 }
 

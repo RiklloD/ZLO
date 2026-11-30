@@ -52,6 +52,9 @@ pub enum RefusalCode {
     NotInstalled,
     /// The engine was switched since this thread last used computer use.
     EngineChanged,
+    /// The engine was switched while this action ran.
+    #[serde(rename = "engine_changed")]
+    EngineChangedInFlight,
 }
 
 impl RefusalCode {
@@ -80,13 +83,16 @@ impl RefusalCode {
             Self::EngineChanged => {
                 "The computer-use engine was switched, so nothing from before carries over (element references, window ids). This action did not run. Read the app's state again with the computer_use tools you are offered now."
             }
+            Self::EngineChangedInFlight => {
+                "The computer-use engine was switched while this action ran: whether it took effect is unknown. Read the app's state again with the computer_use tools you are offered now before doing anything else."
+            }
         }
     }
 
     /// The viewer's status for a call that ended this way.
     fn viewer_status(self) -> &'static str {
         match self {
-            Self::CancelledInFlight | Self::Timeout => "unknown",
+            Self::CancelledInFlight | Self::Timeout | Self::EngineChangedInFlight => "unknown",
             Self::Cancelled | Self::HumanHasControl | Self::Busy | Self::EngineChanged => "refused",
             Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
         }
@@ -146,7 +152,9 @@ impl ComputerUseOutcome {
             Self::Refused(RefusalCode::UnknownTool) => Some("unknown_tool"),
             Self::Refused(RefusalCode::Busy) => Some("busy"),
             Self::Refused(RefusalCode::NotInstalled) => Some("not_installed"),
-            Self::Refused(RefusalCode::EngineChanged) => Some("engine_changed"),
+            Self::Refused(RefusalCode::EngineChanged | RefusalCode::EngineChangedInFlight) => {
+                Some("engine_changed")
+            }
         }
     }
 }
@@ -410,6 +418,9 @@ pub struct ComputerUse {
     /// Threads whose session was retired by an engine switch: their next
     /// call is refused once with `EngineChanged`.
     switched: Mutex<std::collections::HashSet<ComputerUseSession>>,
+    /// Stop holds of retired sessions, handed to the thread's next session
+    /// so a switch never cuts a Stop short.
+    stop_holds: Mutex<HashMap<ComputerUseSession, Instant>>,
     live: Arc<Live>,
     capture: Arc<Capture>,
     /// The validated, descriptor-held cursor directory, if any.
@@ -515,6 +526,7 @@ impl ComputerUse {
             attachment: RwLock::new(attachment),
             sessions: Mutex::new(HashMap::new()),
             switched: Mutex::new(std::collections::HashSet::new()),
+            stop_holds: Mutex::new(HashMap::new()),
             live,
             capture,
             cursor_dir,
@@ -595,7 +607,7 @@ impl ComputerUse {
         let loaded = current
             .as_deref()
             .and_then(|generation| crate::plugin::open_generation(home, generation, platform));
-        let attached = {
+        {
             let mut attachment = self
                 .attachment
                 .write()
@@ -607,45 +619,66 @@ impl ComputerUse {
             }
             attachment.seen = current;
             attachment.engine = loaded.map(Arc::new);
-            attachment.engine.clone()
         };
-        self.retire_other_engines(attached.as_ref());
+        self.retire_other_engines();
     }
 
-    /// Retire every session not on `attached`: out of the map, no call may
-    /// reach its process again, its call in flight is aborted, its process
-    /// dies (now, or as the aborted call lets go of it), and its thread's
-    /// next call is told the engine changed.
-    fn retire_other_engines(&self, attached: Option<&Arc<Engine>>) {
-        let stale: Vec<(ComputerUseSession, Arc<Session>)> = {
+    /// Retire every session not on the engine attached now (read under the
+    /// sessions lock, so a slower refresh can never retire a newer engine's
+    /// sessions): out of the map and marked, so no call may reach its process
+    /// again; then its call in flight is aborted, its process dies (now, or
+    /// as the aborted call lets go of it), and its thread's next call is told
+    /// the engine changed.
+    fn retire_other_engines(&self) {
+        let (stale, attached) = {
             let mut sessions = self.sessions();
+            let attached = self.attached();
             let keys: Vec<ComputerUseSession> = sessions
                 .iter()
                 .filter(|(_, session)| {
-                    attached.is_none_or(|engine| !Arc::ptr_eq(engine, &session.engine))
+                    attached
+                        .as_ref()
+                        .is_none_or(|engine| !Arc::ptr_eq(engine, &session.engine))
                 })
                 .map(|(key, _)| key.clone())
                 .collect();
-            keys.into_iter()
+            let stale: Vec<(ComputerUseSession, Arc<Session>)> = keys
+                .into_iter()
                 .filter_map(|key| sessions.remove(&key).map(|session| (key, session)))
-                .collect()
+                .collect();
+            for (_, session) in &stale {
+                session
+                    .retired
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            (stale, attached)
         };
         if stale.is_empty() {
             return;
         }
         if attached.is_some() {
-            let mut switched = self.switched();
-            switched.extend(stale.iter().map(|(key, _)| key.clone()));
+            self.switched()
+                .extend(stale.iter().map(|(key, _)| key.clone()));
         }
         for (key, session) in stale {
             self.retire(&key, &session);
         }
     }
 
+    /// The rest of retiring `session` (already out of the map and marked),
+    /// with no state lock held.
     fn retire(&self, key: &ComputerUseSession, session: &Session) {
         session
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(stopped_at) = session.flags().stopped_at
+            && stopped_at.elapsed() < self.config.stop_hold
+        {
+            self.stop_holds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone(), stopped_at);
+        }
         session.stop.send_modify(|epoch| *epoch += 1);
         self.live.ended(key);
         // Idle: its process goes now. Busy: the call in flight is aborted by
@@ -676,13 +709,37 @@ impl ComputerUse {
 
     /// The session for `key` on `engine`, created if there is room, while
     /// `engine` is still the one attached (checked under the sessions lock,
-    /// so a switch either retires the session made here or refuses it).
-    /// Idle sessions are reaped first; their processes die when the last
-    /// handle drops.
+    /// so a switch either retires the session made here or refuses it). A
+    /// session of another engine found for `key` (a switch not yet followed
+    /// by its retire) is retired here, and the call refused. Idle sessions
+    /// are reaped first; their processes die when the last handle drops.
     fn session(
         &self,
         key: &ComputerUseSession,
         engine: &Arc<Engine>,
+    ) -> Result<Arc<Session>, RefusalCode> {
+        let mut ended: Vec<(ComputerUseSession, Arc<Session>)> = Vec::new();
+        let result = self.admit(key, engine, &mut ended);
+        // Viewer and file cleanup with no sessions lock held: the live view
+        // takes its own lock, and reads sessions under it.
+        for (old_key, session) in ended {
+            if session.retired.load(std::sync::atomic::Ordering::SeqCst) {
+                self.retire(&old_key, &session);
+            } else {
+                self.live.ended(&old_key);
+                if let Some(cursor_file) = &session.cursor_file {
+                    self.cursor_leftovers.remove_soon(&cursor_file.path());
+                }
+            }
+        }
+        result
+    }
+
+    fn admit(
+        &self,
+        key: &ComputerUseSession,
+        engine: &Arc<Engine>,
+        ended: &mut Vec<(ComputerUseSession, Arc<Session>)>,
     ) -> Result<Arc<Session>, RefusalCode> {
         let mut sessions = self.sessions();
         if !self
@@ -692,23 +749,29 @@ impl ComputerUse {
             return Err(RefusalCode::EngineChanged);
         }
         if let Some(session) = sessions.get(key) {
-            return Ok(Arc::clone(session));
+            if Arc::ptr_eq(&session.engine, engine) {
+                return Ok(Arc::clone(session));
+            }
+            if let Some(stale) = sessions.remove(key) {
+                stale
+                    .retired
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                ended.push((key.clone(), stale));
+            }
+            return Err(RefusalCode::EngineChanged);
         }
-        let live = &self.live;
         // Retry any cursor file an earlier delete left behind.
         self.cursor_leftovers.sweep();
-        sessions.retain(|key, session| {
-            let keep = !session.idle_for(&self.config);
-            if !keep {
-                live.ended(key);
-                // The file may never have been written; a failed delete is
-                // retried, then swept by the next session.
-                if let Some(cursor_file) = &session.cursor_file {
-                    self.cursor_leftovers.remove_soon(&cursor_file.path());
-                }
+        let idle: Vec<ComputerUseSession> = sessions
+            .iter()
+            .filter(|(_, session)| session.idle_for(&self.config))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for idle_key in idle {
+            if let Some(session) = sessions.remove(&idle_key) {
+                ended.push((idle_key, session));
             }
-            keep
-        });
+        }
         if sessions.len() >= self.config.max_sessions {
             return Err(RefusalCode::Busy);
         }
@@ -717,6 +780,12 @@ impl ComputerUse {
             .as_ref()
             .map(|dir| CursorFile::new(Arc::clone(dir), safe_file_name(key)));
         let session = Arc::new(Session::new(Arc::clone(engine), cursor_file));
+        let held = self
+            .stop_holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key);
+        session.flags().stopped_at = held;
         sessions.insert(key.clone(), Arc::clone(&session));
         Ok(session)
     }
@@ -730,7 +799,7 @@ impl ComputerUse {
         arguments: Value,
         max_text_bytes: usize,
     ) -> ComputerUseOutcome {
-        self.call_with_images(key, tool, arguments, max_text_bytes, false)
+        self.call_with_images(key, None, tool, arguments, max_text_bytes, false)
             .await
     }
 
@@ -741,6 +810,7 @@ impl ComputerUse {
     pub async fn call_with_images(
         &self,
         key: &ComputerUseSession,
+        engine: Option<&str>,
         tool: &str,
         arguments: Value,
         max_text_bytes: usize,
@@ -748,7 +818,7 @@ impl ComputerUse {
     ) -> ComputerUseOutcome {
         let started = Instant::now();
         let outcome = self
-            .run_call(key, tool, arguments, max_text_bytes, images)
+            .run_call(key, engine, tool, arguments, max_text_bytes, images)
             .await;
         if let Some(path) = &self.config.trace_path {
             let ok = matches!(
@@ -774,6 +844,7 @@ impl ComputerUse {
     async fn run_call(
         &self,
         key: &ComputerUseSession,
+        expected: Option<&str>,
         tool: &str,
         mut arguments: Value,
         max_text_bytes: usize,
@@ -786,6 +857,10 @@ impl ComputerUse {
         let Some(engine) = self.attached() else {
             return ComputerUseOutcome::Refused(RefusalCode::NotInstalled);
         };
+        // Approved (or offered) for another engine: never run it on this one.
+        if expected.is_some_and(|expected| expected != engine.id().as_str()) {
+            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
+        }
         let Some(spec) = engine.tool(tool) else {
             return ComputerUseOutcome::Refused(RefusalCode::UnknownTool);
         };
@@ -885,7 +960,7 @@ impl ComputerUse {
                 }
             }
             Err(_) if session.retired.load(std::sync::atomic::Ordering::SeqCst) => {
-                ComputerUseOutcome::Refused(RefusalCode::EngineChanged)
+                ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight)
             }
             Err(_) if stopped => ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
             Err(ComputerUseError::Timeout) => ComputerUseOutcome::Refused(RefusalCode::Timeout),
@@ -1212,10 +1287,16 @@ impl ComputerUse {
     /// The live view of every session of `desk`'s user. `viewer` marks a
     /// polling viewer alive (it keeps its take over).
     pub(crate) fn viewer_state(&self, desk: &Desk, viewer: Option<&str>) -> Value {
-        self.live.snapshot(desk, viewer, |key| {
-            self.existing(key)
-                .is_some_and(|session| session.stopped(&self.config))
-        })
+        // Read the sessions before the live view takes its own lock, so the
+        // two locks are never held in opposite orders.
+        let stopped: std::collections::HashSet<ComputerUseSession> = self
+            .sessions()
+            .iter()
+            .filter(|(_, session)| session.stopped(&self.config))
+            .map(|(key, _)| key.clone())
+            .collect();
+        self.live
+            .snapshot(desk, viewer, |key| stopped.contains(key))
     }
 
     /// The newest picture of one window `key`'s session used, after

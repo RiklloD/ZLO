@@ -21,6 +21,7 @@ impl FakeSessions {
                 name: "click".to_string(),
                 description: "Click".to_string(),
                 input_schema: json!({"type": "object", "required": ["app"]}),
+                engine: Some("eng-a".to_string()),
             }],
             calls: Mutex::new(Vec::new()),
         })
@@ -41,7 +42,13 @@ impl ComputerUseSessions for FakeSessions {
         None
     }
 
-    async fn call_tool(&self, _scope: ResourceScope, tool: &str, _input: Value) -> Value {
+    async fn call_tool(
+        &self,
+        _scope: ResourceScope,
+        _engine: Option<&str>,
+        tool: &str,
+        _input: Value,
+    ) -> Value {
         self.calls.lock().unwrap().push(format!("call:{tool}"));
         json!({"ok": true})
     }
@@ -104,6 +111,20 @@ fn every_tool_asks_ignoring_global_auto_approve_with_one_approval_per_task() {
     };
     assert!(!approval.honors_global_auto_approve());
     assert!(approval.lasts_for_task());
+}
+
+/// Approvals and permissions belong to one engine: the capability id names
+/// it, and the CapabilityId grammar accepts the shipped engine ids.
+#[test]
+fn capability_ids_name_the_engine() {
+    let mut tool = FakeSessions::new().tools[0].clone();
+    assert_eq!(capability_id(&tool), "computer_use.eng-a.click");
+    for engine in ["open-computer-use", "cua-driver"] {
+        tool.engine = Some(engine.to_string());
+        ironclaw_host_api::ids::CapabilityId::new(capability_id(&tool)).unwrap();
+    }
+    tool.engine = None;
+    assert_eq!(capability_id(&tool), "computer_use.click");
 }
 
 fn commit(status: ProcessLifecycleStatus) -> ProcessJournalCommit {
