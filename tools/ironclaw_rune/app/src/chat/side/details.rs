@@ -1,7 +1,7 @@
 //! The thread details card (Zeron's first titlebar toggle), t3code's
 //! `ThreadDetailsPanel`: section for section, in its order and with its
 //! labels. Each item can be hidden from the card's right-click menu or
-//! Settings → General (`items.rs`), and the card drops rows by its height
+//! Settings → Threads (`items.rs`), and the card drops rows by its height
 //! like t3code's full / compact / essential densities.
 //!
 //! - Workspace: where the thread runs (computer and folder) and "Open in".

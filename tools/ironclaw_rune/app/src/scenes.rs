@@ -321,6 +321,17 @@ pub const SCENES: &[Scene] = &[
         page_with(s, Page::Settings, crate::pages::settings::fixture)
     }),
     ("settings-nav", ws::fixture_settings_nav),
+    ("settings-search", ws::fixture_settings_search),
+    // General's Updates card with two computers' states.
+    ("settings-updates", |s| {
+        crate::workspace::fixtures::fixture_update(s, "confirm-many");
+        s.workspace.confirm_update = None;
+        s.page = Page::Settings;
+        crate::pages::settings::fixture(s);
+    }),
+    ("settings-threads", |s| {
+        page_with(s, Page::Threads, crate::pages::settings::fixture)
+    }),
     ("shell", ws::fixture_shell),
     ("side-activity", crate::chat::side::fixtures::activity),
     ("chat-place-local", crate::chat::side::fixtures::local_place),

@@ -739,6 +739,19 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 Some("How wide the reading column runs."),
                 width_select,
             ),
+            setting_row(
+                p,
+                "Status bar",
+                Some("Connection, model and token use along the bottom of the window."),
+                switch(
+                    k,
+                    !prefs.status_bar_hidden,
+                    false,
+                    "Show the status bar",
+                    |s: &mut State| s.update_prefs(|p| p.status_bar_hidden = !p.status_bar_hidden),
+                )
+                .key("status-bar"),
+            ),
         ],
     );
 
@@ -760,7 +773,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(material_rows)
         .child(group_header(p, "Motion", None))
         .child(motion_rows)
-        .child(group_header(p, "Fonts and layout", None))
+        .child(group_header(p, "Text and layout", None))
         .child(layout_rows)
 }
 

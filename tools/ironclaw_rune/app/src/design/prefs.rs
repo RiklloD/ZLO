@@ -113,11 +113,11 @@ pub struct Prefs {
     /// empty picks the first one installed.
     pub open_in_editor: String,
     /// New threads of a profile whose folder is a git checkout start in
-    /// their own worktree and branch, made from `main` (Settings → General
+    /// their own worktree and branch, made from `main` (Settings → Threads
     /// → Worktrees). Off: they work in the profile's folder.
     pub thread_worktrees: bool,
     /// Use the 2D Signal Matrix model picker (with Pareto frontier over
-    /// connected providers) instead of the list (Settings → General).
+    /// connected providers) instead of the list (Settings → Threads → Composer).
     pub signal_matrix_picker: bool,
     /// Where new threads start (Settings → Computers): `None` means the
     /// computer last used; `Some(key)` names a computer (`this-mac` or an

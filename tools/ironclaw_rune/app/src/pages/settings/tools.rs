@@ -1,6 +1,7 @@
-//! Settings → Permissions: the global auto-approve switch, then every tool as a
-//! card, grouped by what it touches. Groups start folded; a search or the
-//! Changed filter opens every group with a match.
+//! Settings → Permissions: the global auto-approve switch ([`approvals`]),
+//! then every tool as a card, grouped by what it touches ([`per_tool`]).
+//! Groups start folded; a search or the Changed filter opens every group
+//! with a match.
 
 use std::collections::BTreeMap;
 
@@ -103,7 +104,8 @@ fn hover_wash(p: &Palette) -> rune::Color {
     }
 }
 
-pub fn view(s: &State, k: &Kit) -> El {
+/// Approvals: the one switch every tool without its own setting follows.
+pub fn approvals(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let this = &s.pages.settings;
     let auto = this.auto_approve.unwrap_or(false);
@@ -114,7 +116,14 @@ pub fn view(s: &State, k: &Kit) -> El {
         "Approve tools automatically",
         move |s: &mut State| super::set_auto_approve(s, !auto),
     );
-    let mut page = col().w_full().child(rows_card(
+    col()
+        .w_full()
+        .child(group_header(
+            p,
+            "Approvals",
+            Some("Whether IronClaw asks before a tool changes something."),
+        ))
+        .child(rows_card(
         p,
         [setting_row(
             p,
@@ -126,7 +135,14 @@ pub fn view(s: &State, k: &Kit) -> El {
             }),
             toggle,
         )],
-    ));
+    ))
+}
+
+/// Per tool: every tool's own setting, grouped and searchable.
+pub fn per_tool(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let this = &s.pages.settings;
+    let mut page = col().w_full();
     if this.tools.is_empty() {
         return page;
     }
@@ -161,7 +177,7 @@ pub fn view(s: &State, k: &Kit) -> El {
         .child(group_header(
             p,
             "Per tool",
-            Some("Default follows the switch above. Allow, Ask and Off override it for one tool."),
+            Some("Default follows Approve tools automatically. Allow, Ask and Off override it for one tool."),
         ))
         .child(
             row()

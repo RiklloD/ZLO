@@ -1,0 +1,553 @@
+//! Where every setting lives: the settings pages in sidebar order under
+//! their groups, each page's one-line summary (shown under its title) and
+//! the settings on it, so the sidebar's search and the command menu can
+//! find a page by what it holds ("worktree" → Threads, "wallpaper" →
+//! Appearance).
+//!
+//! The groups answer one question each:
+//!
+//! - **App**: this window on this Mac (startup, look, voice, alerts).
+//! - **Agent**: who answers, on which model, how threads run, what it
+//!   remembers.
+//! - **Capabilities**: what the agent can use (skills, plugins, hooks).
+//! - **Security**: what it may do without asking, and the keys it holds.
+//! - **Work**: what it works on (automations, projects, files).
+//! - **System**: where IronClaw runs and how it is doing (computers,
+//!   usage, Trace Commons, the operator console).
+//!
+//! When a setting moves or a page gains one, update its `finds` here.
+
+use rune::Icon;
+
+use crate::icons as i;
+use crate::state::{Page, State};
+
+/// A settings sidebar row: page, icon, label.
+pub type NavItem = (Page, &'static Icon, &'static str);
+
+/// One settings page.
+pub struct NavPage {
+    pub page: Page,
+    pub icon: &'static Icon,
+    pub label: &'static str,
+    /// One line under the page's title: what lives here.
+    pub blurb: &'static str,
+    /// The settings and sections on the page, as people name them.
+    pub finds: &'static [&'static str],
+}
+
+impl NavPage {
+    pub fn item(&self) -> NavItem {
+        (self.page, self.icon, self.label)
+    }
+}
+
+/// The groups in sidebar order. Projects is behind its feature flag
+/// (`settings_groups` drops it while that is off).
+pub const GROUPS: &[(&str, &[NavPage])] = &[
+    (
+        "App",
+        &[
+            NavPage {
+                page: Page::Settings,
+                icon: &i::SETTINGS,
+                label: "General",
+                blurb: "Startup, updates and SnapShots for ZLO on this Mac.",
+                finds: &[
+                    "Open at login",
+                    "Check for updates",
+                    "Update all machines",
+                    "SnapShots",
+                    "Include app text",
+                    "SnapShot shortcut",
+                    "Screen Recording",
+                ],
+            },
+            NavPage {
+                page: Page::Appearance,
+                icon: &i::PALETTE,
+                label: "Appearance",
+                blurb: "Theme, wallpaper, motion, text size and the window's layout.",
+                finds: &[
+                    "Color scheme",
+                    "Dark mode",
+                    "Light theme",
+                    "Dark theme",
+                    "Accent color",
+                    "Wallpaper",
+                    "Wallpaper effect",
+                    "Show wallpaper on",
+                    "Wallpaper opacity",
+                    "Wallpaper size",
+                    "Next picture",
+                    "Translucent window",
+                    "Reduce motion",
+                    "Interface size",
+                    "Font size",
+                    "Conversation width",
+                    "Status bar",
+                ],
+            },
+            NavPage {
+                page: Page::Voice,
+                icon: &i::MIC,
+                label: "Voice",
+                blurb: "Dictation, spoken replies, talk mode and the wake word.",
+                finds: &[
+                    "Dictation",
+                    "Microphone",
+                    "Speech recognition",
+                    "Dictation key",
+                    "Send on release",
+                    "On this Mac only",
+                    "Read replies aloud",
+                    "Spoken replies",
+                    "Reading pace",
+                    "Talk mode",
+                    "Pause before sending",
+                    "Wake word",
+                    "Hey ZLO",
+                    "Wake phrase",
+                ],
+            },
+            NavPage {
+                page: Page::Notifications,
+                icon: &i::BELL,
+                label: "Notifications",
+                blurb: "Approvals, failed and finished runs, and where they are delivered.",
+                finds: &[
+                    "Notification inbox",
+                    "Approvals waiting",
+                    "Failed runs",
+                    "Delivery channels",
+                ],
+            },
+        ],
+    ),
+    (
+        "Agent",
+        &[
+            NavPage {
+                page: Page::Providers,
+                icon: &i::BOT,
+                label: "Providers",
+                blurb: "The accounts, API keys and CLI agents that run your threads, and the models the picker shows.",
+                finds: &[
+                    "Add a provider",
+                    "Models in the picker",
+                    "Hide a model",
+                    "API key",
+                    "ChatGPT sign-in",
+                    "Local models",
+                    "CLI agents",
+                    "Claude Code",
+                    "Codex",
+                    "Antigravity",
+                    "Background tasks",
+                    "Thread title model",
+                ],
+            },
+            NavPage {
+                page: Page::Profiles,
+                icon: &i::USER,
+                label: "Profiles",
+                blurb: "Who the agent is: each profile's soul, default model, folder and tools.",
+                finds: &[
+                    "New profile",
+                    "SOUL.md",
+                    "Display name",
+                    "Default model",
+                    "Working folder",
+                    "Profile approvals",
+                    "Supermemory container",
+                    "Profile tools",
+                    "Profile skills",
+                    "Profile MCP servers",
+                    "Import from Hermes",
+                ],
+            },
+            NavPage {
+                page: Page::Threads,
+                icon: &i::MESSAGES_SQUARE,
+                label: "Threads",
+                blurb: "How threads run: follow-ups, the model picker, worktrees, compaction, imports and the details card.",
+                finds: &[
+                    "Follow-ups",
+                    "Steer or queue",
+                    "Signal Matrix model picker",
+                    "Model picker",
+                    "Thread details card",
+                    "Titlebar details",
+                    "Worktrees",
+                    "New threads in their own worktree",
+                    "Clean up worktrees",
+                    "Compact idle Claude threads",
+                    "Import terminal sessions",
+                    "Keep imports up to date",
+                    "Import now",
+                    "Rescan for new terminal sessions",
+                    "Claude Code sessions",
+                    "Codex sessions",
+                ],
+            },
+            NavPage {
+                page: Page::Memory,
+                icon: &i::FILE_TEXT,
+                label: "Memory",
+                blurb: "What ZLO remembers, on this Mac and in Supermemory.",
+                finds: &[
+                    "Local memory",
+                    "MEMORY.md",
+                    "USER.md",
+                    "Daily log",
+                    "Knowledge wiki",
+                    "Supermemory",
+                    "Search memory",
+                    "Forget a memory",
+                ],
+            },
+        ],
+    ),
+    (
+        "Capabilities",
+        &[
+            NavPage {
+                page: Page::Skills,
+                icon: &i::BOOK_OPEN,
+                label: "Skills",
+                blurb: "Instructions the agent loads when they fit, and a catalog to install more.",
+                finds: &[
+                    "Install a skill",
+                    "Skill catalog",
+                    "Auto-activation",
+                    "Edit a skill",
+                ],
+            },
+            NavPage {
+                page: Page::Extensions,
+                icon: &i::PUZZLE,
+                label: "Plugins",
+                blurb: "Installed plugins, MCP servers and channels, and the catalog.",
+                finds: &[
+                    "Install a plugin",
+                    "Plugin catalog",
+                    "MCP servers",
+                    "Custom MCP server",
+                    "Channels",
+                    "Slack",
+                    "Telegram",
+                    "Computer Use",
+                ],
+            },
+            NavPage {
+                page: Page::Hooks,
+                icon: &i::REPLACE,
+                label: "Hooks",
+                blurb: "Hooks a run installs, where each comes from and whether it is live.",
+                finds: &["Memory curation", "PR guard", "Audit log"],
+            },
+        ],
+    ),
+    (
+        "Security",
+        &[
+            NavPage {
+                page: Page::Permissions,
+                icon: &i::CIRCLE_CHECK,
+                label: "Permissions",
+                blurb: "What tools may do without asking, and which folders ZLO may use.",
+                finds: &[
+                    "Approve tools automatically",
+                    "Auto-approve",
+                    "Tool permissions",
+                    "Per tool",
+                    "Folders on this Mac",
+                    "Folder access",
+                    "Add a folder",
+                ],
+            },
+            NavPage {
+                page: Page::Keys,
+                icon: &i::KEY_ROUND,
+                label: "Keys",
+                blurb: "Every key ZLO holds, in one place.",
+                finds: &[
+                    "Supermemory key",
+                    "Plugin tokens",
+                    "Provider keys",
+                    "Secrets",
+                ],
+            },
+        ],
+    ),
+    (
+        "Work",
+        &[
+            NavPage {
+                page: Page::Automations,
+                icon: &i::CALENDAR,
+                label: "Automations",
+                blurb: "Schedules and routines that start threads on their own.",
+                finds: &["New schedule", "Routines", "Webhook", "Cron", "Run now"],
+            },
+            NavPage {
+                page: Page::Projects,
+                icon: &i::LAYOUT_DASHBOARD,
+                label: "Projects",
+                blurb: "The projects the agent works on.",
+                finds: &[],
+            },
+            NavPage {
+                page: Page::Files,
+                icon: &i::FOLDER,
+                label: "Files",
+                blurb: "The memory, workspace and skill files the agent sees.",
+                finds: &["Workspace files", "Memory files", "Skill files"],
+            },
+        ],
+    ),
+    (
+        "System",
+        &[
+            NavPage {
+                page: Page::Computers,
+                icon: &i::MONITOR,
+                label: "Computers",
+                blurb: "This Mac and the other computers ZLO runs threads on, and the devices paired with them.",
+                finds: &[
+                    "This Mac",
+                    "Run IronClaw on this Mac",
+                    "Let my other devices use this Mac",
+                    "Add a computer",
+                    "Tailscale",
+                    "Default computer",
+                    "Pair a device",
+                    "Linked environments",
+                    "Paired devices",
+                ],
+            },
+            NavPage {
+                page: Page::Usage,
+                icon: &i::CHART_PIE,
+                label: "Usage",
+                blurb: "Subscription limits, cost and tokens of the coding CLIs.",
+                finds: &["Limits", "Cost", "Tokens", "Compactions", "Rate limits"],
+            },
+            NavPage {
+                page: Page::Traces,
+                icon: &i::NETWORK,
+                label: "Trace Commons",
+                blurb: "Traces you contributed and the credits they earned.",
+                finds: &["Contributions", "Credits", "Traces"],
+            },
+            NavPage {
+                page: Page::Operator,
+                icon: &i::SQUARE_TERMINAL,
+                label: "Operator",
+                blurb: "The IronClaw backend: status, setup, config, logs and the run inspector.",
+                finds: &[
+                    "Backend status",
+                    "Diagnostics",
+                    "Setup",
+                    "Config",
+                    "Logs",
+                    "Run inspector",
+                    "Extension credentials",
+                ],
+            },
+        ],
+    ),
+];
+
+fn projects_enabled(s: &State) -> bool {
+    s.session
+        .as_ref()
+        .and_then(|s| s.features.get("reborn_projects"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// The pages this session shows, under their groups.
+fn shown(s: &State) -> impl Iterator<Item = (&'static str, Vec<&'static NavPage>)> + '_ {
+    let projects = projects_enabled(s);
+    GROUPS.iter().map(move |(heading, pages)| {
+        let pages = pages
+            .iter()
+            .filter(|n| projects || n.page != Page::Projects)
+            .collect();
+        (*heading, pages)
+    })
+}
+
+/// Settings pages in sidebar order, under their groups.
+pub fn settings_groups(s: &State) -> Vec<(&'static str, Vec<NavItem>)> {
+    shown(s)
+        .map(|(heading, pages)| (heading, pages.into_iter().map(NavPage::item).collect()))
+        .collect()
+}
+
+pub fn settings_pages(s: &State) -> Vec<NavItem> {
+    settings_groups(s)
+        .into_iter()
+        .flat_map(|(_, pages)| pages)
+        .collect()
+}
+
+/// A page's entry, also for one the sidebar hides (Projects behind its flag).
+pub fn page_info(page: Page) -> Option<&'static NavPage> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, pages)| pages.iter())
+        .find(|n| n.page == page)
+}
+
+/// A page's name for the breadcrumb.
+pub fn page_label(page: Page) -> &'static str {
+    page_info(page).map_or("Settings", |n| n.label)
+}
+
+/// The summary under a page's title, by the title the page draws.
+pub fn blurb_for_title(title: &str) -> Option<&'static str> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, pages)| pages.iter())
+        .find(|n| n.label == title)
+        .map(|n| n.blurb)
+}
+
+/// A page the search found: the page, and the setting on it that matched
+/// when the page's own name did not.
+pub struct Hit {
+    pub item: NavItem,
+    pub setting: Option<&'static str>,
+}
+
+/// The pages matching `query` under their groups (groups without a match
+/// left out). Every word must appear in the page's name, its summary or
+/// one of its settings; a match on the name ranks first in its group.
+pub fn search(s: &State, query: &str) -> Vec<(&'static str, Vec<Hit>)> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return shown(s)
+            .map(|(heading, pages)| {
+                let hits = pages
+                    .into_iter()
+                    .map(|n| Hit {
+                        item: n.item(),
+                        setting: None,
+                    })
+                    .collect();
+                (heading, hits)
+            })
+            .collect();
+    }
+    let all = |hay: &str| {
+        let hay = hay.to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    };
+    shown(s)
+        .filter_map(|(heading, pages)| {
+            let mut by_name = Vec::new();
+            let mut by_setting = Vec::new();
+            for n in pages {
+                if all(n.label) {
+                    by_name.push(Hit {
+                        item: n.item(),
+                        setting: None,
+                    });
+                } else if let Some(f) = n.finds.iter().find(|f| all(f)) {
+                    by_setting.push(Hit {
+                        item: n.item(),
+                        setting: Some(*f),
+                    });
+                } else if all(n.blurb) {
+                    by_setting.push(Hit {
+                        item: n.item(),
+                        setting: None,
+                    });
+                }
+            }
+            by_name.extend(by_setting);
+            (!by_name.is_empty()).then_some((heading, by_name))
+        })
+        .collect()
+}
+
+/// Every setting with its page, for the command menu.
+pub fn all_settings(s: &State) -> Vec<(&'static str, &'static NavPage)> {
+    shown(s)
+        .flat_map(|(_, pages)| pages)
+        .flat_map(|n| n.finds.iter().map(move |f| (*f, n)))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_settings_page_is_listed_once() {
+        let mut seen = Vec::new();
+        for (_, pages) in GROUPS {
+            for n in *pages {
+                assert!(!seen.contains(&n.page), "{:?} twice", n.page);
+                seen.push(n.page);
+                assert!(!n.blurb.is_empty(), "{} has no summary", n.label);
+            }
+        }
+        // Every page but the two chat screens.
+        assert_eq!(seen.len(), 20, "a settings page is missing from the nav");
+    }
+
+    #[test]
+    fn search_finds_a_page_by_a_setting_on_it() {
+        let s = crate::chat::fixtures::test_state();
+        let hits = search(&s, "worktree");
+        let (heading, pages) = &hits[0];
+        assert_eq!(*heading, "Agent");
+        assert_eq!(pages[0].item.0, Page::Threads);
+        assert_eq!(pages[0].setting, Some("Worktrees"));
+
+        let hits = search(&s, "open login");
+        assert_eq!(hits[0].1[0].item.0, Page::Settings);
+
+        // The page's own name ranks first and carries no setting line.
+        let hits = search(&s, "voice");
+        assert_eq!(hits[0].1[0].item.0, Page::Voice);
+        assert_eq!(hits[0].1[0].setting, None);
+
+        assert!(search(&s, "no such setting zz").is_empty());
+    }
+
+    /// GPT review: settings always open on the whole list, also when they
+    /// were left another way than Back (a thread opened from ⌘K).
+    #[test]
+    fn settings_open_without_an_old_search() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = true;
+        s.page = Page::Chat;
+        s.workspace.settings_search = rune::TextEdit::new("worktree");
+        crate::workspace::show(&mut s, Page::Settings);
+        assert!(s.workspace.settings_search.text.is_empty());
+
+        // Moving between settings pages keeps the search.
+        s.workspace.settings_search = rune::TextEdit::new("worktree");
+        crate::workspace::show(&mut s, Page::Threads);
+        assert_eq!(s.workspace.settings_search.text, "worktree");
+    }
+
+    /// Every row Appearance draws can be found by name.
+    #[test]
+    fn appearance_rows_are_searchable() {
+        let s = crate::chat::fixtures::test_state();
+        for name in ["opacity", "effect", "next picture", "status bar", "accent"] {
+            let hits = search(&s, name);
+            assert!(
+                hits.iter()
+                    .flat_map(|(_, h)| h)
+                    .any(|h| h.item.0 == Page::Appearance),
+                "{name} does not find Appearance"
+            );
+        }
+    }
+}
