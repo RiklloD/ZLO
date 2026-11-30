@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md) | [Русский](README.ru.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-My personal AI desktop app. Built in Rust for macOS, with a native [Rune](https://github.com/anomalyco/rune) interface and an [IronClaw](https://github.com/nearai/ironclaw) backend.
+My personal AI desktop app. Built in Rust for macOS, with a native [Rune](https://github.com/anomalyco/rune) interface. The backend is a mix of my own fork of [IronClaw](https://github.com/nearai/ironclaw), which I tune a lot, and ZLO's own CLI manager.
 
 I'm [Lorik](https://github.com/RiklloD). I'm a business student who likes to tinker with tech. I have more ideas than engineering experience, and I work with AI agents to turn those ideas into software I can use. ZLO is the app I'm building around that way of working.
 
@@ -16,7 +16,7 @@ This is my own working setup and a place to try ideas. It isn't a promise of a p
 
 - **A native interface.** GPU-rendered Rust with Rune. No Electron and no always-on embedded browser; browser and document views are created only when needed.
 - **Chats, profiles and models.** Pick the model per task, keep separate profiles, and delegate work to other agents through the orchestrator, including Codex and Claude Code.
-- **Tools, skills, memory and MCP** through the IronClaw backend.
+- **Tools, skills, memory and MCP** through the backend.
 - **Computer use** through my fork of the [computer-use engine](https://github.com/RiklloD/hermes-plugin-computer-use-plus).
 - **Approvals.** Each profile is either asked first or given full access. Automatic approval is off by default.
 - **Work on other computers.** The backend can run on another machine, such as a Mac mini or a Linux server, while ZLO on your laptop is only the window. Machines connect over Tailscale or SSH. See [Using another computer](tools/ironclaw_rune/docs/remote-computers.md).
@@ -25,7 +25,7 @@ I'm changing the app as I use it. The code and development notes are a better gu
 
 ## How it runs
 
-ZLO has two halves: the **window** (the Rune app) and the **backend** (IronClaw, which runs the agent, its tools and its memory). They talk over authenticated HTTP. Where the backend runs is up to you:
+ZLO has two halves: the **window** (the Rune app) and the **backend** (my IronClaw fork plus ZLO's CLI manager, which runs the agents, their tools and memory). They talk over authenticated HTTP. Where the backend runs is up to you:
 
 | Setup | What runs where | When to use it |
 | --- | --- | --- |
@@ -198,9 +198,9 @@ The command you type (`zlo`) and the data folder (`~/.zlo`) are ZLO's. Internal 
 
 ## Where it comes from
 
-ZLO is my personal fork of [IronClaw](https://github.com/nearai/ironclaw), built by [NEAR AI](https://github.com/nearai). I built my desktop app on that foundation and continue to change the backend for my own use. The agent runtime, security machinery, and much of this repository come from their work.
+ZLO's backend is a mix of two things: a fork of [IronClaw](https://github.com/nearai/ironclaw), built by [NEAR AI](https://github.com/nearai), that I tune a lot for my own use, and my own CLI manager, which runs coding agents such as Claude Code, Codex and Antigravity.
 
-The interface uses [Rune](https://github.com/anomalyco/rune). The computer-use helper comes from [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus). The way ZLO connects to other computers follows [T3 Code](https://github.com/pingdotgg/t3code)'s remote environments, with Tailscale in place of its hosted relay.
+The interface uses [Rune](https://github.com/anomalyco/rune). The computer-use helper comes from [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus).
 
 This repository is my project, not an official IronClaw or NEAR AI release.
 
