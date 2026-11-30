@@ -18,8 +18,8 @@ pub use ironclaw_product_contracts::computer_use::{
 /// `GET/POST /computer-use/plugin`: the Computer Use plugin on the backend's
 /// machine.
 pub use ironclaw_product_contracts::computer_use::{
-    ComputerUsePluginAction, ComputerUsePluginCommandRequest, ComputerUsePluginState,
-    ComputerUsePluginStatus,
+    ComputerUseEngineOffer, ComputerUsePluginAction, ComputerUsePluginCommandRequest,
+    ComputerUsePluginState, ComputerUsePluginStatus,
 };
 
 /// The plugin answer: its status, and why an action failed.
@@ -188,15 +188,17 @@ impl Client {
         self.get(&format!("{V2}/computer-use/plugin")).await
     }
 
-    /// Install or remove the Computer Use plugin's engine on the backend's
-    /// machine (operator only). A failed action still answers, with `error`.
+    /// Install (switching to `engine`, or the default engine when `None`)
+    /// or remove the Computer Use plugin's engine on the backend's machine
+    /// (operator only). A failed action still answers, with `error`.
     pub async fn computer_plugin_action(
         &self,
         action: ComputerUsePluginAction,
+        engine: Option<String>,
     ) -> Result<ComputerUsePluginAnswer, ClientError> {
         self.post(
             &format!("{V2}/computer-use/plugin"),
-            &ComputerUsePluginCommandRequest { action },
+            &ComputerUsePluginCommandRequest { action, engine },
         )
         .await
     }

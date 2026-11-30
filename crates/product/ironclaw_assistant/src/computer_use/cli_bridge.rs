@@ -14,14 +14,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_cli_providers::bridge::CliBridge;
+use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseSession,
-    ComputerUseSessions,
+    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseEngineBinding,
+    ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
 };
 use serde_json::{Value, json};
 
@@ -37,15 +37,41 @@ struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
 }
 
+/// CLI sessions remembered at most; the least recently listed goes first.
+const LISTED_SESSIONS: usize = 4096;
+
+/// Each CLI session's binding (one run of a thread, by its session grant):
+/// the engine build it was last shown tools of, and when.
+type ListedEngines =
+    std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, u64)>;
+
+/// The engine build each CLI session was first shown tools of. A call goes
+/// to that build, so one approved in the CLI before an engine switch or
+/// update is refused (`engine_changed`) instead of running on another; a
+/// relisting, or a later run of the same thread, never rebinds it. One store
+/// for the process: a provider registered again (a second product surface)
+/// keeps the bindings.
+fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
+    static LISTED: std::sync::OnceLock<std::sync::Mutex<ListedEngines>> =
+        std::sync::OnceLock::new();
+    LISTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Rising listing numbers, to evict the least recently listed thread.
+static LISTING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
     /// The engine's tool name behind an MCP name, when it is one of ours.
-    fn engine_tool<'a>(&self, name: &'a str) -> Option<&'a str> {
+    fn engine_tool(&self, name: &str) -> Option<String> {
         let tool = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX)?;
         self.sessions
             .tools()
             .iter()
             .any(|spec| spec.name == tool)
-            .then_some(tool)
+            .then(|| tool.to_string())
     }
 }
 
@@ -61,33 +87,119 @@ fn thread_scope(thread: &ThreadRecord) -> ResourceScope {
     }
 }
 
+/// The `tools/list` entries of a catalog snapshot.
+fn tool_entries(
+    snapshot: &[ironclaw_product_contracts::computer_use::ComputerUseToolSpec],
+) -> Vec<Value> {
+    snapshot
+        .iter()
+        .map(|spec| {
+            json!({
+                "name": format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", spec.name),
+                "description": spec.description,
+                "inputSchema": spec.input_schema,
+            })
+        })
+        .collect()
+}
+
+/// A call that cannot be tied to the engine build its tools came from.
+fn unbound() -> Value {
+    text_result(
+        json!({"ok": false, "code": "engine_changed", "error": "This computer-use call cannot be tied to the engine your tools came from. Read the app's state again with the computer_use tools you are offered now."}).to_string(),
+        true,
+    )
+}
+
 fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
 
 #[async_trait]
 impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeTools<S> {
+    fn provider_id(&self) -> Option<&'static str> {
+        Some("computer_use")
+    }
+
+    /// The engine's pointer while one is attached; its full guide comes
+    /// with the first result of each session.
+    fn instructions(&self) -> Option<String> {
+        self.sessions.pointer()
+    }
+
+    /// One snapshot of the engine's catalog: its tools are what this CLI
+    /// session is shown, and its engine build what the session is bound to.
+    fn tools_for(&self, grant: &SessionGrant) -> Vec<Value> {
+        let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The catalog is read and the session's binding decided under one
+        // lock, so two listings racing an engine switch can never show one
+        // build's tools while pinning another.
+        let mut listed = listed_engines();
+        let snapshot = self.sessions.tools();
+        let current = snapshot.first().and_then(ComputerUseToolSpec::binding);
+        if listed.len() >= LISTED_SESSIONS
+            && !listed.contains_key(grant)
+            && let Some(oldest) = listed
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(grant, _)| grant.clone())
+        {
+            listed.remove(&oldest);
+        }
+        // Decided once for the session's life (an empty first listing
+        // included): a listing made while one of its calls waits for
+        // approval never moves that call to another build, and the
+        // session is only ever shown tools of the build it is bound to (a
+        // later run is shown the new one).
+        let entry = listed
+            .entry(grant.clone())
+            .or_insert_with(|| (current.clone(), order));
+        entry.1 = order;
+        let shown = entry.0.is_some() && entry.0 == current;
+        drop(listed);
+        if shown {
+            tool_entries(&snapshot)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn tools(&self) -> Vec<Value> {
-        self.sessions
-            .tools()
-            .iter()
-            .map(|spec| {
-                json!({
-                    "name": format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", spec.name),
-                    "description": spec.description,
-                    "inputSchema": spec.input_schema,
-                })
-            })
-            .collect()
+        tool_entries(&self.sessions.tools())
     }
 
     fn handles(&self, name: &str) -> bool {
         self.engine_tool(name).is_some()
     }
 
-    async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
+    /// Every call comes from a CLI session ([`Self::call_in_run`]); one with
+    /// no session cannot be tied to an engine build.
+    async fn call(&self, _thread: &ThreadRecord, _name: &str, _arguments: &Value) -> Value {
+        unbound()
+    }
+
+    /// A call from the CLI session the route authenticated: the token's
+    /// run of this thread, which is what [`Self::tools_for`] bound.
+    async fn call_in_run(
+        &self,
+        thread: &ThreadRecord,
+        run_id: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
+        let grant = &SessionGrant {
+            thread_id: thread.thread_id.clone(),
+            run_id: run_id.to_string(),
+        };
         let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
+        };
+        // The engine build this CLI session was shown (and approved the
+        // call for). A call with no engine on record (never listed, or
+        // listed while none was attached) is refused: it cannot be tied to
+        // an engine.
+        let Some((Some(engine), _)) = listed_engines().get(grant).cloned() else {
+            return unbound();
         };
         if !arguments.is_object() {
             return text_result("computer-use arguments must be an object".into(), true);
@@ -96,7 +208,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, tool, arguments.clone())
+            .call_tool(scope, Some(&engine), &tool, arguments.clone())
             .await;
         // The screenshot number is host bookkeeping; the picture itself goes
         // to the agent as an image block.
@@ -140,25 +252,47 @@ mod tests {
 
     use super::*;
 
+    /// One recorded call: scope, engine build (`<engine>@<generation>`),
+    /// tool, input.
+    type RecordedCall = (ResourceScope, Option<String>, String, Value);
+
     /// Records each call's scope and input; answers like the engine, with a
     /// screenshot number, and keeps bound frames like the session does.
     #[derive(Default)]
     struct RecordingSessions {
-        tools: Vec<ComputerUseToolSpec>,
-        calls: Mutex<Vec<(ResourceScope, String, Value)>>,
+        tools: Mutex<Vec<ComputerUseToolSpec>>,
+        calls: Mutex<Vec<RecordedCall>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
     }
 
     #[async_trait]
     impl ComputerUseSessions for RecordingSessions {
-        fn tools(&self) -> &[ComputerUseToolSpec] {
-            &self.tools
+        fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+            self.tools.lock().unwrap().clone().into()
         }
-        async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value {
-            self.calls
-                .lock()
-                .unwrap()
-                .push((scope, tool.to_string(), input));
+        fn pointer(&self) -> Option<String> {
+            (!self.tools.lock().unwrap().is_empty())
+                .then(|| "Start with computer_use_get_app_state.".to_string())
+        }
+        async fn call_tool(
+            &self,
+            scope: ResourceScope,
+            engine: Option<&ComputerUseEngineBinding>,
+            tool: &str,
+            input: Value,
+        ) -> Value {
+            self.calls.lock().unwrap().push((
+                scope,
+                engine.map(|binding| {
+                    format!(
+                        "{}@{}",
+                        binding.engine,
+                        binding.generation.as_deref().unwrap_or("any")
+                    )
+                }),
+                tool.to_string(),
+                input,
+            ));
             if tool == "click" {
                 json!({"ok": false, "code": "human_has_control", "error": "You have control."})
             } else {
@@ -211,6 +345,8 @@ mod tests {
             name: name.into(),
             description: format!("{name} desc"),
             input_schema: json!({"type": "object", "properties": {"app": {"type": "string"}}}),
+            engine: Some("eng-a".into()),
+            generation: Some("g1".into()),
         }
     }
 
@@ -245,7 +381,7 @@ mod tests {
             .await
             .unwrap();
         let sessions = Arc::new(RecordingSessions {
-            tools: vec![spec("get_app_state"), spec("click")],
+            tools: Mutex::new(vec![spec("get_app_state"), spec("click")]),
             ..RecordingSessions::default()
         });
         let bridge = CliBridge::new(Duration::from_secs(10));
@@ -301,8 +437,13 @@ mod tests {
         );
         {
             let calls = sessions.calls.lock().unwrap();
-            let (scope, tool, input) = &calls[0];
+            let (scope, engine, tool, input) = &calls[0];
             assert_eq!(tool, "get_app_state");
+            assert_eq!(
+                engine.as_deref(),
+                Some("eng-a@g1"),
+                "the call goes to the engine build that offered the tool"
+            );
             assert_eq!(input, &json!({"app": "Finder"}));
             assert_eq!(scope.thread_id.as_ref(), Some(&thread));
             assert_eq!(scope.user_id.as_str(), "u");
@@ -323,5 +464,171 @@ mod tests {
         .await;
         assert_ne!(unknown["result"]["isError"], false);
         assert_eq!(sessions.calls.lock().unwrap().len(), 2);
+
+        // The engine is switched after this CLI was shown its tools (and
+        // approved a call): the call still names the engine it was shown, so
+        // the lane refuses it rather than running it on the new engine.
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.engine = Some("eng-b".into());
+            tool.generation = Some("g7".into());
+        }
+        send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[2].1.as_deref(),
+            Some("eng-a@g1"),
+            "the engine this CLI was shown, not the one attached now"
+        );
+        // A listing later in the same run (while that call could still wait
+        // for approval) never moves the run to the new engine.
+        let relisted = send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+        let offered = |list: &Value| {
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|tool| {
+                    tool["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX))
+                })
+                .count()
+        };
+        assert_eq!(
+            offered(&relisted),
+            0,
+            "never shown another build's tools: {relisted}"
+        );
+        send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[3].1.as_deref(),
+            Some("eng-a@g1"),
+            "pinned for the run"
+        );
+
+        // The thread's next run is shown, and bound to, the new engine.
+        let next_run = format!(
+            "Bearer {}",
+            bridge.mint_token(
+                SessionGrant {
+                    thread_id: thread.clone(),
+                    run_id: "r2".into(),
+                },
+                Duration::from_secs(60),
+            )
+        );
+        let send_next = |body: Value| {
+            let (bridge, engine, auth) =
+                (Arc::clone(&bridge), Arc::clone(&engine), next_run.clone());
+            async move {
+                serve_mcp(
+                    &bridge,
+                    &engine,
+                    true,
+                    Some(&auth),
+                    body.to_string().as_bytes(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+        send_next(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})).await;
+        send_next(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[4].1.as_deref(),
+            Some("eng-b@g7")
+        );
+
+        // An update installs another build of the same engine: each run's
+        // calls still name the build it was shown.
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.generation = Some("g8".into());
+        }
+        send_next(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})).await;
+        send_next(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        send(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        let bound: Vec<Option<String>> = sessions
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|call| call.1.clone())
+            .collect();
+        assert_eq!(
+            bound[5].as_deref(),
+            Some("eng-b@g7"),
+            "the build this run was shown, not the update"
+        );
+        assert_eq!(bound[6].as_deref(), Some("eng-a@g1"));
+
+        // A run that listed while no engine was attached has no binding:
+        // its calls are refused, never run unbound.
+        sessions.tools.lock().unwrap().clear();
+        let bare = format!(
+            "Bearer {}",
+            bridge.mint_token(
+                SessionGrant {
+                    thread_id: thread.clone(),
+                    run_id: "r3".into(),
+                },
+                Duration::from_secs(60),
+            )
+        );
+        serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        sessions.tools.lock().unwrap().push(spec("get_app_state"));
+        let relisted = serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(offered(&relisted), 0, "decided empty for this run");
+        let refused = serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}})
+            .to_string()
+            .as_bytes(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("engine_changed")
+        );
+        assert_eq!(sessions.calls.lock().unwrap().len(), 7, "never dispatched");
     }
 }

@@ -21,6 +21,8 @@ impl FakeSessions {
                 name: "click".to_string(),
                 description: "Click".to_string(),
                 input_schema: json!({"type": "object", "required": ["app"]}),
+                engine: Some("eng-a".to_string()),
+                generation: None,
             }],
             calls: Mutex::new(Vec::new()),
         })
@@ -33,11 +35,21 @@ impl FakeSessions {
 
 #[async_trait]
 impl ComputerUseSessions for FakeSessions {
-    fn tools(&self) -> &[ComputerUseToolSpec] {
-        &self.tools
+    fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+        self.tools.clone().into()
     }
 
-    async fn call_tool(&self, _scope: ResourceScope, tool: &str, _input: Value) -> Value {
+    fn pointer(&self) -> Option<String> {
+        None
+    }
+
+    async fn call_tool(
+        &self,
+        _scope: ResourceScope,
+        _engine: Option<&ironclaw_product_contracts::computer_use::ComputerUseEngineBinding>,
+        tool: &str,
+        _input: Value,
+    ) -> Value {
         self.calls.lock().unwrap().push(format!("call:{tool}"));
         json!({"ok": true})
     }
@@ -100,6 +112,20 @@ fn every_tool_asks_ignoring_global_auto_approve_with_one_approval_per_task() {
     };
     assert!(!approval.honors_global_auto_approve());
     assert!(approval.lasts_for_task());
+}
+
+/// Approvals and permissions belong to one engine: the capability id names
+/// it, and the CapabilityId grammar accepts the shipped engine ids.
+#[test]
+fn capability_ids_name_the_engine() {
+    let mut tool = FakeSessions::new().tools[0].clone();
+    assert_eq!(capability_id(&tool), "computer_use.eng-a.click");
+    for engine in ["open-computer-use", "cua-driver"] {
+        tool.engine = Some(engine.to_string());
+        ironclaw_host_api::ids::CapabilityId::new(capability_id(&tool)).unwrap();
+    }
+    tool.engine = None;
+    assert_eq!(capability_id(&tool), "computer_use.click");
 }
 
 fn commit(status: ProcessLifecycleStatus) -> ProcessJournalCommit {
@@ -343,7 +369,7 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
 
 /// Records install/remove; the second install fails like a lost download.
 struct FakePlugin {
-    calls: Mutex<Vec<&'static str>>,
+    calls: Mutex<Vec<String>>,
     installed: Mutex<bool>,
 }
 
@@ -364,13 +390,17 @@ impl FakePlugin {
             } else {
                 ComputerUsePluginState::NotInstalled
             },
-            active: false,
-            restart_needed: installed,
+            active: installed,
+            restart_needed: false,
             turned_off: false,
             busy: None,
+            busy_engine: None,
             last_error: None,
             release: "engine-v0".to_string(),
             source: "https://github.com/example/engine".to_string(),
+            engine: installed.then(|| "open-computer-use".to_string()),
+            engine_name: None,
+            engines: Vec::new(),
         }
     }
 }
@@ -381,9 +411,9 @@ impl ComputerUsePluginHost for FakePlugin {
         self.snapshot()
     }
 
-    async fn install(&self) -> Result<ComputerUsePluginStatus, String> {
+    async fn install(&self, engine: Option<&str>) -> Result<ComputerUsePluginStatus, String> {
         let mut calls = self.calls.lock().unwrap();
-        calls.push("install");
+        calls.push(format!("install:{}", engine.unwrap_or("default")));
         if calls.len() > 1 {
             return Err("Could not download the engine.".to_string());
         }
@@ -393,7 +423,7 @@ impl ComputerUsePluginHost for FakePlugin {
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
-        self.calls.lock().unwrap().push("remove");
+        self.calls.lock().unwrap().push("remove".to_string());
         *self.installed.lock().unwrap() = false;
         Ok(self.snapshot())
     }
@@ -425,11 +455,12 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
         cursor: None,
         limit: None,
     };
-    let command = |action: &str| ProductSurfaceInvokeRequest {
+    let command_with = |input: Value| ProductSurfaceInvokeRequest {
         operation_id: CapabilityId::new(COMPUTER_USE_PLUGIN_COMMAND_ID).unwrap(),
-        input: json!({"action": action}),
+        input,
         activity_id: ironclaw_host_api::ids::ActivityId::new(),
     };
+    let command = |action: &str| command_with(json!({"action": action}));
 
     assert_eq!(
         surface
@@ -462,17 +493,23 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
         installed,
         json!({
             "state": "installed",
-            "active": false,
-            "restart_needed": true,
+            "active": true,
+            "restart_needed": false,
             "turned_off": false,
             "release": "engine-v0",
             "source": "https://github.com/example/engine",
+            "engine": "open-computer-use",
+            "engines": [],
             "ok": true,
         })
     );
 
+    // The engine the person picked reaches the host.
     let failed = surface
-        .invoke(operator.clone(), command("install"))
+        .invoke(
+            operator.clone(),
+            command_with(json!({"action": "install", "engine": "cua-driver"})),
+        )
         .await
         .unwrap()
         .output;
@@ -494,7 +531,7 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
     );
     assert_eq!(
         *plugin.calls.lock().unwrap(),
-        ["install", "install", "remove"]
+        ["install:default", "install:cua-driver", "remove"]
     );
 }
 
@@ -619,4 +656,97 @@ fn observation_for(
         recovery: None,
         trust: ObservationTrust::UntrustedToolOutput,
     }
+}
+
+/// Accepts every command (a thread its caller owns), else like
+/// [`NotFoundSurface`].
+/// Accepts every command; a cancel answers whether the run had already
+/// finished.
+struct AcceptsCommands {
+    already_terminal: bool,
+}
+
+#[async_trait]
+impl ProductSurface for AcceptsCommands {
+    async fn invoke(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({"already_terminal": self.already_terminal}),
+        })
+    }
+
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        NotFoundSurface.query(caller, request).await
+    }
+
+    async fn stream_events(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        NotFoundSurface.stream_events(caller, request).await
+    }
+}
+
+/// The chat's Stop (a CLI thread's too, which has no process journal the
+/// stop observer would see) stops the thread's computer use once the thread's
+/// owner had it accepted; a refused cancel stops nothing.
+#[tokio::test]
+async fn an_accepted_chat_stop_stops_the_threads_computer_use() {
+    let caller = ProductSurfaceCaller::new(
+        TenantId::new("t1").unwrap(),
+        UserId::new("alice").unwrap(),
+        None,
+        None,
+    );
+    let cancel = || ProductSurfaceInvokeRequest {
+        operation_id: CapabilityId::new(crate::reborn_services::CANCEL_RUN_COMMAND_ID).unwrap(),
+        input: json!({"thread_id": "thread-cli", "run_id": "run-1"}),
+        activity_id: ironclaw_host_api::ids::ActivityId::new(),
+    };
+    let sessions = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(AcceptsCommands {
+            already_terminal: false,
+        }),
+        Some(Arc::clone(&sessions)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    surface.invoke(caller.clone(), cancel()).await.unwrap();
+    assert_eq!(sessions.calls(), ["stopped:thread-cli"]);
+
+    // The run had already finished: the cancel stopped nothing, so the
+    // thread's next run is not held.
+    let late = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(AcceptsCommands {
+            already_terminal: true,
+        }),
+        Some(Arc::clone(&late)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    surface.invoke(caller.clone(), cancel()).await.unwrap();
+    assert!(late.calls().is_empty(), "a late cancel holds nothing");
+
+    let refused = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(NotFoundSurface),
+        Some(Arc::clone(&refused)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    assert!(surface.invoke(caller, cancel()).await.is_err());
+    assert!(
+        refused.calls().is_empty(),
+        "not the caller's: nothing stops"
+    );
 }

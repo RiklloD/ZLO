@@ -27,6 +27,7 @@
 
 mod actions;
 mod admission;
+mod asks;
 mod compact;
 mod fold;
 pub(crate) mod import;
@@ -59,6 +60,7 @@ use crate::journal;
 use crate::permissions::{self, PermissionDecision, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
 use crate::steer_door::{Knock, Settled, SteerDoor, SteerPipe, SteerRequest, report_settlement};
+use asks::{Reply, computer_use_call, own_tool_call};
 use fold::TurnFold;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
 
@@ -960,47 +962,68 @@ impl Turn {
     /// Server requests: approvals go through the shared seam; everything a
     /// person would have to answer mid-turn is declined.
     fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
-        if self.route_granted.load(Ordering::SeqCst) && own_tool_call(method, params) {
+        let own = self.route_granted.load(Ordering::SeqCst) && own_tool_call(method, params);
+        let own_computer_use = own && computer_use_call(params).is_some();
+        if own && !own_computer_use {
             let sent = client.respond(&id, json!({"action": "accept", "content": {}}));
             if let Err(error) = sent {
                 tracing::debug!(error = %error.label(), "codex: tool-call approval not sent");
             }
             return;
         }
-        if plan::answer_question(
-            self.bridge.as_ref(),
-            client,
-            &self.thread_id,
-            &self.run_id,
-            &id,
-            method,
-            params,
-        ) {
+        // Computer use is an approval, not a question for the person: it
+        // skips the question handler (which takes every other elicitation).
+        if !own_computer_use
+            && plan::answer_question(
+                self.bridge.as_ref(),
+                client,
+                &self.thread_id,
+                &self.run_id,
+                &id,
+                method,
+                params,
+            )
+        {
             return;
         }
         let approval = match method {
+            // Computer use drives the person's own apps: asked like the
+            // shell, through the shared seam (the thread's profile decides),
+            // never accepted just because the call came over ZLO's route.
+            "mcpServer/elicitation/request" if own_computer_use => {
+                computer_use_call(params).map(|tool| {
+                    (
+                        tool,
+                        params
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        Reply::Elicitation,
+                    )
+                })
+            }
             "item/commandExecution/requestApproval" => Some((
-                "shell",
+                "shell".to_string(),
                 params
                     .get("command")
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                true,
+                Reply::V2,
             )),
             "item/fileChange/requestApproval" => Some((
-                "apply_patch",
+                "apply_patch".to_string(),
                 params
                     .get("grantRoot")
                     .or_else(|| params.get("reason"))
                     .and_then(Value::as_str)
                     .map(str::to_string),
-                true,
+                Reply::V2,
             )),
             "execCommandApproval" | "applyPatchApproval" => Some((
                 if method == "execCommandApproval" {
-                    "shell"
+                    "shell".to_string()
                 } else {
-                    "apply_patch"
+                    "apply_patch".to_string()
                 },
                 params
                     .get("command")
@@ -1012,11 +1035,11 @@ impl Turn {
                             .collect::<Vec<_>>()
                             .join(" ")
                     }),
-                false,
+                Reply::V1,
             )),
             _ => None,
         };
-        let Some((tool, subject, v2)) = approval else {
+        let Some((tool, subject, reply)) = approval else {
             let sent = client.respond_error(&id, -32601, "not supported by this client");
             if let Err(error) = sent {
                 tracing::debug!(error = %error.label(), "codex: reply not sent");
@@ -1026,7 +1049,7 @@ impl Turn {
         let request = PermissionRequest {
             runtime: self.config.runtime_id.clone(),
             session_id: self.session.clone(),
-            tool: tool.to_string(),
+            tool,
             subject,
             // Codex approval requests carry an optional model-written `reason`.
             reason: crate::approval_reason::explicit(params, &["reason"]),
@@ -1047,11 +1070,17 @@ impl Turn {
                 PermissionDecision::Deny { feedback } => feedback.clone(),
                 PermissionDecision::AllowOnce => None,
             };
-            let answer = match (decision, v2) {
-                (PermissionDecision::AllowOnce, true) => json!({"decision": "accept"}),
-                (PermissionDecision::Deny { .. }, true) => json!({"decision": "decline"}),
-                (PermissionDecision::AllowOnce, false) => json!({"decision": "approved"}),
-                (PermissionDecision::Deny { .. }, false) => json!({"decision": "denied"}),
+            let answer = match (decision, reply) {
+                (PermissionDecision::AllowOnce, Reply::V2) => json!({"decision": "accept"}),
+                (PermissionDecision::Deny { .. }, Reply::V2) => json!({"decision": "decline"}),
+                (PermissionDecision::AllowOnce, Reply::V1) => json!({"decision": "approved"}),
+                (PermissionDecision::Deny { .. }, Reply::V1) => json!({"decision": "denied"}),
+                (PermissionDecision::AllowOnce, Reply::Elicitation) => {
+                    json!({"action": "accept", "content": {}})
+                }
+                (PermissionDecision::Deny { .. }, Reply::Elicitation) => {
+                    json!({"action": "decline"})
+                }
             };
             // The receipt follows the reply onto Codex's stdin: a steer that
             // declined this call goes out only after it.
@@ -1147,21 +1176,6 @@ async fn saved_thread(config: &CodexConfig, session: &str) -> Option<String> {
         .ok() // silent-ok: no file means the session has not started yet
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-}
-
-/// Codex asks before every MCP tool call (an elicitation of kind
-/// `mcp_tool_call`). ZLO's own route (this turn's token, the thread
-/// owner's tools only, each with its own checks behind it) is answered yes,
-/// as Claude Code runs it without asking; any other server's ask is still
-/// put to the person as a question (`plan.rs`).
-fn own_tool_call(method: &str, params: &Value) -> bool {
-    method == "mcpServer/elicitation/request"
-        && params.get("serverName").and_then(Value::as_str)
-            == Some(crate::bridge_tools::CODEX_ROUTE_NAME)
-        && params["_meta"]
-            .get("codex_approval_kind")
-            .and_then(Value::as_str)
-            == Some("mcp_tool_call")
 }
 
 /// `(approval policy, sandbox)`: with a bridge to ask, the workspace

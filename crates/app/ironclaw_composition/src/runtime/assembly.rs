@@ -9,7 +9,7 @@ use super::*;
 use super::assembly_support::{
     AllowAllCapabilitySurfaceResolver, append_trusted_laptop_access_audit, bool_env_flag,
     build_generic_channel_connection_facade, build_webui_auth_interaction_service,
-    computer_use_config_for_boot, optional_nonzero_u32_env, unattended_denied_capability_ids,
+    optional_nonzero_u32_env, unattended_denied_capability_ids,
 };
 use super::skill_context::{filesystem_skill_context_runtime, filesystem_skill_context_source};
 use super::startup_guards::{
@@ -224,27 +224,26 @@ pub(super) async fn assemble_runtime(
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: format!("suggestion generation observer wiring failed: {error}"),
         })?;
-    // Computer use is on when the engine is bundled, installed (plugin) or configured; a thread's Stop ends its session.
-    let zlo_home = boot.as_ref().map(|boot| boot.home().path());
-    let computer_use = ironclaw_computer_use::ComputerUseConfig::from_env(zlo_home)
+    // Computer use: always built, so an engine can be installed while the
+    // backend runs; a thread's Stop ends its session.
+    let computer_use = Arc::new(
+        ironclaw_computer_use::ComputerUse::for_host(
+            boot.as_ref().map(|boot| boot.home().path().to_path_buf()),
+            deployment.profile().drives_the_local_desktop(),
+        )
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: error.to_string(),
-        })?
-        .map(|config| {
-            Arc::new(ironclaw_computer_use::ComputerUse::new(
-                computer_use_config_for_boot(boot.as_ref(), config),
-            ))
-        });
+        })?,
+    );
     #[cfg(any(test, feature = "test-support"))]
-    let computer_use = computer_use_override.or(computer_use);
-    if let Some(computer_use) = &computer_use {
-        let observer = ironclaw_assistant::computer_use::stop_observer(computer_use);
-        processes
-            .subscribe_process_observer(observer)
-            .map_err(|error| RebornRuntimeError::MalformedConfig {
-                reason: format!("computer use stop observer wiring failed: {error}"),
-            })?;
-    }
+    let computer_use = computer_use_override.unwrap_or(computer_use);
+    processes
+        .subscribe_process_observer(ironclaw_assistant::computer_use::stop_observer(
+            &computer_use,
+        ))
+        .map_err(|error| RebornRuntimeError::MalformedConfig {
+            reason: format!("computer use stop observer wiring failed: {error}"),
+        })?;
     if let Some(engine) = &services.orchestrator {
         // Turn lifecycle for the orchestrator, replayed from the durable cursor.
         processes
@@ -669,7 +668,7 @@ pub(super) async fn assemble_runtime(
             Some(tool_diagnostic_sink),
             trigger_poller.enabled,
             Some(Arc::clone(&supermemory)),
-            computer_use.clone(),
+            Some(Arc::clone(&computer_use)),
         )?;
         _ = reply_projection.bind_display_previews(Arc::clone(&capability_host.display_previews));
         (
@@ -1187,10 +1186,11 @@ pub(super) async fn assemble_runtime(
                 filesystem,
             )) as Arc<dyn ironclaw_loop_host::LoopAttachmentReadPort>
         }),
-        tool_image_port: computer_use.clone().map(|computer_use| {
-            Arc::new(computer_use_images::ComputerUseToolImages(computer_use))
-                as Arc<dyn ironclaw_loop_host::LoopToolImagePort>
-        }),
+        tool_image_port: Some(
+            Arc::new(computer_use_images::ComputerUseToolImages(Arc::clone(
+                &computer_use,
+            ))) as Arc<dyn ironclaw_loop_host::LoopToolImagePort>,
+        ),
         prompt_diagnostic_sink: Some(prompt_diagnostic_sink),
         reply_attachment_intent_port: Some(Arc::clone(&services.reply_attachment_intents)),
         // §5.2.9 render-from-record: a `GateRecordStore` over the SAME
@@ -1279,9 +1279,9 @@ pub(super) async fn assemble_runtime(
                             memory_guidance,
                             // The computer-use server's own instructions,
                             // only while its tools are wired.
-                            computer_use_guidance: computer_use
-                                .as_ref()
-                                .map(|computer_use| computer_use.instructions()),
+                            computer_use: ironclaw_assistant::computer_use::ComputerUsePointer::new(
+                                Arc::clone(&computer_use),
+                            ),
                         },
                     )
                     .map_err(|error| RebornRuntimeError::InvalidArgument {

@@ -63,6 +63,40 @@ use serde_json::{Value, json};
 /// one approval covers the task's later calls of any of them.
 const APPROVAL_SUMMARY: &str = "computer use requires approval";
 
+/// Where a system prompt reads the computer-use pointer from: the attached
+/// engine's sentence, read when the prompt is built (an engine can be
+/// installed, switched or removed while the backend runs).
+#[derive(Clone, Default)]
+pub struct ComputerUsePointer(Option<Arc<dyn ComputerUseSessions>>);
+
+impl ComputerUsePointer {
+    pub fn new(sessions: Arc<impl ComputerUseSessions + 'static>) -> Self {
+        Self(Some(sessions))
+    }
+
+    /// The sentence now, or `None` while no engine is attached.
+    pub fn pointer(&self) -> Option<String> {
+        self.0.as_ref()?.pointer()
+    }
+}
+
+impl std::fmt::Debug for ComputerUsePointer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ComputerUsePointer")
+    }
+}
+
+/// `computer_use.<engine>.<tool>`: an approval, a per-tool permission or
+/// "always allow" given for one engine never covers another, and a call
+/// approved for one never runs on another (the lane checks the engine it
+/// names). A tool with no engine stamped keeps `computer_use.<tool>`.
+pub(crate) fn capability_id(tool: &ComputerUseToolSpec) -> String {
+    match &tool.engine {
+        Some(engine) => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{engine}.{}", tool.name),
+        None => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{}", tool.name),
+    }
+}
+
 /// One approval-gated capability per server tool.
 pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
     sessions: Arc<S>,
@@ -75,7 +109,7 @@ pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
         .map(|tool| {
             Ok(SyntheticCapability::new(
                 SyntheticCapabilityDescriptor::new(
-                    &format!("{COMPUTER_USE_CAPABILITY_PREFIX}{}", tool.name),
+                    &capability_id(tool),
                     // The model-protocol name, needed only by this descriptor.
                     &format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", tool.name),
                     &tool.description,
@@ -147,7 +181,12 @@ impl SyntheticCapabilityHandler for ToolHandler {
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, &self.tool.name, invocation.input.clone())
+            .call_tool(
+                scope,
+                self.tool.binding().as_ref(),
+                &self.tool.name,
+                invocation.input.clone(),
+            )
             .await;
         // The screenshot number is host bookkeeping, not model input.
         let frame = output
@@ -476,7 +515,9 @@ impl ProductSurface for ComputerUseProductSurface {
             require_operator(&caller)?;
             let command: ComputerUsePluginCommandRequest = decode(request.input)?;
             let result = match command.action {
-                ComputerUsePluginAction::Install => self.plugin.install().await,
+                ComputerUsePluginAction::Install => {
+                    self.plugin.install(command.engine.as_deref()).await
+                }
                 ComputerUsePluginAction::Remove => self.plugin.remove().await,
             };
             let output = match result {
@@ -484,6 +525,30 @@ impl ProductSurface for ComputerUseProductSurface {
                 Err(error) => plugin_item(&self.plugin.status(), Some(error))?,
             };
             return Ok(ProductSurfaceInvokeResponse { output });
+        }
+        if request.operation_id.as_str() == crate::reborn_services::CANCEL_RUN_COMMAND_ID {
+            // The chat's Stop, for a CLI thread as for any other: once the
+            // thread's owner had it accepted, its computer use stops too
+            // (and holds), whatever the run's process journal says.
+            let thread = serde_json::from_value::<
+                ironclaw_product_contracts::inbound_requests::ProductCancelRunRequest,
+            >(request.input.clone())
+            .ok()
+            .and_then(|body| body.thread_id)
+            .and_then(|raw| ThreadId::new(raw).ok());
+            let tenant = caller.tenant_id.clone();
+            let response = self.inner.invoke(caller, request).await?;
+            // A cancel that found the run already over stopped nothing: no
+            // hold for the thread's next run.
+            let already_terminal = response
+                .output
+                .get("already_terminal")
+                .and_then(Value::as_bool)
+                == Some(true);
+            if !already_terminal && let (Some(sessions), Some(thread)) = (&self.sessions, thread) {
+                sessions.thread_stopped(&tenant, &thread).await;
+            }
+            return Ok(response);
         }
         if request.operation_id.as_str() != COMPUTER_USE_CONTROL_COMMAND_ID {
             return self.inner.invoke(caller, request).await;

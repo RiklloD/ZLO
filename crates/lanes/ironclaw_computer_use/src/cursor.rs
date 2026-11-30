@@ -48,6 +48,7 @@ fn click_kind(args: &Value) -> &'static str {
 pub(crate) fn pointer_before(
     live: &Live,
     key: &ComputerUseSession,
+    owner: u64,
     target: &TargetState,
     tool: &str,
     args: &Value,
@@ -61,13 +62,13 @@ pub(crate) fn pointer_before(
     match tool {
         "click" => {
             if let Some(at) = target.shot_fraction(args.get("x"), args.get("y")) {
-                live.pointer(key, click_kind(args), at, None, pid, window_id);
+                live.pointer(key, owner, click_kind(args), (at, None), (pid, window_id));
             }
         }
         "drag" => {
             if let Some(from) = target.shot_fraction(args.get("from_x"), args.get("from_y")) {
                 let to = target.shot_fraction(args.get("to_x"), args.get("to_y"));
-                live.pointer(key, "drag", from, to, pid, window_id);
+                live.pointer(key, owner, "drag", (from, to), (pid, window_id));
             }
         }
         _ => {}
@@ -136,6 +137,7 @@ pub(crate) struct CursorWatch {
 struct Follow {
     live: Arc<Live>,
     key: ComputerUseSession,
+    owner: u64,
     pid: i64,
     window_id: u32,
     kind: &'static str,
@@ -155,8 +157,13 @@ impl Follow {
             return last;
         }
         let kind = if last_final { self.kind } else { "move" };
-        self.live
-            .pointer(&self.key, kind, at, None, self.pid, self.window_id);
+        self.live.pointer(
+            &self.key,
+            self.owner,
+            kind,
+            (at, None),
+            (self.pid, self.window_id),
+        );
         Some(at)
     }
 }
@@ -165,6 +172,7 @@ impl CursorWatch {
     pub(crate) async fn start(
         live: Arc<Live>,
         key: ComputerUseSession,
+        owner: u64,
         target: &TargetState,
         kind: &'static str,
         file: CursorFile,
@@ -174,6 +182,7 @@ impl CursorWatch {
         let follow = Follow {
             live,
             key,
+            owner,
             pid,
             window_id,
             kind,

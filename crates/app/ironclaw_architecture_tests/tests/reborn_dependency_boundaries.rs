@@ -1829,7 +1829,14 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // section the pickers tab profiles under. Wire only; validation is the
         // orchestrator's, the tabs the app's. Also absorbs 6 lines main had
         // already spent of the working slack.
-        ("ironclaw_product_contracts", 18_211),
+        // 18_211 -> 18_406 (2026-11-30, computer-use engines as plugins):
+        // +60 lines in `computer_use.rs` — `ComputerUseEngineOffer`, the
+        // engine on the plugin command and status, Linux/Windows platforms,
+        // and `tools()`/`pointer()` on the sessions port read live (an engine
+        // installs and switches without a restart). The rest is the working
+        // slack this crate had already spent before the change; re-pinned to
+        // the measured count. Wire and ports only; behavior is in the lane.
+        ("ironclaw_product_contracts", 18_406),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

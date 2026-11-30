@@ -403,18 +403,14 @@ fn builtin_discovery_namespace(local_id: &str) -> DiscoveryNamespace {
     }
 }
 
-/// Capability-id prefixes whose every tool is core. Computer use is offered
-/// up front the way Codex lists it: its server instructions tell the model to
-/// call `get_app_state` before any action, which a deferred surface breaks.
-const CORE_CAPABILITY_PREFIXES: &[&str] = &["computer_use."];
-
+/// Computer use is not core: in a thread with many tools it is deferred like
+/// any other group (its own `computer_use` namespace in the catalog index),
+/// and the engine's system-prompt pointer says to search for it. A thread
+/// that never drives the desktop then pays nothing for its schemas.
 fn is_core_tool_definition(definition: &ProviderToolDefinition) -> bool {
     CORE_TOOL_NAMES
         .iter()
         .any(|core_name| definition_matches_core_name(definition, core_name))
-        || CORE_CAPABILITY_PREFIXES
-            .iter()
-            .any(|prefix| definition.capability_id.as_str().starts_with(prefix))
 }
 
 /// Encode a capability id the way the provider/gateway encodes tool names for
@@ -1322,11 +1318,17 @@ mod tests {
             names,
             vec!["alpha_tool", "computer_use_click", "read_file", "zeta_tool"]
         );
+        // Computer use is deferred like any other group, under its own
+        // namespace in the catalog index.
         assert_eq!(
             catalog
                 .entry_by_name("computer_use_click")
                 .map(|entry| entry.tier),
-            Some(ToolTier::Core)
+            Some(ToolTier::Discoverable)
+        );
+        assert_eq!(
+            discovery_namespace(&CapabilityId::new("computer_use.click").unwrap()).as_str(),
+            "computer_use"
         );
         assert_eq!(
             catalog.entry_by_name("read_file").map(|entry| entry.tier),
