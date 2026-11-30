@@ -1168,6 +1168,41 @@ async fn legacy_threads_import_once() {
 }
 
 #[tokio::test]
+async fn a_profile_keeps_its_section_and_rejects_a_blank_one() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let id = parse_profile_slug("thesis").unwrap();
+    let settings = |section: Option<&str>| ProfileSettings {
+        display_name: "Thesis".into(),
+        section: section.map(str::to_string),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&owner, &id, &settings(Some("School")))
+        .await
+        .unwrap();
+    let saved = store.profile(&owner, &id, false).await.unwrap().unwrap();
+    assert_eq!(saved.settings.section.as_deref(), Some("School"));
+    for bad in ["", "  ", " Work", &"x".repeat(41)] {
+        let err = store
+            .update_profile(&owner, &id, &settings(Some(bad)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_request", "{bad:?}");
+    }
+    store
+        .update_profile(&owner, &id, &settings(None))
+        .await
+        .unwrap();
+    let cleared = store.profile(&owner, &id, false).await.unwrap().unwrap();
+    assert_eq!(cleared.settings.section, None);
+}
+
+#[tokio::test]
 async fn a_fresh_profile_never_takes_an_archived_id() {
     use crate::profiles::{ProfileOwner, parse_profile_slug};
     use ironclaw_product_contracts::profiles::ProfileSettings;

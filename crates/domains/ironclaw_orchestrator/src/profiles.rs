@@ -32,6 +32,8 @@ CREATE INDEX IF NOT EXISTS orch_threads_profile ON orch_threads(tenant_id, user_
 
 const MAX_SLUG_CHARS: usize = 64;
 const MAX_DISPLAY_NAME_CHARS: usize = 80;
+/// A section name is a short tab label ("Work", "School").
+const MAX_SECTION_CHARS: usize = 40;
 /// The identity budget is 8,000 tokens (~32 KiB) shared with SYSTEM.md
 /// (~5 KiB); a larger SOUL.md would be dropped from the prompt whole.
 const MAX_SOUL_BYTES: usize = 24 * 1024;
@@ -124,6 +126,15 @@ pub fn validate_settings(settings: &ProfileSettings) -> Result<()> {
     if name.is_empty() || name.chars().count() > MAX_DISPLAY_NAME_CHARS {
         return Err(OrchestratorError::invalid(
             "display_name must be 1-80 characters",
+        ));
+    }
+    if let Some(section) = settings.section.as_deref()
+        && (section.trim().is_empty()
+            || section.trim() != section
+            || section.chars().count() > MAX_SECTION_CHARS)
+    {
+        return Err(OrchestratorError::invalid(
+            "section must be 1-40 characters with no outer spaces",
         ));
     }
     if settings.soul.len() > MAX_SOUL_BYTES {

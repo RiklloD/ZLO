@@ -274,6 +274,7 @@ pub const SCENES: &[Scene] = &[
     ("profile-editor", profile_editor),
     ("profile-menu", ws::fixture_profile_menu),
     ("profile-menu-search", ws::fixture_profile_menu_search),
+    ("profile-menu-sections", ws::fixture_profile_menu_sections),
     ("profile-combobox", ws::fixture_profile_combobox),
     ("profile-pickers", profile_pickers),
     ("profiles", profiles),

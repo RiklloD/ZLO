@@ -2,7 +2,10 @@
 //! every settings page and the view actions. Its "New thread in…" view
 //! (t3code's) lists the profiles with where they work: the current one
 //! first, then pinned ones, then by last use (`inbox::picker::ordered`),
-//! with "Add profile" last; the new-thread button opens ⌘K straight on it. The scrim fades in and the card rises
+//! with "Add profile" last; the new-thread button opens ⌘K straight on it.
+//! Once a profile names a section, a tab strip under the search (All, then
+//! each section, ⇥ / ⇧⇥ to move) narrows the list to one section, and
+//! "Add profile" there makes the new profile in it. The scrim fades in and the card rises
 //! a few points into place as it mounts, and both go faster than they came when it
 //! closes ([`SCRIM`], [`CARD_RISE`]); one wash glides to the selected row. Rows are
 //! keyed by what they open ([`Cmd::key`]), never by position.
@@ -136,6 +139,8 @@ pub struct CommandMenu {
     /// The profile order frozen when "New thread in…" opened, so pinning
     /// a row never moves it.
     order: Vec<String>,
+    /// The section tab "New thread in…" shows; `None` is All.
+    section: Option<String>,
 }
 
 impl CommandMenu {
@@ -147,7 +152,15 @@ impl CommandMenu {
             opened,
             mode: Mode::Root,
             order: Vec::new(),
+            section: None,
         }
+    }
+}
+
+impl CommandMenu {
+    /// Scenes: open the section tab `section`.
+    pub(super) fn fixture_section(&mut self, section: &str) {
+        self.section = Some(section.into());
     }
 }
 
@@ -184,6 +197,7 @@ fn open(s: &mut State, mode: Mode) {
         opened: s.workspace.command_opens,
         mode,
         order,
+        section: None,
     });
 }
 
@@ -203,6 +217,53 @@ fn enter(s: &mut State, mode: Mode) {
         menu.input.replace_text("");
         menu.input.focused = true;
         menu.order = order;
+        menu.section = None;
+    }
+}
+
+/// The section tabs after All: every section a profile names.
+fn section_tabs(s: &State) -> Vec<String> {
+    crate::pages::profiles::sections(
+        s.workspace
+            .inbox
+            .list
+            .profiles
+            .iter()
+            .map(|p| p.section.as_deref()),
+    )
+}
+
+/// The open section tab, while it still names a section (a tab whose last
+/// profile left shows All).
+fn active_section(s: &State, menu: &CommandMenu) -> Option<String> {
+    let tab = menu.section.as_deref()?;
+    section_tabs(s)
+        .into_iter()
+        .find(|t| t.to_lowercase() == tab.to_lowercase())
+}
+
+/// Show the section tab `delta` steps along (All, then the sections,
+/// wrapping).
+fn step_section(s: &mut State, delta: isize) {
+    let tabs = section_tabs(s);
+    let Some(menu) = s.workspace.command.as_ref() else {
+        return;
+    };
+    if tabs.is_empty() {
+        return;
+    }
+    let at = active_section(s, menu)
+        .and_then(|a| tabs.iter().position(|t| *t == a))
+        .map_or(0, |i| i + 1);
+    let next = (at as isize + delta).rem_euclid(tabs.len() as isize + 1) as usize;
+    let section = next.checked_sub(1).and_then(|i| tabs.get(i).cloned());
+    show_section(s, section);
+}
+
+fn show_section(s: &mut State, section: Option<String>) {
+    if let Some(menu) = s.workspace.command.as_mut() {
+        menu.section = section;
+        menu.selected = 0;
     }
 }
 
@@ -217,8 +278,10 @@ fn profile_entries(s: &State, menu: &CommandMenu) -> Vec<Entry> {
         picker::in_order(list, &menu.order)
     };
     let query = menu.input.text.trim();
+    let section = active_section(s, menu);
     let mut out: Vec<Entry> = all
         .into_iter()
+        .filter(|p| crate::pages::profiles::in_section(p.section.as_deref(), section.as_deref()))
         .filter(|p| picker::matches(p, query))
         .map(|p| {
             let folder = p.folder.as_deref().map(picker::short_folder);
@@ -242,7 +305,10 @@ fn profile_entries(s: &State, menu: &CommandMenu) -> Vec<Entry> {
         out.push(Entry::new(
             Cmd::AddProfile,
             &icons::FOLDER_PLUS,
-            "Add profile…",
+            match &section {
+                Some(name) => format!("Add profile to {name}…"),
+                None => "Add profile…".into(),
+            },
             "Pick a folder",
         ));
     }
@@ -458,10 +524,15 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         enter(s, Mode::NewThreadIn { direct: false });
         return;
     }
+    let section = s
+        .workspace
+        .command
+        .as_ref()
+        .and_then(|m| active_section(s, m));
     s.workspace.command = None;
     match cmd {
         Cmd::NewThreadIn => {}
-        Cmd::AddProfile => picker::add_profile(s, tx),
+        Cmd::AddProfile => picker::add_profile(s, section, tx),
         Cmd::Thread(id) => super::open_thread(s, id),
         Cmd::Message {
             thread_id,
@@ -490,6 +561,11 @@ fn on_input_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         },
         Key::Up => move_selection(s, -1, tx),
         Key::Down => move_selection(s, 1, tx),
+        Key::Tab
+            if matches!(mode, Some(Mode::NewThreadIn { .. })) && !section_tabs(s).is_empty() =>
+        {
+            step_section(s, if ev.mods.shift { -1 } else { 1 });
+        }
         _ if matches!(mode, Some(Mode::NewThreadIn { .. })) && picker::is_pin_chord(ev) => {
             let selected = s.workspace.command.as_ref().map_or(0, |m| m.selected);
             let entries = matches(s);
@@ -604,6 +680,7 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     opened: 0,
                     mode: Mode::Root,
                     order: Vec::new(),
+                    section: None,
                 })
                 .input
         })
@@ -623,6 +700,9 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
             p.text_faint,
         ))
         .children(in_profiles.then(|| t("⇧⌘P pin", XS, p.text_faint)))
+        .children(
+            (in_profiles && !section_tabs(s).is_empty()).then(|| t("⇥ section", XS, p.text_faint)),
+        )
         .child(t(
             if matches!(menu.mode, Mode::NewThreadIn { direct: false }) {
                 "esc back"
@@ -669,6 +749,7 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 }))
                 .child(el().grow(1.0).min_w(0.0).child(input)),
         )
+        .children(in_profiles.then(|| section_strip(s, menu)).flatten())
         .child(ui::rule(p))
         .child(list);
     if empty {
@@ -705,6 +786,49 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     .modal(true, |s: &mut State| s.workspace.command = None),
             ),
     );
+}
+
+/// The section tabs under the search: All, then each section. Absent until
+/// a profile names a section.
+fn section_strip(s: &State, menu: &CommandMenu) -> Option<El> {
+    let tabs = section_tabs(s);
+    if tabs.is_empty() {
+        return None;
+    }
+    let p = &s.palette;
+    let active = active_section(s, menu);
+    let tab = |label: String, section: Option<String>| {
+        let on = active == section;
+        let key = section
+            .as_deref()
+            .map_or_else(|| "all".to_string(), str::to_lowercase);
+        row()
+            .key(format!("cmdk-section-{key}"))
+            .role("tab")
+            .label(label.clone())
+            .h(26.)
+            .px(10.)
+            .center_y()
+            .radius(6.)
+            .cursor(rune::Cursor::Pointer)
+            .fill(if on { p.active } else { Color::TRANSPARENT })
+            .hover(crate::design::kit::hover_wash(p))
+            .on_press(move |s: &mut State| show_section(s, section.clone()))
+            .child(t(label, 13., if on { p.text } else { p.text_muted }))
+    };
+    let mut strip = row()
+        .key("cmdk-sections")
+        .w_full()
+        .h(38.)
+        .px(12.)
+        .gap(2.)
+        .center_y()
+        .scroll_x()
+        .child(tab("All".into(), None));
+    for name in tabs {
+        strip = strip.child(tab(name.clone(), Some(name)));
+    }
+    Some(strip)
 }
 
 /// Where row `ix` sits in the list's content: the top inset, the rows
@@ -856,6 +980,7 @@ mod tests {
             last_used_at: used,
             folder: folder.map(str::to_string),
             icon_revision: None,
+            section: None,
         };
         s.workspace.inbox.list.profiles = vec![
             profile("a", Some(3), Some("/w/a")),
@@ -899,6 +1024,90 @@ mod tests {
         run_selected(&mut s, &mut Tx::default());
         assert!(s.workspace.command.is_none());
         assert_eq!(s.workspace.draft.as_ref().expect("draft").profile, "c");
+    }
+
+    /// Sections give "New thread in…" tabs: All, then each section by
+    /// name. A tab narrows the list (and Add profile names it), ⇥ walks
+    /// the tabs and wraps, and a list with no sections shows no tabs.
+    #[test]
+    fn section_tabs_narrow_new_thread_in() {
+        let mut s = state();
+        open_new_thread_in(&mut s);
+        assert!(section_tabs(&s).is_empty(), "no sections, no tabs");
+        let tab = |ev_shift: bool, s: &mut State| {
+            let ev = KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift: ev_shift,
+                    ..Mods::default()
+                },
+            };
+            on_input_key(s, &ev, &mut Tx::default())
+        };
+        assert!(!tab(false, &mut s), "Tab is left alone without sections");
+
+        let profiles = &mut s.workspace.inbox.list.profiles;
+        profiles[0].section = Some("Work".into());
+        profiles[2].section = Some("work".into());
+        profiles[1].section = Some("School".into());
+        assert_eq!(section_tabs(&s), ["School", "Work"]);
+
+        assert!(tab(false, &mut s));
+        assert_eq!(titles(&s), ["B", "Add profile to School…"]);
+        assert!(tab(false, &mut s));
+        assert_eq!(titles(&s), ["A", "C", "Add profile to Work…"]);
+        assert!(tab(false, &mut s));
+        assert_eq!(titles(&s), ["B", "A", "C", "Add profile…"], "wraps to All");
+        assert!(tab(true, &mut s));
+        assert_eq!(
+            titles(&s),
+            ["A", "C", "Add profile to Work…"],
+            "⇧⇥ goes back"
+        );
+
+        // A tab whose last profile left falls back to All.
+        for p in &mut s.workspace.inbox.list.profiles {
+            p.section = (p.profile_id == "b").then(|| "School".into());
+        }
+        assert_eq!(titles(&s), ["B", "A", "C", "Add profile…"]);
+    }
+
+    /// ⇥ typed into the real search field moves the tab (the field's key
+    /// handler sees it before focus traversal), and pressing a tab shows it.
+    #[test]
+    fn tab_key_and_press_move_the_section() {
+        use rune::{Env, Runtime};
+        let mut s = state();
+        s.workspace.inbox.list.profiles[0].section = Some("Work".into());
+        open_new_thread_in(&mut s);
+        let mut rt = Runtime::new(s, crate::view, (1200., 800.), Env::new(true, 1.));
+        let mut t = 0.;
+        let mut frames = |rt: &mut Runtime<State>, n: usize| {
+            for _ in 0..n {
+                t += 1. / 60.;
+                rt.frame(t);
+            }
+        };
+        frames(&mut rt, 30);
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods::default(),
+        });
+        frames(&mut rt, 5);
+        let menu = rt.state.workspace.command.as_ref().expect("open");
+        assert_eq!(menu.section.as_deref(), Some("Work"));
+        assert!(menu.input.focused, "the search keeps the keys");
+        let (r, _) = rt
+            .presented("cmdk-section-all")
+            .expect("the All tab is drawn");
+        let (x, y) = (r[0] + r[2] / 2., r[1] + r[3] / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(&mut rt, 5);
+        let menu = rt.state.workspace.command.as_ref().expect("open");
+        assert_eq!(menu.section, None);
+        assert!(menu.input.focused);
     }
 
     /// A list that shrank under the highlight runs the row shown
