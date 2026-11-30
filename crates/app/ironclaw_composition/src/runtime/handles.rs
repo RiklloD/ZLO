@@ -237,7 +237,7 @@ impl RebornRuntime {
     /// through (`zlo serve` builds its `RebornConfigReloader` over it). Shared
     /// with Settings and the boot apply so every path is serialized and sees
     /// what the others applied. `None` without a boot config or LLM seam.
-    pub fn live_llm_default(&self) -> Option<Arc<ironclaw_operator::LiveLlmDefault>> {
+    pub(crate) fn live_llm_default(&self) -> Option<Arc<ironclaw_operator::LiveLlmDefault>> {
         self.live_llm_default.clone()
     }
 
@@ -245,7 +245,7 @@ impl RebornRuntime {
     /// snapshot the caller's boot-time decisions were made from (`zlo serve`
     /// passes the file it parsed at startup); it is the restart-required
     /// baseline and is never re-read. `[llm.default]` applies through
-    /// [`Self::live_llm_default`]. `None` without a boot config. Only the
+    /// `Self::live_llm_default`. `None` without a boot config. Only the
     /// serving process builds one; `run` has nothing to reload.
     pub fn config_reloader(
         &self,

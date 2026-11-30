@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_assistant::DeliveryClientBootstrap as _;
-use ironclaw_extension_contracts::channel_adapter::ChannelSurfaces;
 use ironclaw_filesystem::InMemoryBackend;
 use ironclaw_host_api::{
     ids::{ExtensionId, InvocationId, SecretHandle, TenantId, UserId},
@@ -11,9 +9,10 @@ use ironclaw_host_api::{
 use ironclaw_secrets::SecretStore;
 use secrecy::ExposeSecret as _;
 
+use crate::DeliveryClientBootstrap as _;
 use crate::{
-    ChannelExtensionBinding, FirstPartyChannelInitializationContext,
-    FirstPartyChannelInitializationError, FirstPartyChannelInitializer,
+    FirstPartyChannelInitializationContext, FirstPartyChannelInitializationError,
+    FirstPartyChannelInitializer,
 };
 
 struct StaticInitializer {
@@ -62,18 +61,21 @@ fn scope() -> ResourceScope {
     }
 }
 
-fn binding(
-    extension_id: &str,
-    initializer: Arc<dyn FirstPartyChannelInitializer>,
-) -> ChannelExtensionBinding {
-    ChannelExtensionBinding {
-        extension_id: ExtensionId::new(extension_id).expect("extension id"),
-        surfaces: ChannelSurfaces::default(),
-        preference_target_codec: None,
-        outbound_target_provider: None,
-        first_party_initializer: Some(initializer),
-        registration_document_path: None,
-    }
+type Binding = (ExtensionId, Arc<dyn FirstPartyChannelInitializer>);
+
+fn binding(extension_id: &str, initializer: Arc<dyn FirstPartyChannelInitializer>) -> Binding {
+    (
+        ExtensionId::new(extension_id).expect("extension id"),
+        initializer,
+    )
+}
+
+fn initializers(
+    bindings: &[Binding],
+) -> impl Iterator<Item = (&ExtensionId, &dyn FirstPartyChannelInitializer)> {
+    bindings
+        .iter()
+        .map(|(id, initializer)| (id, initializer.as_ref()))
 }
 
 #[tokio::test]
@@ -86,9 +88,10 @@ async fn binding_initializer_publishes_bootstrap_by_typed_extension_id() {
         }),
     )];
 
-    let bootstraps = super::initialize_first_party_channels(&bindings, &store, scope())
-        .await
-        .expect("initializer succeeds");
+    let bootstraps =
+        super::initialize_first_party_channels(initializers(&bindings), &store, scope())
+            .await
+            .expect("initializer succeeds");
 
     assert_eq!(
         bootstraps
@@ -116,7 +119,7 @@ async fn binding_initializer_failure_aborts_bootstrap_assembly() {
         }),
     )];
 
-    let error = super::initialize_first_party_channels(&bindings, &store, scope())
+    let error = super::initialize_first_party_channels(initializers(&bindings), &store, scope())
         .await
         .expect_err("initializer failure must fail assembly");
 
@@ -128,8 +131,10 @@ async fn concurrent_initializers_publish_the_same_generated_credential() {
     let store = SecretStore::ephemeral_over(Arc::new(InMemoryBackend::new()));
     let first_bindings = vec![binding("channel-a", Arc::new(GeneratedInitializer))];
     let second_bindings = vec![binding("channel-a", Arc::new(GeneratedInitializer))];
-    let first = super::initialize_first_party_channels(&first_bindings, &store, scope());
-    let second = super::initialize_first_party_channels(&second_bindings, &store, scope());
+    let first =
+        super::initialize_first_party_channels(initializers(&first_bindings), &store, scope());
+    let second =
+        super::initialize_first_party_channels(initializers(&second_bindings), &store, scope());
     let (first, second) = tokio::join!(first, second);
 
     assert_eq!(

@@ -289,7 +289,7 @@ pub struct ChannelExtensionBinding {
     /// Composition supplies shared host resources and treats the returned
     /// client bootstrap document as opaque.
     pub first_party_initializer:
-        Option<std::sync::Arc<dyn crate::channel_initialization::FirstPartyChannelInitializer>>,
+        Option<std::sync::Arc<dyn ironclaw_assistant::FirstPartyChannelInitializer>>,
     /// Optional pre-generic registration document address carried as opaque
     /// deployment data by the binary that links the concrete package.
     /// Composition validates the path but never branches on extension id.
@@ -372,7 +372,7 @@ impl RebornHostBindings {
     /// to swap in a config built with the operator's yolo host-access disclosure
     /// after the bindings were constructed, preserving the declarative DATA the
     /// config now owns.
-    pub fn with_deployment_config(mut self, deployment: DeploymentConfig) -> Self {
+    pub(crate) fn with_deployment_config(mut self, deployment: DeploymentConfig) -> Self {
         self.deployment = deployment;
         self
     }
@@ -898,7 +898,7 @@ impl RebornHostBindings {
         self
     }
 
-    pub fn with_nearai_mcp_bootstrap_config(
+    pub(crate) fn with_nearai_mcp_bootstrap_config(
         mut self,
         config: ironclaw_operator::llm_admin::nearai_mcp::NearAiMcpBootstrapConfig,
     ) -> Self {

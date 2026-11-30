@@ -1,7 +1,9 @@
 //! Narrow initialization seam for binary-linked first-party channels.
 //!
-//! Composition supplies shared credential storage and collects the resulting
-//! non-secret client bootstrap document. The binding owns every
+//! The host supplies shared credential storage and collects the resulting
+//! non-secret client bootstrap document that notification setup publishes
+//! through [`DeliveryClientBootstrap`]. Composition only hands over each
+//! binding's extension id and initializer. The binding owns every
 //! extension-specific decision: credential handles, material shape, and
 //! bootstrap shape never enter generic composition.
 
@@ -14,7 +16,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_secrets::{SecretMaterial, SecretStorePort};
 
-use crate::input::ChannelExtensionBinding;
+use crate::{DeliveryClientBootstrap, DeliveryClientBootstrapError};
 
 /// Shared host resources available to a binary-linked channel initializer.
 #[derive(Clone)]
@@ -113,40 +115,40 @@ impl FirstPartyChannelInitializationError {
 
 /// Bootstrap documents produced by successfully initialized channel bindings.
 #[derive(Debug, Default)]
-pub(crate) struct InitializedChannelBootstraps {
+pub struct InitializedChannelBootstraps {
     documents: BTreeMap<ExtensionId, serde_json::Value>,
 }
 
-impl ironclaw_assistant::DeliveryClientBootstrap for InitializedChannelBootstraps {
+impl DeliveryClientBootstrap for InitializedChannelBootstraps {
     fn bootstrap(
         &self,
         extension_id: &str,
-    ) -> Result<Option<serde_json::Value>, ironclaw_assistant::DeliveryClientBootstrapError> {
-        let extension_id = ExtensionId::new(extension_id)
-            .map_err(|_| ironclaw_assistant::DeliveryClientBootstrapError)?;
+    ) -> Result<Option<serde_json::Value>, DeliveryClientBootstrapError> {
+        let extension_id = ExtensionId::new(extension_id).map_err(|error| {
+            tracing::debug!(%error, "delivery client bootstrap: invalid extension id");
+            DeliveryClientBootstrapError
+        })?;
         Ok(self.documents.get(&extension_id).cloned())
     }
 }
 
-pub(crate) async fn initialize_first_party_channels(
-    bindings: &[ChannelExtensionBinding],
+/// Run every binary-linked channel's initializer, in order, and collect the
+/// bootstrap documents they publish. The first failure aborts assembly.
+pub async fn initialize_first_party_channels<'b>(
+    initializers: impl IntoIterator<Item = (&'b ExtensionId, &'b dyn FirstPartyChannelInitializer)>,
     secret_store: &dyn SecretStorePort,
     credential_scope: ResourceScope,
 ) -> Result<InitializedChannelBootstraps, FirstPartyChannelInitializationError> {
     let context = FirstPartyChannelInitializationContext::new(secret_store, credential_scope);
     let mut documents = BTreeMap::new();
-    for binding in bindings {
-        let Some(initializer) = binding.first_party_initializer.as_ref() else {
-            continue;
-        };
+    for (extension_id, initializer) in initializers {
         let bootstrap = initializer.initialize(&context).await.map_err(|error| {
             FirstPartyChannelInitializationError::failed(format!(
-                "initializer for extension `{}` failed: {error}",
-                binding.extension_id
+                "initializer for extension `{extension_id}` failed: {error}"
             ))
         })?;
         if let Some(bootstrap) = bootstrap {
-            documents.insert(binding.extension_id.clone(), bootstrap);
+            documents.insert(extension_id.clone(), bootstrap);
         }
     }
     Ok(InitializedChannelBootstraps { documents })

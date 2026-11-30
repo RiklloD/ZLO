@@ -1114,16 +1114,20 @@ pub(super) async fn build_backend_production(
     );
     extension_management.attach_channel_config(&admin_configuration_resolver);
     admin_configuration_credential_slot.fill(&admin_configuration_resolver);
-    let initialized_channel_bootstraps =
-        crate::channel_initialization::initialize_first_party_channels(
-            &channel_extension_bindings,
-            secret_store.as_ref(),
-            channel_egress_scope.clone(),
-        )
-        .await
-        .map_err(|error| RebornBuildError::InvalidConfig {
-            reason: error.to_string(),
-        })?;
+    let initialized_channel_bootstraps = ironclaw_assistant::initialize_first_party_channels(
+        channel_extension_bindings.iter().filter_map(|binding| {
+            binding
+                .first_party_initializer
+                .as_deref()
+                .map(|initializer| (&binding.extension_id, initializer))
+        }),
+        secret_store.as_ref(),
+        channel_egress_scope.clone(),
+    )
+    .await
+    .map_err(|error| RebornBuildError::InvalidConfig {
+        reason: error.to_string(),
+    })?;
     // Host-owned per-user delivery registrations (design §8). The document
     // path is deployment data supplied here rather than derived generically,
     // for one reason worth stating: one channel's document predates this

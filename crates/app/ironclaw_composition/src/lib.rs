@@ -27,7 +27,6 @@ mod automation;
 mod backend_store_assembly;
 mod builtin_capability_policy;
 mod capability_authorization;
-mod channel_initialization;
 mod cli_bridge_serve;
 #[cfg(test)]
 #[path = "extension_lifecycle_capabilities_auth_tests.rs"]
@@ -118,8 +117,8 @@ pub use factory::{KeychainMasterKeyOutcome, provision_standalone_keychain_master
 pub use filesystem_assembly::standalone_db_path;
 // consumer: `ironclaw_cli` config/set · pinned by: `ironclaw_cli` build (the error is the store's; module is private)
 pub use google_oauth_secret_store::{GoogleOauthSecretStore, GoogleOauthSecretStoreError};
-// consumer: `ironclaw_cli` native channel bindings · pinned by: `ironclaw_cli` build
-pub use channel_initialization::{
+// consumer: `ironclaw_cli` native channel bindings (no `ironclaw_assistant` dep) · pinned by: `ironclaw_cli` build
+pub use ironclaw_assistant::{
     FirstPartyChannelInitializationContext, FirstPartyChannelInitializationError,
     FirstPartyChannelInitializer,
 };

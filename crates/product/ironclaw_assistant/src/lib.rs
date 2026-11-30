@@ -35,6 +35,7 @@ mod automation_product_service;
 mod automation_thread_metadata;
 mod binding_ref;
 mod blocked_auth_resume;
+mod channel_initialization;
 mod channel_workflow;
 mod command_admission;
 mod command_dispatch;
@@ -151,6 +152,10 @@ pub use automation_thread_metadata::{
     thread_metadata_is_automation_trigger,
 };
 pub use blocked_auth_resume::BlockedAuthResumeFanout;
+pub use channel_initialization::{
+    FirstPartyChannelInitializationContext, FirstPartyChannelInitializationError,
+    FirstPartyChannelInitializer, InitializedChannelBootstraps, initialize_first_party_channels,
+};
 pub use channel_workflow::{
     ChannelWorkflowDeliveryServices, ChannelWorkflowIdentity, RebornChannelWorkflowFactory,
     RebornChannelWorkflowServices, build_session_inbound_ledger, channel_conversation_services,
