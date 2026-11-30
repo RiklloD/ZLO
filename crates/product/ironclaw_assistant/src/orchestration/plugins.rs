@@ -1065,32 +1065,56 @@ impl PluginBridgeTools {
 /// Field values longer than this are shortened on the approval card.
 const APPROVAL_FIELD_MAX_CHARS: usize = 240;
 
-/// What the person approves: every field of the input, shortest first, long
-/// values shortened, so a long body cannot push the recipient (or any other
-/// effect-critical field) off the card. The call carries the exact input.
+/// What the person approves: one line per value of the input — nested
+/// objects and arrays flattened to their path (`message.to[0]`) — newlines
+/// shown as `\n`, long values shortened, shortest lines first. A long body
+/// can then neither push a recipient past the gate's own length cap nor
+/// pose as another field. The call carries the exact input.
 fn approval_view(input: &Value) -> Value {
-    let Some(fields) = input.as_object() else {
-        return input.clone();
-    };
-    let mut lines: Vec<String> = fields
-        .iter()
-        .map(|(key, value)| {
-            let text = match value {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            };
-            let total = text.chars().count();
-            if total <= APPROVAL_FIELD_MAX_CHARS {
-                format!("{key}: {text}")
-            } else {
-                let head: String = text.chars().take(APPROVAL_FIELD_MAX_CHARS).collect();
-                format!(
-                    "{key}: {head}… (+{} more chars)",
-                    total - APPROVAL_FIELD_MAX_CHARS
-                )
+    fn one_line(text: &str) -> String {
+        text.replace('\r', "\\r").replace('\n', "\\n")
+    }
+    fn leaves(path: String, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) if !fields.is_empty() => {
+                for (key, value) in fields {
+                    let key = one_line(key);
+                    let path = if path.is_empty() {
+                        key
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    leaves(path, value, out);
+                }
             }
-        })
-        .collect();
+            Value::Array(items) if !items.is_empty() => {
+                for (i, value) in items.iter().enumerate() {
+                    leaves(format!("{path}[{i}]"), value, out);
+                }
+            }
+            other => {
+                let text = match other {
+                    Value::String(text) => one_line(text),
+                    other => other.to_string(),
+                };
+                let total = text.chars().count();
+                let shown = if total <= APPROVAL_FIELD_MAX_CHARS {
+                    text
+                } else {
+                    let head: String = text.chars().take(APPROVAL_FIELD_MAX_CHARS).collect();
+                    format!("{head}… (+{} more chars)", total - APPROVAL_FIELD_MAX_CHARS)
+                };
+                let path = if path.is_empty() {
+                    "input".to_string()
+                } else {
+                    path
+                };
+                out.push(format!("{path}: {shown}"));
+            }
+        }
+    }
+    let mut lines = Vec::new();
+    leaves(String::new(), input, &mut lines);
     lines.sort_by_key(|line| line.chars().count());
     Value::String(lines.join("\n"))
 }

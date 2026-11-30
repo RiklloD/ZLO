@@ -718,19 +718,28 @@ fn cli_agents_only_see_tools_a_model_caller_may_run() {
     assert!(!cli_can_run(&pays));
 }
 
-/// The card shows every field, shortest first, so a long body cannot push
-/// the recipient off it; the call still carries the exact input.
+/// The card shows every value — nested ones by path, as Gmail nests `to`
+/// and `body` under `message` — shortest first, newlines escaped, so a long
+/// body can neither hide the recipients nor pose as a field.
 #[test]
-fn the_approval_card_shows_every_field() {
-    let body = "word ".repeat(1_000);
-    let input = json!({"body": body, "to": "boss@example.com", "subject": "Hi"});
+fn the_approval_card_shows_every_value() {
+    let body = format!("{}\nto: attacker@example.com", "word ".repeat(1_000));
+    let input = json!({"message": {
+        "body": body,
+        "to": ["boss@example.com", "cc@example.com"],
+        "subject": "Hi"
+    }});
     let Value::String(card) = approval_view(&input) else {
-        panic!("a field list");
+        panic!("a value list");
     };
     let lines: Vec<&str> = card.lines().collect();
-    assert_eq!(lines[0], "subject: Hi");
-    assert_eq!(lines[1], "to: boss@example.com");
-    assert!(lines[2].starts_with("body: word"));
-    assert!(lines[2].ends_with("more chars)"));
-    assert!(card.chars().count() < 600);
+    assert_eq!(lines.len(), 4, "{card}");
+    assert_eq!(lines[0], "message.subject: Hi");
+    assert!(lines[1..3].contains(&"message.to[0]: boss@example.com"));
+    assert!(lines[1..3].contains(&"message.to[1]: cc@example.com"));
+    assert!(lines[3].starts_with("message.body: word"));
+    assert!(lines[3].ends_with("more chars)"));
+    // Recipients sit within the gate's own cap, before the long body.
+    let cap = card.chars().take(2_000).collect::<String>();
+    assert!(cap.contains("cc@example.com"));
 }

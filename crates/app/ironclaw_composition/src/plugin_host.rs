@@ -276,7 +276,10 @@ impl PluginHost for RuntimePluginHost {
             return PluginCallOutcome::Failed("the call could not be prepared".into());
         }
         // Last thing before dispatch, after the lookups above awaited: a
-        // turn stopped meanwhile acts for nobody.
+        // turn stopped meanwhile acts for nobody. Known residual: a Stop
+        // landing inside `invoke_capability`'s own awaits (credentials,
+        // authorization, obligations) does not recall this approved call;
+        // that needs a cancellation hook in the host runtime (follow-up).
         if !(call.still_live)() {
             return PluginCallOutcome::Failed("not run: the turn was stopped".into());
         }
