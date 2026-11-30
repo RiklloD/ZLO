@@ -35,7 +35,6 @@ use crate::input::{
     RebornLocalRuntimeIdentity, RebornRuntimeProcessBinding, RebornStorageInput,
 };
 use crate::notification_store_assembly::build_notification_inbox;
-use crate::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
 use crate::outbound_store_assembly::build_outbound_stores;
 use crate::runtime_input::RebornRuntimeIdentity;
 use crate::runtime_mounts::{memory_mount_view, workspace_mount_view};
@@ -100,6 +99,7 @@ use ironclaw_extension_manager::ironhub::{
     extend_builtin_first_party_package as extend_builtin_ironhub_package,
     insert_handlers as insert_ironhub_handlers,
 };
+use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
 use ironclaw_extension_manager::{
     admin_configuration::{
         ComposedAdminConfigurationService, ComposedExtensionAdminConfigurationResolver,

@@ -9,6 +9,7 @@ use ironclaw_assistant::{
     SKILL_AUTO_ACTIVATE_SET_CAPABILITY_ID, SKILL_INSTALL_CAPABILITY_ID, SKILL_REMOVE_CAPABILITY_ID,
     SKILL_UPDATE_CAPABILITY_ID,
 };
+use ironclaw_extension_manager::plugin_ui_host::PluginUiRenderInvoker;
 use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_filesystem::{
     CasApply, CompositeRootFilesystem, ContentType, Entry, FilesystemError, RootFilesystem,
@@ -89,13 +90,14 @@ impl RuntimeProductCapabilityInvoker {
     }
 }
 
-impl RuntimeProductCapabilityInvoker {
+#[async_trait]
+impl PluginUiRenderInvoker for RuntimeProductCapabilityInvoker {
     /// The same product-origin gesture as [`ProductCapabilityInvoker::invoke`]
     /// — one exact host-issued grant, re-authorized by the runtime — for a
     /// side-effect-free read whose output must not become durable state (a
     /// plugin UI render). The descriptor comes from the caller's live
     /// active-extension snapshot; nothing is replayed or persisted.
-    pub(crate) async fn invoke_unpersisted(
+    async fn invoke_unpersisted(
         &self,
         caller: &ProductSurfaceCaller,
         descriptor: &CapabilityDescriptor,

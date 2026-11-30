@@ -1,3 +1,7 @@
+//! The Settings > Tools catalog read off the live active-extension snapshot,
+//! filtered by installation owner so a member never sees another user's
+//! private tool.
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -14,7 +18,7 @@ use ironclaw_product_contracts::operator_tools::{
 use ironclaw_extension_host::extension_lifecycle::RebornLocalExtensionManagementPort;
 
 #[derive(Clone)]
-pub(crate) struct ActiveRegistryOperatorToolCatalog {
+pub struct ActiveRegistryOperatorToolCatalog {
     registry: Arc<SharedExtensionRegistry>,
     synthetic_tools: Arc<[RebornOperatorToolInfo]>,
     /// Source of the installation owner-by-extension map (#5459 P1). Present
@@ -25,7 +29,7 @@ pub(crate) struct ActiveRegistryOperatorToolCatalog {
 }
 
 impl ActiveRegistryOperatorToolCatalog {
-    pub(crate) fn new(
+    pub fn new(
         registry: Arc<SharedExtensionRegistry>,
         synthetic_tools: Vec<RebornOperatorToolInfo>,
         owner_source: Option<Arc<RebornLocalExtensionManagementPort>>,
@@ -107,3 +111,6 @@ impl RebornOperatorToolCatalog for ActiveRegistryOperatorToolCatalog {
         tools
     }
 }
+
+#[cfg(test)]
+mod tests;

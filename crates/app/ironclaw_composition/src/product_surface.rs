@@ -10,8 +10,6 @@ use ironclaw_assistant::{
 };
 use ironclaw_attachments::ProjectScopedAttachmentLander;
 use ironclaw_auth::ChannelConnectionService;
-#[cfg(test)]
-use ironclaw_extension_registry::SharedExtensionRegistry;
 use ironclaw_operator::OperatorServiceLifecycle;
 use ironclaw_product_contracts::operator_llm::LlmConfigService;
 use ironclaw_product_contracts::operator_service::OperatorStatusService;
@@ -29,7 +27,6 @@ use ironclaw_outbound::{OutboundDeliveryTargetProvider, OutboundDeliveryTargetRe
 use ironclaw_triggers::TriggerRepository;
 
 use crate::model_gateway_assembly::RebornLlmReloadParts;
-use crate::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
 use crate::product_capability::RuntimeProductCapabilityInvoker;
 use crate::{
     RebornBuildError, RebornReadiness, RebornReadinessDiagnostic, RebornReadinessDiagnosticStatus,
@@ -42,6 +39,8 @@ use ironclaw_assistant::{
 use ironclaw_config::RebornBootConfig;
 use ironclaw_extension_manager::ExtensionHostLifecycleProductService;
 use ironclaw_extension_manager::admin_configuration::AdminConfigurationViewProvider;
+use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
+use ironclaw_extension_manager::plugin_ui_host::ExtensionPluginUiHost;
 use ironclaw_extension_manager::webui_extension_credentials::ProductAuthExtensionCredentialSetup;
 use ironclaw_filesystem::{CompositeRootFilesystem, ScopedFilesystem};
 
@@ -412,8 +411,10 @@ pub(crate) fn build_product_surface_with_channel_connection(
     let surface: Arc<dyn ProductSurface> =
         Arc::new(ironclaw_assistant::plugin_ui::PluginUiSurface::new(
             surface,
-            Arc::new(crate::plugin_ui_host::RuntimePluginUiHost::from_runtime(
-                runtime,
+            Arc::new(ExtensionPluginUiHost::new(
+                Arc::clone(&runtime.shared_extension_registry),
+                Arc::clone(&runtime.extension_management),
+                RuntimeProductCapabilityInvoker::from_runtime(runtime),
             )),
         ));
     // Package-declared settings (`[[settings]]`) for active extensions.

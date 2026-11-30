@@ -32,6 +32,8 @@ pub mod installation_visibility;
 pub mod ironhub;
 pub mod lifecycle_product_service;
 pub mod operator_config_capability;
+pub mod operator_tool_catalog;
+pub mod plugin_ui_host;
 pub mod skill_auto_activate_capability;
 mod terminal_render;
 pub mod webui_extension_credentials;
