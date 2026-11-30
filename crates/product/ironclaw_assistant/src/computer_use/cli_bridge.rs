@@ -152,12 +152,15 @@ mod tests {
 
     use super::*;
 
+    /// One recorded call: scope, engine, tool, input.
+    type RecordedCall = (ResourceScope, Option<String>, String, Value);
+
     /// Records each call's scope and input; answers like the engine, with a
     /// screenshot number, and keeps bound frames like the session does.
     #[derive(Default)]
     struct RecordingSessions {
         tools: Vec<ComputerUseToolSpec>,
-        calls: Mutex<Vec<(ResourceScope, Option<String>, String, Value)>>,
+        calls: Mutex<Vec<RecordedCall>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
     }
 
