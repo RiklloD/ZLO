@@ -274,13 +274,6 @@ const PATH_TERM_COLLISIONS: &[(&str, &str, &str)] = &[
          archive workflows — GitHub as a code host, not the github extension",
     ),
     (
-        "crates/lanes/ironclaw_computer_use/src/plugin.rs",
-        "github",
-        "the Computer Use plugin's pinned engine release (asset URL, its repository and the \
-         release-asset storage hosts it redirects to) — GitHub as a code host, not the github \
-         extension",
-    ),
-    (
         "crates/lanes/ironclaw_sandbox/src/sandbox_process/network_allowlist.rs",
         "api.github.com",
         "default sandboxed-shell egress allowlist includes the GitHub API host for ordinary \

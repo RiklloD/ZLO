@@ -96,3 +96,41 @@ pub(crate) fn package_zip(engine: &str, extra: &[(&str, Option<&[u8]>, u32)]) ->
     entries.extend_from_slice(extra);
     zip_of(&entries)
 }
+
+/// Install a package for `engine` as the plugin would leave it under
+/// `zlo_home` (`engines/<generation>/` and `current` naming it), the way
+/// another backend's install looks to this one.
+pub(crate) fn install_on_disk(
+    zlo_home: &Path,
+    generation: &str,
+    engine: &str,
+    dialect: &str,
+    script: &str,
+    args: &[&str],
+) {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    let plugin = zlo_home.join("plugins/computer-use");
+    for dir in [
+        zlo_home.join("plugins"),
+        plugin.clone(),
+        plugin.join("engines"),
+    ] {
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    write_package(
+        &plugin.join("engines").join(generation),
+        engine,
+        dialect,
+        script,
+        args,
+    );
+    std::fs::write(plugin.join("current"), generation).unwrap();
+}
+
+/// Clear `current`, as a removal elsewhere leaves it.
+pub(crate) fn clear_current(zlo_home: &Path) {
+    let _gone = std::fs::remove_file(zlo_home.join("plugins/computer-use/current"));
+}

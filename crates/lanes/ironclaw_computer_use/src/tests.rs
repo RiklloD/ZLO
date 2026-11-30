@@ -602,44 +602,175 @@ async fn a_generic_engine_gets_its_results_as_they_are() {
     assert!(!log.contains("turn-ended"));
 }
 
-/// Switching engines ends a session on the old one: the next call starts
-/// the new engine's process, with the new guide.
+/// A host following the plugin's `current` under a private ZLO home, and
+/// the home (kept alive with it).
+fn plugin_host() -> (tempfile::TempDir, ComputerUse) {
+    let home = tempfile::tempdir().unwrap();
+    let config = ComputerUseConfig {
+        call_timeout: Duration::from_secs(5),
+        ..ComputerUseConfig::default()
+    }
+    .with_zlo_home(home.path().to_path_buf());
+    let host = ComputerUse::new(config);
+    (home, host)
+}
+
+/// Switching engines (here, as another backend does it: `current` moves)
+/// retires the sessions of the old one at once, refuses that thread's next
+/// call once (whatever it planned belonged to the old engine), and then runs
+/// on the new engine; the old one is never started again. Removal leaves
+/// nothing running.
 #[tokio::test]
-async fn a_switched_engine_ends_old_sessions_and_starts_fresh() {
+async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
+    use crate::test_package::{clear_current, install_on_disk};
     let alice = key("alice");
-    let dir = tempfile::tempdir().unwrap();
-    let log_a = dir.path().join("a.log");
-    let log_b = dir.path().join("b.log");
-    let host = ComputerUse::new(ComputerUseConfig::default());
-    host.attach(fake_engine(
-        dir.path(),
+    let (home, host) = plugin_host();
+    let log_a = home.path().join("a.log");
+    let log_b = home.path().join("b.log");
+    install_on_disk(
+        home.path(),
+        "first-r1-a",
         "first",
         "open_computer_use",
-        &log_a,
-    ))
-    .await;
+        FAKE_SERVER,
+        &[&log_a.display().to_string()],
+    );
     click(&host, &alice).await;
     assert_eq!(starts(&log_a), 1);
-    host.attach(fake_engine(
-        dir.path(),
+    let before = host.attached().unwrap();
+
+    install_on_disk(
+        home.path(),
+        "second-r1-b",
         "second",
         "open_computer_use",
-        &log_b,
-    ))
-    .await;
+        FAKE_SERVER,
+        &[&log_b.display().to_string()],
+    );
+    assert!(
+        host.tools().iter().any(|tool| tool.name == "click"),
+        "the next listing follows"
+    );
+    assert_eq!(host.attached().unwrap().id().as_str(), "second");
     assert_eq!(
         host.status(&alice).state,
         SessionState::None,
-        "old session ended"
+        "old session retired"
+    );
+    assert_eq!(
+        click(&host, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::EngineChanged),
+        "a call planned against the old engine never runs on the new one"
     );
     let outcome = click(&host, &alice).await;
     assert!(matches!(&outcome, ComputerUseOutcome::Completed { text, .. } if text.contains(GUIDE)));
     assert_eq!(starts(&log_b), 1);
     assert_eq!(starts(&log_a), 1, "the old engine is not started again");
-    host.detach().await;
+    // A thread that never used the old engine is not refused.
+    assert!(matches!(
+        click(&host, &key("bob")).await,
+        ComputerUseOutcome::Completed { .. }
+    ));
+    // An unchanged `current` keeps the very same engine (no needless retire).
+    host.tools();
+    assert!(Arc::ptr_eq(
+        &host.attached().unwrap(),
+        &host.attached().unwrap()
+    ));
+    let same = host.attached().unwrap();
+    host.pointer();
+    assert!(Arc::ptr_eq(&same, &host.attached().unwrap()));
+    drop(before);
+
+    clear_current(home.path());
     assert_eq!(
         click(&host, &alice).await,
         ComputerUseOutcome::Refused(RefusalCode::NotInstalled)
+    );
+    assert!(host.attached().is_none());
+    assert_eq!(
+        host.status(&bob_key()).state,
+        SessionState::None,
+        "removal retires everything"
+    );
+}
+
+fn bob_key() -> ComputerUseSession {
+    key("bob")
+}
+
+/// A call waiting on (or running in) a session whose engine is replaced is
+/// aborted and never reaches the old engine again.
+#[tokio::test]
+async fn a_call_in_flight_when_the_engine_is_replaced_is_aborted() {
+    use crate::test_package::install_on_disk;
+    let alice = key("alice");
+    let (home, host) = plugin_host();
+    let host = Arc::new(host);
+    let log_a = home.path().join("a.log");
+    let log_b = home.path().join("b.log");
+    install_on_disk(
+        home.path(),
+        "first-r1-a",
+        "first",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&log_a.display().to_string()],
+    );
+    // press_key never answers: the call stays in flight.
+    let busy = {
+        let host = Arc::clone(&host);
+        let alice = alice.clone();
+        tokio::spawn(async move {
+            host.call(
+                &alice,
+                "press_key",
+                json!({"app": "Calculator", "key": "a"}),
+                4096,
+            )
+            .await
+        })
+    };
+    for _ in 0..200 {
+        if host.status(&alice).state == SessionState::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    install_on_disk(
+        home.path(),
+        "second-r1-b",
+        "second",
+        "open_computer_use",
+        FAKE_SERVER,
+        &[&log_b.display().to_string()],
+    );
+    host.tools();
+    let outcome = tokio::time::timeout(Duration::from_secs(3), busy)
+        .await
+        .expect("the call in flight ends promptly")
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight | RefusalCode::EngineChanged)
+    ));
+    assert_eq!(starts(&log_a), 1);
+}
+
+/// Stop's exception for reads is Open Computer Use's: a generic engine's
+/// tool of the same name is refused during the hold like any other.
+#[tokio::test]
+async fn the_stop_hold_exception_is_open_computer_use_only() {
+    let fake = fake_speaking("generic", |config| {
+        config.stop_hold = Duration::from_secs(60);
+    });
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    click(cu, &alice).await;
+    cu.stop(&alice).await;
+    assert_eq!(
+        cu.call(&alice, "list_apps", json!({}), 4096).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
     );
 }
 
@@ -790,7 +921,13 @@ async fn stop_ends_helpers_the_engine_started() {
     let log = dir.path().join("calls.log");
     let root = dir.path().join("helper-engine");
     let script = format!("sleep 300 &\necho $! > \"$1.helper\"\n{FAKE_SERVER}");
-    write_package(&root, "helper", "generic", &script, &[&log.display().to_string()]);
+    write_package(
+        &root,
+        "helper",
+        "generic",
+        &script,
+        &[&log.display().to_string()],
+    );
     let engine = Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap();
     let cu = ComputerUse::from_engine(ComputerUseConfig::default(), engine);
     let alice = key("alice");

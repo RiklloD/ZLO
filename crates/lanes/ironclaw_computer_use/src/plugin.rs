@@ -54,9 +54,6 @@ const STAGING_PREFIX: &str = ".staging-";
 /// A generation being deleted is first renamed to `.trash-<uuid>`, so a
 /// backend starting up can never take a lease on it.
 const TRASH_PREFIX: &str = ".trash-";
-/// Opening picks `current` again this many times when its pick is swept away
-/// while it takes the lease.
-const LEASE_ATTEMPTS: usize = 3;
 /// Bounds from `ENGINE_PACKAGE.md`.
 pub const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
@@ -112,30 +109,28 @@ pub(crate) struct EngineLease {
     _file: std::fs::File,
 }
 
-/// The engine `current` points at under `zlo_home`, read, checked and
-/// leased for the backend that will run it. `None` when there is none, it is
-/// unsafe or unreadable (an older package without a manifest included), or a
-/// sweep is deleting it right now.
-pub(crate) fn open_installed_engine(zlo_home: &Path, platform: EnginePlatform) -> Option<Engine> {
-    let paths = Paths::new(zlo_home);
-    for _ in 0..LEASE_ATTEMPTS {
-        let generation = paths.current_generation()?;
-        // Swept by a backend that just switched `current`: read it again.
-        if paths.check_package(&generation, platform).is_err() {
-            continue;
-        }
-        // A sweep renames a generation away while it holds the exclusive
-        // lease, so a lease taken here is on a generation still in place;
-        // checked again under it. Gone meanwhile: `current` moved on.
-        if let Some(lease) = take_lease(&paths.engines().join(&generation), false)
-            && let Ok(mut engine) = paths.check_package(&generation, platform)
-        {
-            engine.generation = Some(generation);
-            engine.lease = Some(lease);
-            return Some(engine);
-        }
+/// The engine of `generation` under `zlo_home`, read, checked and leased
+/// for the backend that will run it. `None` when it is missing, unsafe or
+/// unreadable (an older package without a manifest included), or a sweep is
+/// deleting it right now.
+pub(crate) fn open_generation(
+    zlo_home: &Path,
+    generation: &str,
+    platform: EnginePlatform,
+) -> Option<Engine> {
+    if !valid_generation(generation) {
+        return None;
     }
-    None
+    let paths = Paths::new(zlo_home);
+    // A sweep renames a generation away while it holds the exclusive lease,
+    // so a lease taken here is on a generation still in place; checked
+    // under it.
+    paths.check_package(generation, platform).ok()?; // silent-ok: refused or swept; the debug log has why
+    let lease = take_lease(&paths.engines().join(generation), false)?;
+    let mut engine = paths.check_package(generation, platform).ok()?; // silent-ok: as above
+    engine.generation = Some(generation.to_string());
+    engine.lease = Some(lease);
+    Some(engine)
 }
 
 /// The generation `current` names under `zlo_home`, without opening it.
@@ -376,12 +371,26 @@ fn safe_dir(dir: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Off Unix the folder is under the person's profile, which Windows keeps
-/// private by default; only links are refused here.
+/// A link, junction or other reparse point (Windows).
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Off Unix: a real folder, never a link or junction. Who may write it is
+/// left to the profile folder it must sit in (see [`trusted_ancestry`]),
+/// which Windows keeps private to its user by default; ACLs are not read.
 #[cfg(not(unix))]
 fn safe_dir(dir: &Path) -> Result<(), &'static str> {
     match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => Ok(()),
+        Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => Ok(()),
         _ => Err(say::UNSAFE_DIR),
     }
 }
@@ -410,8 +419,28 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Off Unix the ZLO home must sit inside this user's profile folder
+/// (`USERPROFILE`), with no link or junction between the two: a home a
+/// shared folder could reach would let another account swap installed code.
 #[cfg(not(unix))]
-fn trusted_ancestry(_path: &Path) -> Result<(), &'static str> {
+fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .and_then(|profile| std::fs::canonicalize(profile).ok())
+        .ok_or(say::UNSAFE_DIR)?;
+    if !path.starts_with(&profile) {
+        tracing::debug!(path = %path.display(), "computer-use home is outside the profile");
+        return Err(say::UNSAFE_DIR);
+    }
+    for dir in path.ancestors().skip(1) {
+        if !dir.starts_with(&profile) {
+            break;
+        }
+        let meta = std::fs::symlink_metadata(dir).map_err(|_unreadable| say::UNSAFE_DIR)?;
+        if !meta.is_dir() || is_reparse_point(&meta) {
+            return Err(say::UNSAFE_DIR);
+        }
+    }
     Ok(())
 }
 
@@ -435,7 +464,7 @@ fn safe_executable(file: &Path) -> Result<(), &'static str> {
 #[cfg(not(unix))]
 fn safe_executable(file: &Path) -> Result<(), &'static str> {
     match std::fs::symlink_metadata(file) {
-        Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(()),
+        Ok(meta) if meta.is_file() && meta.len() > 0 && !is_reparse_point(&meta) => Ok(()),
         _ => Err(say::BAD_PACKAGE),
     }
 }
@@ -696,19 +725,19 @@ impl Job {
         if hex::encode(Sha256::digest(&bytes)) != asset.sha256 {
             return Err(say::CHECKSUM);
         }
-        Self::blocking(Arc::clone(&job), move |job| {
+        let generation = Self::blocking(Arc::clone(&job), move |job| {
             job.install_unpacked(&descriptor, platform, &bytes)
         })
         .await?;
-        let paths = job.paths()?.clone();
-        // Opening takes this backend's lease; then sessions of the engine it
-        // replaces end and their lease goes with them.
-        let engine =
-            tokio::task::spawn_blocking(move || open_installed_engine(&paths.home, platform))
-                .await
-                .map_err(|_join| say::STORAGE)?
-                .ok_or(say::BAD_PACKAGE)?;
-        host.attach(engine).await;
+        // Publish it the one way every engine change is published: follow
+        // `current` (which now names it). Its lease is taken there, and the
+        // sessions of the engine it replaces are retired.
+        host.refresh_from_disk();
+        let attached = host.attached().and_then(|engine| engine.generation.clone());
+        if attached != Some(generation) {
+            // Another backend switched again meanwhile, or it did not load.
+            return Err(say::BAD_PACKAGE);
+        }
         // The engine replaced is no longer held here (unless a session still
         // runs it): reclaim its folder now rather than on the next install.
         let swept = Self::blocking(job, |job| {
@@ -730,12 +759,13 @@ impl Job {
         lock_home(&paths.plugin()).map(drop)
     }
 
+    /// The new generation's name, once `current` names it.
     fn install_unpacked(
         &self,
         descriptor: &EngineDescriptor,
         platform: EnginePlatform,
         bytes: &[u8],
-    ) -> Result<(), &'static str> {
+    ) -> Result<String, &'static str> {
         let paths = self.paths()?;
         paths.ensure_tree()?;
         let _lock = lock_home(&paths.plugin())?;
@@ -762,7 +792,7 @@ impl Job {
         {
             tracing::debug!(%error, "computer-use staging folder left behind");
         }
-        result
+        result.map(|()| generation)
     }
 
     /// The staged package is the engine asked for, built for this platform,
@@ -788,22 +818,34 @@ impl Job {
     }
 
     async fn remove(job: Arc<Self>, host: &ComputerUse) -> Result<(), &'static str> {
-        // Sessions end and the lease goes first, so the sweep below can
-        // reclaim the folder now rather than on the next install.
-        host.detach().await;
-        Self::blocking(job, |job| {
+        // `current` goes first, so nothing (another call following `current`,
+        // another backend) can attach the engine again; following it then
+        // detaches the engine here and retires its sessions, so this
+        // backend's lease goes and the sweep reclaims the folder now rather
+        // than on the next install.
+        let cleared = Self::blocking(Arc::clone(&job), |job| {
             let paths = job.paths()?;
             if std::fs::symlink_metadata(paths.plugin()).is_err() {
-                return Ok(());
+                return Ok(false);
             }
             paths.check_tree()?;
             let _lock = lock_home(&paths.plugin())?;
             write_current(paths, None)?;
-            // An engine another backend runs stays until it lets go.
-            sweep(paths);
-            Ok(())
+            Ok(true)
         })
-        .await
+        .await?;
+        host.refresh_from_disk();
+        if cleared {
+            Self::blocking(job, |job| {
+                let paths = job.paths()?;
+                let _lock = lock_home(&paths.plugin())?;
+                // An engine another backend runs stays until it lets go.
+                sweep(paths);
+                Ok(())
+            })
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -820,9 +862,12 @@ fn commit(
         tracing::debug!(%error, "computer-use engine not moved into place");
         say::STORAGE
     })?;
+    // The generation must be one a backend can lease before `current` names
+    // it, or every backend would be left without an engine.
     let placed = paths
         .check_package(generation, platform)
-        .and_then(|_engine| write_current(paths, Some(generation)));
+        .and_then(|_engine| take_lease(&folder, false).ok_or(say::BAD_PACKAGE))
+        .and_then(|_lease| write_current(paths, Some(generation)));
     if let Err(error) = placed {
         if let Err(cleanup) = std::fs::remove_dir_all(&folder) {
             tracing::debug!(%cleanup, "computer-use refused generation left behind");
@@ -900,11 +945,34 @@ fn sweep(paths: &Paths) {
     }
 }
 
-/// Unpack the package zip into `dest`. Every entry's name must stay inside
-/// the folder; a link must be relative and resolve inside it (and is made
-/// last, so nothing is ever written through one); devices and pipes are
-/// refused; size and count are bounded. macOS metadata (`__MACOSX/`) is
-/// skipped. The manifest must be at the root.
+/// What one zip entry becomes.
+enum EntryKind {
+    Dir,
+    File,
+    Link(PathBuf),
+}
+
+/// `path` folded for comparison the way a case-insensitive filesystem
+/// (macOS, Windows) compares names.
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// Unpack the package zip into `dest`, in passes:
+///
+/// 1. read every entry's name and kind: each must stay inside the folder
+///    (no `..`, no absolute path), be unique even case-insensitively, not be
+///    or sit under the reserved `.lease`, and not be a device or pipe; a
+///    link must be relative and stay inside lexically. No entry may sit
+///    under a link (also case-insensitively), so nothing is ever written
+///    through one;
+/// 2. folders and files are written (no link exists yet);
+/// 3. links are made;
+/// 4. every link is resolved for real and must land inside the folder, so a
+///    chain of links cannot climb out either.
+///
+/// Size and count are bounded; macOS metadata (`__MACOSX/`) is skipped. The
+/// manifest must be at the root.
 fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     let bad = |what: &str| {
         tracing::debug!(what, "computer-use release archive refused");
@@ -915,9 +983,10 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many entries"));
     }
-    let mut written: u64 = 0;
-    let mut targets = std::collections::HashSet::new();
-    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    // Pass 1: names and kinds.
+    let mut entries: Vec<(usize, PathBuf, EntryKind)> = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut links = std::collections::HashSet::new();
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -931,34 +1000,58 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         if first == "__MACOSX" {
             continue;
         }
-        if name == Path::new(LEASE_FILE) {
+        if first.to_string_lossy().eq_ignore_ascii_case(LEASE_FILE) {
             return Err(bad("reserved name"));
         }
-        if !targets.insert(name.clone()) {
+        if !names.insert(folded(&name)) {
             return Err(bad("duplicate entry"));
         }
-        let target = dest.join(&name);
-        if entry.is_symlink() {
+        let kind = if entry.is_symlink() {
             let mut raw = Vec::new();
             (&mut entry)
                 .take(MAX_LINK_TARGET_BYTES + 1)
                 .read_to_end(&mut raw)
                 .map_err(|_io| bad("unreadable link"))?;
-            let link_target = String::from_utf8(raw).map_err(|_utf8| bad("link not text"))?;
-            let link_target = PathBuf::from(link_target);
-            if !link_stays_inside(&name, &link_target) {
+            let target =
+                PathBuf::from(String::from_utf8(raw).map_err(|_utf8| bad("link not text"))?);
+            if !link_stays_inside(&name, &target) {
                 return Err(bad("link leaves the folder"));
             }
-            links.push((target, link_target));
-            continue;
-        }
-        if !plain_kind(entry.unix_mode()) {
+            links.insert(folded(&name));
+            EntryKind::Link(target)
+        } else if !plain_kind(entry.unix_mode()) {
             return Err(bad("special file"));
+        } else if entry.is_dir() {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        entries.push((index, name, kind));
+    }
+    for (_, name, _) in &entries {
+        if name
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| links.contains(&folded(ancestor)))
+        {
+            return Err(bad("entry under a link"));
         }
-        if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|_io| say::STORAGE)?;
-            continue;
+    }
+    // Pass 2: folders and files.
+    let mut written: u64 = 0;
+    for (index, name, kind) in &entries {
+        let target = dest.join(name);
+        match kind {
+            EntryKind::Link(_) => continue,
+            EntryKind::Dir => {
+                std::fs::create_dir_all(&target).map_err(|_io| say::STORAGE)?;
+                continue;
+            }
+            EntryKind::File => {}
         }
+        let mut entry = archive
+            .by_index(*index)
+            .map_err(|_zip| bad("unreadable entry"))?;
         written = written.saturating_add(entry.size());
         if written > MAX_UNPACKED_BYTES {
             return Err(bad("too large"));
@@ -980,16 +1073,34 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
             say::STORAGE
         })?;
     }
-    for (link, link_target) in links {
+    // Pass 3: links. Their parents are real folders: nothing sits under a
+    // link, so creating them follows none.
+    for (_, name, kind) in &entries {
+        let EntryKind::Link(target) = kind else {
+            continue;
+        };
+        let link = dest.join(name);
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
         }
-        make_link(&link_target, &link).map_err(|error| {
+        make_link(target, &link).map_err(|error| {
             tracing::debug!(%error, "computer-use package link not made");
             bad("link")
         })?;
     }
-    if !dest.join(MANIFEST_FILE).is_file() {
+    // Pass 4: every link resolves inside the folder (a dangling one fails).
+    let root = std::fs::canonicalize(dest).map_err(|_io| say::STORAGE)?;
+    for (_, name, kind) in &entries {
+        if matches!(kind, EntryKind::Link(_)) {
+            let resolved =
+                std::fs::canonicalize(dest.join(name)).map_err(|_io| bad("dangling link"))?;
+            if !resolved.starts_with(&root) {
+                return Err(bad("link resolves outside the folder"));
+            }
+        }
+    }
+    let manifest = std::fs::symlink_metadata(dest.join(MANIFEST_FILE));
+    if !manifest.is_ok_and(|meta| meta.is_file()) {
         return Err(bad("no manifest at the root"));
     }
     Ok(())

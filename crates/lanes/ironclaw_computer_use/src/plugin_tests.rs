@@ -500,7 +500,7 @@ async fn a_linked_or_shared_plugin_folder_is_refused() {
         .join(&generation);
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
     let platform = EnginePlatform::current().unwrap();
-    assert!(open_installed_engine(home.path(), platform).is_none());
+    assert!(open_generation(home.path(), &generation, platform).is_none());
     let next = alpha(home.path());
     assert_eq!(
         next.plugin.status().state,
@@ -630,7 +630,7 @@ async fn a_generation_another_backend_runs_is_never_swept() {
     install(&setup, None).await;
     let g1 = current(home.path()).unwrap();
     // Backend A runs G1 and holds its lease.
-    let a_engine = open_installed_engine(home.path(), platform).unwrap();
+    let a_engine = open_generation(home.path(), &g1, platform).unwrap();
     drop(setup);
 
     let b = alpha(home.path());
@@ -668,7 +668,8 @@ async fn a_linked_or_empty_installed_engine_is_never_started() {
         .join(ENGINES_DIR)
         .join(current(home.path()).unwrap());
     let exe = root.join("bin/engine.sh");
-    let opens = || open_installed_engine(home.path(), platform).is_some();
+    let generation = current(home.path()).unwrap();
+    let opens = || open_generation(home.path(), &generation, platform).is_some();
     assert!(opens());
 
     // The engine replaced by a link to some other program.
@@ -785,4 +786,96 @@ fn an_attached_engine_from_an_older_release_offers_an_update() {
     assert!(generation_is_release("alpha-r2-abc", &descriptor));
     assert!(!generation_is_release("alpha-r1-abc", &descriptor));
     assert!(!generation_is_release("alpha-r22-abc", &descriptor));
+}
+
+/// A zip of a good package plus `extra` entries: `Some(target)` in the
+/// third place makes a link.
+fn package_with(extra: &[(&str, Option<&str>)]) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut out);
+        let manifest = crate::test_package::manifest("alpha", "generic", &[]);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (file, body, mode) in [
+            ("zlo-engine.json", manifest.as_bytes(), 0o644),
+            (
+                "catalog.json",
+                crate::test_package::OCU_CATALOG.as_bytes(),
+                0o644,
+            ),
+            ("guidance.md", b"guide".as_slice(), 0o644),
+            ("bin/engine.sh", b"#!/bin/sh\n".as_slice(), 0o755),
+        ] {
+            writer
+                .start_file(file, opts.unix_permissions(mode))
+                .unwrap();
+            writer.write_all(body).unwrap();
+        }
+        for (name, link) in extra {
+            match link {
+                Some(target) => writer.add_symlink(*name, *target, opts).unwrap(),
+                None => {
+                    writer
+                        .start_file(*name, opts.unix_permissions(0o644))
+                        .unwrap();
+                    writer.write_all(b"x").unwrap();
+                }
+            }
+        }
+        writer.finish().unwrap();
+    }
+    out.into_inner()
+}
+
+/// Review findings on links and reserved names: a chain of links each
+/// inside on paper but resolving out, an entry under a link reached through
+/// another case, and the lease name in any form, are all refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn link_chains_case_aliases_and_the_lease_name_are_refused() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "a chain that climbs out once resolved",
+            package_with(&[("x/l1", Some("..")), ("x/l2", Some("../x/l1/.."))]),
+        ),
+        (
+            "a file under a link, by another case",
+            package_with(&[("Lib", Some("bin")), ("lib/evil", None)]),
+        ),
+        (
+            "a dangling link",
+            package_with(&[("gone", Some("nowhere"))]),
+        ),
+        (
+            "the lease name as a folder",
+            package_with(&[(".lease/x", None)]),
+        ),
+        (
+            "the lease name in capitals",
+            package_with(&[(".LEASE", None)]),
+        ),
+        (
+            "two names that differ only by case",
+            package_with(&[("Readme", None), ("README", None)]),
+        ),
+    ];
+    for (what, bytes) in cases {
+        let home = tempfile::tempdir().unwrap();
+        let outside = home.path().parent().unwrap().to_path_buf();
+        let rig = rig(home.path(), vec![(offer("alpha", "r1", &bytes), bytes)]);
+        let status = install(&rig, None).await;
+        assert_eq!(
+            status.last_error.as_deref(),
+            Some(say::BAD_ARCHIVE),
+            "{what}"
+        );
+        assert!(current(home.path()).is_none(), "{what}");
+        assert!(engines(home.path()).is_empty(), "{what}: staging cleared");
+        assert!(
+            !outside.join("evil").exists(),
+            "{what}: nothing written outside"
+        );
+    }
 }

@@ -50,6 +50,8 @@ pub enum RefusalCode {
     Busy,
     /// No engine is installed (or computer use is turned off).
     NotInstalled,
+    /// The engine was switched since this thread last used computer use.
+    EngineChanged,
 }
 
 impl RefusalCode {
@@ -75,6 +77,9 @@ impl RefusalCode {
             Self::NotInstalled => {
                 "Computer use is not set up on this computer. Tell the user they can install it in Settings → Plugins → Computer Use."
             }
+            Self::EngineChanged => {
+                "The computer-use engine was switched, so nothing from before carries over (element references, window ids). This action did not run. Read the app's state again with the computer_use tools you are offered now."
+            }
         }
     }
 
@@ -82,7 +87,7 @@ impl RefusalCode {
     fn viewer_status(self) -> &'static str {
         match self {
             Self::CancelledInFlight | Self::Timeout => "unknown",
-            Self::Cancelled | Self::HumanHasControl | Self::Busy => "refused",
+            Self::Cancelled | Self::HumanHasControl | Self::Busy | Self::EngineChanged => "refused",
             Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
         }
     }
@@ -141,6 +146,7 @@ impl ComputerUseOutcome {
             Self::Refused(RefusalCode::UnknownTool) => Some("unknown_tool"),
             Self::Refused(RefusalCode::Busy) => Some("busy"),
             Self::Refused(RefusalCode::NotInstalled) => Some("not_installed"),
+            Self::Refused(RefusalCode::EngineChanged) => Some("engine_changed"),
         }
     }
 }
@@ -222,23 +228,29 @@ const STATE_UNCHANGED: &str = "(no accessibility tree changes since your last ge
 pub(crate) const MODEL_FRAMES: usize = 3;
 
 struct Session {
-    /// The engine this session's process runs. A session never changes
-    /// engines: switching ends it and the next call starts a fresh one.
-    engine: Arc<Engine>,
     /// Held for the whole call: calls on one thread run one at a time.
     server: tokio::sync::Mutex<Option<StdioServer>>,
     flags: Mutex<Flags>,
     /// Bumped by Stop; a call in flight watches it.
     stop: watch::Sender<u64>,
+    /// Out of the map for good (its engine was replaced or removed): no call
+    /// may start or reach its process again. Set before `stop` is bumped.
+    retired: std::sync::atomic::AtomicBool,
     /// The native cursor's observation file for this session's process;
     /// `None` when there is no private cursor directory.
     cursor_file: Option<CursorFile>,
+    /// The engine this session's process runs. A session never changes
+    /// engines: switching retires it and the next call starts a fresh one.
+    /// Declared last, so its lease outlives the process (`server` drops
+    /// first and kills it).
+    engine: Arc<Engine>,
 }
 
 impl Session {
     fn new(engine: Arc<Engine>, cursor_file: Option<CursorFile>) -> Self {
         Self {
             engine,
+            retired: std::sync::atomic::AtomicBool::new(false),
             server: tokio::sync::Mutex::new(None),
             flags: Mutex::new(Flags::default()),
             stop: watch::Sender::new(0),
@@ -368,18 +380,15 @@ fn safe_file_name(key: &ComputerUseSession) -> String {
     format!("cursor-{tail}.json")
 }
 
-/// `session` runs the engine attached now.
-fn same_engine(attached: &Option<Arc<Engine>>, session: &Arc<Engine>) -> bool {
-    attached
-        .as_ref()
-        .is_some_and(|engine| Arc::ptr_eq(engine, session))
-}
-
 /// What the host knows about its engine.
 struct Attachment {
     source: AttachmentSource,
     /// The engine attached now, if any.
     engine: Option<Arc<Engine>>,
+    /// The plugin generation `current` named when the attachment was last
+    /// decided (whether it loaded or not), so an unchanged `current` costs
+    /// one small file read and a broken package is not reloaded every call.
+    seen: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -398,6 +407,9 @@ pub struct ComputerUse {
     platform: Option<EnginePlatform>,
     attachment: RwLock<Attachment>,
     sessions: Mutex<HashMap<ComputerUseSession, Arc<Session>>>,
+    /// Threads whose session was retired by an engine switch: their next
+    /// call is refused once with `EngineChanged`.
+    switched: Mutex<std::collections::HashSet<ComputerUseSession>>,
     live: Arc<Live>,
     capture: Arc<Capture>,
     /// The validated, descriptor-held cursor directory, if any.
@@ -472,26 +484,37 @@ impl ComputerUse {
             EngineSource::TurnedOff => Attachment {
                 source: AttachmentSource::TurnedOff,
                 engine: None,
+                seen: None,
             },
             EngineSource::BuiltIn(engine) => Attachment {
                 source: AttachmentSource::BuiltIn,
                 engine: Some(Arc::new(*engine)),
+                seen: None,
             },
-            EngineSource::Plugin => Attachment {
-                source: AttachmentSource::Plugin,
-                engine: match (config.zlo_home.as_deref(), platform) {
+            EngineSource::Plugin => {
+                let (engine, seen) = match (config.zlo_home.as_deref(), platform) {
                     (Some(home), Some(platform)) => {
-                        crate::plugin::open_installed_engine(home, platform).map(Arc::new)
+                        let seen = crate::plugin::current_generation(home);
+                        let engine = seen.as_deref().and_then(|generation| {
+                            crate::plugin::open_generation(home, generation, platform)
+                        });
+                        (engine.map(Arc::new), seen)
                     }
-                    _ => None,
-                },
-            },
+                    _ => (None, None),
+                };
+                Attachment {
+                    source: AttachmentSource::Plugin,
+                    engine,
+                    seen,
+                }
+            }
         };
         Self {
             config,
             platform,
             attachment: RwLock::new(attachment),
             sessions: Mutex::new(HashMap::new()),
+            switched: Mutex::new(std::collections::HashSet::new()),
             live,
             capture,
             cursor_dir,
@@ -546,100 +569,97 @@ impl ComputerUse {
         )
     }
 
-    /// Attach `engine` (the plugin installed it). Sessions of the engine it
-    /// replaces end now; their processes die and that engine's lease goes
-    /// with the last of them.
-    pub(crate) async fn attach(&self, engine: Engine) {
-        {
-            let mut attachment = self
-                .attachment
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            if attachment.source != AttachmentSource::Plugin {
-                return;
-            }
-            attachment.engine = Some(Arc::new(engine));
-        }
-        self.end_sessions_of_other_engines().await;
-    }
-
-    /// Detach the plugin's engine (the person removed it): every session
-    /// ends.
-    pub(crate) async fn detach(&self) {
-        {
-            let mut attachment = self
-                .attachment
-                .write()
-                .unwrap_or_else(PoisonError::into_inner);
-            if attachment.source != AttachmentSource::Plugin {
-                return;
-            }
-            attachment.engine = None;
-        }
-        self.end_sessions_of_other_engines().await;
-    }
-
-    /// Follow `current` when another backend sharing this ZLO home switched
-    /// or removed the plugin's engine. Cheap when nothing changed: one small
-    /// file read.
+    /// Follow the plugin's `current`: attach the generation it names (the
+    /// plugin installed or switched it, here or in another backend sharing
+    /// this ZLO home), or none once it is cleared. The one place a plugin
+    /// engine is published: the generation is loaded and leased outside the
+    /// lock, then published only if `current` still names it, so a slow
+    /// reader can never bring back an engine that was switched or removed
+    /// meanwhile. Sessions of the engine replaced are retired at once.
+    /// Cheap when nothing changed: one small file read.
     pub(crate) fn refresh_from_disk(&self) {
         let (Some(home), Some(platform)) = (self.config.zlo_home.as_deref(), self.platform) else {
             return;
         };
-        let attached_generation = {
+        let seen = {
             let attachment = self.attachment();
             if attachment.source != AttachmentSource::Plugin {
                 return;
             }
-            attachment
-                .engine
-                .as_ref()
-                .and_then(|engine| engine.generation.clone())
+            attachment.seen.clone()
         };
         let current = crate::plugin::current_generation(home);
-        if current == attached_generation {
+        if current == seen {
             return;
         }
-        let engine = crate::plugin::open_installed_engine(home, platform).map(Arc::new);
-        let mut attachment = self
-            .attachment
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        attachment.engine = engine;
-        // Sessions of the engine replaced end on their next call (see
-        // `session`), which is all a synchronous caller can do here.
+        let loaded = current
+            .as_deref()
+            .and_then(|generation| crate::plugin::open_generation(home, generation, platform));
+        let attached = {
+            let mut attachment = self
+                .attachment
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            if attachment.seen == current || crate::plugin::current_generation(home) != current {
+                // Another reader decided it, or `current` moved on: the next
+                // refresh follows it.
+                return;
+            }
+            attachment.seen = current;
+            attachment.engine = loaded.map(Arc::new);
+            attachment.engine.clone()
+        };
+        self.retire_other_engines(attached.as_ref());
     }
 
-    /// End (kill) every session whose engine is not the one attached now.
-    async fn end_sessions_of_other_engines(&self) {
-        let attached = self.attached();
+    /// Retire every session not on `attached`: out of the map, no call may
+    /// reach its process again, its call in flight is aborted, its process
+    /// dies (now, or as the aborted call lets go of it), and its thread's
+    /// next call is told the engine changed.
+    fn retire_other_engines(&self, attached: Option<&Arc<Engine>>) {
         let stale: Vec<(ComputerUseSession, Arc<Session>)> = {
             let mut sessions = self.sessions();
             let keys: Vec<ComputerUseSession> = sessions
                 .iter()
-                .filter(|(_, session)| !same_engine(&attached, &session.engine))
+                .filter(|(_, session)| {
+                    attached.is_none_or(|engine| !Arc::ptr_eq(engine, &session.engine))
+                })
                 .map(|(key, _)| key.clone())
                 .collect();
             keys.into_iter()
                 .filter_map(|key| sessions.remove(&key).map(|session| (key, session)))
                 .collect()
         };
+        if stale.is_empty() {
+            return;
+        }
+        if attached.is_some() {
+            let mut switched = self.switched();
+            switched.extend(stale.iter().map(|(key, _)| key.clone()));
+        }
         for (key, session) in stale {
-            self.end_session(&key, &session).await;
+            self.retire(&key, &session);
         }
     }
 
-    /// A session removed from the map: its call in flight is aborted, its
-    /// process killed, the viewer told, its cursor file cleared.
-    async fn end_session(&self, key: &ComputerUseSession, session: &Session) {
-        self.live.ended(key);
+    fn retire(&self, key: &ComputerUseSession, session: &Session) {
+        session
+            .retired
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         session.stop.send_modify(|epoch| *epoch += 1);
-        if let Some(server) = session.server.lock().await.take() {
-            server.shutdown().await;
+        self.live.ended(key);
+        // Idle: its process goes now. Busy: the call in flight is aborted by
+        // `stop` and drops the process as it unwinds.
+        if let Ok(mut slot) = session.server.try_lock() {
+            drop(slot.take());
         }
         if let Some(cursor_file) = &session.cursor_file {
             self.cursor_leftovers.remove_soon(&cursor_file.path());
         }
+    }
+
+    fn switched(&self) -> MutexGuard<'_, std::collections::HashSet<ComputerUseSession>> {
+        self.switched.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<ComputerUseSession, Arc<Session>>> {
@@ -654,22 +674,25 @@ impl ComputerUse {
         self.live.lease(&desk(key)).0
     }
 
-    /// The session for `key` on the engine attached now, created if there
-    /// is room. A session of an engine that was since replaced comes back as
-    /// the second value, to be ended by the caller. Idle sessions are reaped
-    /// first; their processes die when the last handle drops.
+    /// The session for `key` on `engine`, created if there is room, while
+    /// `engine` is still the one attached (checked under the sessions lock,
+    /// so a switch either retires the session made here or refuses it).
+    /// Idle sessions are reaped first; their processes die when the last
+    /// handle drops.
     fn session(
         &self,
         key: &ComputerUseSession,
         engine: &Arc<Engine>,
-    ) -> (Option<Arc<Session>>, Option<Arc<Session>>) {
+    ) -> Result<Arc<Session>, RefusalCode> {
         let mut sessions = self.sessions();
-        let mut replaced = None;
+        if !self
+            .attached()
+            .is_some_and(|attached| Arc::ptr_eq(&attached, engine))
+        {
+            return Err(RefusalCode::EngineChanged);
+        }
         if let Some(session) = sessions.get(key) {
-            if Arc::ptr_eq(&session.engine, engine) {
-                return (Some(Arc::clone(session)), None);
-            }
-            replaced = sessions.remove(key);
+            return Ok(Arc::clone(session));
         }
         let live = &self.live;
         // Retry any cursor file an earlier delete left behind.
@@ -687,7 +710,7 @@ impl ComputerUse {
             keep
         });
         if sessions.len() >= self.config.max_sessions {
-            return (None, replaced);
+            return Err(RefusalCode::Busy);
         }
         let cursor_file = self
             .cursor_dir
@@ -695,7 +718,7 @@ impl ComputerUse {
             .map(|dir| CursorFile::new(Arc::clone(dir), safe_file_name(key)));
         let session = Arc::new(Session::new(Arc::clone(engine), cursor_file));
         sessions.insert(key.clone(), Arc::clone(&session));
-        (Some(session), replaced)
+        Ok(session)
     }
 
     /// Run one tool for a model that does not take images. See
@@ -767,17 +790,15 @@ impl ComputerUse {
             return ComputerUseOutcome::Refused(RefusalCode::UnknownTool);
         };
         crate::args::coerce(&spec.input_schema, &mut arguments);
-        let (session, replaced) = self.session(key, &engine);
-        if let Some(replaced) = replaced {
-            // Its engine was switched: its process goes, this call starts the
-            // new engine's.
-            replaced.stop.send_modify(|epoch| *epoch += 1);
-            if let Some(server) = replaced.server.lock().await.take() {
-                server.shutdown().await;
-            }
+        // Planned against the engine this thread used before the switch (an
+        // approval granted then, element indexes it read): never run it on
+        // the new one.
+        if self.switched().remove(key) {
+            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
         }
-        let Some(session) = session else {
-            return ComputerUseOutcome::Refused(RefusalCode::Busy);
+        let session = match self.session(key, &engine) {
+            Ok(session) => session,
+            Err(code) => return ComputerUseOutcome::Refused(code),
         };
         let ocu = engine.speaks_open_computer_use();
         // Subscribe before checking, so a Stop between the two is still seen.
@@ -787,6 +808,11 @@ impl ComputerUse {
         }
         self.live.release_abandoned_takeovers();
         let mut slot = session.server.lock().await;
+        // Retired while this call waited (its engine was replaced): never
+        // start or reach that engine again.
+        if session.retired.load(std::sync::atomic::Ordering::SeqCst) {
+            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
+        }
         if let Some(code) = self.refusal(key, &session, tool) {
             return ComputerUseOutcome::Refused(code);
         }
@@ -858,6 +884,9 @@ impl ComputerUse {
                     refused => refused,
                 }
             }
+            Err(_) if session.retired.load(std::sync::atomic::Ordering::SeqCst) => {
+                ComputerUseOutcome::Refused(RefusalCode::EngineChanged)
+            }
             Err(_) if stopped => ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
             Err(ComputerUseError::Timeout) => ComputerUseOutcome::Refused(RefusalCode::Timeout),
             Err(ComputerUseError::Server { message }) => ComputerUseOutcome::Completed {
@@ -893,7 +922,8 @@ impl ComputerUse {
         session: &Session,
         tool: &str,
     ) -> Option<RefusalCode> {
-        if !QUIET.contains(&tool) && session.stopped(&self.config) {
+        let quiet = session.engine.speaks_open_computer_use() && QUIET.contains(&tool);
+        if !quiet && session.stopped(&self.config) {
             return Some(RefusalCode::Cancelled);
         }
         self.taken_over(key).then_some(RefusalCode::HumanHasControl)
@@ -1220,7 +1250,14 @@ impl ComputerUse {
     pub async fn shutdown(&self) {
         let all: Vec<(ComputerUseSession, Arc<Session>)> = self.sessions().drain().collect();
         for (key, session) in all {
-            self.end_session(&key, &session).await;
+            session
+                .retired
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.live.ended(&key);
+            session.stop.send_modify(|epoch| *epoch += 1);
+            if let Some(server) = session.server.lock().await.take() {
+                server.shutdown().await;
+            }
         }
     }
 }
