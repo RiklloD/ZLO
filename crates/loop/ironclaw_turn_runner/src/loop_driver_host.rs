@@ -1951,6 +1951,10 @@ impl LoopInputPort for RebornLoopDriverHost {
     ) -> Result<(), AgentLoopHostError> {
         self.input.confirm_inputs_read(tokens).await
     }
+
+    async fn steering_available(&self, after: LoopInputCursor) {
+        self.input.steering_available(after).await;
+    }
 }
 
 #[async_trait]

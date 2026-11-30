@@ -324,6 +324,7 @@ impl MuseRuntime {
             mcp: mcp.clone(),
             delivery,
             bridge: self.bridge.clone(),
+            sink: self.sink.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: run_id.clone(),
             skills: Arc::clone(&self.skills),
@@ -601,6 +602,7 @@ struct Turn {
     delivery: crate::context_meter::Delivery,
     // arch-exempt: optional_arc, a host without the gateway denies every approval, plan #25
     bridge: Option<Arc<CliBridge>>,
+    sink: Weak<dyn TurnEventSink>,
     thread_id: ThreadId,
     run_id: String,
     skills: Arc<crate::skill_listing::CliSkills>,
@@ -642,11 +644,28 @@ impl Turn {
         (outcome, telemetry, unread)
     }
 
-    /// Settled steers: their entries into the transcript, in order; the held
-    /// ones that never reached Muse back to the engine.
+    /// Settled steers: their entries into the transcript, in order; read
+    /// acknowledgements to the engine; the held ones that never reached Muse
+    /// back to the engine.
     async fn record(&self, transcript: &Path, mut settled: Settled, steers: &mut Settled) {
         if !settled.entries.is_empty() {
             journal::append(transcript, &settled.entries).await;
+        }
+        if !settled.read.is_empty()
+            && let Some(sink) = self.sink.upgrade()
+        {
+            for id in settled.read.drain(..) {
+                if let Ok(steer_id) = ironclaw_orchestrator::runtime::SteerId::new(id) {
+                    sink.steer_updated(
+                        &self.thread_id,
+                        &self.run_id,
+                        &steer_id,
+                        ironclaw_orchestrator::runtime::SteerReadState::Read,
+                        now_ms(),
+                    )
+                    .await;
+                }
+            }
         }
         settled.entries.clear();
         steers.extend(settled);
@@ -1269,6 +1288,12 @@ impl TurnRuntime for MuseRuntime {
         }
     }
 
+    /// Muse reports `SteerReadState::Read` once `turn/steer` is acknowledged
+    /// (so held or in-flight steers show "waiting to be read" until accepted).
+    fn reports_steer_reads(&self) -> bool {
+        true
+    }
+
     /// `turn/steer` joins the running turn without cancelling its tool
     /// calls (t3code: no `activeSteeringInterruptsTools`).
     fn steer_interrupts_tools(&self) -> bool {
@@ -1369,6 +1394,16 @@ impl TurnRuntime for MuseRuntime {
             if let (Some(bridge), Some(live)) = (&self.bridge, door.live()) {
                 let gates = bridge.steer_at_gates(&thread.thread_id, &live.run_id, text, false);
                 if !gates.is_empty() && gates.settle().await {
+                    if let Some(sink) = self.sink.upgrade() {
+                        sink.steer_updated(
+                            &thread.thread_id,
+                            &live.run_id,
+                            &request.id,
+                            ironclaw_orchestrator::runtime::SteerReadState::Read,
+                            now_ms(),
+                        )
+                        .await;
+                    }
                     return Ok(SteerOutcome::Steered);
                 }
             }

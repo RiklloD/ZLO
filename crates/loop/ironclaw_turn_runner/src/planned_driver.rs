@@ -1334,6 +1334,17 @@ mod tests {
         ) -> Result<(), AgentLoopHostError> {
             self.inner.ack_inputs(tokens).await
         }
+
+        async fn confirm_inputs_read(
+            &self,
+            tokens: Vec<LoopInputAckToken>,
+        ) -> Result<(), AgentLoopHostError> {
+            self.inner.confirm_inputs_read(tokens).await
+        }
+
+        async fn steering_available(&self, after: LoopInputCursor) {
+            self.inner.steering_available(after).await;
+        }
     }
 
     #[async_trait::async_trait]
