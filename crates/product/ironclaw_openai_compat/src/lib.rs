@@ -37,6 +37,7 @@ mod refs_storage;
 mod responses;
 mod responses_workflow;
 mod router;
+mod run_projection;
 mod streaming;
 
 pub use chat::{
@@ -117,6 +118,11 @@ pub use responses_workflow::{
     OpenAiResponsesProjectionReader, OpenAiResponsesWorkflow,
 };
 pub use router::{OpenAiCompatRouterState, openai_compat_router, openai_compat_router_with_state};
+pub use run_projection::{
+    OpenAiCompatRunReadPort, OpenAiCompatRunStateView, OpenAiCompatToolCall,
+    OpenAiResponseRunOutput, OpenAiResponsesThreadProjectionReader,
+    openai_compat_external_tool_resume_idempotency_key, openai_compat_run_turn_scope,
+};
 pub use streaming::{
     OpenAiChatProjectionStreamRequest, OpenAiCompatProjectionStreamer,
     OpenAiResponseProjectionStreamRequest,

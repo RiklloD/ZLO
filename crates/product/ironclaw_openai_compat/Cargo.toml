@@ -39,6 +39,10 @@ ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", version = "0.1
 # `reborn_same_layer_edge_inventory.rs`'s `DOWNGRADE_PINS`.
 ironclaw_host_ingress = { path = "../ironclaw_host_ingress", version = "0.1.0" }
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts", version = "0.1.0" }
+# `LoopModelUsage` — the run's provider-reported usage the Responses and
+# prepared-chat lanes render as OpenAI `usage` objects (`run_projection.rs`).
+# A contracts-layer vocabulary edge, downward from `products`.
+ironclaw_loop_contracts = { path = "../../contracts/ironclaw_loop_contracts", version = "0.1.0" }
 ironclaw_assistant = { path = "../ironclaw_assistant", version = "0.1.0" }
 # The prepared lane maps OpenAI wire messages onto the accept door's seed
 # vocabulary (`agent_message`) and runs the door's own

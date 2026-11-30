@@ -13,17 +13,29 @@ use ironclaw_host_api::turn::{
     AcceptedMessageRef, EventCursor, ReplyTargetBindingRef, RunProfileId, RunProfileVersion,
     TurnActor, TurnId, TurnRunId, TurnScope,
 };
+use ironclaw_openai_compat::OpenAiResponsesProjectionReader as _;
 use ironclaw_openai_compat::{
     OPENAI_COMPAT_ADAPTER_ID, OPENAI_COMPAT_INSTALLATION_ID, OpenAiCompatActorScope,
     OpenAiCompatInternalRefs, OpenAiCompatProductActionRef, OpenAiCompatProjectionRef,
     OpenAiCompatPublicId, OpenAiCompatRequestFingerprint, OpenAiCompatRouteSurface,
     OpenAiCompatTurnRunRef, OpenAiResponseId,
 };
+use ironclaw_openai_compat::{
+    OpenAiCompatResourceBinding, OpenAiResponseOutputItem, OpenAiResponseReadRequest,
+    OpenAiResponseStatus, OpenAiResponseWaitRequest, OpenAiResponsesMessageRole,
+};
+use ironclaw_product_contracts::outbound::{
+    ProductOutboundEnvelope, ProductOutboundPayload, ProductProjectionItem, ProductProjectionState,
+};
 use ironclaw_product_contracts::outbound::{ProductOutboundTarget, ProjectionCursor};
+use ironclaw_product_contracts::projection::{
+    ProjectionReadRequest, ProjectionStream, ProjectionSubscriptionRequest,
+};
 use ironclaw_threads::{
     AppendAssistantDraftRequest, AppendToolResultReferenceRequest, EnsureThreadRequest,
-    InMemorySessionThreadService, MessageContent, PutStructuredFinalizationRequest,
-    StructuredFinalizationAccounting, StructuredFinalizationRecord, ToolResultSafeSummary,
+    InMemorySessionThreadService, MessageContent, ProviderToolCallReferenceEnvelope,
+    PutStructuredFinalizationRequest, StructuredFinalizationAccounting,
+    StructuredFinalizationRecord, ToolResultSafeSummary,
 };
 use ironclaw_turns::{
     ExternalToolCatalog, InMemoryExternalToolCatalog, PendingExternalCall, ResumeTurnResponse,
@@ -34,7 +46,7 @@ use ironclaw_turns::{
 async fn openai_responses_retrieve_returns_failed_projection_status() {
     let fixture = ResponseReaderFixture::new("failed").await;
     let run_id = TurnRunId::new();
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -58,7 +70,7 @@ async fn openai_responses_retrieve_returns_failed_projection_status() {
 async fn openai_responses_retrieve_returns_cancelled_projection_status() {
     let fixture = ResponseReaderFixture::new("cancelled").await;
     let run_id = TurnRunId::new();
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -82,7 +94,7 @@ async fn openai_responses_retrieve_returns_cancelled_projection_status() {
 async fn openai_responses_retrieve_ignores_other_run_statuses() {
     let fixture = ResponseReaderFixture::new("other-run").await;
     let requested_run_id = TurnRunId::new();
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -110,7 +122,7 @@ async fn openai_responses_retrieve_keeps_finalized_message_completion() {
         .append_final_assistant_message(run_id, "done")
         .await
         .expect("append final message");
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -134,7 +146,7 @@ async fn openai_responses_retrieve_keeps_finalized_message_completion() {
 async fn openai_responses_retrieve_keeps_completed_projection_in_progress_until_message() {
     let fixture = ResponseReaderFixture::new("completed-lag").await;
     let run_id = TurnRunId::new();
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -158,7 +170,7 @@ async fn openai_responses_retrieve_keeps_completed_projection_in_progress_until_
 async fn openai_responses_wait_returns_terminal_projection_status_without_message() {
     let fixture = ResponseReaderFixture::new("wait-failed").await;
     let run_id = TurnRunId::new();
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -192,11 +204,8 @@ async fn openai_responses_wait_advances_projection_cursor_between_polls() {
             "failed",
         )],
     ]));
-    let mut reader = OpenAiResponsesThreadProjectionReader::new(
-        fixture.threads.clone(),
-        stream.clone(),
-        no_external_tools(),
-    );
+    let mut reader =
+        TestResponsesReader::new(fixture.threads.clone(), stream.clone(), no_external_tools());
     reader.poll_interval = Duration::from_millis(1);
 
     let projection = reader
@@ -220,7 +229,7 @@ async fn openai_responses_retrieve_surfaces_parked_external_tool_call() {
         )
         .await
         .expect("record pending call");
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -266,7 +275,7 @@ async fn openai_responses_retrieve_prefers_coordinator_state_over_stale_blocked_
         )
         .await
         .expect("record pending call");
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -305,7 +314,7 @@ async fn openai_responses_wait_surfaces_parked_external_tool_call() {
         )
         .await
         .expect("record pending call");
-    let reader = OpenAiResponsesThreadProjectionReader::new(
+    let reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![run_status_envelope(
             fixture.thread_id.as_str(),
@@ -343,7 +352,7 @@ async fn openai_responses_wait_surfaces_parked_external_tool_call_from_run_state
         )
         .await
         .expect("record pending call");
-    let mut reader = OpenAiResponsesThreadProjectionReader::new(
+    let mut reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![])),
         catalog,
@@ -394,7 +403,7 @@ async fn openai_responses_wait_surfaces_pending_external_call_with_sibling_tool_
         )
         .await
         .expect("record pending call");
-    let mut reader = OpenAiResponsesThreadProjectionReader::new(
+    let mut reader = TestResponsesReader::new(
         fixture.threads.clone(),
         Arc::new(StaticProjectionStream::new(vec![])),
         catalog,
@@ -513,51 +522,6 @@ async fn external_tool_store_accepts_output_for_pending_call_id() {
             .expect("take output"),
         Some(serde_json::json!("weather:sunny"))
     );
-}
-
-#[test]
-fn openai_compat_resume_scope_preserves_actor_owner_boundary() {
-    let tenant_id = TenantId::new("tenant-resume").expect("tenant");
-    let user_id = UserId::new("user-resume").expect("user");
-    let agent_id = AgentId::new("agent-resume").expect("agent");
-    let project_id = ProjectId::new("project-resume").expect("project");
-    let thread_id = ThreadId::new("thread-resume").expect("thread");
-    let actor_scope = OpenAiCompatActorScope::new(
-        tenant_id.clone(),
-        user_id.clone(),
-        Some(agent_id.clone()),
-        Some(project_id.clone()),
-    );
-
-    let scope = openai_compat_resume_turn_scope(&actor_scope, thread_id.clone());
-
-    assert_eq!(scope.tenant_id, tenant_id);
-    assert_eq!(scope.agent_id, Some(agent_id));
-    assert_eq!(scope.project_id, Some(project_id));
-    assert_eq!(scope.thread_id, thread_id);
-    assert_eq!(scope.explicit_owner_user_id(), Some(&user_id));
-}
-
-#[test]
-fn external_tool_resume_idempotency_key_is_stable_and_gate_scoped() {
-    let gate_ref =
-        ironclaw_host_api::turn::TurnGateRef::new("gate:external_tool-call-a").expect("gate ref");
-    let same_gate_ref =
-        ironclaw_host_api::turn::TurnGateRef::new("gate:external_tool-call-a").expect("gate ref");
-    let other_gate_ref =
-        ironclaw_host_api::turn::TurnGateRef::new("gate:external_tool-call-b").expect("gate ref");
-
-    let first =
-        openai_compat_external_tool_resume_idempotency_key(&gate_ref).expect("idempotency key");
-    let second = openai_compat_external_tool_resume_idempotency_key(&same_gate_ref)
-        .expect("idempotency key");
-    let other = openai_compat_external_tool_resume_idempotency_key(&other_gate_ref)
-        .expect("idempotency key");
-
-    assert_eq!(first.as_str(), second.as_str());
-    assert_ne!(first.as_str(), other.as_str());
-    assert!(first.as_str().starts_with("openai-compat-ext-resume-v1-"));
-    assert!(!first.as_str().contains(gate_ref.as_str()));
 }
 
 #[tokio::test]
@@ -1011,10 +975,8 @@ async fn append_run_output_tool_result_for_run(
         .expect("append tool result");
 }
 
-fn run_output_reader(
-    service: Arc<InMemorySessionThreadService>,
-) -> OpenAiResponsesThreadProjectionReader {
-    OpenAiResponsesThreadProjectionReader::new(
+fn run_output_reader(service: Arc<InMemorySessionThreadService>) -> TestResponsesReader {
+    TestResponsesReader::new(
         service,
         Arc::new(StaticProjectionStream::new(vec![])),
         no_external_tools(),
@@ -1173,174 +1135,6 @@ async fn read_run_output_in_progress_surfaces_tool_output_without_final_message(
 // `model_entries_fall_back_to_default_model_when_no_active_selection` and their
 // `provider_view` fixture travelled with `model_entries_from_snapshot` to
 // `ironclaw_openai_compat::mount` (WS6 OpenAI-compat eviction, 2026-08-05).
-
-#[test]
-fn response_usage_reports_total_input_including_cache_and_breaks_out_cached_tokens() {
-    // `cache_read_input_tokens` is a subset of `input_tokens` (here 2000 of the
-    // 3000 total were cache hits), so it must NOT be added on top of the total.
-    let usage = LoopModelUsage {
-        input_tokens: 3_000,
-        output_tokens: 500,
-        cache_read_input_tokens: 2_000,
-        cache_creation_input_tokens: 0,
-        ..Default::default()
-    };
-    let built = response_usage_from_model_usage(&usage, "gpt-4o");
-    // OpenAI `input_tokens` is the total input including the cached subset.
-    assert_eq!(built.input_tokens, 3_000);
-    assert_eq!(built.output_tokens, 500);
-    assert_eq!(built.total_tokens, 3_500);
-    assert_eq!(
-        built
-            .input_tokens_details
-            .expect("cached detail")
-            .cached_tokens,
-        2_000
-    );
-}
-
-#[test]
-fn response_usage_adds_cache_creation_on_top_of_input() {
-    // `cache_creation_input_tokens` is a separate write-side count that is NOT
-    // part of `input_tokens`, so it is added on top of the total. It is not a
-    // cache *read*, so it never populates `input_tokens_details`.
-    let usage = LoopModelUsage {
-        input_tokens: 1_000,
-        output_tokens: 500,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 3_000,
-        ..Default::default()
-    };
-    let built = response_usage_from_model_usage(&usage, "gpt-4o");
-    assert_eq!(built.input_tokens, 4_000); // 1000 + 3000
-    assert_eq!(built.total_tokens, 4_500);
-    assert!(built.input_tokens_details.is_none());
-}
-
-#[test]
-fn chat_usage_reports_prompt_tokens_including_cache_and_breaks_out_cached_tokens() {
-    // Mirrors `response_usage_reports_total_input_including_cache_and_breaks_out_cached_tokens`
-    // for the Chat Completions (prepared-turn) usage shape: `cache_read_input_tokens`
-    // is a subset of `input_tokens`, so it must NOT be added on top.
-    let usage = LoopModelUsage {
-        input_tokens: 3_000,
-        output_tokens: 500,
-        cache_read_input_tokens: 2_000,
-        cache_creation_input_tokens: 0,
-        ..Default::default()
-    };
-    let built = chat_usage_from_model_usage(&usage);
-    assert_eq!(built.prompt_tokens, 3_000);
-    assert_eq!(built.completion_tokens, 500);
-    assert_eq!(built.total_tokens, 3_500);
-    assert_eq!(
-        built
-            .prompt_tokens_details
-            .expect("cached detail")
-            .cached_tokens,
-        2_000
-    );
-}
-
-#[test]
-fn chat_usage_adds_cache_creation_on_top_of_prompt_tokens() {
-    // Regression for the prepared-chat lane omitting `cache_creation_input_tokens`
-    // (unlike the Responses adapter's `response_usage_from_model_usage`): the
-    // prompt/total totals must include cache-creation writes, not just
-    // `input_tokens`. Uses the shared `total_prompt_tokens_with_cache_creation`
-    // chokepoint so both OpenAI-compatible shapes stay consistent.
-    let usage = LoopModelUsage {
-        input_tokens: 1_000,
-        output_tokens: 500,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 3_000,
-        ..Default::default()
-    };
-    let built = chat_usage_from_model_usage(&usage);
-    assert_eq!(built.prompt_tokens, 4_000); // 1000 + 3000
-    assert_eq!(built.total_tokens, 4_500);
-    assert!(built.prompt_tokens_details.is_none());
-}
-
-#[test]
-fn response_cost_prices_input_output_and_discounts_cached_tokens() {
-    // gpt-4o rates: input 0.0000025/tok, output 0.00001/tok; OpenAI cache-read
-    // discount is 2x (50% off). `input_tokens` is the total (3000), of which
-    // 2000 were cache reads, leaving 1000 fresh at the full rate.
-    let usage = LoopModelUsage {
-        input_tokens: 3_000,
-        output_tokens: 500,
-        cache_read_input_tokens: 2_000,
-        cache_creation_input_tokens: 0,
-        ..Default::default()
-    };
-    let cost = response_cost_from_model_usage(&usage, "gpt-4o").expect("cost under llm feature");
-    assert_eq!(cost.currency, "USD");
-    // fresh input = (3000 - 2000) * 0.0000025 = 0.0025 (cache-read is NOT
-    // charged again at the full rate here)
-    assert_eq!(cost.input_cost_usd, "0.0025");
-    // cached = 2000 * 0.0000025 / 2 = 0.0025
-    assert_eq!(cost.cached_input_cost_usd, "0.0025");
-    // output = 500 * 0.00001 = 0.005
-    assert_eq!(cost.output_cost_usd, "0.005");
-    // total = 0.0025 + 0.0025 + 0.005 = 0.01
-    assert_eq!(cost.total_cost_usd, "0.01");
-}
-
-#[test]
-fn response_cost_bills_cache_creation_at_full_input_rate() {
-    // gpt-4o input rate 0.0000025/tok. cache_creation is a write-side count
-    // billed at the full input rate on top of the fresh input; with no
-    // cache_read there is no discounted portion.
-    let usage = LoopModelUsage {
-        input_tokens: 1_000,
-        output_tokens: 0,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 3_000,
-        ..Default::default()
-    };
-    let cost = response_cost_from_model_usage(&usage, "gpt-4o").expect("cost");
-    // billable input = (1000 - 0) + 3000 = 4000 → 4000 * 0.0000025 = 0.01
-    assert_eq!(cost.input_cost_usd, "0.01");
-    assert_eq!(cost.cached_input_cost_usd, "0");
-}
-
-#[test]
-fn response_cost_applies_claude_cache_read_discount() {
-    // claude-opus-4-6 input rate 0.000005/tok; the Claude cache-read discount is
-    // 10x (90% off). `input_tokens` is the total (3000), of which 2000 were
-    // cache reads, leaving 1000 fresh.
-    let usage = LoopModelUsage {
-        input_tokens: 3_000,
-        output_tokens: 0,
-        cache_read_input_tokens: 2_000,
-        cache_creation_input_tokens: 0,
-        ..Default::default()
-    };
-    let cost = response_cost_from_model_usage(&usage, "claude-opus-4-6").expect("cost");
-    // fresh input = (3000 - 2000) * 0.000005 = 0.005
-    assert_eq!(cost.input_cost_usd, "0.005");
-    // cached = 2000 * 0.000005 / 10 = 0.001
-    assert_eq!(cost.cached_input_cost_usd, "0.001");
-}
-
-#[test]
-fn response_cost_falls_back_to_default_rate_for_unknown_model() {
-    // Unknown models must not price at zero — the cost table default (~GPT-4o)
-    // applies so a new paid model still bills.
-    let usage = LoopModelUsage {
-        input_tokens: 1_000,
-        output_tokens: 0,
-        cache_read_input_tokens: 0,
-        cache_creation_input_tokens: 0,
-        ..Default::default()
-    };
-    let cost =
-        response_cost_from_model_usage(&usage, "some-brand-new-model-9000").expect("cost present");
-    // default input rate is 0.0000025 → 1000 * 0.0000025 = 0.0025
-    assert_eq!(cost.input_cost_usd, "0.0025");
-    assert_eq!(cost.cached_input_cost_usd, "0");
-}
 
 // ── Prepared-turn gateway (unbound-turns adoption) ─────────────────────────
 
@@ -1708,4 +1502,73 @@ async fn prepared_gateway_resolves_native_structured_assistant_output() {
         .await
         .expect("structured completion");
     assert_eq!(projection.assistant_content.as_deref(), Some(payload));
+}
+
+/// The route crate's Responses reader over this module's runtime run-read
+/// adapter, assembled per call so tests can tune the coordinator and poll
+/// interval the way the pre-eviction reader's fields allowed.
+struct TestResponsesReader {
+    threads: Arc<dyn SessionThreadService>,
+    stream: Arc<dyn ProjectionStream>,
+    catalog: Arc<dyn ExternalToolCatalog>,
+    coordinator: Option<Arc<dyn TurnCoordinator>>,
+    poll_interval: Duration,
+}
+
+impl TestResponsesReader {
+    fn new(
+        threads: Arc<dyn SessionThreadService>,
+        stream: Arc<dyn ProjectionStream>,
+        catalog: Arc<dyn ExternalToolCatalog>,
+    ) -> Self {
+        Self {
+            threads,
+            stream,
+            catalog,
+            coordinator: None,
+            poll_interval: OPENAI_COMPAT_PROJECTION_POLL_INTERVAL,
+        }
+    }
+
+    fn with_turn_coordinator(mut self, coordinator: Arc<dyn TurnCoordinator>) -> Self {
+        self.coordinator = Some(coordinator);
+        self
+    }
+
+    fn reader(&self) -> OpenAiResponsesThreadProjectionReader {
+        OpenAiResponsesThreadProjectionReader::new(
+            Arc::new(OpenAiCompatRuntimeRunReads {
+                thread_service: Arc::clone(&self.threads),
+                turn_coordinator: self.coordinator.clone(),
+                external_tool_catalog: Arc::clone(&self.catalog),
+            }),
+            Arc::clone(&self.stream),
+        )
+        .with_poll_interval(self.poll_interval)
+    }
+
+    async fn read_response(
+        &self,
+        request: OpenAiResponseReadRequest,
+    ) -> Result<ironclaw_openai_compat::OpenAiResponseObject, OpenAiCompatHttpError> {
+        self.reader().read_response(request).await
+    }
+
+    async fn wait_for_response_completion(
+        &self,
+        request: OpenAiResponseWaitRequest,
+    ) -> Result<ironclaw_openai_compat::OpenAiResponseProjection, OpenAiCompatHttpError> {
+        self.reader().wait_for_response_completion(request).await
+    }
+
+    async fn read_run_output(
+        &self,
+        request: &ProjectionReadRequest,
+        turn_run_id: String,
+        public_id: &OpenAiResponseId,
+    ) -> Result<ironclaw_openai_compat::OpenAiResponseRunOutput, OpenAiCompatHttpError> {
+        self.reader()
+            .read_run_output(request, turn_run_id, public_id)
+            .await
+    }
 }
