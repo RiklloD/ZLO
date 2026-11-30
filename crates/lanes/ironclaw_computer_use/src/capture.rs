@@ -309,7 +309,7 @@ async fn produce(
             // Never keep (or show) what was on screen around a takeover.
             producer.latest.send_replace(None);
         } else {
-            match capture_window(&capture, &live, window.window_id, *width).await {
+            match capture_window(&capture, &live, window, *width).await {
                 Some((jpeg, w, h, method)) => {
                     let (held_after, epoch_after) = live.lease(&desk);
                     if held_after || epoch_after != epoch {
@@ -356,9 +356,10 @@ async fn produce(
 async fn capture_window(
     capture: &Capture,
     live: &Live,
-    window_id: u32,
+    window: &WatchedWindow,
     max_width: u32,
 ) -> Option<(Vec<u8>, u32, u32, Method)> {
+    let window_id = window.window_id;
     let health = live.health(window_id);
     // An agent-view window has no real window to capture: only the
     // engine's own screenshots show it.
@@ -384,7 +385,7 @@ async fn capture_window(
             }),
         }
     }
-    let Some(png) = live.snapshot_png(window_id) else {
+    let Some(picture) = live.snapshot_picture(&window.session, window_id) else {
         live.set_health(window_id, |health| {
             health.error.get_or_insert_with(|| {
                 "no window capture and no agent screenshot of this window yet".to_string()
@@ -393,7 +394,8 @@ async fn capture_window(
         return None;
     };
     let encoded = tokio::task::spawn_blocking(move || {
-        let image = image::load_from_memory_with_format(&png, ImageFormat::Png)
+        // PNG or JPEG, as the engine sent it.
+        let image = image::load_from_memory(&picture)
             .map_err(|error| format!("agent screenshot unreadable: {error}"))?;
         encode(image, max_width)
     })
@@ -543,6 +545,55 @@ mod tests {
 
     fn screenshot(path: &Path) {
         std::fs::write(path, b"a screenshot").unwrap();
+    }
+
+    /// A generic engine's agent-view window shows its own screenshot, PNG
+    /// or JPEG, and only to the session that took it.
+    #[tokio::test]
+    async fn an_agent_view_window_shows_the_sessions_own_screenshot_in_either_format() {
+        use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+        use ironclaw_product_contracts::computer_use::ComputerUseSession;
+        let session = |user: &str| ComputerUseSession {
+            tenant_id: TenantId::new("t").unwrap(),
+            user_id: UserId::new(user).unwrap(),
+            thread_id: ThreadId::new("th").unwrap(),
+        };
+        let (alice, bob) = (session("alice"), session("bob"));
+        let live = Live::new(true);
+        let capture = Capture::new(None);
+        let window_id = crate::live::agent_view_window(3);
+        let target = crate::live::WindowTarget {
+            pid: 0,
+            window_id,
+            app: "Engine",
+            title: "",
+            bounds: None,
+            size: None,
+        };
+        live.set_target(&alice, 3, target);
+        for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+            let mut picture = std::io::Cursor::new(Vec::new());
+            DynamicImage::new_rgb8(64, 48)
+                .write_to(&mut picture, format)
+                .unwrap();
+            live.remember_snapshot(&alice, 3, window_id, picture.into_inner());
+            let watched = WatchedWindow {
+                session: alice.clone(),
+                pid: 0,
+                window_id,
+            };
+            let (_, width, height, method) = capture_window(&capture, &live, &watched, 640)
+                .await
+                .unwrap_or_else(|| panic!("{format:?} screenshot not shown"));
+            assert_eq!((width, height), (64, 48));
+            assert!(matches!(method, Method::Snapshot));
+        }
+        let other = WatchedWindow {
+            session: bob,
+            pid: 0,
+            window_id,
+        };
+        assert!(capture_window(&capture, &live, &other, 640).await.is_none());
     }
 
     #[tokio::test]

@@ -65,6 +65,26 @@ pub struct ComputerUseToolSpec {
     pub generation: Option<String>,
 }
 
+impl ComputerUseToolSpec {
+    /// The engine build this tool was offered from, when the host stamped
+    /// one: what a call of it is bound to.
+    pub fn binding(&self) -> Option<ComputerUseEngineBinding> {
+        Some(ComputerUseEngineBinding {
+            engine: self.engine.clone()?,
+            generation: self.generation.clone(),
+        })
+    }
+}
+
+/// The engine (and, when known, the very build of it) a call was offered
+/// and approved for. The lane refuses the call on any other.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ComputerUseEngineBinding {
+    pub engine: String,
+    /// `None` binds the engine whatever build of it is installed.
+    pub generation: Option<String>,
+}
+
 /// A screenshot as the engine sent it: base64 bytes and their media type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComputerUseImage {
@@ -87,13 +107,13 @@ pub trait ComputerUseSessions: Send + Sync {
     /// agent with the first result of each session instead.
     fn pointer(&self) -> Option<String>;
     /// Run one already-approved tool call in the session of `scope`'s
-    /// thread, on `engine` (the one the tool was offered and approved for;
-    /// another engine attached now refuses it). Returns the model-visible
-    /// document.
+    /// thread, on `engine` (the build the tool was offered and approved
+    /// for; another engine or build attached now refuses it). Returns the
+    /// model-visible document.
     async fn call_tool(
         &self,
         scope: ResourceScope,
-        engine: Option<&str>,
+        engine: Option<&ComputerUseEngineBinding>,
         tool: &str,
         input: Value,
     ) -> Value;

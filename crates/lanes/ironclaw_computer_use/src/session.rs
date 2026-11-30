@@ -12,7 +12,7 @@ use std::time::Instant;
 use base64::Engine as _;
 use ironclaw_host_api::ids::{TenantId, ThreadId};
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_RESULT_FRAME, ComputerUseSession, ComputerUseToolSpec,
+    COMPUTER_USE_RESULT_FRAME, ComputerUseEngineBinding, ComputerUseSession, ComputerUseToolSpec,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -839,7 +839,7 @@ impl ComputerUse {
     pub async fn call_with_images(
         &self,
         key: &ComputerUseSession,
-        engine: Option<&str>,
+        engine: Option<&ComputerUseEngineBinding>,
         tool: &str,
         arguments: Value,
         max_text_bytes: usize,
@@ -873,7 +873,7 @@ impl ComputerUse {
     async fn run_call(
         &self,
         key: &ComputerUseSession,
-        expected: Option<&str>,
+        expected: Option<&ComputerUseEngineBinding>,
         tool: &str,
         mut arguments: Value,
         max_text_bytes: usize,
@@ -886,8 +886,8 @@ impl ComputerUse {
         let Some(engine) = self.attached() else {
             return ComputerUseOutcome::Refused(RefusalCode::NotInstalled);
         };
-        // Approved (or offered) for another engine, or another build of it
-        // (`<engine>@<generation>`): never run it on this one.
+        // Approved (or offered) for another engine, or another build of it:
+        // never run it on this one.
         if expected.is_some_and(|expected| !engine.answers_to(expected)) {
             return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
         }
@@ -974,6 +974,16 @@ impl ComputerUse {
         session.flags().process_running = server.is_some();
         *slot = server;
         drop(slot);
+        // A Stop (or retirement) that came after the reply won the race
+        // found this call holding the process and could not end it. Seen
+        // now, after the process went back: anything later finds it free.
+        let stop_unseen = stop.has_changed().unwrap_or(true); // silent-ok: the session's sender only goes with the session
+        if stop_unseen {
+            if let Some(server) = session.server.lock().await.take() {
+                server.shutdown().await;
+            }
+            session.flags().process_running = false;
+        }
         drop(running);
         let outcome = match result {
             Ok(result) => {
@@ -1102,10 +1112,21 @@ impl ComputerUse {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let (text, image) = split_content(result);
-        let png = image
+        // The screenshot's bytes, for the viewer's fallback picture (PNG or
+        // JPEG, the two formats an engine package may send).
+        let picture = image
             .as_ref()
-            .filter(|(mime, _)| mime == "image/png")
-            .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok()); // silent-ok: an unreadable screenshot only loses the viewer's fallback picture
+            .filter(|(mime, _)| mime == "image/png" || mime == "image/jpeg")
+            .and_then(|(mime, data)| {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .ok()?; // silent-ok: an unreadable screenshot only loses the viewer's fallback picture
+                Some((mime == "image/png", bytes))
+            });
+        let png = picture
+            .as_ref()
+            .filter(|(is_png, _)| *is_png)
+            .map(|(_, bytes)| bytes.clone());
         let ocu = session.engine.speaks_open_computer_use();
         let mut flags = session.flags();
         flags.last_activity_ms = Some(now_ms());
@@ -1120,7 +1141,7 @@ impl ComputerUse {
             flags = session.flags();
         } else if !ocu
             && !session.retired()
-            && let Some(png) = png
+            && let Some((_, picture)) = picture
         {
             // An engine that does not name its windows: its screenshots are
             // the session's one window in the viewer.
@@ -1138,7 +1159,8 @@ impl ComputerUse {
                     size: None,
                 },
             );
-            self.live.remember_snapshot(window_id, png);
+            self.live
+                .remember_snapshot(key, session.id, window_id, picture);
             flags = session.flags();
         }
         let mut frame_seq = None;
@@ -1220,7 +1242,8 @@ impl ComputerUse {
             },
         );
         if let Some(png) = png {
-            self.live.remember_snapshot(window.window_id, png);
+            self.live
+                .remember_snapshot(key, session.id, window.window_id, png);
         }
     }
 

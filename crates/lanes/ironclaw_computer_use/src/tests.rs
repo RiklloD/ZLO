@@ -11,7 +11,7 @@ use ironclaw_mcp::{McpClient, McpClientRequest};
 use serde_json::json;
 
 use ironclaw_product_contracts::computer_use::{
-    ComputerUseControlAction, ComputerUseSession, ComputerUseSessions,
+    ComputerUseControlAction, ComputerUseEngineBinding, ComputerUseSession, ComputerUseSessions,
 };
 
 use crate::engine::{Engine, EnginePlatform};
@@ -74,6 +74,14 @@ fn fake_speaking(dialect: &str, tune: impl FnOnce(&mut ComputerUseConfig)) -> Fa
         _dir: dir,
         log,
         computer_use: Arc::new(ComputerUse::from_engine(config, engine)),
+    }
+}
+
+/// A call bound to `engine`, whatever build of it.
+fn bound(engine: &str) -> ComputerUseEngineBinding {
+    ComputerUseEngineBinding {
+        engine: engine.to_string(),
+        generation: None,
     }
 }
 
@@ -471,7 +479,7 @@ async fn the_product_port_drives_controls_and_the_session_view() {
     let refused = port
         .call_tool(
             scope.clone(),
-            Some("fake"),
+            Some(&bound("fake")),
             "click",
             json!({"app": "Calculator"}),
         )
@@ -486,7 +494,12 @@ async fn the_product_port_drives_controls_and_the_session_view() {
     let mut other = scope.clone();
     other.thread_id = Some(ThreadId::new("thread-other").unwrap());
     let refused = port
-        .call_tool(other, Some("fake"), "click", json!({"app": "Calculator"}))
+        .call_tool(
+            other,
+            Some(&bound("fake")),
+            "click",
+            json!({"app": "Calculator"}),
+        )
         .await;
     assert_eq!(refused["code"], "human_has_control");
     port.control(&alice, ComputerUseControlAction::HandBack, None)
@@ -496,14 +509,19 @@ async fn the_product_port_drives_controls_and_the_session_view() {
     let elsewhere = port
         .call_tool(
             scope.clone(),
-            Some("cua-driver"),
+            Some(&bound("cua-driver")),
             "click",
             json!({"app": "Calculator"}),
         )
         .await;
     assert_eq!(elsewhere["code"], "engine_changed");
     let done = port
-        .call_tool(scope, Some("fake"), "click", json!({"app": "Calculator"}))
+        .call_tool(
+            scope,
+            Some(&bound("fake")),
+            "click",
+            json!({"app": "Calculator"}),
+        )
         .await;
     assert_eq!(done["ok"], true);
 
@@ -632,7 +650,7 @@ async fn a_generic_engine_gets_its_results_as_they_are() {
     let window = u32::try_from(apps[0]["window_id"].as_u64().unwrap()).unwrap();
     assert!(window >= crate::live::AGENT_VIEW_BASE);
     assert_eq!(apps[0]["app"], "Test fake");
-    assert!(cu.live.snapshot_png(window).is_some());
+    assert!(cu.live.snapshot_picture(&alice, window).is_some());
     cu.turn_ended(&alice.tenant_id, &alice.thread_id).await;
     let log = std::fs::read_to_string(&fake.log).unwrap();
     assert!(!log.contains("turn-ended"));
@@ -738,33 +756,39 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
         click(&host, &bob_key()).await,
         ComputerUseOutcome::Completed { .. }
     ));
-    // Its tools name the installed build; a call bound to that build runs,
-    // one bound to another build of the same engine (a CLI shown the tools
-    // before an update) is refused.
+    // Its tools name the installed build. Through the product port (as the
+    // native handler and the CLI bridge call it), a call bound to that
+    // build runs; one bound to another build of the same engine (a CLI
+    // shown the tools before an update) is refused.
+    let tools = host.tools();
     assert!(
-        host.tools()
+        tools
             .iter()
             .all(|tool| tool.generation.as_deref() == Some("second-r1-b"))
     );
     let bob = bob_key();
-    let bound = |build: &'static str| {
-        host.call_with_images(
-            &bob,
-            Some(build),
-            "click",
-            json!({"app": "Calculator", "element_index": "0"}),
-            64 * 1024,
-            false,
-        )
+    let scope = ResourceScope {
+        tenant_id: bob.tenant_id.clone(),
+        user_id: bob.user_id.clone(),
+        agent_id: None,
+        project_id: None,
+        mission_id: None,
+        thread_id: Some(bob.thread_id.clone()),
+        invocation_id: ironclaw_host_api::ids::InvocationId::new(),
     };
-    assert!(matches!(
-        bound("second@second-r1-b").await,
-        ComputerUseOutcome::Completed { .. }
-    ));
-    assert_eq!(
-        bound("second@second-r0-old").await,
-        ComputerUseOutcome::Refused(RefusalCode::EngineChanged)
-    );
+    let current = tools[0].binding().unwrap();
+    let stale = ComputerUseEngineBinding {
+        generation: Some("second-r0-old".into()),
+        ..current.clone()
+    };
+    let port: &dyn ComputerUseSessions = &host;
+    let input = json!({"app": "Calculator", "element_index": "0"});
+    let ran = port
+        .call_tool(scope.clone(), Some(&current), "click", input.clone())
+        .await;
+    assert_eq!(ran["ok"], true, "{ran}");
+    let refused = port.call_tool(scope, Some(&stale), "click", input).await;
+    assert_eq!(refused["code"], "engine_changed", "{refused}");
     // An unchanged `current` keeps the very same engine (no needless retire).
     host.tools();
     assert!(Arc::ptr_eq(

@@ -648,18 +648,29 @@ async fn a_computer_use_call_on_the_route_waits_for_the_owners_approval() {
     let mut rx = bridge.subscribe();
     rt.start_turn(&thread, input()).await.unwrap();
 
-    let gate = loop {
-        if let Some(gate) = bridge
-            .snapshot(&thread.thread_id)
-            .and_then(|s| s.gates.first().cloned())
-        {
-            break gate;
+    let gate = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(gate) = bridge
+                .snapshot(&thread.thread_id)
+                .and_then(|s| s.gates.first().cloned())
+            {
+                break gate;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no approval gate for cu-1: {}", log(dir.path())));
     assert_eq!(gate.tool_name, "computer_use_click");
+    // Nothing answered cu-1 before the owner did (any reply message
+    // carrying its id).
+    let answered_cu1 = |log: &str| {
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|message| message["id"] == "cu-1" && message.get("method").is_none())
+    };
     assert!(
-        !log(dir.path()).contains(r#""id":"cu-1","result""#),
+        !answered_cu1(&log(dir.path())),
         "nothing answered before the owner"
     );
     assert!(bridge.resolve_gate(

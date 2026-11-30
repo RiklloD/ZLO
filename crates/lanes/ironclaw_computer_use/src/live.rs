@@ -269,11 +269,16 @@ pub(crate) struct WatchedWindow {
     pub window_id: u32,
 }
 
+/// A screenshot's bytes and when it was kept.
+type Snapshot = (Arc<Vec<u8>>, Instant);
+
 #[derive(Default)]
 struct State {
     sessions: HashMap<ComputerUseSession, ViewSession>,
     geometry: HashMap<(i64, u32), Geometry>,
-    snapshots: HashMap<u32, (Arc<Vec<u8>>, Instant)>,
+    /// The agent's latest screenshot of a window, per session that took it
+    /// (never shown to another session's viewer).
+    snapshots: HashMap<(ComputerUseSession, u32), Snapshot>,
     health: HashMap<u32, Health>,
     viewers: HashMap<String, Instant>,
     leases: HashMap<Desk, Lease>,
@@ -344,21 +349,42 @@ impl Live {
             .and_then(|geometry| geometry.bounds)
     }
 
-    /// The screenshot from the agent's latest state of this window: the
-    /// viewer's fallback picture.
-    pub(crate) fn remember_snapshot(&self, window_id: u32, png: Vec<u8>) {
-        if self.enabled && !png.is_empty() {
-            self.state()
-                .snapshots
-                .insert(window_id, (Arc::new(png), Instant::now()));
+    /// The screenshot (PNG or JPEG) from the agent's latest state of this
+    /// window: the viewer's fallback picture. Kept only while session
+    /// `owner` still writes `key`'s entry (a retired session's late result
+    /// lands nowhere).
+    pub(crate) fn remember_snapshot(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        window_id: u32,
+        picture: Vec<u8>,
+    ) {
+        if !self.enabled || picture.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        let current = state
+            .sessions
+            .get(key)
+            .is_some_and(|session| session.owner == owner && !session.closed);
+        if current {
+            state.snapshots.insert(
+                (key.clone(), window_id),
+                (Arc::new(picture), Instant::now()),
+            );
         }
     }
 
-    pub(crate) fn snapshot_png(&self, window_id: u32) -> Option<Arc<Vec<u8>>> {
+    pub(crate) fn snapshot_picture(
+        &self,
+        key: &ComputerUseSession,
+        window_id: u32,
+    ) -> Option<Arc<Vec<u8>>> {
         self.state()
             .snapshots
-            .get(&window_id)
-            .map(|(png, _)| Arc::clone(png))
+            .get(&(key.clone(), window_id))
+            .map(|(picture, _)| Arc::clone(picture))
     }
 
     pub(crate) fn health(&self, window_id: u32) -> Health {
@@ -621,6 +647,12 @@ impl Live {
         state
             .sessions
             .retain(|_, session| session.last_seen.elapsed() < SESSION_TTL);
+        let State {
+            sessions,
+            snapshots,
+            ..
+        } = &mut *state;
+        snapshots.retain(|(key, _), _| sessions.contains_key(key));
         let held = state
             .leases
             .get(desk)

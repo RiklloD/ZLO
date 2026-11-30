@@ -292,7 +292,13 @@ async fn computer_use_pointer_follows_the_attached_engine() {
         fn pointer(&self) -> Option<String> {
             self.0.lock().unwrap().clone()
         }
-        async fn call_tool(&self, _: ResourceScope, _: Option<&str>, _: &str, _: Value) -> Value {
+        async fn call_tool(
+            &self,
+            _: ResourceScope,
+            _: Option<&ironclaw_product_contracts::computer_use::ComputerUseEngineBinding>,
+            _: &str,
+            _: Value,
+        ) -> Value {
             Value::Null
         }
         fn session_view(&self, _: &ComputerUseSession, _: Option<u64>) -> Value {

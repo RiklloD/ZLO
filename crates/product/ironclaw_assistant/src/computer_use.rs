@@ -183,7 +183,7 @@ impl SyntheticCapabilityHandler for ToolHandler {
             .sessions
             .call_tool(
                 scope,
-                self.tool.engine.as_deref(),
+                self.tool.binding().as_ref(),
                 &self.tool.name,
                 invocation.input.clone(),
             )

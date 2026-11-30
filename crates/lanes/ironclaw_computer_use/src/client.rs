@@ -9,12 +9,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_host_api::ids::{CapabilityId, ExtensionId, TenantId, ThreadId, UserId};
+use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_mcp::{McpClient, McpClientError, McpClientOutput, McpClientRequest};
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_CAPABILITY_PREFIX, ComputerUseControlAction, ComputerUseFrameRequest,
-    ComputerUseImage, ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
+    COMPUTER_USE_CAPABILITY_PREFIX, ComputerUseControlAction, ComputerUseEngineBinding,
+    ComputerUseFrameRequest, ComputerUseImage, ComputerUseSession, ComputerUseSessions,
+    ComputerUseToolSpec,
 };
 use serde_json::{Value, json};
 
@@ -42,55 +43,50 @@ impl McpClient for ComputerUse {
             return Err(McpClientError::client("computer_use_unknown_tool"));
         };
         let (engine, tool) = match rest.split_once('.') {
-            Some((engine, tool)) => (Some(engine), tool),
+            Some((engine, tool)) => (
+                Some(ComputerUseEngineBinding {
+                    engine: engine.to_string(),
+                    generation: None,
+                }),
+                tool,
+            ),
             None => (None, rest),
         };
+        let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
+        let call = self.dispatch(&request.scope, engine.as_ref(), tool, request.input, limit)?;
+        Ok(McpClientOutput::json(call.await.to_json()))
+    }
+}
+
+impl ComputerUse {
+    /// One tool call as `scope`, bound to `engine`: the checks both seams
+    /// share, then the call.
+    fn dispatch<'a>(
+        &'a self,
+        scope: &ResourceScope,
+        engine: Option<&'a ComputerUseEngineBinding>,
+        tool: &'a str,
+        input: Value,
+        limit: usize,
+    ) -> Result<impl std::future::Future<Output = crate::ComputerUseOutcome> + 'a, McpClientError>
+    {
         // A tool the engine it names lacks is the caller's mistake; with no
-        // engine at all, or another one attached now, the call answers
-        // model-visibly.
+        // engine at all, or another one (or build) attached now, the call
+        // answers model-visibly.
         if let Some(attached) = self.attached()
-            && engine.is_none_or(|engine| engine == attached.id().as_str())
+            && engine.is_none_or(|engine| attached.answers_to(engine))
             && attached.tool(tool).is_none()
         {
             return Err(McpClientError::client("computer_use_unknown_tool"));
         }
-        let Some(session) = ComputerUseSession::from_scope(&request.scope) else {
+        let Some(session) = ComputerUseSession::from_scope(scope) else {
             return Err(McpClientError::client("computer_use_requires_thread"));
         };
-        let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
-        let outcome = self
-            .call_with_images(&session, engine, tool, request.input, limit, true)
-            .await;
-        Ok(McpClientOutput::json(outcome.to_json()))
-    }
-}
-
-fn client_request(
-    scope: ResourceScope,
-    engine: Option<&str>,
-    tool: &str,
-    input: Value,
-) -> Result<McpClientRequest, McpClientError> {
-    let unknown = |error: ironclaw_host_api::error::HostApiError| {
-        tracing::debug!(%error, "computer-use request id is invalid");
-        McpClientError::client("computer_use_unknown_tool")
-    };
-    Ok(McpClientRequest {
-        provider: ExtensionId::new("computer_use").map_err(unknown)?,
-        capability_id: CapabilityId::new(match engine {
-            Some(engine) => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{engine}.{tool}"),
-            None => format!("{COMPUTER_USE_CAPABILITY_PREFIX}{tool}"),
+        Ok(async move {
+            self.call_with_images(&session, engine, tool, input, limit, true)
+                .await
         })
-        .map_err(unknown)?,
-        tool_name: None,
-        scope,
-        transport: COMPUTER_USE_TRANSPORT.to_string(),
-        command: None,
-        args: Vec::new(),
-        url: None,
-        input,
-        max_output_bytes: MAX_OUTPUT_BYTES,
-    })
+    }
 }
 
 #[async_trait]
@@ -106,16 +102,13 @@ impl ComputerUseSessions for ComputerUse {
     async fn call_tool(
         &self,
         scope: ResourceScope,
-        engine: Option<&str>,
+        engine: Option<&ComputerUseEngineBinding>,
         tool: &str,
         input: Value,
     ) -> Value {
-        let result = match client_request(scope, engine, tool, input) {
-            Ok(request) => McpClient::call_tool(self, request).await,
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(output) => output.output,
+        let limit = usize::try_from(MAX_OUTPUT_BYTES).unwrap_or(usize::MAX);
+        match self.dispatch(&scope, engine, tool, input, limit) {
+            Ok(call) => call.await.to_json(),
             Err(error) => json!({"ok": false, "code": error.stable_reason()}),
         }
     }

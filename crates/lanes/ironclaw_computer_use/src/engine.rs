@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use ironclaw_product_contracts::computer_use::ComputerUseToolSpec;
+use ironclaw_product_contracts::computer_use::{ComputerUseEngineBinding, ComputerUseToolSpec};
 use serde::{Deserialize, Serialize};
 
 /// The manifest at a package's root.
@@ -344,15 +344,14 @@ impl Engine {
         &self.guidance
     }
 
-    /// `expected` names this engine: its id, or `<id>@<generation>` for
-    /// this very install.
-    pub(crate) fn answers_to(&self, expected: &str) -> bool {
-        match expected.split_once('@') {
-            Some((id, generation)) => {
-                id == self.id.as_str() && self.generation.as_deref() == Some(generation)
-            }
-            None => expected == self.id.as_str(),
-        }
+    /// `expected` names this engine (and, when it names a build, this very
+    /// install of it).
+    pub(crate) fn answers_to(&self, expected: &ComputerUseEngineBinding) -> bool {
+        expected.engine == self.id.as_str()
+            && expected
+                .generation
+                .as_deref()
+                .is_none_or(|generation| self.generation.as_deref() == Some(generation))
     }
 
     pub(crate) fn speaks_open_computer_use(&self) -> bool {

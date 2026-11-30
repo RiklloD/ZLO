@@ -46,7 +46,7 @@ impl ComputerUseSessions for FakeSessions {
     async fn call_tool(
         &self,
         _scope: ResourceScope,
-        _engine: Option<&str>,
+        _engine: Option<&ironclaw_product_contracts::computer_use::ComputerUseEngineBinding>,
         tool: &str,
         _input: Value,
     ) -> Value {

@@ -39,16 +39,27 @@ pub trait BridgeToolProvider: Send + Sync {
     fn instructions(&self) -> Option<String> {
         None
     }
-    /// The entries `tools/list` answers a CLI session of `thread` with: what
-    /// the CLI's model and its approval prompts see from now on in this
-    /// turn. A provider whose tools can change underneath (computer use)
-    /// takes one snapshot here and binds the thread to it.
-    fn tools_for(&self, _thread: &ironclaw_host_api::ids::ThreadId) -> Vec<Value> {
+    /// The entries `tools/list` answers the CLI session of `grant` (one run
+    /// of a thread) with: what that CLI's model and its approval prompts
+    /// see from now on. A provider whose tools can change underneath
+    /// (computer use) takes one snapshot here and binds the session to it.
+    fn tools_for(&self, _grant: &SessionGrant) -> Vec<Value> {
         self.tools()
     }
     fn handles(&self, name: &str) -> bool;
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
+    /// [`Self::call`] from the CLI session of `grant`, for a provider that
+    /// bound that session in [`Self::tools_for`].
+    async fn call_for(
+        &self,
+        thread: &ThreadRecord,
+        _grant: &SessionGrant,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
+        self.call(thread, name, arguments).await
+    }
 }
 
 /// [`handle_mcp`] plus the bridge's extra tools, when it has any.
@@ -75,7 +86,7 @@ pub(crate) async fn handle_with_tools(
                     Some(Value::Null) | None => json!({}),
                     Some(args) => args.clone(),
                 };
-                json!({"jsonrpc": "2.0", "id": id, "result": provider.call(&thread, name, &arguments).await})
+                json!({"jsonrpc": "2.0", "id": id, "result": provider.call_for(&thread, grant, name, &arguments).await})
             }
             Ok(None) => json!({"jsonrpc": "2.0", "id": id,
                 "error": {"code": -32602, "message": "thread not found"}}),
@@ -108,7 +119,7 @@ pub(crate) async fn handle_with_tools(
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))
             .collect();
         for provider in &providers {
-            for tool in provider.tools_for(&grant.thread_id) {
+            for tool in provider.tools_for(grant) {
                 let fresh = tool["name"]
                     .as_str()
                     .is_some_and(|name| seen.insert(name.to_string()));

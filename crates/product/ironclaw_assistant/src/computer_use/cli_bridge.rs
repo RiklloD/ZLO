@@ -14,14 +14,14 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_cli_providers::bridge::CliBridge;
+use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
-use ironclaw_host_api::ids::{InvocationId, ThreadId};
+use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseSession,
-    ComputerUseSessions,
+    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseEngineBinding,
+    ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
 };
 use serde_json::{Value, json};
 
@@ -37,19 +37,20 @@ struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
 }
 
-/// Threads remembered at most; the least recently listed goes first.
-const LISTED_THREADS: usize = 4096;
+/// CLI sessions remembered at most; the least recently listed goes first.
+const LISTED_SESSIONS: usize = 4096;
 
-/// Each thread's binding: the engine build its CLI was last shown tools of
-/// (`<engine>@<generation>`, or the engine id when it has no generation),
-/// and when.
-type ListedEngines = std::collections::HashMap<ThreadId, (Option<String>, u64)>;
+/// Each CLI session's binding (one run of a thread, by its session grant):
+/// the engine build it was last shown tools of, and when.
+type ListedEngines =
+    std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, u64)>;
 
-/// The engine build each thread's CLI was last shown tools of. A call goes
+/// The engine build each CLI session was last shown tools of. A call goes
 /// to that build, so one approved in the CLI before an engine switch or
-/// update is refused (`engine_changed`) instead of running on another. One
-/// store for the process: a provider registered again (a second product
-/// surface) keeps the bindings.
+/// update is refused (`engine_changed`) instead of running on another; a
+/// later run of the same thread never rebinds an earlier one. One store
+/// for the process: a provider registered again (a second product surface)
+/// keeps the bindings.
 fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
     static LISTED: std::sync::OnceLock<std::sync::Mutex<ListedEngines>> =
         std::sync::OnceLock::new();
@@ -102,6 +103,14 @@ fn tool_entries(
         .collect()
 }
 
+/// A call that cannot be tied to the engine build its tools came from.
+fn unbound() -> Value {
+    text_result(
+        json!({"ok": false, "code": "engine_changed", "error": "This computer-use call cannot be tied to the engine your tools came from. Read the app's state again with the computer_use tools you are offered now."}).to_string(),
+        true,
+    )
+}
+
 fn text_result(text: String, is_error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": is_error})
 }
@@ -118,29 +127,23 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         self.sessions.pointer()
     }
 
-    /// One snapshot of the engine's catalog: its tools are what this
-    /// thread's CLI is shown, and its engine what the thread is bound to.
-    fn tools_for(&self, thread: &ThreadId) -> Vec<Value> {
+    /// One snapshot of the engine's catalog: its tools are what this CLI
+    /// session is shown, and its engine build what the session is bound to.
+    fn tools_for(&self, grant: &SessionGrant) -> Vec<Value> {
         let snapshot = self.sessions.tools();
-        let engine = snapshot.first().and_then(|spec| {
-            let engine = spec.engine.as_deref()?;
-            Some(match spec.generation.as_deref() {
-                Some(generation) => format!("{engine}@{generation}"),
-                None => engine.to_string(),
-            })
-        });
+        let engine = snapshot.first().and_then(ComputerUseToolSpec::binding);
         let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut listed = listed_engines();
-        if listed.len() >= LISTED_THREADS
-            && !listed.contains_key(thread)
+        if listed.len() >= LISTED_SESSIONS
+            && !listed.contains_key(grant)
             && let Some(oldest) = listed
                 .iter()
                 .min_by_key(|(_, (_, at))| *at)
-                .map(|(thread, _)| thread.clone())
+                .map(|(grant, _)| grant.clone())
         {
             listed.remove(&oldest);
         }
-        listed.insert(thread.clone(), (engine, order));
+        listed.insert(grant.clone(), (engine, order));
         drop(listed);
         tool_entries(&snapshot)
     }
@@ -153,18 +156,27 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         self.engine_tool(name).is_some()
     }
 
-    async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
+    /// Every call comes from a CLI session ([`Self::call_for`]); one with
+    /// no session cannot be tied to an engine build.
+    async fn call(&self, _thread: &ThreadRecord, _name: &str, _arguments: &Value) -> Value {
+        unbound()
+    }
+
+    async fn call_for(
+        &self,
+        thread: &ThreadRecord,
+        grant: &SessionGrant,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
         let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
-        // The engine this thread's CLI was shown (and approved the call
-        // for). A call with no listing on record is refused: it cannot be
-        // tied to an engine.
-        let Some((engine, _)) = listed_engines().get(&thread.thread_id).cloned() else {
-            return text_result(
-                json!({"ok": false, "code": "engine_changed", "error": "This computer-use call cannot be tied to the engine your tools came from. Read the app's state again with the computer_use tools you are offered now."}).to_string(),
-                true,
-            );
+        // The engine build this CLI session was shown (and approved the
+        // call for). A call with no listing on record is refused: it cannot
+        // be tied to an engine.
+        let Some((engine, _)) = listed_engines().get(grant).cloned() else {
+            return unbound();
         };
         if !arguments.is_object() {
             return text_result("computer-use arguments must be an object".into(), true);
@@ -173,7 +185,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let session = ComputerUseSession::from_scope(&scope);
         let mut output = self
             .sessions
-            .call_tool(scope, engine.as_deref(), &tool, arguments.clone())
+            .call_tool(scope, engine.as_ref(), &tool, arguments.clone())
             .await;
         // The screenshot number is host bookkeeping; the picture itself goes
         // to the agent as an image block.
@@ -217,7 +229,8 @@ mod tests {
 
     use super::*;
 
-    /// One recorded call: scope, engine, tool, input.
+    /// One recorded call: scope, engine build (`<engine>@<generation>`),
+    /// tool, input.
     type RecordedCall = (ResourceScope, Option<String>, String, Value);
 
     /// Records each call's scope and input; answers like the engine, with a
@@ -241,13 +254,19 @@ mod tests {
         async fn call_tool(
             &self,
             scope: ResourceScope,
-            engine: Option<&str>,
+            engine: Option<&ComputerUseEngineBinding>,
             tool: &str,
             input: Value,
         ) -> Value {
             self.calls.lock().unwrap().push((
                 scope,
-                engine.map(str::to_string),
+                engine.map(|binding| {
+                    format!(
+                        "{}@{}",
+                        binding.engine,
+                        binding.generation.as_deref().unwrap_or("any")
+                    )
+                }),
                 tool.to_string(),
                 input,
             ));
@@ -460,6 +479,38 @@ mod tests {
             sessions.calls.lock().unwrap()[4].1.as_deref(),
             Some("eng-b@g7"),
             "the build this CLI was shown, not the update"
+        );
+
+        // A later run of the same thread lists the update; the earlier
+        // run's session stays bound to what it was shown.
+        let later = format!(
+            "Bearer {}",
+            bridge.mint_token(
+                SessionGrant {
+                    thread_id: thread.clone(),
+                    run_id: "r2".into(),
+                },
+                Duration::from_secs(60),
+            )
+        );
+        serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&later),
+            json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        send(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[5].1.as_deref(),
+            Some("eng-b@g7"),
+            "another run's listing never rebinds this one"
         );
     }
 }

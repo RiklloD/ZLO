@@ -296,7 +296,7 @@ impl CallClaim {
 }
 
 /// What a session token stands for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionGrant {
     pub thread_id: ThreadId,
     pub run_id: String,

@@ -283,11 +283,12 @@ impl Paths {
             tracing::debug!(%error, "computer-use installed engine refused");
             say::BAD_PACKAGE
         })?;
-        let root = std::fs::canonicalize(&root).map_err(|_gone| say::UNSAFE_DIR)?;
+        let root = std::fs::canonicalize(&root)
+            .map_err(|error| traced(&error, "gone", say::UNSAFE_DIR))?;
         let exe = engine.executable();
         let rel = exe
             .strip_prefix(&root)
-            .map_err(|_outside| say::UNSAFE_DIR)?;
+            .map_err(|error| traced(&error, "outside", say::UNSAFE_DIR))?;
         let mut dir = root.clone();
         let parts: Vec<_> = rel.components().collect();
         for part in parts.iter().take(parts.len().saturating_sub(1)) {
@@ -420,7 +421,8 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt;
     let me = rustix::process::getuid().as_raw();
     for dir in path.ancestors().skip(1) {
-        let meta = std::fs::symlink_metadata(dir).map_err(|_unreadable| say::UNSAFE_DIR)?;
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
         let owner_ok = meta.uid() == me || meta.uid() == 0;
         let writable_by_others = meta.mode() & 0o022 != 0;
         let sticky = meta.mode() & 0o1000 != 0;
@@ -449,7 +451,8 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
         if !dir.starts_with(&profile) {
             break;
         }
-        let meta = std::fs::symlink_metadata(dir).map_err(|_unreadable| say::UNSAFE_DIR)?;
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
         if !meta.is_dir() || is_reparse_point(&meta) {
             return Err(say::UNSAFE_DIR);
         }
@@ -463,7 +466,8 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
 #[cfg(unix)]
 fn safe_executable(file: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(file).map_err(|_missing| say::BAD_PACKAGE)?;
+    let meta = std::fs::symlink_metadata(file)
+        .map_err(|error| traced(&error, "missing", say::BAD_PACKAGE))?;
     let ours = meta.uid() == rustix::process::getuid().as_raw();
     let writable_by_others = meta.mode() & 0o022 != 0;
     let executable = meta.mode() & 0o100 != 0;
@@ -709,7 +713,7 @@ impl Job {
     ) -> Result<T, &'static str> {
         tokio::task::spawn_blocking(move || work(&job))
             .await
-            .map_err(|_join| say::STORAGE)?
+            .map_err(|error| traced(&error, "join", say::STORAGE))?
     }
 
     /// Download and check (async, nothing on disk), then unpack, verify and
@@ -826,7 +830,8 @@ impl Job {
             tracing::debug!(%error, "computer-use downloaded package refused");
             say::BAD_PACKAGE
         })?;
-        safe_executable(staged.executable()).map_err(|_refused| say::BAD_PACKAGE)?;
+        safe_executable(staged.executable())
+            .map_err(|error| traced(&error, "refused", say::BAD_PACKAGE))?;
         if self.verify_signature
             && platform.is_macos()
             && let Some(app) = &staged.macos_app
@@ -982,6 +987,13 @@ fn folded(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
+/// The public answer for a failed step, with its cause kept in the debug
+/// log (the answer never carries paths or OS errors).
+fn traced(error: &dyn std::fmt::Display, step: &str, answer: &'static str) -> &'static str {
+    tracing::debug!(%error, step, "computer-use plugin step failed");
+    answer
+}
+
 /// Unpack the package zip into `dest`, in passes:
 ///
 /// 1. read every entry's name and kind: each must stay inside the folder
@@ -1002,8 +1014,8 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         tracing::debug!(what, "computer-use release archive refused");
         say::BAD_ARCHIVE
     };
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_zip| bad("not a zip"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| traced(&error, "zip", bad("not a zip")))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many entries"));
     }
@@ -1014,7 +1026,7 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
-            .map_err(|_zip| bad("unreadable entry"))?;
+            .map_err(|error| traced(&error, "zip", bad("unreadable entry")))?;
         let Some(name) = entry.enclosed_name() else {
             return Err(bad("entry escapes the folder"));
         };
@@ -1035,9 +1047,11 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
             (&mut entry)
                 .take(MAX_LINK_TARGET_BYTES + 1)
                 .read_to_end(&mut raw)
-                .map_err(|_io| bad("unreadable link"))?;
-            let target =
-                PathBuf::from(String::from_utf8(raw).map_err(|_utf8| bad("link not text"))?);
+                .map_err(|error| traced(&error, "io", bad("unreadable link")))?;
+            let target = PathBuf::from(
+                String::from_utf8(raw)
+                    .map_err(|error| traced(&error, "utf8", bad("link not text")))?,
+            );
             if !link_stays_inside(&name, &target) {
                 return Err(bad("link leaves the folder"));
             }
@@ -1068,26 +1082,27 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         match kind {
             EntryKind::Link(_) => continue,
             EntryKind::Dir => {
-                std::fs::create_dir_all(&target).map_err(|_io| say::STORAGE)?;
+                std::fs::create_dir_all(&target)
+                    .map_err(|error| traced(&error, "io", say::STORAGE))?;
                 continue;
             }
             EntryKind::File => {}
         }
         let mut entry = archive
             .by_index(*index)
-            .map_err(|_zip| bad("unreadable entry"))?;
+            .map_err(|error| traced(&error, "zip", bad("unreadable entry")))?;
         written = written.saturating_add(entry.size());
         if written > MAX_UNPACKED_BYTES {
             return Err(bad("too large"));
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+            std::fs::create_dir_all(parent).map_err(|error| traced(&error, "io", say::STORAGE))?;
         }
         let mut data = Vec::new();
         (&mut entry)
             .take(MAX_UNPACKED_BYTES + 1)
             .read_to_end(&mut data)
-            .map_err(|_io| bad("unreadable data"))?;
+            .map_err(|error| traced(&error, "io", bad("unreadable data")))?;
         if data.len() as u64 != entry.size() {
             return Err(bad("size mismatch"));
         }
@@ -1105,7 +1120,7 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         if matches!(kind, EntryKind::Link(_))
             && let Some(parent) = dest.join(name).parent()
         {
-            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+            std::fs::create_dir_all(parent).map_err(|error| traced(&error, "io", say::STORAGE))?;
         }
     }
     for (_, name, kind) in &entries {
@@ -1129,11 +1144,11 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         })?;
     }
     // Pass 4: every link resolves inside the folder (a dangling one fails).
-    let root = std::fs::canonicalize(dest).map_err(|_io| say::STORAGE)?;
+    let root = std::fs::canonicalize(dest).map_err(|error| traced(&error, "io", say::STORAGE))?;
     for (_, name, kind) in &entries {
         if matches!(kind, EntryKind::Link(_)) {
-            let resolved =
-                std::fs::canonicalize(dest.join(name)).map_err(|_io| bad("dangling link"))?;
+            let resolved = std::fs::canonicalize(dest.join(name))
+                .map_err(|error| traced(&error, "io", bad("dangling link")))?;
             if !resolved.starts_with(&root) {
                 return Err(bad("link resolves outside the folder"));
             }
