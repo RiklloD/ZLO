@@ -39,10 +39,13 @@ pub trait BridgeToolProvider: Send + Sync {
     fn instructions(&self) -> Option<String> {
         None
     }
-    /// `tools/list` just answered a CLI session of `thread` with this
-    /// provider's tools: what the CLI's model and its approval prompts see
-    /// from now on in this turn.
-    fn listed(&self, _thread: &ironclaw_host_api::ids::ThreadId) {}
+    /// The entries `tools/list` answers a CLI session of `thread` with: what
+    /// the CLI's model and its approval prompts see from now on in this
+    /// turn. A provider whose tools can change underneath (computer use)
+    /// takes one snapshot here and binds the thread to it.
+    fn tools_for(&self, _thread: &ironclaw_host_api::ids::ThreadId) -> Vec<Value> {
+        self.tools()
+    }
     fn handles(&self, name: &str) -> bool;
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
@@ -100,15 +103,12 @@ pub(crate) async fn handle_with_tools(
     if method == "tools/list"
         && let Some(tools) = answer["result"]["tools"].as_array_mut()
     {
-        for provider in &providers {
-            provider.listed(&grant.thread_id);
-        }
         let mut seen: std::collections::HashSet<String> = tools
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))
             .collect();
         for provider in &providers {
-            for tool in provider.tools() {
+            for tool in provider.tools_for(&grant.thread_id) {
                 let fresh = tool["name"]
                     .as_str()
                     .is_some_and(|name| seen.insert(name.to_string()));

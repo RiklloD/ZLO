@@ -526,6 +526,23 @@ impl ProductSurface for ComputerUseProductSurface {
             };
             return Ok(ProductSurfaceInvokeResponse { output });
         }
+        if request.operation_id.as_str() == crate::reborn_services::CANCEL_RUN_COMMAND_ID {
+            // The chat's Stop, for a CLI thread as for any other: once the
+            // thread's owner had it accepted, its computer use stops too
+            // (and holds), whatever the run's process journal says.
+            let thread = serde_json::from_value::<
+                ironclaw_product_contracts::inbound_requests::ProductCancelRunRequest,
+            >(request.input.clone())
+            .ok()
+            .and_then(|body| body.thread_id)
+            .and_then(|raw| ThreadId::new(raw).ok());
+            let tenant = caller.tenant_id.clone();
+            let response = self.inner.invoke(caller, request).await?;
+            if let (Some(sessions), Some(thread)) = (&self.sessions, thread) {
+                sessions.thread_stopped(&tenant, &thread).await;
+            }
+            return Ok(response);
+        }
         if request.operation_id.as_str() != COMPUTER_USE_CONTROL_COMMAND_ID {
             return self.inner.invoke(caller, request).await;
         }

@@ -90,6 +90,9 @@ struct Failure {
 
 #[derive(Debug, Clone)]
 struct ViewSession {
+    /// The engine session writing this entry (a rising number): an older
+    /// session's late write is ignored, a newer session starts it afresh.
+    owner: u64,
     apps: Vec<AppWindow>,
     inflight: u32,
     label: String,
@@ -107,9 +110,31 @@ struct ViewSession {
     target: Option<(i64, u32, String)>,
 }
 
+/// The view entry of `key` that session `owner` may write: made if missing,
+/// started afresh for a newer session (nothing of the old engine's windows
+/// carries over), `None` for an older session's late write (an aborted call
+/// of an engine that was replaced or removed).
+fn owned<'a>(
+    sessions: &'a mut HashMap<ComputerUseSession, ViewSession>,
+    key: &ComputerUseSession,
+    owner: u64,
+) -> Option<&'a mut ViewSession> {
+    let entry = sessions
+        .entry(key.clone())
+        .or_insert_with(|| ViewSession::new(owner));
+    if entry.owner > owner {
+        return None;
+    }
+    if entry.owner < owner {
+        *entry = ViewSession::new(owner);
+    }
+    Some(entry)
+}
+
 impl ViewSession {
-    fn new() -> Self {
+    fn new(owner: u64) -> Self {
         Self {
+            owner,
             apps: Vec::new(),
             inflight: 0,
             label: String::new(),
@@ -257,7 +282,12 @@ impl Live {
 
     // ── window geometry ──
 
-    pub(crate) fn set_target(&self, key: &ComputerUseSession, target: WindowTarget<'_>) {
+    pub(crate) fn set_target(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        target: WindowTarget<'_>,
+    ) {
         let mut state = self.state();
         let geometry = state
             .geometry
@@ -275,7 +305,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         session.target = Some((target.pid, target.window_id, target.app.to_string()));
         session.touch_app(geometry, target.pid, target.window_id, target.app);
     }
@@ -318,7 +350,13 @@ impl Live {
 
     // ── activity and pointer ──
 
-    pub(crate) fn activity_start(&self, key: &ComputerUseSession, action: &str, label: &str) {
+    pub(crate) fn activity_start(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        action: &str,
+        label: &str,
+    ) {
         if !self.enabled {
             return;
         }
@@ -326,7 +364,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         session.inflight += 1;
         session.label = label.to_string();
         session.action = action.to_string();
@@ -351,6 +391,7 @@ impl Live {
     pub(crate) fn activity_end(
         &self,
         key: &ComputerUseSession,
+        owner: u64,
         action: &str,
         label: &str,
         status: &'static str,
@@ -364,7 +405,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         session.inflight = session.inflight.saturating_sub(1);
         session.label = label.to_string();
         session.action = action.to_string();
@@ -391,6 +434,7 @@ impl Live {
     pub(crate) fn pointer(
         &self,
         key: &ComputerUseSession,
+        owner: u64,
         kind: &'static str,
         at: (f64, f64),
         to: Option<(f64, f64)>,
@@ -404,7 +448,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         let seq = session.pointer.as_ref().map_or(0, |p| p.seq) + 1;
         session.pointer = Some(Pointer {
             kind,
@@ -427,8 +473,11 @@ impl Live {
         session.touch_app(geometry, pid, window_id, &app);
     }
 
-    pub(crate) fn ended(&self, key: &ComputerUseSession) {
-        if let Some(session) = self.state().sessions.get_mut(key) {
+    /// Session `owner` of `key` ended (a newer session's entry is left be).
+    pub(crate) fn ended(&self, key: &ComputerUseSession, owner: u64) {
+        if let Some(session) = self.state().sessions.get_mut(key)
+            && session.owner == owner
+        {
             session.ended_at = Some((now_ms(), Instant::now()));
             session.inflight = 0;
         }

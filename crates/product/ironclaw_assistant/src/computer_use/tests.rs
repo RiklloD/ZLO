@@ -656,3 +656,74 @@ fn observation_for(
         trust: ObservationTrust::UntrustedToolOutput,
     }
 }
+
+/// Accepts every command (a thread its caller owns), else like
+/// [`NotFoundSurface`].
+struct AcceptsCommands;
+
+#[async_trait]
+impl ProductSurface for AcceptsCommands {
+    async fn invoke(
+        &self,
+        _caller: ProductSurfaceCaller,
+        _request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        Ok(ProductSurfaceInvokeResponse { output: json!({}) })
+    }
+
+    async fn query(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        NotFoundSurface.query(caller, request).await
+    }
+
+    async fn stream_events(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        NotFoundSurface.stream_events(caller, request).await
+    }
+}
+
+/// The chat's Stop (a CLI thread's too, which has no process journal the
+/// stop observer would see) stops the thread's computer use once the thread's
+/// owner had it accepted; a refused cancel stops nothing.
+#[tokio::test]
+async fn an_accepted_chat_stop_stops_the_threads_computer_use() {
+    let caller = ProductSurfaceCaller::new(
+        TenantId::new("t1").unwrap(),
+        UserId::new("alice").unwrap(),
+        None,
+        None,
+    );
+    let cancel = || ProductSurfaceInvokeRequest {
+        operation_id: CapabilityId::new(crate::reborn_services::CANCEL_RUN_COMMAND_ID).unwrap(),
+        input: json!({"thread_id": "thread-cli", "run_id": "run-1"}),
+        activity_id: ironclaw_host_api::ids::ActivityId::new(),
+    };
+    let sessions = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(AcceptsCommands),
+        Some(Arc::clone(&sessions)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    surface.invoke(caller.clone(), cancel()).await.unwrap();
+    assert_eq!(sessions.calls(), ["stopped:thread-cli"]);
+
+    let refused = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(NotFoundSurface),
+        Some(Arc::clone(&refused)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    assert!(surface.invoke(caller, cancel()).await.is_err());
+    assert!(
+        refused.calls().is_empty(),
+        "not the caller's: nothing stops"
+    );
+}

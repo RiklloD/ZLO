@@ -724,9 +724,10 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
         &[&log_b.display().to_string()],
     );
     host.tools();
-    // A thread that never used the old engine is not refused.
+    // A thread that never used the old engine (and was not stopped) is not
+    // refused.
     assert!(matches!(
-        click(&host, &key("bob")).await,
+        click(&host, &bob_key()).await,
         ComputerUseOutcome::Completed { .. }
     ));
     // An unchanged `current` keeps the very same engine (no needless retire).
@@ -754,7 +755,10 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
 }
 
 fn bob_key() -> ComputerUseSession {
-    key("bob")
+    ComputerUseSession {
+        thread_id: ThreadId::new("thread-bob").unwrap(),
+        ..key("bob")
+    }
 }
 
 /// A call waiting on (or running in) a session whose engine is replaced is
@@ -1028,4 +1032,18 @@ async fn stop_ends_helpers_the_engine_started() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(!alive(&helper), "the helper went with the engine");
+}
+
+/// The thread's Stop holds even when it finds no session (between two
+/// engines' sessions, say): the next call is refused for the hold time.
+#[tokio::test]
+async fn a_thread_stop_with_no_session_still_holds() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    ComputerUseSessions::thread_stopped(cu.as_ref(), &alice.tenant_id, &alice.thread_id).await;
+    assert_eq!(
+        click(cu, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
+    );
 }

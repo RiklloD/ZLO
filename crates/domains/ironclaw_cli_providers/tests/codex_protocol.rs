@@ -498,7 +498,7 @@ LOG=__LOG__
 id_of() { printf '%s' "$1" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 emit() { printf '{"jsonrpc":"2.0","method":"%s","params":%s}\n' "$1" "$2"; }
-ask() { printf '{"jsonrpc":"2.0","id":"%s","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"%s","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"memory_tree"},"message":"Allow?","requestedSchema":{"type":"object","properties":{}}}}\n' "$1" "$2"; }
+ask() { printf '{"jsonrpc":"2.0","id":"%s","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"%s","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"%s"},"message":"Allow?","requestedSchema":{"type":"object","properties":{}}}}\n' "$1" "$2" "${3:-memory_tree}"; }
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   id=$(id_of "$line")
@@ -509,6 +509,7 @@ while IFS= read -r line; do
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
       ask el-1 zlo_bridge
+      ask el-3 zlo_bridge computer_use_click
       ask el-2 someone-else ;;
     *'"id":"el-2"'*)
       emit item/completed '{"threadId":"cx-1","turnId":"tu-1","item":{"type":"agentMessage","id":"m1","text":"ok","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}'
@@ -571,6 +572,14 @@ async fn a_turn_gets_the_bridge_route_and_only_its_tool_calls_are_allowed() {
             .to_string()
     };
     assert!(answer("el-1").contains(r#""action":"accept""#));
+    // Computer use on ZLO's own route still waits for the person (the shared
+    // approval seam): never accepted just because of the route.
+    assert!(
+        !log.lines().any(|l| l.contains(r#""id":"el-3""#)
+            && !l.contains("method")
+            && l.contains(r#""action":"accept""#)),
+        "{log}"
+    );
     // Another server's ask is not waved through: it stays the person's
     // question (unanswered here, so not accepted).
     assert!(!answer("el-2").contains(r#""action":"accept""#));

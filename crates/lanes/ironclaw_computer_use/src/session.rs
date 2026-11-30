@@ -234,7 +234,13 @@ const STATE_UNCHANGED: &str = "(no accessibility tree changes since your last ge
 /// Screenshots a model keeps in context, newest first (Hermes keeps 3).
 pub(crate) const MODEL_FRAMES: usize = 3;
 
+/// Session ids rise, so the live view can tell a newer session from an
+/// older one's late write.
+static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct Session {
+    /// This session's id (its live-view entry belongs to it).
+    id: u64,
     /// Held for the whole call: calls on one thread run one at a time.
     server: tokio::sync::Mutex<Option<StdioServer>>,
     flags: Mutex<Flags>,
@@ -257,6 +263,7 @@ impl Session {
     fn new(engine: Arc<Engine>, cursor_file: Option<CursorFile>) -> Self {
         Self {
             engine,
+            id: NEXT_SESSION.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
             retired: std::sync::atomic::AtomicBool::new(false),
             server: tokio::sync::Mutex::new(None),
             flags: Mutex::new(Flags::default()),
@@ -417,7 +424,7 @@ pub struct ComputerUse {
     /// When Stop was pressed, per thread: the hold belongs to the thread,
     /// not to an engine's session, so a switch never cuts it short. Written
     /// under the sessions lock, with admission and retirement.
-    stops: Mutex<HashMap<ComputerUseSession, Instant>>,
+    stops: Mutex<HashMap<(TenantId, ThreadId), Instant>>,
     live: Arc<Live>,
     capture: Arc<Capture>,
     /// The validated, descriptor-held cursor directory, if any.
@@ -669,7 +676,7 @@ impl ComputerUse {
             .retired
             .store(true, std::sync::atomic::Ordering::SeqCst);
         session.stop.send_modify(|epoch| *epoch += 1);
-        self.live.ended(key);
+        self.live.ended(key, session.id);
         // Idle: its process goes now. Busy: the call in flight is aborted by
         // `stop` and drops the process as it unwinds.
         if let Ok(mut slot) = session.server.try_lock() {
@@ -680,16 +687,23 @@ impl ComputerUse {
         }
     }
 
-    fn stops(&self) -> MutexGuard<'_, HashMap<ComputerUseSession, Instant>> {
+    fn stops(&self) -> MutexGuard<'_, HashMap<(TenantId, ThreadId), Instant>> {
         self.stops.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stop was pressed for `key` less than the hold time ago.
+    /// Stop was pressed for `key`'s thread less than the hold time ago.
     fn stopped(&self, key: &ComputerUseSession) -> bool {
         let mut stops = self.stops();
         let hold = self.config.stop_hold;
         stops.retain(|_, at| at.elapsed() < hold);
-        stops.contains_key(key)
+        stops.contains_key(&(key.tenant_id.clone(), key.thread_id.clone()))
+    }
+
+    /// Record a Stop for a thread, before any session of it is looked up,
+    /// so one made between two engines' sessions is held too.
+    fn record_stop(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
+        self.stops()
+            .insert((tenant_id.clone(), thread_id.clone()), Instant::now());
     }
 
     fn switched(&self) -> MutexGuard<'_, std::collections::HashSet<ComputerUseSession>> {
@@ -727,7 +741,7 @@ impl ComputerUse {
             if session.retired.load(std::sync::atomic::Ordering::SeqCst) {
                 self.retire(&old_key, &session);
             } else {
-                self.live.ended(&old_key);
+                self.live.ended(&old_key, session.id);
                 if let Some(cursor_file) = &session.cursor_file {
                     self.cursor_leftovers.remove_soon(&cursor_file.path());
                 }
@@ -891,8 +905,8 @@ impl ComputerUse {
         let label = describe(tool, &arguments, target.element_for(&arguments));
         let mut watch = None;
         if watching {
-            self.live.activity_start(key, tool, &label);
-            pointer_before(&self.live, key, &target, tool, &arguments);
+            self.live.activity_start(key, session.id, tool, &label);
+            pointer_before(&self.live, key, session.id, &target, tool, &arguments);
             let by_element = arguments
                 .get("element_index")
                 .is_some_and(|index| !matches!(index, Value::String(text) if text.is_empty()));
@@ -904,6 +918,7 @@ impl ComputerUse {
                 watch = CursorWatch::start(
                     Arc::clone(&self.live),
                     key.clone(),
+                    session.id,
                     &target,
                     kind,
                     cursor_file,
@@ -982,7 +997,7 @@ impl ComputerUse {
                 ComputerUseOutcome::Refused(code) => (code.viewer_status(), false),
             };
             self.live
-                .activity_end(key, tool, &label, status, ok, outcome.code());
+                .activity_end(key, session.id, tool, &label, status, ok, outcome.code());
         }
         outcome
     }
@@ -1080,7 +1095,7 @@ impl ComputerUse {
         {
             let target = flags.target.clone();
             drop(flags);
-            self.learn_window(key, &target, png);
+            self.learn_window(key, session, &target, png);
             flags = session.flags();
         }
         let mut frame_seq = None;
@@ -1130,16 +1145,20 @@ impl ComputerUse {
     }
 
     /// Which on-screen window the state belongs to; tell the viewer.
-    fn learn_window(&self, key: &ComputerUseSession, target: &TargetState, png: Option<Vec<u8>>) {
+    fn learn_window(
+        &self,
+        key: &ComputerUseSession,
+        session: &Session,
+        target: &TargetState,
+        png: Option<Vec<u8>>,
+    ) {
         let Some(pid) = target.pid else {
             return;
         };
         let Some(window) = find_window(pid, Some(target.title.as_str())) else {
             return;
         };
-        if let Some(session) = self.existing(key) {
-            session.flags().target.window_id = Some(window.window_id);
-        }
+        session.flags().target.window_id = Some(window.window_id);
         let title = if target.title.is_empty() {
             window.title.as_str()
         } else {
@@ -1147,6 +1166,7 @@ impl ComputerUse {
         };
         self.live.set_target(
             key,
+            session.id,
             WindowTarget {
                 pid,
                 window_id: window.window_id,
@@ -1168,7 +1188,7 @@ impl ComputerUse {
         self.live.hand_back(&desk(key));
         let session = {
             let sessions = self.sessions();
-            self.stops().insert(key.clone(), Instant::now());
+            self.record_stop(&key.tenant_id, &key.thread_id);
             sessions.get(key).cloned()
         };
         match session {
@@ -1181,16 +1201,12 @@ impl ComputerUse {
     pub async fn stop_thread(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
         let stopped: Vec<(ComputerUseSession, Arc<Session>)> = {
             let sessions = self.sessions();
-            let matching: Vec<(ComputerUseSession, Arc<Session>)> = sessions
+            self.record_stop(tenant_id, thread_id);
+            sessions
                 .iter()
                 .filter(|(key, _)| &key.tenant_id == tenant_id && &key.thread_id == thread_id)
                 .map(|(key, session)| (key.clone(), Arc::clone(session)))
-                .collect();
-            let mut stops = self.stops();
-            for (key, _) in &matching {
-                stops.insert(key.clone(), Instant::now());
-            }
-            matching
+                .collect()
         };
         for (key, session) in stopped {
             self.stop_session(&key, &session).await;
@@ -1313,14 +1329,15 @@ impl ComputerUse {
     pub(crate) fn viewer_state(&self, desk: &Desk, viewer: Option<&str>) -> Value {
         // Read the sessions before the live view takes its own lock, so the
         // two locks are never held in opposite orders.
-        let stopped: std::collections::HashSet<ComputerUseSession> = {
+        let stopped: std::collections::HashSet<(TenantId, ThreadId)> = {
             let mut stops = self.stops();
             let hold = self.config.stop_hold;
             stops.retain(|_, at| at.elapsed() < hold);
             stops.keys().cloned().collect()
         };
-        self.live
-            .snapshot(desk, viewer, |key| stopped.contains(key))
+        self.live.snapshot(desk, viewer, |key| {
+            stopped.contains(&(key.tenant_id.clone(), key.thread_id.clone()))
+        })
     }
 
     /// The newest picture of one window `key`'s session used, after
@@ -1358,7 +1375,7 @@ impl ComputerUse {
             session
                 .retired
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            self.live.ended(&key);
+            self.live.ended(&key, session.id);
             session.stop.send_modify(|epoch| *epoch += 1);
             if let Some(server) = session.server.lock().await.take() {
                 server.shutdown().await;

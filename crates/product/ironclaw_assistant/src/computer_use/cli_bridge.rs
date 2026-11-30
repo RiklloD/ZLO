@@ -30,42 +30,44 @@ pub fn register_computer_use_bridge_tools<S: ComputerUseSessions + 'static>(
     bridge: &CliBridge,
     sessions: Arc<S>,
 ) {
-    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools {
-        sessions,
-        listed: std::sync::Mutex::new(std::collections::HashMap::new()),
-    }));
+    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools { sessions }));
 }
 
 struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
-    /// The engine each thread's CLI was last shown tools of. A call goes to
-    /// that engine, so one approved in the CLI before an engine switch is
-    /// refused (`engine_changed`) instead of running on the new engine.
-    listed: std::sync::Mutex<std::collections::HashMap<ThreadId, Option<String>>>,
 }
 
-/// Threads remembered at most; the oldest entries go first.
-const LISTED_THREADS: usize = 1024;
+/// Threads remembered at most; the least recently listed goes first.
+const LISTED_THREADS: usize = 4096;
+
+/// The engine each thread's CLI was last shown tools of (and when). A call
+/// goes to that engine, so one approved in the CLI before an engine switch
+/// is refused (`engine_changed`) instead of running on the new engine. One
+/// store for the process: a provider registered again (a second product
+/// surface) keeps the bindings.
+fn listed_engines()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<ThreadId, (Option<String>, u64)>> {
+    static LISTED: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<ThreadId, (Option<String>, u64)>>,
+    > = std::sync::OnceLock::new();
+    LISTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Rising listing numbers, to evict the least recently listed thread.
+static LISTING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
-    /// The engine's tool behind an MCP name, when it is one of ours: its
-    /// name and the engine offering it now (the CLI's approval hook runs at
-    /// call time, so the call goes to the engine it was approved for).
-    fn listed_engines(
-        &self,
-    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<ThreadId, Option<String>>> {
-        self.listed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn engine_tool(&self, name: &str) -> Option<(String, Option<String>)> {
+    /// The engine's tool name behind an MCP name, when it is one of ours.
+    fn engine_tool(&self, name: &str) -> Option<String> {
         let tool = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX)?;
         self.sessions
             .tools()
             .iter()
-            .find(|spec| spec.name == tool)
-            .map(|spec| (spec.name.clone(), spec.engine.clone()))
+            .any(|spec| spec.name == tool)
+            .then(|| tool.to_string())
     }
 }
 
@@ -79,6 +81,22 @@ fn thread_scope(thread: &ThreadRecord) -> ResourceScope {
         thread_id: Some(thread.thread_id.clone()),
         invocation_id: InvocationId::new(),
     }
+}
+
+/// The `tools/list` entries of a catalog snapshot.
+fn tool_entries(
+    snapshot: &[ironclaw_product_contracts::computer_use::ComputerUseToolSpec],
+) -> Vec<Value> {
+    snapshot
+        .iter()
+        .map(|spec| {
+            json!({
+                "name": format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", spec.name),
+                "description": spec.description,
+                "inputSchema": spec.input_schema,
+            })
+        })
+        .collect()
 }
 
 fn text_result(text: String, is_error: bool) -> Value {
@@ -97,31 +115,29 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         self.sessions.pointer()
     }
 
-    fn listed(&self, thread: &ThreadId) {
-        let engine = self
-            .sessions
-            .tools()
-            .first()
-            .and_then(|spec| spec.engine.clone());
-        let mut listed = self.listed_engines();
-        if listed.len() >= LISTED_THREADS && !listed.contains_key(thread) {
-            listed.clear();
+    /// One snapshot of the engine's catalog: its tools are what this
+    /// thread's CLI is shown, and its engine what the thread is bound to.
+    fn tools_for(&self, thread: &ThreadId) -> Vec<Value> {
+        let snapshot = self.sessions.tools();
+        let engine = snapshot.first().and_then(|spec| spec.engine.clone());
+        let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut listed = listed_engines();
+        if listed.len() >= LISTED_THREADS
+            && !listed.contains_key(thread)
+            && let Some(oldest) = listed
+                .iter()
+                .min_by_key(|(_, (_, at))| *at)
+                .map(|(thread, _)| thread.clone())
+        {
+            listed.remove(&oldest);
         }
-        listed.insert(thread.clone(), engine);
+        listed.insert(thread.clone(), (engine, order));
+        drop(listed);
+        tool_entries(&snapshot)
     }
 
     fn tools(&self) -> Vec<Value> {
-        self.sessions
-            .tools()
-            .iter()
-            .map(|spec| {
-                json!({
-                    "name": format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", spec.name),
-                    "description": spec.description,
-                    "inputSchema": spec.input_schema,
-                })
-            })
-            .collect()
+        tool_entries(&self.sessions.tools())
     }
 
     fn handles(&self, name: &str) -> bool {
@@ -129,16 +145,18 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     }
 
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {
-        let Some((tool, offered)) = self.engine_tool(name) else {
+        let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
         // The engine this thread's CLI was shown (and approved the call
-        // for); the one offering the tool now only when none was recorded.
-        let engine = self
-            .listed_engines()
-            .get(&thread.thread_id)
-            .cloned()
-            .unwrap_or(offered);
+        // for). A call with no listing on record is refused: it cannot be
+        // tied to an engine.
+        let Some((engine, _)) = listed_engines().get(&thread.thread_id).cloned() else {
+            return text_result(
+                json!({"ok": false, "code": "engine_changed", "error": "This computer-use call cannot be tied to the engine your tools came from. Read the app's state again with the computer_use tools you are offered now."}).to_string(),
+                true,
+            );
+        };
         if !arguments.is_object() {
             return text_result("computer-use arguments must be an object".into(), true);
         }
