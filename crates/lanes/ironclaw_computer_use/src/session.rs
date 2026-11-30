@@ -443,7 +443,7 @@ impl ComputerUse {
         Self::from_source(
             config,
             EnginePlatform::current(),
-            EngineSource::BuiltIn(engine),
+            EngineSource::BuiltIn(Box::new(engine)),
         )
     }
 
@@ -475,7 +475,7 @@ impl ComputerUse {
             },
             EngineSource::BuiltIn(engine) => Attachment {
                 source: AttachmentSource::BuiltIn,
-                engine: Some(Arc::new(engine)),
+                engine: Some(Arc::new(*engine)),
             },
             EngineSource::Plugin => Attachment {
                 source: AttachmentSource::Plugin,

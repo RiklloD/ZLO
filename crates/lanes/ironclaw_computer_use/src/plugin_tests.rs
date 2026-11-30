@@ -187,7 +187,7 @@ async fn install_attaches_the_engine_at_once_without_a_restart() {
 
     let generation = current(home.path()).unwrap();
     assert!(generation.starts_with("alpha-r1-"), "{generation}");
-    assert_eq!(engines(home.path()), [generation.clone()]);
+    assert_eq!(engines(home.path()), std::slice::from_ref(&generation));
     let root = home
         .path()
         .join(PLUGIN_DIR)

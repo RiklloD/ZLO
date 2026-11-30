@@ -62,11 +62,13 @@ fn fake_speaking(dialect: &str, tune: impl FnOnce(&mut ComputerUseConfig)) -> Fa
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("calls.log");
     let engine = fake_engine(dir.path(), "fake", dialect, &log);
-    let mut config = ComputerUseConfig::default();
-    config.stop_hold = Duration::from_millis(300);
-    config.call_timeout = Duration::from_secs(5);
-    config.zlo_home = Some(dir.path().to_path_buf());
-    config.trace_path = Some(dir.path().join("trace.jsonl"));
+    let mut config = ComputerUseConfig {
+        stop_hold: Duration::from_millis(300),
+        call_timeout: Duration::from_secs(5),
+        zlo_home: Some(dir.path().to_path_buf()),
+        trace_path: Some(dir.path().join("trace.jsonl")),
+        ..ComputerUseConfig::default()
+    };
     tune(&mut config);
     Fake {
         _dir: dir,

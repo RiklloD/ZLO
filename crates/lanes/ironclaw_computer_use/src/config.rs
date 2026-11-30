@@ -138,7 +138,7 @@ pub(crate) enum EngineSource {
     TurnedOff,
     /// Bundled into the app or named by `COMPUTER_USE_ENGINE_DIR`: attached
     /// for the backend's life, never installed or removed by the plugin.
-    BuiltIn(Engine),
+    BuiltIn(Box<Engine>),
     /// The Computer Use plugin's engine under the ZLO home, if one is
     /// installed (read separately, since it can change while running).
     Plugin,
@@ -191,11 +191,11 @@ pub(crate) fn engine_source(
         })?;
         let engine = Engine::load(&dir, None, platform)
             .map_err(|error| invalid(format!("COMPUTER_USE_ENGINE_DIR: {error}")))?;
-        return Ok(EngineSource::BuiltIn(engine));
+        return Ok(EngineSource::BuiltIn(Box::new(engine)));
     }
     if let (Some(dir), Some(platform)) = (bundled, platform) {
         match Engine::load(&dir, None, platform) {
-            Ok(engine) => return Ok(EngineSource::BuiltIn(engine)),
+            Ok(engine) => return Ok(EngineSource::BuiltIn(Box::new(engine))),
             // A broken bundle is a build mistake; the plugin still works.
             Err(error) => tracing::error!(%error, "the bundled computer-use engine is unusable"),
         }
