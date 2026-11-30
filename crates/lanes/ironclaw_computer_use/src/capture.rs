@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -214,7 +215,7 @@ impl Capture {
         if live.lease(&desk).0 {
             return Err(Refusal::HumanHasControl);
         }
-        let producer = self.producer(live, window, width)?;
+        let producer = self.producer(live, window.clone(), width)?;
         producer.read(fps.clamp(0.2, MAX_FPS));
         let mut rx = producer.latest.subscribe();
         let newer = |shot: &Option<Arc<Shot>>| {
@@ -234,6 +235,10 @@ impl Capture {
         let (held, epoch) = live.lease(&desk);
         if held {
             return Err(Refusal::HumanHasControl);
+        }
+        // Nor once the session that used the window was replaced.
+        if !still_watched(live, &window) {
+            return Err(Refusal::Ended);
         }
         match shot {
             Some(shot) if shot.epoch == epoch && newer(&Some(Arc::clone(&shot))) => Ok(Some(shot)),
@@ -284,6 +289,17 @@ impl Capture {
     }
 }
 
+/// Picture numbers, rising across every producer of the process: a viewer
+/// carrying `after_seq` from an earlier stream never waits past a new one.
+static NEXT_SHOT: AtomicU64 = AtomicU64::new(1);
+
+/// `window` is still watchable and still its session's (the same engine
+/// session, not a later one on the same window).
+fn still_watched(live: &Live, window: &WatchedWindow) -> bool {
+    live.watched(&window.session, window.window_id)
+        .is_some_and(|now| now.owner == window.owner)
+}
+
 async fn produce(
     capture: Arc<Capture>,
     live: Arc<Live>,
@@ -292,14 +308,13 @@ async fn produce(
 ) {
     let (window, width) = &key;
     let desk = desk(&window.session);
-    let mut seq = 0;
     loop {
         if lock(&producer.last_read).elapsed() > PRODUCER_IDLE {
             break;
         }
         let started = Instant::now();
         let fps = *lock(&producer.fps);
-        if live.watched(&window.session, window.window_id).is_none() {
+        if !still_watched(&live, window) {
             *lock(&producer.refusal) = Some(Refusal::Ended);
             break;
         }
@@ -323,9 +338,8 @@ async fn produce(
                             .as_ref()
                             .is_none_or(|last| last.jpeg != jpeg);
                         if changed {
-                            seq += 1;
                             producer.latest.send_replace(Some(Arc::new(Shot {
-                                seq,
+                                seq: NEXT_SHOT.fetch_add(1, Ordering::SeqCst),
                                 jpeg,
                                 width: w,
                                 height: h,
@@ -579,6 +593,7 @@ mod tests {
             live.remember_snapshot(&alice, 3, window_id, picture.into_inner());
             let watched = WatchedWindow {
                 session: alice.clone(),
+                owner: 3,
                 pid: 0,
                 window_id,
             };
@@ -590,10 +605,72 @@ mod tests {
         }
         let other = WatchedWindow {
             session: bob,
+            owner: 3,
             pid: 0,
             window_id,
         };
         assert!(capture_window(&capture, &live, &other, 640).await.is_none());
+    }
+
+    /// A window's stream belongs to the engine session that used it: once
+    /// a later session of the thread uses the same window, the old stream
+    /// ends, and the new one's pictures number past the old ones (a viewer
+    /// carrying the old `after_seq` still sees them).
+    #[tokio::test]
+    async fn a_replaced_sessions_window_stream_ends_and_the_next_numbers_past_it() {
+        use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+        use ironclaw_product_contracts::computer_use::ComputerUseSession;
+        let alice = ComputerUseSession {
+            tenant_id: TenantId::new("t").unwrap(),
+            user_id: UserId::new("alice").unwrap(),
+            thread_id: ThreadId::new("th").unwrap(),
+        };
+        let live = Arc::new(Live::new(true));
+        let capture = Arc::new(Capture::new(None));
+        let window_id = crate::live::agent_view_window(9);
+        let picture = |shade: u8| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([shade; 3])))
+                .write_to(&mut bytes, ImageFormat::Png)
+                .unwrap();
+            bytes.into_inner()
+        };
+        let use_window = |owner: u64, shade: u8| {
+            live.set_target(
+                &alice,
+                owner,
+                crate::live::WindowTarget {
+                    pid: 0,
+                    window_id,
+                    app: "Engine",
+                    title: "",
+                    bounds: None,
+                    size: None,
+                },
+            );
+            live.remember_snapshot(&alice, owner, window_id, picture(shade));
+        };
+        use_window(3, 10);
+        let old = live.watched(&alice, window_id).unwrap();
+        let first = capture
+            .frame(&live, old.clone(), 640, 5.0, None)
+            .await
+            .unwrap()
+            .expect("the first session's picture");
+
+        use_window(4, 200);
+        assert!(matches!(
+            capture.frame(&live, old, 640, 5.0, None).await,
+            Err(Refusal::Ended)
+        ));
+        let new = live.watched(&alice, window_id).unwrap();
+        let next = capture
+            .frame(&live, new, 640, 5.0, Some(first.seq))
+            .await
+            .unwrap()
+            .expect("the new session's picture");
+        assert!(next.seq > first.seq);
+        assert_ne!(next.jpeg, first.jpeg);
     }
 
     #[tokio::test]

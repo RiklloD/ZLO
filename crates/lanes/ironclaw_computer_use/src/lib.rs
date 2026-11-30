@@ -50,6 +50,7 @@ mod private_dir;
 mod readiness;
 mod session;
 mod stdio;
+mod stops;
 mod target;
 mod trace;
 mod windows;

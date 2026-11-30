@@ -618,10 +618,21 @@ async fn without_an_engine_calls_say_how_to_install_one() {
             .unwrap()
             .contains("Settings")
     );
-    // Nothing to watch: the viewer is off whatever the preview setting.
+    // Nothing to watch: the viewer is off whatever the preview setting,
+    // and there is nothing to take over.
     assert!(ComputerUseConfig::default().live_preview);
     let view = cu.viewer_state(&crate::live::desk(&key("alice")), None);
     assert_eq!(view["enabled"], false, "{view}");
+    let port: &dyn ComputerUseSessions = &cu;
+    let taken = port
+        .control(&key("alice"), ComputerUseControlAction::TakeOver, Some("v"))
+        .await;
+    assert_eq!(taken["ok"], false, "{taken}");
+    assert_eq!(taken["enabled"], false);
+    assert!(
+        !cu.live.lease(&crate::live::desk(&key("alice"))).0,
+        "no lease taken"
+    );
 }
 
 /// A generic engine gets none of Open Computer Use's result handling: its

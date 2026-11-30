@@ -64,6 +64,8 @@ async fn production_runtime_wires_enabled_hooks_through_unified_runtime() {
         runtime.readiness().state,
         RebornReadinessState::ProductionValidated
     );
+    // A backend serving many people never drives the host's desktop.
+    assert!(runtime.computer_use.turned_off());
     runtime.shutdown().await.expect("runtime shutdown");
 }
 

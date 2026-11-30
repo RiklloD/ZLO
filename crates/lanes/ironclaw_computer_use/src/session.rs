@@ -15,6 +15,8 @@ use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_RESULT_FRAME, ComputerUseEngineBinding, ComputerUseSession, ComputerUseToolSpec,
 };
 use serde::Serialize;
+
+use crate::stops::StopKey;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
@@ -233,24 +235,6 @@ const STATE_UNCHANGED: &str = "(no accessibility tree changes since your last ge
 
 /// Screenshots a model keeps in context, newest first (Hermes keeps 3).
 pub(crate) const MODEL_FRAMES: usize = 3;
-
-/// What a Stop holds: one person's session of a thread (their Stop button),
-/// or the whole thread (its run was stopped).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum StopKey {
-    Session(ComputerUseSession),
-    Thread(TenantId, ThreadId),
-}
-
-impl StopKey {
-    /// The two Stops that hold `key`.
-    fn holding(key: &ComputerUseSession) -> [StopKey; 2] {
-        [
-            StopKey::Session(key.clone()),
-            StopKey::Thread(key.tenant_id.clone(), key.thread_id.clone()),
-        ]
-    }
-}
 
 /// Session ids rise, so the live view can tell a newer session from an
 /// older one's late write.
@@ -1339,28 +1323,35 @@ impl ComputerUse {
                 continue;
             }
             // Subscribed before taking the process: a Stop made while this
-            // holds it (and so could not end it) is seen below.
+            // holds it (and so could not end it) is seen once it lets go.
             let stop = session.stop.subscribe();
+            let mut held = false;
             if let Ok(mut slot) = session.server.try_lock()
                 && let Some(server) = slot.as_mut()
                 && server.alive()
             {
+                held = true;
                 let sent = tokio::time::timeout(
                     TURN_ENDED_TIMEOUT,
                     server.notify("notifications/turn-ended"),
                 )
                 .await;
-                let failed = !matches!(sent, Ok(Ok(())));
-                if failed {
+                if !matches!(sent, Ok(Ok(()))) {
                     tracing::debug!(?sent, "computer-use turn-ended notification failed");
-                }
-                let stop_unseen = stop.has_changed().unwrap_or(true); // silent-ok: the session's sender only goes with the session
-                if failed || stop_unseen {
                     if let Some(server) = slot.take() {
                         server.shutdown().await;
                     }
                     session.flags().process_running = false;
                 }
+            }
+            // Checked after the process went back: a Stop before this point
+            // is seen here, one after it finds the process free.
+            let stop_unseen = stop.has_changed().unwrap_or(true); // silent-ok: the session's sender only goes with the session
+            if held && stop_unseen {
+                if let Some(server) = session.server.lock().await.take() {
+                    server.shutdown().await;
+                }
+                session.flags().process_running = false;
             }
         }
     }

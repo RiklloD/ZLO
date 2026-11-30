@@ -265,6 +265,9 @@ pub(crate) struct WindowTarget<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WatchedWindow {
     pub session: ComputerUseSession,
+    /// The engine session that used the window: a later session of the
+    /// thread on the same window is another stream.
+    pub owner: u64,
     pub pid: i64,
     pub window_id: u32,
 }
@@ -632,6 +635,7 @@ impl Live {
         let app = session.apps.iter().find(|a| a.window_id == window_id)?;
         Some(WatchedWindow {
             session: key.clone(),
+            owner: session.owner,
             pid: app.pid,
             window_id,
         })

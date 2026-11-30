@@ -130,10 +130,13 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// One snapshot of the engine's catalog: its tools are what this CLI
     /// session is shown, and its engine build what the session is bound to.
     fn tools_for(&self, grant: &SessionGrant) -> Vec<Value> {
-        let snapshot = self.sessions.tools();
-        let engine = snapshot.first().and_then(ComputerUseToolSpec::binding);
         let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        // The catalog is read and the session's binding decided under one
+        // lock, so two listings racing an engine switch can never show one
+        // build's tools while pinning another.
         let mut listed = listed_engines();
+        let snapshot = self.sessions.tools();
+        let current = snapshot.first().and_then(ComputerUseToolSpec::binding);
         if listed.len() >= LISTED_SESSIONS
             && !listed.contains_key(grant)
             && let Some(oldest) = listed
@@ -143,17 +146,22 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         {
             listed.remove(&oldest);
         }
-        // Pinned for the session's life: the first engine build it was
-        // shown stays its binding, so a listing made while one of its calls
-        // waits for approval never moves that call to another build (a
+        // Decided once for the session's life (an empty first listing
+        // included): a listing made while one of its calls waits for
+        // approval never moves that call to another build, and the
+        // session is only ever shown tools of the build it is bound to (a
         // later run is shown the new one).
-        let entry = listed.entry(grant.clone()).or_insert((None, order));
+        let entry = listed
+            .entry(grant.clone())
+            .or_insert_with(|| (current.clone(), order));
         entry.1 = order;
-        if entry.0.is_none() {
-            entry.0 = engine;
-        }
+        let shown = entry.0.is_some() && entry.0 == current;
         drop(listed);
-        tool_entries(&snapshot)
+        if shown {
+            tool_entries(&snapshot)
+        } else {
+            Vec::new()
+        }
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -468,7 +476,24 @@ mod tests {
         );
         // A listing later in the same run (while that call could still wait
         // for approval) never moves the run to the new engine.
-        send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+        let relisted = send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
+        let offered = |list: &Value| {
+            list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|tool| {
+                    tool["name"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX))
+                })
+                .count()
+        };
+        assert_eq!(
+            offered(&relisted),
+            0,
+            "never shown another build's tools: {relisted}"
+        );
         send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
         .await;
@@ -565,6 +590,19 @@ mod tests {
         .await
         .unwrap();
         sessions.tools.lock().unwrap().push(spec("get_app_state"));
+        let relisted = serve_mcp(
+            &bridge,
+            &engine,
+            true,
+            Some(&bare),
+            json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list"})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(offered(&relisted), 0, "decided empty for this run");
         let refused = serve_mcp(
             &bridge,
             &engine,

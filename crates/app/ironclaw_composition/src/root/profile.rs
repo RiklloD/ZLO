@@ -73,6 +73,12 @@ impl RebornCompositionProfile {
         self.deployment().workspace_scoped_per_caller()
     }
 
+    /// One person's own machine (the desktop app's backend): the only shape
+    /// whose computer use may drive the host's desktop.
+    pub fn drives_the_local_desktop(self) -> bool {
+        matches!(self, Self::Standalone | Self::StandaloneUnrestricted)
+    }
+
     pub fn to_event_store_profile(self) -> ironclaw_event_store::RebornProfile {
         self.deployment().event_store_profile()
     }

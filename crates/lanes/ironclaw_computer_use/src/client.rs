@@ -163,14 +163,21 @@ impl ComputerUseSessions for ComputerUse {
         action: ComputerUseControlAction,
         viewer: Option<&str>,
     ) -> Value {
+        // Nothing to take over with no engine attached: a lease taken now
+        // would only pause the next engine's first action. Stop and hand
+        // back stay available (they only ever release).
+        let enabled = self.attached().is_some();
         let status = match action {
             ComputerUseControlAction::Stop => self.stop(session).await,
+            ComputerUseControlAction::TakeOver if !enabled => {
+                return json!({"ok": false, "enabled": false, "session": self.status(session)});
+            }
             ComputerUseControlAction::TakeOver => {
                 self.take_over_as(session, viewer.unwrap_or("route"))
             }
             ComputerUseControlAction::HandBack => self.hand_back(session),
         };
-        json!({"ok": true, "enabled": true, "session": status})
+        json!({"ok": true, "enabled": enabled, "session": status})
     }
 
     async fn thread_stopped(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
