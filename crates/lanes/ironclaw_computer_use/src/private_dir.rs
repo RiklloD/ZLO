@@ -22,8 +22,6 @@ pub(crate) const CAPTURE_DIR: [&str; 3] = ["cache", "computer-use", "captures"];
 /// Where cursor observation files live, relative to `ZLO_HOME`.
 pub(crate) const CURSOR_DIR: [&str; 3] = ["cache", "computer-use", "cursor"];
 
-// Off Unix the private directories are refused before any check runs.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum PrivateDirError {
     #[error("directory unavailable: {0}")]
@@ -59,7 +57,6 @@ pub(crate) struct PrivateDir {
     #[cfg(unix)]
     fd: rustix::fd::OwnedFd,
     path: PathBuf,
-    #[cfg_attr(not(unix), allow(dead_code))]
     owner_uid: u32,
 }
 
