@@ -77,7 +77,7 @@ impl TestModuleHarness {
             thread_scope: &self.thread_scope,
             actor_user_id: &self.actor_user_id,
             hook_catalog: &self.hook_catalog,
-            memory: None,
+            runtime: None,
         }
     }
 

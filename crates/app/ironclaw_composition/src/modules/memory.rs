@@ -23,19 +23,17 @@ impl RuntimeModule for MemoryModule {
         ctx: &SurfaceDecorationContext<'_>,
         surface: Arc<dyn ProductSurface>,
     ) -> Result<Arc<dyn ProductSurface>, RebornBuildError> {
-        // A context without memory inputs (a module harness) serves the
-        // inner surface unchanged.
-        let Some(memory) = ctx.memory.as_ref() else {
+        let Some(runtime) = ctx.runtime else {
             return Ok(surface);
         };
-        let parts = memory.parts.clone();
+        let parts = runtime.memory_page.clone();
         Ok(ironclaw_assistant::memory_page::wrap(
             surface,
             parts.documents,
             parts.supermemory,
-            memory.profiles.clone(),
-            Arc::clone(&memory.secrets),
-            memory.cli_bridge,
+            runtime.orchestrator.clone(),
+            crate::RuntimeOperatorSecretValueStore::shared(runtime.secret_store()),
+            runtime.cli_bridge.as_deref(),
         ))
     }
 }
@@ -53,7 +51,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_memory_inputs_the_surface_passes_through() {
+    async fn without_a_runtime_the_surface_passes_through() {
         let harness = TestModuleHarness::new();
         assert_eq!(
             harness.decorated_trail(&MemoryModule).await,

@@ -12,6 +12,8 @@ use ironclaw_product_contracts::surface::ProductSurface;
 use crate::RebornBuildError;
 use crate::runtime::RebornRuntimeError;
 
+mod computer_use;
+mod config_sync;
 #[cfg_attr(
     not(test),
     expect(
@@ -20,23 +22,27 @@ use crate::runtime::RebornRuntimeError;
     )
 )]
 mod context;
+mod extensions_ui;
 mod hooks;
 mod memory;
 mod skills;
 #[cfg(test)]
 mod tests;
+mod usage;
 // `cfg(test)`, not `test-support`: the harness has no in-crate non-test caller.
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub(crate) use context::{
-    MemorySurfaceInputs, RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext,
-};
+pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext};
 
 /// The runtime modules this build assembles, in boot order. Vertical modules
 /// join this list as they migrate out of the assembly stages.
 pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
     vec![
+        Box::new(config_sync::ConfigSyncModule),
+        Box::new(computer_use::ComputerUseModule),
+        Box::new(usage::UsageModule),
+        Box::new(extensions_ui::ExtensionsUiModule),
         Box::new(hooks::HooksModule),
         Box::new(skills::SkillsModule),
         Box::new(memory::MemoryModule),

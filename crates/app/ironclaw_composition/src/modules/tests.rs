@@ -256,7 +256,18 @@ async fn dropping_an_unstopped_worker_drops_its_handle() {
 #[test]
 fn production_ships_the_migrated_vertical_modules_in_boot_order() {
     let registry = ModuleRegistry::new(runtime_modules()).expect("built-in modules register");
-    assert_eq!(registry.ids(), vec!["hooks", "skills", "memory"]);
+    assert_eq!(
+        registry.ids(),
+        vec![
+            "config_sync",
+            "computer_use",
+            "usage",
+            "extensions_ui",
+            "hooks",
+            "skills",
+            "memory"
+        ]
+    );
 }
 
 #[tokio::test]

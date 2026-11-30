@@ -40,7 +40,6 @@ use ironclaw_config::RebornBootConfig;
 use ironclaw_extension_manager::ExtensionHostLifecycleProductService;
 use ironclaw_extension_manager::admin_configuration::AdminConfigurationViewProvider;
 use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
-use ironclaw_extension_manager::plugin_ui_host::ExtensionPluginUiHost;
 use ironclaw_extension_manager::webui_extension_credentials::ProductAuthExtensionCredentialSetup;
 use ironclaw_filesystem::{CompositeRootFilesystem, ScopedFilesystem};
 
@@ -336,8 +335,6 @@ pub(crate) fn build_product_surface_with_channel_connection(
         ),
         None => Arc::new(api) as _,
     };
-    // Configuration sync between this user's computers (operator routes).
-    let surface = crate::config_sync_assembly::wrap(surface, runtime);
     // History search over CLI threads too: indexes their runtime
     // transcripts after each turn and on first search.
     let surface = ironclaw_assistant::orchestration::wrap_history_search(
@@ -355,84 +352,16 @@ pub(crate) fn build_product_surface_with_channel_connection(
             runtime.product_thread_service(),
         );
     }
-    // ... and this host's computer use, so a CLI thread drives the same
-    // engine and session as the API-model agent.
-    if let (Some(bridge), Some(computer_use)) =
-        (runtime.cli_bridge.as_ref(), runtime.computer_use.as_ref())
-    {
-        ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(
-            bridge,
-            Arc::clone(computer_use),
-        );
-    }
-    // This host's computer-use readiness (engine, macOS permissions of this
-    // process), probed whether or not computer use is on.
-    let readiness = Arc::new(ironclaw_computer_use::HostComputerUseReadiness::from_env(
-        runtime
-            .computer_use
-            .as_ref()
-            .map(|computer_use| computer_use.config()),
-    ));
-    // ... and the Computer Use plugin's one-click install into ZLO_HOME.
-    let home = runtime.webui_boot_config().map(|b| b.home().path().into());
-    let active = runtime
-        .computer_use
-        .as_ref()
-        .map(|c| c.config().binary.clone());
-    let downloader = Arc::new(crate::computer_use_plugin::EgressEngineDownloader::for_host());
-    let plugin = ironclaw_computer_use::HostComputerUsePlugin::for_host(home, active, downloader);
-    let surface = ironclaw_assistant::computer_use::wrap_surface(
-        surface,
-        runtime.computer_use.clone(),
-        readiness,
-        Arc::new(plugin),
-    );
-    // Subscription usage windows for the Usage page (polled on demand).
-    let secrets = crate::RuntimeOperatorSecretValueStore::shared(runtime.secret_store());
-    let usage = ironclaw_usage::UsageMonitor::for_host(Arc::clone(&secrets));
-    let surface: Arc<dyn ProductSurface> = Arc::new(
-        ironclaw_assistant::usage::UsageProductSurface::new(surface, Arc::new(usage)),
-    );
-    // Memory page and Hooks page are decorated by the `memory` and `hooks`
-    // runtime modules below.
-    // Plugin UI slots: listed from the live active set, rendered through the
-    // product-origin capability path.
-    let surface: Arc<dyn ProductSurface> =
-        Arc::new(ironclaw_assistant::plugin_ui::PluginUiSurface::new(
-            surface,
-            Arc::new(ExtensionPluginUiHost::new(
-                Arc::clone(&runtime.shared_extension_registry),
-                Arc::clone(&runtime.extension_management),
-                RuntimeProductCapabilityInvoker::from_runtime(runtime),
-            )),
-        ));
-    // Package-declared settings (`[[settings]]`) for active extensions.
-    let settings_source = Arc::new(
-        ironclaw_extension_manager::extension_settings_product_service::ExtensionSettingsProductService::new(
-            Arc::clone(&runtime.shared_extension_registry),
-            Arc::clone(&runtime.extension_settings),
-            runtime.extension_management.clone(),
-        ),
-    );
-    // Runtime modules decorate last, in registry order.
+    // Vertical runtime modules decorate last, in registry order: config
+    // sync, computer use, usage, extensions UI, hooks, skills, memory.
     runtime.modules.apply_surface_decorators(
         &crate::modules::SurfaceDecorationContext {
             thread_scope: &runtime.thread_scope,
             actor_user_id: &runtime.actor_user_id,
             hook_catalog: &runtime.memory_page.hooks,
-            memory: Some(crate::modules::MemorySurfaceInputs {
-                parts: &runtime.memory_page,
-                profiles: runtime.orchestrator.clone(),
-                secrets,
-                cli_bridge: runtime.cli_bridge.as_deref(),
-            }),
+            runtime: Some(runtime),
         },
-        Arc::new(
-            ironclaw_assistant::extension_settings_page::ExtensionSettingsSurface::new(
-                surface,
-                settings_source,
-            ),
-        ),
+        surface,
     )
 }
 
