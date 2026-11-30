@@ -360,7 +360,10 @@ async fn capture_window(
     max_width: u32,
 ) -> Option<(Vec<u8>, u32, u32, Method)> {
     let health = live.health(window_id);
+    // An agent-view window has no real window to capture: only the
+    // engine's own screenshots show it.
     if cfg!(target_os = "macos")
+        && window_id < crate::live::AGENT_VIEW_BASE
         && health
             .failed_until
             .is_none_or(|until| Instant::now() >= until)

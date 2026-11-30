@@ -538,7 +538,14 @@ impl ProductSurface for ComputerUseProductSurface {
             .and_then(|raw| ThreadId::new(raw).ok());
             let tenant = caller.tenant_id.clone();
             let response = self.inner.invoke(caller, request).await?;
-            if let (Some(sessions), Some(thread)) = (&self.sessions, thread) {
+            // A cancel that found the run already over stopped nothing: no
+            // hold for the thread's next run.
+            let already_terminal = response
+                .output
+                .get("already_terminal")
+                .and_then(Value::as_bool)
+                == Some(true);
+            if !already_terminal && let (Some(sessions), Some(thread)) = (&self.sessions, thread) {
                 sessions.thread_stopped(&tenant, &thread).await;
             }
             return Ok(response);

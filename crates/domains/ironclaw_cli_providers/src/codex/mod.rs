@@ -950,15 +950,19 @@ impl Turn {
             }
             return;
         }
-        if plan::answer_question(
-            self.bridge.as_ref(),
-            client,
-            &self.thread_id,
-            &self.run_id,
-            &id,
-            method,
-            params,
-        ) {
+        // Computer use is an approval, not a question for the person: it
+        // skips the question handler (which takes every other elicitation).
+        if !own_computer_use
+            && plan::answer_question(
+                self.bridge.as_ref(),
+                client,
+                &self.thread_id,
+                &self.run_id,
+                &id,
+                method,
+                params,
+            )
+        {
             return;
         }
         let approval = match method {

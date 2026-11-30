@@ -133,6 +133,16 @@ pub(crate) fn open_generation(
     let mut engine = paths.check_package(generation, platform).ok()?; // silent-ok: as above
     engine.generation = Some(generation.to_string());
     engine.lease = Some(lease);
+    let stamped: Vec<_> = engine
+        .tools
+        .iter()
+        .cloned()
+        .map(|mut tool| {
+            tool.generation = Some(generation.to_string());
+            tool
+        })
+        .collect();
+    engine.tools = stamped.into();
     Some(engine)
 }
 

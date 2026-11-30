@@ -625,6 +625,14 @@ async fn a_generic_engine_gets_its_results_as_they_are() {
         cu.status(&alice).app.is_none(),
         "no Open Computer Use header parsing"
     );
+    // Its screenshots are the session's one window in the viewer.
+    let view = cu.viewer_state(&crate::live::desk(&alice), None);
+    let apps = view["sessions"][0]["apps"].as_array().unwrap();
+    assert_eq!(apps.len(), 1, "{view}");
+    let window = u32::try_from(apps[0]["window_id"].as_u64().unwrap()).unwrap();
+    assert!(window >= crate::live::AGENT_VIEW_BASE);
+    assert_eq!(apps[0]["app"], "Test fake");
+    assert!(cu.live.snapshot_png(window).is_some());
     cu.turn_ended(&alice.tenant_id, &alice.thread_id).await;
     let log = std::fs::read_to_string(&fake.log).unwrap();
     assert!(!log.contains("turn-ended"));
@@ -730,6 +738,33 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
         click(&host, &bob_key()).await,
         ComputerUseOutcome::Completed { .. }
     ));
+    // Its tools name the installed build; a call bound to that build runs,
+    // one bound to another build of the same engine (a CLI shown the tools
+    // before an update) is refused.
+    assert!(
+        host.tools()
+            .iter()
+            .all(|tool| tool.generation.as_deref() == Some("second-r1-b"))
+    );
+    let bob = bob_key();
+    let bound = |build: &'static str| {
+        host.call_with_images(
+            &bob,
+            Some(build),
+            "click",
+            json!({"app": "Calculator", "element_index": "0"}),
+            64 * 1024,
+            false,
+        )
+    };
+    assert!(matches!(
+        bound("second@second-r1-b").await,
+        ComputerUseOutcome::Completed { .. }
+    ));
+    assert_eq!(
+        bound("second@second-r0-old").await,
+        ComputerUseOutcome::Refused(RefusalCode::EngineChanged)
+    );
     // An unchanged `current` keeps the very same engine (no needless retire).
     host.tools();
     assert!(Arc::ptr_eq(
@@ -1046,4 +1081,66 @@ async fn a_thread_stop_with_no_session_still_holds() {
         click(cu, &alice).await,
         ComputerUseOutcome::Refused(RefusalCode::Cancelled)
     );
+    assert_eq!(
+        click(cu, &key("bob")).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled),
+        "the thread's own Stop holds everyone on it"
+    );
+}
+
+/// A person's Stop button holds their own session only: someone else on
+/// the same thread id (who may not even see that person's thread) runs on.
+#[tokio::test]
+async fn a_persons_stop_holds_only_their_own_session() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    cu.stop(&alice).await;
+    assert_eq!(
+        click(cu, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
+    );
+    assert!(matches!(
+        click(cu, &bob).await,
+        ComputerUseOutcome::Completed { .. }
+    ));
+}
+
+/// A session retired before (or while) it wrote to the viewer: its late
+/// writes land nowhere, and a newer session of the thread starts afresh.
+#[test]
+fn a_retired_sessions_late_view_writes_land_nowhere() {
+    use crate::live::{Live, WindowTarget, desk};
+    let live = Live::new(true);
+    let alice = key("alice");
+    let target = |window_id| WindowTarget {
+        pid: 7,
+        window_id,
+        app: "Calculator",
+        title: "Calc",
+        bounds: Some((0.0, 0.0, 100.0, 100.0)),
+        size: None,
+    };
+    let apps = |live: &Live| {
+        live.snapshot(&desk(&alice), None, |_| false)["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| session["apps"].as_array().unwrap().len())
+            .collect::<Vec<_>>()
+    };
+    // Ended before it wrote anything: nothing is shown, and its write
+    // still in flight is dropped (window geometry included).
+    live.ended(&alice, 5);
+    live.set_target(&alice, 5, target(11));
+    assert!(apps(&live).is_empty());
+    assert!(live.window_bounds(7, 11).is_none());
+    // A newer session writes as usual.
+    live.set_target(&alice, 6, target(12));
+    assert_eq!(apps(&live), [1]);
+    // Once it ends, its own late write changes nothing either.
+    live.ended(&alice, 6);
+    live.set_target(&alice, 6, target(13));
+    assert_eq!(apps(&live), [1]);
+    assert!(live.window_bounds(7, 13).is_none());
 }

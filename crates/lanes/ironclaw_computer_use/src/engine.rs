@@ -344,6 +344,17 @@ impl Engine {
         &self.guidance
     }
 
+    /// `expected` names this engine: its id, or `<id>@<generation>` for
+    /// this very install.
+    pub(crate) fn answers_to(&self, expected: &str) -> bool {
+        match expected.split_once('@') {
+            Some((id, generation)) => {
+                id == self.id.as_str() && self.generation.as_deref() == Some(generation)
+            }
+            None => expected == self.id.as_str(),
+        }
+    }
+
     pub(crate) fn speaks_open_computer_use(&self) -> bool {
         self.dialect == ResultDialect::OpenComputerUse
     }

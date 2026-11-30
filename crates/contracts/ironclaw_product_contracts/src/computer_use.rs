@@ -58,6 +58,11 @@ pub struct ComputerUseToolSpec {
     /// part of the engine's own catalog).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// The installed build of that engine (a plugin generation), when the
+    /// host knows it: a call bound to it is refused once another build of
+    /// the same engine replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
 }
 
 /// A screenshot as the engine sent it: base64 bytes and their media type.

@@ -210,7 +210,9 @@ fn write_engine_package(root: &std::path::Path) -> HarnessResult<()> {
 }
 
 /// Computer use with an engine attached for good, as a bundled one is.
-fn test_computer_use(root: &std::path::Path) -> HarnessResult<Arc<ironclaw_computer_use::ComputerUse>> {
+fn test_computer_use(
+    root: &std::path::Path,
+) -> HarnessResult<Arc<ironclaw_computer_use::ComputerUse>> {
     let package = root.join("computer-use-engine");
     write_engine_package(&package)?;
     let platform = ironclaw_computer_use::EnginePlatform::current().ok_or("no engine platform")?;

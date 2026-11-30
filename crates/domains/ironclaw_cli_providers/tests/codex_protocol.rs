@@ -509,7 +509,6 @@ while IFS= read -r line; do
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
       ask el-1 zlo_bridge
-      ask el-3 zlo_bridge computer_use_click
       ask el-2 someone-else ;;
     *'"id":"el-2"'*)
       emit item/completed '{"threadId":"cx-1","turnId":"tu-1","item":{"type":"agentMessage","id":"m1","text":"ok","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}'
@@ -572,14 +571,6 @@ async fn a_turn_gets_the_bridge_route_and_only_its_tool_calls_are_allowed() {
             .to_string()
     };
     assert!(answer("el-1").contains(r#""action":"accept""#));
-    // Computer use on ZLO's own route still waits for the person (the shared
-    // approval seam): never accepted just because of the route.
-    assert!(
-        !log.lines().any(|l| l.contains(r#""id":"el-3""#)
-            && !l.contains("method")
-            && l.contains(r#""action":"accept""#)),
-        "{log}"
-    );
     // Another server's ask is not waved through: it stays the person's
     // question (unanswered here, so not accepted).
     assert!(!answer("el-2").contains(r#""action":"accept""#));
@@ -613,4 +604,74 @@ async fn without_a_route_this_turn_an_ironclaw_named_server_is_not_waved_through
         .find(|l| l.contains(r#""id":"el-1""#) && !l.contains("method"))
         .unwrap_or_else(|| panic!("el-1 answered: {log}"));
     assert!(!el1.contains(r#""action":"accept""#), "{el1}");
+}
+
+/// A Codex that asks to run one computer-use call on ZLO's route and ends
+/// its turn once the ask is answered.
+const CODEX_COMPUTER_USE: &str = r#"#!/bin/sh
+LOG=__LOG__
+id_of() { printf '%s' "$1" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+emit() { printf '{"jsonrpc":"2.0","method":"%s","params":%s}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(id_of "$line")
+  case "$line" in
+    *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.172.0"}' ;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
+    *'"method":"turn/start"'*)
+      reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
+      printf '{"jsonrpc":"2.0","id":"cu-1","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"zlo_bridge","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"computer_use_click"},"message":"Allow computer_use_click?","requestedSchema":{"type":"object","properties":{}}}}\n' ;;
+    *'"id":"cu-1"'*)
+      emit item/completed '{"threadId":"cx-1","turnId":"tu-1","item":{"type":"agentMessage","id":"m1","text":"ok","phase":null,"memoryCitation":null,"delivery":null,"questions":null}}'
+      emit turn/completed '{"threadId":"cx-1","turn":{"id":"tu-1","status":"completed","error":null}}' ;;
+  esac
+done
+"#;
+
+/// Computer use over ZLO's route is the owner's to approve, like the shell:
+/// the ask opens a gate, and the owner's approval is what Codex gets back.
+#[tokio::test]
+async fn a_computer_use_call_on_the_route_waits_for_the_owners_approval() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+    let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+    let body = CODEX_COMPUTER_USE.replace(
+        "__LOG__",
+        &dir.path().join("codex.log").display().to_string(),
+    );
+    std::fs::write(dir.path().join("codex"), body).unwrap();
+    let thread = thread(&rt).await;
+    let mut rx = bridge.subscribe();
+    rt.start_turn(&thread, input()).await.unwrap();
+
+    let gate = loop {
+        if let Some(gate) = bridge
+            .snapshot(&thread.thread_id)
+            .and_then(|s| s.gates.first().cloned())
+        {
+            break gate;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(gate.tool_name, "computer_use_click");
+    assert!(
+        !log(dir.path()).contains(r#""id":"cu-1","result""#),
+        "nothing answered before the owner"
+    );
+    assert!(bridge.resolve_gate(
+        &thread.thread_id,
+        &gate.gate_ref,
+        ironclaw_cli_providers::bridge::GateAnswer::Approve
+    ));
+    events_until_end(&mut rx).await;
+    let log = log(dir.path());
+    let answer = log
+        .lines()
+        .find(|l| l.contains(r#""id":"cu-1""#) && !l.contains("method"))
+        .unwrap_or_else(|| panic!("cu-1 answered: {log}"));
+    assert!(answer.contains(r#""action":"accept""#), "{answer}");
 }

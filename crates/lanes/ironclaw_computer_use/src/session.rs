@@ -234,6 +234,24 @@ const STATE_UNCHANGED: &str = "(no accessibility tree changes since your last ge
 /// Screenshots a model keeps in context, newest first (Hermes keeps 3).
 pub(crate) const MODEL_FRAMES: usize = 3;
 
+/// What a Stop holds: one person's session of a thread (their Stop button),
+/// or the whole thread (its run was stopped).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StopKey {
+    Session(ComputerUseSession),
+    Thread(TenantId, ThreadId),
+}
+
+impl StopKey {
+    /// The two Stops that hold `key`.
+    fn holding(key: &ComputerUseSession) -> [StopKey; 2] {
+        [
+            StopKey::Session(key.clone()),
+            StopKey::Thread(key.tenant_id.clone(), key.thread_id.clone()),
+        ]
+    }
+}
+
 /// Session ids rise, so the live view can tell a newer session from an
 /// older one's late write.
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -424,8 +442,8 @@ pub struct ComputerUse {
     /// When Stop was pressed, per thread: the hold belongs to the thread,
     /// not to an engine's session, so a switch never cuts it short. Written
     /// under the sessions lock, with admission and retirement.
-    stops: Mutex<HashMap<(TenantId, ThreadId), Instant>>,
-    live: Arc<Live>,
+    stops: Mutex<HashMap<StopKey, Instant>>,
+    pub(crate) live: Arc<Live>,
     capture: Arc<Capture>,
     /// The validated, descriptor-held cursor directory, if any.
     cursor_dir: Option<Arc<PrivateDir>>,
@@ -687,23 +705,25 @@ impl ComputerUse {
         }
     }
 
-    fn stops(&self) -> MutexGuard<'_, HashMap<(TenantId, ThreadId), Instant>> {
+    fn stops(&self) -> MutexGuard<'_, HashMap<StopKey, Instant>> {
         self.stops.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stop was pressed for `key`'s thread less than the hold time ago.
+    /// A Stop holds `key` (its own, or its whole thread's) and was made
+    /// less than the hold time ago.
     fn stopped(&self, key: &ComputerUseSession) -> bool {
         let mut stops = self.stops();
         let hold = self.config.stop_hold;
         stops.retain(|_, at| at.elapsed() < hold);
-        stops.contains_key(&(key.tenant_id.clone(), key.thread_id.clone()))
+        StopKey::holding(key)
+            .iter()
+            .any(|stop| stops.contains_key(stop))
     }
 
-    /// Record a Stop for a thread, before any session of it is looked up,
-    /// so one made between two engines' sessions is held too.
-    fn record_stop(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
-        self.stops()
-            .insert((tenant_id.clone(), thread_id.clone()), Instant::now());
+    /// Record a Stop before any session is looked up, so one made between
+    /// two engines' sessions is held too.
+    fn record_stop(&self, stop: StopKey) {
+        self.stops().insert(stop, Instant::now());
     }
 
     fn switched(&self) -> MutexGuard<'_, std::collections::HashSet<ComputerUseSession>> {
@@ -866,8 +886,9 @@ impl ComputerUse {
         let Some(engine) = self.attached() else {
             return ComputerUseOutcome::Refused(RefusalCode::NotInstalled);
         };
-        // Approved (or offered) for another engine: never run it on this one.
-        if expected.is_some_and(|expected| expected != engine.id().as_str()) {
+        // Approved (or offered) for another engine, or another build of it
+        // (`<engine>@<generation>`): never run it on this one.
+        if expected.is_some_and(|expected| !engine.answers_to(expected)) {
             return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
         }
         let Some(spec) = engine.tool(tool) else {
@@ -1097,6 +1118,28 @@ impl ComputerUse {
             drop(flags);
             self.learn_window(key, session, &target, png);
             flags = session.flags();
+        } else if !ocu
+            && !session.retired()
+            && let Some(png) = png
+        {
+            // An engine that does not name its windows: its screenshots are
+            // the session's one window in the viewer.
+            drop(flags);
+            let window_id = crate::live::agent_view_window(session.id);
+            self.live.set_target(
+                key,
+                session.id,
+                WindowTarget {
+                    pid: 0,
+                    window_id,
+                    app: session.engine.name(),
+                    title: "",
+                    bounds: None,
+                    size: None,
+                },
+            );
+            self.live.remember_snapshot(window_id, png);
+            flags = session.flags();
         }
         let mut frame_seq = None;
         if let Some((mime_type, data)) = image
@@ -1188,7 +1231,9 @@ impl ComputerUse {
         self.live.hand_back(&desk(key));
         let session = {
             let sessions = self.sessions();
-            self.record_stop(&key.tenant_id, &key.thread_id);
+            // The caller's own session only: one person's Stop never holds
+            // another user's session of the thread.
+            self.record_stop(StopKey::Session(key.clone()));
             sessions.get(key).cloned()
         };
         match session {
@@ -1201,7 +1246,9 @@ impl ComputerUse {
     pub async fn stop_thread(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
         let stopped: Vec<(ComputerUseSession, Arc<Session>)> = {
             let sessions = self.sessions();
-            self.record_stop(tenant_id, thread_id);
+            // The thread's own Stop (its run journal, or a cancel its owner
+            // had accepted): the whole thread holds.
+            self.record_stop(StopKey::Thread(tenant_id.clone(), thread_id.clone()));
             sessions
                 .iter()
                 .filter(|(key, _)| &key.tenant_id == tenant_id && &key.thread_id == thread_id)
@@ -1329,14 +1376,16 @@ impl ComputerUse {
     pub(crate) fn viewer_state(&self, desk: &Desk, viewer: Option<&str>) -> Value {
         // Read the sessions before the live view takes its own lock, so the
         // two locks are never held in opposite orders.
-        let stopped: std::collections::HashSet<(TenantId, ThreadId)> = {
+        let stopped: std::collections::HashSet<StopKey> = {
             let mut stops = self.stops();
             let hold = self.config.stop_hold;
             stops.retain(|_, at| at.elapsed() < hold);
             stops.keys().cloned().collect()
         };
         self.live.snapshot(desk, viewer, |key| {
-            stopped.contains(&(key.tenant_id.clone(), key.thread_id.clone()))
+            StopKey::holding(key)
+                .iter()
+                .any(|stop| stopped.contains(stop))
         })
     }
 

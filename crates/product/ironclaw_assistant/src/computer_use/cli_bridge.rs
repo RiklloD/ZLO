@@ -40,16 +40,19 @@ struct ComputerUseBridgeTools<S> {
 /// Threads remembered at most; the least recently listed goes first.
 const LISTED_THREADS: usize = 4096;
 
-/// The engine each thread's CLI was last shown tools of (and when). A call
-/// goes to that engine, so one approved in the CLI before an engine switch
-/// is refused (`engine_changed`) instead of running on the new engine. One
+/// Each thread's binding: the engine build its CLI was last shown tools of
+/// (`<engine>@<generation>`, or the engine id when it has no generation),
+/// and when.
+type ListedEngines = std::collections::HashMap<ThreadId, (Option<String>, u64)>;
+
+/// The engine build each thread's CLI was last shown tools of. A call goes
+/// to that build, so one approved in the CLI before an engine switch or
+/// update is refused (`engine_changed`) instead of running on another. One
 /// store for the process: a provider registered again (a second product
 /// surface) keeps the bindings.
-fn listed_engines()
--> std::sync::MutexGuard<'static, std::collections::HashMap<ThreadId, (Option<String>, u64)>> {
-    static LISTED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<ThreadId, (Option<String>, u64)>>,
-    > = std::sync::OnceLock::new();
+fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
+    static LISTED: std::sync::OnceLock<std::sync::Mutex<ListedEngines>> =
+        std::sync::OnceLock::new();
     LISTED
         .get_or_init(Default::default)
         .lock()
@@ -119,7 +122,13 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// thread's CLI is shown, and its engine what the thread is bound to.
     fn tools_for(&self, thread: &ThreadId) -> Vec<Value> {
         let snapshot = self.sessions.tools();
-        let engine = snapshot.first().and_then(|spec| spec.engine.clone());
+        let engine = snapshot.first().and_then(|spec| {
+            let engine = spec.engine.as_deref()?;
+            Some(match spec.generation.as_deref() {
+                Some(generation) => format!("{engine}@{generation}"),
+                None => engine.to_string(),
+            })
+        });
         let order = LISTING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut listed = listed_engines();
         if listed.len() >= LISTED_THREADS
@@ -295,6 +304,7 @@ mod tests {
             description: format!("{name} desc"),
             input_schema: json!({"type": "object", "properties": {"app": {"type": "string"}}}),
             engine: Some("eng-a".into()),
+            generation: Some("g1".into()),
         }
     }
 
@@ -389,8 +399,8 @@ mod tests {
             assert_eq!(tool, "get_app_state");
             assert_eq!(
                 engine.as_deref(),
-                Some("eng-a"),
-                "the call goes to the engine that offered the tool"
+                Some("eng-a@g1"),
+                "the call goes to the engine build that offered the tool"
             );
             assert_eq!(input, &json!({"app": "Finder"}));
             assert_eq!(scope.thread_id.as_ref(), Some(&thread));
@@ -418,13 +428,14 @@ mod tests {
         // the lane refuses it rather than running it on the new engine.
         for tool in sessions.tools.lock().unwrap().iter_mut() {
             tool.engine = Some("eng-b".into());
+            tool.generation = Some("g7".into());
         }
         send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
             "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
         .await;
         assert_eq!(
             sessions.calls.lock().unwrap()[2].1.as_deref(),
-            Some("eng-a"),
+            Some("eng-a@g1"),
             "the engine this CLI was shown, not the one attached now"
         );
         // Its next turn lists again and is shown the new engine.
@@ -434,7 +445,21 @@ mod tests {
         .await;
         assert_eq!(
             sessions.calls.lock().unwrap()[3].1.as_deref(),
-            Some("eng-b")
+            Some("eng-b@g7")
+        );
+
+        // An update installs another build of the same engine: the call
+        // still names the build this CLI was shown.
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.generation = Some("g8".into());
+        }
+        send(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
+        .await;
+        assert_eq!(
+            sessions.calls.lock().unwrap()[4].1.as_deref(),
+            Some("eng-b@g7"),
+            "the build this CLI was shown, not the update"
         );
     }
 }

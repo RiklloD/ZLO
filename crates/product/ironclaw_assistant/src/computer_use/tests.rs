@@ -22,6 +22,7 @@ impl FakeSessions {
                 description: "Click".to_string(),
                 input_schema: json!({"type": "object", "required": ["app"]}),
                 engine: Some("eng-a".to_string()),
+                generation: None,
             }],
             calls: Mutex::new(Vec::new()),
         })
@@ -659,7 +660,11 @@ fn observation_for(
 
 /// Accepts every command (a thread its caller owns), else like
 /// [`NotFoundSurface`].
-struct AcceptsCommands;
+/// Accepts every command; a cancel answers whether the run had already
+/// finished.
+struct AcceptsCommands {
+    already_terminal: bool,
+}
 
 #[async_trait]
 impl ProductSurface for AcceptsCommands {
@@ -668,7 +673,9 @@ impl ProductSurface for AcceptsCommands {
         _caller: ProductSurfaceCaller,
         _request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Ok(ProductSurfaceInvokeResponse { output: json!({}) })
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({"already_terminal": self.already_terminal}),
+        })
     }
 
     async fn query(
@@ -706,13 +713,29 @@ async fn an_accepted_chat_stop_stops_the_threads_computer_use() {
     };
     let sessions = FakeSessions::new();
     let surface = wrap_surface(
-        Arc::new(AcceptsCommands),
+        Arc::new(AcceptsCommands {
+            already_terminal: false,
+        }),
         Some(Arc::clone(&sessions)),
         fixed_readiness(true),
         FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
     );
     surface.invoke(caller.clone(), cancel()).await.unwrap();
     assert_eq!(sessions.calls(), ["stopped:thread-cli"]);
+
+    // The run had already finished: the cancel stopped nothing, so the
+    // thread's next run is not held.
+    let late = FakeSessions::new();
+    let surface = wrap_surface(
+        Arc::new(AcceptsCommands {
+            already_terminal: true,
+        }),
+        Some(Arc::clone(&late)),
+        fixed_readiness(true),
+        FakePlugin::new() as Arc<dyn ComputerUsePluginHost>,
+    );
+    surface.invoke(caller.clone(), cancel()).await.unwrap();
+    assert!(late.calls().is_empty(), "a late cancel holds nothing");
 
     let refused = FakeSessions::new();
     let surface = wrap_surface(

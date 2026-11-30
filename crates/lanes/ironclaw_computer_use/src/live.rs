@@ -45,6 +45,16 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Desk = (TenantId, UserId);
 
+/// Window ids from here up are no real window: one per session of an engine
+/// that does not name its windows, shown from that engine's own screenshots.
+pub(crate) const AGENT_VIEW_BASE: u32 = 0xF000_0000;
+
+/// The agent-view window of engine session `session_id`.
+pub(crate) fn agent_view_window(session_id: u64) -> u32 {
+    let low = u32::try_from(session_id % u64::from(u32::MAX - AGENT_VIEW_BASE)).unwrap_or(0); // silent-ok: the remainder is below 0x0FFF_FFFF
+    AGENT_VIEW_BASE + low
+}
+
 pub(crate) fn desk(key: &ComputerUseSession) -> Desk {
     (key.tenant_id.clone(), key.user_id.clone())
 }
@@ -93,6 +103,8 @@ struct ViewSession {
     /// The engine session writing this entry (a rising number): an older
     /// session's late write is ignored, a newer session starts it afresh.
     owner: u64,
+    /// The owner session ended: nothing it writes later lands here.
+    closed: bool,
     apps: Vec<AppWindow>,
     inflight: u32,
     label: String,
@@ -122,7 +134,7 @@ fn owned<'a>(
     let entry = sessions
         .entry(key.clone())
         .or_insert_with(|| ViewSession::new(owner));
-    if entry.owner > owner {
+    if entry.owner > owner || (entry.owner == owner && entry.closed) {
         return None;
     }
     if entry.owner < owner {
@@ -135,6 +147,7 @@ impl ViewSession {
     fn new(owner: u64) -> Self {
         Self {
             owner,
+            closed: false,
             apps: Vec::new(),
             inflight: 0,
             label: String::new(),
@@ -150,6 +163,19 @@ impl ViewSession {
             last_failure: None,
             target: None,
         }
+    }
+
+    /// The closed entry of a session that ended before it showed anything.
+    fn placeholder(owner: u64) -> Self {
+        let mut session = Self::new(owner);
+        session.closed = true;
+        session.ended_at = Some((now_ms(), Instant::now()));
+        session
+    }
+
+    /// Nothing to show: it ended before it did anything.
+    fn blank(&self) -> bool {
+        self.closed && self.apps.is_empty() && self.action.is_empty()
     }
 
     fn touch(&mut self) {
@@ -289,25 +315,24 @@ impl Live {
         target: WindowTarget<'_>,
     ) {
         let mut state = self.state();
-        let geometry = state
-            .geometry
-            .entry((target.pid, target.window_id))
-            .or_default();
-        if target.size.is_some() {
-            geometry.size = target.size;
-        }
-        if target.bounds.is_some_and(|(_, _, w, h)| w > 0.0 && h > 0.0) {
-            geometry.bounds = target.bounds;
-        }
-        if !target.title.is_empty() {
-            geometry.title = target.title.to_string();
-        }
         let State {
             sessions, geometry, ..
         } = &mut *state;
+        // A retired session's late write changes nothing, not even the
+        // window's geometry.
         let Some(session) = owned(sessions, key, owner) else {
             return;
         };
+        let window = geometry.entry((target.pid, target.window_id)).or_default();
+        if target.size.is_some() {
+            window.size = target.size;
+        }
+        if target.bounds.is_some_and(|(_, _, w, h)| w > 0.0 && h > 0.0) {
+            window.bounds = target.bounds;
+        }
+        if !target.title.is_empty() {
+            window.title = target.title.to_string();
+        }
         session.target = Some((target.pid, target.window_id, target.app.to_string()));
         session.touch_app(geometry, target.pid, target.window_id, target.app);
     }
@@ -470,14 +495,24 @@ impl Live {
         session.touch_app(geometry, pid, window_id, &app);
     }
 
-    /// Session `owner` of `key` ended (a newer session's entry is left be).
+    /// Session `owner` of `key` ended, for good: recorded under the view's
+    /// lock even when it never wrote here yet, so a write of it still in
+    /// flight lands nowhere. A newer session's entry is left be.
     pub(crate) fn ended(&self, key: &ComputerUseSession, owner: u64) {
-        if let Some(session) = self.state().sessions.get_mut(key)
-            && session.owner == owner
-        {
-            session.ended_at = Some((now_ms(), Instant::now()));
-            session.inflight = 0;
+        let mut state = self.state();
+        let session = state
+            .sessions
+            .entry(key.clone())
+            .or_insert_with(|| ViewSession::placeholder(owner));
+        if session.owner > owner {
+            return;
         }
+        if session.owner < owner {
+            *session = ViewSession::placeholder(owner);
+        }
+        session.closed = true;
+        session.ended_at.get_or_insert((now_ms(), Instant::now()));
+        session.inflight = 0;
     }
 
     // ── viewers and take over ──
@@ -593,7 +628,9 @@ impl Live {
         let mut sessions: Vec<(i64, Value)> = state
             .sessions
             .iter()
-            .filter(|(key, _)| key.tenant_id == desk.0 && key.user_id == desk.1)
+            .filter(|(key, session)| {
+                key.tenant_id == desk.0 && key.user_id == desk.1 && !session.blank()
+            })
             .map(|(key, session)| {
                 let apps: Vec<Value> = session
                     .apps
