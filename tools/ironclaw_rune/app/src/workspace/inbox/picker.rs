@@ -85,6 +85,7 @@ fn profiles(s: &State) -> Vec<InboxProfile> {
             last_used_at: None,
             folder: None,
             icon_revision: None,
+            section: None,
         }];
     }
     list.clone()
@@ -276,8 +277,9 @@ pub(in crate::workspace) fn can_add_profile(s: &State) -> bool {
 }
 
 /// Pick a folder, then make a profile working in it (named after the
-/// folder) and start a thread there.
-pub(in crate::workspace) fn add_profile(s: &mut State, tx: &mut Tx) {
+/// folder, in `section` when a section tab was open) and start a thread
+/// there.
+pub(in crate::workspace) fn add_profile(s: &mut State, section: Option<String>, tx: &mut Tx) {
     close(s);
     s.workspace.command = None;
     if !can_add_profile(s) {
@@ -287,13 +289,13 @@ pub(in crate::workspace) fn add_profile(s: &mut State, tx: &mut Tx) {
         title: "Add a profile for this folder".into(),
         ..Default::default()
     };
-    tx.open_folder(options, |s: &mut State, result, _| match result {
+    tx.open_folder(options, move |s: &mut State, result, _| match result {
         // The dialog is modal, but the focus can still move while it is
         // open (a peer handover): the folder belongs to This Mac only.
         Ok(Some(_)) if !can_add_profile(s) => {
             add_failed(s, "the focused computer changed".into());
         }
-        Ok(Some(folder)) => create_for_folder(s, &folder),
+        Ok(Some(folder)) => create_for_folder(s, &folder, section.clone()),
         Ok(None) => {}
         Err(e) => {
             tracing::warn!(error = %e, "folder dialog failed");
@@ -341,7 +343,7 @@ pub(in crate::workspace) fn profile_id_for(name: &str, taken: &[String]) -> Stri
         .unwrap_or(base)
 }
 
-fn create_for_folder(s: &mut State, folder: &Path) {
+fn create_for_folder(s: &mut State, folder: &Path, section: Option<String>) {
     let name = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -374,6 +376,7 @@ fn create_for_folder(s: &mut State, folder: &Path) {
     let settings = ProfileSettings {
         display_name: name,
         working_folder: Some(path),
+        section,
         ..Default::default()
     };
     crate::jobs::run(
@@ -422,6 +425,7 @@ fn create_for_folder(s: &mut State, folder: &Path) {
                             last_used_at: saved.last_used_at,
                             folder: Some(saved.effective_folder.clone()),
                             icon_revision: None,
+                            section: saved.settings.section.clone(),
                         });
                     }
                     crate::pages::profiles::remember_saved(s, &saved);
@@ -517,7 +521,7 @@ fn activate(s: &mut State, ix: usize, tx: &mut Tx) {
                 draft::start_in_profile(s, profile.profile_id);
             }
         }
-        None if offers_add(s) && ix == shown(s).len() => add_profile(s, tx),
+        None if offers_add(s) && ix == shown(s).len() => add_profile(s, None, tx),
         None => {}
     }
 }
@@ -850,6 +854,7 @@ mod tests {
             last_used_at: used,
             folder: Some(format!("/work/{id}")),
             icon_revision: None,
+            section: None,
         }
     }
 
@@ -1058,7 +1063,7 @@ mod tests {
         s.rt.backend = Some(gateway.backend());
         let mut pump = Pump::install(&mut s);
 
-        create_for_folder(&mut s, Path::new(folder));
+        create_for_folder(&mut s, Path::new(folder), Some("Work".into()));
         assert!(pump.until(&mut s, std::time::Duration::from_secs(10), |s| {
             s.workspace
                 .draft
@@ -1071,6 +1076,13 @@ mod tests {
             "{:?}",
             gateway.paths()
         );
+        // Added from a section tab, the new profile lands in that section.
+        let bodies = gateway.bodies_to("/profiles/create/fresh");
+        assert_eq!(bodies.len(), 2);
+        for body in bodies {
+            let sent: serde_json::Value = serde_json::from_str(&body).expect("json body");
+            assert_eq!(sent["section"], "Work", "{body}");
+        }
         assert!(
             s.workspace
                 .draft
@@ -1100,7 +1112,7 @@ mod tests {
         s.rt.backend = Some(gateway.backend());
         let mut pump = Pump::install(&mut s);
 
-        create_for_folder(&mut s, Path::new("/tmp/zlo-picker-test/site"));
+        create_for_folder(&mut s, Path::new("/tmp/zlo-picker-test/site"), None);
         assert!(pump.until(&mut s, std::time::Duration::from_secs(10), |s| {
             s.workspace
                 .draft

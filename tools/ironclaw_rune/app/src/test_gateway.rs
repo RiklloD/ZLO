@@ -60,6 +60,8 @@ struct Shared {
     script: Mutex<VecDeque<Answer>>,
     /// Each request's path, in order.
     paths: Mutex<Vec<String>>,
+    /// Each request's path and body, in order.
+    bodies: Mutex<Vec<(String, String)>>,
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
     /// The inbox push stream (`/inbox/events`): `None` answers 404 as a
@@ -129,8 +131,33 @@ impl Gateway {
                             Ok(n) => buf.extend_from_slice(&chunk[..n]),
                         }
                     }
-                    let head = String::from_utf8_lossy(&buf);
+                    let head = String::from_utf8_lossy(&buf).into_owned();
                     let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let body_at = buf
+                        .windows(4)
+                        .position(|w| w == b"\r\n\r\n")
+                        .map_or(buf.len(), |at| at + 4);
+                    let length = head
+                        .lines()
+                        .find_map(|l| {
+                            let (name, value) = l.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let mut body = buf[body_at.min(buf.len())..].to_vec();
+                    while body.len() < length {
+                        match sock.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => body.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    shared
+                        .bodies
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push((path.clone(), String::from_utf8_lossy(&body).into_owned()));
                     shared
                         .paths
                         .lock()
@@ -267,6 +294,18 @@ impl Gateway {
             .iter()
             .filter(|p| p.ends_with(suffix))
             .count()
+    }
+
+    /// The bodies sent to paths ending with `suffix`, in order.
+    pub fn bodies_to(&self, suffix: &str) -> Vec<String> {
+        self.shared
+            .bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|(p, _)| p.ends_with(suffix))
+            .map(|(_, b)| b.clone())
+            .collect()
     }
 
     pub fn paths(&self) -> Vec<String> {

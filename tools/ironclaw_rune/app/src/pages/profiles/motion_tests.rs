@@ -123,3 +123,35 @@ fn the_profiles_pages_draw_nothing_at_rest() {
         assert_at_rest(&mut rt, "Profiles");
     }
 }
+
+/// "Copy from…" beside SOUL.md lists the other profiles with one (never
+/// the open profile), and a pick puts that SOUL.md in the editor.
+#[test]
+fn copy_from_puts_another_profiles_soul_in_the_editor() {
+    let mut rt = runtime_sized(editor, (1280., 2600.));
+    frames(&mut rt, 60);
+    let click = |rt: &mut rune::Runtime<State>, key: &str| {
+        let r = rect(rt, key);
+        let (x, y) = (r[0] + r[2] / 2., r[1] + r[3] / 2.);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frames(rt, 30);
+    };
+    click(&mut rt, "profile-soul-import");
+    assert_eq!(rt.state.pages.profiles.menu, Some(Menu::Soul));
+    assert!(rt.presented("soul-from-work").is_none(), "not its own");
+    let source = rt
+        .state
+        .pages
+        .profiles
+        .items
+        .iter()
+        .find(|p| p.profile_id == "research")
+        .map(|p| p.settings.soul.clone())
+        .expect("research");
+    click(&mut rt, "soul-from-research");
+    let ps = &rt.state.pages.profiles;
+    assert_eq!(ps.menu, None);
+    assert_eq!(ps.soul.text, source);
+}

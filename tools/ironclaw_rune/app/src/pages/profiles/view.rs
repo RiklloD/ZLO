@@ -156,6 +156,61 @@ fn folder_row(s: &State, k: &Kit) -> El {
     keyed_setting_row(p, "row-folder", "Working folder", Some(&shown), control)
 }
 
+/// The Section field: type a name, or press one of the sections other
+/// profiles already use (the ones the typed text starts, all when empty).
+fn section_field(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let ps = &s.pages.profiles;
+    let typed = ps.section.text.trim().to_lowercase();
+    let chips: Vec<El> = ps
+        .known_sections()
+        .into_iter()
+        .filter(|name| {
+            let lower = name.to_lowercase();
+            lower != typed && lower.starts_with(&typed)
+        })
+        .map(|name| {
+            let pick = name.clone();
+            row()
+                .key(format!("profile-section-{}", name.to_lowercase()))
+                .role("button")
+                .label(format!("Use section {name}"))
+                .h(22.0)
+                .px(8.0)
+                .center_y()
+                .radius(6.0)
+                .fill(p.hover)
+                .cursor(Cursor::Pointer)
+                .hover(hover_wash(p))
+                .hover_motion(motion::HOVER, motion::HOVER)
+                .press_scale(motion::PRESS)
+                .on_press(move |s: &mut State| {
+                    s.pages.profiles.section.replace_text(pick.clone());
+                })
+                .child(styled(name, xs(), p.text_muted))
+        })
+        .collect();
+    let input = TextInput::new(&ps.section)
+        .width(Some(CONTROL_WIDTH))
+        .placeholder("None (e.g. Work, School)")
+        .label("Section")
+        .on_edit(|s: &mut State| &mut s.pages.profiles.section)
+        .build(k)
+        .key("profile-section");
+    let mut field = col().w(CONTROL_WIDTH).gap(6.0).child(input);
+    if !chips.is_empty() {
+        field = field.child(
+            row()
+                .key("profile-section-chips")
+                .w_full()
+                .flex_wrap()
+                .gap(4.0)
+                .children(chips),
+        );
+    }
+    field
+}
+
 /// A picker control sized for the right side of a setting row.
 fn picker(s: &State, k: &Kit, layer: &mut Vec<El>, menu: Menu, summary: String) -> El {
     el().w(CONTROL_WIDTH)
@@ -210,6 +265,13 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         field(&ps.name, "Display name", "profile-name", |s| {
             &mut s.pages.profiles.name
         }),
+    ));
+    general.push(keyed_setting_row(
+        p,
+        "row-section",
+        "Section",
+        Some("Groups profiles into tabs in the New thread picker. Type a new name to make one."),
+        section_field(s, k),
     ));
 
     let model = [
@@ -310,6 +372,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 .build(k),
         );
 
+    let soul_import = pickers::soul_import(s, k, layer);
     let can_delete = profile.is_some_and(|p| !p.is_default);
     let busy = ps.saving || ps.deleting;
     let mut footer = row()
@@ -389,7 +452,16 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         )
         .child(rows_card(p, capabilities).key("c-capabilities"))
         .child(
-            group_header(p, "SOUL.md", Some("Who this profile is and how it works.")).key("g-soul"),
+            row()
+                .key("g-soul")
+                .w_full()
+                .items_end()
+                .child(
+                    group_header(p, "SOUL.md", Some("Who this profile is and how it works."))
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .children(soul_import.map(|b| el().pb(8.0).child(b))),
         )
         .child(soul)
         .child(footer)

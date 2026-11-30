@@ -101,5 +101,18 @@ pub fn fixture_editor(s: &mut State) {
     {
         work.settings.soul = soul;
     }
+    // Other profiles' sections: the Section field offers them as chips.
+    for (item, section) in s.pages.profiles.items.iter_mut().zip(["School", "Life"]) {
+        if item.profile_id != "work" {
+            item.settings.section = Some(section.into());
+        }
+    }
     select(s, Some("work".into()));
+}
+
+/// The editor with "Copy from…" open beside SOUL.md, its SOUL.md short so
+/// the menu is in view.
+pub fn fixture_soul_copy(s: &mut State) {
+    s.pages.profiles.soul.replace_text("Be terse.");
+    pickers::toggle_menu(s, Menu::Soul);
 }
