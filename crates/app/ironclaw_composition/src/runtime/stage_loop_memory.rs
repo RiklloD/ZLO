@@ -9,7 +9,7 @@ use super::stage_loop::HookWiring;
 use super::stage_substrate::Stage1SubstrateBundle;
 
 pub(super) struct MemoryWiring {
-    pub(super) consumers: crate::memory_provider_factory::MemoryLifecycleConsumers,
+    pub(super) consumers: ironclaw_loop_host::memory_consumers::MemoryLifecycleConsumers,
     pub(super) guidance: Option<String>,
     pub(super) hook_dispatcher_builder_factory:
         Option<ironclaw_turn_runner::loop_driver_host::HookDispatcherBuilderFactory>,
@@ -38,67 +38,29 @@ pub(super) fn memory_wiring(
     let resolved_memory_provider =
         resolver.resolve_provider(Arc::clone(&services.extension_filesystem) as _, None);
     let memory_lifecycle = services.memory_lifecycle.clone();
-    // Scheduled memory upkeep (#7276 / #7664): the bound provider's
-    // DECLARATION arms it — validated shape, resolved prompt, recommended
-    // cadence — and `[memory].curation_interval_turns` ENABLES it (owner
-    // decision, 2026-08-22: background model spend stays opt-in). Config set
-    // while the bound provider declares nothing is a startup error, not a
-    // degraded mode (`scheduled_after_turn_interval_override` has the why).
-    let interval_override = crate::memory_provider_factory::scheduled_after_turn_interval_override(
-        sub.memory_curation_interval_turns,
+    // Scheduled memory upkeep (#7276 / #7664): whether the bound provider's
+    // declared after-turn op runs, and with which prompt and cadence, is
+    // `ironclaw_assistant`'s decision; composition only binds the submitter.
+    let armed = ironclaw_assistant::memory_scheduled_ops::ArmedAfterTurnOp::resolve(
         &memory_lifecycle,
-        Some(&resolver.resolved_binding()),
+        &services.memory_scheduled_pass_prompts,
+        resolved_memory_provider.is_some(),
+        sub.memory_curation_interval_turns,
+        &resolver.resolved_binding().operator_label(),
     )
     .map_err(|reason| RebornRuntimeError::MalformedConfig { reason })?;
-    // Which hook, at which phase, under which trust class is decided by the
-    // crate that owns the dispatcher, so this is one call into it.
-    let after_turn_hook_wiring = match memory_lifecycle
-        .scheduled_op(ironclaw_extension_contracts::memory::MemoryScheduledTrigger::AfterTurn)
-        .filter(|_| resolved_memory_provider.is_some())
-        // Opt-in: an armed declaration with no configured interval stays
-        // dormant. The declared `interval_turns` is the provider's
-        // RECOMMENDED cadence for the config key, not an activation.
-        .filter(|_| interval_override.is_some())
-    {
-        None => None,
-        Some(declared) => {
-            // The prompt was resolved fail-closed at bundle construction, so
-            // a declared op always has one here; its absence is the
-            // configuration error it would be, not a pass with no instruction.
-            let prompt = services
-                .memory_scheduled_pass_prompts
-                .iter()
-                .find(|(trigger, _)| *trigger == declared.trigger)
-                .map(|(_, prompt)| prompt.clone())
-                .ok_or_else(|| RebornRuntimeError::MalformedConfig {
-                    reason: "the bound memory provider declares an after_turn scheduled op whose \
-                             prompt asset did not resolve"
-                        .to_string(),
-                })?;
-            let declared = declared.clone();
-            Some(Box::new(
-                move |deps: ironclaw_turn_runner::runtime::AfterTurnHookDeps| {
-                    let submitter = Arc::new(ironclaw_assistant::UnboundTurnService::new(
-                        deps.thread_service,
-                        deps.coordinator,
-                        deps.thread_scope.agent_id,
-                        deps.thread_scope.project_id,
-                    ));
-                    // Fail closed: the bound provider declared this work. If
-                    // the hook cannot install, swallowing it would leave a
-                    // deployment that believes memory is being tidied while
-                    // nothing runs; the build carries it out as a startup error.
-                    ironclaw_assistant::memory_scheduled_ops::after_turn_scheduled_op_dispatcher_factory(
-                        submitter,
-                        &declared,
-                        &prompt,
-                        interval_override,
-                    )
-                },
-            )
-                as ironclaw_turn_runner::runtime::AfterTurnHookWiring)
-        }
-    };
+    let after_turn_hook_wiring = armed.map(|armed| {
+        Box::new(
+            move |deps: ironclaw_turn_runner::runtime::AfterTurnHookDeps| {
+                armed.dispatcher_factory(Arc::new(ironclaw_assistant::UnboundTurnService::new(
+                    deps.thread_service,
+                    deps.coordinator,
+                    deps.thread_scope.agent_id,
+                    deps.thread_scope.project_id,
+                )))
+            },
+        ) as ironclaw_turn_runner::runtime::AfterTurnHookWiring
+    });
     // `[embeddings]` on a native binding: backfill chunks with no vector in
     // the current space (low priority, paced) — on demand via
     // `reembed_memory`, and in the background after boot when opted in.
@@ -143,7 +105,7 @@ pub(super) fn memory_wiring(
             },
         ),
     };
-    let consumers = crate::memory_provider_factory::memory_lifecycle_consumers(
+    let consumers = ironclaw_loop_host::memory_consumers::memory_lifecycle_consumers(
         resolved_memory_provider,
         &memory_lifecycle,
     );

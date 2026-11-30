@@ -145,10 +145,9 @@ pub use llm_admin::openai_compat_serve::build_openai_compat_route_mount;
 pub use embeddings::openai_compat_embeddings_port;
 // consumer: `ironclaw_cli` runtime · pinned by: `composition/tests/memory_mem0_swap.rs`
 pub use memory_binding::{memory_binding_diagnostics, resolve_memory_binding_policy};
-// consumer: `ironclaw_cli` runtime, `tests/integration/group_memory` · pinned by: `composition/tests/memory_mem0_swap.rs` (`MemoryLifecycleConsumers` is the fn's return type)
+// consumer: `ironclaw_cli` runtime, `tests/integration/group_memory` · pinned by: `composition/tests/memory_mem0_swap.rs`
 pub use memory_provider_factory::{
-    Mem0ConnectionConfig, MemoryLifecycleConsumers, MemoryProviderDeps, ResolvedMemoryProvider,
-    memory_lifecycle_consumers, resolve_memory_provider,
+    Mem0ConnectionConfig, MemoryProviderDeps, ResolvedMemoryProvider, resolve_memory_provider,
 };
 // consumer: composition's operator LLM-key wiring test · pinned by: `composition/tests/operator_llm_key_store_wiring.rs`
 pub use operator_secret_store::RuntimeOperatorSecretValueStore;

@@ -29,11 +29,14 @@ because nothing was watching.
     persistence for user model preferences.
   - `llm_admin/mod.rs` — the `llm_admin` re-export surface `lib.rs` lifts to
     the crate root.
+  - `embeddings.rs` — the deployment's `[embeddings]` provider, keyed by the
+    operator-stored API key (`LlmKeyStore`, bound late once the secret store
+    exists); composition only adapts it to its consumers.
   - `operator_logs.rs` — the operator log ring (`OperatorLogBuffer`) and its
     `tracing` layer.
   - `operator_service_lifecycle.rs` — OS-service install/start/stop/status.
   - Re-derive this list with `rg --files crates/product/ironclaw_operator/src`.
-    Every entry above except the two `operator_*.rs` files lives under
+    Every entry above except `embeddings.rs` and the two `operator_*.rs` files lives under
     `src/llm_admin/`, so a non-recursive `ls` of `src/` cannot reproduce it.
 - Read the contract this crate implements *against*, never the crate beside
   it: `crates/contracts/ironclaw_product_contracts/CLAUDE.md` —

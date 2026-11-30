@@ -2,6 +2,7 @@
 
 #![deny(clippy::let_underscore_must_use)]
 pub mod config_reload;
+pub mod embeddings;
 pub mod llm_admin;
 pub mod metrics;
 pub mod operator_logs;

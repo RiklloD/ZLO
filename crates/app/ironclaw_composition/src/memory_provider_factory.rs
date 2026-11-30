@@ -19,24 +19,18 @@
 //! by the upstream [`MemoryBindingPolicy`]; this factory never relaxes that —
 //! it only constructs a provider for a binding the policy already permitted.
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use ironclaw_extension_contracts::memory::{
-    MemoryDescriptor, MemoryLifecycleHook, MemoryScheduledTrigger,
-};
+use ironclaw_extension_contracts::memory::{MemoryDescriptor, MemoryScheduledTrigger};
 use ironclaw_extension_registry::ExtensionPackage;
 use ironclaw_filesystem::RootFilesystem;
 use ironclaw_host_runtime::memory_binding::{MemoryBindingPolicy, MemoryProviderBinding};
-use ironclaw_host_runtime::memory_context::ProductionMemoryPromptContextService;
 use ironclaw_host_runtime::memory_native_extension as memory_extension;
 use ironclaw_host_runtime::memory_provider::MemoryServiceResolver;
-use ironclaw_host_runtime::{
-    FirstPartyCapabilityHandler, MemoryBackedUserProfileSource, NativeMemoryToolHandler,
-};
-use ironclaw_loop_contracts::MemoryPromptContextService;
-use ironclaw_loop_host::HostUserProfileSource;
-use ironclaw_memory::{MemoryService, PromptWriteSafetyEventSink};
+use ironclaw_host_runtime::{FirstPartyCapabilityHandler, NativeMemoryToolHandler};
+#[cfg(any(test, feature = "memory-mem0"))]
+use ironclaw_memory::MemoryService;
+use ironclaw_memory::PromptWriteSafetyEventSink;
 #[cfg(all(test, feature = "memory-mem0"))]
 use ironclaw_memory_mem0::MEM0_MEMORY_EXTENSION_ID;
 #[cfg(feature = "memory-mem0")]
@@ -478,121 +472,6 @@ impl FirstPartyCapabilityHandler for Mem0MemoryToolHandler {
     }
 }
 
-/// Adapter implementing the loop-host profile trait over
-/// [`MemoryBackedUserProfileSource`]. Lives here (not in `ironclaw_host_runtime`)
-/// because `ironclaw_loop_host` owns the trait and already depends on
-/// `ironclaw_host_runtime` — composition is the layer that can see both.
-pub(crate) struct MemoryBackedUserProfileSourceAdapter(pub(crate) MemoryBackedUserProfileSource);
-
-#[async_trait::async_trait]
-impl HostUserProfileSource for MemoryBackedUserProfileSourceAdapter {
-    async fn resolve_user_profile(
-        &self,
-        run_context: &ironclaw_loop_contracts::LoopRunContext,
-    ) -> Option<ironclaw_loop_contracts::UserProfileContext> {
-        self.0.resolve_user_profile(run_context).await
-    }
-}
-
-/// The three host consumers of the bound memory provider, derived from the
-/// provider and its DECLARED lifecycle set.
-///
-/// - `memory_context_service` — the prompt-context adapter (itself queries
-///   only the declared retrieval lanes; `None` when no provider is bound).
-/// - `after_turn_memory_writer` — `None` unless `record_interaction` is
-///   declared, so the after-turn seam is skipped entirely.
-/// - `user_profile_source` — `None` unless `profile_read` is declared; the
-///   caller substitutes the empty source.
-///
-/// One derivation, shared by runtime assembly and the integration harness, so
-/// the lifecycle gating cannot fork between production and its tests.
-pub struct MemoryLifecycleConsumers {
-    pub memory_context_service: Option<Arc<dyn MemoryPromptContextService>>,
-    pub after_turn_memory_writer: Option<Arc<dyn MemoryService>>,
-    pub user_profile_source: Option<Arc<dyn HostUserProfileSource>>,
-}
-
-/// Derive the host-side memory consumers from the resolved provider + its
-/// declared lifecycle. An undeclared hook is never wired, so it is never
-/// called (F3/F8).
-pub fn memory_lifecycle_consumers(
-    provider: Option<Arc<dyn MemoryService>>,
-    lifecycle: &MemoryDescriptor,
-) -> MemoryLifecycleConsumers {
-    let memory_context_service = provider.clone().map(|provider| {
-        Arc::new(ProductionMemoryPromptContextService::new(
-            provider,
-            lifecycle.clone(),
-        )) as Arc<dyn MemoryPromptContextService>
-    });
-    let after_turn_memory_writer = provider
-        .clone()
-        .filter(|_| lifecycle.declares(MemoryLifecycleHook::RecordInteraction));
-    let user_profile_source = provider
-        .filter(|_| lifecycle.declares(MemoryLifecycleHook::ProfileRead))
-        .map(|provider| {
-            Arc::new(MemoryBackedUserProfileSourceAdapter(
-                MemoryBackedUserProfileSource::new(provider),
-            )) as Arc<dyn HostUserProfileSource>
-        });
-    MemoryLifecycleConsumers {
-        memory_context_service,
-        after_turn_memory_writer,
-        user_profile_source,
-    }
-}
-
-/// The after-turn cadence a deployment actually runs the bound provider's
-/// declared upkeep at, or an operator-facing reason there is nothing to run.
-///
-/// The DECLARATION decides whether scheduled upkeep happens at all: a provider
-/// that declares an `after_turn` op gets one, a provider that declares none
-/// gets nothing. Config is an override of the cadence, not a switch — `Ok(None)`
-/// here means "no override, use the declared interval", `Ok(Some)` means "the
-/// operator set a different one".
-///
-/// `Err` is the one dishonest combination: an operator configured an interval
-/// while the bound provider schedules nothing. Silently ignoring it would leave
-/// a deployment believing memory is being tidied while nothing ever runs, so
-/// the build fails naming the bound provider.
-///
-/// This replaced the binding-shaped gate (only the host-bundled native
-/// provider was known to serve the standing-document REPLACEMENT a curation
-/// pass performs). The declaration now carries that: a provider only schedules
-/// the upkeep it can actually perform. A provider that declares a pass whose
-/// writes its own backend rejects is a provider lying in its own manifest.
-pub(crate) fn scheduled_after_turn_interval_override(
-    interval_turns: Option<NonZeroU32>,
-    lifecycle: &MemoryDescriptor,
-    binding: Option<&MemoryProviderBinding>,
-) -> Result<Option<NonZeroU32>, String> {
-    if lifecycle
-        .scheduled_op(MemoryScheduledTrigger::AfterTurn)
-        .is_some()
-    {
-        return Ok(interval_turns);
-    }
-    if interval_turns.is_none() {
-        return Ok(None);
-    }
-    let provider = match binding {
-        Some(MemoryProviderBinding::Native) => {
-            "the host-bundled native memory provider".to_string()
-        }
-        Some(MemoryProviderBinding::ThirdParty { extension_id }) => {
-            extension_id.as_str().to_string()
-        }
-        Some(MemoryProviderBinding::Disabled) => "memory is disabled".to_string(),
-        None => "no memory provider is assembled".to_string(),
-    };
-    Err(format!(
-        "[memory].curation_interval_turns is set, but the bound memory provider ({provider}) \
-         declares no after_turn scheduled op, so there is no upkeep to run at that interval. \
-         Bind a memory provider that declares one, or remove \
-         [memory].curation_interval_turns."
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,139 +562,6 @@ mod tests {
             extension_id: ExtensionId::new("acme.honcho").unwrap(),
         };
         assert!(create_provider(&binding, &deps).is_none());
-    }
-
-    struct InertMemoryService;
-    impl MemoryService for InertMemoryService {}
-
-    fn inert_provider() -> Arc<dyn MemoryService> {
-        Arc::new(InertMemoryService)
-    }
-
-    /// F3/F8 regression at the production wiring seam: a lifecycle hook the
-    /// bound provider's manifest does not declare is never WIRED — the
-    /// after-turn writer and profile source exist only when their hooks are
-    /// declared, and no provider wires nothing at all. (The context adapter
-    /// is wired whenever a provider exists; it gates its two retrieval lanes
-    /// internally — covered by the host-runtime caller tests.)
-    #[test]
-    fn lifecycle_consumers_wire_only_declared_hooks() {
-        let unbound = memory_lifecycle_consumers(None, &MemoryDescriptor::default());
-        assert!(unbound.memory_context_service.is_none());
-        assert!(unbound.after_turn_memory_writer.is_none());
-        assert!(unbound.user_profile_source.is_none());
-
-        let empty =
-            memory_lifecycle_consumers(Some(inert_provider()), &MemoryDescriptor::default());
-        assert!(
-            empty.memory_context_service.is_some(),
-            "the context adapter self-gates its lanes"
-        );
-        assert!(empty.after_turn_memory_writer.is_none());
-        assert!(empty.user_profile_source.is_none());
-
-        let full = memory_lifecycle_consumers(
-            Some(inert_provider()),
-            &MemoryDescriptor {
-                lifecycle: ironclaw_extension_contracts::memory::MemoryLifecycleHook::ALL.to_vec(),
-                ..MemoryDescriptor::default()
-            },
-        );
-        assert!(full.memory_context_service.is_some());
-        assert!(full.after_turn_memory_writer.is_some());
-        assert!(full.user_profile_source.is_some());
-    }
-
-    fn interval(value: u32) -> NonZeroU32 {
-        NonZeroU32::new(value).expect("test interval is non-zero")
-    }
-
-    /// A descriptor declaring one after-turn pass, parsed the way a manifest
-    /// carries it so the fixture cannot drift from what the parser accepts.
-    fn descriptor_declaring_an_after_turn_pass() -> MemoryDescriptor {
-        toml::from_str(
-            r#"
-lifecycle = ["read_long_term"]
-
-[[scheduled_ops]]
-trigger = "after_turn"
-interval_turns = 10
-pass = { prompt = "prompts/memory_curation.md", tools = ["ironclaw.memory.read"], max_model_calls = 10 }
-"#,
-        )
-        .expect("the declaration parses")
-    }
-
-    /// The DECLARATION decides whether upkeep runs; config only re-times it.
-    /// A provider that declares an op needs no operator opt-in, and an
-    /// operator who set an interval gets that interval instead of the
-    /// declared one.
-    #[test]
-    fn a_declared_op_runs_at_its_own_cadence_unless_config_overrides_it() {
-        let declaring = descriptor_declaring_an_after_turn_pass();
-        assert_eq!(
-            scheduled_after_turn_interval_override(
-                None,
-                &declaring,
-                Some(&MemoryProviderBinding::Native)
-            ),
-            Ok(None),
-            "no interval configured: the armed declaration stays dormant (opt-in)"
-        );
-        assert_eq!(
-            scheduled_after_turn_interval_override(
-                Some(interval(4)),
-                &declaring,
-                Some(&MemoryProviderBinding::Native)
-            ),
-            Ok(Some(interval(4))),
-            "a configured interval overrides the declared one"
-        );
-    }
-
-    /// Fail closed, loudly. An operator who configured a cadence for upkeep the
-    /// bound provider does not declare gets a startup error naming the provider
-    /// — not a quiet deployment that believes memory is being tidied while
-    /// nothing is scheduled at all.
-    #[test]
-    fn a_configured_interval_without_a_declared_op_fails_the_build() {
-        let silent = MemoryDescriptor::default();
-        let third_party = MemoryProviderBinding::ThirdParty {
-            extension_id: ExtensionId::new("some-provider").expect("valid extension id"),
-        };
-        for (label, binding) in [
-            ("third party", Some(&third_party)),
-            ("disabled", Some(&MemoryProviderBinding::Disabled)),
-            ("no memory runtime", None),
-            ("native", Some(&MemoryProviderBinding::Native)),
-        ] {
-            let error =
-                scheduled_after_turn_interval_override(Some(interval(10)), &silent, binding)
-                    .expect_err(&format!("{label} must not silently accept an interval"));
-            assert!(
-                error.contains("curation_interval_turns"),
-                "{label}: the message must name the setting to change: {error}"
-            );
-        }
-        let named =
-            scheduled_after_turn_interval_override(Some(interval(10)), &silent, Some(&third_party))
-                .expect_err("a provider declaring nothing is rejected");
-        assert!(
-            named.contains("some-provider"),
-            "the message must name the bound provider: {named}"
-        );
-        // No interval configured against a provider that declares nothing is
-        // silence, not an error: nobody asked for anything.
-        for binding in [
-            Some(&third_party),
-            Some(&MemoryProviderBinding::Disabled),
-            None,
-        ] {
-            assert_eq!(
-                scheduled_after_turn_interval_override(None, &silent, binding),
-                Ok(None)
-            );
-        }
     }
 
     /// Binding-shape regression for the resolved provider: `Disabled` and an

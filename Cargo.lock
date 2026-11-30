@@ -4592,6 +4592,7 @@ dependencies = [
  "ironclaw_capabilities",
  "ironclaw_common",
  "ironclaw_computer_use",
+ "ironclaw_extension_contracts",
  "ironclaw_filesystem",
  "ironclaw_host_api",
  "ironclaw_host_runtime",

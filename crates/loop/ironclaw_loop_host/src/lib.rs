@@ -37,6 +37,7 @@ mod filesystem_skill_bundle_source;
 pub mod identity_context;
 mod input_port;
 mod input_queue;
+pub mod memory_consumers;
 mod memory_context;
 mod model_capability_view;
 mod model_gateway;

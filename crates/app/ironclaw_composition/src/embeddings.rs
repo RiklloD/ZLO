@@ -1,151 +1,39 @@
-//! Assembly of the deployment's embedding provider and the adapters that hand
-//! it to its consumers (the OpenAI-compatible `/v1/embeddings` port today).
-//!
-//! Deployment shape only: the `[embeddings]` section picks a registry provider
-//! and model; `ironclaw_llm` resolves and implements it; the API key is the
-//! operator-stored key of that provider, read through `LlmKeyStore` per call
-//! (cached briefly). No section means no provider and no consumer changes
-//! behavior.
-//!
-//! The memory provider is resolved before durable storage exists, so the key
-//! store is *bound late*: [`EmbeddingAssembly::bind_key_store`] runs once the
-//! runtime's secret store is built. A call before that fails with
-//! `CredentialUnavailable` — never with a silently keyless request.
+//! Adapters that hand the deployment's embedding provider to its consumers:
+//! native memory's embedding port and the OpenAI-compatible `/v1/embeddings`
+//! port. Building the provider (registry resolution, the late-bound operator
+//! key source) is `ironclaw_operator::embeddings`; retry classification is
+//! `ironclaw_llm`'s `EmbeddingError::is_transient`. Only the adapters stay here:
+//! composition is the layer that may name both `ironclaw_memory_native` and
+//! `ironclaw_openai_compat`.
 
-use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
-use ironclaw_llm::ProviderRegistry;
-use ironclaw_llm::embeddings::{
-    EmbeddingCredentialSource, EmbeddingError, EmbeddingProvider, EmbeddingRequest,
-    EmbeddingsConfig, OpenAiCompatibleEmbeddings,
-};
+use ironclaw_llm::embeddings::{EmbeddingError, EmbeddingProvider, EmbeddingRequest};
 use ironclaw_openai_compat::{
     OpenAiCompatAuthenticatedCaller, OpenAiCompatEmbeddingBatch, OpenAiCompatEmbeddingModel,
     OpenAiCompatEmbeddings, OpenAiCompatErrorKind, OpenAiCompatHttpError,
 };
-use ironclaw_operator::LlmKeyStore;
-use secrecy::SecretString;
 
 use crate::RebornBuildError;
 
 const LOG_TARGET: &str = "ironclaw_reborn::embeddings";
-/// How long a read key is reused before the store is consulted again.
-const KEY_CACHE_TTL: Duration = Duration::from_secs(30);
 
-/// The built embedding provider plus the late-bound key slot it reads from.
-#[derive(Clone)]
-pub(crate) struct EmbeddingAssembly {
-    provider: Arc<dyn EmbeddingProvider>,
-    keys: Arc<OnceLock<LlmKeyStore>>,
-}
-
-impl std::fmt::Debug for EmbeddingAssembly {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EmbeddingAssembly")
-            .field("model", &self.provider.model_name())
-            .field("dimension", &self.provider.dimension())
-            .field("key_store_bound", &self.keys.get().is_some())
-            .finish()
-    }
-}
-
-impl EmbeddingAssembly {
-    pub(crate) fn provider(&self) -> Arc<dyn EmbeddingProvider> {
-        Arc::clone(&self.provider)
-    }
-
-    /// Bind the operator key store once the runtime's secret store exists.
-    /// Idempotent: a second bind is ignored.
-    pub(crate) fn bind_key_store(&self, keys: LlmKeyStore) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "OnceLock first bind wins; every build binds the same runtime secret store"
-        )]
-        let _ = self.keys.set(keys);
-    }
-}
-
-/// Resolve `[embeddings]` against the provider registry and build the
-/// production provider. A section that does not resolve fails startup.
+/// Resolve `[embeddings]` into the deployment's provider; a section that does
+/// not resolve fails startup.
 pub(crate) fn build_embedding_assembly(
     section: &ironclaw_config::EmbeddingsSection,
-    providers_file: Option<&Path>,
-) -> Result<EmbeddingAssembly, RebornBuildError> {
-    let registry = ProviderRegistry::load_from_path(providers_file);
-    let config = EmbeddingsConfig {
-        provider_id: section.provider.clone(),
-        model: section.model.clone(),
-        dimension: section.dimension,
-        base_url: section.base_url.clone(),
-    };
-    let invalid = |error: EmbeddingError| RebornBuildError::InvalidConfig {
+    providers_file: Option<&std::path::Path>,
+) -> Result<ironclaw_operator::embeddings::EmbeddingAssembly, RebornBuildError> {
+    ironclaw_operator::embeddings::build_embedding_assembly(section, providers_file)
+        .map_err(invalid_embeddings)
+}
+
+fn invalid_embeddings(error: impl std::fmt::Display) -> RebornBuildError {
+    RebornBuildError::InvalidConfig {
         reason: format!("[embeddings]: {error}"),
-    };
-    let endpoint = config.resolve(&registry).map_err(invalid)?;
-    let keys = Arc::new(OnceLock::new());
-    let credentials = Arc::new(OperatorEmbeddingKeySource {
-        provider_id: endpoint.provider_id.clone(),
-        keys: Arc::clone(&keys),
-        cache: Mutex::new(None),
-    });
-    tracing::debug!(
-        target: LOG_TARGET,
-        provider = %endpoint.provider_id,
-        model = %endpoint.model,
-        dimension = endpoint.dimension,
-        "embedding provider configured"
-    );
-    let provider =
-        OpenAiCompatibleEmbeddings::production(endpoint, credentials).map_err(invalid)?;
-    Ok(EmbeddingAssembly {
-        provider: Arc::new(provider),
-        keys,
-    })
-}
-
-struct CachedKey {
-    read_at: Instant,
-    key: Option<SecretString>,
-}
-
-/// The operator-stored API key of the embedding provider's registry id.
-struct OperatorEmbeddingKeySource {
-    provider_id: String,
-    keys: Arc<OnceLock<LlmKeyStore>>,
-    cache: Mutex<Option<CachedKey>>,
-}
-
-#[async_trait]
-impl EmbeddingCredentialSource for OperatorEmbeddingKeySource {
-    async fn api_key(&self) -> Result<Option<SecretString>, EmbeddingError> {
-        {
-            let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(cached) = cache.as_ref()
-                && cached.read_at.elapsed() < KEY_CACHE_TTL
-            {
-                return Ok(cached.key.clone());
-            }
-        }
-        let Some(keys) = self.keys.get() else {
-            return Err(EmbeddingError::CredentialUnavailable {
-                reason: "the secret store is not ready".to_string(),
-            });
-        };
-        let key = keys.read(&self.provider_id).await.map_err(|error| {
-            EmbeddingError::CredentialUnavailable {
-                reason: error.to_string(),
-            }
-        })?;
-        *self.cache.lock().unwrap_or_else(PoisonError::into_inner) = Some(CachedKey {
-            read_at: Instant::now(),
-            key: key.clone(),
-        });
-        Ok(key)
     }
 }
 
@@ -160,12 +48,9 @@ struct MemoryEmbedderAdapter {
 pub(crate) fn memory_embedder(
     provider: Arc<dyn EmbeddingProvider>,
 ) -> Result<Arc<dyn ironclaw_memory_native::MemoryEmbedder>, RebornBuildError> {
-    let fingerprint = ironclaw_memory_native::MemoryEmbeddingFingerprint::new(
-        provider.fingerprint(),
-    )
-    .map_err(|error| RebornBuildError::InvalidConfig {
-        reason: format!("[embeddings]: {error}"),
-    })?;
+    let fingerprint =
+        ironclaw_memory_native::MemoryEmbeddingFingerprint::new(provider.fingerprint())
+            .map_err(invalid_embeddings)?;
     Ok(Arc::new(MemoryEmbedderAdapter {
         provider,
         fingerprint,
@@ -228,15 +113,10 @@ impl ironclaw_memory_native::MemoryEmbedder for MemoryEmbedderAdapter {
             .map(|response| response.embeddings)
             .map_err(|error| {
                 use ironclaw_memory_native::MemoryEmbeddingError as E;
-                match error {
-                    EmbeddingError::RateLimited { retry_after } => {
-                        E::transient(error.to_string(), retry_after)
-                    }
-                    EmbeddingError::Http { status } if status >= 500 => {
-                        E::transient(error.to_string(), None)
-                    }
-                    EmbeddingError::Transport { .. } => E::transient(error.to_string(), None),
-                    other => E::new(other.to_string()),
+                if error.is_transient() {
+                    E::transient(error.to_string(), error.retry_after())
+                } else {
+                    E::new(error.to_string())
                 }
             })
     }
@@ -348,19 +228,6 @@ mod tests {
         };
         let error = build_embedding_assembly(&section, None).unwrap_err();
         assert!(error.to_string().contains("[embeddings]"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn key_source_fails_closed_until_the_secret_store_is_bound() {
-        let source = OperatorEmbeddingKeySource {
-            provider_id: "openai".to_string(),
-            keys: Arc::new(OnceLock::new()),
-            cache: Mutex::new(None),
-        };
-        assert!(matches!(
-            source.api_key().await,
-            Err(EmbeddingError::CredentialUnavailable { .. })
-        ));
     }
 
     #[test]
