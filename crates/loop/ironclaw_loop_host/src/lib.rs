@@ -28,6 +28,7 @@ mod capability_port;
 mod capability_surface_filter;
 mod capability_surface_policy;
 mod compaction_task;
+mod computer_use_images;
 mod context_window_cache;
 mod driver_host_port_adapters;
 mod durable_input_queue;
@@ -67,6 +68,7 @@ mod tool_disclosure_mode;
 mod tool_disclosure_port;
 mod tool_mentions;
 mod tool_search;
+mod trajectory_preview;
 pub mod user_profile_context;
 
 pub use await_edge_port::{
@@ -100,6 +102,7 @@ pub use compaction_task::{
     host_managed_loop_compaction_port_with_prompt_id,
     host_managed_loop_compaction_port_with_warm_prefix,
 };
+pub use computer_use_images::ComputerUseToolImages;
 pub use context_window_cache::ThreadContextWindowCache;
 pub use driver_host_port_adapters::{
     HostManagedLoopCheckpointPort, HostManagedLoopProgressPort, NoExtraLoopInputPort,
@@ -203,6 +206,7 @@ pub use tool_disclosure::bridge_capability_ids;
 pub use tool_disclosure_mode::{REBORN_TOOL_DISCLOSURE_ENV, ToolDisclosureMode};
 pub use tool_disclosure_port::ToolDisclosureCapabilityDecorator;
 pub use tool_mentions::TurnToolMentions;
+pub use trajectory_preview::safe_preview_value;
 pub use user_profile_context::{EmptyUserProfileSource, HostUserProfileSource};
 pub const ACTIVE_TASK_COMPACTION_SYSTEM_PROMPT: &str = concat!(
     include_str!("../prompts/compaction_summarizer_fresh.md"),

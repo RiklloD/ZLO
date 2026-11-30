@@ -239,7 +239,6 @@ mod auth_interaction;
 mod auth_interaction_tests;
 pub(crate) mod capability_host;
 mod cli_skills;
-mod computer_use_images;
 #[cfg(test)]
 #[path = "runtime/tests/default_system_prompt.rs"]
 mod default_system_prompt_tests;

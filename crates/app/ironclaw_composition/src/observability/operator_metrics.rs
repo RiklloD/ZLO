@@ -6,23 +6,22 @@
 //! the turn kernel must not name a products crate. Composition is the one
 //! layer that sees both — the same placement as `LiveSkillLearnedNotifier`.
 //! It holds no policy: it maps a committed lifecycle transition onto the
-//! registry's neutral `record_*` calls.
+//! neutral run tracker (`ironclaw_operator::TurnRunMetrics`), which owns the
+//! run-start bookkeeping.
 //!
 //! The `metered_*` helpers are the only decorator sites: production assembly
 //! calls them with the process-wide registry, and the integration harness
 //! calls the same helpers (through `test_support`) with its own registry, so
 //! the harness cannot drift from production's decorator positions.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_event_log::{DurableEventLog, NonBlockingEventSink};
 use ironclaw_event_store::{CoalescingEventSink, EventBatchConfig};
-use ironclaw_host_api::Timestamp;
-use ironclaw_operator::{OperatorMetrics, TurnRunOutcome};
+use ironclaw_operator::{OperatorMetrics, TurnRunMetrics, TurnRunOutcome};
 use ironclaw_turns::{
-    TurnBlockedGateKind, TurnError, TurnEventKind, TurnEventSink, TurnLifecycleEvent, TurnRunId,
+    TurnBlockedGateKind, TurnError, TurnEventKind, TurnEventSink, TurnLifecycleEvent,
 };
 
 /// The runtime's write-behind durable event sink, with operator metrics
@@ -61,74 +60,13 @@ pub(crate) fn metered_approval_requests(
     ))
 }
 
-/// Runs whose start is remembered for the duration histogram. Past it the
-/// oldest remembered start is evicted (its run, if it ever ends here, still
-/// counts — just without a duration sample), so starts whose terminal event
-/// this process never sees cannot wedge the map shut.
-const MAX_TRACKED_RUN_STARTS: usize = 10_000;
-
-#[derive(Default)]
-struct RunStarts {
-    by_run: HashMap<TurnRunId, (Timestamp, u64)>,
-    /// Insertion order: sequence number → run, oldest first.
-    order: BTreeMap<u64, TurnRunId>,
-    next_seq: u64,
-    capacity: usize,
-}
-
-impl RunStarts {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            capacity: capacity.max(1),
-            ..Self::default()
-        }
-    }
-
-    fn remember(&mut self, run_id: TurnRunId, started_at: Timestamp) {
-        if self.by_run.contains_key(&run_id) {
-            return;
-        }
-        while self.by_run.len() >= self.capacity {
-            let Some((_, oldest)) = self.order.pop_first() else {
-                break;
-            };
-            self.by_run.remove(&oldest);
-        }
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        self.order.insert(seq, run_id);
-        self.by_run.insert(run_id, (started_at, seq));
-    }
-
-    fn take(&mut self, run_id: &TurnRunId) -> Option<Timestamp> {
-        let (started_at, seq) = self.by_run.remove(run_id)?;
-        self.order.remove(&seq);
-        Some(started_at)
-    }
-}
-
-pub(crate) struct OperatorMetricsTurnEventSink {
-    metrics: Arc<OperatorMetrics>,
-    started_at: Mutex<RunStarts>,
-}
+/// Maps each committed turn lifecycle transition onto the operator's
+/// neutral run tracker (which may not name `ironclaw_turns`).
+pub(crate) struct OperatorMetricsTurnEventSink(TurnRunMetrics);
 
 impl OperatorMetricsTurnEventSink {
     pub(crate) fn new(metrics: Arc<OperatorMetrics>) -> Self {
-        Self::with_run_start_capacity(metrics, MAX_TRACKED_RUN_STARTS)
-    }
-
-    fn with_run_start_capacity(metrics: Arc<OperatorMetrics>, capacity: usize) -> Self {
-        Self {
-            metrics,
-            started_at: Mutex::new(RunStarts::with_capacity(capacity)),
-        }
-    }
-
-    fn started(&self) -> std::sync::MutexGuard<'_, RunStarts> {
-        match self.started_at.lock() {
-            Ok(started) => started,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        Self(TurnRunMetrics::new(metrics))
     }
 }
 
@@ -142,26 +80,15 @@ impl TurnEventSink for OperatorMetricsTurnEventSink {
             _ => None,
         };
         match outcome {
-            Some(outcome) => {
-                let started = self.started().take(&event.run_id);
-                let duration = match (started, event.occurred_at) {
-                    (Some(started), Some(ended)) => (ended - started).to_std().ok(),
-                    _ => None,
-                };
-                self.metrics.record_turn_run(outcome, duration);
-            }
+            Some(outcome) => self.0.run_ended(&event.run_id, outcome, event.occurred_at),
             None => {
-                if let Some(occurred_at) = event.occurred_at {
-                    self.started().remember(event.run_id, occurred_at);
-                }
-                if event.kind == TurnEventKind::Blocked
+                let approval_gate_opened = event.kind == TurnEventKind::Blocked
                     && event
                         .blocked_gate
                         .as_ref()
-                        .is_some_and(|gate| gate.gate_kind == TurnBlockedGateKind::Approval)
-                {
-                    self.metrics.record_approval_gate_opened();
-                }
+                        .is_some_and(|gate| gate.gate_kind == TurnBlockedGateKind::Approval);
+                self.0
+                    .run_observed(event.run_id, event.occurred_at, approval_gate_opened);
             }
         }
         Ok(())
@@ -323,30 +250,5 @@ mod tests {
             0,
             "a backend-rejected row is not counted"
         );
-    }
-
-    fn run_id() -> TurnRunId {
-        TurnRunId::new()
-    }
-
-    #[test]
-    fn a_full_run_start_map_evicts_the_oldest_instead_of_refusing_new_runs() {
-        let mut starts = RunStarts::with_capacity(2);
-        let now = chrono::Utc::now();
-        let (leaked, kept, newest) = (run_id(), run_id(), run_id());
-        starts.remember(leaked, now);
-        starts.remember(kept, now);
-        // Re-remembering a tracked run keeps its first start and order.
-        starts.remember(kept, now + chrono::Duration::seconds(5));
-        starts.remember(newest, now);
-
-        assert_eq!(starts.take(&leaked), None, "the oldest start was evicted");
-        assert_eq!(starts.take(&kept), Some(now));
-        assert_eq!(
-            starts.take(&newest),
-            Some(now),
-            "a new run is still tracked"
-        );
-        assert!(starts.by_run.is_empty() && starts.order.is_empty());
     }
 }

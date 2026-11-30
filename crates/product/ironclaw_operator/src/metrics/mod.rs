@@ -6,7 +6,8 @@
 //! - **turn runs and approval gates opened** — committed turn lifecycle
 //!   transitions (`Submitted` … `Completed`/`Failed`/`Cancelled`, `Blocked`
 //!   on an approval gate), handed in by the composition-side turn-event
-//!   adapter through [`OperatorMetrics::record_turn_run`] and
+//!   adapter through [`TurnRunMetrics`], which folds run durations and calls
+//!   [`OperatorMetrics::record_turn_run`] and
 //!   [`OperatorMetrics::record_approval_gate_opened`] (this crate may not
 //!   name `ironclaw_turns`);
 //! - **model calls, capability invocations** — the redacted
@@ -54,6 +55,7 @@
 
 mod decorators;
 mod llm;
+mod turn_runs;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -65,6 +67,7 @@ use ironclaw_product_contracts::operator_service::OperatorMetricsService;
 
 pub use decorators::{MetricsApprovalRequestStore, MetricsDurableEventLog};
 pub use llm::MetricsLlmProvider;
+pub use turn_runs::TurnRunMetrics;
 
 /// Series ceiling for the per-capability families.
 const MAX_CAPABILITY_SERIES: usize = 256;
