@@ -44,9 +44,6 @@ pub use deployment::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use deployment::{local_filesystem_build_input, local_filesystem_build_input_with_profile};
-pub use ironhub_link_serve::{
-    IRONHUB_REGISTER_PATH, IronhubRegisterRouteState, ironhub_register_route_mount,
-};
 pub use observability::budget::build_default_budget_accountant;
 pub use observability::budget_events::BudgetEventObserver;
 pub use observability::trajectory_observer::RebornTrajectoryObserver;

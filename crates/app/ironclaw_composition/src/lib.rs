@@ -43,7 +43,6 @@ mod goal_check_runner;
 mod google_oauth_secret_store;
 mod host_access_assembly;
 mod input;
-mod ironhub_link_serve;
 mod llm_admin;
 mod memory_binding;
 mod memory_page_parts;
@@ -165,10 +164,6 @@ pub use deployment::{
 // consumer: `ironclaw_assistant/tests/support/planned_agent_loop.rs`, root integration harness · pinned by: `composition/tests/budget_e2e.rs`
 #[cfg(any(test, feature = "test-support"))]
 pub use deployment::{local_filesystem_build_input, local_filesystem_build_input_with_profile};
-// consumer: `ironclaw_cli` serve wiring · pinned by: `composition/tests/webui_v2_serve.rs`
-pub use ironhub_link_serve::{
-    IRONHUB_REGISTER_PATH, IronhubRegisterRouteState, ironhub_register_route_mount,
-};
 // consumer: root integration harness group wiring · pinned by: `tests/integration/support/group.rs`
 pub use observability::budget::build_default_budget_accountant;
 // consumer: composition budget contract tests · pinned by: `composition/tests/budget_e2e.rs`

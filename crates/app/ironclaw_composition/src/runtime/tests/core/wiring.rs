@@ -329,7 +329,7 @@ async fn runtime_with_ironhub_shared_key_builds_link_service_and_public_register
     assert_eq!(mount.descriptors.len(), 1);
     assert_eq!(
         mount.descriptors[0].route_pattern().as_str(),
-        crate::IRONHUB_REGISTER_PATH
+        ironclaw_operator::ironhub_link_serve::IRONHUB_REGISTER_PATH
     );
     drop(product_surface);
     drop(mount);

@@ -32,6 +32,7 @@ mod install_guidance;
 pub mod installation_visibility;
 pub mod ironhub;
 pub mod lifecycle_product_service;
+pub mod nearai_bootstrap;
 pub mod operator_config_capability;
 pub mod operator_tool_catalog;
 pub mod plugin_ui_host;

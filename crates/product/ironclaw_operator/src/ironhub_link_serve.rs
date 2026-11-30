@@ -1,3 +1,10 @@
+//! The public IronHub agent-link registration route: `POST
+//! /api/ironhub/register`, signature-authenticated by the link service.
+//!
+//! Operator owns the route and its ingress policy; `ironclaw_host_ingress`
+//! owns the mount carrier; composition only decides whether a link service
+//! exists and hands it here (`RebornRuntime::ironhub_register_route_mount`).
+
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
@@ -13,16 +20,29 @@ use ironclaw_host_api::ingress::{
     IngressScopeSource, ListenerClass, RateLimitPolicy, RateLimitScope, StreamingMode,
     WebSocketOriginPolicy,
 };
-use ironclaw_host_api::{action::NetworkMethod, host_port::HostPortId};
+use ironclaw_host_api::{action::NetworkMethod, error::HostApiError, host_port::HostPortId};
 use ironclaw_host_ingress::PublicRouteMount;
 use ironclaw_product_contracts::ironhub::{
     IronhubLinkError, IronhubLinkService, IronhubRegisterRequest,
 };
 
-use crate::RebornBuildError;
-
 pub const IRONHUB_REGISTER_PATH: &str = "/api/ironhub/register";
 const IRONHUB_REGISTER_ROUTE_ID: &str = "ironhub.register";
+const IRONHUB_REGISTER_MAX_BODY_BYTES: NonZeroU64 = match NonZeroU64::new(8 * 1024) {
+    Some(value) => value,
+    // Invariant: 8 KiB is a non-zero literal body limit.
+    None => unreachable!(),
+};
+const IRONHUB_REGISTER_RATE_MAX: NonZeroU32 = match NonZeroU32::new(600) {
+    Some(value) => value,
+    // Invariant: 600 is a non-zero literal rate limit.
+    None => unreachable!(),
+};
+const IRONHUB_REGISTER_RATE_WINDOW_SECONDS: NonZeroU32 = match NonZeroU32::new(60) {
+    Some(value) => value,
+    // Invariant: 60 is a non-zero literal rate-limit window.
+    None => unreachable!(),
+};
 
 #[derive(Clone)]
 pub struct IronhubRegisterRouteState {
@@ -43,7 +63,7 @@ impl std::fmt::Debug for IronhubRegisterRouteState {
 
 pub fn ironhub_register_route_mount(
     state: IronhubRegisterRouteState,
-) -> Result<PublicRouteMount, RebornBuildError> {
+) -> Result<PublicRouteMount, HostApiError> {
     Ok(PublicRouteMount::new(
         Router::new()
             .route(IRONHUB_REGISTER_PATH, post(ironhub_register_handler))
@@ -52,36 +72,29 @@ pub fn ironhub_register_route_mount(
     ))
 }
 
-fn ironhub_register_route_descriptor() -> Result<IngressRouteDescriptor, RebornBuildError> {
-    Ok(IngressRouteDescriptor::new(
+fn ironhub_register_route_descriptor() -> Result<IngressRouteDescriptor, HostApiError> {
+    IngressRouteDescriptor::new(
         IRONHUB_REGISTER_ROUTE_ID,
         NetworkMethod::Post,
         IRONHUB_REGISTER_PATH,
         ironhub_register_policy()?,
-    )?)
+    )
 }
 
-fn ironhub_register_policy() -> Result<IngressPolicy, RebornBuildError> {
-    let max_bytes = NonZeroU64::new(8 * 1024).ok_or_else(|| RebornBuildError::InvalidConfig {
-        reason: "IronHub register body limit must be non-zero".to_string(),
-    })?;
-    let max_requests = NonZeroU32::new(600).ok_or_else(|| RebornBuildError::InvalidConfig {
-        reason: "IronHub register rate limit must be non-zero".to_string(),
-    })?;
-    let window_seconds = NonZeroU32::new(60).ok_or_else(|| RebornBuildError::InvalidConfig {
-        reason: "IronHub register rate window must be non-zero".to_string(),
-    })?;
-    Ok(IngressPolicy::new(IngressPolicyParts {
+fn ironhub_register_policy() -> Result<IngressPolicy, HostApiError> {
+    IngressPolicy::new(IngressPolicyParts {
         listener_class: ListenerClass::PublicWebhook,
         auth: IngressAuthPolicy::Required {
             schemes: vec![IngressAuthScheme::WebhookSignature],
         },
         scope_source: IngressScopeSource::HostResolved,
-        body_limit: BodyLimitPolicy::Limited { max_bytes },
+        body_limit: BodyLimitPolicy::Limited {
+            max_bytes: IRONHUB_REGISTER_MAX_BODY_BYTES,
+        },
         rate_limit: RateLimitPolicy::Limited {
             scope: RateLimitScope::Global,
-            max_requests,
-            window_seconds,
+            max_requests: IRONHUB_REGISTER_RATE_MAX,
+            window_seconds: IRONHUB_REGISTER_RATE_WINDOW_SECONDS,
         },
         cors: CorsPolicy::NotApplicable,
         websocket_origin: WebSocketOriginPolicy::NotApplicable,
@@ -90,7 +103,7 @@ fn ironhub_register_policy() -> Result<IngressPolicy, RebornBuildError> {
         effect_path: AllowedEffectPath::HostPort {
             id: HostPortId::new("host.ironhub.agent_link")?,
         },
-    })?)
+    })
 }
 
 async fn ironhub_register_handler(

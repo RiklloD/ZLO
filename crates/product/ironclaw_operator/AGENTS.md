@@ -20,8 +20,10 @@ because nothing was watching.
     `llm_admin/llm_catalog.rs`, `llm_admin/llm_reload.rs`,
     `llm_admin/active_model.rs`, `llm_admin/resolved_llm.rs` — the provider
     catalog overlay, the operator-scoped key store, the live reload handle.
-  - `llm_admin/nearai_login_serve.rs` — the one Axum route this crate owns
-    (the public NEAR AI login callback).
+  - `llm_admin/nearai_login_serve.rs` and `ironhub_link_serve.rs` — the two
+    public Axum routes this crate owns (the NEAR AI login callback; the
+    signature-authenticated IronHub agent-link registration, moved from
+    composition 2026-11-30).
   - `llm_admin/nearai_mcp.rs` — NEAR AI MCP endpoint/bootstrap config.
   - `llm_admin/model_selection_policy_store.rs` — tenant-scoped filesystem
     persistence for the operator-owned user model policy.
@@ -87,7 +89,7 @@ the DTO module — a `llm_config` module does not exist, #7018 consolidated it.)
 
 - **Ports.** Every product-facing port this crate satisfies is *declared* in
   `ironclaw_product_contracts` and implemented here.
-- **Routers.** This crate builds one route and hands it back as an
+- **Routers.** This crate builds its routes and hands each back as an
   `ironclaw_host_ingress::PublicRouteMount` (a router plus its ingress policy
   descriptors). Composition decides where it mounts. Do not add a `Router`
   that something outside this crate is expected to nest, and do not declare a
@@ -132,8 +134,10 @@ the DTO module — a `llm_config` module does not exist, #7018 consolidated it.)
   same-shape fixture keyed on that constant.
 - **`nearai_mcp.rs` is forked.** `ironclaw_extension_host/src/nearai_mcp.rs`
   is a near-verbatim copy of the endpoint/config half. This crate's copy is the
-  richer one (it also holds the env and `LlmConfig` loaders and the bootstrap
-  outcome enum). The fork is deliberate: `ironclaw_operator` is a `products`
+  richer one (it also holds the env and `LlmConfig` loaders; the bootstrap
+  outcome enum moved with the bootstrap itself to
+  `ironclaw_extension_manager::nearai_bootstrap` on 2026-11-30, which runs over
+  the host fork). The fork is deliberate: `ironclaw_operator` is a `products`
   crate, so once `extension_host` drops to `loops` an import of this copy would
   be an upward edge — the fork is what *prevents* an `extension_host → operator`
   dependency. Removal is owned by the CHECKLIST WS2 row **"Kill the cross-crate

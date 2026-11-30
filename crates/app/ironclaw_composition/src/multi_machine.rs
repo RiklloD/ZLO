@@ -1,16 +1,18 @@
 //! Wiring for several machines working together: the receiving side of peer
 //! links, agent requests (secrets, machines to link), and where answered
-//! secrets are kept. Behavior lives in `ironclaw_orchestrator::peer` and
-//! `ironclaw_orchestrator::agent_requests`; the HTTP peer client in
-//! `ironclaw_webui`. This module only assembles them.
+//! secrets are kept. Behavior lives in `ironclaw_orchestrator::peer`,
+//! `ironclaw_orchestrator::agent_requests` and
+//! `ironclaw_orchestrator::operator_vault`; the HTTP peer client in
+//! `ironclaw_webui`. This module only assembles them, plus the one adapter
+//! from the `ironclaw_secrets` 1Password resolver to the contracts port
+//! (orchestrator may not name the secrets substrate).
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_host_api::ids::SecretHandle;
-use ironclaw_orchestrator::agent_requests::SecretVault;
 use ironclaw_orchestrator::model::ThreadScope as OrchestratorScope;
+use ironclaw_orchestrator::operator_vault::OperatorSecretVault;
 use ironclaw_orchestrator::peer::PeerReceiver;
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
@@ -28,51 +30,6 @@ pub struct MultiMachineParts {
     pub receiver: Option<Arc<dyn PeerToolHandler>>,
     /// Secret and link requests agents raised (`None` without an engine).
     pub requests: Option<Arc<dyn AgentRequestService>>,
-}
-
-/// [`SecretVault`] over the encrypted operator secret store.
-struct OperatorVault {
-    store: Arc<dyn OperatorSecretValueStore>,
-    reader: Arc<dyn SecretReferenceReader>,
-    files_dir: PathBuf,
-}
-
-fn handle(raw: &str) -> Result<SecretHandle, String> {
-    SecretHandle::new(raw).map_err(|e| format!("invalid secret handle: {e}"))
-}
-
-#[async_trait]
-impl SecretVault for OperatorVault {
-    async fn put(&self, name: &str, value: SecretString) -> Result<(), String> {
-        self.store
-            .put(&handle(name)?, value)
-            .await
-            .map_err(|e| e.stable_reason().to_string())
-    }
-
-    async fn take(&self, name: &str) -> Result<Option<SecretString>, String> {
-        let handle = handle(name)?;
-        let value = self
-            .store
-            .read(&handle)
-            .await
-            .map_err(|e| e.stable_reason().to_string())?;
-        if value.is_some() {
-            self.store
-                .delete(&handle)
-                .await
-                .map_err(|e| e.stable_reason().to_string())?;
-        }
-        Ok(value)
-    }
-
-    fn reference_reader(&self) -> Option<Arc<dyn SecretReferenceReader>> {
-        Some(Arc::clone(&self.reader))
-    }
-
-    fn files_dir(&self) -> PathBuf {
-        self.files_dir.clone()
-    }
 }
 
 /// [`SecretReferenceReader`] over the 1Password resolver.
@@ -113,11 +70,13 @@ impl RebornRuntime {
             return MultiMachineParts::default();
         };
         engine.set_peer_links(links);
-        engine.set_secret_vault(Arc::new(OperatorVault {
-            store: self.operator_secret_values(),
-            reader: Arc::new(OnePasswordReader(OnePasswordReferenceResolver::default())),
-            files_dir: secret_files,
-        }));
+        engine.set_secret_vault(Arc::new(OperatorSecretVault::new(
+            self.operator_secret_values(),
+            Some(Arc::new(OnePasswordReader(
+                OnePasswordReferenceResolver::default(),
+            ))),
+            secret_files,
+        )));
         let scope = OrchestratorScope {
             tenant_id: self.thread_scope.tenant_id.clone(),
             user_id: self.actor_user_id.clone(),

@@ -931,7 +931,6 @@ pub(super) async fn build_backend_production(
             reason: format!("available extension catalog could not be loaded: {error}"),
         })?;
     let nearai_mcp_catalog_config = nearai_mcp_bootstrap_config
-        .clone()
         .map(|config| {
             let endpoint = config
                 .endpoint()
@@ -1090,13 +1089,19 @@ pub(super) async fn build_backend_production(
         .with_provider_instance_readiness_port(Arc::clone(&provider_instance_readiness))
         .with_channel_disconnect_slot(Arc::clone(&channel_disconnect_slot)),
     );
-    let nearai_mcp_bootstrap_outcome = crate::llm_admin::nearai_mcp::bootstrap_nearai_mcp(
-        nearai_mcp_bootstrap_config,
-        &product_auth_dependencies,
-        &extension_management,
-        channel_egress_scope.clone(),
-    )
-    .await?;
+    // The catalog conversion above already validated the endpoint (an invalid
+    // one fails the build there), so the bootstrap reads the same host config.
+    let nearai_mcp_bootstrap_outcome =
+        ironclaw_extension_manager::nearai_bootstrap::bootstrap_nearai_mcp(
+            nearai_mcp_catalog_config,
+            &product_auth_dependencies,
+            &extension_management,
+            channel_egress_scope.clone(),
+        )
+        .await
+        .map_err(|error| RebornBuildError::InvalidConfig {
+            reason: error.reason,
+        })?;
     nearai_mcp_bootstrap_outcome.log_completion();
     let admin_configuration_resolver = Arc::new(
         ChannelConfigService::new(

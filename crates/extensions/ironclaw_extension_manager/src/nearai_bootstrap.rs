@@ -1,37 +1,87 @@
+//! First-boot NEAR AI MCP auto-enable: when the operator's LLM config carries
+//! a NEAR AI key, store it as the `nearai` extension's product-auth credential
+//! and install/activate the extension through the host's lifecycle authority.
+//!
+//! Moved out of `ironclaw_composition` (which only decides *whether* a
+//! bootstrap config exists and calls this once). The config type is the
+//! host's fork in `ironclaw_extension_host::nearai_mcp`, because this crate
+//! may not depend on `ironclaw_operator` (sibling product surface).
+
 use std::sync::Arc;
 
-use ironclaw_assistant::{
-    ExtensionCredentialSetupService, ExtensionCredentialSubmitRequest, LifecyclePackageKind,
-    LifecyclePackageRef, LifecycleProductPayload,
-};
 use ironclaw_auth::{
     AuthProductScope, AuthProviderId, AuthSurface, CredentialAccount, CredentialAccountStatus,
-    CredentialAccountUpdateBinding,
+    CredentialAccountUpdateBinding, RebornProductAuthServices,
 };
 use ironclaw_extension_contracts::state::InstallationState;
+use ironclaw_extension_host::extension_activation_credentials::RuntimeExtensionActivationCredentialGate;
+use ironclaw_extension_host::extension_lifecycle::RebornLocalExtensionManagementPort;
+use ironclaw_extension_host::{NearAiMcpBootstrapConfig, durable_product_auth_storage_enabled};
 use ironclaw_host_api::{
     ids::{ExtensionId, InvocationId},
     resource::ResourceScope,
 };
-use ironclaw_operator::llm_admin::nearai_mcp::{
-    NearAiMcpBootstrapConfig, NearAiMcpBootstrapOutcome, durable_product_auth_storage_enabled,
+use ironclaw_product_contracts::package_lifecycle::{
+    LifecyclePackageKind, LifecyclePackageRef, LifecycleProductPayload,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
 };
 
-use crate::RebornBuildError;
-use ironclaw_auth::RebornProductAuthServices;
-use ironclaw_extension_host::extension_activation_credentials::RuntimeExtensionActivationCredentialGate;
-use ironclaw_extension_host::extension_lifecycle::RebornLocalExtensionManagementPort;
-use ironclaw_extension_manager::webui_extension_credentials::ProductAuthExtensionCredentialSetup;
+use secrecy::SecretString;
 
-pub(crate) async fn bootstrap_nearai_mcp(
+use crate::webui_extension_credentials::ProductAuthExtensionCredentialSetup;
+
+/// How a boot-time NEAR AI MCP bootstrap ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearAiMcpBootstrapOutcome {
+    NotConfigured,
+    SkippedDisabled,
+    SkippedUnavailable,
+    SkippedUnsupportedStorage,
+    SkippedNonActivatable,
+    ReusedCredential,
+    SubmittedCredential,
+    Activated,
+}
+
+impl NearAiMcpBootstrapOutcome {
+    pub fn log_completion(self) {
+        match self {
+            Self::NotConfigured => tracing::debug!("NEAR AI MCP bootstrap is not configured"),
+            Self::SkippedDisabled
+            | Self::SkippedUnavailable
+            | Self::SkippedUnsupportedStorage
+            | Self::SkippedNonActivatable => tracing::debug!(
+                outcome = ?self,
+                "NEAR AI MCP bootstrap skipped; extension will not be auto-activated"
+            ),
+            Self::ReusedCredential | Self::SubmittedCredential | Self::Activated => {
+                tracing::debug!(outcome = ?self, "NEAR AI MCP bootstrap completed")
+            }
+        }
+    }
+}
+
+/// A bootstrap step failed; `reason` is the operator-facing description.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{reason}")]
+pub struct NearAiMcpBootstrapError {
+    pub reason: String,
+}
+
+impl NearAiMcpBootstrapError {
+    fn new(reason: String) -> Self {
+        Self { reason }
+    }
+}
+
+pub async fn bootstrap_nearai_mcp(
     config: Option<NearAiMcpBootstrapConfig>,
     product_auth: &Arc<RebornProductAuthServices>,
     extension_management: &Arc<RebornLocalExtensionManagementPort>,
     owner_scope: ResourceScope,
-) -> Result<NearAiMcpBootstrapOutcome, RebornBuildError> {
+) -> Result<NearAiMcpBootstrapOutcome, NearAiMcpBootstrapError> {
     let Some(config) = config else {
         return Ok(NearAiMcpBootstrapOutcome::NotConfigured);
     };
@@ -41,17 +91,15 @@ pub(crate) async fn bootstrap_nearai_mcp(
         );
         return Ok(NearAiMcpBootstrapOutcome::SkippedUnsupportedStorage);
     }
-    config
-        .endpoint()
-        .map_err(|error| RebornBuildError::InvalidConfig {
-            reason: format!("NEAR AI MCP auto-enable skipped: invalid NEARAI_BASE_URL: {error}"),
-        })?;
+    config.endpoint().map_err(|error| {
+        NearAiMcpBootstrapError::new(format!(
+            "NEAR AI MCP auto-enable skipped: invalid NEARAI_BASE_URL: {error}"
+        ))
+    })?;
 
     let package_ref =
         LifecyclePackageRef::new(LifecyclePackageKind::Extension, "nearai").map_err(|error| {
-            RebornBuildError::InvalidConfig {
-                reason: format!("NEAR AI MCP package ref is invalid: {error}"),
-            }
+            NearAiMcpBootstrapError::new(format!("NEAR AI MCP package ref is invalid: {error}"))
         })?;
     let resource_scope = ResourceScope {
         invocation_id: InvocationId::new(),
@@ -60,8 +108,10 @@ pub(crate) async fn bootstrap_nearai_mcp(
     let projection = extension_management
         .project(package_ref.clone(), &owner_scope.user_id)
         .await
-        .map_err(|error| RebornBuildError::InvalidConfig {
-            reason: format!("NEAR AI MCP extension projection failed: {error}"),
+        .map_err(|error| {
+            NearAiMcpBootstrapError::new(format!(
+                "NEAR AI MCP extension projection failed: {error}"
+            ))
         })?;
     let phase = projection.phase;
     // `install_scope` is present exactly when the caller has a visible
@@ -88,20 +138,20 @@ pub(crate) async fn bootstrap_nearai_mcp(
     }
 
     let scope = AuthProductScope::new(resource_scope.clone(), AuthSurface::Api);
-    let provider =
-        AuthProviderId::new("nearai").map_err(|error| RebornBuildError::InvalidConfig {
-            reason: format!("NEAR AI MCP provider id is invalid: {error}"),
-        })?;
-    let requester_extension =
-        ExtensionId::new("nearai").map_err(|error| RebornBuildError::InvalidConfig {
-            reason: format!("NEAR AI MCP requester extension id is invalid: {error}"),
-        })?;
+    let provider = AuthProviderId::new("nearai").map_err(|error| {
+        NearAiMcpBootstrapError::new(format!("NEAR AI MCP provider id is invalid: {error}"))
+    })?;
+    let requester_extension = ExtensionId::new("nearai").map_err(|error| {
+        NearAiMcpBootstrapError::new(format!(
+            "NEAR AI MCP requester extension id is invalid: {error}"
+        ))
+    })?;
     let existing_accounts = product_auth
         .credential_account_record_source()
         .accounts_for_owner(&scope)
         .await
-        .map_err(|error| RebornBuildError::InvalidConfig {
-            reason: format!("NEAR AI MCP product-auth lookup failed: {error}"),
+        .map_err(|error| {
+            NearAiMcpBootstrapError::new(format!("NEAR AI MCP product-auth lookup failed: {error}"))
         })?
         .into_iter()
         .filter(|account| account.provider == provider)
@@ -119,14 +169,13 @@ pub(crate) async fn bootstrap_nearai_mcp(
         NearAiMcpBootstrapExistingCredentialDecision::Submit { existing_account } => {
             let credential_submit =
                 ProductAuthExtensionCredentialSetup::new(Arc::clone(product_auth))
-                    .submit_manual_token(ExtensionCredentialSubmitRequest {
+                    .submit_manual_token_setup(
                         scope,
                         provider,
-                        label: "NEAR AI API key".to_string(),
-                        requester_extension,
+                        "NEAR AI API key".to_string(),
                         existing_account,
-                        secret: config.into_api_key(),
-                    })
+                        config.api_key,
+                    )
                     .await;
             if let Err(error) = credential_submit {
                 if is_nearai_mcp_disabled_or_removed(&error) {
@@ -142,9 +191,9 @@ pub(crate) async fn bootstrap_nearai_mcp(
                     );
                     return Ok(NearAiMcpBootstrapOutcome::SkippedUnavailable);
                 }
-                return Err(RebornBuildError::InvalidConfig {
-                    reason: format!("NEAR AI MCP product-auth credential submit failed: {error:?}"),
-                });
+                return Err(NearAiMcpBootstrapError::new(format!(
+                    "NEAR AI MCP product-auth credential submit failed: {error:?}"
+                )));
             }
             submitted_credential = true;
         }
@@ -157,8 +206,10 @@ pub(crate) async fn bootstrap_nearai_mcp(
         extension_management
             .install(package_ref.clone(), &bootstrap_caller)
             .await
-            .map_err(|error| RebornBuildError::InvalidConfig {
-                reason: format!("NEAR AI MCP extension install failed: {error}"),
+            .map_err(|error| {
+                NearAiMcpBootstrapError::new(format!(
+                    "NEAR AI MCP extension install failed: {error}"
+                ))
             })?;
     }
     // A not-installed (just installed above) or an installed-but-inactive
@@ -182,8 +233,10 @@ pub(crate) async fn bootstrap_nearai_mcp(
                 &bootstrap_caller,
             )
             .await
-            .map_err(|error| RebornBuildError::InvalidConfig {
-                reason: format!("NEAR AI MCP extension activation failed: {error}"),
+            .map_err(|error| {
+                NearAiMcpBootstrapError::new(format!(
+                    "NEAR AI MCP extension activation failed: {error}"
+                ))
             })?;
         return Ok(NearAiMcpBootstrapOutcome::Activated);
     }
@@ -193,6 +246,27 @@ pub(crate) async fn bootstrap_nearai_mcp(
     } else {
         Ok(NearAiMcpBootstrapOutcome::ReusedCredential)
     }
+}
+
+/// [`bootstrap_nearai_mcp`] from an already-validated MCP endpoint URL and the
+/// operator's API key (the runtime's post-build LLM-config path).
+pub async fn bootstrap_nearai_mcp_from_endpoint(
+    endpoint_url: String,
+    api_key: SecretString,
+    product_auth: &Arc<RebornProductAuthServices>,
+    extension_management: &Arc<RebornLocalExtensionManagementPort>,
+    owner_scope: ResourceScope,
+) -> Result<NearAiMcpBootstrapOutcome, NearAiMcpBootstrapError> {
+    let config = NearAiMcpBootstrapConfig::new(endpoint_url, api_key).map_err(|error| {
+        NearAiMcpBootstrapError::new(format!("NEAR AI MCP bootstrap config: {error}"))
+    })?;
+    bootstrap_nearai_mcp(
+        Some(config),
+        product_auth,
+        extension_management,
+        owner_scope,
+    )
+    .await
 }
 
 fn nearai_mcp_bootstrap_account_is_usable(

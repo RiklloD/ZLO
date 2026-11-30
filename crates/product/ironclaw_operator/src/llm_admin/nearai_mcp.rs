@@ -193,40 +193,6 @@ fn is_documentation_v6(ip: std::net::Ipv6Addr) -> bool {
     segments[0] == 0x2001 && segments[1] == 0x0db8
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NearAiMcpBootstrapOutcome {
-    NotConfigured,
-    SkippedDisabled,
-    SkippedUnavailable,
-    SkippedUnsupportedStorage,
-    SkippedNonActivatable,
-    ReusedCredential,
-    SubmittedCredential,
-    Activated,
-}
-
-impl NearAiMcpBootstrapOutcome {
-    pub fn log_completion(self) {
-        match self {
-            Self::NotConfigured => tracing::debug!("NEAR AI MCP bootstrap is not configured"),
-            Self::SkippedDisabled
-            | Self::SkippedUnavailable
-            | Self::SkippedUnsupportedStorage
-            | Self::SkippedNonActivatable => tracing::debug!(
-                outcome = ?self,
-                "NEAR AI MCP bootstrap skipped; extension will not be auto-activated"
-            ),
-            Self::ReusedCredential | Self::SubmittedCredential | Self::Activated => {
-                tracing::debug!(outcome = ?self, "NEAR AI MCP bootstrap completed")
-            }
-        }
-    }
-}
-
-pub fn durable_product_auth_storage_enabled() -> bool {
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

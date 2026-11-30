@@ -208,16 +208,20 @@ async fn bootstrap_nearai_mcp_from_effective_llm(
     else {
         return Ok(());
     };
-    if let Err(error) = config.endpoint() {
-        tracing::debug!(
-            %error,
-            "NEAR AI MCP auto-bootstrap skipped because the resolved LLM endpoint is not MCP-compatible"
-        );
-        return Ok(());
-    }
+    let endpoint = match config.endpoint() {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            tracing::debug!(
+                %error,
+                "NEAR AI MCP auto-bootstrap skipped because the resolved LLM endpoint is not MCP-compatible"
+            );
+            return Ok(());
+        }
+    };
     let extension_management = &services.extension_management;
-    let outcome = crate::llm_admin::nearai_mcp::bootstrap_nearai_mcp(
-        Some(config),
+    let outcome = ironclaw_extension_manager::nearai_bootstrap::bootstrap_nearai_mcp_from_endpoint(
+        endpoint.url,
+        config.into_api_key(),
         &services.product_auth,
         extension_management,
         owner_scope,

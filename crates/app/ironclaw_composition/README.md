@@ -47,12 +47,14 @@ owns the concept.
 
 Orientation notes: LLM catalog wiring is **not** here — `llm_catalog` belongs
 to `ironclaw_operator` (`crates/product/ironclaw_operator/src/llm_admin/`);
-this crate's `src/llm_admin/` holds only `nearai_mcp.rs` (first-boot
-provisioning, PROPOSAL §6.10.1's open mechanism decision) and
+this crate's `src/llm_admin/` holds only
 `openai_compat_serve` (the port *implementations* the OpenAI-compat mount
 consumes — they name `ironclaw_threads`/`ironclaw_turns`/
 `ironclaw_event_streams`, which the owner crate's BoundaryRule forbids, so
-composition holding them is the target state, not debt).
+composition holding them is the target state, not debt). First-boot NEAR AI
+MCP provisioning moved to `ironclaw_extension_manager::nearai_bootstrap`
+(2026-11-30); composition only converts the operator's bootstrap config and
+calls it.
 
 ## Depends on / consumed by
 
