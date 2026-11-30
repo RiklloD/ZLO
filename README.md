@@ -200,7 +200,7 @@ The command you type (`zlo`) and the data folder (`~/.zlo`) are ZLO's. Internal 
 
 ZLO's backend is a mix of two things: a fork of [IronClaw](https://github.com/nearai/ironclaw), built by [NEAR AI](https://github.com/nearai), that I tune a lot for my own use, and my own CLI manager, which runs coding agents such as Claude Code, Codex and Antigravity.
 
-The interface uses [Rune](https://github.com/anomalyco/rune). The computer-use helper comes from [hermes-plugin-computer-use-plus](https://github.com/RiklloD/hermes-plugin-computer-use-plus).
+The interface uses [Rune](https://github.com/anomalyco/rune). The computer-use helper comes from [better-computer-use-plus](https://github.com/RiklloD/better-computer-use-plus).
 
 This repository is my project, not an official IronClaw or NEAR AI release.
 
