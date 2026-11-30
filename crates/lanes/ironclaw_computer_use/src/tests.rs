@@ -14,15 +14,15 @@ use ironclaw_product_contracts::computer_use::{
     ComputerUseControlAction, ComputerUseSession, ComputerUseSessions,
 };
 
-use crate::{
-    ComputerUse, ComputerUseConfig, ComputerUseOutcome, RefusalCode, SessionState,
-    computer_use_tools,
-};
+use crate::engine::{Engine, EnginePlatform};
+use crate::test_package::{GUIDE, write_package};
+use crate::{ComputerUse, ComputerUseConfig, ComputerUseOutcome, RefusalCode, SessionState};
 
-/// Logs every line it reads to `$1`. `press_key` never answers, `set_value`
+/// Logs every line it reads to `$1`, and its environment to `$1.env`. `press_key` never answers, `set_value`
 /// answers with a JSON-RPC error, every other call with a tree header and a
 /// screenshot (after a stray non-JSON line and a notification).
 const FAKE_SERVER: &str = r#"log="$1"
+env > "$log.env"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
   id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
@@ -41,13 +41,22 @@ struct Fake {
     computer_use: Arc<ComputerUse>,
 }
 
+/// A package of the fake engine (`dialect` as its manifest says) in `dir`.
+fn fake_engine(dir: &Path, engine: &str, dialect: &str, log: &Path) -> Engine {
+    let root = dir.join(engine);
+    write_package(&root, engine, dialect, FAKE_SERVER, &[&log.display().to_string()]);
+    Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
+}
+
 fn fake(tune: impl FnOnce(&mut ComputerUseConfig)) -> Fake {
+    fake_speaking("open_computer_use", tune)
+}
+
+fn fake_speaking(dialect: &str, tune: impl FnOnce(&mut ComputerUseConfig)) -> Fake {
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("fake_server.sh");
-    std::fs::write(&script, FAKE_SERVER).unwrap();
     let log = dir.path().join("calls.log");
-    let mut config = ComputerUseConfig::new("/bin/sh");
-    config.args = vec![script.display().to_string(), log.display().to_string()];
+    let engine = fake_engine(dir.path(), "fake", dialect, &log);
+    let mut config = ComputerUseConfig::default();
     config.stop_hold = Duration::from_millis(300);
     config.call_timeout = Duration::from_secs(5);
     config.zlo_home = Some(dir.path().to_path_buf());
@@ -56,7 +65,7 @@ fn fake(tune: impl FnOnce(&mut ComputerUseConfig)) -> Fake {
     Fake {
         _dir: dir,
         log,
-        computer_use: Arc::new(ComputerUse::new(config)),
+        computer_use: Arc::new(ComputerUse::from_engine(config, engine)),
     }
 }
 
@@ -354,95 +363,65 @@ async fn the_mcp_client_seam_needs_a_thread_and_a_known_capability() {
 }
 
 #[test]
-fn config_follows_the_bundled_engine_and_fails_closed_when_half_set() {
-    let env = |pairs: &'static [(&'static str, &'static str)]| {
+fn the_engine_source_follows_the_bundle_the_override_and_fails_closed() {
+    use crate::config::{EngineSource, engine_source};
+    let env = |pairs: Vec<(&'static str, String)>| {
         move |name: &str| {
             pairs
                 .iter()
                 .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.to_string())
+                .map(|(_, value)| value.clone())
         }
     };
-    let bundled = || Some(std::path::PathBuf::from("/bin/sh"));
-    assert!(
-        ComputerUseConfig::from_lookup(env(&[]), None)
-            .unwrap()
-            .is_none()
-    );
-    let auto = ComputerUseConfig::from_lookup(env(&[]), bundled())
-        .unwrap()
-        .unwrap();
-    assert_eq!(auto.binary, std::path::PathBuf::from("/bin/sh"));
-    assert!(
-        ComputerUseConfig::from_lookup(env(&[("COMPUTER_USE_ENABLED", "false")]), bundled())
-            .unwrap()
-            .is_none()
-    );
-    // `true` without an engine starts with computer use off, so the plugin's
-    // Install stays reachable.
-    assert!(
-        ComputerUseConfig::from_lookup(env(&[("COMPUTER_USE_ENABLED", "true")]), None)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        ComputerUseConfig::from_lookup(
-            env(&[
-                ("COMPUTER_USE_ENABLED", "true"),
-                ("COMPUTER_USE_BINARY", "relative/OpenComputerUse"),
-            ]),
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        ComputerUseConfig::from_lookup(env(&[("COMPUTER_USE_ENABLED", "maybe")]), None).is_err()
-    );
-    let on = ComputerUseConfig::from_lookup(
-        env(&[
-            ("COMPUTER_USE_ENABLED", "true"),
-            ("COMPUTER_USE_BINARY", "/bin/sh"),
-            ("COMPUTER_USE_CALL_TIMEOUT_SECS", "30"),
-        ]),
+    let platform = EnginePlatform::current();
+    let dir = tempfile::tempdir().unwrap();
+    let package = dir.path().join("pkg");
+    write_package(&package, "fake", "generic", "exit 0", &[]);
+    let source = |pairs, bundled: Option<PathBuf>| engine_source(env(pairs), bundled, None, platform);
+
+    assert!(matches!(source(vec![], None).unwrap(), EngineSource::Plugin));
+    assert!(matches!(
+        source(vec![], Some(package.clone())).unwrap(),
+        EngineSource::BuiltIn(_)
+    ));
+    assert!(matches!(
+        source(vec![("COMPUTER_USE_ENABLED", "false".into())], Some(package.clone())).unwrap(),
+        EngineSource::TurnedOff
+    ));
+    // `true` without an engine waits for the plugin.
+    assert!(matches!(
+        source(vec![("COMPUTER_USE_ENABLED", "true".into())], None).unwrap(),
+        EngineSource::Plugin
+    ));
+    assert!(source(vec![("COMPUTER_USE_ENABLED", "maybe".into())], None).is_err());
+    // The old binary override names what replaced it.
+    let old = source(vec![("COMPUTER_USE_BINARY", "/bin/sh".into())], None).unwrap_err();
+    assert!(old.to_string().contains("COMPUTER_USE_ENGINE_DIR"));
+    let named = source(
+        vec![("COMPUTER_USE_ENGINE_DIR", package.display().to_string())],
         None,
     )
-    .unwrap()
     .unwrap();
-    assert_eq!(on.args, ["mcp"]);
-    assert_eq!(on.call_timeout, Duration::from_secs(30));
-    assert_eq!(
-        on.env,
-        [(
-            "OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY".to_string(),
-            "1".to_string()
-        )]
-    );
-}
+    assert!(matches!(named, EngineSource::BuiltIn(engine) if engine.id().as_str() == "fake"));
+    for bad in ["relative/pkg".to_string(), dir.path().display().to_string()] {
+        assert!(
+            source(vec![("COMPUTER_USE_ENGINE_DIR", bad.clone())], None).is_err(),
+            "{bad}"
+        );
+    }
+    // A broken bundle is logged and left: the plugin still works.
+    assert!(matches!(
+        source(vec![], Some(dir.path().to_path_buf())).unwrap(),
+        EngineSource::Plugin
+    ));
 
-#[test]
-fn the_embedded_catalog_is_the_servers_tool_list() {
-    let names: Vec<&str> = computer_use_tools()
-        .iter()
-        .map(|t| t.name.as_str())
-        .collect();
-    for expected in [
-        "list_apps",
-        "get_app_state",
-        "click",
-        "perform_secondary_action",
-        "scroll",
-        "drag",
-        "type_text",
-        "press_key",
-        "set_value",
-    ] {
-        assert!(names.contains(&expected), "{expected} missing");
-    }
-    let click = crate::computer_use_tool("click").unwrap();
-    assert_eq!(click.input_schema["required"], json!(["app"]));
-    for tool in computer_use_tools() {
-        CapabilityId::new(format!("computer_use.{}", tool.name)).unwrap();
-    }
+    let on = ComputerUseConfig::from_lookup(env(vec![(
+        "COMPUTER_USE_CALL_TIMEOUT_SECS",
+        "30".into(),
+    )]))
+    .unwrap();
+    assert_eq!(on.call_timeout, Duration::from_secs(30));
+    assert!(ComputerUseConfig::from_lookup(env(vec![("COMPUTER_USE_LIVE_PREVIEW", "x".into())])).is_err());
 }
 
 #[tokio::test]
@@ -522,21 +501,92 @@ async fn the_product_port_drives_controls_and_the_session_view() {
     assert_eq!(stopped["session"]["processRunning"], false);
 }
 
-#[test]
-fn the_prompt_section_is_the_servers_instructions_made_true_for_ironclaw() {
-    let plain = crate::prompt::instructions(false);
-    assert!(plain.starts_with("Computer Use tools let you interact with macOS apps"));
-    assert!(plain.contains("IronClaw ends the computer use session after each assistant turn"));
-    assert!(!plain.contains("Codex will automatically stop"));
-    // The server's "use tool_search" hint is gone; ours says not to.
-    assert!(!plain.contains("use tool_search"));
-    assert!(plain.contains("do not call `tool_search`"));
-    assert!(plain.contains("approves computer use once per task"));
-    assert!(plain.contains("`computer_use_get_app_state`"));
-    assert!(!plain.contains("tree diff"));
-    let fork = crate::prompt::instructions(true);
-    assert!(fork.contains("Find a control with `query`"));
-    assert!(fork.contains("type_text method=\"paste\""));
+/// The engine's guide reaches the agent once per session, with its first
+/// result: threads that never use computer use never pay for it.
+#[tokio::test]
+async fn the_guide_comes_once_with_a_sessions_first_result() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let text = |outcome: ComputerUseOutcome| match outcome {
+        ComputerUseOutcome::Completed { text, .. } => text,
+        other => panic!("call did not complete: {other:?}"),
+    };
+    let first = text(click(cu, &key("alice")).await);
+    assert!(first.contains(GUIDE), "{first}");
+    assert!(first.contains("0 standard window"));
+    let second = text(click(cu, &key("alice")).await);
+    assert!(!second.contains(GUIDE));
+    // Another session gets its own copy.
+    assert!(text(click(cu, &key("bob")).await).contains(GUIDE));
+    assert!(cu.pointer().unwrap().contains("get_app_state"));
+
+    // The package's variables and this session's cursor file reach the
+    // engine; nothing else from the host does.
+    let env = std::fs::read_to_string(format!("{}.env", fake.log.display())).unwrap();
+    assert!(env.contains("FIXED_SWITCH=1"));
+    assert!(env.contains("TEST_CURSOR_FILE="));
+    assert!(!env.contains("CARGO_PKG_NAME"));
+}
+
+#[tokio::test]
+async fn without_an_engine_calls_say_how_to_install_one() {
+    let cu = ComputerUse::new(ComputerUseConfig::default());
+    assert!(cu.tools().is_empty());
+    assert!(cu.pointer().is_none());
+    let outcome = click(&cu, &key("alice")).await;
+    assert_eq!(outcome, ComputerUseOutcome::Refused(RefusalCode::NotInstalled));
+    assert!(outcome.to_json()["error"].as_str().unwrap().contains("Settings"));
+}
+
+/// A generic engine gets none of Open Computer Use's result handling: its
+/// text passes as it is, and it is never sent Open Computer Use's
+/// turn-ended notification.
+#[tokio::test]
+async fn a_generic_engine_gets_its_results_as_they_are() {
+    let fake = fake_speaking("generic", |_| {});
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    let read = || cu.call(&alice, "get_app_state", json!({"app": "Calculator"}), 64 * 1024);
+    let text = |outcome: ComputerUseOutcome| match outcome {
+        ComputerUseOutcome::Completed { text, frame_seq, .. } => {
+            assert!(frame_seq.is_some(), "screenshots still become frames");
+            text
+        }
+        other => panic!("call did not complete: {other:?}"),
+    };
+    read().await;
+    assert!(text(read().await).contains("0 standard window"), "no unchanged-tree rewrite");
+    assert!(cu.status(&alice).app.is_none(), "no Open Computer Use header parsing");
+    cu.turn_ended(&alice.tenant_id, &alice.thread_id).await;
+    let log = std::fs::read_to_string(&fake.log).unwrap();
+    assert!(!log.contains("turn-ended"));
+}
+
+/// Switching engines ends a session on the old one: the next call starts
+/// the new engine's process, with the new guide.
+#[tokio::test]
+async fn a_switched_engine_ends_old_sessions_and_starts_fresh() {
+    let alice = key("alice");
+    let dir = tempfile::tempdir().unwrap();
+    let log_a = dir.path().join("a.log");
+    let log_b = dir.path().join("b.log");
+    let host = ComputerUse::new(ComputerUseConfig::default());
+    host.attach(fake_engine(dir.path(), "first", "open_computer_use", &log_a))
+        .await;
+    click(&host, &alice).await;
+    assert_eq!(starts(&log_a), 1);
+    host.attach(fake_engine(dir.path(), "second", "open_computer_use", &log_b))
+        .await;
+    assert_eq!(host.status(&alice).state, SessionState::None, "old session ended");
+    let outcome = click(&host, &alice).await;
+    assert!(matches!(&outcome, ComputerUseOutcome::Completed { text, .. } if text.contains(GUIDE)));
+    assert_eq!(starts(&log_b), 1);
+    assert_eq!(starts(&log_a), 1, "the old engine is not started again");
+    host.detach().await;
+    assert_eq!(
+        click(&host, &alice).await,
+        ComputerUseOutcome::Refused(RefusalCode::NotInstalled)
+    );
 }
 
 #[test]
@@ -622,9 +672,14 @@ fn viewer_labels_read_like_the_hermes_viewer() {
 
 #[test]
 fn weak_model_arguments_are_repaired_against_the_tool_schema() {
-    let schema = &crate::computer_use_tool("get_app_state")
+    let catalog: serde_json::Value =
+        serde_json::from_str(crate::test_package::OCU_CATALOG).unwrap();
+    let schema = &catalog["tools"]
+        .as_array()
         .unwrap()
-        .input_schema;
+        .iter()
+        .find(|tool| tool["name"] == "get_app_state")
+        .unwrap()["inputSchema"];
     // What GLM sent on 26.10.2026: the server rejected text_limit "500".
     let mut args = json!({
         "app": "Calculator",
@@ -656,20 +711,18 @@ fn weak_model_arguments_are_repaired_against_the_tool_schema() {
 #[test]
 fn the_lane_never_derives_the_zlo_home_from_the_environment() {
     // The resolved home (with the legacy-folder migration applied) comes from
-    // composition; the lane's own config leaves it unset, so capture and
-    // cursor files stay off until it is passed in.
+    // composition; the lane's own config leaves it unset, so capture, cursor
+    // files and the plugin stay off until it is passed in.
     let lookup = |name: &str| match name {
         "ZLO_HOME" => Some("/zlo-from-env".to_string()),
         "IRONCLAW_REBORN_HOME" => Some("/legacy-from-env".to_string()),
         "HOME" => Some("/home-from-env".to_string()),
         _ => None,
     };
-    let config = ComputerUseConfig::from_lookup(lookup, Some(PathBuf::from("/bin/sh")))
-        .unwrap()
-        .expect("bundled engine turns computer use on");
+    let config = ComputerUseConfig::from_lookup(lookup).unwrap();
     assert_eq!(config.zlo_home, None);
-    assert_eq!(ComputerUseConfig::new("/bin/sh").zlo_home, None);
+    assert_eq!(ComputerUseConfig::default().zlo_home, None);
 
-    let passed = ComputerUseConfig::new("/bin/sh").with_zlo_home(PathBuf::from("/resolved/zlo"));
+    let passed = ComputerUseConfig::default().with_zlo_home(PathBuf::from("/resolved/zlo"));
     assert_eq!(passed.zlo_home.as_deref(), Some(Path::new("/resolved/zlo")));
 }

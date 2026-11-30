@@ -1,7 +1,7 @@
-//! One `OpenComputerUse mcp` process spoken to over newline-delimited
-//! JSON-RPC on stdio. Dropping a [`StdioServer`] kills the process, so a
-//! cancelled, timed-out or failed call can never leave a late reply behind
-//! for the next call to read.
+//! One engine process spoken to over newline-delimited JSON-RPC on stdio
+//! (MCP). Dropping a [`StdioServer`] kills the process, so a cancelled,
+//! timed-out or failed call can never leave a late reply behind for the next
+//! call to read.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::config::{ComputerUseConfig, INHERITED_ENV};
+use crate::engine::Engine;
 use crate::error::ComputerUseError;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -25,14 +26,19 @@ pub(crate) struct StdioServer {
 }
 
 impl StdioServer {
-    /// Spawn the server and run the MCP handshake. `session_env` is this
-    /// session's own `OPEN_COMPUTER_USE_*` switches (cursor file, results).
+    /// Spawn `engine` and run the MCP handshake. It starts in its package
+    /// folder with a scrubbed environment plus the package's own variables
+    /// and `session_env` (this session's cursor file and screenshot switch).
     pub(crate) async fn start(
+        engine: &Engine,
         config: &ComputerUseConfig,
         session_env: &[(String, String)],
     ) -> Result<Self, ComputerUseError> {
-        let mut command = Command::new(&config.binary);
-        command.args(&config.args).env_clear();
+        let mut command = Command::new(&engine.executable);
+        command
+            .args(&engine.args)
+            .current_dir(&engine.root)
+            .env_clear();
         for name in INHERITED_ENV {
             if let Ok(value) = std::env::var(name) {
                 command.env(name, value);
@@ -40,7 +46,7 @@ impl StdioServer {
         }
         command
             .envs(
-                config
+                engine
                     .env
                     .iter()
                     .chain(session_env)

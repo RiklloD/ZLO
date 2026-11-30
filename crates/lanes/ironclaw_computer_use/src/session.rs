@@ -6,19 +6,21 @@
 //! call in flight and kills its process.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Instant;
 
 use base64::Engine as _;
 use ironclaw_host_api::ids::{TenantId, ThreadId};
-use ironclaw_product_contracts::computer_use::{COMPUTER_USE_RESULT_FRAME, ComputerUseSession};
+use ironclaw_product_contracts::computer_use::{
+    COMPUTER_USE_RESULT_FRAME, ComputerUseSession, ComputerUseToolSpec,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::capture::{Capture, Refusal};
-use crate::catalog::computer_use_tool;
-use crate::config::ComputerUseConfig;
+use crate::config::{ComputerUseConfig, EngineSource};
+use crate::engine::{Engine, EnginePlatform};
 use crate::cursor::CursorFile;
 use crate::cursor::{CursorWatch, pointer_before, pointer_kind};
 use crate::error::ComputerUseError;
@@ -46,6 +48,8 @@ pub enum RefusalCode {
     UnknownTool,
     /// Too many live sessions.
     Busy,
+    /// No engine is installed (or computer use is turned off).
+    NotInstalled,
 }
 
 impl RefusalCode {
@@ -55,17 +59,22 @@ impl RefusalCode {
                 "The user pressed Stop in the computer-use viewer. Stop driving the desktop and tell them where you got to."
             }
             Self::CancelledInFlight => {
-                "Stopped: the turn was interrupted or the user pressed Stop while this action was running. Whether it took effect is unknown; call get_app_state to check."
+                "Stopped: the turn was interrupted or the user pressed Stop while this action was running. Whether it took effect is unknown; read the app's state again to check."
             }
             Self::HumanHasControl => {
                 "The user has taken over the desktop. Wait until they hand it back; do not retry now."
             }
             Self::Timeout => {
-                "Open Computer Use did not answer in time; the outcome is unknown. Call get_app_state to check before retrying."
+                "The computer-use engine did not answer in time; the outcome is unknown. Read the app's state again before retrying."
             }
             Self::Unavailable => "Computer Use is unavailable right now.",
-            Self::UnknownTool => "That computer-use tool does not exist.",
+            Self::UnknownTool => {
+                "That computer-use tool does not exist. The engine may have been switched: use the computer_use tools you are offered now, starting with a fresh read of the app's state."
+            }
             Self::Busy => "Too many computer-use sessions are open; try again later.",
+            Self::NotInstalled => {
+                "Computer use is not set up on this computer. Tell the user they can install it in Settings → Plugins → Computer Use."
+            }
         }
     }
 
@@ -74,7 +83,7 @@ impl RefusalCode {
         match self {
             Self::CancelledInFlight | Self::Timeout => "unknown",
             Self::Cancelled | Self::HumanHasControl | Self::Busy => "refused",
-            Self::Unavailable | Self::UnknownTool => "failed",
+            Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
         }
     }
 }
@@ -131,6 +140,7 @@ impl ComputerUseOutcome {
             Self::Refused(RefusalCode::Unavailable) => Some("unavailable"),
             Self::Refused(RefusalCode::UnknownTool) => Some("unknown_tool"),
             Self::Refused(RefusalCode::Busy) => Some("busy"),
+            Self::Refused(RefusalCode::NotInstalled) => Some("not_installed"),
         }
     }
 }
@@ -201,6 +211,8 @@ struct Flags {
     /// The last `get_app_state` text, to tell the model a re-read changed
     /// nothing instead of handing it the same tree again.
     last_state: Option<String>,
+    /// The engine's guide went out with an earlier result of this session.
+    guided: bool,
 }
 
 /// Said instead of a `get_app_state` tree identical to the previous one.
@@ -210,6 +222,9 @@ const STATE_UNCHANGED: &str = "(no accessibility tree changes since your last ge
 pub(crate) const MODEL_FRAMES: usize = 3;
 
 struct Session {
+    /// The engine this session's process runs. A session never changes
+    /// engines: switching ends it and the next call starts a fresh one.
+    engine: Arc<Engine>,
     /// Held for the whole call: calls on one thread run one at a time.
     server: tokio::sync::Mutex<Option<StdioServer>>,
     flags: Mutex<Flags>,
@@ -221,8 +236,9 @@ struct Session {
 }
 
 impl Session {
-    fn new(cursor_file: Option<CursorFile>) -> Self {
+    fn new(engine: Arc<Engine>, cursor_file: Option<CursorFile>) -> Self {
         Self {
+            engine,
             server: tokio::sync::Mutex::new(None),
             flags: Mutex::new(Flags::default()),
             stop: watch::Sender::new(0),
@@ -273,29 +289,34 @@ impl Session {
                 .is_none_or(|at| at.elapsed() >= config.idle_reap)
     }
 
-    /// This session's own `OPEN_COMPUTER_USE_*` switches, so its cursor
-    /// positions land in its own file.
-    fn server_env(&self, config: &ComputerUseConfig, images: bool) -> Vec<(String, String)> {
+    /// This session's own variables, as the engine's package names them:
+    /// its cursor positions land in its own file, and it skips screenshots
+    /// a model that cannot see them would never read.
+    fn server_env(&self, images: bool) -> Vec<(String, String)> {
+        let names = &self.engine.session_env;
         let mut env = Vec::new();
-        if let Some(cursor_file) = &self.cursor_file {
-            env.push((
-                "OPEN_COMPUTER_USE_VISUAL_CURSOR_OBSERVATION_FILE".to_string(),
-                cursor_file.path().display().to_string(),
-            ));
+        if let (Some(name), Some(cursor_file)) = (&names.cursor_observation_file, &self.cursor_file)
+        {
+            env.push((name.clone(), cursor_file.path().display().to_string()));
         }
-        if config.fork {
-            // Action results: changed tree lines only, and no screenshot
-            // capture or encoding for a model that never sees it.
-            env.push((
-                "OPEN_COMPUTER_USE_ACTION_RESULT".to_string(),
-                "diff".to_string(),
-            ));
-            env.push((
-                "OPEN_COMPUTER_USE_ACTION_SCREENSHOT".to_string(),
-                if images { "1" } else { "0" }.to_string(),
-            ));
+        if let Some(name) = &names.action_screenshots {
+            env.push((name.clone(), if images { "1" } else { "0" }.to_string()));
         }
         env
+    }
+
+    /// The engine's guide, once per session, ahead of its first result.
+    fn with_guide(&self, text: String) -> String {
+        let mut flags = self.flags();
+        if flags.guided {
+            return text;
+        }
+        flags.guided = true;
+        format!(
+            "[Computer use guide for {} — read once, it applies to every computer_use tool]\n{}\n[End of guide]\n\n{text}",
+            self.engine.name(),
+            self.engine.guidance()
+        )
     }
 }
 
@@ -347,9 +368,35 @@ fn safe_file_name(key: &ComputerUseSession) -> String {
     format!("cursor-{tail}.json")
 }
 
-/// Every computer-use session of this host.
+/// `session` runs the engine attached now.
+fn same_engine(attached: &Option<Arc<Engine>>, session: &Arc<Engine>) -> bool {
+    attached
+        .as_ref()
+        .is_some_and(|engine| Arc::ptr_eq(engine, session))
+}
+
+/// What the host knows about its engine.
+struct Attachment {
+    source: AttachmentSource,
+    /// The engine attached now, if any.
+    engine: Option<Arc<Engine>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttachmentSource {
+    TurnedOff,
+    BuiltIn,
+    Plugin,
+}
+
+/// Every computer-use session of this host, and the engine they run. The
+/// engine can be attached, switched and detached while the backend runs
+/// (the Computer Use plugin does it); sessions of an engine that was
+/// replaced end on their next call.
 pub struct ComputerUse {
     config: ComputerUseConfig,
+    platform: Option<EnginePlatform>,
+    attachment: RwLock<Attachment>,
     sessions: Mutex<HashMap<ComputerUseSession, Arc<Session>>>,
     live: Arc<Live>,
     capture: Arc<Capture>,
@@ -357,15 +404,43 @@ pub struct ComputerUse {
     cursor_dir: Option<Arc<PrivateDir>>,
     /// Cursor files whose delete failed, retried by sweeps (fd-relative).
     cursor_leftovers: Arc<Leftovers>,
-    /// The plugin's hold on the engine generation in use. Declared last, so
-    /// it is released only after the sessions (and their engine processes)
-    /// are torn down.
-    _engine_lease: Option<Arc<crate::plugin::EngineLease>>,
 }
 
 impl ComputerUse {
-    pub fn new(mut config: ComputerUseConfig) -> Self {
-        let engine_lease = config.engine_lease.take();
+    /// From the environment: the host settings, and the engine bundled into
+    /// the app, named by `COMPUTER_USE_ENGINE_DIR`, or installed by the
+    /// Computer Use plugin under `config.zlo_home`. Malformed settings fail;
+    /// no engine just leaves computer use waiting for an install.
+    pub fn from_env(config: ComputerUseConfig) -> Result<Self, ComputerUseError> {
+        let platform = EnginePlatform::current();
+        let source = crate::config::engine_source(
+            |name| std::env::var(name).ok(),
+            crate::config::bundled_engine_dir(),
+            config.zlo_home.as_deref(),
+            platform,
+        )?;
+        Ok(Self::from_source(config, platform, source))
+    }
+
+    /// No engine yet; the plugin can attach one under `config.zlo_home`.
+    pub fn new(config: ComputerUseConfig) -> Self {
+        Self::from_source(config, EnginePlatform::current(), EngineSource::Plugin)
+    }
+
+    /// `engine` attached for good, as a bundled engine is.
+    pub fn from_engine(config: ComputerUseConfig, engine: Engine) -> Self {
+        Self::from_source(
+            config,
+            EnginePlatform::current(),
+            EngineSource::BuiltIn(engine),
+        )
+    }
+
+    fn from_source(
+        config: ComputerUseConfig,
+        platform: Option<EnginePlatform>,
+        source: EngineSource,
+    ) -> Self {
         let live = Arc::new(Live::new(config.live_preview));
         let capture = Arc::new(Capture::new(config.zlo_home.as_deref()));
         let cursor_dir = config.zlo_home.as_deref().and_then(|zlo_home| {
@@ -382,14 +457,34 @@ impl ComputerUse {
             }
             None => Leftovers::new(),
         });
+        let attachment = match source {
+            EngineSource::TurnedOff => Attachment {
+                source: AttachmentSource::TurnedOff,
+                engine: None,
+            },
+            EngineSource::BuiltIn(engine) => Attachment {
+                source: AttachmentSource::BuiltIn,
+                engine: Some(Arc::new(engine)),
+            },
+            EngineSource::Plugin => Attachment {
+                source: AttachmentSource::Plugin,
+                engine: match (config.zlo_home.as_deref(), platform) {
+                    (Some(home), Some(platform)) => {
+                        crate::plugin::open_installed_engine(home, platform).map(Arc::new)
+                    }
+                    _ => None,
+                },
+            },
+        };
         Self {
             config,
+            platform,
+            attachment: RwLock::new(attachment),
             sessions: Mutex::new(HashMap::new()),
             live,
             capture,
             cursor_dir,
             cursor_leftovers,
-            _engine_lease: engine_lease,
         }
     }
 
@@ -397,9 +492,126 @@ impl ComputerUse {
         &self.config
     }
 
-    /// The system-prompt section for runs that have these tools.
-    pub fn instructions(&self) -> String {
-        crate::prompt::instructions(self.config.fork)
+    /// The platform engines are chosen for; `None` where none exists.
+    pub fn platform(&self) -> Option<EnginePlatform> {
+        self.platform
+    }
+
+    fn attachment(&self) -> std::sync::RwLockReadGuard<'_, Attachment> {
+        self.attachment.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The engine attached now.
+    pub fn attached(&self) -> Option<Arc<Engine>> {
+        self.attachment().engine.clone()
+    }
+
+    /// Bundled or named by `COMPUTER_USE_ENGINE_DIR`: the plugin leaves it be.
+    pub fn built_in(&self) -> bool {
+        self.attachment().source == AttachmentSource::BuiltIn
+    }
+
+    /// `COMPUTER_USE_ENABLED=false`.
+    pub fn turned_off(&self) -> bool {
+        self.attachment().source == AttachmentSource::TurnedOff
+    }
+
+    /// The system-prompt sentence while an engine is attached.
+    pub fn pointer(&self) -> Option<String> {
+        self.attached().map(|engine| engine.pointer().to_string())
+    }
+
+    /// The attached engine's tools; empty when none is.
+    pub fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+        self.attached()
+            .map_or_else(|| Arc::from(Vec::new()), |engine| Arc::clone(engine.tools()))
+    }
+
+    /// Attach `engine` (the plugin installed it). Sessions of the engine it
+    /// replaces end now; their processes die and that engine's lease goes
+    /// with the last of them.
+    pub(crate) async fn attach(&self, engine: Engine) {
+        {
+            let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+            if attachment.source != AttachmentSource::Plugin {
+                return;
+            }
+            attachment.engine = Some(Arc::new(engine));
+        }
+        self.end_sessions_of_other_engines().await;
+    }
+
+    /// Detach the plugin's engine (the person removed it): every session
+    /// ends.
+    pub(crate) async fn detach(&self) {
+        {
+            let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+            if attachment.source != AttachmentSource::Plugin {
+                return;
+            }
+            attachment.engine = None;
+        }
+        self.end_sessions_of_other_engines().await;
+    }
+
+    /// Follow `current` when another backend sharing this ZLO home switched
+    /// or removed the plugin's engine. Cheap when nothing changed: one small
+    /// file read.
+    pub(crate) fn refresh_from_disk(&self) {
+        let (Some(home), Some(platform)) = (self.config.zlo_home.as_deref(), self.platform) else {
+            return;
+        };
+        let attached_generation = {
+            let attachment = self.attachment();
+            if attachment.source != AttachmentSource::Plugin {
+                return;
+            }
+            attachment
+                .engine
+                .as_ref()
+                .and_then(|engine| engine.generation.clone())
+        };
+        let current = crate::plugin::current_generation(home);
+        if current == attached_generation {
+            return;
+        }
+        let engine = crate::plugin::open_installed_engine(home, platform).map(Arc::new);
+        let mut attachment = self.attachment.write().unwrap_or_else(PoisonError::into_inner);
+        attachment.engine = engine;
+        // Sessions of the engine replaced end on their next call (see
+        // `session`), which is all a synchronous caller can do here.
+    }
+
+    /// End (kill) every session whose engine is not the one attached now.
+    async fn end_sessions_of_other_engines(&self) {
+        let attached = self.attached();
+        let stale: Vec<(ComputerUseSession, Arc<Session>)> = {
+            let mut sessions = self.sessions();
+            let keys: Vec<ComputerUseSession> = sessions
+                .iter()
+                .filter(|(_, session)| !same_engine(&attached, &session.engine))
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| sessions.remove(&key).map(|session| (key, session)))
+                .collect()
+        };
+        for (key, session) in stale {
+            self.end_session(&key, &session).await;
+        }
+    }
+
+    /// A session removed from the map: its call in flight is aborted, its
+    /// process killed, the viewer told, its cursor file cleared.
+    async fn end_session(&self, key: &ComputerUseSession, session: &Session) {
+        self.live.ended(key);
+        session.stop.send_modify(|epoch| *epoch += 1);
+        if let Some(server) = session.server.lock().await.take() {
+            server.shutdown().await;
+        }
+        if let Some(cursor_file) = &session.cursor_file {
+            self.cursor_leftovers.remove_soon(&cursor_file.path());
+        }
     }
 
     fn sessions(&self) -> MutexGuard<'_, HashMap<ComputerUseSession, Arc<Session>>> {
@@ -414,12 +626,22 @@ impl ComputerUse {
         self.live.lease(&desk(key)).0
     }
 
-    /// The session for `key`, created if there is room. Idle sessions are
-    /// reaped first; their processes die when the last handle drops.
-    fn session(&self, key: &ComputerUseSession) -> Option<Arc<Session>> {
+    /// The session for `key` on the engine attached now, created if there
+    /// is room. A session of an engine that was since replaced comes back as
+    /// the second value, to be ended by the caller. Idle sessions are reaped
+    /// first; their processes die when the last handle drops.
+    fn session(
+        &self,
+        key: &ComputerUseSession,
+        engine: &Arc<Engine>,
+    ) -> (Option<Arc<Session>>, Option<Arc<Session>>) {
         let mut sessions = self.sessions();
+        let mut replaced = None;
         if let Some(session) = sessions.get(key) {
-            return Some(Arc::clone(session));
+            if Arc::ptr_eq(&session.engine, engine) {
+                return (Some(Arc::clone(session)), None);
+            }
+            replaced = sessions.remove(key);
         }
         let live = &self.live;
         // Retry any cursor file an earlier delete left behind.
@@ -437,15 +659,15 @@ impl ComputerUse {
             keep
         });
         if sessions.len() >= self.config.max_sessions {
-            return None;
+            return (None, replaced);
         }
         let cursor_file = self
             .cursor_dir
             .as_ref()
             .map(|dir| CursorFile::new(Arc::clone(dir), safe_file_name(key)));
-        let session = Arc::new(Session::new(cursor_file));
+        let session = Arc::new(Session::new(Arc::clone(engine), cursor_file));
         sessions.insert(key.clone(), Arc::clone(&session));
-        Some(session)
+        (Some(session), replaced)
     }
 
     /// Run one tool for a model that does not take images. See
@@ -509,13 +731,27 @@ impl ComputerUse {
         if let Some(object) = arguments.as_object_mut() {
             object.retain(|_, value| !value.is_null());
         }
-        let Some(spec) = computer_use_tool(tool) else {
+        self.refresh_from_disk();
+        let Some(engine) = self.attached() else {
+            return ComputerUseOutcome::Refused(RefusalCode::NotInstalled);
+        };
+        let Some(spec) = engine.tool(tool) else {
             return ComputerUseOutcome::Refused(RefusalCode::UnknownTool);
         };
         crate::args::coerce(&spec.input_schema, &mut arguments);
-        let Some(session) = self.session(key) else {
+        let (session, replaced) = self.session(key, &engine);
+        if let Some(replaced) = replaced {
+            // Its engine was switched: its process goes, this call starts the
+            // new engine's.
+            replaced.stop.send_modify(|epoch| *epoch += 1);
+            if let Some(server) = replaced.server.lock().await.take() {
+                server.shutdown().await;
+            }
+        }
+        let Some(session) = session else {
             return ComputerUseOutcome::Refused(RefusalCode::Busy);
         };
+        let ocu = engine.speaks_open_computer_use();
         // Subscribe before checking, so a Stop between the two is still seen.
         let mut stop = session.stop.subscribe();
         if let Some(code) = self.refusal(key, &session, tool) {
@@ -527,7 +763,7 @@ impl ComputerUse {
             return ComputerUseOutcome::Refused(code);
         }
         let target = session.flags().target.clone();
-        let watching = self.live.enabled() && !QUIET.contains(&tool);
+        let watching = self.live.enabled() && !(ocu && QUIET.contains(&tool));
         let label = describe(tool, &arguments, target.element_for(&arguments));
         let mut watch = None;
         if watching {
@@ -536,7 +772,8 @@ impl ComputerUse {
             let by_element = arguments
                 .get("element_index")
                 .is_some_and(|index| !matches!(index, Value::String(text) if text.is_empty()));
-            if by_element
+            if ocu
+                && by_element
                 && let Some(kind) = pointer_kind(tool, &arguments)
                 && let Some(cursor_file) = session.cursor_file.clone()
             {
@@ -553,12 +790,17 @@ impl ComputerUse {
         session.flags().current_tool = Some(tool.to_string());
         let running = RunningMark(&session);
         let reused = slot.take();
-        let params = json!({"name": tool, "arguments": self.prepare_args(tool, arguments, images)});
-        let env = session.server_env(&self.config, images);
+        let arguments = if ocu {
+            self.prepare_args(tool, arguments, images)
+        } else {
+            arguments
+        };
+        let params = json!({"name": tool, "arguments": arguments});
+        let env = session.server_env(images);
         let result = tokio::select! {
             biased;
             _ = stop.changed() => Err(ComputerUseError::Exited),
-            result = self.run(reused, params, &env) => result,
+            result = self.run(&engine, reused, params, &env) => result,
         };
         let stopped = session.stopped(&self.config);
         let (server, result) = match result {
@@ -573,7 +815,21 @@ impl ComputerUse {
         drop(slot);
         drop(running);
         let outcome = match result {
-            Ok(result) => self.absorb(key, &session, tool, &result, max_text_bytes),
+            Ok(result) => {
+                let outcome = self.absorb(key, &session, tool, &result, max_text_bytes);
+                match outcome {
+                    ComputerUseOutcome::Completed {
+                        text,
+                        is_error,
+                        frame_seq,
+                    } => ComputerUseOutcome::Completed {
+                        text: session.with_guide(text),
+                        is_error,
+                        frame_seq,
+                    },
+                    refused => refused,
+                }
+            }
             Err(_) if stopped => ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
             Err(ComputerUseError::Timeout) => ComputerUseOutcome::Refused(RefusalCode::Timeout),
             Err(ComputerUseError::Server { message }) => ComputerUseOutcome::Completed {
@@ -621,7 +877,6 @@ impl ComputerUse {
     /// picture.
     fn prepare_args(&self, tool: &str, mut arguments: Value, images: bool) -> Value {
         if tool == "get_app_state"
-            && self.config.fork
             && !images
             && !self.live.enabled()
             && let Some(object) = arguments.as_object_mut()
@@ -637,6 +892,7 @@ impl ComputerUse {
     /// error leaves the process usable; anything else drops (kills) it.
     async fn run(
         &self,
+        engine: &Engine,
         reused: Option<StdioServer>,
         params: Value,
         env: &[(String, String)],
@@ -644,9 +900,9 @@ impl ComputerUse {
         let mut server = match reused {
             Some(mut server) => match server.alive() {
                 true => server,
-                false => StdioServer::start(&self.config, env).await?,
+                false => StdioServer::start(engine, &self.config, env).await?,
             },
-            None => StdioServer::start(&self.config, env).await?,
+            None => StdioServer::start(engine, &self.config, env).await?,
         };
         match server
             .request("tools/call", params, self.config.call_timeout)
@@ -675,9 +931,10 @@ impl ComputerUse {
             .as_ref()
             .filter(|(mime, _)| mime == "image/png")
             .and_then(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data).ok()); // silent-ok: an unreadable screenshot only loses the viewer's fallback picture
+        let ocu = session.engine.speaks_open_computer_use();
         let mut flags = session.flags();
         flags.last_activity_ms = Some(now_ms());
-        if tool != "list_apps" && flags.target.absorb(&text, png.as_deref()) {
+        if ocu && tool != "list_apps" && flags.target.absorb(&text, png.as_deref()) {
             let target = flags.target.clone();
             drop(flags);
             self.learn_window(key, &target, png);
@@ -708,6 +965,8 @@ impl ComputerUse {
         }
         let text = if text.is_empty() && !is_error {
             "OK".to_string()
+        } else if !ocu {
+            text
         } else if tool == "get_app_state" && !is_error {
             match flags.last_state.replace(text.clone()) {
                 Some(previous) if previous == text => STATE_UNCHANGED.to_string(),
@@ -801,10 +1060,14 @@ impl ComputerUse {
         session.status(&self.config, self.taken_over(key))
     }
 
-    /// A turn on the thread ended: Codex's `notifications/turn-ended` (the
-    /// server puts its cursor away). Skipped while a call is running.
+    /// A turn on the thread ended: Open Computer Use's
+    /// `notifications/turn-ended` (the engine puts its cursor away). Skipped
+    /// while a call is running, and for engines that do not speak it.
     pub async fn turn_ended(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
         for (_, session) in self.matching(tenant_id, thread_id) {
+            if !session.engine.speaks_open_computer_use() {
+                continue;
+            }
             if let Ok(mut slot) = session.server.try_lock()
                 && let Some(server) = slot.as_mut()
                 && server.alive()
@@ -919,11 +1182,7 @@ impl ComputerUse {
     pub async fn shutdown(&self) {
         let all: Vec<(ComputerUseSession, Arc<Session>)> = self.sessions().drain().collect();
         for (key, session) in all {
-            self.live.ended(&key);
-            session.stop.send_modify(|epoch| *epoch += 1);
-            if let Some(server) = session.server.lock().await.take() {
-                server.shutdown().await;
-            }
+            self.end_session(&key, &session).await;
         }
     }
 }

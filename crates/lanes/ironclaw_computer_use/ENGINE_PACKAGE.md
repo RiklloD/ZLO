@@ -60,9 +60,11 @@ devices, pipes and absolute links are refused.
   "catalog": "catalog.json",
   "guidance": "guidance.md",
   "pointer": "One sentence ZLO puts in the system prompt while this engine is on.",
-  "entry_tools": ["list_apps", "get_window_state"],
   "result_dialect": "generic",
-  "session_env": { "cursor_observation_file": "SOME_ENGINE_VARIABLE" }
+  "session_env": {
+    "cursor_observation_file": "SOME_ENGINE_VARIABLE",
+    "action_screenshots": "OTHER_ENGINE_VARIABLE"
+  }
 }
 ```
 
@@ -71,15 +73,15 @@ devices, pipes and absolute links are refused.
 | `engine` | Same id as the descriptor (`[a-z0-9-]`, ≤ 48). A package for another engine is refused. |
 | `platform` | Must equal the platform the descriptor listed it under. |
 | `launch.executable` | Relative path (forward slashes) to the program ZLO starts. Must be a regular executable file inside the package. |
-| `launch.args` | Arguments that start the MCP server on stdio. |
+| `launch.args` | Arguments that start the MCP server on stdio. ZLO starts the executable with the package root as its working directory, so relative paths work. |
 | `launch.env` | Fixed, non-secret variables. The process otherwise gets a scrubbed environment (`HOME`, `USER`, `LOGNAME`, `PATH`, `TMPDIR`, locale; on Windows also `SystemRoot`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `TEMP`, `TMP`). |
 | `macos_app` | Optional. On macOS ZLO runs `codesign --verify --strict` on this bundle before switching to the package. |
 | `catalog` | File with `{"instructions": "<the server's initialize instructions>", "tools": [<tools/list entries verbatim>]}`. ZLO offers these tools without starting the engine; generate it from the built engine, never by hand. |
 | `guidance` | Markdown usage guide written for ZLO. ZLO hands it to the agent once per session, with the first result, so it costs nothing in threads that never use computer use. Write it for a model that sees each tool as `computer_use_<name>`. |
-| `pointer` | One sentence for the system prompt (≤ 300 characters), naming the first tool to call. |
-| `entry_tools` | Tools offered up front when ZLO defers the rest behind tool search. |
+| `pointer` | One sentence for the system prompt (≤ 300 characters), naming the first tool to call. When a thread has many tools, ZLO defers computer use behind `tool_search` like any other tool group; the pointer should say to search for "computer use" when the tools are not listed. |
 | `result_dialect` | How ZLO reads the app, window and element labels out of results for its live view: `open_computer_use`, or `generic` (screenshots only). |
 | `session_env.cursor_observation_file` | Optional. A variable ZLO sets per session to a private file path; the engine writes the pointer position there (`{"x","y"}` JSON) for ZLO's live view. |
+| `session_env.action_screenshots` | Optional. A variable ZLO sets to `1` when the session's model can see images and `0` when it cannot, so the engine can skip capturing screenshots nobody reads. |
 
 Unknown fields are refused, so a newer package fails clearly on an older ZLO.
 

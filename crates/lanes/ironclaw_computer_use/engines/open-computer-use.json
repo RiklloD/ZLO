@@ -1,0 +1,14 @@
+{
+  "engine": "open-computer-use",
+  "name": "Open Computer Use",
+  "summary": "Our patched Open Computer Use: the ChatGPT-style engine, with verified writes, pinned windows and tree diffs on the Mac.",
+  "source": "https://github.com/RiklloD/better-computer-use-plus",
+  "release": "engine-v0.8.0",
+  "assets": {
+    "macos-arm64": {
+      "url": "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.8.0/open-computer-use-engine-v0.8.0-macos-arm64.zip",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "hosts": ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"]
+}

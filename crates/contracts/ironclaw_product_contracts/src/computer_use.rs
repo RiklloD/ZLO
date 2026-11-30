@@ -8,6 +8,8 @@
 //! product must not name) implements it. A session belongs to one (tenant,
 //! user, thread), so a caller only ever reads or controls its own.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_host_api::resource::ResourceScope;
@@ -64,7 +66,15 @@ pub struct ComputerUseImage {
 /// model-visible, never a host error.
 #[async_trait]
 pub trait ComputerUseSessions: Send + Sync {
-    fn tools(&self) -> &[ComputerUseToolSpec];
+    /// The tools of the engine attached now (empty when none is). Read
+    /// fresh by every run and every CLI turn, so an engine installed,
+    /// switched or removed takes effect without a restart.
+    fn tools(&self) -> Arc<[ComputerUseToolSpec]>;
+    /// One sentence for the system prompt (and the CLI bridge's MCP
+    /// instructions) while an engine is attached: what computer use is for
+    /// and which tool to start with. The engine's full guide reaches the
+    /// agent with the first result of each session instead.
+    fn pointer(&self) -> Option<String>;
     /// Run one already-approved tool call in the session of `scope`'s
     /// thread. Returns the model-visible document.
     async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value;
@@ -201,12 +211,18 @@ pub struct ComputerUseReadiness {
 }
 
 impl ComputerUseReadiness {
-    /// The engine is present and both permissions are granted.
+    /// The engine is present and, on macOS, both permissions are granted.
     pub fn ready(&self) -> bool {
-        self.platform == ComputerUsePlatform::Macos
+        let permitted = |state| {
+            matches!(
+                state,
+                ComputerUsePermissionState::Granted | ComputerUsePermissionState::NotApplicable
+            )
+        };
+        self.platform != ComputerUsePlatform::Unsupported
             && self.engine == ComputerUseEngineState::Present
-            && self.accessibility == ComputerUsePermissionState::Granted
-            && self.screen_recording == ComputerUsePermissionState::Granted
+            && permitted(self.accessibility)
+            && permitted(self.screen_recording)
     }
 }
 
@@ -214,7 +230,9 @@ impl ComputerUseReadiness {
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUsePlatform {
     Macos,
-    /// Computer use drives macOS apps only.
+    Linux,
+    Windows,
+    /// No computer-use engine exists for this operating system.
     Unsupported,
 }
 
@@ -261,24 +279,49 @@ pub trait ComputerUseReadinessProbe: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUsePluginState {
-    /// Shipped inside the app bundle or named by `COMPUTER_USE_BINARY`: not
-    /// installed or removed from here.
+    /// Shipped inside the app bundle or named by `COMPUTER_USE_ENGINE_DIR`:
+    /// not installed, switched or removed from here.
     BuiltIn,
-    /// The Computer Use plugin's engine is in the ZLO data folder.
+    /// A Computer Use plugin's engine is installed and attached.
     Installed,
-    /// Neither: Install downloads the pinned engine release.
+    /// Neither: Install downloads an engine's pinned release.
     NotInstalled,
-    /// Computer use drives macOS apps only.
+    /// No computer-use engine exists for this operating system.
     Unsupported,
 }
 
-/// The Computer Use plugin on the backend's machine. `active` is whether the
-/// backend started with computer use on; the engine is wired at startup, so
-/// an install or removal takes effect after a restart (`restart_needed`).
+/// One engine ZLO offers as a Computer Use plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseEngineOffer {
+    /// The engine id (`open-computer-use`, `cua-driver`).
+    pub engine: String,
+    pub name: String,
+    pub summary: String,
+    /// The release an install downloads (its git tag).
+    pub release: String,
+    /// The git repository the release comes from.
+    pub source: String,
+    /// It ships a package for this backend's operating system and CPU.
+    pub available: bool,
+    /// It is the engine installed on this backend.
+    pub installed: bool,
+    /// The version running, when it is the attached engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The attached engine came from an older release than the one offered:
+    /// Install again to update.
+    #[serde(default)]
+    pub update_available: bool,
+}
+
+/// The Computer Use plugins on the backend's machine. `active` is whether an
+/// engine is attached now; installing, switching and removing take effect at
+/// once, so `restart_needed` is always false (kept for older clients).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputerUsePluginStatus {
     pub state: ComputerUsePluginState,
     pub active: bool,
+    #[serde(default)]
     pub restart_needed: bool,
     /// `COMPUTER_USE_ENABLED=false`: installing changes nothing until it is
     /// unset.
@@ -286,13 +329,24 @@ pub struct ComputerUsePluginStatus {
     /// The install or removal running now in the background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<ComputerUsePluginAction>,
+    /// The engine that install is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_engine: Option<String>,
     /// Why the last install or removal failed, for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
-    /// The engine release an install downloads (its git tag).
+    /// The release of the attached engine (else the default engine's).
     pub release: String,
-    /// The git repository the engine release comes from.
+    /// The git repository that release comes from.
     pub source: String,
+    /// The attached engine's id and name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_name: Option<String>,
+    /// Every engine on offer, in the order to list them.
+    #[serde(default)]
+    pub engines: Vec<ComputerUseEngineOffer>,
 }
 
 /// `GET /api/webchat/v2/computer-use/plugin` (operator only).
@@ -312,10 +366,14 @@ pub enum ComputerUsePluginAction {
 }
 
 /// `POST /api/webchat/v2/computer-use/plugin` (operator only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ComputerUsePluginCommandRequest {
     pub action: ComputerUsePluginAction,
+    /// The engine to install (switching to it); the default engine when
+    /// omitted. Ignored by Remove.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 pub const COMPUTER_USE_PLUGIN_COMMAND_ID: &str = "computer_use.plugin";
@@ -325,14 +383,16 @@ pub const COMPUTER_USE_PLUGIN_COMMAND: ProductSurfaceCommandDescriptor<
     Value,
 > = ProductSurfaceCommandDescriptor::new(COMPUTER_USE_PLUGIN_COMMAND_ID);
 
-/// Installs and removes the Computer Use plugin's engine on the backend's
-/// machine. Implemented by `ironclaw_computer_use`, called by
+/// Installs, switches and removes the Computer Use plugins' engines on the
+/// backend's machine. Implemented by `ironclaw_computer_use`, called by
 /// `ironclaw_assistant`'s computer-use surface. `install`/`remove` start the
 /// work in the background and answer at once (`busy`); an error is a refusal
 /// to start, a sentence the person can read.
 #[async_trait]
 pub trait ComputerUsePluginHost: Send + Sync {
     fn status(&self) -> ComputerUsePluginStatus;
-    async fn install(&self) -> Result<ComputerUsePluginStatus, String>;
+    /// Install `engine` (the default one when `None`), replacing the
+    /// engine installed now.
+    async fn install(&self, engine: Option<&str>) -> Result<ComputerUsePluginStatus, String>;
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String>;
 }

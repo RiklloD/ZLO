@@ -2,9 +2,11 @@
 //!
 //! - the MCP lane's [`McpClient`]: a host-normalized `tools/call` request in,
 //!   the model-visible document out. The request's `command`/`args`/`url`
-//!   are ignored; the binary is host config only;
+//!   are ignored; the engine is the one the host attached;
 //! - the product port [`ComputerUseSessions`], whose tool calls go through
 //!   that client seam.
+
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_host_api::ids::{CapabilityId, ExtensionId, TenantId, ThreadId, UserId};
@@ -16,7 +18,6 @@ use ironclaw_product_contracts::computer_use::{
 };
 use serde_json::{Value, json};
 
-use crate::catalog::{computer_use_tools, tool_for_capability};
 use crate::session::ComputerUse;
 
 /// Transport name on the requests this crate builds.
@@ -31,15 +32,27 @@ impl McpClient for ComputerUse {
         &self,
         request: McpClientRequest,
     ) -> Result<McpClientOutput, McpClientError> {
-        let Some(tool) = tool_for_capability(request.capability_id.as_str()) else {
+        let Some(tool) = request
+            .capability_id
+            .as_str()
+            .strip_prefix(COMPUTER_USE_CAPABILITY_PREFIX)
+        else {
             return Err(McpClientError::client("computer_use_unknown_tool"));
         };
+        // A tool the attached engine lacks is the caller's mistake; with no
+        // engine at all, the call answers how to install one.
+        if self
+            .attached()
+            .is_some_and(|engine| engine.tool(tool).is_none())
+        {
+            return Err(McpClientError::client("computer_use_unknown_tool"));
+        }
         let Some(session) = ComputerUseSession::from_scope(&request.scope) else {
             return Err(McpClientError::client("computer_use_requires_thread"));
         };
         let limit = usize::try_from(request.max_output_bytes).unwrap_or(usize::MAX);
         let outcome = self
-            .call_with_images(&session, &tool.name, request.input, limit, true)
+            .call_with_images(&session, tool, request.input, limit, true)
             .await;
         Ok(McpClientOutput::json(outcome.to_json()))
     }
@@ -71,8 +84,12 @@ fn client_request(
 
 #[async_trait]
 impl ComputerUseSessions for ComputerUse {
-    fn tools(&self) -> &[ComputerUseToolSpec] {
-        computer_use_tools()
+    fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+        ComputerUse::tools(self)
+    }
+
+    fn pointer(&self) -> Option<String> {
+        ComputerUse::pointer(self)
     }
 
     async fn call_tool(&self, scope: ResourceScope, tool: &str, input: Value) -> Value {
@@ -104,7 +121,7 @@ impl ComputerUseSessions for ComputerUse {
 
     fn session_view(&self, session: &ComputerUseSession, after_frame: Option<u64>) -> Value {
         json!({
-            "enabled": true,
+            "enabled": self.attached().is_some(),
             "session": self.status(session),
             "frame": self.latest_frame(session, after_frame).as_deref(),
         })

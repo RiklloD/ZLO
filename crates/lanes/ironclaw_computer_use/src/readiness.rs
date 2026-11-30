@@ -1,15 +1,14 @@
-//! Whether computer use can run on this machine: the engine, and the two
-//! macOS permissions it needs (Accessibility for clicks and typing, Screen
+//! Whether computer use can run on this machine: the engine, and on macOS
+//! the two permissions it needs (Accessibility for clicks and typing, Screen
 //! Recording for window pictures).
 //!
-//! The engine runs in-process under the backend
-//! (`OPEN_COMPUTER_USE_DISABLE_APP_AGENT_PROXY`, see `config`), so macOS
-//! charges both permissions to the process that started the backend, which
-//! is the one asking here: what this process is granted is what the engine
-//! gets. The checks are the preflight calls (`AXIsProcessTrusted`,
+//! The engine runs as a child of the backend, so macOS charges both
+//! permissions to the process that started the backend, which is the one
+//! asking here: what this process is granted is what the engine gets. The
+//! checks are the preflight calls (`AXIsProcessTrusted`,
 //! `CGPreflightScreenCaptureAccess`): status reads that never prompt and
-//! never add the process to a System Settings list. Off macOS computer use
-//! is unsupported.
+//! never add the process to a System Settings list. Linux and Windows have
+//! no such grants.
 
 use std::sync::Arc;
 
@@ -18,7 +17,8 @@ use ironclaw_product_contracts::computer_use::{
     ComputerUseReadinessProbe,
 };
 
-use crate::config::ComputerUseConfig;
+use crate::engine::EnginePlatform;
+use crate::session::ComputerUse;
 
 /// The permission preflight, behind a seam so tests are deterministic.
 /// `None` means it cannot be determined here.
@@ -41,33 +41,39 @@ impl PermissionPreflight for HostPermissionPreflight {
     }
 }
 
+/// Where the engine state comes from: the host, read on every probe, since
+/// an engine can be installed or removed while the backend runs.
+type EngineStateSource = Box<dyn Fn() -> ComputerUseEngineState + Send + Sync>;
+
 /// [`ComputerUseReadinessProbe`] for the machine the backend runs on.
 pub struct HostComputerUseReadiness {
     platform: ComputerUsePlatform,
-    engine: ComputerUseEngineState,
+    engine: EngineStateSource,
     preflight: Arc<dyn PermissionPreflight>,
 }
 
 impl HostComputerUseReadiness {
-    /// From the configuration the backend started with (`None`: computer
-    /// use is off) and whether `COMPUTER_USE_ENABLED` turned it off.
-    pub fn from_env(config: Option<&ComputerUseConfig>) -> Self {
-        let disabled = std::env::var("COMPUTER_USE_ENABLED").is_ok_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        });
+    /// For `host`: its platform, and its engine as it is at each probe.
+    pub fn for_host(host: Arc<ComputerUse>) -> Self {
+        let platform = contract_platform(host.platform());
         Self::new(
-            host_platform(),
-            engine_state(config, disabled),
+            platform,
+            Box::new(move || {
+                if host.turned_off() {
+                    ComputerUseEngineState::Disabled
+                } else if host.attached().is_some() {
+                    ComputerUseEngineState::Present
+                } else {
+                    ComputerUseEngineState::Missing
+                }
+            }),
             Arc::new(HostPermissionPreflight),
         )
     }
 
     pub fn new(
         platform: ComputerUsePlatform,
-        engine: ComputerUseEngineState,
+        engine: EngineStateSource,
         preflight: Arc<dyn PermissionPreflight>,
     ) -> Self {
         Self {
@@ -80,10 +86,11 @@ impl HostComputerUseReadiness {
 
 impl ComputerUseReadinessProbe for HostComputerUseReadiness {
     fn readiness(&self) -> ComputerUseReadiness {
-        if self.platform == ComputerUsePlatform::Unsupported {
+        let engine = (self.engine)();
+        if self.platform != ComputerUsePlatform::Macos {
             return ComputerUseReadiness {
                 platform: self.platform,
-                engine: self.engine,
+                engine,
                 accessibility: ComputerUsePermissionState::NotApplicable,
                 screen_recording: ComputerUsePermissionState::NotApplicable,
             };
@@ -95,27 +102,25 @@ impl ComputerUseReadinessProbe for HostComputerUseReadiness {
         };
         ComputerUseReadiness {
             platform: self.platform,
-            engine: self.engine,
+            engine,
             accessibility: state(self.preflight.accessibility()),
             screen_recording: state(self.preflight.screen_recording()),
         }
     }
 }
 
-fn host_platform() -> ComputerUsePlatform {
-    if cfg!(target_os = "macos") {
-        ComputerUsePlatform::Macos
-    } else {
-        ComputerUsePlatform::Unsupported
-    }
-}
-
-fn engine_state(config: Option<&ComputerUseConfig>, disabled: bool) -> ComputerUseEngineState {
-    match config {
-        Some(config) if config.binary.is_file() => ComputerUseEngineState::Present,
-        Some(_) => ComputerUseEngineState::Missing,
-        None if disabled => ComputerUseEngineState::Disabled,
-        None => ComputerUseEngineState::Missing,
+fn contract_platform(platform: Option<EnginePlatform>) -> ComputerUsePlatform {
+    match platform {
+        Some(EnginePlatform::MacosArm64 | EnginePlatform::MacosX86_64) => {
+            ComputerUsePlatform::Macos
+        }
+        Some(EnginePlatform::LinuxX86_64 | EnginePlatform::LinuxArm64) => {
+            ComputerUsePlatform::Linux
+        }
+        Some(EnginePlatform::WindowsX86_64 | EnginePlatform::WindowsArm64) => {
+            ComputerUsePlatform::Windows
+        }
+        None => ComputerUsePlatform::Unsupported,
     }
 }
 
@@ -174,7 +179,8 @@ mod tests {
         ax: Option<bool>,
         screen: Option<bool>,
     ) -> ComputerUseReadiness {
-        HostComputerUseReadiness::new(platform, engine, Arc::new(Fixed(ax, screen))).readiness()
+        HostComputerUseReadiness::new(platform, Box::new(move || engine), Arc::new(Fixed(ax, screen)))
+            .readiness()
     }
 
     #[test]
@@ -216,7 +222,7 @@ mod tests {
     }
 
     #[test]
-    fn non_macos_hosts_are_unsupported_and_never_probed() {
+    fn linux_and_windows_need_only_the_engine_and_are_never_probed() {
         struct Panics;
         impl PermissionPreflight for Panics {
             fn accessibility(&self) -> Option<bool> {
@@ -226,35 +232,36 @@ mod tests {
                 panic!("probed off macOS")
             }
         }
-        let readiness = HostComputerUseReadiness::new(
+        for platform in [ComputerUsePlatform::Linux, ComputerUsePlatform::Windows] {
+            let with = HostComputerUseReadiness::new(
+                platform,
+                Box::new(|| ComputerUseEngineState::Present),
+                Arc::new(Panics),
+            )
+            .readiness();
+            assert_eq!(with.accessibility, ComputerUsePermissionState::NotApplicable);
+            assert!(with.ready(), "{platform:?} with an engine is ready");
+            let without = HostComputerUseReadiness::new(
+                platform,
+                Box::new(|| ComputerUseEngineState::Missing),
+                Arc::new(Panics),
+            )
+            .readiness();
+            assert!(!without.ready());
+        }
+        let unsupported = HostComputerUseReadiness::new(
             ComputerUsePlatform::Unsupported,
-            ComputerUseEngineState::Missing,
+            Box::new(|| ComputerUseEngineState::Missing),
             Arc::new(Panics),
         )
         .readiness();
-        assert_eq!(
-            readiness.accessibility,
-            ComputerUsePermissionState::NotApplicable
-        );
-        assert!(!readiness.ready());
+        assert!(!unsupported.ready());
     }
 
     #[test]
-    fn engine_state_follows_the_configuration() {
-        let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("OpenComputerUse");
-        std::fs::write(&binary, "").unwrap();
-        let present = ComputerUseConfig::new(&binary);
-        assert_eq!(
-            engine_state(Some(&present), false),
-            ComputerUseEngineState::Present
-        );
-        let gone = ComputerUseConfig::new(dir.path().join("missing"));
-        assert_eq!(
-            engine_state(Some(&gone), false),
-            ComputerUseEngineState::Missing
-        );
-        assert_eq!(engine_state(None, true), ComputerUseEngineState::Disabled);
-        assert_eq!(engine_state(None, false), ComputerUseEngineState::Missing);
+    fn the_engine_state_follows_the_host_as_it_changes() {
+        let host = Arc::new(ComputerUse::new(crate::ComputerUseConfig::default()));
+        let readiness = HostComputerUseReadiness::for_host(Arc::clone(&host));
+        assert_eq!(readiness.readiness().engine, ComputerUseEngineState::Missing);
     }
 }
