@@ -63,8 +63,9 @@ defers to it. Two more ports moved out under the same PROPOSAL §6.1.3 effort
 but are **not** in that gate's inventory: `AdminUserService` (concrete
 implementation `RebornAdminUserDirectory` lives in this crate and is wired in
 by `ironclaw_composition`) and `RebornOperatorToolCatalog` (implemented by
-`ironclaw_composition`). No architecture gate currently pins either as a
-composition-side implementor — treat that pairing as prose, not enforced,
+`ironclaw_extension_manager`'s `ActiveRegistryOperatorToolCatalog`, wired by
+`ironclaw_composition`). No architecture gate currently pins either
+implementor — treat that pairing as prose, not enforced,
 until one does.
 They now live in `ironclaw_product_contracts` and this crate imports them like
 any other consumer — there is deliberately **no re-export** (the port half of

@@ -1,15 +1,16 @@
-//! Composition's [`PluginUiHost`]: joins the three things only the assembly
-//! root holds together — the live active-extension snapshot, the durable
-//! installation owners and resolved manifests, and the product-origin
-//! capability invoker. Policy (tree validation, slot constraints, the render
-//! time bound) is `ironclaw_assistant::plugin_ui`'s; this file only looks
-//! things up and invokes.
+//! The extension-backed [`PluginUiHost`]: joins the live active-extension
+//! snapshot, the durable installation owners and resolved manifests, and a
+//! product-origin capability invoker the assembly root supplies. Policy (tree
+//! validation, slot constraints, the render time bound) is
+//! `ironclaw_assistant::plugin_ui`'s; this file only looks things up and
+//! invokes.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use ironclaw_extension_host::extension_lifecycle::RebornLocalExtensionManagementPort;
 use ironclaw_extension_registry::SharedExtensionRegistry;
+use ironclaw_host_api::capability::CapabilityDescriptor;
 use ironclaw_host_api::result_meta::FailureKind;
 use ironclaw_host_runtime::RuntimeCapabilityOutcome;
 use ironclaw_product_contracts::plugin_ui::{
@@ -19,27 +20,45 @@ use ironclaw_product_contracts::surface::{ProductSurfaceCaller, ProductSurfaceEr
 use serde_json::Value;
 use tracing::debug;
 
-use crate::RebornRuntime;
-use crate::product_capability::RuntimeProductCapabilityInvoker;
-
-pub(crate) struct RuntimePluginUiHost {
-    registry: Arc<SharedExtensionRegistry>,
-    extensions: Arc<RebornLocalExtensionManagementPort>,
-    invoker: RuntimeProductCapabilityInvoker,
+/// Runs one already-resolved render capability through the product-origin
+/// capability path without persisting a product result.
+///
+/// Dependency inversion: the concrete invoker (host runtime + product
+/// execution context) is assembled by `ironclaw_composition`; this crate only
+/// names the call. Generic rather than `dyn` so the wiring adds no
+/// `Arc<dyn ...>` seam.
+#[async_trait]
+pub trait PluginUiRenderInvoker: Send + Sync {
+    async fn invoke_unpersisted(
+        &self,
+        caller: &ProductSurfaceCaller,
+        descriptor: &CapabilityDescriptor,
+        input: Value,
+    ) -> Result<RuntimeCapabilityOutcome, ProductSurfaceError>;
 }
 
-impl RuntimePluginUiHost {
-    pub(crate) fn from_runtime(runtime: &RebornRuntime) -> Self {
+pub struct ExtensionPluginUiHost<I> {
+    registry: Arc<SharedExtensionRegistry>,
+    extensions: Arc<RebornLocalExtensionManagementPort>,
+    invoker: I,
+}
+
+impl<I> ExtensionPluginUiHost<I> {
+    pub fn new(
+        registry: Arc<SharedExtensionRegistry>,
+        extensions: Arc<RebornLocalExtensionManagementPort>,
+        invoker: I,
+    ) -> Self {
         Self {
-            registry: Arc::clone(&runtime.shared_extension_registry),
-            extensions: Arc::clone(&runtime.extension_management),
-            invoker: RuntimeProductCapabilityInvoker::from_runtime(runtime),
+            registry,
+            extensions,
+            invoker,
         }
     }
 }
 
 #[async_trait]
-impl PluginUiHost for RuntimePluginUiHost {
+impl<I: PluginUiRenderInvoker> PluginUiHost for ExtensionPluginUiHost<I> {
     async fn list_slots(
         &self,
         caller: &ProductSurfaceCaller,

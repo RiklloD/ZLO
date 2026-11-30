@@ -20,7 +20,7 @@ use ironclaw_assistant::config_sync::{ConfigSyncService, ConfigSyncSurface};
 use ironclaw_product_contracts::surface::ProductSurface;
 
 use crate::RebornRuntime;
-use crate::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
+use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
 
 /// `surface` with the config-sync views and command in front. A host
 /// without a boot config (no data folder to name) is returned as it is.
