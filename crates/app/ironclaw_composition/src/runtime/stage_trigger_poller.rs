@@ -40,7 +40,7 @@ pub(super) async fn start_trigger_poller(
     // an enabled poller starts. Target metadata enriches the prompt when its
     // registry is available; the durable target id remains actionable without
     // it. Idempotent, so every later enabled boot is a no-op.
-    crate::automation::trigger_delivery_migration::migrate_trigger_delivery_targets_at_boot(
+    ironclaw_assistant::trigger_delivery_migration::migrate_trigger_delivery_targets_at_boot(
         parts.trigger_repository.as_ref(),
         Some(wiring.outbound_delivery_target_registry),
         &thread_scope.tenant_id,

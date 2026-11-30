@@ -1191,8 +1191,8 @@ fn canonical_host_name(host: &str) -> &str {
 /// membership at fire time: `build_reborn_runtime` turns this `TenantMembership`
 /// grant into an `IdentityMembershipTriggerFireChecker` that resolves the
 /// creator against the canonical identity directory and denies a suspended,
-/// wrong-tenant, or unknown creator (see `crate::trigger_fire_access` in
-/// `ironclaw_composition`). A merely-authenticated non-member therefore
+/// wrong-tenant, or unknown creator (see `trigger_fire_access` in
+/// `ironclaw_assistant`). A merely-authenticated non-member therefore
 /// cannot fire; only an active member can.
 fn trigger_fire_access_policy(
     trigger_poller_enabled: bool,

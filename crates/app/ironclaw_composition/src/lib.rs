@@ -75,7 +75,6 @@ mod support;
 mod synthetic_approval_gate_tests;
 #[cfg(feature = "test-support")]
 pub mod test_support;
-mod trigger_fire_access;
 mod trigger_poller_assembly;
 mod worktree_host;
 

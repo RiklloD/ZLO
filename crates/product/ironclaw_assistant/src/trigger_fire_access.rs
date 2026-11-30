@@ -1,21 +1,21 @@
-//! The one fire-time trigger-access checker that is assembly, not policy.
+//! The identity-directory trigger-fire access checker.
 //!
 //! The check contract (`TriggerFireAccessCheck`/`Decision`/`Error`/`Checker`),
 //! the exact-scope comparison, the static-owner grant, and the OR-combinator
-//! moved to `ironclaw_triggers::fire_access` with CHECKLIST WS6 — they are
-//! decisions about this host's own trigger records and carry no backend.
+//! live in `ironclaw_triggers::fire_access` — they are decisions about this
+//! host's own trigger records and carry no backend.
 //!
-//! What stays is the checker that is a *lookup against a backend composition
-//! selects*: tenant membership resolved at fire time from the canonical
-//! identity directory the SSO login path populates. It renders the same denial
-//! reason and applies the same exact-scope rule as its siblings by calling the
-//! trigger crate's [`trigger_fire_access_denied`] / [`trigger_fire_scope_matches`]
-//! rather than restating either — a second copy of the deny string is exactly
-//! how two checkers drift apart.
+//! This checker is the one that needs a *lookup against a backend*: tenant
+//! membership resolved at fire time from the canonical identity directory the
+//! SSO login path populates. It renders the same denial reason and applies the
+//! same exact-scope rule as its siblings by calling the trigger crate's
+//! [`trigger_fire_access_denied`] / [`trigger_fire_scope_matches`] rather than
+//! restating either — a second copy of the deny string is exactly how two
+//! checkers drift apart.
 //!
-//! The composition build still selects this one from `TriggerFireAccessPolicy`,
-//! which stays here: §6.10.1's Keeps list names deployment config-as-data as
-//! composition's charter.
+//! Composition still *selects* this checker from `TriggerFireAccessPolicy`
+//! (deployment config-as-data is composition's charter, §6.10.1) and hands it
+//! the directory backend it chose; the membership decision itself lives here.
 
 use std::sync::Arc;
 
@@ -31,7 +31,7 @@ use ironclaw_triggers::{
 /// canonical identity directory (the `StoredUser` records SSO login persists),
 /// so a suspended, wrong-tenant, or unknown creator is denied. A directory
 /// backend error surfaces as retryable `Unavailable`, never a hard denial.
-pub(crate) struct IdentityMembershipTriggerFireChecker {
+pub struct IdentityMembershipTriggerFireChecker {
     directory: Arc<dyn ironclaw_identity::RebornUserDirectory>,
     tenant_id: TenantId,
     agent: AgentId,
@@ -39,7 +39,7 @@ pub(crate) struct IdentityMembershipTriggerFireChecker {
 }
 
 impl IdentityMembershipTriggerFireChecker {
-    pub(crate) fn new(
+    pub fn new(
         directory: Arc<dyn ironclaw_identity::RebornUserDirectory>,
         tenant_id: TenantId,
         agent: AgentId,
@@ -323,9 +323,9 @@ mod tests {
         /// populates (not the fake): a user resolved through `resolve_or_create`
         /// is an allowed trigger-fire member; an unknown user is denied; and
         /// suspending the user revokes access — the behavior the former
-        /// seed-only trigger-access store lacked. Crate-tier because the checker
-        /// and directory are composition-internal (`pub(crate)`), so an external
-        /// `tests/` integration file cannot construct them.
+        /// seed-only trigger-access store lacked. Crate-tier: the checker's
+        /// caller-level wiring is composition's, but the membership decision
+        /// over a real directory is this module's contract.
         #[tokio::test]
         async fn real_identity_store_membership_backs_fire_access() {
             use ironclaw_host_api::{

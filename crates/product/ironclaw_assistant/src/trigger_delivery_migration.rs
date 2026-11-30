@@ -10,8 +10,8 @@
 //! act on — the prompt — and then clears the legacy field so the pass is a
 //! no-op on every subsequent boot.
 //!
-//! Runs from composition boot before the trigger poller starts. The fire path
-//! no longer reads the retired field, so starting the poller with an unmigrated
+//! Composition calls [`migrate_trigger_delivery_targets_at_boot`] at boot,
+//! before the trigger poller starts. The fire path no longer reads the retired field, so starting the poller with an unmigrated
 //! row would silently discard user routing intent — the failure this pass
 //! exists to prevent. It is prevented *per record*: a route that cannot be
 //! represented in its prompt pauses its own routine (which therefore cannot
@@ -31,8 +31,8 @@ use ironclaw_triggers::{
 /// attempt — and fail — an external send to an id nothing can resolve.
 ///
 /// Kept here as a literal on purpose: the constant that named it
-/// (`WEB_APP_OUTBOUND_DELIVERY_TARGET_ID`) died with the provider this PR
-/// deletes, but durable rows outlive the code that wrote them.
+/// (`WEB_APP_OUTBOUND_DELIVERY_TARGET_ID`) died with the retired web-app
+/// provider, but durable rows outlive the code that wrote them.
 const RETIRED_WEB_APP_TARGET_ID: &str = "builtin:web_app";
 
 use ironclaw_outbound::{
@@ -231,7 +231,7 @@ async fn resolve_display_name(
 
 /// Boot entry point. Any unmigratable legacy route aborts composition before
 /// the poller can fire it without delivery.
-pub(crate) async fn migrate_trigger_delivery_targets_at_boot(
+pub async fn migrate_trigger_delivery_targets_at_boot(
     repository: &dyn TriggerRepository,
     registry: Option<&MutableOutboundDeliveryTargetRegistry>,
     tenant_id: &TenantId,

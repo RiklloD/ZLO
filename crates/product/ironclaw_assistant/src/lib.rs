@@ -84,6 +84,12 @@ pub mod service_keys;
 pub mod skill_listing_page;
 pub mod skills_product_service;
 pub mod supermemory;
+/// Boot-time forward migration of retired per-trigger delivery targets into
+/// routine prompts; consumer: `ironclaw_composition` (before the poller starts).
+pub mod trigger_delivery_migration;
+/// Identity-directory membership trigger-fire access checker; consumer:
+/// `ironclaw_composition` (selected from `TriggerFireAccessPolicy`).
+pub mod trigger_fire_access;
 pub mod usage;
 
 pub mod computer_use;

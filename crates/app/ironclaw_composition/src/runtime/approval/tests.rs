@@ -1,7 +1,7 @@
 //! Tests for the approval-interaction assembly.
 //!
 //! Split out of `approval.rs` verbatim (crate precedent:
-//! `automation/trigger_delivery_migration/tests.rs`); behavior is unchanged.
+//! `ironclaw_assistant`'s `trigger_delivery_migration/tests.rs`); behavior is unchanged.
 //! Keeping them in a `tests.rs` sibling also keeps them out of the
 //! composition mass budget, which counts inline `#[cfg(test)]` modules but
 //! excludes test-only files (`scripts/ci/composition-budget.toml`).
