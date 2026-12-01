@@ -16,6 +16,7 @@ use crate::state::{Page, State};
 use crate::workspace::draft;
 use crate::workspace::inbox::picker;
 
+pub(in crate::workspace) mod details;
 pub(in crate::workspace) mod list;
 mod mark;
 mod rows;
@@ -28,6 +29,7 @@ pub(in crate::workspace) use rows::{branch_label, draft_mark, status_label};
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     let inbox = &s.workspace.inbox;
     rows::snooze_menu(s, k, layer);
+    details::card(s, k, layer);
     let mut column = col()
         .key("inbox")
         .w_full()

@@ -293,6 +293,22 @@ pub fn fixture_profile_combobox(s: &mut State) {
     s.workspace.inbox.picker.fixture_select(2);
 }
 
+/// The shell with one card hovered and its details card open (t3code's
+/// sidebar hover card).
+pub fn fixture_inbox_details(s: &mut State) {
+    fixture_shell(s);
+    let id = s
+        .workspace
+        .inbox
+        .list
+        .rows
+        .iter()
+        .find(|r| r.parent_thread_id.is_none())
+        .map(|r| super::inbox::RowId::focused(s, &r.thread_id));
+    s.workspace.inbox.hover.row = id.clone();
+    s.workspace.inbox.hover.open = id;
+}
+
 /// Every inbox shelf unfolded, ⌘ held (jump badges), one snooze menu open
 /// and the filters panel.
 pub fn fixture_inbox(s: &mut State) {

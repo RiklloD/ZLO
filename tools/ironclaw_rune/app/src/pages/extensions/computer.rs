@@ -434,7 +434,10 @@ mod tests {
         let mut off = status(ComputerUsePluginState::Installed, false);
         off.turned_off = true;
         assert!(summary(&off).contains("COMPUTER_USE_ENABLED"));
-        assert!(summary(&status(ComputerUsePluginState::NotInstalled, false)).contains("Pick an engine"));
+        assert!(
+            summary(&status(ComputerUsePluginState::NotInstalled, false))
+                .contains("Pick an engine")
+        );
     }
 
     #[test]
@@ -445,14 +448,26 @@ mod tests {
         let removed = status(ComputerUsePluginState::NotInstalled, false);
         let install = ComputerUsePluginAction::Install;
         assert!(outcome_shown(install, None, &installed));
-        assert!(outcome_shown(install, Some("open-computer-use"), &installed));
+        assert!(outcome_shown(
+            install,
+            Some("open-computer-use"),
+            &installed
+        ));
         assert!(
             !outcome_shown(install, Some("cua-driver"), &installed),
             "a switch is not done while the old engine is still in use"
         );
         assert!(!outcome_shown(install, None, &removed));
-        assert!(outcome_shown(ComputerUsePluginAction::Remove, None, &removed));
-        assert!(!outcome_shown(ComputerUsePluginAction::Remove, None, &installed));
+        assert!(outcome_shown(
+            ComputerUsePluginAction::Remove,
+            None,
+            &removed
+        ));
+        assert!(!outcome_shown(
+            ComputerUsePluginAction::Remove,
+            None,
+            &installed
+        ));
     }
 
     #[test]

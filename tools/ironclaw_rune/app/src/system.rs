@@ -110,6 +110,13 @@ pub fn computer_name() -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
+/// [`computer_name`] asked once per run (it spawns `scutil` on macOS), or
+/// [`FALLBACK_NAME`]: for views that draw it on every frame.
+pub fn computer_name_cached() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| computer_name().unwrap_or_else(|| FALLBACK_NAME.to_string()))
+}
+
 /// What this computer is called when nothing better is known.
 pub const FALLBACK_NAME: &str = if cfg!(target_os = "macos") {
     "Mac"

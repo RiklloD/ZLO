@@ -429,3 +429,44 @@ fn computers_page_reflects_peer_state_and_connect_performs_handover() {
         "Connect on a ready peer hands over focus"
     );
 }
+
+/// t3code's hover card: gliding from one card to the next while the
+/// details are open switches them at once; a press closes them.
+#[test]
+fn details_follow_the_pointer_and_close_on_press() {
+    use crate::workspace::inbox::view::details;
+    let mut rt = runtime_with(crate::workspace::fixtures::fixture_inbox_details);
+    let ids: Vec<RowId> = crate::workspace::inbox::merged::entries(&rt.state)
+        .iter()
+        .map(|e| e.id.clone())
+        .collect();
+    let (a, b) = (ids[0].clone(), ids[1].clone());
+    let s = &mut rt.state;
+    assert_eq!(s.workspace.inbox.hover.open.as_ref(), Some(&a));
+    details::card_hover(s, &a, false);
+    details::card_hover(s, &b, true);
+    assert_eq!(s.workspace.inbox.hover.row.as_ref(), Some(&b));
+    assert_eq!(s.workspace.inbox.hover.open.as_ref(), Some(&b));
+    details::close(s);
+    assert!(s.workspace.inbox.hover.open.is_none());
+}
+
+/// Every card carries t3code's bottom line: the computer and the engine logo.
+#[test]
+fn cards_end_with_the_computer_and_engine_line() {
+    let rt = runtime_with(crate::workspace::fixtures::fixture_shell);
+    let keys: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .collect();
+    assert!(
+        keys.iter().any(|k| k.starts_with("row-foot-")),
+        "foot line mounts"
+    );
+    assert!(
+        keys.iter().any(|k| k.starts_with("row-engine-")),
+        "engine logo mounts"
+    );
+}

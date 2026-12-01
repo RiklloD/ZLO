@@ -17,42 +17,35 @@ use crate::workspace::inbox::{
 };
 use crate::workspace::ui::{self, SEMIBOLD, XS, t};
 
+use super::details;
 use super::mark::profile_mark;
 use crate::workspace::{message_search, thread_drag};
 
 use super::selected_bg;
 
-/// Per-row display flags passed from the virtual list to `card` / `slim`.
+/// Per-row display flags passed from the virtual list to `card`.
 pub(super) struct RowMeta {
     pub active: bool,
     pub jump: Option<usize>,
-    pub show_computer: bool,
     pub now: i64,
 }
 
-/// Card row: profile · branch with the status or age, then the title;
-/// hover actions pin, snooze, settle. No model readout: the profile names it.
+/// Card row, t3code's default card layout: profile mark, pin and profile
+/// name with the status or age at the end; the title; then the computer
+/// with the plugin badges and the engine's faded logo. On hover the status
+/// gives way to snooze and settle, an unpinned card offers its pin, and a
+/// rest opens the details card (`details`).
 pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMeta, k: &Kit) -> El {
-    let RowMeta {
-        active,
-        jump,
-        show_computer,
-        now,
-    } = meta_flags;
+    let RowMeta { active, jump, now } = meta_flags;
     let p = &s.palette;
     let inbox = &s.workspace.inbox;
     let row_data = entry.row;
     let row_id = entry.id.clone();
     let row_key = row_id.key();
     let focused = entry.focused;
-    let profile = entry.profile();
     let name = entry.profile_name();
-    // A thread in its own worktree shows that branch, not the profile's.
-    let branch = row_data
-        .worktree_branch
-        .clone()
-        .or_else(|| profile.and_then(|p| p.git_branch.clone()));
     let pinned = row_data.state == InboxState::Pinned;
+    let hovered = inbox.hover.row.as_ref() == Some(&row_id);
     let menu_open = inbox.snooze_menu.as_ref() == Some(&row_id);
     let unread = inbox.unread.contains(&row_id);
     let recede = !active && entry.shown_status(inbox).is_none() && !unread;
@@ -76,25 +69,11 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     let blocker = settle_blocker(row_data);
 
     // Like t3code: on hover the actions take the status slot's place.
-    let (pin_id, snooze_id, settle_id) = (row_id.clone(), row_id.clone(), row_id.clone());
+    let (snooze_id, settle_id) = (row_id.clone(), row_id.clone());
     let actions = row()
         .gap(1.)
         .center_y()
         .group_opacity(if menu_open { 1. } else { 0. }, 1.)
-        .child(ui::ghost_icon(
-            k,
-            if pinned { &icons::PIN_OFF } else { &icons::PIN },
-            if pinned { "Unpin" } else { "Pin" },
-            ControlSize::Mini,
-            move |s| {
-                let action = if pinned {
-                    InboxAction::Unpin
-                } else {
-                    InboxAction::Pin
-                };
-                mark_row(s, pin_id.clone(), action, None)
-            },
-        ))
         .child(
             selected_bg(
                 p,
@@ -105,6 +84,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
                     "Snooze",
                     ControlSize::Mini,
                     move |s| {
+                        details::close(s);
                         let menu = &mut s.workspace.inbox.snooze_menu;
                         *menu = match menu {
                             Some(open) if *open == snooze_id => None,
@@ -137,30 +117,56 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     if drafted {
         meta = meta.child(draft_mark(p));
     }
+    meta = meta.child(profile_mark(
+        s,
+        &row_id.computer,
+        &row_data.profile_id,
+        &name,
+    ));
+    // t3code's pin sits right after the project mark: always there on a
+    // pinned card (pressing it unpins), offered on hover otherwise.
+    if pinned || hovered {
+        let pin_id = row_id.clone();
+        meta = meta.child(
+            el().key(format!("row-pin-{row_key}"))
+                .transition(crate::design::motion::fade())
+                .opacity(if pinned { 0.65 } else { 1. })
+                .child(ui::ghost_icon(
+                    k,
+                    // A hovered pinned card says what a press does.
+                    if pinned && hovered {
+                        &icons::PIN_OFF
+                    } else {
+                        &icons::PIN
+                    },
+                    if pinned { "Unpin" } else { "Pin" },
+                    ControlSize::Mini,
+                    move |s| {
+                        let action = if pinned {
+                            InboxAction::Unpin
+                        } else {
+                            InboxAction::Pin
+                        };
+                        mark_row(s, pin_id.clone(), action, None)
+                    },
+                )),
+        );
+    }
     meta = meta
-        .child(profile_mark(
-            s,
-            &row_id.computer,
-            &row_data.profile_id,
-            &name,
-        ))
         .child(
             el().grow(1.0)
                 .min_w(36.)
                 .child(ui::side_t(name, design::SIDEBAR_META_SIZE, p.text_muted).truncate()),
+        )
+        .child(
+            el().child(actions).child(
+                row()
+                    .pin(None, Some(0.), Some(0.), Some(0.))
+                    .center_y()
+                    .group_opacity(if menu_open { 0. } else { 1. }, 0.)
+                    .child(end),
+            ),
         );
-    if let Some(b) = branch {
-        meta = meta.child(branch_label(p, &b));
-    }
-    meta = meta.child(
-        el().child(actions).child(
-            row()
-                .pin(None, Some(0.), Some(0.), Some(0.))
-                .center_y()
-                .group_opacity(if menu_open { 0. } else { 1. }, 0.)
-                .child(end),
-        ),
-    );
     let title = format!(
         "{}{}",
         if row_data.parent_thread_id.is_some() {
@@ -172,6 +178,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     );
     let open_id = row_id.clone();
     let menu_id = row_id.clone();
+    let hover_id = row_id.clone();
     let warm_id = row_data.thread_id.clone();
     let (drag_computer, drag_id, drag_title) = (
         row_id.computer.clone(),
@@ -186,8 +193,8 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .min_h(design::SIDEBAR_CARD_MIN_HEIGHT)
         .justify_center()
         .px(12.)
-        .py(14.)
-        .gap(6.)
+        .py(11.)
+        .gap(5.)
         .radius(8.)
         .cursor(rune::Cursor::Pointer)
         .fill(rest)
@@ -198,53 +205,42 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .hover_motion(motion::HOVER, motion::HOVER)
         .press_scale(motion::PRESS_CARD)
         .on_press(move |s: &mut State| {
+            details::close(s);
             if !thread_drag::take_press(s) {
                 open_row(s, &open_id);
             }
         })
         .on_secondary_press(move |s: &mut State, at, tx| {
+            details::close(s);
             crate::workspace::inbox::open_row_menu(s, &menu_id, at, tx)
         })
-        // Resting on it warms the thread for the click (`chat::prewarm`, focused only).
+        // Resting on it warms the thread for the click (`chat::prewarm`,
+        // focused only) and, after a beat, opens its details.
         .on_hover_change(move |s: &mut State, inside, tx| {
+            details::card_hover(s, &hover_id, inside);
             if focused {
                 crate::chat::prewarm::hover(s, &warm_id, inside, tx);
             }
         })
         // Drop it on a chat to hand that chat this thread's transcript.
         .on_drag(move |s: &mut State, d, tx| {
+            details::close(s);
             thread_drag::drag(s, &drag_computer, &drag_id, &drag_title, d, tx)
         })
         .child(meta)
         .child(
-            // Plugins' badges (focused) or the quiet computer tag (peer) end
-            // the title line; the title gives way to them.
-            row()
-                .w_full()
-                .gap(6.)
-                .center_y()
-                .child(
-                    el().grow(1.).min_w(0.).child(
-                        ui::side_tw(
-                            title,
-                            design::SIDEBAR_TITLE_SIZE,
-                            if unread { SEMIBOLD } else { ui::REGULAR },
-                            ink,
-                        )
-                        // Full ink while the card is hovered, on its hover
-                        // fade (paint only, no commit).
-                        .group_color(p.text)
-                        .truncate(),
-                    ),
-                )
-                .children(if focused {
-                    crate::plugins::badges::row_badges(s, row_data)
-                } else if show_computer {
-                    vec![computer_tag(p, &entry.label, &row_key)]
-                } else {
-                    Vec::new()
-                }),
-        );
+            ui::side_tw(
+                title,
+                design::SIDEBAR_TITLE_SIZE,
+                if unread { SEMIBOLD } else { ui::MEDIUM },
+                ink,
+            )
+            // Full ink while the card is hovered, on its hover fade (paint
+            // only, no commit).
+            .group_color(p.text)
+            .truncate(),
+        )
+        .child(foot(s, entry));
     if focused && let Some(snippet) = message_snippet(s, &row_id, row_data) {
         card = card.child(snippet);
     }
@@ -257,11 +253,52 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .key(format!("card-box-{row_key}"))
         .w_full()
         .motion(motion::ROW_RESORT)
-        .child(card);
+        // The details card (`details`) anchors on this.
+        .child(
+            el().key(format!("{}-trigger", details::details_key(&row_id)))
+                .w_full()
+                .child(card),
+        );
     if let Some(list) = subagents::list(s, tree, entry, now, k) {
         out = out.child(list);
     }
     out
+}
+
+/// The card's last line (t3code's bottom line): the computer it runs on,
+/// then the plugins' badges (focused) and the engine's logo, faded.
+fn foot(s: &State, entry: &Entry<'_>) -> El {
+    let p = &s.palette;
+    let row_key = entry.id.key();
+    let (glyph, computer) = details::computer(s, entry);
+    let mut line = row()
+        .key(format!("row-foot-{row_key}"))
+        .w_full()
+        .gap(6.)
+        .center_y()
+        .child(
+            row()
+                .grow(1.)
+                .min_w(0.)
+                .gap(5.)
+                .center_y()
+                .child(ui::glyph(glyph, 13., p.text_faint))
+                .child(el().min_w(0.).shrink().child(
+                    ui::side_t(computer, design::SIDEBAR_META_SIZE - 1., p.text_faint).truncate(),
+                )),
+        );
+    if entry.focused {
+        line = line.children(crate::plugins::badges::row_badges(s, entry.row));
+    }
+    let ids = details::engine_ids(entry.row);
+    if !ids.is_empty() {
+        line = line.child(
+            el().key(format!("row-engine-{row_key}"))
+                .opacity(0.6)
+                .child(crate::design::brands::provider_logo(s, &ids, 14.)),
+        );
+    }
+    line
 }
 
 /// Quiet muted text tag for a row from another computer (flat look: no fill,

@@ -772,7 +772,12 @@ fn render_engine_offer(
         .grow(1.)
         .min_w(0.)
         .child(text(name).font(sm_medium()).color(p.text))
-        .child(text(offer.summary.clone()).font(xs()).color(p.text_muted).wrap());
+        .child(
+            text(offer.summary.clone())
+                .font(xs())
+                .color(p.text_muted)
+                .wrap(),
+        );
     let mut line = row().w_full().gap(8.).center_y().child(info);
     let installing = plugin.running() == Some(ComputerUsePluginAction::Install)
         && plugin.running_engine() == Some(offer.engine.as_str());
