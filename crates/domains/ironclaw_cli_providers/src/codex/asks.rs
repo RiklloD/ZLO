@@ -11,7 +11,6 @@ use crate::bridge_tools::BridgeCallApproval;
 use crate::decision_ledger::{self, HeldDecision};
 use crate::permissions::{self, PermissionDecision, PermissionRequest};
 use crate::rpc::RpcClient;
-use ironclaw_host_api::turn::DenialFeedback;
 
 /// Codex asks before every MCP tool call (an elicitation of kind
 /// `mcp_tool_call`). ZLO's own route (this turn's token, the thread
@@ -205,7 +204,7 @@ impl Approval {
 /// their feedback), never as a bare decline plus a steer.
 pub(super) async fn decide_and_reply(mut approval: Approval) {
     let claim = std::mem::take(&mut approval.claim);
-    let (decision, mut receipt) = permissions::decide_receipted(
+    let (tool_decision, mut receipt) = permissions::decide_tool_receipted(
         approval.bridge.as_deref(),
         &approval.thread,
         &approval.run,
@@ -217,15 +216,22 @@ pub(super) async fn decide_and_reply(mut approval: Approval) {
     // its words itself, so they must not go out here too.
     let words_here = receipt.claim();
     if approval.route_call.is_some() {
-        let held = match &decision {
-            PermissionDecision::AllowOnce => HeldDecision::Allowed,
-            PermissionDecision::Deny { feedback } => {
-                HeldDecision::Refused(decision_ledger::declined_reason(
-                    feedback
-                        .as_ref()
-                        .map(DenialFeedback::as_str)
-                        .filter(|_| words_here),
-                ))
+        let held = match &tool_decision {
+            crate::bridge::ToolDecision::Allow => HeldDecision::Allowed,
+            // The person answered no (with or without words).
+            crate::bridge::ToolDecision::Rejected(feedback) => HeldDecision::Refused(
+                decision_ledger::declined_reason(words_here.then_some(feedback.as_str())),
+            ),
+            // A plain "no" (or one whose words a steer sends itself).
+            crate::bridge::ToolDecision::Deny(reason)
+                if reason == decision_ledger::DECLINED
+                    || reason == crate::bridge::PLAIN_DECLINE =>
+            {
+                HeldDecision::Refused(decision_ledger::declined_reason(None))
+            }
+            // Nobody answered (a timeout, no live turn): never "declined".
+            crate::bridge::ToolDecision::Deny(reason) => {
+                HeldDecision::Refused(decision_ledger::not_approved_reason(reason))
             }
         };
         let answer = if approval.hold(held) {
@@ -242,6 +248,13 @@ pub(super) async fn decide_and_reply(mut approval: Approval) {
         }
         return;
     }
+    let decision = match tool_decision {
+        crate::bridge::ToolDecision::Allow => PermissionDecision::AllowOnce,
+        crate::bridge::ToolDecision::Deny(_) => PermissionDecision::DENY,
+        crate::bridge::ToolDecision::Rejected(feedback) => PermissionDecision::Deny {
+            feedback: Some(feedback),
+        },
+    };
     let Approval {
         client,
         id,

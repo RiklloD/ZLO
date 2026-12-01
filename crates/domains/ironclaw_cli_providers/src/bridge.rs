@@ -1320,7 +1320,7 @@ impl CliBridge {
                 Receipt::none(),
             ),
             GateAnswer::Decline { feedback: None } => (
-                ToolDecision::Deny("The user declined this call.".into()),
+                ToolDecision::Deny(crate::decision_ledger::DECLINED.into()),
                 CliApprovalDecision::Declined,
                 Receipt::none(),
             ),

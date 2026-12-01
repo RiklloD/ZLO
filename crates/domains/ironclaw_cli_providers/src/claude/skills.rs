@@ -116,6 +116,19 @@ impl SkillNames {
         }
     }
 
+    /// The CLI's names for the profile's skills that are a computer use
+    /// engine's (`<plugin>:cua-driver`), known without the usage store.
+    fn engine_skills(&self) -> Vec<String> {
+        let Some(plugin) = &self.plugin else {
+            return Vec::new();
+        };
+        self.profile
+            .iter()
+            .filter(|name| crate::desktop_cli::skill_is_engine(name))
+            .map(|name| format!("{plugin}:{name}"))
+            .collect()
+    }
+
     fn is_plugin(&self, name: &SkillUsageName) -> bool {
         self.plugin.is_some() && self.profile.contains(name.as_str())
     }
@@ -342,6 +355,10 @@ pub(crate) async fn launch_settings(
     for skill in crate::desktop_cli::engine_skills() {
         overrides.insert((*skill).to_string(), Listed::Off);
     }
+    // The profile's own, with or without the usage store.
+    for skill in names.engine_skills() {
+        overrides.insert(skill, Listed::Off);
+    }
     if !artifacts {
         for skill in ARTIFACT_SKILLS {
             overrides.insert(skill.to_string(), Listed::Off);
@@ -417,6 +434,25 @@ mod tests {
         assert_eq!(observation.used, vec![bare("deploy")]);
         assert_eq!(names.native(&bare("deploy")), "ironclaw:deploy");
         assert_eq!(names.native(&bare("a")), "a");
+    }
+
+    /// A profile skill named after an engine is off under the plugin's name
+    /// even when no usage document is there to list the catalog.
+    #[test]
+    fn a_profile_engine_skill_is_off_without_the_usage_store() {
+        let names = SkillNames::new(
+            Some("ironclaw".into()),
+            ["cua-driver".to_string(), "deploy".to_string()],
+        );
+        assert_eq!(
+            names.engine_skills(),
+            vec!["ironclaw:cua-driver".to_string()]
+        );
+        assert!(
+            SkillNames::new(None, ["cua-driver".to_string()])
+                .engine_skills()
+                .is_empty()
+        );
     }
 
     #[test]

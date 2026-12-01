@@ -85,6 +85,15 @@ pub(crate) fn declined_reason(feedback: Option<&str>) -> String {
     json!({"ok": false, "code": "declined", "error": error}).to_string()
 }
 
+/// The reason a plain "no" from the person carries (`bridge`).
+pub(crate) const DECLINED: &str = "The user declined this call.";
+
+/// A route call nobody approved (the ask timed out, the turn was gone): the
+/// bridge's own reason, never "the person declined".
+pub(crate) fn not_approved_reason(reason: &str) -> String {
+    json!({"ok": false, "code": "not_approved", "error": reason}).to_string()
+}
+
 type Key = (SessionGrant, String);
 
 struct Entry {
@@ -171,9 +180,14 @@ impl DecisionLedger {
         let asking = held.asking.contains_key(grant);
         let taken = held.entries.get_mut(&key).and_then(|queue| {
             // Never skipped for its age: a late call is decided as its ask was.
+            // Among equal arguments a refusal goes first: equal calls are
+            // the same action, so the counts come out the same, and an old
+            // allow Codex never used can never beat a newer decline.
+            let same = |entry: &Entry| entry.arguments == *arguments;
             let at = queue
                 .iter()
-                .position(|entry| entry.arguments == *arguments)?;
+                .position(|entry| same(entry) && matches!(entry.decision, HeldDecision::Refused(_)))
+                .or_else(|| queue.iter().position(same))?;
             queue.remove(at).map(|entry| entry.decision)
         });
         if held.entries.get(&key).is_some_and(VecDeque::is_empty) {
@@ -337,6 +351,25 @@ mod tests {
         assert_eq!(
             said["error"],
             "The person declined this call. Their feedback: use the menu"
+        );
+    }
+
+    /// An allow Codex never used is never taken ahead of a newer decline of
+    /// the same call.
+    #[test]
+    fn a_stale_allow_never_beats_a_newer_decline() {
+        let ledger = DecisionLedger::default();
+        let session = grant("r");
+        ledger.hold(&session, CLICK, json!({"x": 1}), HeldDecision::Allowed);
+        ledger.hold(
+            &session,
+            CLICK,
+            json!({"x": 1}),
+            HeldDecision::Refused("declined".into()),
+        );
+        assert_eq!(
+            ledger.take(&session, CLICK, &json!({"x": 1})),
+            refused("declined")
         );
     }
 }
