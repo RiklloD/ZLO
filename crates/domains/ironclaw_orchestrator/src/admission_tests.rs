@@ -506,6 +506,44 @@ async fn a_tick_cannot_overtake_a_too_late_steer() {
     assert_eq!(queued(&h, &a.thread_id).await, vec!["older"]);
 }
 
+// ── 6b: a start's own turn event ────────────────────────────────────────
+
+/// A queued schedule prompt drains while the runtime is still inside
+/// `start_turn` (holding `dispatch`), and the turn's start event arrives
+/// meanwhile: IronClaw's loop commits to the process journal inside
+/// `start_turn`, and that commit waits for the journal's observers, which
+/// call `turn_started`. That call must finish without waiting on the start
+/// that is waiting on it; before the fix the two waited on each other for
+/// good and every later tick stalled with them.
+#[tokio::test]
+async fn a_turn_start_event_during_a_drained_start_does_not_wait_on_it() {
+    let (h, gate) = gated(true, false, true).await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .queue_add(&a, "[Scheduled: Look]\n\ncheck", Author::Schedule)
+        .await
+        .unwrap();
+    let engine = h.engine.clone();
+    let tick = tokio::spawn(async move { engine.tick().await });
+    in_flight(&h).await;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        h.engine.turn_started(&a, Some("r-new".into()), now_ms()),
+    )
+    .await
+    .expect("the turn's start event waited on the start that waits for it");
+    gate.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), tick)
+        .await
+        .expect("the tick finished")
+        .unwrap();
+    assert_eq!(h.rt.starts_on(&a), vec!["[Scheduled: Look]\n\ncheck".to_string()]);
+    assert!(queued(&h, &a).await.is_empty(), "delivered, not stuck sending");
+    assert!(h.engine.store().thread(&a).await.unwrap().unwrap().is_running());
+}
+
 // ── 7: one delivery per client action ───────────────────────────────────
 
 /// A retried submit (same client action id) answers what the first one

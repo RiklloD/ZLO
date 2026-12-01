@@ -165,7 +165,8 @@ impl Engine {
 
     /// Cancel the check running on `thread`, if any, and put it back to
     /// `pending` (it runs again once the thread is idle and unheld). Callers
-    /// that must not race a launch hold `dispatch`.
+    /// that must not race a launch hold `dispatch` or `goal_check_gate`
+    /// (a launch holds both).
     pub(crate) async fn cancel_goal_check(&self, thread: &ThreadId) -> Result<()> {
         let taken = self
             .goal_check_tasks
@@ -283,6 +284,9 @@ impl Engine {
             }
         };
         let _guard = self.dispatch.lock().await;
+        // A turn start cancels checks under this gate alone (it never waits
+        // on `dispatch`): holding it too keeps a launch and that cancel apart.
+        let _gate = self.goal_check_gate.lock().await;
         if !self.goal_check_may_start(&due.thread_id).await? {
             return Ok(());
         }
