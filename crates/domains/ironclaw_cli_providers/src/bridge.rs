@@ -28,7 +28,7 @@ use ironclaw_host_api::agent_plan::{AgentPlan, QuestionForm};
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_host_api::turn::DenialFeedback;
 use ironclaw_orchestrator::cli_approvals::{CliApprovalDecision, CliApprovalRecord};
-use ironclaw_orchestrator::engine::{CallContext, Engine};
+use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{Author, now_ms};
 use ironclaw_orchestrator::store::Store;
 use ironclaw_orchestrator::tools::TOOLS;
@@ -633,6 +633,8 @@ pub struct CliBridge {
     plans: Mutex<HashMap<ThreadId, (u64, String, AgentPlan)>>,
     /// Host tools beside the orchestrator's on the MCP route.
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn crate::bridge_tools::BridgeToolProvider>>>,
+    /// Refusals Codex accepted, held for their calls (`refusal_ledger`).
+    pub(crate) refusals: crate::refusal_ledger::RefusalLedger,
 }
 
 impl std::fmt::Debug for CliBridge {
@@ -655,6 +657,7 @@ impl CliBridge {
             ledger: OnceLock::new(),
             plans: Mutex::new(HashMap::new()),
             tool_providers: Mutex::new(Vec::new()),
+            refusals: Default::default(),
         })
     }
 
@@ -936,6 +939,7 @@ impl CliBridge {
 
     /// The turn is over: deny whatever still waits and forget its state.
     pub fn turn_ended(&self, thread: &ThreadId, run_id: &str, status: &'static str) {
+        self.refusals.clear_run(thread, run_id);
         let mut turn = self.live.lock().ok().and_then(|mut live| {
             if live.get(thread).is_some_and(|t| t.run_id == run_id) {
                 live.remove(thread)
@@ -1445,7 +1449,9 @@ pub async fn handle_mcp(engine: &Engine, grant: &SessionGrant, message: &Value) 
                 "inputSchema": (t.schema)(),
             })).collect::<Vec<_>>()
         })),
-        "tools/call" => call_tool(engine, grant, &message["params"]).await,
+        "tools/call" => {
+            crate::bridge_tools::call_orchestrator_tool(engine, grant, &message["params"]).await
+        }
         _ => Err((-32601, "method not found")),
     };
     Some(match result {
@@ -1454,37 +1460,6 @@ pub async fn handle_mcp(engine: &Engine, grant: &SessionGrant, message: &Value) 
             "jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}
         }),
     })
-}
-
-async fn call_tool(
-    engine: &Engine,
-    grant: &SessionGrant,
-    params: &Value,
-) -> Result<Value, (i64, &'static str)> {
-    let name = params["name"].as_str().unwrap_or("");
-    if !TOOLS.iter().any(|t| t.name == name) {
-        return Err((-32602, "unknown tool"));
-    }
-    // The call runs as the CLI thread: its owner's scope and current route.
-    let thread = match engine.store().thread(&grant.thread_id).await {
-        Ok(Some(thread)) => thread,
-        Ok(None) => return Err((-32602, "thread not found")),
-        Err(error) => {
-            tracing::debug!(%error, "cli bridge: thread lookup failed");
-            return Err((-32603, "thread unavailable"));
-        }
-    };
-    let ctx = CallContext::as_thread(&thread, Some(grant.run_id.clone()));
-    let arguments = match params.get("arguments") {
-        Some(Value::Null) | None => json!({}),
-        Some(args) => args.clone(),
-    };
-    let output = engine.call_tool(name, &ctx, &arguments).await;
-    let failed = output.get("ok") == Some(&Value::Bool(false));
-    Ok(json!({
-        "content": [{"type": "text", "text": output.to_string()}],
-        "isError": failed,
-    }))
 }
 
 #[cfg(test)]

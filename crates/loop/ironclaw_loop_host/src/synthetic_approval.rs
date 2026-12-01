@@ -45,6 +45,16 @@ use ironclaw_loop_contracts::{
 use ironclaw_turns::{LoopGateRef, TurnId};
 use serde_json::Value;
 
+/// What the model reads when a tool's per-tool setting is Disabled. Shared
+/// with every other gate that answers the same setting (computer use over
+/// the CLI bridge), so the model reads one refusal wherever it called from.
+pub const TOOL_DISABLED_REFUSAL: &str = "this tool is disabled by tool approval settings";
+
+/// What the model reads when the tool approval settings could not be read:
+/// a temporary outage to wait out, not a permanent policy refusal.
+pub const SETTINGS_UNAVAILABLE_REFUSAL: &str =
+    "tool approval settings could not be read, so this tool was not run; try again shortly";
+
 /// The approval stores the gate persists to, all owned by composition.
 #[derive(Clone)]
 pub struct SyntheticApprovalStores {
@@ -239,7 +249,7 @@ impl SyntheticApprovalGate {
             // Disabled beats a one-shot approval: refused before the lease is
             // claimed, so the approval is not spent.
             ApprovalGateVerdict::Deny => self
-                .denied("this tool is disabled by tool approval settings")
+                .denied(TOOL_DISABLED_REFUSAL)
                 .map(|resolution| GateOutcome::Respond(Box::new(resolution))),
             // Unreadable tool settings refuse too, before the lease is touched.
             ApprovalGateVerdict::SettingsUnavailable => self
@@ -499,11 +509,7 @@ impl SyntheticApprovalGate {
     /// Unreadable settings refuse with their own reason, so the model reads a
     /// temporary outage to wait out rather than a permanent policy refusal.
     fn settings_unavailable(&self) -> Result<Resolution, AgentLoopHostError> {
-        Self::denied_as(
-            "settings_unavailable",
-            "tool approval settings could not be read, so this tool was not run; \
-             try again shortly",
-        )
+        Self::denied_as("settings_unavailable", SETTINGS_UNAVAILABLE_REFUSAL)
     }
 
     fn denied_as(kind: &str, summary: &str) -> Result<Resolution, AgentLoopHostError> {

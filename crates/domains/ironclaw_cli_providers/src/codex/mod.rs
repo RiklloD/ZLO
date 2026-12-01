@@ -57,10 +57,10 @@ use tokio::sync::{mpsc, watch};
 use crate::bridge::CliBridge;
 use crate::bridge_tools::TurnMcpToken;
 use crate::journal;
-use crate::permissions::{self, PermissionDecision, PermissionRequest};
+use crate::permissions::{self, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
 use crate::steer_door::{Knock, Settled, SteerDoor, SteerPipe, SteerRequest, report_settlement};
-use asks::{Reply, RouteAsk, computer_use_call, computer_use_subject, route_ask};
+use asks::Reply;
 use fold::TurnFold;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
 
@@ -651,7 +651,7 @@ impl Turn {
 
     /// One message from Codex, folded and shown. `true` once the turn has
     /// completed.
-    fn on_inbound(
+    async fn on_inbound(
         &self,
         client: &RpcClient,
         codex_thread: &str,
@@ -802,7 +802,7 @@ impl Turn {
             tokio::select! {
                 message = inbound.recv() => match message {
                     Some(message) => {
-                        done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message);
+                        done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
                     }
                     None => done = true,
                 },
@@ -819,7 +819,7 @@ impl Turn {
                         }
                         match inbound.try_recv() {
                             Ok(message) => {
-                                done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message);
+                                done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
                             }
                             Err(_) => break,
                         }
@@ -962,19 +962,8 @@ impl Turn {
     /// Server requests: approvals go through the shared seam; everything a
     /// person would have to answer mid-turn is declined.
     fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
-        let route = route_ask(self, method, params);
-        let own_computer_use = route == Some(RouteAsk::Owner);
-        if let Some(reply) = route.and_then(RouteAsk::reply_now) {
-            let sent = client.respond(&id, reply);
-            if let Err(error) = sent {
-                tracing::debug!(error = %error.label(), "codex: tool-call approval not sent");
-            }
-            return;
-        }
-        // Computer use is an approval, not a question for the person: it
-        // skips the question handler (which takes every other elicitation).
-        if !own_computer_use
-            && plan::answer_question(
+        if asks::spawn_route_ask(self, client, &id, method, params)
+            || plan::answer_question(
                 self.bridge.as_ref(),
                 client,
                 &self.thread_id,
@@ -987,11 +976,6 @@ impl Turn {
             return;
         }
         let approval = match method {
-            // Computer use drives the person's own apps: asked like the
-            // shell, through the shared seam (the thread's profile decides),
-            // never accepted just because the call came over ZLO's route.
-            "mcpServer/elicitation/request" if own_computer_use => computer_use_call(params)
-                .map(|tool| (tool, computer_use_subject(params), Reply::Elicitation)),
             "item/commandExecution/requestApproval" => Some((
                 "shell".to_string(),
                 params
@@ -1044,50 +1028,20 @@ impl Turn {
             // Codex approval requests carry an optional model-written `reason`.
             reason: crate::approval_reason::explicit(params, &["reason"]),
         };
-        let client = client.clone();
-        let bridge = self.bridge.clone();
-        let door = Arc::clone(&self.door);
-        let (thread, run) = (self.thread_id.clone(), self.run_id.clone());
-        let claim = permissions::claim(bridge.as_deref(), &thread, &run);
-        // The decision waits for a person; the turn's events keep flowing.
-        tokio::spawn(async move {
-            let (decision, mut receipt) =
-                permissions::decide_receipted(bridge.as_deref(), &thread, &run, &request, claim)
-                    .await;
-            // Codex's answer carries no message: plain either way.
-            receipt.claim();
-            let feedback = match &decision {
-                PermissionDecision::Deny { feedback } => feedback.clone(),
-                PermissionDecision::AllowOnce => None,
-            };
-            let answer = match (decision, reply) {
-                (PermissionDecision::AllowOnce, Reply::V2) => json!({"decision": "accept"}),
-                (PermissionDecision::Deny { .. }, Reply::V2) => json!({"decision": "decline"}),
-                (PermissionDecision::AllowOnce, Reply::V1) => json!({"decision": "approved"}),
-                (PermissionDecision::Deny { .. }, Reply::V1) => json!({"decision": "denied"}),
-                (PermissionDecision::AllowOnce, Reply::Elicitation) => {
-                    json!({"action": "accept", "content": {}})
-                }
-                (PermissionDecision::Deny { .. }, Reply::Elicitation) => {
-                    json!({"action": "decline"})
-                }
-            };
-            // The receipt follows the reply onto Codex's stdin: a steer that
-            // declined this call goes out only after it.
-            match client.respond_acked(&id, answer) {
-                Ok(mut written) => receipt.delivered(written.outcome().await),
-                Err(error) => {
-                    tracing::debug!(error = %error.label(), "codex: approval reply not sent");
-                    receipt.delivered(false);
-                    return;
-                }
-            }
-            if let Some(feedback) = feedback
-                && !steer_rejection_feedback(&door, &feedback).await
-            {
-                deliver_later(bridge.as_deref(), &thread, &feedback).await;
-            }
-        });
+        // Claimed here, in stream order; the decision waits for a person
+        // while the turn's events keep flowing.
+        let claim = permissions::claim(self.bridge.as_deref(), &self.thread_id, &self.run_id);
+        tokio::spawn(asks::decide_and_reply(asks::Approval {
+            client: client.clone(),
+            id,
+            request,
+            reply,
+            claim,
+            bridge: self.bridge.clone(),
+            door: Arc::clone(&self.door),
+            thread: self.thread_id.clone(),
+            run: self.run_id.clone(),
+        }));
     }
 }
 

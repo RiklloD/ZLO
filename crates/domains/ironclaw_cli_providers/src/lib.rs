@@ -23,6 +23,7 @@ pub mod interaction;
 mod journal;
 pub mod muse;
 pub mod permissions;
+mod refusal_ledger;
 mod rpc;
 pub mod session_import;
 pub mod skill_listing;

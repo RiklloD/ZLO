@@ -508,6 +508,10 @@ pub struct RebornRuntime {
     pub(crate) system_prompt_paths: Option<(std::path::PathBuf, std::path::PathBuf)>,
     pub(crate) tool_permission_overrides: Arc<ComposedToolPermissionOverrideStore>,
     pub(crate) auto_approve_settings: Arc<ComposedAutoApproveSettingStore>,
+    /// The approval settings the capability gate reads (per-tool settings
+    /// and auto-approve under each thread's profile), for gates outside the
+    /// capability host: computer use over the CLI bridge.
+    pub(crate) approval_settings: Arc<dyn ironclaw_approvals::ApprovalSettingsProvider>,
     pub(crate) extension_registry: Arc<ExtensionRegistry>,
     pub(crate) shared_extension_registry: Arc<SharedExtensionRegistry>,
     /// Per-user package settings values; the settings product face writes

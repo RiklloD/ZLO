@@ -713,7 +713,7 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for ReadingProvide
     fn handles(&self, name: &str) -> bool {
         name.starts_with("computer_use_")
     }
-    fn call_approval(
+    async fn call_approval(
         &self,
         grant: &ironclaw_cli_providers::bridge::SessionGrant,
         name: &str,
@@ -792,11 +792,226 @@ async fn a_reading_computer_use_call_on_the_route_runs_without_asking() {
 }
 
 /// A computer-use call the bridge's provider refuses (an acting tool on a
-/// thread set to read-only) is declined at once: nobody is asked.
+/// thread set to read-only) is accepted at once, nobody asked: Codex's
+/// elicitation reply carries no reason, so the call itself returns the
+/// refusal (below).
 #[tokio::test]
-async fn a_refused_computer_use_call_on_the_route_is_declined_without_asking() {
+async fn a_refused_computer_use_call_on_the_route_is_accepted_without_asking() {
     let (answer, gated, asked, _) = route_answer("computer_use_type_text").await;
-    assert!(answer.contains(r#""action":"decline""#), "{answer}");
+    assert!(answer.contains(r#""action":"accept""#), "{answer}");
+    assert!(!answer.contains("decline"), "{answer}");
     assert!(!gated, "no approval gate for a refused call");
     assert_eq!(asked.len(), 1, "{asked:?}");
+}
+
+/// Codex with ZLO's route: after its computer-use ask is answered, an
+/// accepted call goes to the route (the URL and token of the turn's
+/// `config`), and what the route answers is logged as the tool's result.
+const CODEX_ROUTE_CALL: &str = r#"#!/bin/sh
+LOG=__LOG__
+id_of() { printf '%s' "$1" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'; }
+reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+emit() { printf '{"jsonrpc":"2.0","method":"%s","params":%s}\n' "$1" "$2"; }
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$LOG"
+  id=$(id_of "$line")
+  case "$line" in
+    *'"method":"initialize"'*) reply "$id" '{"userAgent":"codex/0.172.0"}' ;;
+    *'"method":"initialized"'*) ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      URL=$(printf '%s' "$line" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+      AUTH=$(printf '%s' "$line" | sed -n 's/.*"Authorization":"\([^"]*\)".*/\1/p')
+      reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-5.5"}' ;;
+    *'"method":"turn/start"'*)
+      reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
+      printf '{"jsonrpc":"2.0","id":"cu-1","method":"mcpServer/elicitation/request","params":{"threadId":"cx-1","turnId":"tu-1","serverName":"zlo_bridge","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"__TOOL__","tool_params":{}},"message":"Allow __TOOL__?","requestedSchema":{"type":"object","properties":{}}}}\n' ;;
+    *'"id":"cu-1"'*)
+      case "$line" in
+        *'"action":"accept"'*)
+          RESULT=$(curl -s -X POST -H "Authorization: $AUTH" -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"__TOOL__","arguments":{}}}' "$URL")
+          printf 'TOOL_RESULT %s\n' "$RESULT" >> "$LOG" ;;
+      esac
+      emit turn/completed '{"threadId":"cx-1","turn":{"id":"tu-1","status":"completed","error":null}}' ;;
+  esac
+done
+"#;
+
+/// A computer-use provider that refuses one tool at the ask and again when
+/// the call arrives, with the same reason, as the real one does for an act
+/// on a read-only thread and a read its owner disabled.
+struct RefusingProvider {
+    reason: String,
+    called: Mutex<u32>,
+}
+
+#[async_trait]
+impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for RefusingProvider {
+    fn tools(&self) -> Vec<serde_json::Value> {
+        Vec::new()
+    }
+    fn handles(&self, name: &str) -> bool {
+        name.starts_with("computer_use_")
+    }
+    async fn call_approval(
+        &self,
+        _: &ironclaw_cli_providers::bridge::SessionGrant,
+        _: &str,
+    ) -> ironclaw_cli_providers::bridge_tools::BridgeCallApproval {
+        ironclaw_cli_providers::bridge_tools::BridgeCallApproval::Refuse(self.reason.clone())
+    }
+    async fn call(&self, _: &ThreadRecord, _: &str, _: &serde_json::Value) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+    async fn call_in_run(
+        &self,
+        _: &ThreadRecord,
+        _: &str,
+        _: &str,
+        _: &serde_json::Value,
+    ) -> serde_json::Value {
+        *self.called.lock().unwrap() += 1;
+        serde_json::json!({"content": [{"type": "text", "text": self.reason}], "isError": true})
+    }
+}
+
+/// The bridge's loopback MCP route on a local socket (one request per
+/// connection), answering through `serve_mcp` as the gateway does.
+async fn serve_route(
+    bridge: Arc<CliBridge>,
+    engine: Arc<ironclaw_orchestrator::engine::Engine>,
+) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let (bridge, engine) = (Arc::clone(&bridge), Arc::clone(&engine));
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let (start, head) = loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "request cut short");
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break (end + 4, String::from_utf8_lossy(&buf[..end]).to_string());
+                    }
+                };
+                let header = |name: &str| {
+                    head.lines().find_map(|line| {
+                        let (key, value) = line.split_once(':')?;
+                        key.trim()
+                            .eq_ignore_ascii_case(name)
+                            .then(|| value.trim().to_string())
+                    })
+                };
+                let length: usize = header("content-length").unwrap().parse().unwrap();
+                while buf.len() < start + length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0, "body cut short");
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let auth = header("authorization");
+                let body = &buf[start..start + length];
+                let (status, text) = match ironclaw_cli_providers::bridge::serve_mcp(
+                    &bridge,
+                    &engine,
+                    true,
+                    auth.as_deref(),
+                    body,
+                )
+                .await
+                {
+                    Ok(Some(answer)) => (200, answer.to_string()),
+                    Ok(None) => (202, String::new()),
+                    Err(code) => (code, String::new()),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    url
+}
+
+/// What Codex reads when the bridge refuses a computer-use call: the ask is
+/// accepted (no gate, nobody asked), the call reaches ZLO's route, and the
+/// refusal held at the ask comes back as the tool's result, reason and all,
+/// without calling the provider — for an act on a read-only thread and for
+/// a read the owner disabled.
+#[tokio::test]
+async fn a_refused_computer_use_call_reaches_codex_as_the_tool_result_with_its_reason() {
+    let read_only = r#"{"ok":false,"code":"read_only","error":"The person set this thread's computer use to read-only: you may read the screen but not click. This action did not run."}"#;
+    let disabled = r#"{"ok":false,"code":"disabled","error":"this tool is disabled by tool approval settings"}"#;
+    for (tool, reason, code) in [
+        ("computer_use_type_text", read_only, "read_only"),
+        ("computer_use_screenshot", disabled, "disabled"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            libsql::Builder::new_local(dir.path().join("o.db"))
+                .build()
+                .await
+                .unwrap(),
+        );
+        let libsql = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+        let engine = ironclaw_orchestrator::engine::Engine::open_libsql(libsql, "ironclaw")
+            .await
+            .unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        bridge.set_mcp_url(serve_route(Arc::clone(&bridge), Arc::clone(&engine)).await);
+        let provider = Arc::new(RefusingProvider {
+            reason: reason.to_string(),
+            called: Mutex::new(0),
+        });
+        bridge.add_tool_provider(provider.clone());
+        let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+        let body = CODEX_ROUTE_CALL.replace("__TOOL__", tool).replace(
+            "__LOG__",
+            &dir.path().join("codex.log").display().to_string(),
+        );
+        std::fs::write(dir.path().join("codex"), body).unwrap();
+        let thread = thread(&rt).await;
+        engine.store().ensure_thread(&thread).await.unwrap();
+        let mut rx = bridge.subscribe();
+        rt.start_turn(&thread, input()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(10), events_until_end(&mut rx))
+            .await
+            .unwrap_or_else(|_| panic!("the turn did not end: {}", log(dir.path())));
+
+        let log = log(dir.path());
+        let answer = log
+            .lines()
+            .find(|l| l.contains(r#""id":"cu-1""#) && !l.contains("method"))
+            .unwrap_or_else(|| panic!("cu-1 answered: {log}"));
+        assert!(answer.contains(r#""action":"accept""#), "{answer}");
+        assert!(
+            bridge
+                .snapshot(&thread.thread_id)
+                .is_none_or(|s| s.gates.is_empty()),
+            "nobody is asked about a refused call"
+        );
+        let result = log
+            .lines()
+            .find_map(|l| l.strip_prefix("TOOL_RESULT "))
+            .unwrap_or_else(|| panic!("the call reached the route: {log}"));
+        let result: serde_json::Value = serde_json::from_str(result).unwrap();
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        let text = result["result"]["content"][0]["text"].as_str().unwrap();
+        let refusal: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(refusal["code"], code, "{text}");
+        assert_eq!(
+            refusal,
+            serde_json::from_str::<serde_json::Value>(reason).unwrap()
+        );
+        assert_eq!(
+            *provider.called.lock().unwrap(),
+            0,
+            "the held refusal answers the call: the provider is never reached"
+        );
+    }
 }
