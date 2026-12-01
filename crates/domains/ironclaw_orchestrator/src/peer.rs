@@ -153,8 +153,12 @@ impl Store {
 
     /// Columns added after the tables first shipped.
     pub(crate) async fn upgrade_peer_schema(&self) -> Result<()> {
-        self.add_column_once("orch_remote_tasks", "unattended", "INTEGER NOT NULL DEFAULT 0")
-            .await
+        self.add_column_once(
+            "orch_remote_tasks",
+            "unattended",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
+        .await
     }
 
     pub(crate) async fn remote_task(&self, task: &TaskId) -> Result<Option<RemoteTaskRecord>> {

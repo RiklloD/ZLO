@@ -269,15 +269,16 @@ impl Starting {
     /// runtime reports it: [`UnattendedRuns::bind_starting`]).
     pub(crate) fn started(mut self, run: Option<&str>) {
         self.settled = true;
-        self.runs.update(&self.thread, |marks| match (self.unattended, run) {
-            (true, Some(run)) => {
-                marks.insert(self.thread.clone(), Mark::Run(run.to_string()));
-            }
-            (true, None) => {}
-            (false, _) => {
-                marks.remove(&self.thread);
-            }
-        });
+        self.runs
+            .update(&self.thread, |marks| match (self.unattended, run) {
+                (true, Some(run)) => {
+                    marks.insert(self.thread.clone(), Mark::Run(run.to_string()));
+                }
+                (true, None) => {}
+                (false, _) => {
+                    marks.remove(&self.thread);
+                }
+            });
     }
 
     /// This start is a steer into the running turn `run`: should it
@@ -929,7 +930,11 @@ mod tests {
             *h.rt.next_run.lock().unwrap() = Some(run.into());
             first.tick().await;
         }
-        assert!(first.unattended_runs().run_unattended(&sched, Some("sched-run")));
+        assert!(
+            first
+                .unattended_runs()
+                .run_unattended(&sched, Some("sched-run"))
+        );
         // The person took `mine` over after its schedule's turn.
         first
             .unattended
@@ -940,7 +945,10 @@ mod tests {
 
         let reopened = open_engine(&h.db).await;
         let runs = reopened.unattended_runs();
-        assert!(runs.run_unattended(&sched, Some("sched-run")), "recovered run");
+        assert!(
+            runs.run_unattended(&sched, Some("sched-run")),
+            "recovered run"
+        );
         assert!(!runs.run_unattended(&sched, Some("other")));
         assert!(!runs.run_unattended(&mine, None), "lifted stays lifted");
         reopened
@@ -968,10 +976,7 @@ mod tests {
             generation,
         };
         let store = h.engine.store();
-        store
-            .put_unattended_mark(&write(None, 20))
-            .await
-            .unwrap();
+        store.put_unattended_mark(&write(None, 20)).await.unwrap();
         store
             .put_unattended_mark(&write(Some(Mark::Run("old".into())), 10))
             .await
@@ -981,7 +986,10 @@ mod tests {
         assert_eq!((row.mark.clone(), row.generation), (None, 20));
         let restored = UnattendedRuns::restore(rows);
         assert!(!restored.run_unattended(&t, None));
-        assert_eq!(Mark::from_row("unknown", None), Some(Mark::Starting { superseded: None }));
+        assert_eq!(
+            Mark::from_row("unknown", None),
+            Some(Mark::Starting { superseded: None })
+        );
     }
 
     /// A context handoff an unattended run made (`t3_thread merge_back`)
@@ -1034,7 +1042,12 @@ mod tests {
         h.engine.tick().await;
         assert_eq!(h.rt.starts_on(&idle).len(), 1, "delivered");
         assert!(runs.run_unattended(&idle, Some("handoff-run")));
-        let stored = open_engine(&h.db).await.store().transfer(&sent).await.unwrap();
+        let stored = open_engine(&h.db)
+            .await
+            .store()
+            .transfer(&sent)
+            .await
+            .unwrap();
         assert!(stored.unwrap().unattended, "the mark is on the transfer");
 
         // Never joins a person's running turn: it waits for its end, then
@@ -1049,7 +1062,12 @@ mod tests {
         merge(busy.clone(), fire.clone(), Author::Agent).await;
         h.engine.tick().await;
         assert!(h.rt.steered_on(&busy).is_empty(), "never steered");
-        finish(&h.engine, &busy, crate::runtime::TurnOutcome::completed(None)).await;
+        finish(
+            &h.engine,
+            &busy,
+            crate::runtime::TurnOutcome::completed(None),
+        )
+        .await;
         *h.rt.next_run.lock().unwrap() = Some("b1".into());
         h.engine.tick().await;
         assert_eq!(h.rt.starts_on(&busy).len(), 1);
@@ -1066,12 +1084,20 @@ mod tests {
             .turn_started(&running, Some("u1".into()), crate::model::now_ms())
             .await;
         assert!(runs.run_unattended(&running, Some("u1")));
-        finish(&h.engine, &running, crate::runtime::TurnOutcome::completed(None)).await;
+        finish(
+            &h.engine,
+            &running,
+            crate::runtime::TurnOutcome::completed(None),
+        )
+        .await;
         h.engine.tick().await;
         assert!(h.rt.starts_on(&running).is_empty(), "delivered once");
 
         // A person's merge, and an agent's in an attended run, stay attended.
-        for (raw, by) in [("handoff-person", Author::User), ("handoff-agent", Author::Agent)] {
+        for (raw, by) in [
+            ("handoff-person", Author::User),
+            ("handoff-agent", Author::Agent),
+        ] {
             let target = thread(raw);
             let x = merge(target.clone(), ctx("handoff-fork"), by).await;
             h.engine.tick().await;

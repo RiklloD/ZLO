@@ -1071,7 +1071,14 @@ impl Engine {
         };
         let delivery = self
             .store
-            .queue_insert(thread_id, text, from, QueueKind::Message, None, Some(&claim))
+            .queue_insert(
+                thread_id,
+                text,
+                from,
+                QueueKind::Message,
+                None,
+                Some(&claim),
+            )
             .await?;
         let attempt = self
             .attempt_steer(&thread, &delivery, &claim, text, from, SteerHow::Steer)

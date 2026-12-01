@@ -467,7 +467,9 @@ async fn a_result_steer_that_restarts_the_turn_is_delivered_once() {
     h.engine.tick().await;
     assert_eq!(h.rt.steered_on(&parent).len(), 1, "taken as a restart");
     assert_eq!(delivery_of(&h, &id).await, Delivery::Delivered);
-    h.engine.turn_started(&parent, Some("r2".into()), now_ms()).await;
+    h.engine
+        .turn_started(&parent, Some("r2".into()), now_ms())
+        .await;
     finish(&h.engine, &parent, TurnOutcome::completed(None)).await;
     h.engine.tick().await;
     h.engine.tick().await;

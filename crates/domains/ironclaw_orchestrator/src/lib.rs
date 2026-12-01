@@ -41,9 +41,9 @@ mod migrate;
 pub mod model;
 pub mod operator_vault;
 pub mod peer;
-pub(crate) mod peer_workspace;
 #[cfg(test)]
 mod peer_tests;
+pub(crate) mod peer_workspace;
 pub mod profile_runtime;
 pub mod profiles;
 mod recovery;
