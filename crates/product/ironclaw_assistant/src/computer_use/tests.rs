@@ -368,9 +368,11 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
 }
 
 /// Records install/remove; the second install fails like a lost download.
+/// Counts update checks apart.
 struct FakePlugin {
     calls: Mutex<Vec<String>>,
     installed: Mutex<bool>,
+    checks: Mutex<usize>,
 }
 
 impl FakePlugin {
@@ -378,6 +380,7 @@ impl FakePlugin {
         Arc::new(Self {
             calls: Mutex::new(Vec::new()),
             installed: Mutex::new(false),
+            checks: Mutex::new(0),
         })
     }
 
@@ -420,6 +423,10 @@ impl ComputerUsePluginHost for FakePlugin {
         drop(calls);
         *self.installed.lock().unwrap() = true;
         Ok(self.snapshot())
+    }
+
+    async fn check_for_updates(&self) {
+        *self.checks.lock().unwrap() += 1;
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
@@ -479,10 +486,17 @@ async fn the_plugin_installs_and_removes_for_operators_only() {
         403
     );
     assert!(plugin.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        *plugin.checks.lock().unwrap(),
+        0,
+        "no update check for a non-operator"
+    );
 
     let status = surface.query(operator.clone(), view()).await.unwrap();
     assert_eq!(status.items[0]["state"], "not_installed");
     assert_eq!(status.items[0]["ok"], true);
+    // Opening Plugins looks for newer engine releases before answering.
+    assert_eq!(*plugin.checks.lock().unwrap(), 1);
 
     let installed = surface
         .invoke(operator.clone(), command("install"))

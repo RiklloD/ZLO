@@ -776,7 +776,7 @@ fn render_engine_offer(
     let mut line = row().w_full().gap(8.).center_y().child(info);
     let installing = plugin.running() == Some(ComputerUsePluginAction::Install)
         && plugin.running_engine() == Some(offer.engine.as_str());
-    let action = |label: &'static str, help: &'static str| {
+    let action = |label: &'static str, help: String| {
         let engine = offer.engine.clone();
         loading(
             button_sized(label, Look::Outline, Size::Small)
@@ -790,15 +790,26 @@ fn render_engine_offer(
         .press_scale(motion::PRESS)
     };
     line = if in_use && offer.update_available {
-        line.child(action("Update", "Install this engine's newest release"))
+        // The release may be one the engine's repository published after
+        // this ZLO was built: the backend looks when Plugins opens.
+        line.child(action(
+            "Update",
+            format!("Install {}, this engine's newest release", offer.release),
+        ))
     } else if in_use {
         line.child(outlined_tag(p, Tone::Success, "In use"))
     } else if !offer.available {
         line.child(text("Not for this computer").font(xs()).color(p.text_muted))
     } else if status.engine.is_some() {
-        line.child(action("Switch", "Install this engine instead of the one in use"))
+        line.child(action(
+            "Switch",
+            "Install this engine instead of the one in use".to_string(),
+        ))
     } else {
-        line.child(action("Install", "Download this engine from its git repository"))
+        line.child(action(
+            "Install",
+            "Download this engine from its git repository".to_string(),
+        ))
     };
     line.key(format!("computer-offer-{}", offer.engine))
 }

@@ -34,6 +34,31 @@ Platforms: `macos-arm64`, `macos-x86_64`, `linux-x86_64`, `linux-arm64`,
 as unavailable there. The SHA-256 pin is the trust anchor: ZLO refuses any
 other bytes.
 
+## Updates without a new ZLO
+
+Publish the same descriptor, for the new release, as a release asset named
+`<engine>.json` (both engine repositories' release workflows already do). When
+the person opens Settings → Plugins, ZLO reads
+`<source>/releases/latest/download/<engine>.json` (at most once an hour, ten
+minutes after a failed read) and offers that release in place of the shipped
+one when:
+
+- it passes the same checks as a shipped descriptor;
+- `engine` and `source` are the shipped ones;
+- every asset URL is a file of that release:
+  `<source>/releases/download/<release>/<file>`;
+- `release` sorts after the shipped one (digit runs compare as numbers), so a
+  "latest" that points back never offers a downgrade.
+
+`hosts` is always the shipped list: a release cannot widen where ZLO
+downloads from. The installed engine then shows **Update**, which installs the
+new release exactly like Install (checksum from the release's descriptor,
+archive bounds, manifest, executable, macOS code signature, atomic switch).
+For an update the trust anchor is therefore the engine repository's releases,
+fetched over HTTPS through the policy-checked egress, not a pin compiled into
+ZLO. Shipping a new `engines/<engine>.json` with ZLO still works and wins when
+it is the newer release.
+
 ## The release asset
 
 One `.zip` per platform. At its root, `zlo-engine.json`; everything the engine

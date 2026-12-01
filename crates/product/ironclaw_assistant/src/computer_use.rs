@@ -601,6 +601,8 @@ impl ProductSurface for ComputerUseProductSurface {
         } else if request.view_id == COMPUTER_USE_PLUGIN_VIEW.id {
             require_operator(&caller)?;
             let _: ComputerUsePluginRequest = decode(request.input)?;
+            // Opening Plugins is when the person looks for updates.
+            self.plugin.check_for_updates().await;
             plugin_item(&self.plugin.status(), None)?
         } else if request.view_id == COMPUTER_USE_FRAME_VIEW.id {
             let selector: ComputerUseFrameRequest = decode(request.input)?;

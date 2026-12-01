@@ -17,7 +17,8 @@
 //! | `config` | Env flags, timeouts, bounds, where the engine comes from |
 //! | `engine` | One engine package: its manifest, tools, guidance, how to start it |
 //! | `descriptor` | The engines on offer (`engines/*.json`): release and pinned package per platform |
-//! | `plugin` | Install, switch and remove an engine under `ZLO_HOME` (download injected), attached at once |
+//! | `plugin` | Install, switch, update and remove an engine under `ZLO_HOME` (download injected), attached at once |
+//! | `updates` | An engine's newer release, read from its own repository's latest release descriptor and checked against the shipped one |
 //! | `stdio` | One engine process: spawn, MCP handshake, bounded JSON-RPC lines, kill on drop |
 //! | `session` | Sessions keyed by `ComputerUseSession` (tenant, user, thread), the attached engine, Stop, take over, idle reap, outcomes, the guide on a session's first result |
 //! | `frame` | Result parsing: text and the screenshot frame |
@@ -54,6 +55,7 @@ mod stdio;
 mod stops;
 mod target;
 mod trace;
+mod updates;
 mod windows;
 
 #[cfg(test)]
