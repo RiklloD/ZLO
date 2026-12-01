@@ -58,7 +58,7 @@ Crates live under a family directory (`crates/<family>/ironclaw_*`); enumerate t
 - Declarative extension metadata belongs in `ironclaw_extension_registry`; execution belongs in runtime lanes and host mediation.
 - Safety scanning is `ironclaw_safety`; skills are `ironclaw_skills`; persistent memory is `ironclaw_memory` (model tools `ironclaw.memory.*`). Always import from the owning crate.
 
-The composition root assembles dependencies; it does not own domain policy — module-specific initialization stays behind factories or builders in the owning crate. If adding a dependency would point from a lower neutral crate into product or composition, stop and run `cargo test -p ironclaw_architecture_tests` first.
+The composition root assembles dependencies; it does not own domain policy — module-specific initialization stays behind factories or builders in the owning crate. New composition wiring is a crate-private vertical `RuntimeModule` under `crates/app/ironclaw_composition/src/modules/<slice>.rs` (contract: `crates/app/ironclaw_composition/CONTRACT.md`). If adding a dependency would point from a lower neutral crate into product or composition, stop and run `cargo test -p ironclaw_architecture_tests` first.
 
 Subagent spawn creates and wires child runs only; planning, execution, capability calls, checkpointing, gates, retries, and completion continue through the existing runner/driver/executor path.
 

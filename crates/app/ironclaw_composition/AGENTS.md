@@ -17,6 +17,10 @@ copy.
   `crates/app/ironclaw_config/AGENTS.md`,
   `crates/kernel/ironclaw_host_runtime/AGENTS.md`,
   `crates/kernel/ironclaw_turns/AGENTS.md`.
+- New wiring goes in a crate-private vertical `RuntimeModule` under
+  `src/modules/<slice>.rs` that calls owner-crate factories — never a new file
+  outside `src/modules/` (a shrink-only list; see CONTRACT.md "Runtime
+  assembly stages and vertical modules").
 - Validation: `cargo test -p ironclaw_composition`;
   `cargo test -p ironclaw_architecture_tests --test reborn_composition_boundaries`;
   `bash scripts/ci/check-composition-budget.sh`;

@@ -282,7 +282,12 @@ const WS0_COMPOSITION_SHARE_BP: usize = 642;
 /// the merges since the last record (steering, skill manager) measured 34_940;
 /// the Skills product service's move to `ironclaw_assistant` takes -271.
 /// Breakdown in the manifest.
-const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 34_669;
+/// ✎ Re-measured 34_669 -> 30_573 on 2026-12-01 (composition decomposition,
+/// Waves 1–4): the pre-wave tree measured 34_926; owner-crate evictions, the
+/// four-stage `runtime/assembly.rs` split and the seven vertical
+/// `RuntimeModule`s under `src/modules/` take -4_353. Breakdown in the
+/// manifest.
+const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 30_573;
 
 /// Composition dispatch, from the same `--print` run: "composition dispatch:
 /// 827 Arc<dyn> (governed prod, excl slack/extension_host)".

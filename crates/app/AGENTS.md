@@ -69,6 +69,13 @@ owns the concept.
   `composition_root_embeds_no_prompt_content`,
   `reborn_binary_main_is_thin_bootstrap`,
   `composition_crate_installs_installed_tier_only_through_registrar`).
+- **New composition wiring is a vertical `RuntimeModule`.** It lives in a
+  crate-private `crates/app/ironclaw_composition/src/modules/<slice>.rs`
+  calling owner-crate factories; production files outside `src/modules/` are
+  a shrink-only legacy list:
+  `cargo test -p ironclaw_architecture_tests --test reborn_composition_modules`
+  (`reborn_composition_legacy_file_allowlist_is_shrink_only`,
+  `reborn_runtime_modules_are_vertical`).
 - **Composition's mass is governed by a ratchet, not taste.**
   `bash scripts/ci/check-composition-budget.sh` (budget:
   `scripts/ci/composition-budget.toml`) — current ceilings are tracked live in

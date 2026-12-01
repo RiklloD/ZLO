@@ -210,6 +210,12 @@ name the missing owner or aggregation in the `arch-exempt` comment and link the
 current issue or contract that governs the follow-up. Do not cite deleted plan
 documents as architectural authority.
 
+New `ironclaw_composition` wiring goes in a crate-private `RuntimeModule`
+under `crates/app/ironclaw_composition/src/modules/<slice>.rs` that calls
+owner-crate factories — not in a new file under `runtime/` or the crate root.
+`reborn_composition_modules.rs` keeps the files outside `src/modules/` on a
+shrink-only list and holds each slice vertical and ≤ 250 production lines.
+
 ## References
 
 - Adjacent rules with the same shape (extract a single gateway,

@@ -78,10 +78,20 @@ composition only converts the operator's bootstrap config and calls it.
   `crates/loop/ironclaw_loop_host/prompts/`); composition keeps assembly and
   the boot-time `std::fs` seeding of `SYSTEM.md` only.
 - **Mass is governed by a ratchet**: `bash scripts/ci/check-composition-budget.sh`
-  (budget file `scripts/ci/composition-budget.toml`) — ceilings equal today's
-  observed values: **40,423 production LOC** and **814 `Arc<dyn>` sites**,
-  plus the share metric (658 bp). Re-ratchet down in the PR that evicts;
-  raising requires a stated rationale.
+  (budget file `scripts/ci/composition-budget.toml` — the one source of truth
+  for the LOC, `Arc<dyn>` and share ceilings; run the script with `--print`
+  for today's values rather than trusting a number restated in prose).
+  Re-ratchet down in the PR that evicts; raising requires a stated rationale.
+- **New wiring is a vertical `RuntimeModule`**: crate-private slices under
+  `src/modules/<slice>.rs` (registered in `src/modules/mod.rs::runtime_modules()`)
+  call owner-crate factories and contribute observers, workers, routes and
+  surface decorators to the four boot stages of `runtime/assembly.rs`. Files
+  outside `src/modules/` are a shrink-only legacy list. Gates in
+  `reborn_composition_modules.rs`:
+  `reborn_composition_legacy_file_allowlist_is_shrink_only`,
+  `reborn_runtime_modules_are_vertical` (no sibling imports, no bare `pub`,
+  ≤ 250 production lines per slice), and their synthetic self-test
+  `reborn_composition_module_gates_catch_synthetic_violations`.
 - **Fail-closed readiness**: production and migration-dry-run profiles refuse
   local-only or missing required handles — a gate on whether a deployment may
   serve traffic, never on what a request may do (that is the kernel's).
@@ -94,6 +104,7 @@ composition only converts the operator's bootstrap config and calls it.
 ```bash
 cargo test -p ironclaw_composition
 cargo test -p ironclaw_architecture_tests --test reborn_composition_boundaries
+cargo test -p ironclaw_architecture_tests --test reborn_composition_modules
 bash scripts/ci/check-composition-budget.sh          # the mass/dispatch ratchet
 scripts/reborn-e2e-rust.sh                           # for production wiring changes
 ```

@@ -6,6 +6,43 @@
 - Substrate handles MAY be exposed via `#[cfg(any(test, feature = "test-support"))]` pub accessors on `RebornRuntime` when downstream integration tests need to drive production-shape state the service doesn't yet surface (e.g. seeding `TriggerRecord` rows, `pair_external_actor` calls). These seams ship zero bytes in production binaries. New test-support accessors must carry a doc-comment naming the production call site they mirror and an explicit note that the handle is for tests only.
 - Outbound state stores are composition-owned; do not construct `ironclaw_outbound::OutboundStateStore` in consumer modules (lint-enforced — see the `disallowed-methods` entry in the workspace `clippy.toml`).
 - Do not depend on the root `ironclaw` crate or `src/` modules.
+
+## Runtime assembly stages and vertical modules (2026-12-01)
+
+- `runtime/assembly.rs::assemble_runtime` only sequences the boot stages, with
+  one `ModuleRegistry` travelling through all of them:
+  `runtime/stage_substrate.rs` (input validation, deployment/policy/identity,
+  the runtime substrate, process observers — modules'
+  `register_substrate_observers` run here, before the planned runtime starts
+  replaying) → `runtime/stage_kernel.rs` (skill sources, model gateway and
+  budget accountant, projection services, the capability host, the steering
+  queue) → `runtime/stage_loop.rs` (hooks and turn-event sinks, memory
+  provider, prompt identity, the planned-runtime config) → the planned runtime,
+  built in `assembly.rs` → `runtime/stage_surfaces.rs` (channel host,
+  reply-publication recovery, trigger poller, background workers, module
+  contributions, the final `RebornRuntime`). Each stage file's `//!` header is
+  the authoritative list; `assembly.rs` only sequences them.
+- New composition wiring is a crate-private vertical `RuntimeModule` in
+  `src/modules/<slice>.rs`, registered in `src/modules/mod.rs::runtime_modules()`
+  (boot order). A slice calls the owning crate's factory and returns
+  `ModuleContributions` (workers, readiness notes, public/protected route
+  mounts) or wraps the `ProductSurface`; it never owns domain behavior.
+- Background work a module starts is a `ManagedWorker` (or `FnWorker` over the
+  handle it owns); `ManagedWorkerList` stops workers one at a time, in declared
+  order, from `RebornRuntime::shutdown`. Module ids are unique and non-empty
+  (`ModuleRegistry::new` fails closed).
+- Module behavior is unit-tested with the `#[cfg(test)]`
+  `modules::test_support::TestModuleHarness` rather than a full runtime boot.
+- Verticality is gated by `reborn_runtime_modules_are_vertical`
+  (`crates/app/ironclaw_architecture_tests/tests/reborn_composition_modules.rs`):
+  `impl RuntimeModule for` only in a slice file; every slice registered; no
+  slice imports a sibling slice; no bare `pub` item in a slice (`pub(super)` /
+  `pub(crate)` only); at most 250 production lines per slice.
+- Production files outside `src/modules/` (excluding the feature-gated
+  `src/test_support/` root) are a shrink-only legacy list,
+  `LEGACY_COMPOSITION_PRODUCTION_FILES`
+  (`reborn_composition_legacy_file_allowlist_is_shrink_only`): a new file
+  there fails, and a row whose file is gone must be deleted.
 - Do not add legacy bridge modes here until an accepted migration contract exists.
 - Do not route live v1/product traffic here; callers must opt in through explicit Reborn adapters.
 - Production and migration-dry-run profiles must fail closed on local-only or missing required handles.
