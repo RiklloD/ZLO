@@ -48,10 +48,29 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   mode=restart`, `t3_queue promote how=restart`; checked in
   `attempt_steer`) is refused (`restart_refused`) unless both it and the
   words may join the running turn; its `t3_task cancel` is refused
-  (`cancel_refused`) while the person runs a turn in the child thread; its
+  (`cancel_refused`), checked under `dispatch` across the child thread and
+  every thread beneath it, while any of them runs a turn not surely
+  unattended or carries a hold the person put or a quit left (a task
+  cancel never replaces a person's own `User` hold with `Cancelled`, and a
+  remote task's cancel carries the canceller's mark, OR-ed with the
+  launch's: `orch_remote_tasks.cancel_unattended`); its
   `t3_queue release` of a hold the person put (a hold, a Stop) or a quit
   left (`Interrupted`) is refused (`release_refused`), and its own hold
-  never replaces one already there. The person's own actions are not
+  never replaces one already there. Its `t3_queue edit | remove | reorder
+  | promote` act only on items an unattended run queued
+  (`orch_queue.unattended`) or a schedule's own fire; anything a person or
+  an attended agent queued is refused (`queue_refused`); its `clear`
+  cancels only those items and reports how many it kept; its `reorder`
+  never puts its item ahead of one it may not touch that was ahead of it.
+  "May an unattended caller touch this turn" (join, restart, cancel) asks
+  `UnattendedRuns::run_surely_unattended`: only a run the mark names; a
+  start still waiting for its run, an unnamed run, and an unbound or
+  unreadable mark (`Mark::Unbound`) may be the person's and answer no.
+  "What may this run do" (`run_unattended`) still counts every doubt as
+  unattended. A person's restart over an unattended start still waiting
+  for its run turns that mark `Unbound`: nothing binds to the person's run
+  and no declared reads reach it (it counts as unattended, without reads,
+  until the person's next started turn). The person's own actions are not
   checked. A
   person's "send now" of a fire puts it at the head of the queue, and it
   starts once that turn ends even past a hold the person put on the queue
