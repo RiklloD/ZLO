@@ -551,6 +551,17 @@ pub fn resubscribe(s: &mut State, id: &str) {
     open_stream(s, id);
 }
 
+/// Each open chat's subscription generation (main, then its side chat).
+#[cfg(test)]
+pub(crate) fn stream_gens(s: &State) -> Vec<u64> {
+    let Some(c) = s.chat.as_ref() else {
+        return Vec::new();
+    };
+    let mut gens = vec![c.stream_gen.0];
+    gens.extend(c.side.chat.as_ref().map(|side| side.state.stream_gen.0));
+    gens
+}
+
 /// Reopen the open chat's and its side chat's streams on the backend now in
 /// use (the same computer came back on another route: the old streams keep
 /// retrying the old one).
