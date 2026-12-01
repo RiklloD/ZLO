@@ -386,6 +386,13 @@ impl BridgedTurn {
                 let reason = crate::approval_reason::explicit(&tool_input, &["description"]);
                 let known = request["callback_id"].as_str() == Some(HOOK_CALLBACK_ID);
                 let use_id = input["tool_use_id"].as_str().map(str::to_string);
+                // A computer use engine run around ZLO's route: refused
+                // without asking, whatever the person's settings.
+                if crate::desktop_cli::claude_side_door(&tool, &tool_input) {
+                    let deny = ToolDecision::Deny(crate::desktop_cli::SIDE_DOOR_REASON.into());
+                    self.input.frame_unawaited(hook_answer(&request_id, &deny));
+                    return;
+                }
                 if known
                     && self
                         .on_interaction_tool(&request_id, &tool, &tool_input, use_id.as_deref())
@@ -860,6 +867,33 @@ mod tests {
         assert_eq!(frame["response"]["request_id"], "h-disabled");
         assert_eq!(output["permissionDecision"], "deny");
         assert_eq!(output["permissionDecisionReason"], DISABLED);
+
+        // An engine run around the route (a global `cua-driver` through
+        // Bash, or its skill) is denied at once, pointing at the route.
+        for (id, tool, input) in [
+            (
+                "h-bash",
+                "Bash",
+                json!({"command": "cd /tmp && cua-driver click '{\"x\":1}'"}),
+            ),
+            ("h-skill", "Skill", json!({"skill": "cua-driver"})),
+        ] {
+            turn.on_line(&hook(id, tool, input)).await;
+            let frame = next_frame(&mut out).await;
+            let output = &frame["response"]["response"]["hookSpecificOutput"];
+            assert_eq!(frame["response"]["request_id"], id);
+            assert_eq!(output["permissionDecision"], "deny");
+            assert_eq!(
+                output["permissionDecisionReason"],
+                crate::desktop_cli::SIDE_DOOR_REASON
+            );
+        }
+        assert!(
+            bridge
+                .snapshot(&turn.thread)
+                .is_none_or(|snap| snap.gates.is_empty()),
+            "nobody is asked about a side door"
+        );
 
         turn.on_line(&hook(
             "h-act",

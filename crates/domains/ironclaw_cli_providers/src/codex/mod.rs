@@ -1020,6 +1020,16 @@ impl Turn {
             }
             return;
         };
+        // A shell command running a computer use engine around ZLO's
+        // route is declined without asking.
+        if tool == "shell"
+            && subject
+                .as_deref()
+                .is_some_and(crate::desktop_cli::shell_runs_engine)
+        {
+            asks::decline(client, &id, reply);
+            return;
+        }
         let request = PermissionRequest {
             runtime: self.config.runtime_id.clone(),
             session_id: self.session.clone(),

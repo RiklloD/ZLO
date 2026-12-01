@@ -1,0 +1,100 @@
+//! The desktop is driven only through ZLO's computer use route.
+//!
+//! A CLI agent with a shell can reach a computer use engine around ZLO: a
+//! globally installed `cua-driver` binary, or the skill that teaches the
+//! agent to call it (seen live: a scheduled Claude run loaded the user's
+//! `cua-driver` skill and clicked through Bash). That side door skips
+//! everything the route enforces: read or act approvals, read-only threads,
+//! the no-acting rule for runs nobody watches, the trace and the viewer.
+//! So a shell command naming one of the engines' programs, and a skill named
+//! after one, are refused with a reason that points at the route.
+//!
+//! This closes the obvious route, not every one: a shell can still drive
+//! the screen by other means (AppleScript, xdotool). Those stay under the
+//! CLI's ordinary per-call approval.
+
+/// Programs that drive the desktop for a computer use engine.
+const ENGINE_PROGRAMS: &[&str] = &[
+    "cua-driver",
+    "cua-driver-mcp",
+    "open-computer-use",
+    "open-computer-use-mcp",
+];
+
+/// What the model reads when its side door is refused.
+pub(crate) const SIDE_DOOR_REASON: &str = "Refused: the desktop is driven only through ZLO's \
+computer use tools (the `computer_use` tools of the zlo MCP server), never a computer use \
+engine run from the shell or a skill. Those tools apply this thread's approvals and read-only \
+setting, and show the person what you do. Use them instead.";
+
+/// True when `command` runs one of the engines' programs: a word, after
+/// splitting on whitespace and shell punctuation, whose file name is one.
+pub(crate) fn shell_runs_engine(command: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || ";&|()$`'\"{}<>=".contains(c))
+        .filter_map(|word| word.rsplit('/').next())
+        .any(|name| ENGINE_PROGRAMS.contains(&name))
+}
+
+/// True when a skill call loads an engine's skill (`cua-driver`, or a
+/// plugin's `plugin:cua-driver`).
+pub(crate) fn skill_is_engine(skill: &str) -> bool {
+    let name = skill.rsplit(':').next().unwrap_or(skill).trim();
+    ENGINE_PROGRAMS.contains(&name)
+}
+
+/// Claude's tool call by name and input: `Bash` running an engine program,
+/// or `Skill` loading an engine's skill.
+pub(crate) fn claude_side_door(tool: &str, input: &serde_json::Value) -> bool {
+    match tool {
+        "Bash" => input["command"].as_str().is_some_and(shell_runs_engine),
+        "Skill" => input["skill"].as_str().is_some_and(skill_is_engine),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_shell_command_running_an_engine_program_is_a_side_door() {
+        for command in [
+            "cua-driver list_windows",
+            "cua-driver --version; cua-driver list_windows 2>&1 | grep -i whatsapp",
+            "cd /tmp && cua-driver click '{\"pid\":1}'",
+            "T=$(cua-driver get_window_state '{}' | jq -r .x); echo $T",
+            "/Users/x/.local/bin/cua-driver click '{}'",
+            "~/.zlo/plugins/computer-use/engines/e/cua-driver-mcp",
+            "open-computer-use call click",
+            "echo `cua-driver status`",
+        ] {
+            assert!(shell_runs_engine(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_shell_command_only_mentioning_an_engine_is_not() {
+        for command in [
+            "ls ~/Library/Caches/cua-driver/",
+            "cat ~/Library/Caches/cua-driver/cua-driver.sock",
+            "rg -n cua-driver-like src",
+            "cargo test -p ironclaw_computer_use",
+            "git log --oneline",
+        ] {
+            assert!(!shell_runs_engine(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn claude_bash_and_skill_calls_are_checked_and_other_tools_are_not() {
+        assert!(claude_side_door("Bash", &json!({"command": "cua-driver click '{}'"})));
+        assert!(claude_side_door("Skill", &json!({"skill": "cua-driver"})));
+        assert!(claude_side_door("Skill", &json!({"skill": "cua:cua-driver"})));
+        assert!(!claude_side_door("Skill", &json!({"skill": "frontend-design"})));
+        assert!(!claude_side_door("Bash", &json!({"command": "ls"})));
+        assert!(!claude_side_door("Read", &json!({"file_path": "/bin/cua-driver"})));
+        assert!(!claude_side_door("Bash", &json!({})));
+    }
+}

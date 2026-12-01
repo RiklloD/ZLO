@@ -128,6 +128,18 @@ pub(super) fn spawn_route_ask(
     true
 }
 
+/// Decline without asking, in the shape Codex asked for.
+pub(super) fn decline(client: &RpcClient, id: &Value, reply: Reply) {
+    let answer = match reply {
+        Reply::V2 => serde_json::json!({"decision": "decline"}),
+        Reply::V1 => serde_json::json!({"decision": "denied"}),
+        Reply::Elicitation => serde_json::json!({"action": "decline"}),
+    };
+    if let Err(error) = client.respond(id, answer) {
+        tracing::debug!(error = %error.label(), "codex: decline not sent");
+    }
+}
+
 fn accept(client: &RpcClient, id: &Value) {
     let sent = client.respond(id, serde_json::json!({"action": "accept", "content": {}}));
     if let Err(error) = sent {

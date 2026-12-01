@@ -15,6 +15,7 @@ pub mod bridge;
 pub mod bridge_tools;
 pub mod claude;
 mod context_meter;
+mod desktop_cli;
 
 pub mod antigravity;
 pub mod codex;
