@@ -17,10 +17,12 @@
 //! each time asks, unreadable settings refuse), and an acting one on a
 //! thread set to read-only is refused at once, nobody asked
 //! ([`BridgeToolProvider::call_approval`]); the CLI only ever names the tool.
-//! Every refusal answered there is enforced again when the call arrives
-//! ([`BridgeToolProvider::call_in_run`]), with the same reason, so a CLI
-//! that lets a refused call through to read its reason (Codex) gains
-//! nothing by it.
+//! An acting tool on a read-only thread is refused `read_only` before its
+//! setting is read, as in-app. A CLI that lets a refused call through to
+//! read its reason (Codex) gains nothing by it: the bridge holds that
+//! refusal and answers the call with it, whatever changed since the ask
+//! (`ironclaw_cli_providers`' refusal ledger). Every call that does reach
+//! this provider is checked again ([`BridgeToolProvider::call_in_run`]).
 //!
 //! A run nobody started by hand — an orchestrator schedule's turn, or a
 //! subagent such a turn delegated (the engine's
@@ -395,17 +397,22 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
                 ReadSetting::Refuse(refusal) => BridgeCallApproval::Refuse(refusal),
             };
         }
-        // An acting tool the owner disabled (or whose settings cannot be read)
-        // is refused, as in-app, where Disabled wins over Full access;
+        // An acting tool on a thread set to read-only is refused with the
+        // lane's answer first (`read_only`, as in-app and whatever its
+        // setting); one the owner disabled (or whose settings cannot be
+        // read) is refused, as in-app, where Disabled wins over Full access;
         // anything else is the CLI gate's to ask.
-        if let Some(scope) = scope.as_ref()
-            && let ReadSetting::Refuse(refusal) = self.read_setting(scope, &spec).await
-        {
-            return BridgeCallApproval::Refuse(refusal);
-        }
         let owner = scope.as_ref().and_then(ComputerUseSession::from_scope);
-        match owner.and_then(|owner| self.sessions.refusal_before_approval(&owner, tool)) {
-            Some(refusal) => BridgeCallApproval::Refuse(refusal.to_string()),
+        if let Some(refusal) =
+            owner.and_then(|owner| self.sessions.refusal_before_approval(&owner, tool))
+        {
+            return BridgeCallApproval::Refuse(refusal.to_string());
+        }
+        match scope.as_ref() {
+            Some(scope) => match self.read_setting(scope, &spec).await {
+                ReadSetting::Refuse(refusal) => BridgeCallApproval::Refuse(refusal),
+                ReadSetting::Run | ReadSetting::Ask => BridgeCallApproval::Ask,
+            },
             None => BridgeCallApproval::Ask,
         }
     }
@@ -456,18 +463,26 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             return text_result("computer-use arguments must be an object".into(), true);
         }
         let scope = thread_scope(thread);
-        // A reading tool the person disabled (or whose settings cannot be
-        // read) is refused here as at the ask, with the same answer: a CLI
-        // that let the call through to read the reason (Codex), or one whose
-        // gate this provider cannot answer, never reaches the engine with
-        // it. Ask each time was the CLI gate's to ask. An acting tool on a
-        // read-only thread is refused by the lane (`read_only`).
-        if let Some(spec) = self.bound_spec(&engine, &tool)
-            && let ReadSetting::Refuse(refusal) = self.read_setting(&scope, &spec).await
-        {
-            return text_result(refusal, true);
-        }
         let session = ComputerUseSession::from_scope(&scope);
+        // Checked again now, in the ask's order: an acting tool on a
+        // read-only thread gets the lane's answer (`read_only`) before its
+        // setting is read; a tool the person disabled (or whose settings
+        // cannot be read) is refused, so a CLI whose gate this provider
+        // cannot answer (Antigravity asks the owner) never reaches the
+        // engine with it. Ask each time was the CLI gate's to ask. A refusal
+        // Codex accepted at the ask never gets here: the route answered it.
+        if let Some(spec) = self.bound_spec(&engine, &tool) {
+            let read_only = session
+                .as_ref()
+                .filter(|_| !spec.reads_only())
+                .and_then(|session| self.sessions.refusal_before_approval(session, &tool));
+            if let Some(refusal) = read_only {
+                return text_result(refusal.to_string(), true);
+            }
+            if let ReadSetting::Refuse(refusal) = self.read_setting(&scope, &spec).await {
+                return text_result(refusal, true);
+            }
+        }
         if let Some(session) = &session {
             remember_use(session);
         }
@@ -1215,6 +1230,33 @@ mod tests {
             before,
             "never reached"
         );
+        // Disabled and on a read-only thread: `read_only`, as in-app and in
+        // the README (that refusal comes before the setting), at the ask and
+        // again at the call.
+        let owner = ComputerUseSession::from_scope(&thread_scope(&record)).unwrap();
+        sessions.read_only.lock().unwrap().push(owner);
+        match approval(&tools, grant("r1"), click).await {
+            BridgeCallApproval::Refuse(reason) => {
+                let refusal: Value = serde_json::from_str(&reason).unwrap();
+                assert_eq!(refusal["code"], "read_only", "{reason}");
+            }
+            other => panic!("a read-only thread refuses the act, got {other:?}"),
+        }
+        let called = tools
+            .call_in_run(&record, "r1", click, &json!({"app": "Finder"}))
+            .await;
+        let text = called["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap()["code"],
+            "read_only",
+            "{called}"
+        );
+        assert_eq!(
+            sessions.calls.lock().unwrap().len(),
+            before,
+            "never reached"
+        );
+        sessions.read_only.lock().unwrap().clear();
         set(ToolOverrideLookup::Unset, FullAccessSource::Off);
         assert_eq!(
             approval(&tools, grant("r1"), click).await,
