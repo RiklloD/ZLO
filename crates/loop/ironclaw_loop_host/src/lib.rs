@@ -3862,7 +3862,14 @@ fn model_gateway_error(error: HostManagedModelError) -> AgentLoopHostError {
             }
         };
     let mut host_error = AgentLoopHostError::new(model_error_kind(error.kind), safe_summary);
-    if let Some(reason_kind) = error.reason_kind {
+    // A route the host cannot resolve to a configured provider is the same
+    // "no model is configured" fault the provider layer reports; it selects
+    // the same explanation unless the producer named a sharper reason.
+    let reason_kind = error.reason_kind.or_else(|| {
+        (error.kind == HostManagedModelErrorKind::ConfigurationError)
+            .then_some(ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured)
+    });
+    if let Some(reason_kind) = reason_kind {
         host_error = host_error.with_reason_kind(reason_kind);
     }
     if let Some(gate_ref) = error.gate_ref {
@@ -3892,7 +3899,12 @@ fn model_error_kind(kind: HostManagedModelErrorKind) -> AgentLoopHostErrorKind {
         HostManagedModelErrorKind::InvalidOutput => AgentLoopHostErrorKind::InvalidOutput,
         HostManagedModelErrorKind::ContentFiltered => AgentLoopHostErrorKind::ContentFiltered,
         HostManagedModelErrorKind::PolicyDenied => AgentLoopHostErrorKind::PolicyDenied,
-        HostManagedModelErrorKind::ConfigurationError => AgentLoopHostErrorKind::Unavailable,
+        // A configuration fault cannot recover by retrying the identical
+        // request; `CredentialUnavailable` is the loop's fail-fast lane.
+        // `Unavailable` here retried a missing route forever.
+        HostManagedModelErrorKind::ConfigurationError => {
+            AgentLoopHostErrorKind::CredentialUnavailable
+        }
         HostManagedModelErrorKind::BudgetExceeded => AgentLoopHostErrorKind::BudgetExceeded,
         HostManagedModelErrorKind::SpendBudgetExceeded => {
             AgentLoopHostErrorKind::SpendBudgetExceeded
@@ -4450,6 +4462,42 @@ mod tests {
 
             assert_eq!(mapped.kind, host_kind);
         }
+    }
+
+    /// A route the host cannot resolve ("model route is not configured")
+    /// used to cross the port as `Unavailable`, which the loop retries with
+    /// a multi-minute backoff, forever. It is a configuration fault: it must
+    /// take the fail-fast lane and carry the "no model configured" reason,
+    /// while a producer's sharper reason still wins.
+    #[test]
+    fn model_gateway_error_fails_fast_on_an_unconfigured_route() {
+        let mapped = model_gateway_error(HostManagedModelError::safe(
+            HostManagedModelErrorKind::ConfigurationError,
+            "model route is not configured",
+        ));
+        assert_eq!(mapped.kind, AgentLoopHostErrorKind::CredentialUnavailable);
+        assert_eq!(
+            mapped.reason_kind,
+            Some(AgentLoopHostErrorReasonKind::ModelNotConfigured)
+        );
+
+        let credits = model_gateway_error(
+            HostManagedModelError::safe(
+                HostManagedModelErrorKind::CredentialUnavailable,
+                "model provider account is out of credits",
+            )
+            .with_reason_kind(AgentLoopHostErrorReasonKind::ModelCreditsExhausted),
+        );
+        assert_eq!(
+            credits.reason_kind,
+            Some(AgentLoopHostErrorReasonKind::ModelCreditsExhausted)
+        );
+        let unavailable = model_gateway_error(HostManagedModelError::safe(
+            HostManagedModelErrorKind::Unavailable,
+            "model service is unavailable",
+        ));
+        assert_eq!(unavailable.kind, AgentLoopHostErrorKind::Unavailable);
+        assert_eq!(unavailable.reason_kind, None, "real outages keep retrying");
     }
 
     #[test]

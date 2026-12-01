@@ -159,6 +159,7 @@ mod tests {
             "model_output_truncated",
             "model_credits_exhausted",
             "model_credentials_unavailable",
+            "model_not_configured",
             "model_spend_budget_exhausted",
             // Re-driving automatically would issue another model call before
             // the transcript store is known to be writable again.

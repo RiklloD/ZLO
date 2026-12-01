@@ -105,6 +105,27 @@ pub enum RebornLlmCatalogError {
     },
 }
 
+impl RebornLlmCatalogError {
+    /// Whether the selection cannot name a buildable provider until someone
+    /// edits the configuration: no provider named, an id the catalog does
+    /// not know (a CLI runtime id such as `claude-cli` is one), or a catalog
+    /// entry whose own settings make it unbuildable. Retrying the identical
+    /// request can never succeed. Loading the catalog file and resolving the
+    /// environment fallback are I/O and stay out.
+    pub fn is_configuration_fault(&self) -> bool {
+        match self {
+            Self::MissingProviderId
+            | Self::UnknownProvider { .. }
+            | Self::ApiKeyEnvUnset { .. }
+            | Self::ApiKeyEnvUnconfigured { .. }
+            | Self::ApiKeyEnvInvalid { .. }
+            | Self::CatalogFieldInvalid { .. }
+            | Self::BaseUrlUnconfigured { .. } => true,
+            Self::CatalogLoad { .. } | Self::EnvResolution { .. } => false,
+        }
+    }
+}
+
 /// Resolve the default Reborn runtime LLM from boot config, TOML selection,
 /// and environment fallback.
 ///

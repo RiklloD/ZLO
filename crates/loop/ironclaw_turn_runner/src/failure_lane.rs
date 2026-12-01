@@ -143,6 +143,7 @@ pub const ALL_RUN_FAILURE_CATEGORIES: &[&str] = &[
     // Pinned provider categories (host_api::failure::categories)
     "model_credits_exhausted",
     "model_credentials_unavailable",
+    "model_not_configured",
     "model_spend_budget_exhausted",
     BUDGET_ACCOUNTING_FAILED_CATEGORY,
 ];

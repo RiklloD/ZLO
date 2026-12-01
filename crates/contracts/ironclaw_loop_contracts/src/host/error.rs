@@ -128,12 +128,18 @@ impl AgentLoopHostErrorKind {
 #[serde(rename_all = "snake_case")]
 pub enum AgentLoopHostErrorReasonKind {
     ModelCreditsExhausted,
+    /// No usable model is configured for the run: the provider it names
+    /// cannot be built (not in the catalog, or no LLM configured at all).
+    /// Rides `CredentialUnavailable` so the loop fails fast; the reason
+    /// selects the "pick a model" explanation over the credentials one.
+    ModelNotConfigured,
 }
 
 impl AgentLoopHostErrorReasonKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ModelCreditsExhausted => "model_credits_exhausted",
+            Self::ModelNotConfigured => "model_not_configured",
         }
     }
 }

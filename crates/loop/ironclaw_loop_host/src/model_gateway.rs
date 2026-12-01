@@ -98,6 +98,7 @@ const MODEL_CREDITS_EXHAUSTED_REASON_KIND: ironclaw_loop_contracts::AgentLoopHos
     ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelCreditsExhausted;
 
 const MODEL_CREDITS_EXHAUSTED_SUMMARY: &str = "model provider account is out of credits";
+const MODEL_NOT_CONFIGURED_SUMMARY: &str = "no model provider is configured";
 const PROVIDER_TOOL_ARGUMENTS_OMITTED_MARKER: &str =
     "arguments omitted because they exceeded the host provider-tool limit";
 const PROVIDER_TOOL_ARGUMENTS_INVALID_MARKER: &str =
@@ -3603,18 +3604,6 @@ fn map_provider_error(error: LlmError) -> HostManagedModelError {
     // the actual fault. `safe_with_detail` scrubs credential-looking tokens
     // (api_key=…, sk-…, access_token=…) before the text is stored; the safe
     // summary stays a fixed host-authored category string.
-    if is_unconfigured_provider_error(&error) {
-        // No provider is configured at all: a configuration fault, not an
-        // availability fault. CredentialUnavailable is unclassified in the
-        // loop's recovery mapping, so the run fails fast with the setup hint
-        // on the detail channel instead of riding the multi-minute
-        // availability backoff that exists for real provider outages.
-        return HostManagedModelError::safe(
-            HostManagedModelErrorKind::CredentialUnavailable,
-            "no model provider is configured",
-        )
-        .safe_with_detail(provider_detail);
-    }
     if is_legacy_credit_exhaustion_error(&error) {
         return model_credits_exhausted_error().safe_with_detail(provider_detail);
     }
@@ -3672,6 +3661,13 @@ fn map_provider_error(error: LlmError) -> HostManagedModelError {
             "model provider returned invalid JSON",
         ),
         LlmError::QuotaExceeded { .. } => model_credits_exhausted_error(),
+        // The run's provider cannot be built (no LLM configured, or an id the
+        // catalog does not know): a configuration fault, not an availability
+        // fault. CredentialUnavailable is unclassified in the loop's recovery
+        // mapping, so the run fails fast with the cause on the detail channel
+        // instead of riding the multi-minute availability backoff that exists
+        // for real provider outages.
+        LlmError::ProviderNotConfigured { .. } => model_not_configured_error(),
         LlmError::StreamInterrupted { .. } | LlmError::RequestFailed { .. } => {
             HostManagedModelError::safe(
                 HostManagedModelErrorKind::Unavailable,
@@ -3736,15 +3732,30 @@ fn map_provider_completion_error(
     {
         return mapped.with_next_fallback_index(next_fallback_index);
     }
+    // A route whose provider is not configured still gives way to a
+    // configured fallback model (recovery advances only on unavailability);
+    // with no fallback left it fails fast as "no model is configured".
+    if mapped.reason_kind
+        == Some(ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured)
+        && let Some(next_fallback_index) = next_fallback_index
+    {
+        return HostManagedModelError::safe(
+            HostManagedModelErrorKind::Unavailable,
+            "model provider is not configured; trying the next configured model",
+        )
+        .with_next_fallback_index(next_fallback_index);
+    }
     mapped
 }
 
-fn is_unconfigured_provider_error(error: &LlmError) -> bool {
-    matches!(
-        error,
-        LlmError::RequestFailed { provider, .. }
-            if provider == ironclaw_llm::UNCONFIGURED_PROVIDER_ID
+/// The run's model cannot be resolved: the selection names no buildable
+/// provider. The reason kind selects the "pick a model" explanation.
+fn model_not_configured_error() -> HostManagedModelError {
+    HostManagedModelError::safe(
+        HostManagedModelErrorKind::CredentialUnavailable,
+        MODEL_NOT_CONFIGURED_SUMMARY,
     )
+    .with_reason_kind(ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured)
 }
 
 fn model_credits_exhausted_error() -> HostManagedModelError {
@@ -4229,28 +4240,68 @@ mod tests {
             Some(1),
         );
         assert_eq!(auth.next_fallback_index, None);
+        // A primary whose provider is not configured gives way to a
+        // configured fallback; the last route fails fast instead.
+        let unconfigured = || LlmError::ProviderNotConfigured {
+            provider: "removed".to_string(),
+            reason: "llm provider id `removed` not found in the provider catalog".to_string(),
+        };
+        let to_fallback = map_provider_completion_error(unconfigured(), Some(1));
+        assert_eq!(to_fallback.kind, HostManagedModelErrorKind::Unavailable);
+        assert_eq!(to_fallback.next_fallback_index, Some(1));
+        let last = map_provider_completion_error(unconfigured(), None);
+        assert_eq!(last.kind, HostManagedModelErrorKind::CredentialUnavailable);
+        assert_eq!(last.next_fallback_index, None);
     }
 
     #[test]
     fn unconfigured_provider_error_maps_to_credential_unavailable_not_availability() {
-        // A placeholder "no LLM configured" failure must not be classified as
-        // an availability-class error: availability errors ride a deep retry
+        // A "no model configured" failure must not be classified as an
+        // availability-class error: availability errors ride a deep retry
         // backoff (~minutes), while an unconfigured provider can never
-        // recover by retrying. CredentialUnavailable fails the run fast.
-        let error = LlmError::RequestFailed {
-            provider: ironclaw_llm::UNCONFIGURED_PROVIDER_ID.to_string(),
-            reason: "no LLM provider is configured yet; choose one in Settings → Inference"
-                .to_string(),
-        };
-        assert!(is_unconfigured_provider_error(&error));
-
-        let mapped = map_provider_error(error);
-        assert_eq!(
-            mapped.kind,
-            HostManagedModelErrorKind::CredentialUnavailable
-        );
-        let detail = mapped.detail.expect("setup hint travels on detail");
-        assert!(detail.contains("no LLM provider is configured"));
+        // recover by retrying. CredentialUnavailable fails the run fast, and
+        // the reason kind picks the "pick a model" explanation. Both
+        // producers: the no-LLM placeholder and a catalog miss (the live
+        // 2026-12-01 run that named the `claude-cli` runtime as a provider).
+        for (provider, reason, cause) in [
+            (
+                ironclaw_llm::UNCONFIGURED_PROVIDER_ID,
+                "no LLM provider is configured yet; choose one in Settings → Inference",
+                "no LLM provider is configured",
+            ),
+            (
+                "claude-cli",
+                "llm provider id `claude-cli` not found in the provider catalog",
+                "not found in the provider catalog",
+            ),
+        ] {
+            let mapped = map_provider_error(LlmError::ProviderNotConfigured {
+                provider: provider.to_string(),
+                reason: reason.to_string(),
+            });
+            assert_eq!(
+                mapped.kind,
+                HostManagedModelErrorKind::CredentialUnavailable
+            );
+            assert_eq!(
+                mapped.reason_kind,
+                Some(ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured)
+            );
+            let detail = mapped.detail.expect("the cause travels on detail");
+            assert!(detail.contains(cause), "{detail}");
+            assert_eq!(
+                map_provider_completion_error(
+                    LlmError::ProviderNotConfigured {
+                        provider: provider.to_string(),
+                        reason: reason.to_string(),
+                    },
+                    Some(1),
+                )
+                .next_fallback_index,
+                Some(1),
+                "a configured fallback model rescues a route that names no buildable provider"
+            );
+        }
     }
 
     #[test]
@@ -4392,12 +4443,11 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_provider_detection_requires_the_placeholder_provider_id() {
+    fn unconfigured_provider_detection_requires_the_typed_variant() {
         // A real provider whose *message* mentions configuration must keep
-        // availability-class mapping; only the placeholder provider id
-        // signals the config fault.
+        // availability-class mapping; only the typed variant signals the
+        // config fault.
         let err = request_failed("backend not configured correctly");
-        assert!(!is_unconfigured_provider_error(&err));
         assert_eq!(
             map_provider_error(err).kind,
             HostManagedModelErrorKind::Unavailable

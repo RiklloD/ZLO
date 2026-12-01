@@ -130,6 +130,27 @@ impl Engine {
         }
     }
 
+    /// Put a new thread on its own profile's default route — the profile it
+    /// was created in, else the person's default profile — exactly as the
+    /// new-thread screen shows it. Plain and profile thread creation call
+    /// this (and a message to a thread that never got it), so a thread
+    /// created without a route never reaches IronClaw's loop carrying a
+    /// provider that lives on another runtime. A thread that already has a
+    /// provider or model (picked, or bound before) keeps it, so a replayed
+    /// create never undoes a pick. Returns whether the route changed.
+    pub async fn bind_thread_profile_route(&self, thread_id: &ThreadId) -> Result<bool> {
+        let Some(thread) = self.store.thread(thread_id).await? else {
+            return Ok(false);
+        };
+        if thread.provider.is_some() || thread.model.is_some() {
+            return Ok(false);
+        }
+        match self.store.thread_profile(thread_id).await? {
+            Some(profile) => self.bind_profile_runtime(thread_id, &profile).await,
+            None => Ok(false),
+        }
+    }
+
     /// Put a new, idle thread on its profile's provider and model, moving it
     /// to that runtime when it lives elsewhere. A thread that has already
     /// run a turn keeps its route. Returns whether the route changed.

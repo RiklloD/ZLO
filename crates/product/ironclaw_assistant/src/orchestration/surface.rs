@@ -315,6 +315,23 @@ fn page(value: Value) -> ProductSurfaceQueryPage {
 }
 
 /// Orchestrator bookkeeping must never break the user's turn: log and go on.
+/// How long putting a thread on its profile's route may take: the bind can
+/// open a session in a CLI runtime, and a slow one must not hold up thread
+/// creation or a message.
+const BIND_ROUTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// [`Engine::bind_thread_profile_route`], bounded by [`BIND_ROUTE_TIMEOUT`].
+async fn bind_default_route(engine: &Engine, id: &ThreadId) -> Result<bool, OrchestratorError> {
+    tokio::time::timeout(BIND_ROUTE_TIMEOUT, engine.bind_thread_profile_route(id))
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(OrchestratorError::request(
+                "timeout",
+                "putting the thread on its profile's route took too long",
+            ))
+        })
+}
+
 fn soft(step: &str, result: Result<impl Sized, OrchestratorError>) {
     if let Err(error) = result {
         tracing::warn!(step, %error, "orchestrator bookkeeping failed");
@@ -633,9 +650,7 @@ impl OrchestratedProductSurface {
                 self.engine.ensure_thread(&thread, scope, None).await?;
                 self.engine.store().set_thread_profile(&thread, &id).await?;
                 // A profile on a CLI provider runs its threads there.
-                if let Some(profile) = self.engine.store().thread_profile(&thread).await? {
-                    self.engine.bind_profile_runtime(&thread, &profile).await?;
-                }
+                self.engine.bind_thread_profile_route(&thread).await?;
                 to_json(ProfileThreadCreateResponse {
                     thread_id: thread.to_string(),
                     profile_id,
@@ -1032,6 +1047,14 @@ impl ProductSurface for OrchestratedProductSurface {
                         "register thread",
                         self.engine.ensure_thread(&id, &scope, None).await,
                     );
+                    // A thread that never got its profile's route (created
+                    // before routes were bound on create, or while its CLI
+                    // was not ready) takes it before its first turn; the
+                    // runtime below is read after this.
+                    soft(
+                        "bind default route",
+                        bind_default_route(&self.engine, &id).await,
+                    );
                     soft("user prompt", self.engine.on_user_prompt(&id).await);
                     let mut changed = false;
                     let roots = std::mem::take(&mut body.mention_roots);
@@ -1313,10 +1336,22 @@ impl ProductSurface for OrchestratedProductSurface {
                     .as_str()
                     .and_then(|raw| ThreadId::new(raw).ok())
                 {
-                    soft(
-                        "register thread",
-                        self.engine.ensure_thread(&id, &scope, None).await,
-                    );
+                    // A thread created with no route starts on the person's
+                    // default profile's provider and model — the pick the
+                    // new-thread screen shows — not on IronClaw's loop with
+                    // that profile's provider name riding along (a CLI
+                    // runtime id there is no LLM provider). A failed bind
+                    // leaves the thread on the loop; a run then fails fast
+                    // with "no model is configured" rather than retrying.
+                    let registered = self.engine.ensure_thread(&id, &scope, None).await;
+                    let bound = registered.is_ok();
+                    soft("register thread", registered);
+                    if bound {
+                        soft(
+                            "bind default route",
+                            bind_default_route(&self.engine, &id).await,
+                        );
+                    }
                 }
                 Ok(response)
             }

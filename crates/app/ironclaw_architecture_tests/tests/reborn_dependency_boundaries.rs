@@ -1569,7 +1569,14 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // 13_608 -> 13_760 (2026-10-26, 5088a847b live thinking stream): the
         // reasoning-delta event variant and its DTO fields; the streaming
         // itself lives in the loop host. Count read from this test's failure.
-        ("ironclaw_loop_contracts", 10_787),
+        // 10_787 -> 10_793 (2026-12-01, new thread on no model): one
+        // `AgentLoopHostErrorReasonKind::ModelNotConfigured` variant and its
+        // wire string, so a run whose provider cannot be built fails fast
+        // with a "pick a model" explanation instead of retrying. Mapping
+        // stays in ironclaw_loop_host and ironclaw_turn_runner. Count read
+        // from this test's own failure message (the crate sat exactly at its
+        // effective ceiling before the variant).
+        ("ironclaw_loop_contracts", 10_793),
         // Raised 15_685 -> 15_758 by #7220 (operator inspector API): the growth
         // is bounded, output-only read-view descriptors. Capture, retention,
         // authorization, and transport behavior remain in their owning
