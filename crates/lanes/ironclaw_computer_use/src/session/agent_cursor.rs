@@ -63,8 +63,21 @@ impl Picture {
     }
 }
 
-/// The pointer kind the viewer draws for a generic acting tool.
-pub(super) fn pointer_kind(tool: &str) -> &'static str {
+/// The pointer kind the viewer draws for a generic acting tool; a batch
+/// (`run_steps`) draws as its last step.
+pub(super) fn pointer_kind(tool: &str, arguments: &Value) -> &'static str {
+    let last_step = || {
+        arguments
+            .get("steps")?
+            .as_array()?
+            .last()?
+            .get("tool")?
+            .as_str()
+    };
+    let tool = match tool {
+        "run_steps" => last_step().unwrap_or(tool),
+        _ => tool,
+    };
     match tool {
         "click" => "click",
         "double_click" => "double_click",
@@ -76,14 +89,35 @@ pub(super) fn pointer_kind(tool: &str) -> &'static str {
     }
 }
 
-/// Ask the engine where its cursor is: `structuredContent.position` of the
-/// cursor query, in screen points. `None` on any failure; the process stays
-/// usable (a late answer carries an id no later request waits for).
-pub(super) async fn probe(server: &mut StdioServer) -> Option<(f64, f64)> {
+/// The engine session the acting call named (`session`, a public label
+/// the engine's guide asks the model to repeat on every call): its cursor is
+/// that session's, not the process's implicit one. `None` when it named none.
+pub(super) fn session_label(arguments: &Value) -> Option<String> {
+    arguments
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string)
+}
+
+/// The cursor query's arguments: the acting call's session label, if any
+/// (without one the engine answers for the process's implicit session).
+fn query(session: Option<&str>) -> Value {
+    match session {
+        Some(label) => json!({"session": label}),
+        None => json!({}),
+    }
+}
+
+/// Ask the engine where engine session `session`'s cursor is:
+/// `structuredContent.position` of the cursor query, in screen points
+/// (top-left). `None` on any failure; the process stays usable (a late
+/// answer carries an id no later request waits for).
+pub(super) async fn probe(server: &mut StdioServer, session: Option<&str>) -> Option<(f64, f64)> {
     let result = server
         .request(
             "tools/call",
-            json!({"name": CURSOR_TOOL, "arguments": {}}),
+            json!({"name": CURSOR_TOOL, "arguments": query(session)}),
             PROBE_TIMEOUT,
         )
         .await
@@ -116,18 +150,52 @@ pub(super) fn fraction(region: Region, point: (f64, f64)) -> Option<(f64, f64)> 
 mod tests {
     use super::*;
 
-    /// The shape Cua Driver 0.69 answers with (trimmed).
+    /// What Cua Driver 0.70.6 answered after a background pixel click at
+    /// (40, 120) in a 2x screenshot of Calculator's window at (268, 409):
+    /// the window's origin plus the click in points (trimmed of theme and
+    /// motion settings).
     #[test]
     fn reads_the_position_of_a_cua_cursor_answer() {
         let answer = json!({
-            "content": [{"type": "text", "text": "Agent cursor state for session 's'."}],
-            "structuredContent": {"enabled": true, "position": {"x": 300.0, "y": 150.5}}
+            "content": [{"type": "text", "text": "Agent cursor state for session 'calc'."}],
+            "structuredContent": {
+                "badge": {"show_session_label": true},
+                "enabled": true,
+                "position": {"x": 288.0, "y": 469.0},
+                "session": "calc",
+                "visual_state": {"frame": 23, "modifiers": [], "phase": "loop",
+                    "requested_action": "click", "resolved_action": "click"}
+            }
         });
-        assert_eq!(position(&answer), Some((300.0, 150.5)));
+        assert_eq!(position(&answer), Some((288.0, 469.0)));
+        let calculator = (268.0, 409.0, 230.0, 408.0);
+        let (fx, fy) = fraction(calculator, (288.0, 469.0)).unwrap();
+        assert!((fx - 20.0 / 230.0).abs() < 1e-9 && (fy - 60.0 / 408.0).abs() < 1e-9);
         let unmoved = json!({"structuredContent": {"enabled": true, "position": null}});
         assert_eq!(position(&unmoved), None);
         let failed = json!({"isError": true, "structuredContent": {"position": {"x": 1, "y": 2}}});
         assert_eq!(position(&failed), None);
+    }
+
+    #[test]
+    fn the_query_names_the_session_the_call_named() {
+        assert_eq!(
+            session_label(&json!({"session": "calc", "x": 1})).as_deref(),
+            Some("calc")
+        );
+        assert_eq!(session_label(&json!({"session": ""})), None);
+        assert_eq!(session_label(&json!({"session": 7})), None);
+        assert_eq!(session_label(&json!({})), None);
+        assert_eq!(query(Some("calc")), json!({"session": "calc"}));
+        assert_eq!(query(None), json!({}));
+    }
+
+    #[test]
+    fn a_batch_draws_as_its_last_step() {
+        let steps = json!({"steps": [{"tool": "click"}, {"tool": "drag"}]});
+        assert_eq!(pointer_kind("run_steps", &steps), "drag");
+        assert_eq!(pointer_kind("run_steps", &json!({"steps": []})), "move");
+        assert_eq!(pointer_kind("right_click", &json!({})), "right_click");
     }
 
     #[test]

@@ -882,6 +882,10 @@ impl ComputerUse {
             .map(|picture| tokio::task::spawn_blocking(move || picture.region()));
         let probe_cursor =
             !ocu && acts && self.live.enabled() && agent_cursor::offers_cursor(&engine);
+        let cursor_session = probe_cursor
+            .then(|| agent_cursor::session_label(&arguments))
+            .flatten();
+        let cursor_kind = agent_cursor::pointer_kind(tool, &arguments);
         // Subscribe before checking, so a Stop between the two is still seen.
         let mut stop = session.stop.subscribe();
         if let Some(code) = self.refusal(key, &session, tool) {
@@ -964,7 +968,7 @@ impl ComputerUse {
             tokio::select! {
                 biased;
                 _ = stop.changed() => server = None,
-                at = agent_cursor::probe(running) => cursor_at = at,
+                at = agent_cursor::probe(running, cursor_session.as_deref()) => cursor_at = at,
             }
         }
         session.flags().process_running = server.is_some();
@@ -1024,9 +1028,8 @@ impl ComputerUse {
             && let Some(at) = agent_cursor::fraction(region, at)
         {
             let window_id = crate::live::agent_view_window(session.id);
-            let kind = agent_cursor::pointer_kind(tool);
             self.live
-                .pointer(key, session.id, kind, (at, None), (0, window_id));
+                .pointer(key, session.id, cursor_kind, (at, None), (0, window_id));
         }
         if let Some(watch) = watch {
             watch.finish().await;
