@@ -269,7 +269,7 @@ impl Engine {
         // A busy parent whose runtime steers without cancelling tools
         // reads the results mid-turn; otherwise they wait for its end,
         // behind the user's queued messages.
-        let delivered = self.steer_automatic(parent, &text).await?
+        let delivered = self.steer_automatic(parent, &text, false).await?
             || (self.store.queue(parent, false).await?.is_empty()
                 && self
                     .deliver(parent, text, TurnOrigin::ResultDelivery, true)
@@ -309,9 +309,16 @@ impl Engine {
             "{}\n\nAcknowledge this context in one or two sentences; do not start new work.",
             x.handoff.clone().unwrap_or_default()
         );
-        if self.steer_automatic(target, &text).await?
+        if self.steer_automatic(target, &text, x.unattended).await?
             || self
-                .deliver(target, text, TurnOrigin::ContextHandoff, true)
+                .deliver_with_files(
+                    target,
+                    text,
+                    TurnOrigin::ContextHandoff,
+                    true,
+                    Vec::new(),
+                    x.unattended,
+                )
                 .await?
         {
             self.settle_ack(Ack::Transfer(x.id.clone())).await;

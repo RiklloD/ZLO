@@ -180,6 +180,10 @@ impl Engine {
         if imported > 0 {
             tracing::debug!(imported, "orchestrator imported legacy threads");
         }
+        // Marks of runs nobody started by hand, before anything recovers.
+        let unattended = Arc::new(crate::unattended::UnattendedRuns::restore(
+            store.unattended_marks().await?,
+        ));
         let started_at = now_ms();
         Ok(Arc::new_cyclic(|me| Self {
             store,
@@ -215,7 +219,7 @@ impl Engine {
             runtime_discovery: OnceLock::new(),
             request_waiters: StdMutex::new(HashMap::new()),
             admission: StdMutex::new(HashMap::new()),
-            unattended: Arc::default(),
+            unattended,
         }))
     }
 
@@ -408,6 +412,8 @@ impl Engine {
             tracing::warn!(%error, "orchestrator boot recovery failed");
         }
         log_step("acks", self.retry_acks().await);
+        // Marks a refused or folded start put back, and writes that failed.
+        log_step("unattended marks", self.save_unattended().await);
         log_step("cancels", self.process_cancels().await);
         log_step("schedules", self.fire_schedules().await);
         log_step("restarts", self.fire_restarts().await);
@@ -681,6 +687,8 @@ impl Engine {
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
         let starting = self.unattended.begin(thread_id, origin, unattended);
+        // Stored too, so a backend restart cannot lose it once the turn runs.
+        self.save_unattended().await?;
         let admission = runtime
             .start_turn(
                 &thread,
@@ -700,6 +708,7 @@ impl Engine {
         match admission {
             TurnAdmission::Started { run_id } => {
                 starting.started(run_id.as_deref());
+                self.save_unattended_later().await;
                 // The turn runs: a failed write here must not read as "not
                 // delivered" (the caller would send it again). The runtime's
                 // own start event marks it running too.
@@ -910,6 +919,8 @@ impl Engine {
                 created_by: Author::System,
                 created_at: now_ms(),
                 consumed_at: None,
+                // Delivered as the parent's own follow-up: its mark decides.
+                unattended: false,
             })
             .await?;
         if status == TaskStatus::Completed
@@ -1201,6 +1212,7 @@ impl TurnEventSink for Engine {
         // names the new run only now) is bound to it.
         if let Some(run) = run_id.as_deref() {
             self.unattended.bind_starting(thread_id, run);
+            self.save_unattended_later().await;
         }
         let result: Result<()> = async {
             // A turn changes what a goal check verifies: a check in flight is
@@ -1309,6 +1321,7 @@ impl TurnEventSink for Engine {
         self.acks.release_running(thread_id, run_id.as_deref());
         // Its unattended mark no longer counts for a run-less caller.
         self.unattended.finished(thread_id, run_id.as_deref());
+        self.save_unattended_later().await;
         let completed = outcome.status == TurnEndStatus::Completed;
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {

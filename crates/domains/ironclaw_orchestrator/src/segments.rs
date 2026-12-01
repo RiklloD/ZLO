@@ -23,7 +23,8 @@ use crate::engine::{Engine, Result};
 use crate::handoff;
 use crate::model::*;
 use crate::runtime::{CreateThread, HistoryMessage};
-use crate::store::{Cols, Store, insert_transfer_sql, opt, s};
+use crate::store::{Cols, Store, opt, s};
+use crate::transfers::insert_transfer_sql;
 
 pub(crate) const SEGMENTS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_thread_segments (
@@ -405,6 +406,7 @@ impl Engine {
                 created_by: Author::User,
                 created_at: now_ms(),
                 consumed_at: None,
+                unattended: false,
             }
         });
         self.store

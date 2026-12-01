@@ -17,16 +17,34 @@
 //! before it; until the runtime names the run (at once, or later from its
 //! own task: [`UnattendedRuns::bind_starting`]), every run of the thread
 //! counts. A run's mark stops counting when it ends
-//! ([`UnattendedRuns::finished`]). Run marks are kept in memory: after a
-//! backend restart a recovered turn counts as attended (see the
-//! computer-use README's follow-ups); a queued item's mark is on its row.
+//! ([`UnattendedRuns::finished`]). Every change of a thread's mark is
+//! written to `orch_unattended` ([`Engine::save_unattended`]; a start's
+//! mark before the runtime is asked) and read back when the engine opens,
+//! so a turn recovered or resumed after a backend restart is marked before
+//! it can list or call a tool; a queued item's mark is on its row, a
+//! handoff's on its transfer (`TransferRecord::unattended`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use ironclaw_host_api::ids::ThreadId;
 
+use crate::engine::{Engine, Result};
 use crate::runtime::TurnOrigin;
+use crate::store::{Cols, Store, opt, s};
+
+/// One row per thread whose runs were ever marked: its current mark. A
+/// lifted mark is kept as `none` so a late, older write never revives it
+/// (`generation` orders writes, across engine instances too).
+pub(crate) const UNATTENDED_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS orch_unattended (
+  thread_id TEXT PRIMARY KEY,
+  mark TEXT NOT NULL,
+  run_id TEXT,
+  generation INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+"#;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
@@ -45,23 +63,120 @@ impl Mark {
     fn is_starting(&self) -> bool {
         matches!(self, Mark::Starting { .. })
     }
+
+    /// `(mark, run_id)` as stored; `None` is a lifted mark.
+    fn to_row(mark: Option<&Mark>) -> (&'static str, Option<String>) {
+        match mark {
+            None => ("none", None),
+            Some(Mark::Starting { superseded }) => ("starting", superseded.clone()),
+            Some(Mark::Run(run)) => ("run", Some(run.clone())),
+            Some(Mark::Ended(run)) => ("ended", Some(run.clone())),
+        }
+    }
+
+    /// A stored row back; an unknown or incomplete one reads as `Starting`
+    /// (every run of the thread counts): a mark is never lost to a row
+    /// this binary cannot read.
+    fn from_row(mark: &str, run: Option<String>) -> Option<Mark> {
+        match (mark, run) {
+            ("none", _) => None,
+            ("run", Some(run)) => Some(Mark::Run(run)),
+            ("ended", Some(run)) => Some(Mark::Ended(run)),
+            ("starting", superseded) => Some(Mark::Starting { superseded }),
+            _ => Some(Mark::Starting { superseded: None }),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    marks: HashMap<ThreadId, Mark>,
+    /// The last write's order (`orch_unattended.generation`).
+    generation: i64,
+    /// Threads whose mark changed since it was last written, with the
+    /// generation of that change.
+    dirty: HashMap<ThreadId, i64>,
+}
+
+/// A thread's mark to write, ordered by `generation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MarkWrite {
+    thread: ThreadId,
+    mark: Option<Mark>,
+    generation: i64,
 }
 
 /// Which threads' runs nobody started by hand, shared by the engine with the
 /// hosts that consult it ([`crate::engine::Engine::unattended_runs`]).
 #[derive(Debug, Default)]
 pub struct UnattendedRuns {
-    marks: Mutex<HashMap<ThreadId, Mark>>,
+    state: Mutex<State>,
 }
 
 impl UnattendedRuns {
-    fn with<R>(&self, f: impl FnOnce(&mut HashMap<ThreadId, Mark>) -> R) -> R {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
         // A poisoned map only follows a panic elsewhere; its marks are intact.
-        let mut marks = self
-            .marks
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(&mut marks)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Read the marks.
+    fn with<R>(&self, f: impl FnOnce(&HashMap<ThreadId, Mark>) -> R) -> R {
+        f(&self.state().marks)
+    }
+
+    /// Change `thread`'s mark; a change is owed to the store.
+    fn update<R>(&self, thread: &ThreadId, f: impl FnOnce(&mut HashMap<ThreadId, Mark>) -> R) -> R {
+        let mut state = self.state();
+        let before = state.marks.get(thread).cloned();
+        let out = f(&mut state.marks);
+        if state.marks.get(thread) != before.as_ref() {
+            // Strictly increasing here, and roughly by time across engines
+            // sharing the store.
+            let micros = crate::model::now_ms().saturating_mul(1000);
+            state.generation = micros.max(state.generation + 1);
+            let generation = state.generation;
+            state.dirty.insert(thread.clone(), generation);
+        }
+        out
+    }
+
+    /// The marks a fresh engine read back from the store.
+    pub(crate) fn restore(rows: Vec<MarkWrite>) -> Self {
+        let mut state = State::default();
+        for row in rows {
+            state.generation = state.generation.max(row.generation);
+            if let Some(mark) = row.mark {
+                state.marks.insert(row.thread, mark);
+            }
+        }
+        Self {
+            state: Mutex::new(state),
+        }
+    }
+
+    /// Every change not written yet, now handed to the writer.
+    pub(crate) fn take_dirty(&self) -> Vec<MarkWrite> {
+        let mut state = self.state();
+        let dirty = std::mem::take(&mut state.dirty);
+        dirty
+            .into_iter()
+            .map(|(thread, generation)| MarkWrite {
+                mark: state.marks.get(&thread).cloned(),
+                thread,
+                generation,
+            })
+            .collect()
+    }
+
+    /// A write that failed is owed again, unless a newer change is.
+    fn owe_again(&self, write: &MarkWrite) {
+        let mut state = self.state();
+        state
+            .dirty
+            .entry(write.thread.clone())
+            .or_insert(write.generation);
     }
 
     /// Whether `run` of `thread` was started with nobody present. `None`
@@ -88,7 +203,7 @@ impl UnattendedRuns {
         origin: TurnOrigin,
         sent_unattended: bool,
     ) -> Starting {
-        let (unattended, previous) = self.with(|marks| {
+        let (unattended, previous) = self.update(thread, |marks| {
             let unattended = sent_unattended
                 || origin == TurnOrigin::Schedule
                 || (marks.contains_key(thread) && origin.is_engine_scaffolding());
@@ -113,7 +228,7 @@ impl UnattendedRuns {
     /// only from its own task) is bound to it, unless `run` is the turn
     /// that restart cancelled.
     pub(crate) fn bind_starting(&self, thread: &ThreadId, run: &str) {
-        self.with(|marks| {
+        self.update(thread, |marks| {
             if let Some(Mark::Starting { superseded }) = marks.get(thread)
                 && superseded.as_deref() != Some(run)
             {
@@ -126,7 +241,7 @@ impl UnattendedRuns {
     /// unattended start already waiting for a newer run keeps its mark).
     pub(crate) fn finished(&self, thread: &ThreadId, run: Option<&str>) {
         let Some(run) = run else { return };
-        self.with(|marks| {
+        self.update(thread, |marks| {
             if marks.get(thread) == Some(&Mark::Run(run.to_string())) {
                 marks.insert(thread.clone(), Mark::Ended(run.to_string()));
             }
@@ -154,7 +269,7 @@ impl Starting {
     /// runtime reports it: [`UnattendedRuns::bind_starting`]).
     pub(crate) fn started(mut self, run: Option<&str>) {
         self.settled = true;
-        self.runs.with(|marks| match (self.unattended, run) {
+        self.runs.update(&self.thread, |marks| match (self.unattended, run) {
             (true, Some(run)) => {
                 marks.insert(self.thread.clone(), Mark::Run(run.to_string()));
             }
@@ -169,7 +284,7 @@ impl Starting {
     /// restart that turn, `run` is the one turn the new mark never binds to.
     pub(crate) fn superseding(self, run: Option<&str>) -> Self {
         if self.unattended {
-            self.runs.with(|marks| {
+            self.runs.update(&self.thread, |marks| {
                 if marks.get(&self.thread).is_some_and(Mark::is_starting) {
                     marks.insert(
                         self.thread.clone(),
@@ -199,7 +314,7 @@ impl Drop for Starting {
     fn drop(&mut self) {
         if self.unattended && !self.settled {
             let previous = self.previous.take();
-            self.runs.with(|marks| {
+            self.runs.update(&self.thread, |marks| {
                 if marks.get(&self.thread).is_some_and(Mark::is_starting) {
                     match previous {
                         Some(mark) => marks.insert(self.thread.clone(), mark),
@@ -207,6 +322,80 @@ impl Drop for Starting {
                     };
                 }
             });
+        }
+    }
+}
+
+impl Store {
+    /// Every thread's stored mark, for a fresh engine.
+    pub(crate) async fn unattended_marks(&self) -> Result<Vec<MarkWrite>> {
+        self.rows(
+            "SELECT thread_id, mark, run_id, generation FROM orch_unattended",
+            vec![],
+            |row| {
+                let mut c = Cols::new(row);
+                let thread = c.thread()?;
+                let mark = c.text()?;
+                let run = c.otext()?;
+                Ok(MarkWrite {
+                    thread,
+                    mark: Mark::from_row(&mark, run),
+                    generation: c.int()?,
+                })
+            },
+        )
+        .await
+    }
+
+    /// Write one thread's mark unless a newer write is already there.
+    async fn put_unattended_mark(&self, write: &MarkWrite) -> Result<()> {
+        let (mark, run) = Mark::to_row(write.mark.as_ref());
+        self.exec(
+            "INSERT INTO orch_unattended (thread_id, mark, run_id, generation, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT(thread_id) DO UPDATE SET mark = excluded.mark, \
+             run_id = excluded.run_id, generation = excluded.generation, \
+             updated_at = excluded.updated_at \
+             WHERE excluded.generation > orch_unattended.generation",
+            vec![
+                s(write.thread.as_str()),
+                s(mark),
+                opt(run),
+                write.generation.into(),
+                crate::model::now_ms().into(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Create `orch_unattended` (idempotent).
+    pub(crate) async fn upgrade_unattended_schema(&self) -> Result<()> {
+        self.exec(UNATTENDED_SCHEMA.trim(), vec![]).await?;
+        Ok(())
+    }
+}
+
+impl Engine {
+    /// Write every mark that changed since the last write. A write that
+    /// fails stays owed (the next call, at the latest the next tick,
+    /// retries it) and is returned.
+    pub(crate) async fn save_unattended(&self) -> Result<()> {
+        let mut first_error = None;
+        for write in self.unattended.take_dirty() {
+            if let Err(error) = self.store.put_unattended_mark(&write).await {
+                self.unattended.owe_again(&write);
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// [`Self::save_unattended`] where the turn already runs: a failed
+    /// write is retried later, never a reason to report the turn failed.
+    pub(crate) async fn save_unattended_later(&self) {
+        if let Err(error) = self.save_unattended().await {
+            tracing::debug!(%error, "unattended marks not saved; retried on the tick");
         }
     }
 }
@@ -573,7 +762,7 @@ mod tests {
         let parent = running_unattended(&h, "steer-parent", "p0").await;
         h.rt.script_steers(&[SteerOutcome::Restarted]);
         h.engine
-            .steer_automatic(&parent, "the child's result")
+            .steer_automatic(&parent, "the child's result", false)
             .await
             .unwrap();
         h.engine
@@ -714,5 +903,187 @@ mod tests {
             marks,
             vec![("unattended".into(), true), ("attended".into(), false)]
         );
+    }
+
+    /// A backend restart keeps the marks: an engine reopened on the same
+    /// store counts a schedule's run as unattended before anything runs,
+    /// its recovered follow-up (auto-continue) starts unattended, and a
+    /// mark a person's turn lifted stays lifted.
+    #[tokio::test]
+    async fn marks_survive_a_backend_restart() {
+        use crate::model::Author;
+        use crate::tests::{harness, open_engine, scope};
+
+        let h = harness().await;
+        let first = open_engine(&h.db).await;
+        first.register_runtime(h.rt.clone());
+        let sched = thread("durable-schedule");
+        let mine = thread("durable-person");
+        for (t, run) in [(&sched, "sched-run"), (&mine, "mine-run")] {
+            first.ensure_thread(t, &scope(), None).await.unwrap();
+            first
+                .store()
+                .queue_add(t, "[Scheduled: Mail]\n\ncheck mail", Author::Schedule)
+                .await
+                .unwrap();
+            *h.rt.next_run.lock().unwrap() = Some(run.into());
+            first.tick().await;
+        }
+        assert!(first.unattended_runs().run_unattended(&sched, Some("sched-run")));
+        // The person took `mine` over after its schedule's turn.
+        first
+            .unattended
+            .begin(&mine, TurnOrigin::UserPrompt, false)
+            .started(Some("person-run"));
+        first.save_unattended().await.unwrap();
+        drop(first);
+
+        let reopened = open_engine(&h.db).await;
+        let runs = reopened.unattended_runs();
+        assert!(runs.run_unattended(&sched, Some("sched-run")), "recovered run");
+        assert!(!runs.run_unattended(&sched, Some("other")));
+        assert!(!runs.run_unattended(&mine, None), "lifted stays lifted");
+        reopened
+            .unattended
+            .begin(&sched, TurnOrigin::AutoContinue, false)
+            .started(Some("continued"));
+        assert!(runs.run_unattended(&sched, Some("continued")));
+        reopened
+            .unattended
+            .begin(&mine, TurnOrigin::AutoContinue, false)
+            .started(Some("mine-continued"));
+        assert!(!runs.run_unattended(&mine, None));
+    }
+
+    /// An older write never replaces a newer one (two writers racing, or
+    /// another engine sharing the store).
+    #[tokio::test]
+    async fn an_older_mark_write_never_wins() {
+        use crate::tests::harness;
+        let h = harness().await;
+        let t = thread("durable-order");
+        let write = |mark: Option<Mark>, generation| MarkWrite {
+            thread: t.clone(),
+            mark,
+            generation,
+        };
+        let store = h.engine.store();
+        store
+            .put_unattended_mark(&write(None, 20))
+            .await
+            .unwrap();
+        store
+            .put_unattended_mark(&write(Some(Mark::Run("old".into())), 10))
+            .await
+            .unwrap();
+        let rows = store.unattended_marks().await.unwrap();
+        let row = rows.iter().find(|r| r.thread == t).unwrap();
+        assert_eq!((row.mark.clone(), row.generation), (None, 20));
+        let restored = UnattendedRuns::restore(rows);
+        assert!(!restored.run_unattended(&t, None));
+        assert_eq!(Mark::from_row("unknown", None), Some(Mark::Starting { superseded: None }));
+    }
+
+    /// A context handoff an unattended run made (`t3_thread merge_back`)
+    /// is delivered as an unattended turn on the target, whether it starts
+    /// a turn there or restarts the running one, and keeps its mark on the
+    /// stored transfer; a person's own merge stays attended.
+    #[tokio::test]
+    async fn an_unattended_runs_handoff_starts_an_unattended_turn() {
+        use crate::model::Author;
+        use crate::runtime::{HistoryRole, SteerOutcome, TurnEventSink as _};
+        use crate::tests::{FakeRuntime, ctx, finish, harness_with, msg, open_engine, scope};
+
+        let h = harness_with(FakeRuntime {
+            gentle: true,
+            ..FakeRuntime::default()
+        })
+        .await;
+        let runs = h.engine.unattended_runs();
+        let fork = thread("handoff-fork");
+        h.engine.ensure_thread(&fork, &scope(), None).await.unwrap();
+        h.rt.history.lock().unwrap().insert(
+            fork.clone(),
+            vec![
+                msg(HistoryRole::User, "look at Mail"),
+                msg(HistoryRole::Assistant, "three new messages"),
+            ],
+        );
+        let fork_row = h.engine.store().thread(&fork).await.unwrap().unwrap();
+        let fire = CallContext {
+            unattended: true,
+            ..ctx("handoff-fork")
+        };
+        let merge = |target: ThreadId, from: CallContext, by: Author| {
+            let engine = std::sync::Arc::clone(&h.engine);
+            let fork_row = fork_row.clone();
+            async move {
+                engine.ensure_thread(&target, &scope(), None).await.unwrap();
+                let out = engine
+                    .merge_back(&from, &fork_row, Some(&target), None, None, by)
+                    .await
+                    .unwrap();
+                crate::model::TransferId::new(out["transferId"].as_str().unwrap()).unwrap()
+            }
+        };
+
+        // Started as its own turn on an idle target.
+        let idle = thread("handoff-idle");
+        let sent = merge(idle.clone(), fire.clone(), Author::Agent).await;
+        *h.rt.next_run.lock().unwrap() = Some("handoff-run".into());
+        h.engine.tick().await;
+        assert_eq!(h.rt.starts_on(&idle).len(), 1, "delivered");
+        assert!(runs.run_unattended(&idle, Some("handoff-run")));
+        let stored = open_engine(&h.db).await.store().transfer(&sent).await.unwrap();
+        assert!(stored.unwrap().unattended, "the mark is on the transfer");
+
+        // Never joins a person's running turn: it waits for its end, then
+        // starts as an unattended turn.
+        let busy = thread("handoff-busy");
+        h.engine.ensure_thread(&busy, &scope(), None).await.unwrap();
+        h.engine
+            .store()
+            .set_turn_running(&busy, Some("b0"), crate::model::now_ms())
+            .await
+            .unwrap();
+        merge(busy.clone(), fire.clone(), Author::Agent).await;
+        h.engine.tick().await;
+        assert!(h.rt.steered_on(&busy).is_empty(), "never steered");
+        finish(&h.engine, &busy, crate::runtime::TurnOutcome::completed(None)).await;
+        *h.rt.next_run.lock().unwrap() = Some("b1".into());
+        h.engine.tick().await;
+        assert_eq!(h.rt.starts_on(&busy).len(), 1);
+        assert!(runs.run_unattended(&busy, Some("b1")));
+
+        // Taken by restarting an unattended running turn: the new run is
+        // marked, and the handoff goes out once.
+        let running = running_unattended(&h, "handoff-running", "u0").await;
+        merge(running.clone(), fire.clone(), Author::Agent).await;
+        h.rt.script_steers(&[SteerOutcome::Restarted]);
+        h.engine.tick().await;
+        assert_eq!(h.rt.steered_on(&running).len(), 1);
+        h.engine
+            .turn_started(&running, Some("u1".into()), crate::model::now_ms())
+            .await;
+        assert!(runs.run_unattended(&running, Some("u1")));
+        finish(&h.engine, &running, crate::runtime::TurnOutcome::completed(None)).await;
+        h.engine.tick().await;
+        assert!(h.rt.starts_on(&running).is_empty(), "delivered once");
+
+        // A person's merge, and an agent's in an attended run, stay attended.
+        for (raw, by) in [("handoff-person", Author::User), ("handoff-agent", Author::Agent)] {
+            let target = thread(raw);
+            let x = merge(target.clone(), ctx("handoff-fork"), by).await;
+            h.engine.tick().await;
+            assert_eq!(h.rt.starts_on(&target).len(), 1, "{raw} delivered");
+            assert!(!runs.run_unattended(&target, None), "{raw}");
+            let stored = h.engine.store().transfer(&x).await.unwrap().unwrap();
+            assert!(!stored.unattended);
+        }
+        // An unattended run's own merge, made from a person's ctx route.
+        let by_person = thread("handoff-person-unattended-ctx");
+        merge(by_person.clone(), fire, Author::User).await;
+        h.engine.tick().await;
+        assert!(!runs.run_unattended(&by_person, None));
     }
 }

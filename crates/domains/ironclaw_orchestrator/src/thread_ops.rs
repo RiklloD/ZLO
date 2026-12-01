@@ -465,6 +465,7 @@ impl Engine {
                 created_by,
                 created_at: now,
                 consumed_at: (!pending).then_some(now),
+                unattended: created_by != Author::User && self.caller_unattended(ctx),
             })
             .await?;
         Ok(json!({
@@ -539,6 +540,10 @@ impl Engine {
                 created_by,
                 created_at: now_ms(),
                 consumed_at: None,
+                // A handoff an unattended run made starts an unattended
+                // turn on the target (`crate::unattended`); a person's own
+                // merge is theirs.
+                unattended: created_by != Author::User && self.caller_unattended(ctx),
             })
             .await?;
         Ok(json!({

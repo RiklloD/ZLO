@@ -958,6 +958,7 @@ async fn carried_over_handoff_never_counts_as_typed() {
             created_by: Author::User,
             created_at: now_ms(),
             consumed_at: None,
+            unattended: false,
         })
         .await
         .unwrap();

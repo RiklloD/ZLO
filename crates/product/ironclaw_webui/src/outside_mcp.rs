@@ -138,6 +138,7 @@ async fn mcp(
                 label,
                 access,
                 caller_key: "outside-agent".into(),
+                unattended: false,
             };
             let answer = tools.call_peer_tool(caller, &name, arguments).await;
             let is_error = answer.get("ok") == Some(&Value::Bool(false));

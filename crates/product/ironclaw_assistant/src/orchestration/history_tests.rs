@@ -554,6 +554,7 @@ async fn forks_collapse_into_their_lineage_root() {
             created_by: Author::User,
             created_at: now_ms(),
             consumed_at: Some(now_ms()),
+            unattended: false,
         })
         .await
         .unwrap();

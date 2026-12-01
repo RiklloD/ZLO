@@ -89,6 +89,10 @@ pub struct RemoteTaskRecord {
     pub cancel_pending: bool,
     pub cancel_reason: Option<String>,
     pub last_error: Option<String>,
+    /// Delegated by a run nobody started by hand (`crate::unattended`):
+    /// every call carrying it there says so, a later launch from the tick
+    /// (after a restart too) included.
+    pub unattended: bool,
 }
 
 /// Where linked work here came from (receiving side).
@@ -114,11 +118,13 @@ fn remote_row(r: &libsql::Row) -> Result<RemoteTaskRecord> {
         cancel_pending: c.int()? != 0,
         cancel_reason: c.otext()?,
         last_error: c.otext()?,
+        unattended: c.int()? != 0,
     })
 }
 
 const REMOTE_COLS: &str = "task_id, environment_id, environment_label, request_key, launch, \
-    remote_task_id, remote_thread_id, next_poll_at, failures, cancel_pending, cancel_reason, last_error";
+    remote_task_id, remote_thread_id, next_poll_at, failures, cancel_pending, cancel_reason, last_error, \
+    unattended";
 
 impl Store {
     pub(crate) async fn insert_remote_task(&self, r: &RemoteTaskRecord) -> Result<()> {
@@ -126,8 +132,8 @@ impl Store {
         self.exec(
             "INSERT INTO orch_remote_tasks (task_id, environment_id, environment_label, request_key, \
              launch, remote_task_id, remote_thread_id, next_poll_at, failures, cancel_pending, \
-             cancel_reason, last_error, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, NULL, NULL, ?9, ?9)",
+             cancel_reason, last_error, created_at, updated_at, unattended) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, NULL, NULL, ?9, ?9, ?10)",
             vec![
                 s(r.task_id.as_str()),
                 s(&r.environment_id),
@@ -138,10 +144,17 @@ impl Store {
                 r.remote_thread_id.as_deref().map_or(Sql::Null, s),
                 Sql::Integer(r.next_poll_at),
                 Sql::Integer(now),
+                Sql::Integer(i64::from(r.unattended)),
             ],
         )
         .await?;
         Ok(())
+    }
+
+    /// Columns added after the tables first shipped.
+    pub(crate) async fn upgrade_peer_schema(&self) -> Result<()> {
+        self.add_column_once("orch_remote_tasks", "unattended", "INTEGER NOT NULL DEFAULT 0")
+            .await
     }
 
     pub(crate) async fn remote_task(&self, task: &TaskId) -> Result<Option<RemoteTaskRecord>> {
@@ -158,7 +171,7 @@ impl Store {
         self.rows(
             "SELECT r.task_id, r.environment_id, r.environment_label, r.request_key, r.launch, \
              r.remote_task_id, r.remote_thread_id, r.next_poll_at, r.failures, r.cancel_pending, \
-             r.cancel_reason, r.last_error FROM orch_remote_tasks r \
+             r.cancel_reason, r.last_error, r.unattended FROM orch_remote_tasks r \
              JOIN orch_tasks t ON t.id = r.task_id \
              WHERE r.next_poll_at <= ?1 AND (r.cancel_pending = 1 OR t.status NOT IN \
              ('completed', 'failed', 'cancelled', 'interrupted')) ORDER BY r.next_poll_at LIMIT 64",
@@ -429,6 +442,7 @@ impl Engine {
             mode_limit: self.caller_mode(&ctx.thread_id).await,
             caller_key: caller_key(&ctx.thread_id),
             origin_label,
+            unattended: self.caller_unattended(ctx),
         })
     }
 
@@ -687,6 +701,7 @@ impl Engine {
                 cancel_pending: false,
                 cancel_reason: None,
                 last_error: None,
+                unattended: self.caller_unattended(ctx),
             })
             .await?;
         let record = self
@@ -737,6 +752,7 @@ impl Engine {
             mode_limit: self.caller_mode(&caller).await,
             caller_key: caller_key(&caller),
             origin_label,
+            unattended: self.remote_unattended(record).await,
         };
         let answer = peers
             .call_tool(&record.environment_id, "t3_delegate", request)
@@ -781,6 +797,27 @@ impl Engine {
             tracing::debug!(%error, "remote task start not recorded");
         }
         Ok(())
+    }
+
+    /// Whether a remote task's launch speaks for an unattended run: stored
+    /// with the task, or (a row from before the column) its parent run's
+    /// mark here. A launch the tick retries is the engine's own automation,
+    /// never a person's word.
+    async fn remote_unattended(&self, record: &RemoteTaskRecord) -> bool {
+        if record.unattended {
+            return true;
+        }
+        match self.store.task(&record.task_id).await {
+            Ok(Some(task)) => self
+                .unattended
+                .run_unattended(&task.parent_thread, task.parent_run_id.as_deref()),
+            Ok(None) => false,
+            Err(error) => {
+                // Fail closed: an unreadable task never vouches for a person.
+                tracing::debug!(%error, "remote task unreadable; launched unattended");
+                true
+            }
+        }
     }
 
     async fn fail_remote(&self, task: &TaskId, message: &str) -> Result<()> {
@@ -868,6 +905,7 @@ impl Engine {
                 mode_limit,
                 caller_key: caller_key(&caller),
                 origin_label: String::new(),
+                unattended: record.unattended,
             }
         };
         if record.cancel_pending {
@@ -1093,7 +1131,10 @@ impl PeerReceiver {
             scope: self.scope.clone(),
             provider: None,
             run_id: None,
-            unattended: false,
+            // A call an unattended run made on the other side (a schedule
+            // or automation there, or what one started) runs unattended
+            // here too: what it delegates, sends or queues is marked.
+            unattended: caller.unattended,
             model: None,
         };
         let operate = caller.access >= PeerLinkAccess::Operate;
