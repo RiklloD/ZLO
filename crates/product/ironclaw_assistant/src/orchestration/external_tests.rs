@@ -1275,4 +1275,29 @@ async fn a_plain_new_thread_starts_on_the_default_profiles_route() {
     assert_eq!(thread.provider.as_deref(), Some("claude-cli"));
     assert_eq!(thread.model.as_deref(), Some("claude-opus-5-5"));
     assert_eq!(thread.native_session_id.as_deref(), Some("session-1"));
+    // A pick made after creation survives the bind running again (a
+    // replayed create, or the first message's bind).
+    engine
+        .store()
+        .set_thread_route(
+            &ThreadId::new("plain-new-thread").unwrap(),
+            Some("claude-cli"),
+            Some("claude-sonnet-5-5"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !engine
+            .bind_thread_profile_route(&ThreadId::new("plain-new-thread").unwrap())
+            .await
+            .unwrap()
+    );
+    let kept = engine
+        .store()
+        .thread(&ThreadId::new("plain-new-thread").unwrap())
+        .await
+        .unwrap()
+        .expect("thread");
+    assert_eq!(kept.model.as_deref(), Some("claude-sonnet-5-5"));
 }

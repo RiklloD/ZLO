@@ -32,7 +32,7 @@ fn failure_summary_covers_reborn_failure_category_constants() {
         ),
         (
             MODEL_NOT_CONFIGURED_CATEGORY,
-            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile, then try again.",
+            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile (or add a provider in Settings → Inference if none is set up), then try again.",
         ),
         (
             MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,

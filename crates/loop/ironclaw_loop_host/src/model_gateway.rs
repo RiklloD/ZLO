@@ -3732,6 +3732,19 @@ fn map_provider_completion_error(
     {
         return mapped.with_next_fallback_index(next_fallback_index);
     }
+    // A route whose provider is not configured still gives way to a
+    // configured fallback model (recovery advances only on unavailability);
+    // with no fallback left it fails fast as "no model is configured".
+    if mapped.reason_kind
+        == Some(ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured)
+        && let Some(next_fallback_index) = next_fallback_index
+    {
+        return HostManagedModelError::safe(
+            HostManagedModelErrorKind::Unavailable,
+            "model provider is not configured; trying the next configured model",
+        )
+        .with_next_fallback_index(next_fallback_index);
+    }
     mapped
 }
 
@@ -4227,6 +4240,18 @@ mod tests {
             Some(1),
         );
         assert_eq!(auth.next_fallback_index, None);
+        // A primary whose provider is not configured gives way to a
+        // configured fallback; the last route fails fast instead.
+        let unconfigured = || LlmError::ProviderNotConfigured {
+            provider: "removed".to_string(),
+            reason: "llm provider id `removed` not found in the provider catalog".to_string(),
+        };
+        let to_fallback = map_provider_completion_error(unconfigured(), Some(1));
+        assert_eq!(to_fallback.kind, HostManagedModelErrorKind::Unavailable);
+        assert_eq!(to_fallback.next_fallback_index, Some(1));
+        let last = map_provider_completion_error(unconfigured(), None);
+        assert_eq!(last.kind, HostManagedModelErrorKind::CredentialUnavailable);
+        assert_eq!(last.next_fallback_index, None);
     }
 
     #[test]
@@ -4273,8 +4298,8 @@ mod tests {
                     Some(1),
                 )
                 .next_fallback_index,
-                None,
-                "a configuration fault never advances the fallback chain"
+                Some(1),
+                "a configured fallback model rescues a route that names no buildable provider"
             );
         }
     }

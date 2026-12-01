@@ -333,7 +333,7 @@ pub fn pinned_failure_summary_for_category(category: &str) -> Option<&'static st
             "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
         ),
         MODEL_NOT_CONFIGURED_CATEGORY => Some(
-            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile, then try again.",
+            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile (or add a provider in Settings → Inference if none is set up), then try again.",
         ),
         MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY => Some(
             "The run stopped because its configured model spend budget was exhausted. Increase the budget or start a new run.",

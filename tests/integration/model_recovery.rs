@@ -775,7 +775,8 @@ async fn unconfigured_provider_fails_fast_with_a_pick_a_model_explanation() {
             failure.category()
         )),
         "The run failed because no model is configured for this thread. Pick a model in the \
-         model picker, or set a default model for the profile, then try again.",
+         model picker, or set a default model for the profile (or add a provider in Settings \
+         → Inference if none is set up), then try again.",
         "the person is told what is missing and how to fix it"
     );
     harness
