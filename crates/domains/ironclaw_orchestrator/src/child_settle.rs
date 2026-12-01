@@ -21,7 +21,7 @@
 //! a `note` and fails its task, so it never wedges the child.
 //!
 //! A settle is paid exactly once. Every turn end has a settle key
-//! ([`new_settle_key`], kept on its owed row), and every task write a
+//! ([`settle_key_of`] its turn log row, kept on its owed row), and every task write a
 //! settle makes (the terminal write, a wait, a late reply, an owed turn's
 //! usage) records it (`orch_tasks.settle_key`): a settle retried or re-paid
 //! after its write landed (an error after it, or a paid mark that failed)
@@ -42,7 +42,9 @@
 //! settle lost anyway (a quit before the retries finish, a store down
 //! throughout) is found by the tick ([`Engine::sweep_lost_child_settles`]):
 //! a live task whose child has been idle past a grace, its last turn ended
-//! and nothing owed or retried, is settled from that turn's log row.
+//! and nothing owed, retried or in flight ([`TurnEndsInFlight`]: a
+//! replayed old turn end still being settled), is settled from that turn's
+//! log row, under the same key a live settle of it uses.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -75,7 +77,7 @@ CREATE INDEX IF NOT EXISTS orch_child_settles_owed
 /// How a child's turn ended, as `Engine::turn_finished` recorded it.
 #[derive(Clone, Copy)]
 pub(crate) struct ChildTurnEnd<'a> {
-    /// This turn end's settle key ([`new_settle_key`]).
+    /// This turn end's settle key ([`settle_key_of`]).
     pub(crate) key: &'a str,
     pub(crate) thread: &'a ThreadRecord,
     pub(crate) run_id: Option<&'a str>,
@@ -152,9 +154,10 @@ const SWEEP_GRACE_MS: Millis = 60_000;
 /// How many lost settles one tick settles.
 const SWEEP_BATCH: i64 = 8;
 
-/// A fresh settle key for one child turn end.
-pub(crate) fn new_settle_key() -> String {
-    format!("settle_{}", uuid::Uuid::new_v4().simple())
+/// The settle key of the child turn end logged as `log`: the live settle
+/// and the tick's sweep of the same turn share it.
+pub(crate) fn settle_key_of(log: &TurnLogId) -> String {
+    format!("settle_{}", log.as_str())
 }
 
 /// Settles retried from memory, per child, oldest first. The front of a
@@ -203,6 +206,81 @@ impl SettleRetries {
             return false;
         }
         true
+    }
+}
+
+/// Children whose turn end is being recorded and settled right now
+/// (`Engine::turn_finished`, from its turn log row until its settle lands
+/// or is handed to an owed row or a retry). The tick's sweep skips them: a
+/// replayed old turn end looks idle past the grace while it is still being
+/// settled.
+#[derive(Default)]
+pub(crate) struct TurnEndsInFlight {
+    children: std::sync::Mutex<HashMap<ThreadId, usize>>,
+    /// Tests: a turn end stops here (reached, release) after its end is
+    /// recorded, before its settle.
+    #[cfg(test)]
+    pub(crate) pause: std::sync::Mutex<
+        Option<(
+            std::sync::Arc<tokio::sync::Notify>,
+            std::sync::Arc<tokio::sync::Notify>,
+        )>,
+    >,
+}
+
+impl TurnEndsInFlight {
+    fn children(&self) -> std::sync::MutexGuard<'_, HashMap<ThreadId, usize>> {
+        // A poisoned map only follows a panic elsewhere; its counts are intact.
+        self.children
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Mark `thread`'s turn end in flight until the guard drops.
+    pub(crate) fn enter(&self, thread: &ThreadId) -> InFlightTurnEnd<'_> {
+        *self.children().entry(thread.clone()).or_default() += 1;
+        InFlightTurnEnd {
+            set: self,
+            thread: thread.clone(),
+        }
+    }
+
+    fn contains(&self, thread: &ThreadId) -> bool {
+        self.children().contains_key(thread)
+    }
+
+    /// Tests: stop at the pause point when one is set.
+    pub(crate) async fn paused_for_test(&self) {
+        #[cfg(test)]
+        {
+            let pause = self
+                .pause
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some((reached, release)) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
+    }
+}
+
+/// A turn end in flight ([`TurnEndsInFlight::enter`]).
+pub(crate) struct InFlightTurnEnd<'a> {
+    set: &'a TurnEndsInFlight,
+    thread: ThreadId,
+}
+
+impl Drop for InFlightTurnEnd<'_> {
+    fn drop(&mut self) {
+        let mut children = self.set.children();
+        if let Some(count) = children.get_mut(&self.thread) {
+            *count -= 1;
+            if *count == 0 {
+                children.remove(&self.thread);
+            }
+        }
     }
 }
 
@@ -529,6 +607,7 @@ impl Engine {
         let ended_before = now_ms() - SWEEP_GRACE_MS;
         for child in self.store.lost_child_settles(ended_before).await? {
             let busy = self.child_settle_retries.pending(&child)
+                || self.turn_ends_in_flight.contains(&child)
                 || self.acks.holds_running(&child)
                 || self
                     .child_settle_drains
@@ -548,7 +627,7 @@ impl Engine {
                 usage: last.usage,
                 ..TurnOutcome::ended(last.status, last.error.clone())
             };
-            let key = format!("sweep_{}", last.id.as_str());
+            let key = settle_key_of(&last.id);
             let end = ChildTurnEnd {
                 key: &key,
                 thread: &thread,
@@ -557,6 +636,10 @@ impl Engine {
                 usage_armed: false,
                 restart_pending: false,
             };
+            // A turn end that arrived while this one was read settles itself.
+            if self.turn_ends_in_flight.contains(&child) {
+                continue;
+            }
             tracing::debug!(%child, "child settle looks lost; settled by the sweep");
             if let Err(error) = self.settle_child_task(end, false).await {
                 tracing::debug!(%error, %child, "lost child settle not written; the tick retries");

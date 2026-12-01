@@ -239,3 +239,59 @@ async fn the_tick_settles_a_lost_child_settle() {
     r.engine.tick().await;
     assert_eq!(r.task(&id).await.usage, Some(USAGE), "settled once");
 }
+
+/// A replayed old turn end (its `at` already past the sweep's grace) is
+/// being settled when the tick's sweep runs: the sweep leaves it to the
+/// live settle. A completion lands once (no "late reply" of the same
+/// turn), and a usage-limited end waits for its resume instead of failing.
+#[tokio::test]
+async fn the_sweep_leaves_a_turn_end_in_flight_to_its_live_settle() {
+    let limited = TurnOutcome {
+        usage_limit_resets_at: Some(now_ms() + 3_600_000),
+        ..TurnOutcome::ended(TurnEndStatus::Failed, Some("usage limit".into()))
+    };
+    for (outcome, settled) in [
+        (done_with_usage("done"), TaskStatus::Completed),
+        (limited, TaskStatus::Waiting),
+    ] {
+        let r = repo(true).await;
+        let view = r.delegate("look only").await;
+        let child = child_of(&view);
+        let id = view["taskId"].as_str().unwrap().to_string();
+        r.engine
+            .store()
+            .exec(
+                "UPDATE orch_tasks SET started_at = ?2 WHERE id = ?1",
+                vec![libsql::Value::Text(id.clone()), (now_ms() - 600_000).into()],
+            )
+            .await
+            .unwrap();
+        let (reached, release) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        *r.engine.turn_ends_in_flight.pause.lock().unwrap() =
+            Some((reached.clone(), release.clone()));
+        let engine = r.engine.clone();
+        let ended = tokio::spawn({
+            let child = child.clone();
+            async move {
+                engine
+                    .turn_finished(&child, None, outcome, now_ms() - 300_000)
+                    .await;
+            }
+        });
+        reached.notified().await;
+        r.engine.sweep_lost_child_settles().await.unwrap();
+        release.notify_one();
+        ended.await.unwrap();
+        let task = r.task(&id).await;
+        assert_eq!(task.status, settled, "{task:?}");
+        let result = task.result.unwrap_or_default();
+        assert!(!result.contains(LATE), "{result}");
+        if settled == TaskStatus::Completed {
+            assert_eq!(task.usage, Some(USAGE), "counted once");
+            assert_eq!(result_transfers(&r, "parent").await, 1);
+        }
+    }
+}

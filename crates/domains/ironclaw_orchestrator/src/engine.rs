@@ -128,6 +128,8 @@ pub struct Engine {
     pub(crate) child_settle_drains: StdMutex<std::collections::HashSet<ThreadId>>,
     /// Child settles retried from memory, per child, in turn order.
     pub(crate) child_settle_retries: crate::child_settle::SettleRetries,
+    /// Child turn ends being recorded and settled; the sweep skips them.
+    pub(crate) turn_ends_in_flight: crate::child_settle::TurnEndsInFlight,
     /// Checkouts a merge is writing into; turn admission skips their folders.
     pub(crate) reserved_dirs: StdMutex<std::collections::HashSet<std::path::PathBuf>>,
     /// One merge at a time per target checkout.
@@ -230,6 +232,7 @@ impl Engine {
             worktree_ops: StdMutex::new(std::collections::HashSet::new()),
             child_settle_drains: StdMutex::new(std::collections::HashSet::new()),
             child_settle_retries: Default::default(),
+            turn_ends_in_flight: Default::default(),
             reserved_dirs: StdMutex::new(std::collections::HashSet::new()),
             checkout_locks: StdMutex::new(HashMap::new()),
             extra_turn_listeners: StdMutex::new(Vec::new()),
@@ -1261,6 +1264,10 @@ impl TurnEventSink for Engine {
         self.unattended.finished(thread_id, run_id.as_deref());
         self.save_unattended_later().await;
         let completed = outcome.status == TurnEndStatus::Completed;
+        // The tick's sweep leaves this child alone until its settle lands or
+        // is handed off (a replayed old end looks idle past the grace).
+        let in_flight = self.turn_ends_in_flight.enter(thread_id);
+        let log_id = TurnLogId::generate();
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {
                 return Ok(None);
@@ -1269,7 +1276,7 @@ impl TurnEventSink for Engine {
             // late admission bookkeeping write cannot resurrect this turn.
             self.store
                 .insert_turn_log(&TurnLogRecord {
-                    id: TurnLogId::generate(),
+                    id: log_id.clone(),
                     thread_id: thread_id.clone(),
                     run_id: run_id.clone(),
                     status: outcome.status,
@@ -1288,6 +1295,7 @@ impl TurnEventSink for Engine {
                 .set_turn_ended(thread_id, run_id.as_deref(), state, outcome.error.as_deref(), at)
                 .await?;
             self.store.delete_live_work(thread_id).await?;
+            self.turn_ends_in_flight.paused_for_test().await;
             // Unread steers go back to the queue once the end is recorded:
             // a failed recovery stays retryable (the tick, the next send)
             // and never leaves an ended run "running".
@@ -1326,7 +1334,9 @@ impl TurnEventSink for Engine {
             // A start may hold `dispatch` while it waits for this callback:
             // a child's worktree settle that would wait on it runs later. A
             // failed settle never skips the steps after it.
-            let key = crate::child_settle::new_settle_key();
+            // Keyed by its turn log row, as the sweep keys it: whichever
+            // settles second finds the key and writes nothing.
+            let key = crate::child_settle::settle_key_of(&log_id);
             let child = crate::child_settle::ChildTurnEnd {
                 key: &key,
                 thread: &thread,
@@ -1346,6 +1356,7 @@ impl TurnEventSink for Engine {
             Ok(Some(thread))
         }
         .await;
+        drop(in_flight);
         let asked = self.turn_memory.take(thread_id, run_id.as_deref());
         match result {
             Ok(Some(thread)) if completed => {

@@ -271,7 +271,7 @@ the legacy `ironclaw_threads` thread records once (marker
   again (a restart continuation, or Continue after a quit: its
   `Interrupted` hold) is recorded at the turn end, never read when the
   settle is paid. A settle is paid exactly once: every turn end has a
-  settle key (kept on its owed row), every task write a settle makes (the
+  settle key (`settle_<turn log id>`, kept on its owed row), every task write a settle makes (the
   terminal write, a wait, a late reply, an owed turn's usage) records it
   in `orch_tasks.settle_key`, and a settle whose key the task already
   carries writes nothing, so a retry after an error that followed its
@@ -296,9 +296,13 @@ the legacy `ironclaw_threads` thread records once (marker
   quit before its retries land, a store down throughout) is found by the
   tick (`sweep_lost_child_settles`): a running task whose child has been
   idle for 60 s with a turn ended since the task started, nothing owed,
-  retried or being drained, and no restart, usage-limit resume or quit's
+  retried or being drained, no turn end of it in flight
+  (`TurnEndsInFlight`: from its turn log row until its settle lands or is
+  handed to an owed row or a retry, so a replayed old turn end at boot is
+  never settled around), and no restart, usage-limit resume or quit's
   hold pending is settled from the child's last turn log row (8 per
-  tick). An owed settle paid after its task already ended adds its
+  tick), under the same key a live settle of that turn uses, so whichever
+  lands second writes nothing. An owed settle paid after its task already ended adds its
   turn's usage to the task (the terminal write did not carry it); a
   direct settle of an ended task adds none (that turn ran after the
   task's end). A drain that finds another drain running, the child
