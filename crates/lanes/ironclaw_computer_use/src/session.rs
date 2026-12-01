@@ -331,7 +331,7 @@ pub struct ComputerUse {
     /// Cursor files whose delete failed, retried by sweeps (fd-relative).
     cursor_leftovers: Arc<Leftovers>,
     /// Threads the person set to read-only (kept under the ZLO home).
-    read_only: ReadOnlyThreads,
+    read_only: Arc<ReadOnlyThreads>,
 }
 
 impl ComputerUse {
@@ -394,7 +394,7 @@ impl ComputerUse {
         source: EngineSource,
     ) -> Self {
         let live = Arc::new(Live::new(config.live_preview));
-        let read_only = ReadOnlyThreads::load(config.zlo_home.as_deref());
+        let read_only = Arc::new(ReadOnlyThreads::load(config.zlo_home.as_deref()));
         let capture = Arc::new(Capture::new(config.zlo_home.as_deref()));
         let cursor_dir = config.zlo_home.as_deref().and_then(|zlo_home| {
             PrivateDir::open(zlo_home, &CURSOR_DIR, current_uid())
@@ -665,14 +665,21 @@ impl ComputerUse {
         self.read_only.is_on(key)
     }
 
-    /// Turn `key`'s read-only mode on or off (kept across restarts). An
-    /// error is a sentence the person can read; nothing changed.
-    pub fn set_read_only(
+    /// Turn `key`'s read-only mode on or off (kept across restarts), on a
+    /// blocking thread (it takes a file lock and writes the file). An error
+    /// is a sentence the person can read; nothing changed.
+    pub async fn set_read_only(
         &self,
         key: &ComputerUseSession,
         on: bool,
     ) -> Result<SessionStatus, &'static str> {
-        self.read_only.set(key, on)?;
+        let (threads, owned) = (Arc::clone(&self.read_only), key.clone());
+        tokio::task::spawn_blocking(move || threads.set(&owned, on))
+            .await
+            .map_err(|error| {
+                tracing::debug!(%error, "computer-use read-only toggle did not finish");
+                "Could not save the read-only setting. Try again."
+            })??;
         Ok(self.status(key))
     }
 

@@ -10,14 +10,21 @@
 //! as read-only until the person changes a thread's setting, which writes a
 //! fresh file.
 //!
-//! Several backends may share one ZLO home: each answer looks at the file
-//! first (its length, time and identity) and reads it again once another
-//! backend changed it, and a change is made under an exclusive file lock.
+//! Several backends may share one ZLO home: an answer looks at the file
+//! (its length, time and identity) at most every [`RESTAT_EVERY`] and reads
+//! it again once another backend changed it, so another backend's toggle is
+//! followed within that time, and a change is made under an exclusive file
+//! lock. Answers are asked on async threads (an approval gate, a status), so
+//! that look is rate-limited instead of made per answer, and neither it, the
+//! read that may follow, nor a change ever holds the in-memory state's lock
+//! while it touches the disk. A file that is there but cannot even be looked
+//! at fails closed like an unreadable one.
 
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_product_contracts::computer_use::ComputerUseSession;
@@ -29,6 +36,9 @@ const VERSION: u32 = 1;
 /// Read-only threads kept at most; turning one more on is refused.
 pub(crate) const MAX_THREADS: usize = 4096;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// How often an answer looks at the file again (another backend's toggle is
+/// followed within this time). A backend's own change is seen at once.
+pub(crate) const RESTAT_EVERY: Duration = Duration::from_millis(250);
 
 /// Why a setting could not be changed, for the person.
 pub(crate) const FULL: &str =
@@ -57,7 +67,24 @@ struct State {
     unreadable: bool,
     /// The file as it was when `threads` was read from it: a change (another
     /// backend sharing this ZLO home wrote it) is read again.
-    seen: Option<Signature>,
+    seen: Seen,
+    /// When an answer last looked at the file.
+    looked: Option<Instant>,
+    /// Bumped on every update, so a read made outside the lock never
+    /// overwrites a newer one (a change this backend made meanwhile).
+    generation: u64,
+}
+
+/// The file as last looked at.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Seen {
+    /// Not there (nothing is read-only).
+    #[default]
+    Missing,
+    At(Signature),
+    /// There, but it could not be looked at: never equal to a later look,
+    /// and the state fails closed.
+    Unknown,
 }
 
 /// What tells one version of the file from the next: a write renames a new
@@ -71,19 +98,25 @@ struct Signature {
 }
 
 impl Signature {
-    /// The file at `path` now; `None` when it is missing or cannot be
-    /// looked at (reading it then decides).
-    fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::symlink_metadata(path).ok()?; // silent-ok: no signature; the read that follows reports why
-        Some(Self {
-            len: meta.len(),
-            modified: meta.modified().ok(), // silent-ok: platforms without mtime still compare length and identity
-            #[cfg(unix)]
-            inode: {
-                use std::os::unix::fs::MetadataExt;
-                (meta.dev(), meta.ino())
-            },
-        })
+    /// The file at `path` now: [`Seen::Missing`] when it (or its folder) is
+    /// not there, [`Seen::Unknown`] when it cannot be looked at.
+    fn of(path: &Path) -> Seen {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) => Seen::At(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(), // silent-ok: platforms without mtime still compare length and identity
+                #[cfg(unix)]
+                inode: {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.dev(), meta.ino())
+                },
+            }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Seen::Missing,
+            Err(error) => {
+                tracing::debug!(%error, "computer-use read-only file not looked at; failing closed");
+                Seen::Unknown
+            }
+        }
     }
 }
 
@@ -101,7 +134,9 @@ impl ReadOnlyThreads {
         let file = zlo_home.map(|home| crate::plugin::state_file_path(home, FILE));
         let mut state = State::default();
         if let (Some(home), Some(file)) = (zlo_home, &file) {
-            reload(&mut state, home, file);
+            let (seen, threads) = look(home, file);
+            apply(&mut state, seen, threads);
+            state.looked = Some(Instant::now());
         }
         Self {
             home: zlo_home.map(Path::to_path_buf),
@@ -110,16 +145,41 @@ impl ReadOnlyThreads {
         }
     }
 
+    fn lock_state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The state, read again first when the file changed since it was read
-    /// (a toggle another backend sharing this ZLO home made).
+    /// (a toggle another backend sharing this ZLO home made) — looked at no
+    /// more often than [`RESTAT_EVERY`], and never under the state's lock.
     fn state(&self) -> MutexGuard<'_, State> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let (Some(home), Some(file)) = (&self.home, &self.file)
-            && Signature::of(file) != state.seen
-        {
-            reload(&mut state, home, file);
+        let (Some(home), Some(file)) = (&self.home, &self.file) else {
+            return self.lock_state();
+        };
+        let (seen, generation) = {
+            let mut state = self.lock_state();
+            if state
+                .looked
+                .is_some_and(|looked| looked.elapsed() < RESTAT_EVERY)
+            {
+                return state;
+            }
+            state.looked = Some(Instant::now());
+            (state.seen.clone(), state.generation)
+        };
+        let now = Signature::of(file);
+        if now != seen || now == Seen::Unknown {
+            let (now, threads) = match now {
+                Seen::Unknown => (Seen::Unknown, Err(())),
+                _ => look(home, file),
+            };
+            let mut state = self.lock_state();
+            if state.generation == generation {
+                apply(&mut state, now, threads);
+            }
+            return state;
         }
-        state
+        self.lock_state()
     }
 
     pub(crate) fn is_on(&self, key: &ComputerUseSession) -> bool {
@@ -129,41 +189,69 @@ impl ReadOnlyThreads {
 
     /// Turn `key`'s read-only mode on or off, and write it down. Done under
     /// an exclusive lock on the plugin folder's `.read-only.lock`, with the
-    /// file read again inside it, so two backends sharing this ZLO home
-    /// never lose each other's change. On a failed write nothing changes.
+    /// file read again inside it, so two backends (or two toggles of this
+    /// one) never lose each other's change; the in-memory state's lock is
+    /// taken only to read what this backend knows and to record the result,
+    /// never across the file lock or the disk. Blocking: call it off the
+    /// async threads. On a failed write nothing changes.
     pub(crate) fn set(&self, key: &ComputerUseSession, on: bool) -> Result<(), &'static str> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let _lock = match &self.home {
-            Some(home) => Some(lock(home)?),
-            None => None,
+        let Some(home) = &self.home else {
+            // In memory only: no disk, so one short lock does it all.
+            let mut state = self.lock_state();
+            let mut threads = state.threads.clone();
+            toggle(&mut threads, key, on)?;
+            state.threads = threads;
+            state.generation += 1;
+            return Ok(());
         };
-        let mut threads = match self.home.as_deref().map(read) {
-            Some(Ok(threads)) => threads,
-            // Unreadable (or no home): build on what this backend knows.
-            Some(Err(())) | None => state.threads.clone(),
+        let _lock = lock(home)?;
+        let mut threads = match read(home) {
+            Ok(threads) => threads,
+            // Unreadable: build on what this backend knows.
+            Err(()) => self.lock_state().threads.clone(),
         };
-        if on {
-            if !threads.contains(key) && threads.len() >= MAX_THREADS {
-                return Err(FULL);
-            }
-            threads.insert(key.clone());
-        } else {
-            threads.remove(key);
-        }
-        if let Some(home) = &self.home {
-            write(home, &threads)?;
-        }
-        state.seen = self.file.as_deref().and_then(Signature::of);
-        state.threads = threads;
-        state.unreadable = false;
+        toggle(&mut threads, key, on)?;
+        write(home, &threads)?;
+        let seen = self.file.as_deref().map_or(Seen::Missing, Signature::of);
+        let mut state = self.lock_state();
+        apply(&mut state, seen, Ok(threads));
+        state.looked = Some(Instant::now());
         Ok(())
     }
 }
 
-/// Read the file into `state`, noting which version of it that was.
-fn reload(state: &mut State, home: &Path, file: &Path) {
+/// Turn `key` on or off in `threads`; `Err` when turning one more on would
+/// pass [`MAX_THREADS`].
+fn toggle(
+    threads: &mut HashSet<ComputerUseSession>,
+    key: &ComputerUseSession,
+    on: bool,
+) -> Result<(), &'static str> {
+    if on {
+        if !threads.contains(key) && threads.len() >= MAX_THREADS {
+            return Err(FULL);
+        }
+        threads.insert(key.clone());
+    } else {
+        threads.remove(key);
+    }
+    Ok(())
+}
+
+/// Look at the file and read it (no lock held): which version it was, and
+/// its threads (`Err`: there but not readable, or not even looked at).
+fn look(home: &Path, file: &Path) -> (Seen, Result<HashSet<ComputerUseSession>, ()>) {
     let seen = Signature::of(file);
-    match read(home) {
+    let threads = match seen {
+        Seen::Unknown => Err(()),
+        _ => read(home),
+    };
+    (seen, threads)
+}
+
+/// Record a read of the file in `state`; an unreadable one fails closed.
+fn apply(state: &mut State, seen: Seen, threads: Result<HashSet<ComputerUseSession>, ()>) {
+    match threads {
         Ok(threads) => {
             state.threads = threads;
             state.unreadable = false;
@@ -174,6 +262,7 @@ fn reload(state: &mut State, home: &Path, file: &Path) {
         }
     }
     state.seen = seen;
+    state.generation += 1;
 }
 
 /// The exclusive lock every backend sharing `home` takes around a change,
@@ -339,8 +428,9 @@ mod tests {
         assert!(ReadOnlyThreads::load(Some(home.path())).is_on(&key("alice", "a")));
     }
 
-    /// Two backends on one ZLO home: each sees the other's toggles at once,
-    /// and changes made one after the other keep each other.
+    /// Two backends on one ZLO home: each follows the other's toggles
+    /// within [`RESTAT_EVERY`] (its own at once), and changes made one after
+    /// the other keep each other.
     #[test]
     fn two_backends_on_one_home_see_each_others_toggles() {
         let home = private_home();
@@ -348,13 +438,39 @@ mod tests {
         let second = ReadOnlyThreads::load(Some(home.path()));
         assert!(!second.is_on(&key("alice", "a")));
         first.set(&key("alice", "a"), true).unwrap();
+        assert!(first.is_on(&key("alice", "a")), "its own toggle at once");
+        std::thread::sleep(RESTAT_EVERY);
         assert!(second.is_on(&key("alice", "a")), "a toggle the other made");
         second.set(&key("alice", "b"), true).unwrap();
+        std::thread::sleep(RESTAT_EVERY);
         assert!(first.is_on(&key("alice", "a")));
         assert!(first.is_on(&key("alice", "b")));
         first.set(&key("alice", "a"), false).unwrap();
+        std::thread::sleep(RESTAT_EVERY);
         assert!(!second.is_on(&key("alice", "a")), "turned off elsewhere");
         assert!(second.is_on(&key("alice", "b")), "the other change kept");
+    }
+
+    /// A file that is there but cannot even be looked at (its folder lost
+    /// its permissions) fails closed, never as "nothing is read-only".
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_looked_at_fails_closed() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = private_home();
+        // The plugin folder is there, the file not yet (nothing set).
+        let folder = home.path().join("plugins/computer-use");
+        std::fs::create_dir_all(&folder).unwrap();
+        for dir in [home.path().join("plugins"), folder.clone()] {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let threads = ReadOnlyThreads::load(Some(home.path()));
+        assert!(!threads.is_on(&key("bob", "b")));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::thread::sleep(RESTAT_EVERY);
+        let closed = threads.is_on(&key("bob", "b"));
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(closed, "fails closed");
     }
 
     #[test]

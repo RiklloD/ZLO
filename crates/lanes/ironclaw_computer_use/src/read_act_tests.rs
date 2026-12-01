@@ -98,10 +98,12 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
     assert!(completed(&run(&again, &alice, ACTING).await));
 
     // Both still running on one home (two backends): each follows the
-    // other's toggles without a restart.
+    // other's toggles without a restart, within the re-look interval.
+    tokio::time::sleep(crate::read_only::RESTAT_EVERY).await;
     assert!(!cu.read_only(&alice), "turned off by the other backend");
     assert!(completed(&run(cu, &alice, ACTING).await));
     control(cu, &bob, ComputerUseControlAction::ReadOnlyOn).await;
+    tokio::time::sleep(crate::read_only::RESTAT_EVERY).await;
     assert_eq!(
         run(&again, &bob, ACTING).await,
         ComputerUseOutcome::Refused(RefusalCode::ReadOnly),
@@ -241,6 +243,33 @@ async fn a_warmed_session_never_called_is_reaped_after_the_short_limit() {
     );
 }
 
+/// Warmed again before its limit ran out: the unused process is kept for a
+/// full limit from that second warm start, and no longer (the wait after it
+/// is the rest of the limit, not a whole new one).
+#[tokio::test]
+async fn a_rewarmed_session_is_reaped_one_limit_after_its_last_warm_start() {
+    let fake = fake(|config| {
+        config.idle_reap = Duration::from_secs(60);
+        config.warm_idle_reap = Duration::from_millis(1000);
+    });
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    let first = std::time::Instant::now();
+    cu.prewarm(&alice, Some(ACTING));
+    until_started(&fake.log, 1).await;
+    tokio::time::sleep_until((first + Duration::from_millis(800)).into()).await;
+    cu.prewarm(&alice, Some(ACTING));
+    tokio::time::sleep_until((first + Duration::from_millis(1500)).into()).await;
+    assert!(
+        cu.status(&alice).process_running,
+        "the second warm start keeps it past the first limit"
+    );
+    // Reaped one limit after the second start (~1.8 s); a whole new limit
+    // after the first look (~2.0 s) would still have it running here.
+    tokio::time::sleep_until((first + Duration::from_millis(1900)).into()).await;
+    assert!(!cu.status(&alice).process_running, "reaped on time");
+}
+
 /// No warm start for a call that would be refused: none attached, Stop,
 /// take over, an acting tool on a read-only thread, an unknown tool.
 #[tokio::test]
@@ -248,7 +277,7 @@ async fn a_warm_start_never_runs_for_a_refused_call_or_without_an_engine() {
     let fake = fake(|config| config.stop_hold = Duration::from_secs(60));
     let cu = &fake.computer_use;
     let (alice, bob, carol, dave) = (key("alice"), key("bob"), key("carol"), key("dave"));
-    cu.set_read_only(&alice, true).unwrap();
+    cu.set_read_only(&alice, true).await.unwrap();
     cu.prewarm(&alice, Some(ACTING));
     cu.prewarm(&alice, Some("format_disk"));
     cu.stop(&bob).await;

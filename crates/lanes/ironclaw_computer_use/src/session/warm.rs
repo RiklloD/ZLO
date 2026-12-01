@@ -98,11 +98,12 @@ async fn start(session: Arc<Session>, config: crate::config::ComputerUseConfig) 
 /// next opening (`idle_for`'s short limit).
 async fn end_if_never_called(session: Arc<Session>, limit: std::time::Duration) {
     let mut stop = session.stop.subscribe();
+    let mut wait = limit;
     loop {
         tokio::select! {
             biased;
             _ = stop.changed() => return,
-            () = tokio::time::sleep(limit) => {}
+            () = tokio::time::sleep(wait) => {}
         }
         let (called, since) = {
             let flags = session.flags();
@@ -112,8 +113,11 @@ async fn end_if_never_called(session: Arc<Session>, limit: std::time::Duration) 
         if called {
             return;
         }
-        // Warmed again meanwhile: wait out the rest of its limit.
-        if since.is_some_and(|since| since < limit) {
+        // Warmed again meanwhile: wait out only the rest of its limit.
+        if let Some(rest) = since.and_then(|since| limit.checked_sub(since))
+            && !rest.is_zero()
+        {
+            wait = rest;
             continue;
         }
         // A call holding the process now uses it.

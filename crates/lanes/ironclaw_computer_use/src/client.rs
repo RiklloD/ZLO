@@ -181,7 +181,7 @@ impl ComputerUseSessions for ComputerUse {
             // the thread's, and outlives engine switches.
             ComputerUseControlAction::ReadOnlyOn | ComputerUseControlAction::ReadOnlyOff => {
                 let on = action == ComputerUseControlAction::ReadOnlyOn;
-                match self.set_read_only(session, on) {
+                match self.set_read_only(session, on).await {
                     Ok(status) => status,
                     Err(error) => {
                         return json!({
