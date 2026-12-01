@@ -76,6 +76,7 @@ fn sample_record(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: ts(1_704_067_000),
+        computer_use_reads: Vec::new(),
     }
 }
 
@@ -4961,25 +4962,10 @@ async fn timezone_aware_firing_harness() {
     let repo = Arc::new(InMemoryTriggerRepository::default());
     let trigger_id = TriggerId::parse("01HZZZZZZZZZZZZZZZZZZZZZZZ").expect("ulid");
     let record = TriggerRecord {
-        trigger_id,
-        tenant_id: tenant("tenant-tz"),
-        creator_user_id: user("user-a"),
-        agent_id: Some(AgentId::new("agent-a").expect("valid agent")),
-        project_id: Some(ProjectId::new("project-a").expect("valid project")),
         name: "daily 9am eastern".to_string(),
-        source: TriggerSourceKind::Schedule,
         schedule: schedule.clone(),
         prompt: "run daily summary".to_string(),
-        execution_spec: None,
-        delivery_target: None,
-        state: TriggerState::Scheduled,
-        next_run_at: computed_seed,
-        last_run_at: None,
-        last_fired_slot: None,
-        last_status: None,
-        active_fire_slot: None,
-        active_run_ref: None,
-        created_at: ts(1_704_067_000),
+        ..sample_record(trigger_id, tenant("tenant-tz"), computed_seed)
     };
     repo.upsert_trigger(record.clone()).await.expect("insert");
 

@@ -49,6 +49,7 @@ pub const WEBUI_V2_ROUTE_RUN_AUTOMATION: &str = "webui.v2.run_automation";
 pub const WEBUI_V2_ROUTE_PAUSE_AUTOMATION: &str = "webui.v2.pause_automation";
 pub const WEBUI_V2_ROUTE_RESUME_AUTOMATION: &str = "webui.v2.resume_automation";
 pub const WEBUI_V2_ROUTE_RENAME_AUTOMATION: &str = "webui.v2.rename_automation";
+pub const WEBUI_V2_ROUTE_AUTOMATION_SCREEN_READS: &str = "webui.v2.automation_screen_reads";
 pub const WEBUI_V2_ROUTE_DELETE_AUTOMATION: &str = "webui.v2.delete_automation";
 pub const WEBUI_V2_ROUTE_SUGGESTIONS_LIST: &str = "webui.v2.suggestions.list";
 pub const WEBUI_V2_ROUTE_SUGGESTIONS_GENERATE: &str = "webui.v2.suggestions.generate";
@@ -393,6 +394,9 @@ pub const WEBUI_V2_PATTERN_RESUME_AUTOMATION: &str =
 // Intentional dual-method resource path: POST renames an automation and DELETE
 // removes it. Keep the route ids separate so host policy/audit stays action-specific.
 pub const WEBUI_V2_PATTERN_AUTOMATION_DETAIL: &str = "/api/webchat/v2/automations/{automation_id}";
+/// The person's "Allow reading the screen" switch for one trigger automation.
+pub const WEBUI_V2_PATTERN_AUTOMATION_SCREEN_READS: &str =
+    "/api/webchat/v2/automations/{automation_id}/screen-reads";
 pub const WEBUI_V2_PATTERN_SUGGESTIONS_LIST: &str = "/api/webchat/v2/suggestions";
 pub const WEBUI_V2_PATTERN_SUGGESTIONS_GENERATE: &str = "/api/webchat/v2/suggestions/generate";
 pub const WEBUI_V2_PATTERN_SUGGESTION_DETAIL: &str = "/api/webchat/v2/suggestions/{suggestion_id}";
@@ -854,6 +858,7 @@ pub fn webui_v2_routes_with_artifact_flags(
         run_automation_descriptor(),
         resume_automation_descriptor(),
         rename_automation_descriptor(),
+        automation_screen_reads_descriptor(),
         delete_automation_descriptor(),
         suggestions_list_descriptor(),
         suggestions_generate_descriptor(),
@@ -1504,6 +1509,15 @@ fn rename_automation_descriptor() -> IngressRouteDescriptor {
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_AUTOMATION_DETAIL,
         4,
+    )
+}
+
+fn automation_screen_reads_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_AUTOMATION_SCREEN_READS,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_AUTOMATION_SCREEN_READS,
+        1,
     )
 }
 

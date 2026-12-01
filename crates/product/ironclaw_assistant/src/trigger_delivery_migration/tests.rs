@@ -53,6 +53,7 @@ fn record_with_target(target: Option<&str>) -> TriggerRecord {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     }
 }
 

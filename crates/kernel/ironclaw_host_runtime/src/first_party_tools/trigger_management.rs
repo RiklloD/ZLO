@@ -668,6 +668,7 @@ async fn create_trigger(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: now,
+        computer_use_reads: Vec::new(),
     };
     record.validate().map_err(trigger_record_error)?;
     repository

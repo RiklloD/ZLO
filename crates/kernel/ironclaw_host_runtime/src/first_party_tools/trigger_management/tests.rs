@@ -605,6 +605,7 @@ fn test_record(active_fire_slot: Option<DateTime<Utc>>) -> TriggerRecord {
         active_fire_slot,
         active_run_ref: active_fire_slot.map(|_| ironclaw_turns::TurnRunId::new()),
         created_at: now,
+        computer_use_reads: Vec::new(),
     }
 }
 
@@ -1214,22 +1215,10 @@ async fn caller_scoped_trigger_fixture()
         agent_id: scope.agent_id.clone(),
         project_id: scope.project_id.clone(),
         name: "manual-run-target".to_string(),
-        source: TriggerSourceKind::Schedule,
-        schedule: TriggerSchedule::Cron {
-            expression: "0 9 * * *".to_string(),
-            timezone: "UTC".to_string(),
-        },
         prompt: "run the routine".to_string(),
-        execution_spec: None,
-        delivery_target: None,
-        state: TriggerState::Scheduled,
         next_run_at: now + chrono::Duration::hours(8),
-        last_run_at: None,
-        last_fired_slot: None,
-        last_status: None,
-        active_fire_slot: None,
-        active_run_ref: None,
         created_at: now,
+        ..test_record(None)
     };
     let repository = Arc::new(InMemoryTriggerRepository::default());
     repository

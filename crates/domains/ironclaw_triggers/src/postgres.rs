@@ -27,7 +27,8 @@ const TRIGGER_COLUMNS: &str = "\
     trigger_id, tenant_id, creator_user_id, agent_id, project_id, \
     name, source, schedule_expression, schedule_timezone, schedule_kind, prompt, \
     state, next_run_at, last_run_at, last_fired_slot, last_status, \
-    active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json";
+    active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json, \
+    computer_use_reads_json";
 const RENAME_SCOPED_TRIGGER_SQL: &str = "\
     UPDATE trigger_records
        SET name = $6
@@ -39,7 +40,8 @@ const RENAME_SCOPED_TRIGGER_SQL: &str = "\
      RETURNING trigger_id, tenant_id, creator_user_id, agent_id, project_id,
        name, source, schedule_expression, schedule_timezone, schedule_kind, prompt,
        state, next_run_at, last_run_at, last_fired_slot, last_status,
-       active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json";
+       active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json, \
+    computer_use_reads_json";
 const TRIGGER_RUN_COLUMNS: &str = "\
     tenant_id, trigger_id, fire_slot, source, run_id, thread_id, status, submitted_at, completed_at";
 const TRIGGER_MIGRATION_ADVISORY_LOCK: i64 = 717_263_529;
@@ -119,6 +121,7 @@ impl TriggerRepository for PostgresTriggerRepository {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| invalid_record("execution_spec_json", error.to_string()))?;
+        let computer_use_reads_json: Option<String> = None; // only the person's setter writes reads
 
         let sql = r#"
                 INSERT INTO trigger_records (
@@ -126,14 +129,21 @@ impl TriggerRepository for PostgresTriggerRepository {
                     name, source, schedule_expression, schedule_timezone, schedule_kind, prompt,
                     state, next_run_at, last_run_at, last_fired_slot, last_status,
                     active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target,
-                    execution_spec_json
+                    execution_spec_json, computer_use_reads_json
                 ) VALUES (
                     $1, $2, $3, $4, $5,
                     $6, $7, $8, $9, $10,
                     $11, $12, $13, $14, $15,
-                    $16, $17, $18, $19, $20, $21, $22
+                    $16, $17, $18, $19, $20, $21, $22, $23
                 )
                 ON CONFLICT (tenant_id, trigger_id) DO UPDATE SET
+                    computer_use_reads_json = CASE
+                        WHEN trigger_records.prompt = EXCLUDED.prompt
+                         AND trigger_records.schedule_expression = EXCLUDED.schedule_expression
+                         AND trigger_records.schedule_timezone = EXCLUDED.schedule_timezone
+                         AND trigger_records.schedule_kind = EXCLUDED.schedule_kind
+                         AND trigger_records.schedule_at IS NOT DISTINCT FROM EXCLUDED.schedule_at AND trigger_records.delivery_target IS NOT DISTINCT FROM EXCLUDED.delivery_target AND trigger_records.execution_spec_json IS NOT DISTINCT FROM EXCLUDED.execution_spec_json
+                        THEN trigger_records.computer_use_reads_json ELSE NULL END,
                     creator_user_id = EXCLUDED.creator_user_id,
                     agent_id = EXCLUDED.agent_id,
                     project_id = EXCLUDED.project_id,
@@ -180,6 +190,7 @@ impl TriggerRepository for PostgresTriggerRepository {
                 &schedule_at,
                 &delivery_target,
                 &execution_spec_json,
+                &computer_use_reads_json,
             ],
         )
         .await
@@ -204,7 +215,7 @@ impl TriggerRepository for PostgresTriggerRepository {
             &client,
             &format!(
                 "UPDATE {TRIGGER_TABLE}
-                 SET prompt = $1, delivery_target = NULL
+                 SET prompt = $1, delivery_target = NULL, computer_use_reads_json = NULL
                  WHERE tenant_id = $2
                    AND trigger_id = $3
                    AND prompt = $4
@@ -431,6 +442,39 @@ impl TriggerRepository for PostgresTriggerRepository {
             .await
             .map_err(|error| backend_error("commit scoped trigger state update", error))?;
         Ok(record)
+    }
+
+    async fn set_scoped_trigger_computer_use_reads(
+        &self,
+        scope: crate::TriggerOwnerScope,
+        trigger_id: TriggerId,
+        reads: Vec<ironclaw_host_api::ids::CapabilityId>,
+    ) -> Result<Option<TriggerRecord>, TriggerError> {
+        crate::computer_use_reads::validate_reads(&reads)?;
+        let reads_json = crate::computer_use_reads::encode_reads_column(&reads)?;
+        let client = self.connect().await?;
+        let row = client
+            .query_opt(
+                &format!(
+                    "UPDATE {TRIGGER_TABLE} SET computer_use_reads_json = $6
+                     WHERE tenant_id = $1 AND creator_user_id = $2
+                       AND agent_id IS NOT DISTINCT FROM $3
+                       AND project_id IS NOT DISTINCT FROM $4
+                       AND trigger_id = $5
+                     RETURNING {TRIGGER_COLUMNS}"
+                ),
+                &[
+                    &scope.tenant_id.as_str(),
+                    &scope.creator_user_id.as_str(),
+                    &scope.agent_id.as_ref().map(AgentId::as_str),
+                    &scope.project_id.as_ref().map(ProjectId::as_str),
+                    &trigger_id.to_string(),
+                    &reads_json,
+                ],
+            )
+            .await
+            .map_err(|error| backend_error("set scoped trigger screen reads", error))?;
+        row.as_ref().map(row_to_record).transpose()
     }
 
     async fn rename_scoped_trigger(
@@ -1616,6 +1660,10 @@ fn row_to_record(row: &Row) -> Result<TriggerRecord, TriggerError> {
                 .map_err(|error| invalid_record("execution_spec_json", error.to_string()))
         })
         .transpose()?;
+    let computer_use_reads = crate::computer_use_reads::decode_reads_column(optional_text(
+        row,
+        "computer_use_reads_json",
+    )?)?;
 
     let record = TriggerRecord {
         trigger_id,
@@ -1637,6 +1685,7 @@ fn row_to_record(row: &Row) -> Result<TriggerRecord, TriggerError> {
         active_fire_slot,
         active_run_ref,
         created_at: parse_timestamp(&required_text(row, "created_at")?, "created_at")?,
+        computer_use_reads,
     };
     record.validate()?;
     Ok(record)
@@ -1701,102 +1750,4 @@ async fn cached_execute(
     client.execute(&statement, params).await
 }
 
-const POSTGRES_TRIGGER_SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS trigger_records (
-    trigger_id TEXT NOT NULL,
-    tenant_id TEXT NOT NULL,
-    creator_user_id TEXT NOT NULL,
-    agent_id TEXT,
-    project_id TEXT,
-    name TEXT NOT NULL,
-    source TEXT NOT NULL,
-    schedule_expression TEXT NOT NULL,
-    schedule_timezone TEXT NOT NULL DEFAULT 'UTC',
-    schedule_kind TEXT NOT NULL DEFAULT 'cron',
-    prompt TEXT NOT NULL,
-    state TEXT NOT NULL,
-    next_run_at TEXT NOT NULL,
-    last_run_at TEXT,
-    last_fired_slot TEXT,
-    last_status TEXT,
-    active_fire_slot TEXT,
-    active_run_ref TEXT,
-    created_at TEXT NOT NULL,
-    schedule_at TEXT,
-    delivery_target TEXT,
-    execution_spec_json TEXT,
-    PRIMARY KEY (tenant_id, trigger_id)
-);
-
-ALTER TABLE trigger_records ADD COLUMN IF NOT EXISTS schedule_timezone TEXT NOT NULL DEFAULT 'UTC';
-ALTER TABLE trigger_records ADD COLUMN IF NOT EXISTS schedule_kind TEXT NOT NULL DEFAULT 'cron';
-ALTER TABLE trigger_records ADD COLUMN IF NOT EXISTS schedule_at TEXT;
-ALTER TABLE trigger_records ADD COLUMN IF NOT EXISTS delivery_target TEXT;
-ALTER TABLE trigger_records ADD COLUMN IF NOT EXISTS execution_spec_json TEXT;
--- Completion is derived from the schedule (Once / exhausted cron); the legacy
--- completion_policy column is no longer written and is dropped so inserts that
--- omit it do not violate its NOT NULL constraint on pre-rework tables.
--- completion_policy was only ever an interim (branch-only) column — it never
--- shipped, so this is dev-database cleanup, not a production migration.
-ALTER TABLE trigger_records DROP COLUMN IF EXISTS completion_policy;
-
-CREATE INDEX IF NOT EXISTS trigger_records_state_next_run_at_idx
-    ON trigger_records (state, next_run_at, tenant_id, trigger_id);
-
-CREATE INDEX IF NOT EXISTS trigger_records_tenant_created_at_idx
-    ON trigger_records (tenant_id, created_at, trigger_id);
-
-CREATE INDEX IF NOT EXISTS trigger_records_scoped_list_idx
-    ON trigger_records (tenant_id, creator_user_id, agent_id, project_id, created_at, trigger_id);
-
-CREATE INDEX IF NOT EXISTS trigger_records_active_fire_slot_idx
-    ON trigger_records (active_fire_slot, tenant_id, trigger_id)
-    WHERE active_fire_slot IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS trigger_run_history (
-    tenant_id TEXT NOT NULL,
-    trigger_id TEXT NOT NULL,
-    fire_slot TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT 'schedule',
-    run_id TEXT,
-    thread_id TEXT NOT NULL,
-    status TEXT NOT NULL,
-    submitted_at TEXT NOT NULL,
-    completed_at TEXT,
-    PRIMARY KEY (tenant_id, trigger_id, fire_slot, source)
-);
-
-ALTER TABLE trigger_run_history ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'schedule';
-
-DO $migration$
-DECLARE
-    legacy_primary_key_name TEXT;
-BEGIN
-    SELECT constraint_row.conname
-      INTO legacy_primary_key_name
-      FROM pg_constraint constraint_row
-     WHERE constraint_row.conrelid = 'trigger_run_history'::regclass
-       AND constraint_row.contype = 'p'
-       AND pg_get_constraintdef(constraint_row.oid) NOT LIKE '%source%';
-    IF legacy_primary_key_name IS NOT NULL THEN
-        EXECUTE format(
-            'ALTER TABLE trigger_run_history DROP CONSTRAINT %I',
-            legacy_primary_key_name
-        );
-        ALTER TABLE trigger_run_history
-            ADD PRIMARY KEY (tenant_id, trigger_id, fire_slot, source);
-    END IF;
-END
-$migration$;
-
-CREATE INDEX IF NOT EXISTS trigger_run_history_trigger_fire_slot_idx
-    ON trigger_run_history (tenant_id, trigger_id, fire_slot DESC);
-
--- Index supporting find_trigger_run_by_thread_id.
--- thread_id is nullable; WHERE tenant_id = $1 AND thread_id = $2
--- naturally skips NULL rows so no partial-index condition is needed.
-CREATE INDEX IF NOT EXISTS trigger_run_history_tenant_thread_id_idx
-    ON trigger_run_history (tenant_id, thread_id);
-
-ALTER TABLE trigger_run_history ALTER COLUMN thread_id DROP NOT NULL;
-"#;
+const POSTGRES_TRIGGER_SCHEMA: &str = include_str!("postgres_schema.sql");

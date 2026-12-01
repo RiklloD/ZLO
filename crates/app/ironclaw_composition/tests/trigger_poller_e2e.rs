@@ -977,6 +977,7 @@ async fn seed_due_delivery_trigger(
             active_fire_slot: None,
             active_run_ref: None,
             created_at: Utc::now(),
+            computer_use_reads: Vec::new(),
         })
         .await
         .expect("seed due delivery trigger");
@@ -1290,6 +1291,7 @@ async fn trigger_poller_drives_trusted_ingress_for_due_scheduled_trigger() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
 
     repo.upsert_trigger(record.clone())
@@ -1463,6 +1465,7 @@ async fn stored_delivery_target_trigger_is_migrated_to_prompt_async() {
             active_fire_slot: None,
             active_run_ref: None,
             created_at: Utc::now(),
+            computer_use_reads: Vec::new(),
         })
         .await
         .expect("seed a stored-target-era routine");
@@ -1909,6 +1912,7 @@ async fn product_run_now_uses_manual_fire_path_and_reaches_delivery_settlement()
             active_fire_slot: None,
             active_run_ref: None,
             created_at: Utc::now(),
+            computer_use_reads: Vec::new(),
         })
         .await
         .expect("seed future automation");
@@ -2266,6 +2270,7 @@ async fn trigger_poller_does_not_fire_trigger_with_future_next_run_at() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
 
     repo.upsert_trigger(record.clone())
@@ -2373,6 +2378,7 @@ async fn trigger_poller_does_not_submit_turn_for_unpaired_actor() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
 
     repo.upsert_trigger(record.clone())
@@ -2498,6 +2504,7 @@ async fn trigger_poller_fires_recurring_trigger_and_leaves_it_scheduled() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
 
     repo.upsert_trigger(record.clone())

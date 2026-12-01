@@ -462,6 +462,7 @@ mod tests {
             active_fire_slot,
             active_run_ref,
             created_at: now,
+            computer_use_reads: Vec::new(),
         }
     }
 

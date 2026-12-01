@@ -9,6 +9,7 @@ use crate::{
     RebornAutomationState, TriggerRunThreadScope,
 };
 use ironclaw_host_api::{Timestamp, ids::ThreadId};
+use ironclaw_orchestrator::schedule_reads::DeclaredReadCheck;
 use ironclaw_product_contracts::surface::{
     ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
 };
@@ -19,6 +20,8 @@ use ironclaw_triggers::{
     TriggerRunHistoryStatus, TriggerRunRecord, TriggerRunStatus, TriggerSchedule,
     TriggerSourceKind, TriggerState, active_holds_for_records,
 };
+
+mod screen_reads;
 
 const AUTOMATION_BACKEND_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -49,6 +52,10 @@ pub struct RebornAutomationProductService {
     /// scheduling is off. Defaults to `true`; production wiring sets the real
     /// value from runtime readiness.
     scheduler_enabled: bool,
+    /// The computer-use catalog "Allow reading the screen" declares from:
+    /// the attached engine's reading tools ([`screen_reads::NoComputerUse`]
+    /// until composition sets it).
+    screen_reads: Arc<dyn DeclaredReadCheck>,
 }
 
 impl std::fmt::Debug for RebornAutomationProductService {
@@ -73,7 +80,15 @@ impl RebornAutomationProductService {
             manual_fire_runner: Arc::new(ironclaw_triggers::MissingTriggerManualFireRunner),
             backend_timeout: AUTOMATION_BACKEND_TIMEOUT,
             scheduler_enabled: true,
+            screen_reads: Arc::new(screen_reads::NoComputerUse),
         }
+    }
+
+    /// Check "Allow reading the screen" against `check` (the attached
+    /// engine's catalog). Wired by composition.
+    pub fn with_screen_reads(mut self, check: Arc<dyn DeclaredReadCheck>) -> Self {
+        self.screen_reads = check;
+        self
     }
 
     /// Set whether the background trigger poller (scheduler) is running. Wired
@@ -343,6 +358,38 @@ impl AutomationProductService for RebornAutomationProductService {
         })
     }
 
+    async fn set_automation_screen_reads(
+        &self,
+        caller: ProductAgentBoundCaller,
+        automation_id: String,
+        enabled: bool,
+    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
+        let trigger_id = parse_trigger_id(&automation_id)?;
+        let reads = if enabled {
+            screen_reads::reads_to_declare(&*self.screen_reads)?
+        } else {
+            Vec::new()
+        };
+        let record = tokio::time::timeout(
+            self.backend_timeout,
+            self.trigger_repository
+                .set_scoped_trigger_computer_use_reads(
+                    screen_reads::owner_scope(&caller),
+                    trigger_id,
+                    reads,
+                ),
+        )
+        .await
+        .map_err(|_| backend_timeout_error())?
+        .map_err(map_trigger_error)?;
+
+        Ok(RebornAutomationMutationResponse {
+            updated: record.is_some(),
+            automation: record.map(|record| automation_info_from_record(record, &[], None)),
+            run_result: None,
+        })
+    }
+
     async fn delete_automation(
         &self,
         caller: ProductAgentBoundCaller,
@@ -510,6 +557,11 @@ fn automation_info_from_record(
         is_active,
         created_at: Some(record.created_at),
         active_hold,
+        computer_use_reads: record
+            .computer_use_reads
+            .iter()
+            .map(|id| id.as_str().to_string())
+            .collect(),
     }
 }
 

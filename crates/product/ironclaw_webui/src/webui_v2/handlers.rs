@@ -2088,6 +2088,37 @@ pub async fn rename_automation(
     Ok(Json(response))
 }
 
+/// Body of [`automation_screen_reads`]: the switch's new position.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationScreenReadsBody {
+    pub enabled: bool,
+}
+
+/// `POST /api/webchat/v2/automations/:automation_id/screen-reads` — the
+/// person's "Allow reading the screen (computer use)" switch: on declares
+/// the attached engine's reading tools for the trigger's runs, off clears
+/// them (`409` field `computer_use_reads` while no engine with reading
+/// tools is attached).
+pub async fn automation_screen_reads(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path(automation_id): Path<String>,
+    Json(body): Json<AutomationScreenReadsBody>,
+) -> Result<Json<RebornAutomationMutationResponse>, WebUiV2HttpError> {
+    let response = invoke_product_command(
+        state.services(),
+        caller,
+        ironclaw_product_contracts::product_wire::AUTOMATION_SCREEN_READS_COMMAND,
+        ironclaw_product_contracts::product_wire::RebornAutomationScreenReadsRequest {
+            automation_id,
+            enabled: body.enabled,
+        },
+    )
+    .await?;
+    Ok(Json(response))
+}
+
 /// `DELETE /api/webchat/v2/automations/:automation_id`
 pub async fn delete_automation(
     State(state): State<WebUiV2State>,

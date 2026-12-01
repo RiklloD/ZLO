@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use ironclaw_assistant::{CREATE_THREAD_COMMAND, SUBMIT_TURN_COMMAND};
+use ironclaw_assistant::{AUTOMATION_RESUME_COMMAND, CREATE_THREAD_COMMAND, SUBMIT_TURN_COMMAND};
 use ironclaw_composition::{
     RebornRuntime, RebornRuntimeIdentity, RebornRuntimeInput, TriggerPollerSettings,
     build_reborn_runtime, standalone_runtime_policy,
@@ -49,6 +49,7 @@ use ironclaw_product_contracts::operator_secrets::{
 };
 use ironclaw_product_contracts::orchestration::ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND;
 use ironclaw_product_contracts::product_wire::{
+    AUTOMATION_SCREEN_READS_COMMAND, RebornAutomationRequest, RebornAutomationScreenReadsRequest,
     RebornSubmitTurnResponse, RebornSuggestionGenerationStatus,
 };
 use ironclaw_product_contracts::profiles::{
@@ -592,6 +593,7 @@ async fn fire_trigger(
             active_fire_slot: None,
             active_run_ref: None,
             created_at: Utc::now(),
+            computer_use_reads: Vec::new(),
         },
     )
     .await
@@ -1206,8 +1208,9 @@ async fn an_engine_installed_while_running_reaches_the_next_run() -> HarnessResu
 /// for one that reads the screen gets `builtin.trigger_create`'s refusal
 /// (the production capability path), which tells the model to ask the person
 /// to turn on "Allow reading the screen", and nothing is stored. A trigger
-/// whose stored policy declares a reading tool (no product path writes one
-/// today; the record is written past the tool) fires through the poller on
+/// whose stored execution spec declares a reading tool (a record written past
+/// the tool; the person's own path is the screen-reads switch, below) fires
+/// through the poller on
 /// the production `scheduled_trigger` path and is offered exactly that
 /// tool, never the acting one, though auto-approve is on.
 #[tokio::test(flavor = "multi_thread")]
@@ -1289,6 +1292,130 @@ async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> H
     assert!(
         !tools.contains("computer_use_click"),
         "an acting tool never runs unattended; got {tools:?}"
+    );
+    Ok(())
+}
+
+/// The person turns on "Allow reading the screen" for a trigger on the
+/// product surface (the Automations page's route): it declares the attached
+/// engine's reading tools, never an acting one. The trigger, resumed, fires
+/// through the poller on the production `scheduled_trigger` path and is
+/// offered exactly those reads — never the acting tool, though auto-approve is
+/// on. The poller's own writes keep the declaration; the person turning the
+/// switch off clears it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trigger_the_person_lets_read_the_screen_reads_but_never_acts() -> HarnessResult<()> {
+    let fixture = Fixture::new([RebornScriptedReply::text("Nothing new.")]).await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    let due = Utc::now() - chrono::Duration::seconds(120);
+    let trigger_id = TriggerId::new();
+    fire_trigger_record(
+        &fixture,
+        &runtime,
+        TriggerRecord {
+            trigger_id,
+            tenant_id: fixture.tenant_id.clone(),
+            creator_user_id: fixture.user_id.clone(),
+            agent_id: Some(fixture.agent_id.clone()),
+            project_id: None,
+            name: "screen-reader".to_string(),
+            source: TriggerSourceKind::Schedule,
+            schedule: TriggerSchedule::once(due, "UTC")?,
+            prompt: "Check for anything new.".to_string(),
+            execution_spec: None,
+            delivery_target: None,
+            // Paused until the person has decided, so the poller cannot fire first.
+            state: TriggerState::Paused,
+            next_run_at: due,
+            last_run_at: None,
+            last_fired_slot: None,
+            last_status: None,
+            active_fire_slot: None,
+            active_run_ref: None,
+            created_at: Utc::now(),
+            computer_use_reads: Vec::new(),
+        },
+    )
+    .await?;
+    let surface = fixture.surface(&runtime)?;
+    let switch = |enabled: bool| {
+        let surface = surface.clone();
+        async move {
+            AUTOMATION_SCREEN_READS_COMMAND
+                .invoke_on(
+                    &surface,
+                    RebornAutomationScreenReadsRequest {
+                        automation_id: trigger_id.to_string(),
+                        enabled,
+                    },
+                    ironclaw_host_api::ids::ActivityId::new(),
+                )
+                .await
+                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                    format!("screen reads switch failed: {error:?}").into()
+                })
+        }
+    };
+    let on = switch(true).await?;
+    let declared = on
+        .automation
+        .as_ref()
+        .map(|automation| automation.computer_use_reads.clone())
+        .unwrap_or_default();
+    AUTOMATION_RESUME_COMMAND
+        .invoke_on(
+            &surface,
+            RebornAutomationRequest {
+                automation_id: trigger_id.to_string(),
+            },
+            ironclaw_host_api::ids::ActivityId::new(),
+        )
+        .await
+        .map_err(|error| format!("resume failed: {error:?}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while fixture.scripted_llm.captured_tool_definitions().is_empty() {
+        if std::time::Instant::now() > deadline {
+            return Err("the trigger never fired".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tools = fixture.tools_at(0)?;
+    let after_fire = runtime
+        .trigger_repository()
+        .get_trigger(fixture.tenant_id.clone(), trigger_id)
+        .await?
+        .ok_or("the trigger is still stored")?;
+    let off = switch(false).await?;
+    runtime.shutdown().await?;
+
+    assert!(on.updated, "the owner's switch reaches the trigger: {on:?}");
+    assert!(
+        declared.contains(&"computer_use.itest-engine.list_windows".to_string())
+            && !declared.iter().any(|id| id.ends_with(".click")),
+        "on declares the attached engine's reading tools only: {declared:?}"
+    );
+    assert!(
+        tools.contains("computer_use_list_windows"),
+        "the declared read is offered to the fire; got {tools:?}"
+    );
+    assert!(
+        !tools.contains("computer_use_click"),
+        "an acting tool never runs unattended; got {tools:?}"
+    );
+    assert_eq!(
+        after_fire
+            .computer_use_reads
+            .iter()
+            .map(|id| id.as_str().to_string())
+            .collect::<Vec<_>>(),
+        declared,
+        "the poller's writes keep the person's declaration"
+    );
+    assert!(
+        off.automation
+            .is_some_and(|automation| automation.computer_use_reads.is_empty()),
+        "off clears it"
     );
     Ok(())
 }

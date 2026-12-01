@@ -722,6 +722,7 @@ mod tests {
             active_fire_slot: None,
             active_run_ref: None,
             created_at: input.fire_slot,
+            computer_use_reads: Vec::new(),
         }
     }
 
@@ -1692,25 +1693,16 @@ mod tests {
             )
             .await;
         repo.upsert_trigger(TriggerRecord {
-            trigger_id,
-            tenant_id: tenant_id.clone(),
-            creator_user_id: creator_user_id.clone(),
-            agent_id: Some(agent_id.clone()),
-            project_id: Some(project_id.clone()),
             name: "worker e2e".to_string(),
-            source: TriggerSourceKind::Schedule,
-            schedule: TriggerSchedule::cron("0 8 * * *").expect("valid cron"),
-            prompt: prompt.to_string(),
-            execution_spec: None,
-            delivery_target: None,
-            state: TriggerState::Scheduled,
-            next_run_at: fire_slot,
-            last_run_at: None,
-            last_fired_slot: None,
-            last_status: None,
-            active_fire_slot: None,
-            active_run_ref: None,
-            created_at: fire_slot,
+            ..test_trigger_record(TestTriggerRecordInput {
+                trigger_id,
+                tenant_id: tenant_id.clone(),
+                creator_user_id: creator_user_id.clone(),
+                agent_id: Some(agent_id.clone()),
+                project_id: Some(project_id.clone()),
+                prompt: prompt.to_string(),
+                fire_slot,
+            })
         })
         .await
         .expect("trigger record stored");
@@ -1974,25 +1966,16 @@ mod tests {
             )
             .await;
         repo.upsert_trigger(TriggerRecord {
-            trigger_id,
-            tenant_id: tenant_id.clone(),
-            creator_user_id: creator_user_id.clone(),
-            agent_id: Some(agent_id.clone()),
-            project_id: Some(project_id.clone()),
             name: "owner scope e2e".to_string(),
-            source: TriggerSourceKind::Schedule,
-            schedule: TriggerSchedule::cron("0 8 * * *").expect("valid cron"),
-            prompt: prompt.to_string(),
-            execution_spec: None,
-            delivery_target: None,
-            state: TriggerState::Scheduled,
-            next_run_at: fire_slot,
-            last_run_at: None,
-            last_fired_slot: None,
-            last_status: None,
-            active_fire_slot: None,
-            active_run_ref: None,
-            created_at: fire_slot,
+            ..test_trigger_record(TestTriggerRecordInput {
+                trigger_id,
+                tenant_id: tenant_id.clone(),
+                creator_user_id: creator_user_id.clone(),
+                agent_id: Some(agent_id.clone()),
+                project_id: Some(project_id.clone()),
+                prompt: prompt.to_string(),
+                fire_slot,
+            })
         })
         .await
         .expect("trigger record stored");

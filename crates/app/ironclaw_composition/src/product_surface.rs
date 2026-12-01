@@ -261,7 +261,12 @@ pub(crate) fn build_product_surface_with_channel_connection(
     api = api.with_automation_product_service(Arc::new(
         RebornAutomationProductService::new(backing.repository, active_run_lookup)
             .with_manual_fire_runner(Arc::clone(&runtime.trigger_manual_fire_runner))
-            .with_scheduler_enabled(runtime.readiness.workers.trigger_poller),
+            .with_scheduler_enabled(runtime.readiness.workers.trigger_poller)
+            .with_screen_reads(Arc::new(
+                ironclaw_assistant::computer_use::unattended::ComputerUseReadCheck::new(
+                    Arc::clone(&runtime.computer_use),
+                ),
+            )),
     ));
     // First-class projects + membership (ACL). Built once per runtime over the
     // scoped substrate and shared by every deployment path.

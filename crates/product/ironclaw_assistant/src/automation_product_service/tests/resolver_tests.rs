@@ -69,6 +69,7 @@ fn make_record(trigger_id: TriggerId, caller: &ProductAgentBoundCaller) -> Trigg
         active_fire_slot: None,
         active_run_ref: None,
         created_at: now(),
+        computer_use_reads: Vec::new(),
     }
 }
 

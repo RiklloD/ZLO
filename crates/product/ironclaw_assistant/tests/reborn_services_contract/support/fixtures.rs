@@ -168,6 +168,7 @@ pub(crate) fn automation_info(
         is_active: true,
         created_at: Some("2026-06-02T18:00:00Z".parse().expect("created at")),
         active_hold: None,
+        computer_use_reads: Vec::new(),
     }
 }
 
@@ -331,6 +332,7 @@ pub(crate) fn automation_service_with_trigger_thread(
             is_active: true,
             created_at: None,
             active_hold: None,
+            computer_use_reads: Vec::new(),
         }])
         .with_resolve_scope_for_thread(
             trigger_thread_id.clone(),

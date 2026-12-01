@@ -141,13 +141,13 @@ fn structured_execution_spec_rejects_duplicate_policy_references() {
     ));
 }
 
-fn ts(seconds: i64) -> Timestamp {
+pub(crate) fn ts(seconds: i64) -> Timestamp {
     Utc.timestamp_opt(seconds, 0)
         .single()
         .expect("valid timestamp")
 }
 
-fn tenant(value: &str) -> TenantId {
+pub(crate) fn tenant(value: &str) -> TenantId {
     TenantId::new(value).expect("valid tenant")
 }
 
@@ -176,7 +176,7 @@ fn trigger_id_new_generates_a_parseable_ulid() {
     );
 }
 
-fn sample_record(
+pub(crate) fn sample_record(
     trigger_id: TriggerId,
     tenant_id: TenantId,
     next_run_at: Timestamp,
@@ -201,6 +201,7 @@ fn sample_record(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: ts(1_704_067_200),
+        computer_use_reads: Vec::new(),
     }
 }
 

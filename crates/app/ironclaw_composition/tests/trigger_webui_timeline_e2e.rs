@@ -263,6 +263,7 @@ fn make_trigger_record(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     }
 }
 

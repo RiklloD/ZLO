@@ -268,6 +268,7 @@ async fn production_runtime_trigger_poller_fires_due_scheduled_trigger() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
 
     repo.upsert_trigger(record.clone())
@@ -384,6 +385,7 @@ async fn production_runtime_pre_submit_failure_reaches_the_product_inbox() {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: Utc::now(),
+        computer_use_reads: Vec::new(),
     };
     repo.upsert_trigger(record.clone())
         .await

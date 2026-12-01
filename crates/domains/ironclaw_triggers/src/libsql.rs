@@ -27,7 +27,8 @@ const TRIGGER_COLUMNS: &str = "\
     trigger_id, tenant_id, creator_user_id, agent_id, project_id, \
     name, source, schedule_expression, schedule_timezone, schedule_kind, prompt, \
     state, next_run_at, last_run_at, last_fired_slot, last_status, \
-    active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json";
+    active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json, \
+    computer_use_reads_json";
 const RENAME_SCOPED_TRIGGER_SQL: &str = "\
     UPDATE trigger_records
        SET name = ?6
@@ -39,7 +40,8 @@ const RENAME_SCOPED_TRIGGER_SQL: &str = "\
      RETURNING trigger_id, tenant_id, creator_user_id, agent_id, project_id,
        name, source, schedule_expression, schedule_timezone, schedule_kind, prompt,
        state, next_run_at, last_run_at, last_fired_slot, last_status,
-       active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json";
+       active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target, execution_spec_json, \
+    computer_use_reads_json";
 const TRIGGER_ID_COL: usize = 0;
 const TENANT_ID_COL: usize = 1;
 const CREATOR_USER_ID_COL: usize = 2;
@@ -62,6 +64,7 @@ const CREATED_AT_COL: usize = 18;
 const SCHEDULE_AT_COL: usize = 19;
 const DELIVERY_TARGET_COL: usize = 20;
 const EXECUTION_SPEC_JSON_COL: usize = 21;
+const COMPUTER_USE_READS_JSON_COL: usize = 22;
 const TRIGGER_RUN_COLUMNS: &str = "\
     tenant_id, trigger_id, fire_slot, source, run_id, thread_id, status, submitted_at, completed_at";
 const RUN_TENANT_ID_COL: usize = 0;
@@ -282,16 +285,18 @@ impl LibSqlTriggerRepository {
                     return Err(backend_error("add delivery_target column", error));
                 }
             }
-            if let Err(error) = conn
-                .execute(
-                    &format!("ALTER TABLE {TRIGGER_TABLE} ADD COLUMN execution_spec_json TEXT"),
-                    (),
-                )
-                .await
-            {
-                let msg = error.to_string();
-                if !msg.contains("duplicate column") && !msg.contains("already exists") {
-                    return Err(backend_error("add execution_spec_json column", error));
+            for column in ["execution_spec_json", "computer_use_reads_json"] {
+                if let Err(error) = conn
+                    .execute(
+                        &format!("ALTER TABLE {TRIGGER_TABLE} ADD COLUMN {column} TEXT"),
+                        (),
+                    )
+                    .await
+                {
+                    let msg = error.to_string();
+                    if !msg.contains("duplicate column") && !msg.contains("already exists") {
+                        return Err(backend_error("add trigger json column", error));
+                    }
                 }
             }
             // Drop the legacy `completion_policy` column on tables created before the
@@ -432,7 +437,7 @@ impl TriggerRepository for LibSqlTriggerRepository {
             .execute(
                 &format!(
                     "UPDATE {TRIGGER_TABLE}
-                     SET prompt = ?1, delivery_target = NULL
+                     SET prompt = ?1, delivery_target = NULL, computer_use_reads_json = NULL
                      WHERE tenant_id = ?2
                        AND trigger_id = ?3
                        AND prompt = ?4
@@ -681,6 +686,43 @@ impl TriggerRepository for LibSqlTriggerRepository {
         drop(rows);
         commit(transaction, "commit scoped trigger state update").await?;
         Ok(record)
+    }
+
+    async fn set_scoped_trigger_computer_use_reads(
+        &self,
+        scope: crate::TriggerOwnerScope,
+        trigger_id: TriggerId,
+        reads: Vec<ironclaw_host_api::ids::CapabilityId>,
+    ) -> Result<Option<TriggerRecord>, TriggerError> {
+        crate::computer_use_reads::validate_reads(&reads)?;
+        let reads_json = crate::computer_use_reads::encode_reads_column(&reads)?;
+        let conn = self.write_connection().await?;
+        let mut rows = conn
+            .query(
+                &format!(
+                    "UPDATE {TRIGGER_TABLE} SET computer_use_reads_json = ?6
+                     WHERE tenant_id = ?1 AND creator_user_id = ?2
+                       AND (CASE WHEN ?3 IS NULL THEN agent_id IS NULL ELSE agent_id = ?3 END)
+                       AND (CASE WHEN ?4 IS NULL THEN project_id IS NULL ELSE project_id = ?4 END)
+                       AND trigger_id = ?5
+                     RETURNING {TRIGGER_COLUMNS}"
+                ),
+                params![
+                    scope.tenant_id.as_str(),
+                    scope.creator_user_id.as_str(),
+                    scope.agent_id.as_ref().map(AgentId::as_str),
+                    scope.project_id.as_ref().map(ProjectId::as_str),
+                    trigger_id.to_string(),
+                    reads_json,
+                ],
+            )
+            .await
+            .map_err(|error| backend_error("set scoped trigger screen reads", error))?;
+        match rows.next().await {
+            Ok(Some(row)) => Ok(Some(row_to_record(&row)?)),
+            Ok(None) => Ok(None),
+            Err(error) => Err(backend_error("read scoped trigger screen reads row", error)),
+        }
     }
 
     async fn rename_scoped_trigger(
@@ -1620,6 +1662,11 @@ fn row_to_record(row: &libsql::Row) -> Result<TriggerRecord, TriggerError> {
                 .map_err(|error| invalid_record("execution_spec_json", error.to_string()))
         })
         .transpose()?;
+    let computer_use_reads = crate::computer_use_reads::decode_reads_column(optional_text(
+        row,
+        COMPUTER_USE_READS_JSON_COL,
+        "computer_use_reads_json",
+    )?)?;
 
     let record = TriggerRecord {
         trigger_id,
@@ -1647,6 +1694,7 @@ fn row_to_record(row: &libsql::Row) -> Result<TriggerRecord, TriggerError> {
             &required_text(row, CREATED_AT_COL, "created_at")?,
             "created_at",
         )?,
+        computer_use_reads,
     };
     record.validate()?;
     Ok(record)
@@ -1717,6 +1765,7 @@ async fn write_record(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|error| invalid_record("execution_spec_json", error.to_string()))?;
+    let computer_use_reads_json: Option<String> = None; // only the person's setter writes reads
     conn.execute(
         &format!(
             "INSERT INTO {TRIGGER_TABLE} (
@@ -1724,9 +1773,16 @@ async fn write_record(
                 name, source, schedule_expression, schedule_timezone, schedule_kind, prompt,
                 state, next_run_at, last_run_at, last_fired_slot, last_status,
                 active_fire_slot, active_run_ref, created_at, schedule_at, delivery_target,
-                execution_spec_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                execution_spec_json, computer_use_reads_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
             ON CONFLICT (tenant_id, trigger_id) DO UPDATE SET
+                computer_use_reads_json = CASE
+                    WHEN {TRIGGER_TABLE}.prompt = excluded.prompt
+                     AND {TRIGGER_TABLE}.schedule_expression = excluded.schedule_expression
+                     AND {TRIGGER_TABLE}.schedule_timezone = excluded.schedule_timezone
+                     AND {TRIGGER_TABLE}.schedule_kind = excluded.schedule_kind
+                     AND {TRIGGER_TABLE}.schedule_at IS excluded.schedule_at AND {TRIGGER_TABLE}.delivery_target IS excluded.delivery_target AND {TRIGGER_TABLE}.execution_spec_json IS excluded.execution_spec_json
+                    THEN {TRIGGER_TABLE}.computer_use_reads_json ELSE NULL END,
                 creator_user_id = excluded.creator_user_id,
                 agent_id = excluded.agent_id,
                 project_id = excluded.project_id,
@@ -1776,6 +1832,7 @@ async fn write_record(
             // on every boot.
             record.delivery_target.as_ref().map_or(libsql::Value::Null, |v| libsql::Value::Text(v.as_str().to_string())),
             execution_spec_json.map_or(libsql::Value::Null, libsql::Value::Text),
+            computer_use_reads_json.map_or(libsql::Value::Null, libsql::Value::Text),
         ]),
     )
     .await

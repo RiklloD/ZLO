@@ -4,6 +4,7 @@
 //! clicking it opens the thread of its last run.
 
 pub(crate) mod form;
+mod routine_screen;
 mod schedule_rows;
 
 use std::collections::{HashMap, HashSet};
@@ -472,6 +473,9 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 .child(label(hold, XS, 400., p.warning)),
         );
     }
+    if let Some(screen) = routine_screen::screen_line(s, k, a) {
+        c = c.child(screen);
+    }
     if !a.recent_runs.is_empty() {
         c = c.child(row().key("runs").flex_wrap().gap(4.).children(runs));
     }
@@ -624,7 +628,8 @@ pub fn fixture(s: &mut State) {
             {"thread_id": "t1", "status": "ok", "submitted_at": now - chrono::Duration::days(5)},
             {"status": "error", "submitted_at": now - chrono::Duration::days(12)}
          ],
-         "active_hold": {"reason": "approval"}},
+         "active_hold": {"reason": "approval"},
+         "computer_use_reads": ["computer_use.cua-driver.get_window_state"]},
         {"automation_id": "a2", "name": "Remind me about the review",
          "source": {"type": "once", "at": (now + chrono::Duration::hours(3)).to_rfc3339(), "timezone": "UTC"},
          "state": "paused", "recent_runs": []}
