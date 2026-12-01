@@ -449,31 +449,12 @@ impl BridgedTurn {
         input: &Value,
         call_id: Option<&str>,
     ) -> bool {
+        if let Some(decision) = self.route_decision(tool) {
+            self.input
+                .frame_unawaited(hook_answer(request_id, &decision));
+            return true;
+        }
         match tool {
-            // ZLO's own route asks about the exact call itself (`plugin_call`
-            // gates the plugin tool and its input); asking here too would
-            // show the person the same call twice. Only the route's own
-            // server can match: Claude runs with `--strict-mcp-config`.
-            // A tool the route says needs no approval (computer use's
-            // read-only tools, decided from the bridge's own catalog for
-            // this run) runs like the CLI's own reads.
-            t if t
-                .strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))
-                .is_some_and(|name| {
-                    crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name)
-                        || self.bridge.call_needs_no_approval(
-                            &crate::bridge::SessionGrant {
-                                thread_id: self.thread.clone(),
-                                run_id: self.run_id.clone(),
-                            },
-                            name,
-                        )
-                }) =>
-            {
-                self.input
-                    .frame_unawaited(hook_answer(request_id, &ToolDecision::Allow));
-                true
-            }
             // Bookkeeping in the session's own task store, or loading those
             // tools' schemas: no approval. The plan follows once a call ran.
             t if interaction::CLAUDE_TASK_TOOLS.contains(&t)
@@ -531,6 +512,32 @@ impl BridgedTurn {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A call of ZLO's own route that is answered without asking: one that
+    /// asks about the exact call itself (`plugin_call` gates the plugin tool
+    /// and its input; asking here too would show the person the same call
+    /// twice), and one the route's provider allows or refuses outright
+    /// (computer use: a read-only tool, or an acting one on a thread set to
+    /// read-only, decided from the bridge's own state for this run). Only
+    /// the route's own server can match: Claude runs with
+    /// `--strict-mcp-config`.
+    fn route_decision(&self, tool: &str) -> Option<ToolDecision> {
+        let name = tool.strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))?;
+        if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name) {
+            return Some(ToolDecision::Allow);
+        }
+        let grant = crate::bridge::SessionGrant {
+            thread_id: self.thread.clone(),
+            run_id: self.run_id.clone(),
+        };
+        match self.bridge.call_approval(&grant, name) {
+            crate::bridge_tools::BridgeCallApproval::Allow => Some(ToolDecision::Allow),
+            crate::bridge_tools::BridgeCallApproval::Refuse(reason) => {
+                Some(ToolDecision::Deny(reason))
+            }
+            crate::bridge_tools::BridgeCallApproval::Ask => None,
         }
     }
 
@@ -749,7 +756,8 @@ mod tests {
     }
 
     /// The route's computer-use provider: `list_windows` only reads (its
-    /// own catalog says so), `click` acts.
+    /// own catalog says so), `click` acts, and `type_text` is refused (the
+    /// thread is read-only).
     struct ReadingTools;
 
     #[async_trait::async_trait]
@@ -763,8 +771,18 @@ mod tests {
         fn handles(&self, name: &str) -> bool {
             name.starts_with("computer_use_")
         }
-        fn needs_no_approval(&self, grant: &crate::bridge::SessionGrant, name: &str) -> bool {
-            grant.run_id == "run-c" && name == "computer_use_list_windows"
+        fn call_approval(
+            &self,
+            grant: &crate::bridge::SessionGrant,
+            name: &str,
+        ) -> crate::bridge_tools::BridgeCallApproval {
+            use crate::bridge_tools::BridgeCallApproval;
+            match name {
+                _ if grant.run_id != "run-c" => BridgeCallApproval::Ask,
+                "computer_use_list_windows" => BridgeCallApproval::Allow,
+                "computer_use_type_text" => BridgeCallApproval::Refuse("read-only thread".into()),
+                _ => BridgeCallApproval::Ask,
+            }
         }
         async fn call(
             &self,
@@ -776,8 +794,10 @@ mod tests {
         }
     }
 
-    /// A read-only computer-use tool on ZLO's route runs without a gate;
-    /// an acting one waits on the owner's approval.
+    /// A read-only computer-use tool on ZLO's route runs without a gate; an
+    /// acting one the route refuses (a read-only thread) is denied at once
+    /// with the route's reason, nobody asked; any other acting one waits on
+    /// the owner's approval.
     #[tokio::test]
     async fn a_reading_computer_use_tool_is_allowed_and_an_acting_one_asks() {
         let bridge = CliBridge::new(std::time::Duration::from_secs(5));
@@ -801,6 +821,24 @@ mod tests {
                 .snapshot(&turn.thread)
                 .is_none_or(|snap| snap.gates.is_empty()),
             "no gate for a read"
+        );
+
+        turn.on_line(&hook(
+            "h-refused",
+            &format!("{route}computer_use_type_text"),
+            json!({"text": "x"}),
+        ))
+        .await;
+        let frame = next_frame(&mut out).await;
+        let output = &frame["response"]["response"]["hookSpecificOutput"];
+        assert_eq!(frame["response"]["request_id"], "h-refused");
+        assert_eq!(output["permissionDecision"], "deny");
+        assert_eq!(output["permissionDecisionReason"], "read-only thread");
+        assert!(
+            bridge
+                .snapshot(&turn.thread)
+                .is_none_or(|snap| snap.gates.is_empty()),
+            "nobody is asked about a refused call"
         );
 
         turn.on_line(&hook(

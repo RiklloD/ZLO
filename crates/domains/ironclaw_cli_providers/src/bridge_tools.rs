@@ -43,17 +43,18 @@ pub trait BridgeToolProvider: Send + Sync {
     /// of a thread) with: what that CLI's model and its approval prompts
     /// see from now on. A provider whose tools can change underneath
     /// (computer use) takes one snapshot here and binds the session to it.
-    fn tools_for(&self, _grant: &SessionGrant) -> Vec<Value> {
+    /// `thread` is the grant's thread record (its owner's scope), when it
+    /// could be read.
+    fn tools_for(&self, _grant: &SessionGrant, _thread: Option<&ThreadRecord>) -> Vec<Value> {
         self.tools()
     }
     fn handles(&self, name: &str) -> bool;
-    /// A call of `name` from the CLI session of `grant` needs no approval:
-    /// the provider decides from its own state (never from anything the CLI
-    /// sends besides the name), and only for a tool that cannot change
-    /// anything (computer use's read-only tools). Every other call goes
-    /// through the CLI's approval gate.
-    fn needs_no_approval(&self, _grant: &SessionGrant, _name: &str) -> bool {
-        false
+    /// How a call of `name` from the CLI session of `grant` is approved,
+    /// decided from the provider's own state (never from anything the CLI
+    /// sends besides the name). [`BridgeCallApproval::Ask`] (the default)
+    /// goes through the CLI's approval gate.
+    fn call_approval(&self, _grant: &SessionGrant, _name: &str) -> BridgeCallApproval {
+        BridgeCallApproval::Ask
     }
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
@@ -69,6 +70,21 @@ pub trait BridgeToolProvider: Send + Sync {
     ) -> Value {
         self.call(thread, name, arguments).await
     }
+}
+
+/// How the CLI's approval gate treats one call of a provider's tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BridgeCallApproval {
+    /// The thread's owner (or its profile) decides, as for the CLI's own
+    /// tools.
+    Ask,
+    /// Runs without asking: only for a tool that cannot change anything
+    /// (computer use's read-only tools).
+    Allow,
+    /// Refused at once, without asking anyone, with this reason for the
+    /// model (computer use acting on a thread set to read-only). The
+    /// provider still refuses such a call itself if it ever arrives.
+    Refuse(String),
 }
 
 /// Bridge tools that hold their own approval gate for the exact call they
@@ -139,8 +155,15 @@ pub(crate) async fn handle_with_tools(
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))
             .collect();
+        let thread = match engine.store().thread(&grant.thread_id).await {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::debug!(%error, "cli bridge: thread lookup for tools/list failed");
+                None
+            }
+        };
         for provider in &providers {
-            for tool in provider.tools_for(grant) {
+            for tool in provider.tools_for(grant, thread.as_ref()) {
                 let fresh = tool["name"]
                     .as_str()
                     .is_some_and(|name| seen.insert(name.to_string()));
@@ -172,14 +195,16 @@ impl CliBridge {
         providers.push(provider);
     }
 
-    /// Whether a call of the route's tool `name` (the MCP tool name, without
-    /// the CLI's server prefix) from the CLI session of `grant` may run
-    /// without asking: the provider that handles it says so.
-    pub(crate) fn call_needs_no_approval(&self, grant: &SessionGrant, name: &str) -> bool {
+    /// How a call of the route's tool `name` (the MCP tool name, without
+    /// the CLI's server prefix) from the CLI session of `grant` is approved:
+    /// the provider that handles it says; anything else asks.
+    pub(crate) fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
         self.tool_providers()
             .iter()
             .find(|provider| provider.handles(name))
-            .is_some_and(|provider| provider.needs_no_approval(grant, name))
+            .map_or(BridgeCallApproval::Ask, |provider| {
+                provider.call_approval(grant, name)
+            })
     }
 
     pub(crate) fn tool_providers(&self) -> Vec<Arc<dyn BridgeToolProvider>> {

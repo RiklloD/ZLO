@@ -40,23 +40,58 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// A computer-use ask from ZLO's route that the thread's owner must answer:
-/// any but one for a tool the bridge's own catalog says only reads (this
-/// run's engine build, read-only, not on ZLO's deny list), which is accepted
-/// like the route's other tools. Only the tool's name comes from Codex;
-/// whether it reads is the bridge's call.
-pub(super) fn owner_must_approve(turn: &super::Turn, params: &Value) -> bool {
+/// How an MCP tool-call ask from ZLO's route is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RouteAsk {
+    /// Accepted like the route's other tools: anything but computer use,
+    /// and a computer-use tool the bridge's own catalog says only reads
+    /// (this run's engine build, read-only, not on ZLO's deny list).
+    Accept,
+    /// Declined at once, nobody asked: computer use acting on a thread set
+    /// to read-only (the lane would refuse it anyway).
+    Decline,
+    /// Put to the thread's owner through the shared approval seam.
+    Owner,
+}
+
+impl RouteAsk {
+    /// The reply sent at once, or `None` when the owner decides.
+    pub(super) fn reply_now(self) -> Option<Value> {
+        match self {
+            Self::Accept => Some(serde_json::json!({"action": "accept", "content": {}})),
+            Self::Decline => Some(serde_json::json!({"action": "decline"})),
+            Self::Owner => None,
+        }
+    }
+}
+
+/// How an ask from ZLO's route ([`own_tool_call`], once this turn's route
+/// was granted) is answered; `None` for any other request. Only the tool's
+/// name comes from Codex; whether it reads, or the thread forbids it, is the
+/// bridge's call.
+pub(super) fn route_ask(turn: &super::Turn, method: &str, params: &Value) -> Option<RouteAsk> {
+    let own = turn.route_granted.load(std::sync::atomic::Ordering::SeqCst)
+        && own_tool_call(method, params);
+    own.then(|| own_route_ask(turn, params))
+}
+
+fn own_route_ask(turn: &super::Turn, params: &Value) -> RouteAsk {
     let Some(tool) = computer_use_call(params) else {
-        return false;
+        return RouteAsk::Accept;
     };
     let grant = crate::bridge::SessionGrant {
         thread_id: turn.thread_id.clone(),
         run_id: turn.run_id.clone(),
     };
-    !turn
+    match turn
         .bridge
         .as_ref()
-        .is_some_and(|bridge| bridge.call_needs_no_approval(&grant, &tool))
+        .map(|bridge| bridge.call_approval(&grant, &tool))
+    {
+        Some(crate::bridge_tools::BridgeCallApproval::Allow) => RouteAsk::Accept,
+        Some(crate::bridge_tools::BridgeCallApproval::Refuse(_)) => RouteAsk::Decline,
+        Some(crate::bridge_tools::BridgeCallApproval::Ask) | None => RouteAsk::Owner,
+    }
 }
 
 /// Characters an approval's subject is cut to.

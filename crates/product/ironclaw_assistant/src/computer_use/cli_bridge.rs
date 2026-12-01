@@ -11,11 +11,13 @@
 //! gate (Claude) or elicitation (Codex) for the thread's owner (or its "Full
 //! access" profile) before it reaches this provider, exactly like the CLI's
 //! own tools. A tool this provider's own catalog snapshot for the session
-//! marks read-only ([`BridgeToolProvider::needs_no_approval`]) runs without
-//! asking; the CLI only ever names the tool.
+//! marks read-only runs without asking, and an acting one on a thread set to
+//! read-only is refused at once, nobody asked
+//! ([`BridgeToolProvider::call_approval`]); the CLI only ever names the tool.
 //!
-//! A thread that used computer use before gets its engine started when a
-//! new run of it lists tools, so its first call does not wait for it.
+//! A thread that used computer use before (the same owner's session: tenant,
+//! user, thread) gets its engine started when a new run of it lists tools,
+//! so its first call does not wait for it.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -23,7 +25,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 
 use ironclaw_cli_providers::bridge::{CliBridge, SESSION_TOKEN_TTL, SessionGrant};
-use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
+use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
@@ -52,9 +54,16 @@ const LISTED_SESSIONS: usize = 4096;
 
 /// Each CLI session's binding (one run of a thread, by its session grant):
 /// the engine build it was first shown tools of (`None`: none was
-/// attached), and when.
-type ListedEngines =
-    std::collections::HashMap<SessionGrant, (Option<ComputerUseEngineBinding>, Instant)>;
+/// attached), when, and the computer-use session of its thread's owner
+/// (when the thread record could be read).
+type ListedEngines = std::collections::HashMap<
+    SessionGrant,
+    (
+        Option<ComputerUseEngineBinding>,
+        Instant,
+        Option<ComputerUseSession>,
+    ),
+>;
 
 /// The engine build each CLI session was first shown tools of. A call goes
 /// to that build, so one approved in the CLI before an engine switch or
@@ -75,8 +84,8 @@ fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
 /// oldest forgotten first): a later run of one warms its engine.
 const USED_THREADS: usize = 1024;
 
-/// Each thread that called computer use from a CLI run, and the session it
-/// used, oldest first.
+/// The sessions (tenant, user, thread) that called computer use from a CLI
+/// run, oldest first.
 type UsedThreads = std::collections::VecDeque<ComputerUseSession>;
 
 fn used_threads() -> std::sync::MutexGuard<'static, UsedThreads> {
@@ -162,7 +171,8 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
 
     /// One snapshot of the engine's catalog: its tools are what this CLI
     /// session is shown, and its engine build what the session is bound to.
-    fn tools_for(&self, grant: &SessionGrant) -> Vec<Value> {
+    fn tools_for(&self, grant: &SessionGrant, thread: Option<&ThreadRecord>) -> Vec<Value> {
+        let owner = thread.and_then(|thread| ComputerUseSession::from_scope(&thread_scope(thread)));
         // The catalog is read and the session's binding decided under one
         // lock, so two listings racing an engine switch can never show one
         // build's tools while pinning another.
@@ -173,7 +183,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             // Only sessions whose token has certainly expired (it was minted
             // before their first listing) make room; a live one keeps its
             // binding, so it can never be bound again to another engine.
-            listed.retain(|_, (_, first)| first.elapsed() < SESSION_TOKEN_TTL);
+            listed.retain(|_, (_, first, _)| first.elapsed() < SESSION_TOKEN_TTL);
             if listed.len() >= LISTED_SESSIONS {
                 return Vec::new();
             }
@@ -183,10 +193,18 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         // approval never moves that call to another build, and the session
         // is only ever shown tools of the build it is bound to (a later run
         // is shown the new one). A listing with none attached takes no slot.
-        let shown = match (listed.get(grant), &current) {
-            (Some((bound, _)), _) => bound.is_some() && *bound == current,
+        let shown = match (listed.get_mut(grant), &current) {
+            (Some((bound, _, session)), _) => {
+                if session.is_none() {
+                    session.clone_from(&owner);
+                }
+                bound.is_some() && *bound == current
+            }
             (None, Some(_)) => {
-                listed.insert(grant.clone(), (current.clone(), Instant::now()));
+                listed.insert(
+                    grant.clone(),
+                    (current.clone(), Instant::now(), owner.clone()),
+                );
                 true
             }
             (None, None) => false,
@@ -195,30 +213,43 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         if !shown {
             return Vec::new();
         }
-        // A thread that used computer use before: start its engine now.
-        let used = used_threads()
-            .iter()
-            .find(|session| session.thread_id == grant.thread_id)
-            .cloned();
-        if let Some(session) = used {
-            self.sessions.prewarm(&session, None);
+        // The same owner's thread used computer use before: start its
+        // engine now. Matched on the whole session, never the thread id
+        // alone (another tenant or user may hold the same id).
+        if let Some(owner) = owner
+            && used_threads().contains(&owner)
+        {
+            self.sessions.prewarm(&owner, None);
         }
         tool_entries(&snapshot)
     }
 
-    /// Read-only by the catalog of the engine build this session was bound
-    /// to when it listed tools (and still attached): never by anything the
-    /// CLI sends besides the tool's name.
-    fn needs_no_approval(&self, grant: &SessionGrant, name: &str) -> bool {
+    /// By the catalog of the engine build this session was bound to when it
+    /// listed tools (and still attached), never by anything the CLI sends
+    /// besides the tool's name: a read-only tool runs without asking; an
+    /// acting one the lane would refuse now (its owner set the thread to
+    /// read-only) is refused with the lane's own answer; anything else asks.
+    fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
         let Some(tool) = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX) else {
-            return false;
+            return BridgeCallApproval::Ask;
         };
-        let Some((Some(bound), _)) = listed_engines().get(grant).cloned() else {
-            return false;
+        let Some((Some(bound), _, owner)) = listed_engines().get(grant).cloned() else {
+            return BridgeCallApproval::Ask;
         };
-        self.sessions.tools().iter().any(|spec| {
-            spec.name == tool && spec.binding().as_ref() == Some(&bound) && spec.reads_only()
-        })
+        let tools = self.sessions.tools();
+        let Some(spec) = tools
+            .iter()
+            .find(|spec| spec.name == tool && spec.binding().as_ref() == Some(&bound))
+        else {
+            return BridgeCallApproval::Ask;
+        };
+        if spec.reads_only() {
+            return BridgeCallApproval::Allow;
+        }
+        match owner.and_then(|owner| self.sessions.refusal_before_approval(&owner, tool)) {
+            Some(refusal) => BridgeCallApproval::Refuse(refusal.to_string()),
+            None => BridgeCallApproval::Ask,
+        }
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -255,7 +286,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         // call for). A call with no engine on record (never listed, or
         // listed while none was attached) is refused: it cannot be tied to
         // an engine.
-        let Some((Some(engine), _)) = listed_engines().get(grant).cloned() else {
+        let Some((Some(engine), _, _)) = listed_engines().get(grant).cloned() else {
             return unbound();
         };
         if !arguments.is_object() {
@@ -325,6 +356,8 @@ mod tests {
         calls: Mutex<Vec<RecordedCall>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
         warmed: Mutex<Vec<ComputerUseSession>>,
+        /// Sessions set to read-only: their acting tools are refused.
+        read_only: Mutex<Vec<ComputerUseSession>>,
     }
 
     #[async_trait]
@@ -400,6 +433,14 @@ mod tests {
         }
         fn prewarm(&self, session: &ComputerUseSession, _tool: Option<&str>) {
             self.warmed.lock().unwrap().push(session.clone());
+        }
+        fn refusal_before_approval(
+            &self,
+            session: &ComputerUseSession,
+            tool: &str,
+        ) -> Option<Value> {
+            (tool != "get_app_state" && self.read_only.lock().unwrap().contains(session))
+                .then(|| json!({"ok": false, "code": "read_only"}))
         }
         async fn thread_stopped(&self, _: &TenantId, _: &ThreadId) {}
         async fn turn_ended(&self, _: &TenantId, _: &ThreadId) {}
@@ -695,11 +736,13 @@ mod tests {
         );
     }
 
-    /// Whether a CLI call may skip the approval is this provider's call, from
-    /// the catalog of the engine build the session was bound to: a reading
-    /// tool of that build yes, an acting one, an unbound session, a name
-    /// that is not ours, or a build no longer attached, no. A later run of a
-    /// thread that used computer use warms its engine when it lists tools.
+    /// How a CLI call is approved is this provider's call, from the catalog
+    /// of the engine build the session was bound to: a reading tool of that
+    /// build runs unasked; an acting one asks, or is refused at once on a
+    /// thread its owner set to read-only; an unbound session, a name that is
+    /// not ours, or a build no longer attached asks. A later run of a thread
+    /// that used computer use warms its engine when it lists tools, for that
+    /// owner's session only.
     #[tokio::test]
     async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
         let sessions = Arc::new(RecordingSessions {
@@ -714,41 +757,60 @@ mod tests {
             thread_id: thread_id.clone(),
             run_id: run.into(),
         };
+        let record_of = |user: &str| {
+            ThreadRecord::new(
+                thread_id.clone(),
+                ThreadScope {
+                    tenant_id: TenantId::new("t").unwrap(),
+                    user_id: UserId::new(user).unwrap(),
+                    agent_id: None,
+                    project_id: None,
+                },
+                RuntimeId::new("claude-cli-2").unwrap(),
+            )
+        };
+        let record = record_of("u");
+        let approval = |run: &str, name: &str| tools.call_approval(&grant(run), name);
         let read = "computer_use_get_app_state";
-        assert!(!tools.needs_no_approval(&grant("r1"), read), "never listed");
-        assert!(!tools.tools_for(&grant("r1")).is_empty());
-        assert!(tools.needs_no_approval(&grant("r1"), read));
-        assert!(!tools.needs_no_approval(&grant("r1"), "computer_use_click"));
-        assert!(!tools.needs_no_approval(&grant("r1"), "get_app_state"));
+        let click = "computer_use_click";
+        assert_eq!(approval("r1", read), BridgeCallApproval::Ask, "never listed");
+        assert!(!tools.tools_for(&grant("r1"), Some(&record)).is_empty());
+        assert_eq!(approval("r1", read), BridgeCallApproval::Allow);
+        assert_eq!(approval("r1", click), BridgeCallApproval::Ask);
+        assert_eq!(approval("r1", "get_app_state"), BridgeCallApproval::Ask);
         assert!(
             sessions.warmed.lock().unwrap().is_empty(),
             "a thread that never used computer use is not warmed"
         );
 
-        let record = ThreadRecord::new(
-            thread_id.clone(),
-            ThreadScope {
-                tenant_id: TenantId::new("t").unwrap(),
-                user_id: UserId::new("u").unwrap(),
-                agent_id: None,
-                project_id: None,
-            },
-            RuntimeId::new("claude-cli-2").unwrap(),
-        );
+        // Its owner sets the thread to read-only: the click is refused with
+        // the lane's answer, nobody asked; reads still run.
+        let owner = ComputerUseSession::from_scope(&thread_scope(&record)).unwrap();
+        sessions.read_only.lock().unwrap().push(owner.clone());
+        match approval("r1", click) {
+            BridgeCallApproval::Refuse(reason) => assert!(reason.contains("read_only"), "{reason}"),
+            other => panic!("refused at once, got {other:?}"),
+        }
+        assert_eq!(approval("r1", read), BridgeCallApproval::Allow);
+        sessions.read_only.lock().unwrap().clear();
+
         tools
             .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
             .await;
-        assert!(!tools.tools_for(&grant("r2")).is_empty());
+        assert!(!tools.tools_for(&grant("r2"), Some(&record)).is_empty());
         let warmed = sessions.warmed.lock().unwrap().clone();
-        assert_eq!(warmed.len(), 1, "the next run warms the engine");
-        assert_eq!(warmed[0].thread_id, thread_id);
-        assert_eq!(warmed[0].user_id.as_str(), "u");
+        assert_eq!(warmed, [owner], "the next run warms the owner's engine");
+
+        // Another user's thread with the same id is not that session.
+        assert!(!tools.tools_for(&grant("r3"), Some(&record_of("v"))).is_empty());
+        assert!(!tools.tools_for(&grant("r4"), None).is_empty());
+        assert_eq!(sessions.warmed.lock().unwrap().len(), 1, "never by id alone");
 
         // Another build attached: run r1 is bound to the old one, so its
         // reads ask again (the lane would refuse them anyway).
         for tool in sessions.tools.lock().unwrap().iter_mut() {
             tool.generation = Some("g2".into());
         }
-        assert!(!tools.needs_no_approval(&grant("r1"), read));
+        assert_eq!(approval("r1", read), BridgeCallApproval::Ask);
     }
 }
