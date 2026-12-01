@@ -154,7 +154,9 @@ pub(crate) fn column(
             }
         });
 
-    if let StreamStatus::Reconnecting { delay_secs, .. } = chat.status {
+    // The stream reports Reconnecting only after a minute without a break
+    // (`zlo_client::OUTAGE_GRACE`); routine reconnects never show.
+    if let StreamStatus::Reconnecting { .. } = chat.status {
         main = main.child(
             row()
                 .key("reconnect-banner")
@@ -164,7 +166,7 @@ pub(crate) fn column(
                 .py(4.)
                 .fill(p.warning)
                 .child(
-                    text(format!("Connection lost. Reconnecting in {delay_secs}s"))
+                    text("Connection lost. Reconnecting…")
                         .font(flow::type_at(s, 12., 16., 400.))
                         .color(p.on_solid),
                 ),

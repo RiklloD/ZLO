@@ -55,6 +55,8 @@ pub mod fixtures;
 mod motion_tests;
 mod stream_inbox;
 #[cfg(test)]
+mod stream_link_tests;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod tests;
@@ -487,6 +489,16 @@ pub(crate) fn refresh_extras(s: &mut State, id: &str) {
     orchestration::refresh(s, id);
 }
 
+/// The gateway's live-stream slots the chats use: one for the open chat and
+/// one for its side chat. Opening the next thread in a pane takes over its
+/// slot at once, so switching threads never piles up slots the gateway has
+/// not yet seen closed (it allows three per person, then answers 429).
+#[derive(Default)]
+pub struct StreamLanes {
+    main: zlo_client::StreamLane,
+    side: zlo_client::StreamLane,
+}
+
 /// The thread's live event stream: a task on the network runtime forwards
 /// every burst of messages to the UI thread, where `on_stream` applies it
 /// to the chat if that thread is still open.
@@ -495,12 +507,17 @@ pub(crate) fn open_stream(s: &mut State, id: &str) {
         return;
     };
     let handle = s.rt.handle.clone();
+    let lane = match chat_ref(s, id) {
+        Some(c) if c.embedded => s.stream_lanes.side.clone(),
+        Some(_) => s.stream_lanes.main.clone(),
+        None => return,
+    };
     let Some(c) = chat_for(s, id) else { return };
     let generation = c.stream_gen.bump();
     let thread = c.thread_id.clone();
-    // Drop the old subscription first: one stream slot per open chat.
+    // Drop the old subscription first: one stream slot per chat pane.
     c.stream = None;
-    let (stream, mut rx) = backend.subscribe(&thread);
+    let (stream, mut rx) = backend.subscribe_in(&thread, &lane);
     c.stream = Some(stream);
     let inbox = std::sync::Arc::new(stream_inbox::StreamInbox::default());
     backend.spawn(move |_| async move {
@@ -532,6 +549,39 @@ pub(crate) fn open_stream(s: &mut State, id: &str) {
 /// Reopen the live stream (the thread moved to another runtime).
 pub fn resubscribe(s: &mut State, id: &str) {
     open_stream(s, id);
+}
+
+/// The panes' stream `connection_id`s (main, side).
+#[cfg(test)]
+pub(crate) fn lane_ids(s: &State) -> (String, String) {
+    (
+        s.stream_lanes.main.connection_id().to_string(),
+        s.stream_lanes.side.connection_id().to_string(),
+    )
+}
+
+/// Each open chat's subscription generation (main, then its side chat).
+#[cfg(test)]
+pub(crate) fn stream_gens(s: &State) -> Vec<u64> {
+    let Some(c) = s.chat.as_ref() else {
+        return Vec::new();
+    };
+    let mut gens = vec![c.stream_gen.0];
+    gens.extend(c.side.chat.as_ref().map(|side| side.state.stream_gen.0));
+    gens
+}
+
+/// Reopen the open chat's and its side chat's streams on the backend now in
+/// use (the same computer came back on another route: the old streams keep
+/// retrying the old one).
+pub fn resubscribe_open(s: &mut State) {
+    let Some(c) = s.chat.as_ref() else { return };
+    let main = c.thread_id.clone();
+    let side = c.side.chat.as_ref().map(|side| side.thread_id.clone());
+    open_stream(s, &main);
+    if let Some(side) = side {
+        open_stream(s, &side);
+    }
 }
 
 pub(crate) fn load_timeline(s: &mut State, id: &str) {
@@ -640,7 +690,13 @@ fn on_stream(
             StreamMessage::Undecodable { event, error } => {
                 tracing::debug!(%event, %error, "skipped an undecodable stream frame");
             }
-            StreamMessage::Closed { reason } => closed = Some(reason),
+            StreamMessage::Closed { reason } => {
+                // Stopped for good: its error replaces any reconnect band.
+                if matches!(c.status, StreamStatus::Reconnecting { .. }) {
+                    c.status = StreamStatus::Connecting;
+                }
+                closed = Some(reason);
+            }
         }
     }
     if let Some(reason) = closed {

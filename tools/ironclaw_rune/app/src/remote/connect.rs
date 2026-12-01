@@ -703,6 +703,9 @@ pub(super) fn switched(
     // A route refresh keeps the thread in view (its stream reopens on the
     // new route); a switch reopens what was last open on that computer.
     let reopen = if mode == Mode::Refresh {
+        // Reopening the thread in view changes nothing (it is open
+        // already), so its streams move to the new route here.
+        crate::chat::resubscribe_open(s);
         crate::workspace::active_id(s).map(str::to_string)
     } else {
         s.remote.last_thread.get(&key).cloned()
@@ -732,6 +735,9 @@ pub(crate) fn adopt(s: &mut State, computer: Computer, descriptor: Option<Enviro
 /// Per-computer state the new computer must not see.
 pub(crate) fn reset_for_switch(s: &mut State) {
     s.chat = None;
+    // New stream slots on the new computer, with no outage carried over
+    // from the old one (thread ids can repeat across computers).
+    s.stream_lanes = Default::default();
     s.pages = Default::default();
     // An installer of this Mac's agents stops: its rescan would reach the
     // other computer.

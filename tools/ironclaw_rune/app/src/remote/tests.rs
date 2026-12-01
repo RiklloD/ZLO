@@ -736,3 +736,47 @@ fn a_fresh_mac_without_a_token_keeps_waiting_for_its_first_start() {
     }
     crate::service::clear_startup_failure();
 }
+
+/// The same computer answered on another route (Refresh): the thread in
+/// view stays open, so both its streams must move to the new backend, which
+/// must already be in place when they reopen.
+#[test]
+fn a_route_refresh_reopens_the_open_chats_streams_on_the_new_backend() {
+    let mut s = state();
+    crate::chat::fixtures::with_side_chat(&mut s, "side");
+    connect::adopt(&mut s, Computer::ThisMac, None);
+    // No backend before the switch: a resubscribe that ran before the new
+    // one was installed would reopen nothing.
+    s.rt.backend = None;
+    let before = crate::chat::stream_gens(&s);
+    let session: zlo_client::wire::SessionInfo =
+        serde_json::from_str(r#"{"tenant_id":"t","user_id":"u"}"#).expect("session");
+    let inbox = s.workspace.inbox.list.clone();
+    let mut tx = rune::Tx::default();
+    connect::switched(
+        &mut s,
+        connect::Mode::Refresh,
+        offline_backend(),
+        Computer::ThisMac,
+        None,
+        session,
+        inbox,
+        &mut tx,
+    );
+    let after = crate::chat::stream_gens(&s);
+    assert_eq!(after.len(), 2, "main and side chat still open");
+    assert_ne!(before[0], after[0], "the main chat moved to the new route");
+    assert_ne!(before[1], after[1], "the side chat moved to the new route");
+}
+
+/// Another computer gets fresh stream slots, with no outage (and no band)
+/// carried over from the old one: thread ids can repeat across computers.
+#[test]
+fn a_computer_switch_starts_fresh_stream_lanes() {
+    let mut s = state();
+    let before = crate::chat::lane_ids(&s);
+    connect::reset_for_switch(&mut s);
+    let after = crate::chat::lane_ids(&s);
+    assert_ne!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+}
