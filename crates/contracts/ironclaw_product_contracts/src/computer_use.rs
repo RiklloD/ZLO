@@ -73,8 +73,9 @@ pub struct ComputerUseToolSpec {
 }
 
 /// What a computer-use tool does to the desktop. A `Read` tool runs without
-/// an approval (it is still refused by Stop, take over and an engine
-/// switch); an `Act` tool is approved, and refused on a read-only thread.
+/// asking unless the person set it to ask each time (a Disabled one is
+/// refused, and Stop, take over and an engine switch refuse it too); an
+/// `Act` tool is approved, and refused on a read-only thread.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ComputerUseToolEffect {
     /// Reads what is on screen (windows, the accessibility tree, a
