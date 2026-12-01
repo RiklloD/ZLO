@@ -202,10 +202,13 @@ impl Session {
 
     fn idle_for(&self, config: &ComputerUseConfig) -> bool {
         let flags = self.flags();
-        flags.current_tool.is_none()
-            && flags
-                .last_used
-                .is_none_or(|at| at.elapsed() >= config.idle_reap)
+        // Never called yet (only warmed): the short limit.
+        let limit = if flags.last_tool.is_none() {
+            config.warm_idle_reap.min(config.idle_reap)
+        } else {
+            config.idle_reap
+        };
+        flags.current_tool.is_none() && flags.last_used.is_none_or(|at| at.elapsed() >= limit)
     }
 
     /// This session's own variables, as the engine's package names them:
@@ -865,9 +868,11 @@ impl ComputerUse {
         let ocu = engine.speaks_open_computer_use();
         // What a generic engine's screenshot of this call will show, for
         // drawing its cursor on it (only while the live view is on).
+        // Looked up off the async threads (it lists windows), meanwhile.
         let region = (!ocu && self.live.enabled())
-            .then(|| agent_cursor::picture_region(tool, &arguments))
-            .flatten();
+            .then(|| agent_cursor::picture(tool, &arguments))
+            .flatten()
+            .map(|picture| tokio::task::spawn_blocking(move || picture.region()));
         let probe_cursor =
             !ocu && acts && self.live.enabled() && agent_cursor::offers_cursor(&engine);
         // Subscribe before checking, so a Stop between the two is still seen.
@@ -1000,6 +1005,11 @@ impl ComputerUse {
                 frame_seq: Some(_), ..
             } = &outcome
         {
+            let region = match region {
+                // silent-ok: a lookup that panicked shows no region, as one that found none
+                Some(lookup) => lookup.await.ok().flatten(),
+                None => None,
+            };
             session.flags().view_region = region;
         }
         let view_region = session.flags().view_region;

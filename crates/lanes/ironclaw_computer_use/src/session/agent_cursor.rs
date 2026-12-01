@@ -29,18 +29,37 @@ pub(super) fn offers_cursor(engine: &Engine) -> bool {
         .is_some_and(|spec| spec.reads_only())
 }
 
-/// The part of the screen a generic call's screenshot shows, from its
-/// arguments: the window it names (`window_id`), else the main display for
-/// a whole-desktop capture. `None` when that cannot be told.
-pub(super) fn picture_region(tool: &str, arguments: &Value) -> Option<Region> {
+/// What a generic call's screenshot shows, from its arguments: the window
+/// it names (`window_id`), else the main display for a whole-desktop
+/// capture. `None` when that cannot be told. Cheap; [`Picture::region`]
+/// asks the window server.
+pub(super) fn picture(tool: &str, arguments: &Value) -> Option<Picture> {
     let window_id = arguments
         .get("window_id")
         .and_then(Value::as_u64)
         .and_then(|id| u32::try_from(id).ok());
     match window_id {
-        Some(window_id) => crate::windows::window_bounds(window_id),
-        None if tool == "get_desktop_state" => crate::windows::main_display_bounds(),
+        Some(window_id) => Some(Picture::Window(window_id)),
+        None if tool == "get_desktop_state" => Some(Picture::MainDisplay),
         None => None,
+    }
+}
+
+/// The subject of a generic call's screenshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Picture {
+    Window(u32),
+    MainDisplay,
+}
+
+impl Picture {
+    /// Where it is on screen now. Blocking (it lists every window through
+    /// CoreGraphics): call it off the async threads.
+    pub(super) fn region(self) -> Option<Region> {
+        match self {
+            Self::Window(window_id) => crate::windows::window_bounds(window_id),
+            Self::MainDisplay => crate::windows::main_display_bounds(),
+        }
     }
 }
 
@@ -109,6 +128,20 @@ mod tests {
         assert_eq!(position(&unmoved), None);
         let failed = json!({"isError": true, "structuredContent": {"position": {"x": 1, "y": 2}}});
         assert_eq!(position(&failed), None);
+    }
+
+    #[test]
+    fn the_picture_comes_from_the_window_id_or_a_desktop_capture() {
+        assert_eq!(
+            picture("click", &json!({"window_id": 42})),
+            Some(Picture::Window(42))
+        );
+        assert_eq!(
+            picture("get_desktop_state", &json!({})),
+            Some(Picture::MainDisplay)
+        );
+        assert_eq!(picture("click", &json!({"window_id": -1})), None);
+        assert_eq!(picture("click", &json!({})), None);
     }
 
     #[test]

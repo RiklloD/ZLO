@@ -19,12 +19,16 @@ impl ComputerUse {
     /// engine lacks, a thread whose engine was switched), or when the
     /// session limit is reached. A call made meanwhile waits for the start
     /// and uses the same process; Stop or an engine switch ends it like a
-    /// call's.
+    /// call's. A session warmed but never called is reaped after
+    /// `warm_idle_reap` (2 min by default), not the full idle timeout.
     pub fn prewarm(&self, key: &ComputerUseSession, tool: Option<&str>) {
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        self.refresh_from_disk();
+        // No `refresh_from_disk` here: callers must not block (an approval
+        // being raised), and the listing that offered the tool just
+        // followed `current`. A warm start of an engine switched since only
+        // costs a process: the call refreshes and retires that session.
         let Some(engine) = self.attached() else {
             return;
         };

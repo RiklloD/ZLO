@@ -192,6 +192,40 @@ async fn a_warm_start_then_a_call_starts_the_engine_exactly_once() {
     assert_eq!(starts(&fake.log), 2, "one process for Bob's session too");
 }
 
+/// A session warmed but never called gives its process and its session
+/// slot back after the short warm limit; one that made a call keeps them
+/// for the full idle timeout.
+#[tokio::test]
+async fn a_warmed_session_never_called_is_reaped_after_the_short_limit() {
+    let fake = fake(|config| {
+        config.max_sessions = 1;
+        config.idle_reap = Duration::from_secs(60);
+        config.warm_idle_reap = Duration::from_millis(200);
+    });
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    cu.prewarm(&alice, Some(ACTING));
+    until_started(&fake.log, 1).await;
+    assert_eq!(
+        run(cu, &bob, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::Busy),
+        "the warm session holds the only slot meanwhile"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        completed(&run(cu, &bob, ACTING).await),
+        "the unused warm session was reaped"
+    );
+    assert!(!cu.status(&alice).process_running);
+
+    // Bob's session made a call: the full idle timeout holds.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        run(cu, &alice, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::Busy)
+    );
+}
+
 /// No warm start for a call that would be refused: none attached, Stop,
 /// take over, an acting tool on a read-only thread, an unknown tool.
 #[tokio::test]
