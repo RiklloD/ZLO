@@ -50,6 +50,8 @@ mod visual;
 
 #[cfg(test)]
 mod burst_tests;
+#[cfg(test)]
+mod stream_link_tests;
 pub mod fixtures;
 #[cfg(test)]
 mod motion_tests;
@@ -549,6 +551,19 @@ pub fn resubscribe(s: &mut State, id: &str) {
     open_stream(s, id);
 }
 
+/// Reopen the open chat's and its side chat's streams on the backend now in
+/// use (the same computer came back on another route: the old streams keep
+/// retrying the old one).
+pub fn resubscribe_open(s: &mut State) {
+    let Some(c) = s.chat.as_ref() else { return };
+    let main = c.thread_id.clone();
+    let side = c.side.chat.as_ref().map(|side| side.thread_id.clone());
+    open_stream(s, &main);
+    if let Some(side) = side {
+        open_stream(s, &side);
+    }
+}
+
 pub(crate) fn load_timeline(s: &mut State, id: &str) {
     let Some(c) = chat_for(s, id) else { return };
     c.timeline_asked += 1;
@@ -655,7 +670,13 @@ fn on_stream(
             StreamMessage::Undecodable { event, error } => {
                 tracing::debug!(%event, %error, "skipped an undecodable stream frame");
             }
-            StreamMessage::Closed { reason } => closed = Some(reason),
+            StreamMessage::Closed { reason } => {
+                // Stopped for good: its error replaces any reconnect band.
+                if matches!(c.status, StreamStatus::Reconnecting { .. }) {
+                    c.status = StreamStatus::Connecting;
+                }
+                closed = Some(reason);
+            }
         }
     }
     if let Some(reason) = closed {

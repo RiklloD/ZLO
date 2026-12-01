@@ -32,8 +32,8 @@
 //!
 //! Dropping the [`EventStream`] handle stops the task and frees the slot.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use eventsource_stream::Eventsource;
@@ -69,10 +69,18 @@ pub struct StreamLane {
 #[derive(Debug)]
 struct LaneInner {
     connection_id: String,
-    generation: AtomicU64,
+    /// One lock for both, so a generation is only ever taken by the
+    /// lane's current owner: an aborted subscription still mid-poll can
+    /// never take a generation above its replacement's.
+    state: Mutex<LaneState>,
+}
+
+#[derive(Debug, Default)]
+struct LaneState {
     /// The subscription that owns the lane now; an older one stops instead
     /// of reconnecting over it.
-    owner: AtomicU64,
+    owner: u64,
+    generation: u64,
 }
 
 impl Default for StreamLane {
@@ -86,36 +94,91 @@ impl StreamLane {
         Self {
             inner: Arc::new(LaneInner {
                 connection_id: format!("desktop-{}", uuid::Uuid::new_v4().simple()),
-                generation: AtomicU64::new(0),
-                owner: AtomicU64::new(0),
+                state: Mutex::new(LaneState::default()),
             }),
         }
     }
 
+    fn lock(&self) -> std::sync::MutexGuard<'_, LaneState> {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Take the lane for a new subscription.
     fn claim(&self) -> u64 {
-        self.inner.owner.fetch_add(1, Ordering::AcqRel) + 1
+        let mut state = self.lock();
+        state.owner += 1;
+        state.owner
     }
 
-    fn owned_by(&self, subscription: u64) -> bool {
-        self.inner.owner.load(Ordering::Acquire) == subscription
-    }
-
-    fn next_generation(&self) -> u64 {
-        self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1
+    /// The next generation for `subscription`'s next connect, or `None`
+    /// once a newer subscription owns the lane.
+    fn next_generation(&self, subscription: u64) -> Option<u64> {
+        let mut state = self.lock();
+        if state.owner != subscription {
+            return None;
+        }
+        state.generation += 1;
+        Some(state.generation)
     }
 }
 
-/// When the current outage began, and whether it has been reported.
+/// When the current outage began, and whether it has been reported. An
+/// outage ends only when a stream proves itself (its first event, or
+/// staying open), not at HTTP 200: a gateway that answers 200 and then
+/// fails the stream every time is still an outage.
 #[derive(Debug, Default)]
 pub(crate) struct Outage {
     since: Option<Instant>,
     reported: bool,
+    /// The last backoff's status, reported if the grace runs out mid-connect.
+    status: Option<StreamStatus>,
 }
 
 impl Outage {
-    /// The stream is open again.
+    /// The stream is working again.
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    pub(crate) fn reported(&self) -> bool {
+        self.reported
+    }
+
+    fn report_at(&self) -> Option<Instant> {
+        self.since
+            .filter(|_| !self.reported)
+            .map(|since| since + OUTAGE_GRACE)
+    }
+
+    /// Await `fut` (a connect, or a new stream's first event), reporting
+    /// the outage if its grace runs out meanwhile. `None` when the receiver
+    /// is gone.
+    pub(crate) async fn guard<F: Future, M>(
+        &mut self,
+        fut: F,
+        tx: &mpsc::Sender<M>,
+        wrap: impl Fn(StreamStatus) -> M,
+    ) -> Option<F::Output> {
+        let Some(at) = self.report_at() else {
+            return Some(fut.await);
+        };
+        let mut fut = std::pin::pin!(fut);
+        tokio::select! {
+            out = &mut fut => return Some(out),
+            _ = tokio::time::sleep_until(at) => {}
+        }
+        self.reported = true;
+        let status = self.status.unwrap_or(StreamStatus::Reconnecting {
+            attempt: 0,
+            delay_secs: 0,
+        });
+        if tx.send(wrap(status)).await.is_err() {
+            return None;
+        }
+        Some(fut.await)
     }
 
     /// A connection failed or dropped: the outage starts now unless one is
@@ -136,6 +199,7 @@ impl Outage {
         tx: &mpsc::Sender<M>,
         wrap: impl Fn(StreamStatus) -> M,
     ) -> bool {
+        self.status = Some(status);
         let deadline = Instant::now() + wait;
         if !self.reported
             && let Some(since) = self.since
@@ -264,14 +328,14 @@ async fn run(
     loop {
         // A newer subscription in this lane took the slot: never reconnect
         // over it.
-        if !lane.owned_by(subscription) {
+        let Some(generation) = lane.next_generation(subscription) else {
             return;
-        }
+        };
         let ended = connect_once(
             &client,
             &thread_id,
             &lane.inner.connection_id,
-            lane.next_generation(),
+            generation,
             &mut last_event_id,
             &mut outage,
             &tx,
@@ -373,7 +437,17 @@ async fn connect_once(
         req = req.header("Last-Event-ID", id);
     }
 
-    let resp = match tokio::time::timeout(RESPONSE_TIMEOUT, req.send()).await {
+    let sent = outage
+        .guard(
+            tokio::time::timeout(RESPONSE_TIMEOUT, req.send()),
+            tx,
+            StreamMessage::Status,
+        )
+        .await;
+    let Some(sent) = sent else {
+        return Ended::Stop(None);
+    };
+    let resp = match sent {
         Ok(Ok(resp)) => resp,
         Ok(Err(e)) => {
             tracing::debug!(error = %e, "event stream connect failed");
@@ -419,23 +493,34 @@ async fn connect_once(
         }
     }
 
-    // HTTP 200 is enough to clear an old reconnect banner. An idle thread
-    // need not emit a new application event before it is connected.
-    outage.clear();
-    if tx
-        .send(StreamMessage::Status(StreamStatus::Live))
-        .await
-        .is_err()
+    // Nothing reported: Live at once. A reported outage keeps its band
+    // until the stream proves itself (its first event: the gateway sends a
+    // typed keep_alive every 15 s even on an idle thread), so a stream
+    // that answers 200 and then fails does not flicker it off.
+    let mut live_sent = !outage.reported();
+    if live_sent
+        && tx
+            .send(StreamMessage::Status(StreamStatus::Live))
+            .await
+            .is_err()
     {
         return Ended::Stop(None);
     }
+    let mut proven = false;
     let connected_at = Instant::now();
     let events = with_activity_timeout(resp.bytes_stream(), ACTIVITY_TIMEOUT).eventsource();
     futures::pin_mut!(events);
 
     let mut clean_end = false;
     loop {
-        let next = events.next().await;
+        let next = if proven {
+            events.next().await
+        } else {
+            match outage.guard(events.next(), tx, StreamMessage::Status).await {
+                Some(next) => next,
+                None => return Ended::Stop(None),
+            }
+        };
         let event = match next {
             Some(Ok(event)) => event,
             Some(Err(e)) => {
@@ -465,6 +550,21 @@ async fn connect_once(
             return Ended::Stop(Some(reason));
         }
 
+        if !proven {
+            proven = true;
+            outage.clear();
+            if !live_sent {
+                live_sent = true;
+                if tx
+                    .send(StreamMessage::Status(StreamStatus::Live))
+                    .await
+                    .is_err()
+                {
+                    return Ended::Stop(None);
+                }
+            }
+        }
+
         let message = match serde_json::from_str::<StreamFrame>(&event.data) {
             Ok(frame) => {
                 if !event.id.is_empty() {
@@ -482,7 +582,12 @@ async fn connect_once(
         }
     }
 
-    ended_after(connected_at, clean_end)
+    let ended = ended_after(connected_at, clean_end);
+    // Open long enough to count as working, events or not.
+    if matches!(ended, Ended::Resume | Ended::Retry { stable: true, .. }) {
+        outage.clear();
+    }
+    ended
 }
 
 /// How a stream that reached 200 closed.
@@ -722,6 +827,107 @@ mod tests {
             assert_eq!(query(&line, "connection_generation"), generation);
             assert_eq!(query(&line, "connection_id"), lane.inner.connection_id);
         }
+    }
+
+    /// An aborted subscription that is still mid-poll can never take a
+    /// generation above its replacement's: once the lane is claimed again it
+    /// gets none at all, so it cannot supersede (or be preferred over) the
+    /// new stream on the gateway.
+    #[test]
+    fn only_the_lanes_owner_takes_generations() {
+        use super::StreamLane;
+        let lane = StreamLane::new();
+        let old = lane.claim();
+        assert_eq!(lane.next_generation(old), Some(1));
+        let new = lane.claim();
+        assert_eq!(lane.next_generation(old), None, "superseded: no generation");
+        assert_eq!(lane.next_generation(new), Some(2));
+        assert_eq!(lane.next_generation(new), Some(3));
+    }
+
+    /// A gateway that answers 200 and then fails the stream (a retryable
+    /// `stream_error`) has not ended the outage, or a projection that keeps
+    /// failing would restart the grace on every attempt and never show.
+    #[tokio::test]
+    async fn a_200_that_fails_at_once_does_not_end_the_outage() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        use super::{Ended, Outage, StreamMessage, StreamStatus, connect_once};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf);
+                let body = "event: stream_error\ndata: {\"retryable\":true}\n\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+        let c = client(format!("http://{addr}"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut outage = Outage::default();
+        outage.begin();
+        let mut last = None;
+        let ended = connect_once(&c, "t-1", "conn", 1, &mut last, &mut outage, &tx).await;
+        assert!(matches!(ended, Ended::Retry { stable: false, .. }));
+        assert!(outage.since.is_some(), "the outage still runs");
+        // Unreported, so the band was never up: Live went out at 200.
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(StreamMessage::Status(StreamStatus::Live))
+        ));
+    }
+
+    /// The minute can run out while a retry waits for its response; the
+    /// band shows at the minute, not only at the next backoff.
+    #[tokio::test(start_paused = true)]
+    async fn the_grace_running_out_mid_connect_reports_at_once() {
+        use super::{OUTAGE_GRACE, Outage, StreamStatus};
+        let c = client("http://127.0.0.1:9".into());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let status = StreamStatus::Reconnecting {
+            attempt: 5,
+            delay_secs: 16,
+        };
+        let mut outage = Outage::default();
+        outage.begin();
+        let started = tokio::time::Instant::now();
+        // 55 s of backoff, silent.
+        assert!(
+            outage
+                .wait(&c, Duration::from_secs(55), false, status, &tx, |s| s)
+                .await
+        );
+        assert!(rx.try_recv().is_err());
+        // A connect that takes 10 s: the report lands at 60 s, mid-connect.
+        let at = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let seen = at.clone();
+        let watcher = tokio::spawn(async move {
+            let got = rx.recv().await;
+            *seen.lock().expect("lock") = Some(started.elapsed());
+            got
+        });
+        let out = outage
+            .guard(
+                async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    7
+                },
+                &tx,
+                |s| s,
+            )
+            .await;
+        assert_eq!(out, Some(7), "the connect still finishes");
+        assert_eq!(watcher.await.expect("join"), Some(status));
+        let reported_at = at.lock().expect("lock").expect("reported");
+        assert!(reported_at >= OUTAGE_GRACE && reported_at < Duration::from_secs(61));
+        assert!(outage.reported());
     }
 
     #[test]

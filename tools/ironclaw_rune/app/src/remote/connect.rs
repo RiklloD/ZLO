@@ -703,6 +703,9 @@ pub(super) fn switched(
     // A route refresh keeps the thread in view (its stream reopens on the
     // new route); a switch reopens what was last open on that computer.
     let reopen = if mode == Mode::Refresh {
+        // Reopening the thread in view changes nothing (it is open
+        // already), so its streams move to the new route here.
+        crate::chat::resubscribe_open(s);
         crate::workspace::active_id(s).map(str::to_string)
     } else {
         s.remote.last_thread.get(&key).cloned()
