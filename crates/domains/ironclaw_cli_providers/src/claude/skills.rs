@@ -16,8 +16,10 @@
 //!   CLIs use for them.
 //! - **Policy:** `ironclaw_skills::usage::listing`. On top of it the
 //!   profile's plugin skills stay on unless pinned otherwise, a skill the
-//!   turn's text asks for (`$name`, `/name`) is on whatever its pin, and the
-//!   artifact skills are off while the artifact tools are.
+//!   turn's text asks for (`$name`, `/name`) is on whatever its pin, the
+//!   artifact skills are off while the artifact tools are, and a computer
+//!   use engine's skill (`cua-driver`, `<plugin>:cua-driver`) is always off:
+//!   using it is refused (`desktop_cli`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -325,7 +327,20 @@ pub(crate) async fn launch_settings(
             for (name, state) in decide(&document, &catalog, &own, Some(&account), &requested) {
                 overrides.insert(names.native(&name), Listed::from(state.listing));
             }
+            // An engine's skill another plugin serves (`<plugin>:cua-driver`).
+            for name in &catalog {
+                let native = names.native(name);
+                if crate::desktop_cli::skill_is_engine(&native) {
+                    overrides.insert(native, Listed::Off);
+                }
+            }
         }
+    }
+    // A computer use engine's own skill (a global `cua-driver`) is never
+    // listed, even when asked for: loading it is refused (`desktop_cli`),
+    // the desktop is driven only through ZLO's route.
+    for skill in crate::desktop_cli::engine_skills() {
+        overrides.insert((*skill).to_string(), Listed::Off);
     }
     if !artifacts {
         for skill in ARTIFACT_SKILLS {

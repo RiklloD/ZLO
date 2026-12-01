@@ -2012,7 +2012,7 @@ async fn a_steer_after_stop_is_never_written_during_the_signal_grace() {
 const SKILLS: &str = r#"#!/bin/sh
 { echo "$@" | tr '\n' ' '; echo; } >> "@ARGS@"
 read -r _line
-echo '{"type":"system","subtype":"init","cwd":"/w","session_id":"s","tools":[],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","skills":["hot","cold","fresh","pinned","ironclaw:mine","artifact-design"]}'
+echo '{"type":"system","subtype":"init","cwd":"/w","session_id":"s","tools":[],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","skills":["hot","cold","fresh","pinned","ironclaw:mine","artifact-design","acme:cua-driver"]}'
 echo '{"type":"assistant","message":{"id":"m","type":"message","role":"assistant","model":"claude-haiku-5-5","content":[{"type":"tool_use","id":"t1","name":"Skill","input":{"skill":"fresh"}}],"usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}},"session_id":"s","uuid":"u1"}'
 echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":1,"num_turns":1,"result":"ok","session_id":"s","total_cost_usd":0,"usage":{"input_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"output_tokens":1}}'
 "#;
@@ -2137,6 +2137,9 @@ async fn skill_listing_follows_the_shared_store() {
     assert_eq!(first["cold"], "name-only");
     assert_eq!(first["pinned"], "on");
     assert_eq!(first["artifact-design"], "off");
+    // A computer use engine's skill is never listed: using it is refused
+    // (`desktop_cli`), so the model is not offered it.
+    assert_eq!(first["cua-driver"], "off");
     assert!(first.get("fresh").is_none(), "not in the catalog yet");
     // The init frame replaced the catalog; the `Skill` call made "fresh" hot.
     let second = &settings[1]["skillOverrides"];
@@ -2144,6 +2147,10 @@ async fn skill_listing_follows_the_shared_store() {
     assert_eq!(second["ironclaw:mine"], "on", "the profile plugin stays on");
     assert_eq!(second["cold"], "name-only");
     assert_eq!(second["artifact-design"], "off");
+    assert_eq!(
+        second["acme:cua-driver"], "off",
+        "an engine skill another plugin serves is off too"
+    );
     let document = store.load(&owner).await.unwrap().unwrap();
     let record = &document.sources[&source];
     assert_eq!(record.ledger[&name("fresh")].count, 2);
@@ -2152,7 +2159,7 @@ async fn skill_listing_follows_the_shared_store() {
         record.catalog.contains(&name("mine")),
         "plugin skills are kept under their bare name"
     );
-    assert_eq!(record.catalog.len(), 6);
+    assert_eq!(record.catalog.len(), 7);
     assert!(
         !legacy.exists(),
         "the legacy file is set aside once imported"

@@ -36,6 +36,12 @@ pub(crate) fn shell_runs_engine(command: &str) -> bool {
         .any(|name| ENGINE_PROGRAMS.contains(&name))
 }
 
+/// The skills named after the engines' programs: never listed to a CLI
+/// (`claude/skills.rs`), since loading one is refused.
+pub(crate) fn engine_skills() -> &'static [&'static str] {
+    ENGINE_PROGRAMS
+}
+
 /// True when a skill call loads an engine's skill (`cua-driver`, or a
 /// plugin's `plugin:cua-driver`).
 pub(crate) fn skill_is_engine(skill: &str) -> bool {
