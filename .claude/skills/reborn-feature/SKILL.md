@@ -58,7 +58,14 @@ present. Find the nearest existing descriptor and copy its narrow pattern.
    the existing API client and page patterns.
 6. Wire only genuinely new production dependencies through composition and
    the CLI. Do not add a builder or `Arc` field when an existing surface can
-   carry the operation.
+   carry the operation. Any new composition wiring goes in a crate-private
+   vertical `RuntimeModule` under
+   `crates/app/ironclaw_composition/src/modules/<slice>.rs` (registered in
+   `src/modules/mod.rs::runtime_modules()`, ≤ 250 production LOC, tested in
+   isolation via `TestModuleHarness`; gated by
+   `crates/app/ironclaw_architecture_tests/tests/reborn_composition_modules.rs`)
+   calling factories in the owning crate — never a new legacy file outside
+   `src/modules/`.
 
 ## Add an abstraction only when it earns its keep
 

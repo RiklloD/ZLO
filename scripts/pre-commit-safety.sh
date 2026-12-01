@@ -107,6 +107,35 @@ if [ -n "$COMPOSITION_STAGED" ]; then
     fi
 fi
 
+# Lightweight (<2ms, pure shell) composition vertical-module check: block newly
+# added production `.rs` files under ironclaw_composition/src/ outside
+# src/modules/ (authoritative gate: reborn_composition_modules.rs).
+if [ "$HAS_STAGED_CHANGES" -eq 1 ]; then
+    NEW_COMP_FILES=$(git diff --cached --diff-filter=A --name-only -- \
+        'crates/app/ironclaw_composition/src/*.rs' \
+        'crates/app/ironclaw_composition/src/**/*.rs' 2>/dev/null || true)
+    BAD_COMP_FILES=""
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        case "$f" in
+            crates/app/ironclaw_composition/src/modules/*) continue ;;
+            crates/app/ironclaw_composition/src/test_support/*) continue ;;
+            */tests/*|*/tests.rs|*_test.rs|*_tests.rs) continue ;;
+            *) BAD_COMP_FILES="${BAD_COMP_FILES}  ${f}\n" ;;
+        esac
+    done <<< "$NEW_COMP_FILES"
+    if [ -n "$BAD_COMP_FILES" ]; then
+        echo ""
+        echo "Commit blocked: new production file(s) under ironclaw_composition/src/ outside src/modules/:"
+        printf "%b" "$BAD_COMP_FILES"
+        echo "New composition wiring must live as a crate-private vertical RuntimeModule under"
+        echo "crates/app/ironclaw_composition/src/modules/<slice>.rs calling owner-crate factories"
+        echo "(contract: crates/app/ironclaw_composition/CONTRACT.md; gate: reborn_composition_modules.rs)."
+        echo "Bypass: git commit --no-verify"
+        exit 1
+    fi
+fi
+
 # Support both pre-commit hook (staged files) and standalone (all changed vs base)
 if git diff --cached --quiet 2>/dev/null; then
     # No staged changes -- compare working tree against a resolved base ref
