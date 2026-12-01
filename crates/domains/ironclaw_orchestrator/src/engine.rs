@@ -1304,8 +1304,17 @@ impl TurnEventSink for Engine {
             }
             // The person's Continue after a quit runs the child again too:
             // read now, so a settle paid later keeps this turn's outcome.
+            // An unreadable hold reads as none: the settle and the goal
+            // check still run, and the task settles with this turn's
+            // outcome (a later Continue's turn arrives as a late reply).
             restart_pending = restart_pending
-                || self.store.hold(thread_id).await? == Some(HoldReason::Interrupted);
+                || match self.store.hold(thread_id).await {
+                    Ok(hold) => hold == Some(HoldReason::Interrupted),
+                    Err(error) => {
+                        tracing::debug!(%error, %thread_id, "hold unreadable at a turn end; settled as not resumed");
+                        false
+                    }
+                };
             // A start may hold `dispatch` while it waits for this callback:
             // a child's worktree settle that would wait on it runs later. A
             // failed settle never skips the steps after it.

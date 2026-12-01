@@ -237,11 +237,26 @@ the legacy `ironclaw_threads` thread records once (marker
   and fails its task ("settle record unreadable"). Whether the child runs
   again (a restart continuation, or Continue after a quit: its
   `Interrupted` hold) is recorded at the turn end, never read when the
-  settle is paid. A store error at the turn end never loses the settle nor
-  skips the turn's other steps (goal check, listeners, memory): a failed
-  owed check settles directly (order behind earlier owed settles is then
-  best effort), and a failed owe is retried from memory (lost if the
-  process quits first). A drain repeats until no row is owed (bounded), so
+  settle is paid. A store error at the turn end never skips the turn's other steps (goal
+  check, listeners, memory; an unreadable hold reads as none, so the task
+  settles as not resumed and a later Continue's turn is a late reply). An
+  owed check that fails defers the settle (owed behind any earlier one,
+  so order holds). A direct settle that fails, or an owe that fails, is
+  retried from memory in a task of its own: 5 attempts, back-off 200 ms
+  doubling, while the task may be live (an unreadable task is retried,
+  not taken as ended); each attempt owes the settle behind an earlier
+  owed one when the check reads, and settles directly when none is owed.
+  Exactly two cases are best effort: the last attempt, if the owed check
+  still cannot be read, settles directly (it may land ahead of an earlier
+  owed turn, which then arrives as a late reply), and a settle never owed
+  is lost if the process quits before a retry lands or all five fail
+  (logged at warn; the task stays live until the child's next turn end
+  settles it). An owed settle paid after its task already ended adds its
+  turn's usage to the task (the terminal write did not carry it); a
+  direct settle of an ended task adds none (that turn ran after the
+  task's end). A drain that finds another drain running, the child
+  running again, or its pass cap reached is a deferral: only an error
+  grows the tick's back-off. A drain repeats until no row is owed (bounded), so
   rows owed while it ran are paid by it. Still open: a store failure
   between paying a settle and marking it paid pays it once more on the
   retry (the terminal write is conditional and a same-run late reply is not

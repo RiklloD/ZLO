@@ -20,9 +20,15 @@
 //! is marked, never deleted; a row that cannot be read is marked paid with
 //! a `note` and fails its task, so it never wedges the child.
 //!
-//! A store error at the turn end never loses the settle: an owed check
-//! that fails settles directly (the order is best effort then), and an owe
-//! that fails after a deferral is retried from memory.
+//! A store error at the turn end never loses the settle while the process
+//! lives: an owed check that fails defers the settle (owed behind the
+//! earlier ones, so order holds), and a settle that fails or an owe that
+//! fails is retried from memory, in order (owed behind earlier owed rows
+//! when the check reads), with back-off. Only the last retry, when the
+//! owed check still cannot be read, settles directly; that one may settle
+//! ahead of an earlier owed turn (order best effort). A quit before the
+//! retries finish loses a settle that was never owed (the task stays live
+//! until the child's next turn end settles it).
 
 use ironclaw_host_api::ids::ThreadId;
 
@@ -30,7 +36,7 @@ use crate::engine::{Engine, Result};
 use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::runtime::*;
-use crate::store::{Cols, Store, TaskPatch, opt, s};
+use crate::store::{Cols, Store, TaskPatch, json_opt, opt, s};
 use crate::wake_backoff::WakePath;
 
 pub(crate) const CHILD_SETTLES_SCHEMA: &str = r#"
@@ -109,8 +115,32 @@ struct OwedSettle {
 /// while it runs are paid by a later pass).
 const DRAIN_PASSES: usize = 8;
 
-/// How often a settle that could not be owed is retried from memory.
-const MEMORY_RETRIES: u32 = 3;
+/// How often a settle that could not be written is retried from memory
+/// (back-off 200 ms, doubling).
+const MEMORY_RETRIES: u32 = 5;
+
+/// How one drain of a child's owed settles ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Drained {
+    /// Nothing is owed any more.
+    Clear,
+    /// Another drain of this child is running; it pays them.
+    Busy,
+    /// The child runs again: the rest stay owed until that turn ends.
+    ChildRunning,
+    /// Rows kept being owed while it ran (`DRAIN_PASSES`); the next pass
+    /// pays them.
+    Capped,
+}
+
+impl Drained {
+    /// For the tick's back-off: only `Clear` is a delivery. Every other
+    /// outcome is a deferral, not a failure, so it never grows the
+    /// back-off (only an error does).
+    fn delivered(self) -> bool {
+        self == Drained::Clear
+    }
+}
 
 fn non_empty(text: String) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
@@ -183,6 +213,19 @@ impl Store {
         .await
     }
 
+    /// Add a turn's usage to a task that already ended (an owed settle paid
+    /// after the task's terminal write, which did not carry this turn).
+    async fn add_ended_task_usage(&self, task: &TaskRecord, usage: &TurnUsage) -> Result<()> {
+        let mut total = task.usage.unwrap_or_default();
+        total.add(usage);
+        self.exec(
+            "UPDATE orch_tasks SET usage = ?2 WHERE id = ?1",
+            vec![s(task.id.as_str()), json_opt(Some(&total))?],
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn pay_child_settle(&self, id: i64, note: Option<String>) -> Result<()> {
         self.exec(
             "UPDATE orch_child_settles SET paid_at = ?2, note = ?3 WHERE id = ?1 AND paid_at IS NULL",
@@ -223,20 +266,26 @@ impl Engine {
         end: ChildTurnEnd<'_>,
     ) -> Result<()> {
         let thread = &end.thread.thread_id;
-        // An owed check that fails settles directly, as before settles
-        // were owed: the order behind earlier owed ones is then best effort.
+        // An owed check that fails defers the settle: an earlier turn may
+        // be owed, and settling directly would pay this one ahead of it.
         let owed = self
             .store
             .child_settle_owed(thread)
             .await
             .unwrap_or_else(|error| {
-                tracing::debug!(%error, %thread, "owed child settle check failed; settling directly");
-                false
+                tracing::debug!(%error, %thread, "owed child settle check failed; deferred");
+                true
             });
         if !owed {
-            match crate::worktree::in_turn_event(self.settle_child_task(end)).await {
+            match crate::worktree::in_turn_event(self.settle_child_task(end, false)).await {
+                Ok(()) => return Ok(()),
                 Err(error) if crate::worktree::is_deferred(&error) => {}
-                other => return other,
+                Err(error) => {
+                    // Nothing terminal was written (the terminal write is
+                    // the last step and conditional): retried from memory.
+                    self.settle_child_task_later(OwnedTurnEnd::of(&end));
+                    return Err(error);
+                }
             }
         }
         if let Err(error) = self.store.owe_child_settle(&end).await {
@@ -249,9 +298,12 @@ impl Engine {
         Ok(())
     }
 
-    /// A settle that could not be owed, from a task of its own (where the
-    /// worktree reservation may wait). Retried a few times while the task
-    /// is live; a settle that ran never runs twice.
+    /// A settle that could not be written (it failed, or could not be
+    /// owed), from a task of its own (where the worktree reservation may
+    /// wait). Retried with back-off while the task may be live: a store
+    /// error reading the task is a reason to retry, not proof it ended.
+    /// Each attempt keeps turn order ([`Self::settle_in_order`]); a settle
+    /// that ran never runs twice.
     fn settle_child_task_later(&self, end: OwnedTurnEnd) {
         let Some(engine) = self.me.upgrade() else {
             return; // silent-ok: the engine is gone; nothing can settle the task now
@@ -259,27 +311,49 @@ impl Engine {
         tokio::spawn(async move {
             let thread = end.thread.thread_id.clone();
             for attempt in 1..=MEMORY_RETRIES {
-                match engine.settle_child_task(end.end()).await {
+                let last = attempt == MEMORY_RETRIES;
+                match engine.settle_in_order(end.end(), last).await {
                     Ok(()) => return,
                     Err(error) => {
                         tracing::debug!(%error, %thread, attempt, "child settle retry failed");
                     }
                 }
-                let live = engine
-                    .store
-                    .task_for_child(&thread)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|task| !task.status.is_terminal());
-                if !live {
-                    return;
+                match engine.store.task_for_child(&thread).await {
+                    Ok(Some(task)) if !task.status.is_terminal() => {}
+                    Ok(_) => return,
+                    Err(error) => {
+                        tracing::debug!(%error, %thread, "child task unreadable; settle retried");
+                    }
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(200 * u64::from(attempt)))
-                    .await;
+                if !last {
+                    let backoff = 200 * 2_u64.pow(attempt - 1);
+                    tokio::time::sleep(std::time::Duration::from_millis(backoff)).await;
+                }
             }
-            tracing::warn!(%thread, "child settle not written; the task stays live");
+            tracing::warn!(%thread, "child settle not written after retries; the task stays live until the child's next turn ends");
         });
+    }
+
+    /// One retry of a settle from memory, in turn order: owed behind an
+    /// earlier owed settle when there is one, else settled directly. When
+    /// the owed check cannot be read it fails (retried), except on the
+    /// `last` attempt, which settles directly rather than lose the settle
+    /// (it may then land ahead of an earlier owed turn).
+    async fn settle_in_order(&self, end: ChildTurnEnd<'_>, last: bool) -> Result<()> {
+        let thread = &end.thread.thread_id;
+        match self.store.child_settle_owed(thread).await {
+            Ok(false) => self.settle_child_task(end, false).await,
+            Ok(true) => {
+                self.store.owe_child_settle(&end).await?;
+                self.drain_child_settles_later(thread);
+                Ok(())
+            }
+            Err(error) if last => {
+                tracing::warn!(%error, %thread, "owed child settle check failed on the last retry; settling directly (order best effort)");
+                self.settle_child_task(end, false).await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Pay `thread`'s owed settles from a task of its own, where the
@@ -305,23 +379,26 @@ impl Engine {
                 continue;
             }
             let outcome = self.drain_child_settles(&thread).await;
-            self.wake_backoff
-                .settle(&thread, WakePath::ChildSettle, outcome);
+            self.wake_backoff.settle(
+                &thread,
+                WakePath::ChildSettle,
+                outcome.map(Drained::delivered),
+            );
         }
         Ok(())
     }
 
-    /// Pay `thread`'s owed settles in order. `true` when none is left. One
-    /// drain per thread at a time; a child running again keeps the rest
-    /// owed (its turn end drains them).
-    async fn drain_child_settles(&self, thread: &ThreadId) -> Result<bool> {
+    /// Pay `thread`'s owed settles in order. One drain per thread at a
+    /// time; a child running again keeps the rest owed (its turn end
+    /// drains them).
+    pub(crate) async fn drain_child_settles(&self, thread: &ThreadId) -> Result<Drained> {
         {
             let mut set = self
                 .child_settle_drains
                 .lock()
                 .map_err(crate::engine::lock_poisoned)?;
             if !set.insert(thread.clone()) {
-                return Ok(false);
+                return Ok(Drained::Busy);
             }
         }
         let _draining = Draining {
@@ -331,15 +408,15 @@ impl Engine {
         for _ in 0..DRAIN_PASSES {
             let owed = self.store.owed_child_settles(thread).await?;
             if owed.is_empty() {
-                return Ok(true);
+                return Ok(Drained::Clear);
             }
             for owed in owed {
                 if !self.pay_owed(thread, owed).await? {
-                    return Ok(false);
+                    return Ok(Drained::ChildRunning);
                 }
             }
         }
-        Ok(false)
+        Ok(Drained::Capped)
     }
 
     /// Pay one owed settle. `false` when it stays owed (the child runs).
@@ -368,7 +445,7 @@ impl Engine {
             usage_armed: owed.usage_armed,
             restart_pending: owed.restart_pending,
         };
-        match crate::worktree::in_owed_settle(self.settle_child_task(end)).await {
+        match crate::worktree::in_owed_settle(self.settle_child_task(end, true)).await {
             Err(error) if crate::worktree::is_deferred(&error) => return Ok(false),
             other => other?,
         }
@@ -395,7 +472,13 @@ impl Engine {
     }
 
     /// A child thread's turn ended: settle its task (T3 semantics).
-    async fn settle_child_task(&self, end: ChildTurnEnd<'_>) -> Result<()> {
+    /// `paying_owed`: this is an owed settle paid later. Its turn's usage
+    /// was never written (an owed settle wrote nothing), so when the task
+    /// ended meanwhile (a cancel enforced, an earlier settle) that usage is
+    /// still added to it. A direct settle of a task already ended adds
+    /// none: that turn ran after the task's end (a late reply's turn),
+    /// which a task's usage never counted.
+    async fn settle_child_task(&self, end: ChildTurnEnd<'_>, paying_owed: bool) -> Result<()> {
         let ChildTurnEnd {
             thread,
             run_id,
@@ -407,6 +490,9 @@ impl Engine {
             return Ok(());
         };
         if task.status.is_terminal() {
+            if paying_owed && let Some(usage) = &outcome.usage {
+                self.store.add_ended_task_usage(&task, usage).await?;
+            }
             if outcome.status == TurnEndStatus::Completed {
                 self.redeliver_late_reply(&task, thread, run_id, outcome)
                     .await?;

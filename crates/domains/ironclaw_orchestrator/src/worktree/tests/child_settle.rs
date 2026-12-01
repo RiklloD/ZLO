@@ -317,3 +317,189 @@ async fn an_owed_settle_paid_after_a_quit_keeps_its_completed_outcome() {
     assert!(task.result.unwrap_or_default().contains("first"));
     assert!(!again.store().child_settle_owed(&child).await.unwrap());
 }
+
+/// Rename a table away and back, to make every statement on it fail for a
+/// while (a store that is briefly unavailable).
+async fn rename(r: &Repo, from: &str, to: &str) {
+    r.engine
+        .store()
+        .exec(&format!("ALTER TABLE {from} RENAME TO {to}"), vec![])
+        .await
+        .unwrap();
+}
+
+/// The tasks table is briefly unreadable at a child's turn end: the direct
+/// settle fails and is retried from memory, and a retry that cannot read
+/// the task either retries again with back-off rather than giving up. Once
+/// the store is back the task completes, its usage counted once.
+#[tokio::test]
+async fn a_settle_failing_on_a_store_error_is_retried_until_it_lands() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    rename(&r, "orch_tasks", "orch_tasks_away").await;
+    r.engine
+        .turn_finished(&child, None, done_with_usage("done"), now_ms())
+        .await;
+    // The first retry runs at once and fails too.
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    rename(&r, "orch_tasks_away", "orch_tasks").await;
+    let task = r.wait_status(&id, TaskStatus::Completed).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+    assert_eq!(task.usage, Some(USAGE), "counted once");
+}
+
+/// Turn N's settle is owed; turn N+1 ends while the owed check cannot be
+/// read (the owed table answers no query, but still takes rows). N+1 is
+/// owed behind N, not settled ahead of it: once the store is back, N
+/// completes the task and N+1 arrives after it as a late reply.
+#[tokio::test]
+async fn an_unreadable_owed_check_defers_the_settle_and_keeps_order() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    r.engine
+        .child_settle_drains
+        .lock()
+        .unwrap()
+        .insert(child.clone());
+    r.finish_inside_a_start(&child, done_with_usage("first"))
+        .await;
+    let store = r.engine.store();
+    rename(&r, "orch_child_settles", "settles_away").await;
+    for statement in [
+        "CREATE VIEW orch_child_settles AS SELECT id, thread_id, run_id, outcome, usage_armed, \
+         restart_pending, owed_at FROM settles_away",
+        "CREATE TRIGGER owe_into_away INSTEAD OF INSERT ON orch_child_settles BEGIN \
+         INSERT INTO settles_away (thread_id, run_id, outcome, usage_armed, restart_pending, \
+         owed_at) VALUES (NEW.thread_id, NEW.run_id, NEW.outcome, NEW.usage_armed, \
+         NEW.restart_pending, NEW.owed_at); END",
+    ] {
+        store.exec(statement, vec![]).await.unwrap();
+    }
+    assert!(store.child_settle_owed(&child).await.is_err());
+    r.engine
+        .turn_finished(
+            &child,
+            Some("second-run".into()),
+            TurnOutcome::completed(Some("second".into())),
+            now_ms(),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !r.task(&id).await.status.is_terminal(),
+        "N+1 never settles ahead of the owed N"
+    );
+
+    store
+        .exec("DROP VIEW orch_child_settles", vec![])
+        .await
+        .unwrap();
+    rename(&r, "settles_away", "orch_child_settles").await;
+    r.engine.child_settle_drains.lock().unwrap().clear();
+    r.engine.tick().await;
+    let mut result = String::new();
+    for _ in 0..500 {
+        result = r.task(&id).await.result.unwrap_or_default();
+        if result.contains("second") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let task = r.task(&id).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+    let first = result.find("first").expect("the first turn's result");
+    let second = result.find("second").expect("the second turn's late reply");
+    assert!(first < second, "{result}");
+    assert_eq!(task.usage, Some(USAGE), "N's usage, once");
+}
+
+/// An owed settle paid after the task already ended (a cancel enforced
+/// while it was owed) still adds its turn's usage: the terminal write did
+/// not carry it.
+#[tokio::test]
+async fn an_owed_settle_paid_after_the_task_ended_still_counts_its_usage() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    r.engine
+        .child_settle_drains
+        .lock()
+        .unwrap()
+        .insert(child.clone());
+    r.finish_inside_a_start(&child, done_with_usage("done"))
+        .await;
+    let task_id = TaskId::new(&id).unwrap();
+    r.engine
+        .cancel_task(&ctx("parent"), &task_id, "enough")
+        .await
+        .unwrap();
+    assert!(
+        r.task(&id).await.status.is_terminal(),
+        "the cancel ended it"
+    );
+    assert_eq!(r.task(&id).await.usage, None);
+
+    r.engine.child_settle_drains.lock().unwrap().clear();
+    r.engine.tick().await;
+    assert!(!r.engine.store().child_settle_owed(&child).await.unwrap());
+    assert_eq!(r.task(&id).await.usage, Some(USAGE), "counted once");
+    r.engine.tick().await;
+    assert_eq!(r.task(&id).await.usage, Some(USAGE), "paid once");
+}
+
+/// The hold cannot be read at a child's turn end: the turn end still
+/// settles the child's task (as not resumed) instead of stopping there.
+#[tokio::test]
+async fn an_unreadable_hold_at_a_turn_end_still_settles_the_child() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    rename(&r, "orch_holds", "holds_away").await;
+    r.engine
+        .turn_finished(&child, None, done_with_usage("done"), now_ms())
+        .await;
+    rename(&r, "holds_away", "orch_holds").await;
+    let task = r.wait_status(&id, TaskStatus::Completed).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+}
+
+/// A drain that finds another drain of the child running, or the child
+/// running again, is a deferral: the tick's back-off never grows for it.
+#[tokio::test]
+async fn a_busy_drain_is_a_deferral_not_a_failure() {
+    use crate::child_settle::Drained;
+    use crate::wake_backoff::WakePath;
+
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    r.engine
+        .child_settle_drains
+        .lock()
+        .unwrap()
+        .insert(child.clone());
+    r.finish_inside_a_start(&child, done_with_usage("done"))
+        .await;
+    assert_eq!(
+        r.engine.drain_child_settles(&child).await.unwrap(),
+        Drained::Busy
+    );
+    for _ in 0..3 {
+        r.engine.tick().await;
+        assert!(
+            r.engine.wake_backoff.ready(&child, WakePath::ChildSettle),
+            "a busy drain never backs the child off"
+        );
+    }
+    r.engine.child_settle_drains.lock().unwrap().clear();
+    assert_eq!(
+        r.engine.drain_child_settles(&child).await.unwrap(),
+        Drained::Clear
+    );
+}
