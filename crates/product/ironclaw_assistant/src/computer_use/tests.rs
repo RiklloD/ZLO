@@ -17,13 +17,24 @@ struct FakeSessions {
 impl FakeSessions {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            tools: vec![ComputerUseToolSpec {
-                name: "click".to_string(),
-                description: "Click".to_string(),
-                input_schema: json!({"type": "object", "required": ["app"]}),
-                engine: Some("eng-a".to_string()),
-                generation: None,
-            }],
+            tools: vec![
+                ComputerUseToolSpec {
+                    name: "click".to_string(),
+                    description: "Click".to_string(),
+                    input_schema: json!({"type": "object", "required": ["app"]}),
+                    engine: Some("eng-a".to_string()),
+                    generation: None,
+                    effect: ComputerUseToolEffect::Act,
+                },
+                ComputerUseToolSpec {
+                    name: "list_windows".to_string(),
+                    description: "List windows".to_string(),
+                    input_schema: json!({"type": "object"}),
+                    engine: Some("eng-a".to_string()),
+                    generation: None,
+                    effect: ComputerUseToolEffect::Read,
+                },
+            ],
             calls: Mutex::new(Vec::new()),
         })
     }
@@ -99,19 +110,32 @@ impl ComputerUseSessions for FakeSessions {
     }
 }
 
-/// Computer use asks like this: global auto-approve never hands the desktop
-/// over, and one approval covers the rest of its task. The shared synthetic
-/// gate's own tests pin what those two settings do.
+/// An acting tool asks like this: global auto-approve never hands the
+/// desktop over, and one approval covers the rest of its task. A reading
+/// tool is a private read (asks only when set to ask each time), with its
+/// own gate text, so approving a read never stands for the task's approval
+/// to act. The shared synthetic gate's own tests pin what those settings
+/// do; composition's computer-use gate test drives both through it.
 #[test]
-fn every_tool_asks_ignoring_global_auto_approve_with_one_approval_per_task() {
+fn acting_tools_ask_ignoring_global_auto_approve_and_reading_tools_do_not() {
     let capabilities =
         computer_use_capabilities(FakeSessions::new(), UserId::new("user-cu").unwrap()).unwrap();
-    assert_eq!(capabilities.len(), 1);
+    assert_eq!(capabilities.len(), 2);
     let SyntheticCapabilityEffect::Mutating(approval) = capabilities[0].effect() else {
-        panic!("computer use must be declared mutating");
+        panic!("an acting tool must be declared mutating");
     };
     assert!(!approval.honors_global_auto_approve());
     assert!(approval.lasts_for_task());
+    let SyntheticCapabilityEffect::PrivateRead(read) = capabilities[1].effect() else {
+        panic!("a reading tool must be declared a private read");
+    };
+    assert!(!read.lasts_for_task());
+    assert!(!read.honors_global_auto_approve());
+    assert_ne!(
+        format!("{read:?}"),
+        format!("{approval:?}"),
+        "its own gate text"
+    );
 }
 
 /// Approvals and permissions belong to one engine: the capability id names

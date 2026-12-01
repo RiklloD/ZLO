@@ -8,7 +8,9 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use ironclaw_product_contracts::computer_use::{ComputerUseEngineBinding, ComputerUseToolSpec};
+use ironclaw_product_contracts::computer_use::{
+    ComputerUseEngineBinding, ComputerUseToolEffect, ComputerUseToolSpec,
+};
 use serde::{Deserialize, Serialize};
 
 /// The manifest at a package's root.
@@ -168,11 +170,45 @@ pub(crate) struct SessionEnvNames {
     pub(crate) action_screenshots: Option<String>,
 }
 
-/// The catalog's `tools`. Its `instructions` (the server's own) are not
-/// read: the package's guidance is what ZLO hands on.
+/// The catalog's `tools`, each read with its MCP `annotations`. Its
+/// `instructions` (the server's own) are not read: the package's guidance is
+/// what ZLO hands on.
 #[derive(Deserialize)]
 struct Catalog {
-    tools: Vec<ComputerUseToolSpec>,
+    tools: Vec<CatalogTool>,
+}
+
+#[derive(Deserialize)]
+struct CatalogTool {
+    #[serde(flatten)]
+    spec: ComputerUseToolSpec,
+    #[serde(default)]
+    annotations: Option<serde_json::Value>,
+}
+
+/// Tools an engine marks read-only that ZLO still asks about: what they read
+/// is not on the screen the person sees, and can hold secrets.
+///
+/// - `clipboard_read`: the clipboard holds passwords, one-time codes and
+///   tokens copied minutes ago from another app.
+/// - `get_browser_state`: a browser tab's DOM, which carries form values
+///   (password fields included), hidden inputs and off-screen content.
+pub(crate) const READS_NEEDING_APPROVAL: [&str; 2] = ["clipboard_read", "get_browser_state"];
+
+/// A tool's effect as the host decides it: `Read` only for a tool whose
+/// catalog entry says `annotations.readOnlyHint: true` (a JSON `true`, not
+/// a string) and which is not on [`READS_NEEDING_APPROVAL`]. Anything
+/// unmarked, malformed or denied is `Act`: it asks.
+fn tool_effect(name: &str, annotations: Option<&serde_json::Value>) -> ComputerUseToolEffect {
+    let marked_read = annotations
+        .and_then(|annotations| annotations.get("readOnlyHint"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true);
+    if marked_read && !READS_NEEDING_APPROVAL.contains(&name) {
+        ComputerUseToolEffect::Read
+    } else {
+        ComputerUseToolEffect::Act
+    }
 }
 
 /// An engine package, read and checked. Immutable; a host swaps the whole
@@ -277,11 +313,17 @@ impl Engine {
             MAX_CATALOG_BYTES,
         )?)
         .map_err(|error| EngineError::new(format!("catalog: {error}")))?;
-        check_tools(&catalog.tools)?;
-        let mut tools = catalog.tools;
-        for tool in &mut tools {
-            tool.engine = Some(manifest.engine.to_string());
-        }
+        let tools: Vec<ComputerUseToolSpec> = catalog
+            .tools
+            .into_iter()
+            .map(|entry| {
+                let mut tool = entry.spec;
+                tool.effect = tool_effect(&tool.name, entry.annotations.as_ref());
+                tool.engine = Some(manifest.engine.to_string());
+                tool
+            })
+            .collect();
+        check_tools(&tools)?;
         let guidance = String::from_utf8(read_bounded(
             &inside(&root, &manifest.guidance)?,
             MAX_GUIDANCE_BYTES,

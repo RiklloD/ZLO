@@ -295,6 +295,9 @@ pub enum TurnOrigin {
     AgentSend,
     /// The user typed it into a thread that runs on this runtime.
     UserPrompt,
+    /// An orchestrator schedule's prompt going out from the queue: nobody
+    /// started this turn by hand (`crate::unattended`).
+    Schedule,
 }
 
 /// Result of `start_turn`.

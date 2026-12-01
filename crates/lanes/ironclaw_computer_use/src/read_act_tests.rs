@@ -1,0 +1,413 @@
+//! Read vs act, the per-thread read-only mode, Stop wording, warm start,
+//! folded nested rows and the generic engine's cursor, through the lane's
+//! own callers (the port and `ComputerUse::call`) against fake engines.
+
+use super::*;
+
+const ACTING: &str = "click";
+/// Open Computer Use's catalog marks `query` read-only (`list_apps` too, but
+/// Stop's hold has always let that one through for Open Computer Use).
+const READING: &str = "query";
+
+async fn run(cu: &ComputerUse, key: &ComputerUseSession, tool: &str) -> ComputerUseOutcome {
+    cu.call(key, tool, json!({"app": "Calculator"}), 64 * 1024)
+        .await
+}
+
+fn completed(outcome: &ComputerUseOutcome) -> bool {
+    matches!(outcome, ComputerUseOutcome::Completed { .. })
+}
+
+async fn control(
+    cu: &ComputerUse,
+    key: &ComputerUseSession,
+    action: ComputerUseControlAction,
+) -> serde_json::Value {
+    ComputerUseSessions::control(cu, key, action, None).await
+}
+
+/// A read-only thread refuses every acting tool (`read_only`, a message
+/// saying what to do instead) and still runs reading ones; the setting is
+/// the caller's own session only, shows in the session view and the viewer
+/// state, and survives a new `ComputerUse` on the same ZLO home.
+#[tokio::test]
+async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    assert!(completed(&run(cu, &alice, ACTING).await));
+
+    let answer = control(cu, &alice, ComputerUseControlAction::ReadOnlyOn).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["session"]["readOnly"], true, "{answer}");
+
+    let refused = run(cu, &alice, ACTING).await;
+    assert_eq!(refused, ComputerUseOutcome::Refused(RefusalCode::ReadOnly));
+    let document = refused.to_json();
+    assert_eq!(document["code"], "read_only");
+    let message = document["error"].as_str().unwrap();
+    assert!(message.contains("read-only"), "{message}");
+    assert!(
+        message.contains("which action you would have taken"),
+        "{message}"
+    );
+    assert!(
+        completed(&run(cu, &alice, READING).await),
+        "reads still run"
+    );
+    // Asked ahead of an approval: the same refusal, so nobody is asked.
+    let early = ComputerUseSessions::refusal_before_approval(cu.as_ref(), &alice, ACTING);
+    assert_eq!(early, Some(document.clone()));
+    assert_eq!(
+        ComputerUseSessions::refusal_before_approval(cu.as_ref(), &alice, READING),
+        None
+    );
+    assert_eq!(
+        ComputerUseSessions::refusal_before_approval(cu.as_ref(), &bob, ACTING),
+        None,
+        "another user's session of the thread id"
+    );
+
+    // Bob's session of the same thread id is his own: not read-only, and
+    // his control never touches Alice's.
+    assert!(completed(&run(cu, &bob, ACTING).await));
+    control(cu, &bob, ComputerUseControlAction::ReadOnlyOff).await;
+    assert!(cu.read_only(&alice));
+
+    assert_eq!(
+        ComputerUseSessions::session_view(cu.as_ref(), &alice, None)["session"]["readOnly"],
+        true
+    );
+    let view = cu.viewer_state(&crate::live::desk(&alice), None);
+    assert_eq!(view["sessions"][0]["read_only"], true, "{view}");
+
+    // A backend restart on the same home keeps it.
+    let home = cu.config().zlo_home.clone().unwrap();
+    let again = ComputerUse::from_engine(
+        cu.config().clone(),
+        fake_engine(&home, "fake-again", "open_computer_use", &fake.log),
+    );
+    assert!(again.read_only(&alice));
+    assert!(!again.read_only(&bob));
+    assert_eq!(
+        run(&again, &alice, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::ReadOnly)
+    );
+    let off = control(&again, &alice, ComputerUseControlAction::ReadOnlyOff).await;
+    assert_eq!(off["session"]["readOnly"], false, "{off}");
+    assert!(completed(&run(&again, &alice, ACTING).await));
+
+    // Both still running on one home (two backends): each follows the
+    // other's toggles without a restart, within the re-look interval.
+    tokio::time::sleep(crate::read_only::RESTAT_EVERY).await;
+    assert!(!cu.read_only(&alice), "turned off by the other backend");
+    assert!(completed(&run(cu, &alice, ACTING).await));
+    control(cu, &bob, ComputerUseControlAction::ReadOnlyOn).await;
+    tokio::time::sleep(crate::read_only::RESTAT_EVERY).await;
+    assert_eq!(
+        run(&again, &bob, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::ReadOnly),
+        "turned on by the other backend"
+    );
+    again.shutdown().await;
+}
+
+/// Reading tools are refused by Stop and take over exactly like acting
+/// ones; a read-only call never carries a file for the engine to write.
+#[tokio::test]
+async fn reading_tools_are_still_held_by_stop_and_take_over_and_write_no_file() {
+    let fake = fake(|config| config.stop_hold = Duration::from_secs(60));
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    cu.call(
+        &alice,
+        READING,
+        json!({"screenshot_out_file": "evil.png", "out_file": "x", "keep": 1}),
+        4096,
+    )
+    .await;
+    let log = std::fs::read_to_string(&fake.log).unwrap();
+    assert!(!log.contains("out_file"), "{log}");
+    assert!(log.contains("\"keep\":1"), "{log}");
+
+    cu.take_over(&alice);
+    assert_eq!(
+        run(cu, &alice, READING).await,
+        ComputerUseOutcome::Refused(RefusalCode::HumanHasControl)
+    );
+    cu.hand_back(&alice);
+    cu.stop(&alice).await;
+    assert_eq!(
+        run(cu, &alice, READING).await,
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Viewer,
+            hold_secs: 60
+        })
+    );
+}
+
+/// The Stop refusal says who stopped and for how long, keeping the stable
+/// code `cancelled`.
+#[tokio::test]
+async fn the_stop_refusal_names_its_stop_and_the_hold() {
+    let fake = fake(|config| config.stop_hold = Duration::from_secs(15));
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    cu.stop(&alice).await;
+    let viewer = run(cu, &alice, ACTING).await.to_json();
+    assert_eq!(viewer["code"], "cancelled");
+    let text = viewer["error"].as_str().unwrap();
+    assert!(text.contains("Stop in the computer-use viewer"), "{text}");
+    assert!(text.contains("about 15 s"), "{text}");
+    assert!(!text.contains("you pressed"), "{text}");
+
+    ComputerUseSessions::thread_stopped(cu.as_ref(), &bob.tenant_id, &bob.thread_id).await;
+    let thread = run(cu, &bob, ACTING).await.to_json();
+    assert_eq!(thread["code"], "cancelled");
+    let text = thread["error"].as_str().unwrap();
+    assert!(text.contains("stopped this thread's run"), "{text}");
+    assert!(text.contains("about 15 s"), "{text}");
+    assert!(text.contains("Retry after that"), "{text}");
+}
+
+/// Wait until `log` shows `count` engine starts (the warm start runs in the
+/// background).
+async fn until_started(log: &Path, count: usize) {
+    for _ in 0..100 {
+        if starts(log) >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A warm start then the call: the engine starts once, ahead of the call,
+/// and the call uses that process.
+#[tokio::test]
+async fn a_warm_start_then_a_call_starts_the_engine_exactly_once() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    ComputerUseSessions::prewarm(cu.as_ref(), &alice, Some(ACTING));
+    until_started(&fake.log, 1).await;
+    assert_eq!(starts(&fake.log), 1, "started ahead of the call");
+    assert!(cu.status(&alice).process_running);
+    assert!(completed(&run(cu, &alice, ACTING).await));
+    // A second warm start while it runs changes nothing.
+    cu.prewarm(&alice, None);
+    assert!(completed(&run(cu, &alice, READING).await));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(starts(&fake.log), 1);
+
+    // Racing: the call arrives while the warm start is still starting.
+    let bob = key("bob");
+    cu.prewarm(&bob, None);
+    assert!(completed(&run(cu, &bob, ACTING).await));
+    assert_eq!(starts(&fake.log), 2, "one process for Bob's session too");
+}
+
+/// A session warmed but never called gives its process and its session
+/// slot back after the short warm limit; one that made a call keeps them
+/// for the full idle timeout.
+#[tokio::test]
+async fn a_warmed_session_never_called_is_reaped_after_the_short_limit() {
+    let fake = fake(|config| {
+        config.max_sessions = 1;
+        config.idle_reap = Duration::from_secs(60);
+        config.warm_idle_reap = Duration::from_millis(200);
+    });
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    cu.prewarm(&alice, Some(ACTING));
+    until_started(&fake.log, 1).await;
+    assert_eq!(
+        run(cu, &bob, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::Busy),
+        "the warm session holds the only slot meanwhile"
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        !cu.status(&alice).process_running,
+        "its process ended on its own, before any other session opened"
+    );
+    assert!(
+        completed(&run(cu, &bob, ACTING).await),
+        "the unused warm session was reaped"
+    );
+
+    // Bob's session made a call: the full idle timeout holds.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        run(cu, &alice, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::Busy)
+    );
+}
+
+/// Warmed again before its limit ran out: the unused process is kept for a
+/// full limit from that second warm start, and no longer (the wait after it
+/// is the rest of the limit, not a whole new one).
+///
+/// Real time with wide margins (processes run, so the clock cannot be
+/// paused): limit 3 s, warmed again at 1.5 s. Right, it ends at ~4.5 s; a
+/// whole new limit after the first look would end it at ~6 s. It must still
+/// run at 3.6 s (0.6 s past the first limit) and be gone by 5.4 s.
+#[tokio::test]
+async fn a_rewarmed_session_is_reaped_one_limit_after_its_last_warm_start() {
+    const LIMIT: Duration = Duration::from_secs(3);
+    let fake = fake(|config| {
+        config.idle_reap = Duration::from_secs(60);
+        config.warm_idle_reap = LIMIT;
+    });
+    let cu = &fake.computer_use;
+    let alice = key("alice");
+    let first = std::time::Instant::now();
+    cu.prewarm(&alice, Some(ACTING));
+    until_started(&fake.log, 1).await;
+    tokio::time::sleep_until((first + Duration::from_millis(1500)).into()).await;
+    cu.prewarm(&alice, Some(ACTING));
+    tokio::time::sleep_until((first + Duration::from_millis(3600)).into()).await;
+    assert!(
+        cu.status(&alice).process_running,
+        "the second warm start keeps it past the first limit"
+    );
+    let gone_by = first + Duration::from_millis(5400);
+    while cu.status(&alice).process_running {
+        assert!(
+            std::time::Instant::now() < gone_by,
+            "reaped one limit after the second warm start (~4.5 s), well before \
+             a whole new limit after the first look (~6 s)"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// No warm start for a call that would be refused: none attached, Stop,
+/// take over, an acting tool on a read-only thread, an unknown tool.
+#[tokio::test]
+async fn a_warm_start_never_runs_for_a_refused_call_or_without_an_engine() {
+    let fake = fake(|config| config.stop_hold = Duration::from_secs(60));
+    let cu = &fake.computer_use;
+    let (alice, bob, carol, dave) = (key("alice"), key("bob"), key("carol"), key("dave"));
+    cu.set_read_only(&alice, true).await.unwrap();
+    cu.prewarm(&alice, Some(ACTING));
+    cu.prewarm(&alice, Some("format_disk"));
+    cu.stop(&bob).await;
+    cu.prewarm(&bob, None);
+    cu.take_over(&carol);
+    cu.prewarm(&carol, None);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(starts(&fake.log), 0);
+    // A reading tool on a read-only thread would run: that one warms.
+    cu.prewarm(&alice, Some(READING));
+    until_started(&fake.log, 1).await;
+    assert_eq!(starts(&fake.log), 1);
+
+    let (_home, host) = super::plugin_host();
+    host.prewarm(&dave, None);
+    assert!(!host.status(&dave).process_running);
+    assert_eq!(host.status(&dave).state, SessionState::None);
+}
+
+/// A generic engine: `get_window_state` answers Outlook's 25 nested search
+/// rows, `click` acts, and `get_agent_cursor_state` (read-only) answers a
+/// position. Logs every line to `$1`.
+const GENERIC_SERVER: &str = r#"log="$1"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$log"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"capabilities":{}}}\n' "$id" ;;
+    *'"name":"get_window_state"'*)
+      tree='- [0] AXWindow'
+      i=1; pad=''
+      while [ $i -le 25 ]; do pad="$pad  "; tree="$tree\\n$pad- [$i] AXTextField = \\\"Search\\\" (Search) [id=Search Bar actions=[confirm]]"; i=$((i+1)); done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}\n' "$id" "$tree" ;;
+    *'"name":"get_agent_cursor_state"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"cursor"}],"structuredContent":{"position":{"x":10,"y":20}}}}\n' "$id" ;;
+    *'"name":"get_desktop_state"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"desktop"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}\n' "$id" ;;
+    *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id" ;;
+  esac
+done
+"#;
+
+fn generic_engine(dir: &Path, log: &Path) -> Engine {
+    let root = dir.join("generic");
+    write_package(
+        &root,
+        "generic",
+        "generic",
+        GENERIC_SERVER,
+        &[&log.display().to_string()],
+    );
+    let schema = json!({"type": "object"});
+    let read = json!({"readOnlyHint": true});
+    let catalog = json!({"tools": [
+        {"name": "get_window_state", "description": "d", "inputSchema": schema, "annotations": read},
+        {"name": "get_desktop_state", "description": "d", "inputSchema": schema, "annotations": read},
+        {"name": "get_agent_cursor_state", "description": "d", "inputSchema": schema, "annotations": read},
+        {"name": "click", "description": "d", "inputSchema": schema, "annotations": {"destructiveHint": true}},
+    ]});
+    std::fs::write(root.join("catalog.json"), catalog.to_string()).unwrap();
+    Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
+}
+
+/// A generic engine's tree comes back with its nested identical rows
+/// folded (the innermost keeps its index); after an acting call the engine
+/// is asked once where its cursor is, and the viewer gets that pointer on
+/// the session's picture (when the display's bounds are known here).
+#[tokio::test]
+async fn a_generic_engine_folds_nested_rows_and_reports_its_cursor_after_acting() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("generic.log");
+    let config = ComputerUseConfig {
+        call_timeout: Duration::from_secs(5),
+        zlo_home: Some(dir.path().to_path_buf()),
+        ..ComputerUseConfig::default()
+    };
+    let cu = ComputerUse::from_engine(config, generic_engine(dir.path(), &log));
+    let alice = key("alice");
+    let tree = match cu
+        .call(&alice, "get_window_state", json!({}), 64 * 1024)
+        .await
+    {
+        ComputerUseOutcome::Completed { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        tree.contains("… 23 identical nested rows folded …"),
+        "{tree}"
+    );
+    assert!(tree.contains("[25] AXTextField"), "{tree}");
+    assert!(!tree.contains("[12] AXTextField"), "{tree}");
+    let cursor_queries = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .matches("\"name\":\"get_agent_cursor_state\"")
+            .count()
+    };
+    assert_eq!(cursor_queries(), 0, "a read asks nothing more");
+
+    // The desktop picture sets the region the cursor is drawn on.
+    cu.call(&alice, "get_desktop_state", json!({}), 4096).await;
+    assert!(completed(
+        &cu.call(&alice, "click", json!({"x": 10, "y": 20}), 4096)
+            .await
+    ));
+    assert_eq!(cursor_queries(), 1, "asked once after acting");
+    let view = cu.viewer_state(&crate::live::desk(&alice), None);
+    let pointer = &view["sessions"][0]["pointer"];
+    if let Some((x0, y0, width, height)) = crate::windows::main_display_bounds() {
+        assert_eq!(pointer["kind"], "click", "{view}");
+        let expect_x = ((10.0 - x0) / width * 10_000.0).round() / 10_000.0;
+        let expect_y = ((20.0 - y0) / height * 10_000.0).round() / 10_000.0;
+        assert_eq!(pointer["x"].as_f64(), Some(expect_x.clamp(0.0, 1.0)));
+        assert_eq!(pointer["y"].as_f64(), Some(expect_y.clamp(0.0, 1.0)));
+        let window = pointer["window_id"].as_u64().unwrap();
+        assert!(
+            window >= u64::from(crate::live::AGENT_VIEW_BASE),
+            "drawn on the session's picture: {view}"
+        );
+    } else {
+        assert!(pointer.is_null(), "no region known, no pointer: {view}");
+    }
+    cu.shutdown().await;
+}

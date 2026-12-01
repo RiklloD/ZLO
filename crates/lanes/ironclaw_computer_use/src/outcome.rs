@@ -2,20 +2,34 @@
 //! model-visible codes for a call that did not run or did not finish.
 
 use ironclaw_product_contracts::computer_use::COMPUTER_USE_RESULT_FRAME;
-use serde::Serialize;
 use serde_json::{Value, json};
 
-/// Why a call did not run, or did not finish. Model-visible codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+/// Which Stop holds a thread's computer use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopSource {
+    /// The Stop button in the computer-use viewer (this person's session).
+    Viewer,
+    /// The thread's run was stopped or cancelled (the chat's Stop).
+    Thread,
+}
+
+/// Why a call did not run, or did not finish. Each has a stable,
+/// model-visible code ([`ComputerUseOutcome::code`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefusalCode {
-    /// Stop was pressed before the call.
-    Cancelled,
-    /// Stop was pressed while the call ran; its effect is unknown.
-    #[serde(rename = "cancelled")]
+    /// A Stop holds the thread's actions (`cancelled`): `by` made it, and it
+    /// holds for `hold_secs` (the configured hold) after it was made.
+    Cancelled {
+        by: StopSource,
+        hold_secs: u64,
+    },
+    /// Stop was pressed while the call ran; its effect is unknown
+    /// (`cancelled`).
     CancelledInFlight,
     /// The user took over the desktop.
     HumanHasControl,
+    /// The person set this thread to read-only and the tool acts.
+    ReadOnly,
     Timeout,
     Unavailable,
     UnknownTool,
@@ -25,19 +39,44 @@ pub enum RefusalCode {
     NotInstalled,
     /// The engine was switched since this thread last used computer use.
     EngineChanged,
-    /// The engine was switched while this action ran.
-    #[serde(rename = "engine_changed")]
+    /// The engine was switched while this action ran (`engine_changed`).
     EngineChangedInFlight,
 }
 
 impl RefusalCode {
-    fn message(self) -> &'static str {
+    /// The stable code the model and the viewer see.
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::Cancelled => {
-                "The user pressed Stop in the computer-use viewer. Stop driving the desktop and tell them where you got to."
+            Self::Cancelled { .. } | Self::CancelledInFlight => "cancelled",
+            Self::HumanHasControl => "human_has_control",
+            Self::ReadOnly => "read_only",
+            Self::Timeout => "timeout",
+            Self::Unavailable => "unavailable",
+            Self::UnknownTool => "unknown_tool",
+            Self::Busy => "busy",
+            Self::NotInstalled => "not_installed",
+            Self::EngineChanged | Self::EngineChangedInFlight => "engine_changed",
+        }
+    }
+
+    fn message(self) -> String {
+        let fixed = match self {
+            Self::Cancelled { by, hold_secs } => {
+                let who = match by {
+                    StopSource::Viewer => {
+                        "The person pressed Stop in the computer-use viewer for this thread"
+                    }
+                    StopSource::Thread => "The person stopped this thread's run",
+                };
+                return format!(
+                    "{who}, so computer-use actions are held for about {hold_secs} s after the Stop. This action did not run. Retry after that if the task still needs it, or answer from what you already have and say where you got to."
+                );
             }
             Self::CancelledInFlight => {
-                "Stopped: the turn was interrupted or the user pressed Stop while this action was running. Whether it took effect is unknown; read the app's state again to check."
+                "Stopped: the thread's run was stopped or the person pressed Stop while this action was running. Whether it took effect is unknown; read the app's state again to check."
+            }
+            Self::ReadOnly => {
+                "The person set this thread's computer use to read-only: you may read the screen (list windows, read app state, take screenshots) but not click, type or change anything. This action did not run. Answer from what you can read, and say which action you would have taken."
             }
             Self::HumanHasControl => {
                 "The user has taken over the desktop. Wait until they hand it back; do not retry now."
@@ -59,14 +98,19 @@ impl RefusalCode {
             Self::EngineChangedInFlight => {
                 "The computer-use engine was switched while this action ran: whether it took effect is unknown. Read the app's state again with the computer_use tools you are offered now before doing anything else."
             }
-        }
+        };
+        fixed.to_string()
     }
 
     /// The viewer's status for a call that ended this way.
     pub(crate) fn viewer_status(self) -> &'static str {
         match self {
             Self::CancelledInFlight | Self::Timeout | Self::EngineChangedInFlight => "unknown",
-            Self::Cancelled | Self::HumanHasControl | Self::Busy | Self::EngineChanged => "refused",
+            Self::Cancelled { .. }
+            | Self::HumanHasControl
+            | Self::ReadOnly
+            | Self::Busy
+            | Self::EngineChanged => "refused",
             Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
         }
     }
@@ -109,25 +153,16 @@ impl ComputerUseOutcome {
                 };
                 json!({"ok": false, "code": "action_failed", "error": text})
             }
-            Self::Refused(code) => json!({"ok": false, "code": code, "error": code.message()}),
+            Self::Refused(code) => {
+                json!({"ok": false, "code": code.as_str(), "error": code.message()})
+            }
         }
     }
 
     pub(crate) fn code(&self) -> Option<&'static str> {
         match self {
             Self::Completed { .. } => None,
-            Self::Refused(RefusalCode::Cancelled | RefusalCode::CancelledInFlight) => {
-                Some("cancelled")
-            }
-            Self::Refused(RefusalCode::HumanHasControl) => Some("human_has_control"),
-            Self::Refused(RefusalCode::Timeout) => Some("timeout"),
-            Self::Refused(RefusalCode::Unavailable) => Some("unavailable"),
-            Self::Refused(RefusalCode::UnknownTool) => Some("unknown_tool"),
-            Self::Refused(RefusalCode::Busy) => Some("busy"),
-            Self::Refused(RefusalCode::NotInstalled) => Some("not_installed"),
-            Self::Refused(RefusalCode::EngineChanged | RefusalCode::EngineChangedInFlight) => {
-                Some("engine_changed")
-            }
+            Self::Refused(code) => Some(code.as_str()),
         }
     }
 }

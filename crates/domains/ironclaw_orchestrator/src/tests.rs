@@ -268,6 +268,7 @@ pub(crate) fn ctx(thread: &str) -> CallContext {
         provider: None,
         model: None,
         run_id: None,
+        unattended: false,
     }
 }
 

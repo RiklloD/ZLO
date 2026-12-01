@@ -310,6 +310,7 @@ pub(super) async fn mutate(
                 provider: home.provider.clone(),
                 model: home.model.clone(),
                 run_id: None,
+                unattended: false,
             };
             let mut args = json!({
                 "action": action,

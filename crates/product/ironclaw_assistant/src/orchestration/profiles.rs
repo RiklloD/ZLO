@@ -1072,3 +1072,23 @@ mod tests {
         assert_eq!(restored.settings.display_name, "Restored");
     }
 }
+
+/// How long putting a thread on its profile's route may take: the bind can
+/// open a session in a CLI runtime, and a slow one must not hold up thread
+/// creation or a message.
+const BIND_ROUTE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// [`Engine::bind_thread_profile_route`], bounded by [`BIND_ROUTE_TIMEOUT`].
+pub(super) async fn bind_default_route(
+    engine: &Engine,
+    id: &ThreadId,
+) -> std::result::Result<bool, OrchestratorError> {
+    tokio::time::timeout(BIND_ROUTE_TIMEOUT, engine.bind_thread_profile_route(id))
+        .await
+        .unwrap_or_else(|_elapsed| {
+            Err(OrchestratorError::request(
+                "timeout",
+                "putting the thread on its profile's route took too long",
+            ))
+        })
+}

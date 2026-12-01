@@ -1,10 +1,12 @@
-//! The approval gate every mutating synthetic capability passes before its
-//! handler runs.
+//! The approval gate every mutating synthetic capability (and every private
+//! read) passes before its handler runs.
 //!
 //! Synthetic capabilities do not cross the capability host's authorization
 //! fold, so [`SyntheticCapabilityPort`](crate::synthetic_capability) runs this
 //! gate itself, at its one dispatch boundary, for every capability declared
-//! [`SyntheticCapabilityEffect::Mutating`](crate::SyntheticCapabilityEffect).
+//! [`SyntheticCapabilityEffect::Mutating`](crate::SyntheticCapabilityEffect)
+//! or `PrivateRead` (which asks only when the person set the tool to ask
+//! each time; a Disabled tool and unreadable settings refuse it too).
 //! The decision is the kernel's own precedence
 //! ([`ironclaw_approvals::approval_gate_verdict`]) over the invocation's full
 //! resource scope, thread included, so a thread profile decides exactly as it
@@ -62,6 +64,7 @@ pub struct SyntheticApproval {
     reason: Arc<dyn Fn(&Value) -> String + Send + Sync>,
     global_auto_approve: bool,
     lasts_for_task: bool,
+    attended_only: bool,
 }
 
 impl std::fmt::Debug for SyntheticApproval {
@@ -70,6 +73,7 @@ impl std::fmt::Debug for SyntheticApproval {
             .field("summary", &self.summary)
             .field("global_auto_approve", &self.global_auto_approve)
             .field("lasts_for_task", &self.lasts_for_task)
+            .field("attended_only", &self.attended_only)
             .finish_non_exhaustive()
     }
 }
@@ -91,6 +95,7 @@ impl SyntheticApproval {
             reason: Arc::new(reason),
             global_auto_approve: true,
             lasts_for_task: false,
+            attended_only: false,
         }
     }
 
@@ -117,6 +122,19 @@ impl SyntheticApproval {
     pub fn lasting_for_task(mut self) -> Self {
         self.lasts_for_task = true;
         self
+    }
+
+    /// The capability acts where the person watches (their screen), so it is
+    /// never offered to a run nobody started by hand — a scheduled fire,
+    /// even though that one could park on an approval
+    /// (`SyntheticCapability::admitted_by`).
+    pub fn attended_only(mut self) -> Self {
+        self.attended_only = true;
+        self
+    }
+
+    pub fn is_attended_only(&self) -> bool {
+        self.attended_only
     }
 }
 
@@ -173,6 +191,7 @@ impl SyntheticApprovalGate {
         request: &LoopRequest,
         input: &Value,
         approval: &SyntheticApproval,
+        asks_by_default: bool,
     ) -> Result<GateOutcome, AgentLoopHostError> {
         if request.auth_resume.is_some() {
             return Err(host_error(
@@ -201,7 +220,10 @@ impl SyntheticApprovalGate {
                 grantee: &self.grantee,
                 approved_for_this_invocation: lease.is_ok(),
                 force_approval: false,
-                exempt_from_approval: false,
+                // A private read never asks on its own: only the person's
+                // `Ask each time` for the tool makes it (Disabled and
+                // unreadable settings still refuse, ahead of this).
+                exempt_from_approval: !asks_by_default,
                 global_auto_approve_eligible: approval.global_auto_approve,
                 // A Full access the thread only inherits from the global
                 // switch is global auto-approve by another name.

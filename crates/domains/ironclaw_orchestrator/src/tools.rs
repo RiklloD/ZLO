@@ -383,7 +383,9 @@ impl Engine {
                 match a.action.as_str() {
                     "list" => self.queue_list(&thread_id).await,
                     "add" => {
-                        self.queue_add(&thread_id, a.text.as_deref().unwrap_or(""), Author::Agent)
+                        let text = a.text.as_deref().unwrap_or("");
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_add_from_agent(&thread_id, text, unattended)
                             .await
                     }
                     "clear" => self.queue_clear(&thread_id).await,

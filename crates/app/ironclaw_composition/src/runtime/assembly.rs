@@ -27,87 +27,88 @@ pub(super) async fn assemble_runtime(
     let store = &sub.parts;
     let capabilities = &kernel.capabilities;
     let memory = loop_parts.memory;
-    let planned_runtime_parts = DefaultPlannedRuntimeParts {
-        process_system: store.processes.clone(),
-        thread_service: Arc::clone(&store.thread_service),
-        thread_scope: sub.thread_scope.clone(),
-        // Multimodal image parts read landed attachments back through the SAME
-        // read-write workspace handle the lander wrote with (per-caller
-        // subtree); the shared read-only view addresses the root and dropped
-        // every image after #7062. Mirrors `channel_host_source`.
-        attachment_read_port: crate::runtime_mounts::read_write_workspace_filesystem(
-            &services.extension_filesystem,
-            &services.workspace_mounts,
-        )
-        .map(|filesystem| {
-            Arc::new(ironclaw_assistant::ProjectScopedAttachmentReader::new(
-                filesystem,
-            )) as _
-        }),
-        tool_image_port: Some(Arc::new(ironclaw_loop_host::ComputerUseToolImages::new(
-            Arc::clone(&sub.computer_use),
-        )) as _),
-        prompt_diagnostic_sink: Some(loop_parts.prompt_diagnostic_sink),
-        reply_attachment_intent_port: Some(Arc::clone(&services.reply_attachment_intents)),
-        // §5.2.9 render-from-record: the SAME filesystem + per-user mount view
-        // the capability port persists `GateRecord::Auth` into
-        // (`runtime/capability_host.rs`), so the turn executor reads back
-        // exactly that record. The two MUST stay over the same filesystem/scope.
-        gate_record_store: Some(Arc::new(ironclaw_approvals::GateRecordStore::new(
-            crate::wrap_scoped(Arc::clone(&services.extension_filesystem)),
-        ))),
-        model_gateway: Arc::clone(&kernel.model_gateway),
-        loop_checkpoint_store: Arc::clone(&store.loop_checkpoint_store),
-        milestone_sink: Arc::clone(&kernel.milestone_sink),
-        capability_factory: Arc::clone(&capabilities.factory),
-        capability_surface_resolver: Arc::clone(&capabilities.surface_resolver),
-        capability_result_writer: Arc::clone(&capabilities.result_writer),
-        subagent_await_edge_writer: Arc::clone(&store.subagent_await_edge_writer),
-        subagent_await_edge_settler: Arc::clone(&store.subagent_await_edge_resolver) as _,
-        subagent_await_edge_evidence: Arc::clone(&store.subagent_await_edge_evidence),
-        subagent_definition_resolver: Arc::new(StaticSubagentDefinitionResolver),
-        subagent_spawn_input_codec: Arc::new(JsonSpawnSubagentInputCodec::new(Arc::clone(
-            &capabilities.input_resolver,
-        ))),
-        subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
-        loop_exit_evidence: Arc::clone(&kernel.loop_exit_evidence) as _,
-        config: loop_parts.config,
-        model_route_resolver: None,
-        cancellation_factory: None,
-        skill_context_source: kernel.skills.context_source.clone(),
-        input_queue: Some(Arc::clone(&kernel.host_input_queue) as _),
-        input_queue_reconcile: Some(Arc::clone(&kernel.host_input_queue) as _),
-        identity_context_source: loop_parts.identity_context_source,
-        // `context/profile.json` through the bound memory provider, only when
-        // it declares `profile_read` (#3537); otherwise `Empty`, never a
-        // silent native read. Wired with the identity source or not at all (#5013).
-        user_profile_source: memory
-            .user_profile_source
-            .unwrap_or_else(|| Arc::new(EmptyUserProfileSource)),
-        // Proactive memory (#3537 / mem0 flow): the SAME resolved provider,
-        // in the host's prompt-context adapter with its DECLARED lifecycle, so
-        // the loop surfaces the declared lanes into the prompt once per run.
-        memory_context_service: ironclaw_supermemory::SupermemoryPromptContext::wrap(
-            &kernel.supermemory,
-            memory.memory_context_service,
-        ),
-        // After-turn memory recording (#3537 / mem0 `add`): the RAW bound
-        // provider, forwarded each Completed run's transcript only when its
-        // manifest declares that hook; `None` degrades to no recording.
-        after_turn_memory_writer: ironclaw_supermemory::SupermemoryInteractionRecorder::wrap(
-            &kernel.supermemory,
-            memory.after_turn_memory_writer,
-        ),
-        model_policy_guard: None,
-        model_budget_accountant: kernel.model_budget_accountant.clone(),
-        safety_context: None,
-        hook_security_audit_sink: Some(Arc::new(ironclaw_event_log::TracingSecurityAuditSink)),
-        turn_event_sink: Some(loop_parts.turn_event_sink),
-        hook_dispatcher_builder_factory: loop_parts.hook_dispatcher_builder_factory,
-        after_turn_hook_wiring: loop_parts.after_turn_hook_wiring,
-        communication_context_provider: loop_parts.communication_context_provider,
-        scheduler_wake_wiring: loop_parts.scheduler_wake_wiring,
-    };
+    let planned_runtime_parts =
+        DefaultPlannedRuntimeParts {
+            process_system: store.processes.clone(),
+            thread_service: Arc::clone(&store.thread_service),
+            thread_scope: sub.thread_scope.clone(),
+            // Multimodal image parts read landed attachments back through the SAME
+            // read-write workspace handle the lander wrote with (per-caller
+            // subtree); the shared read-only view addresses the root and dropped
+            // every image after #7062. Mirrors `channel_host_source`.
+            attachment_read_port: crate::runtime_mounts::read_write_workspace_filesystem(
+                &services.extension_filesystem,
+                &services.workspace_mounts,
+            )
+            .map(|filesystem| {
+                Arc::new(ironclaw_assistant::ProjectScopedAttachmentReader::new(
+                    filesystem,
+                )) as _
+            }),
+            tool_image_port: Some(Arc::new(ironclaw_loop_host::ComputerUseToolImages::new(
+                Arc::clone(&sub.computer_use),
+            )) as _),
+            prompt_diagnostic_sink: Some(loop_parts.prompt_diagnostic_sink),
+            reply_attachment_intent_port: Some(Arc::clone(&services.reply_attachment_intents)),
+            // §5.2.9 render-from-record: the SAME filesystem + per-user mount view
+            // the capability port persists `GateRecord::Auth` into
+            // (`runtime/capability_host.rs`), so the turn executor reads back
+            // exactly that record. The two MUST stay over the same filesystem/scope.
+            gate_record_store: Some(Arc::new(ironclaw_approvals::GateRecordStore::new(
+                crate::wrap_scoped(Arc::clone(&services.extension_filesystem)),
+            ))),
+            model_gateway: Arc::clone(&kernel.model_gateway),
+            loop_checkpoint_store: Arc::clone(&store.loop_checkpoint_store),
+            milestone_sink: Arc::clone(&kernel.milestone_sink),
+            capability_factory: Arc::clone(&capabilities.factory),
+            capability_surface_resolver: Arc::clone(&capabilities.surface_resolver),
+            capability_result_writer: Arc::clone(&capabilities.result_writer),
+            subagent_await_edge_writer: Arc::clone(&store.subagent_await_edge_writer),
+            subagent_await_edge_settler: Arc::clone(&store.subagent_await_edge_resolver) as _,
+            subagent_await_edge_evidence: Arc::clone(&store.subagent_await_edge_evidence),
+            subagent_definition_resolver: Arc::new(StaticSubagentDefinitionResolver),
+            subagent_spawn_input_codec: Arc::new(JsonSpawnSubagentInputCodec::new(Arc::clone(
+                &capabilities.input_resolver,
+            ))),
+            subagent_spawn_limits: ironclaw_loop_host::SubagentSpawnLimits::default(),
+            loop_exit_evidence: Arc::clone(&kernel.loop_exit_evidence) as _,
+            config: loop_parts.config,
+            model_route_resolver: None,
+            cancellation_factory: None,
+            skill_context_source: kernel.skills.context_source.clone(),
+            input_queue: Some(Arc::clone(&kernel.host_input_queue) as _),
+            input_queue_reconcile: Some(Arc::clone(&kernel.host_input_queue) as _),
+            identity_context_source: loop_parts.identity_context_source,
+            // `context/profile.json` through the bound memory provider, only when
+            // it declares `profile_read` (#3537); otherwise `Empty`, never a
+            // silent native read. Wired with the identity source or not at all (#5013).
+            user_profile_source: memory
+                .user_profile_source
+                .unwrap_or_else(|| Arc::new(EmptyUserProfileSource)),
+            // Proactive memory (#3537 / mem0 flow): the SAME resolved provider,
+            // in the host's prompt-context adapter with its DECLARED lifecycle, so
+            // the loop surfaces the declared lanes into the prompt once per run.
+            memory_context_service: ironclaw_supermemory::SupermemoryPromptContext::wrap(
+                &kernel.supermemory,
+                memory.memory_context_service,
+            ),
+            // After-turn memory recording (#3537 / mem0 `add`): the RAW bound
+            // provider, forwarded each Completed run's transcript only when its
+            // manifest declares that hook; `None` degrades to no recording.
+            after_turn_memory_writer: ironclaw_supermemory::SupermemoryInteractionRecorder::wrap(
+                &kernel.supermemory,
+                memory.after_turn_memory_writer,
+            ),
+            model_policy_guard: None,
+            model_budget_accountant: kernel.model_budget_accountant.clone(),
+            safety_context: None,
+            hook_security_audit_sink: Some(Arc::new(ironclaw_event_log::TracingSecurityAuditSink)),
+            turn_event_sink: Some(loop_parts.turn_event_sink),
+            hook_dispatcher_builder_factory: loop_parts.hook_dispatcher_builder_factory,
+            after_turn_hook_wiring: loop_parts.after_turn_hook_wiring,
+            communication_context_provider: loop_parts.communication_context_provider,
+            scheduler_wake_wiring: loop_parts.scheduler_wake_wiring,
+        };
     let composition = build_default_planned_runtime(planned_runtime_parts)?;
     let turns = super::stage_loop::wire_turn_layer(&sub, &kernel, &handles, &composition).await?;
     let stages = super::stage_surfaces::BootStages {

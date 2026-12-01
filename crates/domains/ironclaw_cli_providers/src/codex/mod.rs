@@ -60,7 +60,7 @@ use crate::journal;
 use crate::permissions::{self, PermissionDecision, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
 use crate::steer_door::{Knock, Settled, SteerDoor, SteerPipe, SteerRequest, report_settlement};
-use asks::{Reply, computer_use_call, computer_use_subject, own_tool_call};
+use asks::{Reply, RouteAsk, computer_use_call, computer_use_subject, route_ask};
 use fold::TurnFold;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
 
@@ -962,10 +962,10 @@ impl Turn {
     /// Server requests: approvals go through the shared seam; everything a
     /// person would have to answer mid-turn is declined.
     fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
-        let own = self.route_granted.load(Ordering::SeqCst) && own_tool_call(method, params);
-        let own_computer_use = own && computer_use_call(params).is_some();
-        if own && !own_computer_use {
-            let sent = client.respond(&id, json!({"action": "accept", "content": {}}));
+        let route = route_ask(self, method, params);
+        let own_computer_use = route == Some(RouteAsk::Owner);
+        if let Some(reply) = route.and_then(RouteAsk::reply_now) {
+            let sent = client.respond(&id, reply);
             if let Err(error) = sent {
                 tracing::debug!(error = %error.label(), "codex: tool-call approval not sent");
             }

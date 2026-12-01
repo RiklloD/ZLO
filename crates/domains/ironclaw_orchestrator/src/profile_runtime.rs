@@ -380,6 +380,7 @@ impl Engine {
             provider: thread.provider.clone(),
             model: thread.model.clone(),
             run_id: None,
+            unattended: false,
         };
         let wants_default = target.model.as_deref().map(str::trim) == Some("default");
         // "Default" exists only on IronClaw's loop.

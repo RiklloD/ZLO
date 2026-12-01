@@ -44,6 +44,34 @@ pub struct CallContext {
     /// The caller's run, when the call comes from a turn (a model's
     /// `t3_delegate`): a delegated task records it as its anchor.
     pub run_id: Option<String>,
+    /// The calling run was started with nobody present (a trigger fire, an
+    /// unbound run: the host's own mark, `crate::unattended` for the
+    /// engine's). What it delegates, sends or queues runs unattended too.
+    pub unattended: bool,
+}
+
+impl CallContext {
+    /// A call made as `thread` (its owner's scope and current route) from
+    /// its run `run_id`; the engine adds its own unattended marks.
+    pub fn as_thread(thread: &ThreadRecord, run_id: Option<String>) -> Self {
+        Self {
+            thread_id: thread.thread_id.clone(),
+            scope: thread.scope.clone(),
+            provider: thread.provider.clone(),
+            model: thread.model.clone(),
+            run_id,
+            unattended: false,
+        }
+    }
+}
+
+/// How [`Engine::deliver_inner`] starts a turn.
+#[derive(Debug, Clone, Copy)]
+struct TurnStart {
+    /// Long-term memory recalls for it and captures it (the person's words).
+    remember: bool,
+    /// An unattended run asked for it (`crate::unattended`).
+    unattended: bool,
 }
 
 pub struct Engine {
@@ -101,6 +129,8 @@ pub struct Engine {
     pub(crate) request_waiters: StdMutex<HashMap<String, Arc<Notify>>>,
     /// One admission path per thread (`crate::admission`).
     pub(crate) admission: crate::admission::AdmissionLocks,
+    /// Runs nobody started by hand (`crate::unattended`).
+    pub(crate) unattended: Arc<crate::unattended::UnattendedRuns>,
     /// Finds runtimes installed after boot, plugged in by the host.
     runtime_discovery: OnceLock<Arc<dyn RuntimeDiscovery>>,
 }
@@ -185,7 +215,14 @@ impl Engine {
             runtime_discovery: OnceLock::new(),
             request_waiters: StdMutex::new(HashMap::new()),
             admission: StdMutex::new(HashMap::new()),
+            unattended: Arc::default(),
         }))
+    }
+
+    /// Which runs nobody started by hand (an orchestrator schedule's turn and
+    /// what it delegates), for hosts that keep computer use from them.
+    pub fn unattended_runs(&self) -> Arc<crate::unattended::UnattendedRuns> {
+        Arc::clone(&self.unattended)
     }
 
     /// Enable `t3_schedule` with the host's schedule grammar (first call wins).
@@ -520,11 +557,13 @@ impl Engine {
         origin: TurnOrigin,
         respect_hold: bool,
     ) -> Result<bool> {
-        self.deliver_with_files(thread_id, text, origin, respect_hold, Vec::new())
+        self.deliver_with_files(thread_id, text, origin, respect_hold, Vec::new(), false)
             .await
     }
 
-    /// [`Self::deliver`], handing the runtime host files to attach.
+    /// [`Self::deliver`], handing the runtime host files to attach, for a
+    /// turn an unattended run asked for when `unattended`
+    /// ([`crate::unattended::UnattendedRuns::begin`]).
     pub(crate) async fn deliver_with_files(
         &self,
         thread_id: &ThreadId,
@@ -532,28 +571,45 @@ impl Engine {
         origin: TurnOrigin,
         respect_hold: bool,
         files: Vec<std::path::PathBuf>,
+        unattended: bool,
     ) -> Result<bool> {
-        self.deliver_inner(thread_id, text, origin, respect_hold, files, true)
+        let start = TurnStart {
+            remember: true,
+            unattended,
+        };
+        self.deliver_inner(thread_id, text, origin, respect_hold, files, start)
             .await
     }
 
+    /// Whether the run making `ctx`'s call was started with nobody present:
+    /// the host says so, or the engine marked it.
+    pub(crate) fn caller_unattended(&self, ctx: &CallContext) -> bool {
+        ctx.unattended
+            || self
+                .unattended
+                .run_unattended(&ctx.thread_id, ctx.run_id.as_deref())
+    }
+
     /// A queued message going out: remembered only when the person wrote it
-    /// (an agent's queued text is not their words).
+    /// (an agent's queued text is not their words); a schedule's goes out as
+    /// a turn nobody started by hand.
     pub(crate) async fn deliver_queued(
         &self,
         thread_id: &ThreadId,
-        text: String,
-        by_person: bool,
+        item: &QueueItem,
     ) -> Result<bool> {
-        self.deliver_inner(
-            thread_id,
-            text,
-            TurnOrigin::QueueDrain,
-            true,
-            Vec::new(),
-            by_person,
-        )
-        .await
+        let origin = if item.created_by == Author::Schedule {
+            TurnOrigin::Schedule
+        } else {
+            TurnOrigin::QueueDrain
+        };
+        let start = TurnStart {
+            remember: item.created_by == Author::User,
+            unattended: item.unattended,
+        };
+        let text = item.delivery_text().to_string();
+        self.deliver_inner(thread_id, text, origin, true, Vec::new(), start)
+            .await
     }
 
     async fn deliver_inner(
@@ -563,8 +619,12 @@ impl Engine {
         origin: TurnOrigin,
         respect_hold: bool,
         files: Vec<std::path::PathBuf>,
-        remember: bool,
+        start: TurnStart,
     ) -> Result<bool> {
+        let TurnStart {
+            remember,
+            unattended,
+        } = start;
         // Recall before the engine-wide lock: a slow memory never holds up
         // another thread's start or Stop. Skipped for a thread that is busy
         // now (the queue retries it every tick).
@@ -618,6 +678,9 @@ impl Engine {
             .map(|g| g.objective);
         let memory = memory.filter(|_| !maintenance);
         let asked = text.clone();
+        // Marked before the runtime starts it: its first tool call can never
+        // come before the mark.
+        let starting = self.unattended.begin(thread_id, origin, unattended);
         let admission = runtime
             .start_turn(
                 &thread,
@@ -636,6 +699,7 @@ impl Engine {
             .await?;
         match admission {
             TurnAdmission::Started { run_id } => {
+                starting.started(run_id.as_deref());
                 // The turn runs: a failed write here must not read as "not
                 // delivered" (the caller would send it again). The runtime's
                 // own start event marks it running too.
@@ -1133,6 +1197,11 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        // An unattended start waiting for its run (a restart: the runtime
+        // names the new run only now) is bound to it.
+        if let Some(run) = run_id.as_deref() {
+            self.unattended.bind_starting(thread_id, run);
+        }
         let result: Result<()> = async {
             // A turn changes what a goal check verifies: a check in flight is
             // cancelled and runs again once this turn is done.
@@ -1238,6 +1307,8 @@ impl TurnEventSink for Engine {
         }
         // This run is over: a busy reservation for it goes.
         self.acks.release_running(thread_id, run_id.as_deref());
+        // Its unattended mark no longer counts for a run-less caller.
+        self.unattended.finished(thread_id, run_id.as_deref());
         let completed = outcome.status == TurnEndStatus::Completed;
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {

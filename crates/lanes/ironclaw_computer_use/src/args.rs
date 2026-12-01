@@ -138,3 +138,13 @@ pub(crate) fn coerce(input_schema: &Value, arguments: &mut Value) {
         .collect();
     *object = repaired;
 }
+
+/// A read-only call never writes a file: arguments naming a file for the
+/// engine to write (`screenshot_out_file` and any other `*_out_file`) are
+/// dropped, since the person approved no write. The screenshot still comes
+/// back inline.
+pub(crate) fn drop_file_outputs(arguments: &mut Value) {
+    if let Some(object) = arguments.as_object_mut() {
+        object.retain(|name, _| !(name == "out_file" || name.ends_with("_out_file")));
+    }
+}

@@ -217,7 +217,10 @@ fn subscribe_process_observers(
     // backend runs; a thread's Stop ends its session.
     let computer_use = Arc::new(
         ironclaw_computer_use::ComputerUse::for_host(
-            input.boot.as_ref().map(|boot| boot.home().path().to_path_buf()),
+            input
+                .boot
+                .as_ref()
+                .map(|boot| boot.home().path().to_path_buf()),
             deployment.profile().drives_the_local_desktop(),
         )
         .map_err(|error| RebornRuntimeError::MalformedConfig {

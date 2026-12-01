@@ -47,6 +47,7 @@ use ironclaw_product_contracts::notification_inbox::{
 use ironclaw_product_contracts::operator_secrets::{
     OperatorSecretValueStore, OperatorSecretValueStoreError,
 };
+use ironclaw_product_contracts::orchestration::ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND;
 use ironclaw_product_contracts::product_wire::{
     RebornSubmitTurnResponse, RebornSuggestionGenerationStatus,
 };
@@ -66,8 +67,8 @@ use ironclaw_supermemory::{
 };
 use ironclaw_triggers::{
     TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID, TRIGGER_TRUSTED_ADAPTER_KIND,
-    TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE, TriggerId, TriggerPollerWorkerConfig, TriggerRecord,
-    TriggerSchedule, TriggerSourceKind, TriggerState,
+    TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE, TriggerExecutionSpec, TriggerId,
+    TriggerPollerWorkerConfig, TriggerRecord, TriggerSchedule, TriggerSourceKind, TriggerState,
 };
 use ironclaw_turns::{GetRunStateRequest, TurnCoordinator, TurnSpawnTreePort};
 use reborn_support::reply::RebornScriptedReply;
@@ -195,8 +196,12 @@ fn write_engine_package(root: &std::path::Path) -> HarnessResult<()> {
     )?;
     std::fs::write(
         root.join("catalog.json"),
-        json!({"tools": [{"name": "click", "description": "Click.", "inputSchema": {"type": "object"}}]})
-            .to_string(),
+        json!({"tools": [
+            {"name": "click", "description": "Click.", "inputSchema": {"type": "object"}},
+            {"name": "list_windows", "description": "List windows.",
+             "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}},
+        ]})
+        .to_string(),
     )?;
     std::fs::write(root.join("guidance.md"), "Read the app first.")?;
     let exe = root.join("bin/engine");
@@ -221,6 +226,49 @@ fn test_computer_use(
         ironclaw_computer_use::ComputerUseConfig::default(),
         engine,
     )))
+}
+
+/// A trigger fire (auto-approve on) sends a message into another in-app
+/// thread with `t3_thread send`: the turn it starts there runs with nobody
+/// present, so it is offered no computer use, although the person's own
+/// chat run in that thread was offered the reading tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trigger_fires_send_into_another_thread_starts_an_unattended_turn() -> HarnessResult<()> {
+    const SENT: &str = "fire-sent-message-4b8e";
+    let fixture = Fixture::new([RebornScriptedReply::text("Hello.")]).await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    let coordinator = runtime.product_turn_coordinator_for_test();
+    let (scope, run_id) = fixture.submit_chat(&runtime, "hello").await?;
+    wait_for_status(&coordinator, scope.clone(), run_id, TurnStatus::Completed).await?;
+    let attended = fixture.tools_at(0)?;
+    // The fire's script names the person's thread, known only now.
+    for reply in [
+        RebornScriptedReply::tool_call(
+            "t3_thread",
+            json!({"action": "send", "thread": scope.thread_id.as_str(), "message": SENT}),
+        ),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ] {
+        fixture.scripted_llm.push_step(reply.into_step());
+    }
+    fire_trigger(&fixture, &runtime, None).await?;
+    let sent = delegated_child_tools(&fixture, SENT).await;
+    runtime.shutdown().await?;
+    let sent = sent?;
+
+    assert!(
+        attended.contains("computer_use_list_windows"),
+        "control: the person's chat run is offered the reading tool; got {attended:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "the turn a trigger fire's send starts is offered no computer use; got {sent:?}"
+    );
+    Ok(())
 }
 
 struct Fixture {
@@ -513,6 +561,58 @@ async fn wait_for_approval_notification(
     }
 }
 
+/// Pair the trusted trigger adapter with the fixture's user and store a
+/// trigger that is due now, so the poller fires it through the production
+/// trusted-trigger path (`scheduled_trigger` run profile).
+async fn fire_trigger(
+    fixture: &Fixture,
+    runtime: &RebornRuntime,
+    execution_spec: Option<TriggerExecutionSpec>,
+) -> HarnessResult<()> {
+    runtime
+        .trigger_conversation_pairing()
+        .ok_or("poller-enabled runtime exposes conversation pairing")?
+        .pair_external_actor(
+            fixture.tenant_id.clone(),
+            AdapterKind::new(TRIGGER_TRUSTED_ADAPTER_KIND)?,
+            AdapterInstallationId::new(TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID)?,
+            ExternalActorRef::new(
+                TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE,
+                fixture.user_id.as_str(),
+                None::<String>,
+            )?,
+            fixture.user_id.clone(),
+        )
+        .await?;
+    let due = Utc::now() - chrono::Duration::seconds(120);
+    let trigger_id = TriggerId::new();
+    let repository = runtime.trigger_repository();
+    repository
+        .upsert_trigger(TriggerRecord {
+            trigger_id,
+            tenant_id: fixture.tenant_id.clone(),
+            creator_user_id: fixture.user_id.clone(),
+            agent_id: Some(fixture.agent_id.clone()),
+            project_id: None,
+            name: "unattended-itest".to_string(),
+            source: TriggerSourceKind::Schedule,
+            schedule: TriggerSchedule::once(due, "UTC")?,
+            prompt: "Check for anything new.".to_string(),
+            execution_spec,
+            delivery_target: None,
+            state: TriggerState::Scheduled,
+            next_run_at: due,
+            last_run_at: None,
+            last_fired_slot: None,
+            last_status: None,
+            active_fire_slot: None,
+            active_run_ref: None,
+            created_at: Utc::now(),
+        })
+        .await?;
+    Ok(())
+}
+
 /// The status of the run an approval notification names.
 async fn blocked_run(
     fixture: &Fixture,
@@ -677,47 +777,7 @@ async fn scheduled_trigger_t3_call_parks_on_an_approval_and_notifies() -> Harnes
     let runtime = fixture.runtime(true).await?;
     fixture.set_auto_approve(&runtime, false).await?;
 
-    runtime
-        .trigger_conversation_pairing()
-        .ok_or("poller-enabled runtime exposes conversation pairing")?
-        .pair_external_actor(
-            fixture.tenant_id.clone(),
-            AdapterKind::new(TRIGGER_TRUSTED_ADAPTER_KIND)?,
-            AdapterInstallationId::new(TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID)?,
-            ExternalActorRef::new(
-                TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE,
-                fixture.user_id.as_str(),
-                None::<String>,
-            )?,
-            fixture.user_id.clone(),
-        )
-        .await?;
-    let due = Utc::now() - chrono::Duration::seconds(120);
-    let trigger_id = TriggerId::new();
-    let repository = runtime.trigger_repository();
-    repository
-        .upsert_trigger(TriggerRecord {
-            trigger_id,
-            tenant_id: fixture.tenant_id.clone(),
-            creator_user_id: fixture.user_id.clone(),
-            agent_id: Some(fixture.agent_id.clone()),
-            project_id: None,
-            name: "unattended-itest".to_string(),
-            source: TriggerSourceKind::Schedule,
-            schedule: TriggerSchedule::once(due, "UTC")?,
-            prompt: "Check for anything new.".to_string(),
-            execution_spec: None,
-            delivery_target: None,
-            state: TriggerState::Scheduled,
-            next_run_at: due,
-            last_run_at: None,
-            last_fired_slot: None,
-            last_status: None,
-            active_fire_slot: None,
-            active_run_ref: None,
-            created_at: Utc::now(),
-        })
-        .await?;
+    fire_trigger(&fixture, &runtime, None).await?;
     let notification = wait_for_approval_notification(&fixture, &runtime).await?;
     let tools = fixture.tools_at(0)?;
     let parked = blocked_run(&fixture, &runtime, &notification).await?;
@@ -727,6 +787,12 @@ async fn scheduled_trigger_t3_call_parks_on_an_approval_and_notifies() -> Harnes
         tools.contains("t3_delegate"),
         "a scheduled run keeps its approval channel, so it is offered t3_delegate; \
          got {tools:?}"
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "nobody started the fire: no computer use unless it declares a read; got {tools:?}"
     );
     assert_eq!(parked, TurnStatus::BlockedApproval);
     assert_eq!(
@@ -1123,5 +1189,196 @@ async fn an_engine_installed_while_running_reaches_the_next_run() -> HarnessResu
         "the installed engine's tools reach the next run; got {after:?}"
     );
     assert!(system_prompt(1)?.contains(COMPUTER_USE_POINTER));
+    Ok(())
+}
+
+/// A trigger fire whose automation declares computer use by name is offered
+/// the reading tool it named and never the acting one, though it named both
+/// and auto-approve is on; the fire runs through the poller on the production
+/// `scheduled_trigger` path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> HarnessResult<()> {
+    let fixture = Fixture::new([RebornScriptedReply::text("Nothing new.")]).await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    let declared = ["list_windows", "click"].map(|tool| {
+        ironclaw_host_api::ids::CapabilityId::new(format!("computer_use.itest-engine.{tool}"))
+    });
+    let spec = TriggerExecutionSpec {
+        version: 1,
+        goal: "Check for anything new.".to_string(),
+        success_criteria: vec!["Report what changed.".to_string()],
+        output_instructions: "One line.".to_string(),
+        no_result_text: "Nothing new.".to_string(),
+        policy: ironclaw_host_api::execution_policy::TurnExecutionPolicy {
+            allowed_capability_ids: Some(declared.into_iter().collect::<Result<_, _>>()?),
+            ..Default::default()
+        },
+    };
+    fire_trigger(&fixture, &runtime, Some(spec)).await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while fixture.scripted_llm.captured_tool_definitions().is_empty() {
+        if std::time::Instant::now() > deadline {
+            return Err("the trigger never fired".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let tools = fixture.tools_at(0)?;
+    runtime.shutdown().await?;
+
+    assert!(
+        tools.contains("computer_use_list_windows"),
+        "the declared read is offered; got {tools:?}"
+    );
+    assert!(
+        !tools.contains("computer_use_click"),
+        "an acting tool never runs unattended, declared or not; got {tools:?}"
+    );
+    Ok(())
+}
+
+/// An orchestrator schedule's prompt (`t3_schedule`) drains from the queue
+/// into an in-app thread (IronClaw's own loop) as an ordinary submit, yet
+/// nobody started it: its run is offered no computer use, while the
+/// person's own chat run in that thread was offered the reading tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_orchestrator_schedule_turn_on_an_in_app_thread_gets_no_computer_use()
+-> HarnessResult<()> {
+    let fixture = Fixture::new([
+        RebornScriptedReply::text("Hello."),
+        RebornScriptedReply::text("Nothing new."),
+    ])
+    .await?;
+    let runtime = fixture.runtime(false).await?;
+    let coordinator = runtime.product_turn_coordinator_for_test();
+    let (scope, run_id) = fixture.submit_chat(&runtime, "hello").await?;
+    wait_for_status(&coordinator, scope.clone(), run_id, TurnStatus::Completed).await?;
+    let attended = fixture.tools_at(0)?;
+
+    // The desktop's schedule surface: a schedule of this thread, run now —
+    // its prompt is queued as the schedule's and drains on the next tick.
+    let surface = fixture.surface(&runtime)?;
+    let mutate = |body: serde_json::Value| {
+        let surface = surface.clone();
+        async move {
+            ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND
+                .invoke_on(
+                    &surface,
+                    serde_json::from_value(body)?,
+                    ironclaw_host_api::ids::ActivityId::new(),
+                )
+                .await
+                .map_err(|error| -> Box<dyn std::error::Error + Send + Sync> {
+                    format!("schedule mutation failed: {error:?}").into()
+                })
+        }
+    };
+    let created = mutate(json!({
+        "action": "create",
+        "thread_id": scope.thread_id.as_str(),
+        "title": "Look",
+        "prompt": "Check for anything new.",
+        "schedule": {"type": "interval", "everyMs": 3_600_000},
+    }))
+    .await?;
+    let schedule_id = created["schedule"]["id"]
+        .as_str()
+        .ok_or_else(|| format!("no schedule id in {created}"))?
+        .to_string();
+    mutate(json!({"action": "run_now", "schedule_id": schedule_id})).await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while fixture.scripted_llm.captured_tool_definitions().len() < 2 {
+        if std::time::Instant::now() > deadline {
+            return Err("the schedule's turn never ran".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let scheduled = fixture.tools_at(1)?;
+    runtime.shutdown().await?;
+
+    assert!(
+        attended.contains("computer_use_list_windows"),
+        "control: the person's chat run is offered the reading tool; got {attended:?}"
+    );
+    assert!(
+        !scheduled
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "a schedule's turn is offered no computer use; got {scheduled:?}"
+    );
+    Ok(())
+}
+
+/// Tool names the model received on the delegated child's first call: the
+/// one call whose user message carries `marker` (the child's brief; the
+/// parent only sees it inside its own tool call and result).
+async fn delegated_child_tools(fixture: &Fixture, marker: &str) -> HarnessResult<BTreeSet<String>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let child = fixture
+            .scripted_llm
+            .captured_requests()
+            .iter()
+            .position(|messages| {
+                messages
+                    .iter()
+                    .any(|message| message.role == Role::User && message.content.contains(marker))
+            });
+        if let Some(index) = child {
+            return fixture.tools_at(index);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("the delegated child never called the model".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A trigger fire is unattended on its own surface only; with global
+/// auto-approve on, its `t3_delegate` runs without asking. The subagent it
+/// starts must be unattended too, or a prompt-injected automation could
+/// delegate "screenshot Mail and send it": the child is offered no computer
+/// use. A person's own chat delegating the same way gets a child that is
+/// offered the reading tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_of_a_trigger_fire_is_unattended_and_a_persons_is_not() -> HarnessResult<()> {
+    const FIRE_CHILD: &str = "fire-child-brief-7f3a";
+    const CHAT_CHILD: &str = "chat-child-brief-91c2";
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call("t3_delegate", json!({"task": FIRE_CHILD})),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ])
+    .await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    fire_trigger(&fixture, &runtime, None).await?;
+    let fire_child = delegated_child_tools(&fixture, FIRE_CHILD).await;
+    runtime.shutdown().await?;
+    let fire_child = fire_child?;
+
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call("t3_delegate", json!({"task": CHAT_CHILD})),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ])
+    .await?;
+    let runtime = fixture.runtime(false).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    fixture.submit_chat(&runtime, "start").await?;
+    let chat_child = delegated_child_tools(&fixture, CHAT_CHILD).await;
+    runtime.shutdown().await?;
+    let chat_child = chat_child?;
+
+    assert!(
+        !fire_child
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "a trigger fire's subagent is offered no computer use; got {fire_child:?}"
+    );
+    assert!(
+        chat_child.contains("computer_use_list_windows"),
+        "control: a person's subagent is offered the reading tool; got {chat_child:?}"
+    );
     Ok(())
 }

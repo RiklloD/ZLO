@@ -64,6 +64,7 @@ mod thread_ops;
 pub mod thread_plugins;
 pub mod tools;
 pub mod turn_memory;
+pub mod unattended;
 mod wake_backoff;
 mod wakes;
 pub mod worktree;

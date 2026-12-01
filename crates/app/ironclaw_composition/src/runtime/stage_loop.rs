@@ -124,10 +124,11 @@ pub(super) async fn assemble_loop(
             profile_identity_source, profile_surface_resolver,
         };
         identity_context_source = profile_identity_source(identity_context_source, engine);
-        let plugins = Arc::new(crate::plugin_host::RuntimePluginHost::for_stores(&sub.services));
+        let plugins = Arc::new(crate::plugin_host::RuntimePluginHost::for_stores(
+            &sub.services,
+        ));
         let surface_resolver = &mut kernel.capabilities.surface_resolver;
-        *surface_resolver =
-            profile_surface_resolver(Arc::clone(surface_resolver), engine, plugins);
+        *surface_resolver = profile_surface_resolver(Arc::clone(surface_resolver), engine, plugins);
     }
 
     Ok(Stage3LoopBundle {

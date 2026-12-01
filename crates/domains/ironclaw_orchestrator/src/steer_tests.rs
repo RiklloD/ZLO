@@ -663,6 +663,7 @@ fn unconfirmed_notices_quote_the_typed_text() {
         queue_id: None,
         sent_at: 0,
         updated_at: 0,
+        unattended: false,
     };
     assert_eq!(steer.typed_text(), "check [@a.rs](file:///a.rs)");
     assert!(!steer.unconfirmed_notice().contains("SECRET-EXCERPT"));

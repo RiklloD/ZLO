@@ -8,7 +8,7 @@ use zlo_client::computer_use::{ComputerApp, ComputerSession};
 
 use super::{
     Card, ComputerState, RIPPLE, TYPING_MS, click_card, close_big, now_ms, permissions, slot, stop,
-    take_over_or_back, toggle_hidden, trail_alpha,
+    take_over_or_back, toggle_hidden, toggle_read_only, trail_alpha,
 };
 use crate::chat::ChatState;
 use crate::design::kit::compact::{XS, ghost_button, ghost_icon, txt, variant_button};
@@ -562,6 +562,27 @@ pub fn view(
                 .child(take),
         );
     }
+    // Read only: the agent may read the screen but not act. Same shape as
+    // Take over: one keyed wrapper whose fill marks it on.
+    let read_id = id.to_string();
+    let read_only = ghost_button(k, "cu-read-only", "Read only", None, false, move |s| {
+        toggle_read_only(s, &read_id)
+    })
+    .help(if session.read_only {
+        "The agent can only read the screen in this thread; click to let it act again"
+    } else {
+        "Let the agent only read the screen in this thread: no clicks or typing"
+    });
+    bar = bar.child(
+        el().key("cu-read-only-wrap")
+            .radius(6.)
+            .fill(if session.read_only {
+                p.active
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(read_only),
+    );
     let hide_id = id.to_string();
     bar = bar.child(ghost_icon(
         k,

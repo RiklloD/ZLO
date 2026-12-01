@@ -63,9 +63,36 @@ pub struct ComputerUseToolSpec {
     /// the same engine replaced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<String>,
+    /// Whether a call only reads the screen or acts on it, as the host
+    /// decided when it loaded the engine (from the catalog's MCP
+    /// `annotations.readOnlyHint` and its own deny list). Never read from a
+    /// catalog or a wire document: anything not decided by the host is
+    /// [`ComputerUseToolEffect::Act`].
+    #[serde(skip)]
+    pub effect: ComputerUseToolEffect,
+}
+
+/// What a computer-use tool does to the desktop. A `Read` tool runs without
+/// asking unless the person set it to ask each time (a Disabled one is
+/// refused, and Stop, take over and an engine switch refuse it too); an
+/// `Act` tool is approved, and refused on a read-only thread.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ComputerUseToolEffect {
+    /// Reads what is on screen (windows, the accessibility tree, a
+    /// screenshot); changes nothing.
+    Read,
+    /// Clicks, types, launches, writes: anything else. The default, so a
+    /// tool nobody classified asks first.
+    #[default]
+    Act,
 }
 
 impl ComputerUseToolSpec {
+    /// A call of it only reads the screen.
+    pub fn reads_only(&self) -> bool {
+        self.effect == ComputerUseToolEffect::Read
+    }
+
     /// The engine build this tool was offered from, when the host stamped
     /// one: what a call of it is bound to.
     pub fn binding(&self) -> Option<ComputerUseEngineBinding> {
@@ -150,6 +177,21 @@ pub trait ComputerUseSessions: Send + Sync {
         None
     }
     /// The thread's Stop fired: end its sessions and kill their processes.
+    /// Start `session`'s engine process in the background, ahead of a call
+    /// about to come (`tool`, when the caller knows which), so that call does
+    /// not wait for it. Bounded by the session limit; nothing when no engine
+    /// is attached, or when that call would be refused anyway (Stop, take
+    /// over, a read-only thread). Never fails.
+    fn prewarm(&self, _session: &ComputerUseSession, _tool: Option<&str>) {}
+    /// The refusal a call of `tool` in `session` gets now whatever its
+    /// approval says (an acting tool on a thread set to read-only), as the
+    /// model-visible document [`Self::call_tool`] would answer; `None` when
+    /// the call may go on to be approved. Asked before a person is asked, so
+    /// nobody approves a call that cannot run; `call_tool` still refuses on
+    /// its own authority.
+    fn refusal_before_approval(&self, _session: &ComputerUseSession, _tool: &str) -> Option<Value> {
+        None
+    }
     async fn thread_stopped(&self, tenant_id: &TenantId, thread_id: &ThreadId);
     /// A turn on the thread ended normally.
     async fn turn_ended(&self, tenant_id: &TenantId, thread_id: &ThreadId);
@@ -165,7 +207,7 @@ pub struct ComputerUseSessionRequest {
     pub after_frame: Option<u64>,
 }
 
-/// Output: `{"enabled", "session": {state, processRunning, ...}, "frame":
+/// Output: `{"enabled", "session": {state, processRunning, readOnly, ...}, "frame":
 /// {seq, capturedAtMs, mimeType, data, tool, app?, window?} | null}`.
 pub const COMPUTER_USE_SESSION_VIEW: ProductView<ComputerUseSessionRequest, Value> =
     ProductView::unpaginated("computer_use.session");
@@ -179,6 +221,11 @@ pub enum ComputerUseControlAction {
     TakeOver,
     /// Give the desktop back to the agent.
     HandBack,
+    /// This thread may only read the screen: every acting tool is refused
+    /// (`read_only`) until it is turned off. Kept across backend restarts.
+    ReadOnlyOn,
+    /// Let this thread act again.
+    ReadOnlyOff,
 }
 
 /// `POST /api/webchat/v2/threads/{thread_id}/computer-use`.
@@ -204,7 +251,7 @@ pub struct ComputerUseStateRequest {
 /// Output: `{"now", "enabled", "human_has_control", "sessions": [{thread_id,
 /// apps: [{pid, window_id, app, title, last_used, width?, height?, capture}],
 /// inflight, label, action, status, ok, code, pointer, typing, last_activity,
-/// ended, last_failure, human_has_control, stopping, watchable}]}`.
+/// ended, last_failure, human_has_control, stopping, read_only, watchable}]}`.
 pub const COMPUTER_USE_STATE_VIEW: ProductView<ComputerUseStateRequest, Value> =
     ProductView::unpaginated("computer_use.state");
 

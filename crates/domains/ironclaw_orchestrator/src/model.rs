@@ -441,6 +441,11 @@ pub struct QueueItem {
     /// written.
     #[serde(skip)]
     pub prepared_for: Option<String>,
+    /// Queued by a run nobody started by hand (`crate::unattended`): the
+    /// turn it becomes runs unattended too. Rows from before the column
+    /// read `false`.
+    #[serde(skip)]
+    pub unattended: bool,
 }
 
 impl QueueItem {

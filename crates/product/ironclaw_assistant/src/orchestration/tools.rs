@@ -35,9 +35,15 @@ fn orchestrator_capability_id(tool_name: &str) -> String {
 }
 
 /// Build the orchestrator tools (`TOOLS`, `t3_schedule` included) for one run's capability surface.
+///
+/// `unattended`: the host decided nobody started this run by hand (its
+/// surface policy is unattended: a trigger fire, an unbound run, an
+/// orchestrator schedule's turn). Every subagent it delegates and every
+/// turn it sends or queues into another thread is then unattended too.
 pub fn orchestrator_capabilities(
     engine: Arc<Engine>,
     fallback_user_id: UserId,
+    unattended: bool,
 ) -> Result<Vec<SyntheticCapability>, AgentLoopHostError> {
     TOOLS
         .iter()
@@ -60,6 +66,7 @@ pub fn orchestrator_capabilities(
                     name: tool.name,
                     engine: Arc::clone(&engine),
                     fallback_user_id: fallback_user_id.clone(),
+                    unattended,
                 }),
             ))
         })
@@ -73,6 +80,8 @@ struct OrchestratorToolHandler {
     name: &'static str,
     engine: Arc<Engine>,
     fallback_user_id: UserId,
+    /// The run's surface is unattended ([`orchestrator_capabilities`]).
+    unattended: bool,
 }
 
 #[async_trait]
@@ -117,6 +126,7 @@ impl SyntheticCapabilityHandler for OrchestratorToolHandler {
             model: route.and_then(|t| t.model),
             // A subagent this call starts is drawn under this run's turn.
             run_id: Some(run.run_id.to_string()),
+            unattended: self.unattended,
         };
         let output = self
             .engine

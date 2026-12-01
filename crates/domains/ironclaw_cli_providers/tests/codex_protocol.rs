@@ -694,3 +694,109 @@ async fn a_computer_use_call_on_the_route_waits_for_the_owners_approval() {
         .unwrap_or_else(|| panic!("cu-1 answered: {log}"));
     assert!(answer.contains(r#""action":"accept""#), "{answer}");
 }
+
+/// A computer-use tool the route's provider says only reads (its own
+/// catalog, for this run): asked about by name, answered from the bridge.
+#[derive(Default)]
+struct ReadingProvider {
+    asked: Mutex<Vec<(ironclaw_cli_providers::bridge::SessionGrant, String)>>,
+}
+
+#[async_trait]
+impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for ReadingProvider {
+    fn tools(&self) -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"name": "computer_use_list_windows", "description": "d", "inputSchema": {}}),
+            serde_json::json!({"name": "computer_use_click", "description": "d", "inputSchema": {}}),
+        ]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name.starts_with("computer_use_")
+    }
+    fn call_approval(
+        &self,
+        grant: &ironclaw_cli_providers::bridge::SessionGrant,
+        name: &str,
+    ) -> ironclaw_cli_providers::bridge_tools::BridgeCallApproval {
+        use ironclaw_cli_providers::bridge_tools::BridgeCallApproval;
+        self.asked
+            .lock()
+            .unwrap()
+            .push((grant.clone(), name.to_string()));
+        match name {
+            "computer_use_list_windows" => BridgeCallApproval::Allow,
+            "computer_use_type_text" => BridgeCallApproval::Refuse("read-only thread".into()),
+            _ => BridgeCallApproval::Ask,
+        }
+    }
+    async fn call(&self, _: &ThreadRecord, _: &str, _: &serde_json::Value) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
+
+/// Run one Codex turn whose computer-use ask names `tool`, with the route's
+/// provider answering how it is approved: Codex's answer to the ask, whether
+/// an approval gate opened, and what the provider was asked.
+async fn route_answer(
+    tool: &str,
+) -> (
+    String,
+    bool,
+    Vec<(ironclaw_cli_providers::bridge::SessionGrant, String)>,
+    ThreadId,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+    let provider = Arc::new(ReadingProvider::default());
+    bridge.add_tool_provider(provider.clone());
+    let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+    let body = CODEX_COMPUTER_USE
+        .replace("computer_use_click", tool)
+        .replace(
+            "__LOG__",
+            &dir.path().join("codex.log").display().to_string(),
+        );
+    std::fs::write(dir.path().join("codex"), body).unwrap();
+    let thread = thread(&rt).await;
+    let mut rx = bridge.subscribe();
+    rt.start_turn(&thread, input()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), events_until_end(&mut rx))
+        .await
+        .unwrap_or_else(|_| panic!("the ask was not answered: {}", log(dir.path())));
+    let log = log(dir.path());
+    let answer = log
+        .lines()
+        .find(|l| l.contains(r#""id":"cu-1""#) && !l.contains("method"))
+        .unwrap_or_else(|| panic!("cu-1 answered: {log}"))
+        .to_string();
+    let gated = bridge
+        .snapshot(&thread.thread_id)
+        .is_some_and(|s| !s.gates.is_empty());
+    let asked = provider.asked.lock().unwrap().clone();
+    (answer, gated, asked, thread.thread_id.clone())
+}
+
+/// A computer-use call the bridge's provider says only reads is accepted
+/// like the route's other tools: no gate, no question. The provider is asked
+/// with this turn's grant; an acting tool still waits for the owner (above).
+#[tokio::test]
+async fn a_reading_computer_use_call_on_the_route_runs_without_asking() {
+    let (answer, gated, asked, thread_id) = route_answer("computer_use_list_windows").await;
+    assert!(answer.contains(r#""action":"accept""#), "{answer}");
+    assert!(!gated, "no approval gate for a read");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0.thread_id, thread_id);
+    assert_eq!(asked[0].1, "computer_use_list_windows");
+}
+
+/// A computer-use call the bridge's provider refuses (an acting tool on a
+/// thread set to read-only) is declined at once: nobody is asked.
+#[tokio::test]
+async fn a_refused_computer_use_call_on_the_route_is_declined_without_asking() {
+    let (answer, gated, asked, _) = route_answer("computer_use_type_text").await;
+    assert!(answer.contains(r#""action":"decline""#), "{answer}");
+    assert!(!gated, "no approval gate for a refused call");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+}
