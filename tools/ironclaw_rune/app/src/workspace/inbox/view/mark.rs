@@ -10,10 +10,10 @@ use unicode_normalization::UnicodeNormalization;
 use crate::design::Palette;
 use crate::state::State;
 
-/// The badge's side (t3code's `size-4`), also the slot rows reserve for it.
-pub(in crate::workspace) const MARK_SIZE: f32 = 16.;
+/// The badge's side (t3code's `size-4`, scaled 1.3x), also the slot rows reserve for it.
+pub(in crate::workspace) const MARK_SIZE: f32 = 21.;
 /// A logo draws a little smaller (t3code's `size-3.5`).
-const LOGO_SIZE: f32 = 14.;
+const LOGO_SIZE: f32 = 18.;
 
 /// Tailwind v4's 18 named colours in t3code's order, as OKLCH
 /// (lightness, chroma, hue°): the -600 shade, then the -400.
@@ -77,7 +77,7 @@ fn monogram(p: &Palette, name: &str) -> El {
                 // t3code's 8.25 px letters are stretched to 12 of the 16 px;
                 // Rune draws glyphs unstretched, so a size whose two
                 // monospace advances span about the same width.
-                .font(TextStyle::new(9.5, 700.).mono())
+                .font(TextStyle::new(12.5, 700.).mono())
                 .color(color),
         )
 }
