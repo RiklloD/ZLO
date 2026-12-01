@@ -532,7 +532,6 @@ pub(in crate::workspace) fn status_label(
     let status =
         raw_status.filter(|st| !(active && matches!(st, InboxStatus::Done | InboxStatus::Woke)));
     let key = format!("status-{}-{:?}", row_id.key(), status);
-    let plain = |text: String, color: Color| t(text, XS, color);
     let elapsed_secs = if focused {
         crate::run_clock::elapsed(s, &row_data.thread_id)
     } else {
@@ -554,30 +553,11 @@ pub(in crate::workspace) fn status_label(
                     XS,
                     p.accent,
                 )),
-            // t3code's "needs you": amber, with a dot, until it is answered.
-            Some(InboxStatus::NeedsInput) => row()
-                .gap(4.)
-                .center_y()
-                .child(ui::dot(p.warning, 6.))
-                .child(t("Needs you", XS, p.warning)),
-            Some(InboxStatus::Background) => plain("Subagents".into(), p.accent),
-            Some(InboxStatus::Limited) => plain(
-                row_data
-                    .limit_reset_at
-                    .map(|at| format!("Limit · {}", wake_label(at)))
-                    .unwrap_or_else(|| "Usage limit".into()),
-                p.warning,
-            ),
-            Some(InboxStatus::Interrupted) => plain("Interrupted".into(), p.warning),
-            Some(InboxStatus::Failed) => plain("Failed".into(), p.danger),
-            Some(InboxStatus::Stopped) => plain("Paused".into(), p.text_muted),
-            Some(InboxStatus::Woke) => plain("Woke".into(), p.accent),
-            Some(InboxStatus::Done) => row()
-                .gap(4.)
-                .center_y()
-                .child(ui::dot(p.accent, 6.))
-                .child(t(short_age(row_data.last_activity_at, now), XS, p.accent)),
-            None => plain(short_age(row_data.last_activity_at, now), p.text_faint),
+            Some(st) => {
+                let (glyph, label, color) = status_mark(p, st, row_data);
+                status_chip(glyph, label, color)
+            }
+            None => t(short_age(row_data.last_activity_at, now), XS, p.text_faint),
         };
     // Keyed by status: a change the person caused (a mark, a wake)
     // crossfades instead of snapping; one a poll brought lands, as Rune
@@ -585,6 +565,45 @@ pub(in crate::workspace) fn status_label(
     el().key(key)
         .transition(rune::Transition::opacity())
         .child(body)
+}
+
+/// A settled status's icon, label and tone, as t3code's sidebar draws it
+/// (`TOP_STATUS_ICONS`): done is a green circle-check, a request a user,
+/// a failure or a usage limit a circle-alert, a woken snooze the alarm.
+/// Interrupted and Paused have no t3code twin; they take Lucide's
+/// circle-stop and circle-pause. Working keeps its pulsing dots.
+pub(in crate::workspace) fn status_mark(
+    p: &Palette,
+    status: InboxStatus,
+    row_data: &InboxRow,
+) -> (&'static rune::Icon, String, Color) {
+    match status {
+        InboxStatus::Working => (&icons::LOADER_CIRCLE, "Working".into(), p.accent),
+        InboxStatus::NeedsInput => (&icons::USER_ROUND, "Needs you".into(), p.warning),
+        InboxStatus::Background => (&icons::BOT, "Subagents".into(), p.accent),
+        InboxStatus::Limited => (
+            &icons::CIRCLE_ALERT,
+            row_data
+                .limit_reset_at
+                .map(|at| format!("Limit · {}", wake_label(at)))
+                .unwrap_or_else(|| "Limited".into()),
+            p.warning,
+        ),
+        InboxStatus::Interrupted => (&icons::CIRCLE_STOP, "Interrupted".into(), p.warning),
+        InboxStatus::Failed => (&icons::CIRCLE_ALERT, "Failed".into(), p.danger),
+        InboxStatus::Stopped => (&icons::CIRCLE_PAUSE, "Paused".into(), p.text_muted),
+        InboxStatus::Woke => (&icons::ALARM_CLOCK, "Woke".into(), p.warning),
+        InboxStatus::Done => (&icons::CIRCLE_CHECK, "Done".into(), p.success),
+    }
+}
+
+/// Icon then label, one tone, medium weight (t3code's status slot).
+fn status_chip(glyph: &'static rune::Icon, label: String, color: Color) -> El {
+    row()
+        .gap(4.)
+        .center_y()
+        .child(ui::glyph(glyph, 14., color))
+        .child(ui::tw(label, XS, ui::MEDIUM, color))
 }
 
 /// Three dots pulsing in turn.
@@ -617,7 +636,35 @@ pub(in crate::workspace) fn format_elapsed(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::format_elapsed;
+    use super::{format_elapsed, status_mark};
+    use zlo_client::inbox::{InboxRow, InboxState, InboxStatus};
+
+    /// Each settled status carries t3code's sidebar icon (`TOP_STATUS_ICONS`).
+    #[test]
+    fn statuses_take_t3codes_icons() {
+        let s = crate::chat::fixtures::test_state();
+        let row: InboxRow = serde_json::from_value(serde_json::json!({
+            "thread_id": "t", "profile_id": "p", "state": "inbox", "last_activity_at": 0
+        }))
+        .expect("row");
+        assert_eq!(row.state, InboxState::Inbox);
+        let icon = |st| status_mark(&s.palette, st, &row).0.name;
+        assert_eq!(icon(InboxStatus::Done), "circle-check");
+        assert_eq!(icon(InboxStatus::NeedsInput), "user-round");
+        assert_eq!(icon(InboxStatus::Failed), "circle-alert");
+        assert_eq!(icon(InboxStatus::Limited), "circle-alert");
+        assert_eq!(icon(InboxStatus::Woke), "alarm-clock");
+        assert_eq!(icon(InboxStatus::Interrupted), "circle-stop");
+        assert_eq!(icon(InboxStatus::Stopped), "circle-pause");
+        assert_eq!(
+            status_mark(&s.palette, InboxStatus::Done, &row).2,
+            s.palette.success
+        );
+        assert_eq!(
+            status_mark(&s.palette, InboxStatus::Failed, &row).2,
+            s.palette.danger
+        );
+    }
 
     #[test]
     fn elapsed_reads_as_hours_minutes_seconds() {

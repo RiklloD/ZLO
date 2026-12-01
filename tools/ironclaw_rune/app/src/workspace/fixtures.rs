@@ -357,6 +357,48 @@ pub fn fixture_inbox_long(s: &mut State) {
     s.workspace.inbox.settled_limit = 1000;
 }
 
+/// One card per status, each with t3code's status icon: working, needs
+/// you, done, failed, interrupted, usage limit, woke, paused, subagents.
+pub fn fixture_inbox_statuses(s: &mut State) {
+    fixture_shell(s);
+    let now = Utc::now().timestamp_millis();
+    let cases = [
+        ("Run the integration suite", InboxStatus::Working),
+        ("Approve the deploy plan", InboxStatus::NeedsInput),
+        ("Summarise yesterday's PRs", InboxStatus::Done),
+        ("Migrate the settings store", InboxStatus::Failed),
+        ("Rebuild the search index", InboxStatus::Interrupted),
+        ("Refactor the composer", InboxStatus::Limited),
+        ("Reply to the design review", InboxStatus::Woke),
+        ("Tidy the shell module", InboxStatus::Stopped),
+        ("Audit the proposal sources", InboxStatus::Background),
+    ];
+    let rows = cases
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, status))| {
+            let mut r = row(
+                &format!("t-status-{i}"),
+                title,
+                ["default", "work"][i % 2],
+                InboxState::Inbox,
+                3 + i as i64 * 20,
+            );
+            r.status = Some(status);
+            if status == InboxStatus::Working {
+                r.working_since = Some(now - 153_000);
+            }
+            if status == InboxStatus::Limited {
+                r.limit_reset_at = Some(now + 2 * 3_600_000);
+            }
+            r
+        })
+        .collect();
+    s.workspace.inbox.list.rows = rows;
+    s.workspace.inbox.show_snoozed = false;
+    s.workspace.inbox.show_settled = false;
+}
+
 /// A short inbox over a folded Settled shelf: the shelf sits at the
 /// sidebar's bottom, not under the last card.
 pub fn fixture_inbox_short(s: &mut State) {

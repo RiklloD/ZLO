@@ -219,6 +219,7 @@ pub const SCENES: &[Scene] = &[
         ws::fixture_inbox_short(s);
         s.prefs.ui_font_size = LARGE_TYPE;
     }),
+    ("inbox-statuses", ws::fixture_inbox_statuses),
     ("inbox-subagents", ws::fixture_inbox_subagents),
     ("kit-gallery", gallery::fixture_kit_gallery),
     ("kit-gallery-light", gallery::fixture_kit_gallery_light),
