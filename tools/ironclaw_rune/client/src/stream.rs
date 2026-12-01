@@ -246,8 +246,14 @@ impl Outage {
     /// A connection failed or dropped: the outage starts now unless one is
     /// already running.
     pub(crate) fn begin(&mut self) {
+        self.begin_at(Instant::now());
+    }
+
+    /// The outage started at `at` (the stream's last sign of life), unless
+    /// one is already running.
+    fn begin_at(&mut self, at: Instant) {
         if self.mark.since.is_none() {
-            self.mark.since = Some(Instant::now());
+            self.mark.since = Some(at);
             self.sync();
         }
     }
@@ -694,11 +700,17 @@ where
     }
 
     let open = connected_at.elapsed();
-    if clean_end && open >= OUTAGE_GRACE {
-        // The gateway's five-minute lifetime cap (its streams are never
-        // closed sooner on purpose): resume at once.
+    if clean_end && open >= OUTAGE_GRACE && proven_at.is_some() {
+        // The gateway's five-minute lifetime cap on a stream that worked
+        // (it never closes one sooner on purpose): resume at once.
         outage.clear();
         return Ended::Resume;
+    }
+    // The outage began at the last frame, not when its loss was noticed
+    // (the frame watchdog fires 45 s later), so the band still comes up a
+    // minute after updates stopped.
+    if proven_at.is_some() {
+        outage.begin_at(last_frame_at);
     }
     // Anything else backs off with the clock still running: a stream that
     // closed early (even after frames, so a replayed frame and a quick
@@ -1235,6 +1247,83 @@ mod tests {
         assert!(matches!(ended, Ended::Retry { .. }));
         assert_eq!(start.elapsed(), Duration::from_secs(10) + FRAME_SILENCE);
         assert!(outage.mark.since.is_some(), "the outage still runs");
+    }
+
+    /// A healthy stream that goes silent (a blackholed route): the outage
+    /// counts from the last frame, so the band comes up a minute after
+    /// updates stopped, not a minute after the watchdog noticed.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_drop_counts_from_the_last_frame() {
+        use super::{Ended, OUTAGE_GRACE, Outage, StreamStatus, pump};
+        let c = client("http://127.0.0.1:9".into());
+        let start = tokio::time::Instant::now();
+        let mut outage = Outage::default();
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let seen = record(rx, start);
+        // Frames at 10..=100 s, then nothing at all.
+        let frames: Vec<&'static [u8]> = vec![KEEP_ALIVE; 10];
+        let body = futures::stream::unfold(0usize, move |n| {
+            let frames = frames.clone();
+            async move {
+                if n < 10 {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    Some((Ok::<_, std::io::Error>(frames[n]), n + 1))
+                } else {
+                    std::future::pending().await
+                }
+            }
+        });
+        let ended = pump(body, &mut None, &mut outage, &tx).await;
+        assert!(matches!(ended, Ended::Retry { .. }));
+        let status = StreamStatus::Reconnecting {
+            attempt: 1,
+            delay_secs: 30,
+        };
+        assert!(
+            outage
+                .wait(
+                    &c,
+                    Duration::from_secs(30),
+                    false,
+                    status,
+                    &tx,
+                    super::StreamMessage::Status
+                )
+                .await
+        );
+        drop(tx);
+        let band: Vec<u64> = seen
+            .await
+            .expect("join")
+            .into_iter()
+            .filter(|(_, m)| is_reconnecting(m))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(
+            band.first().copied(),
+            Some(100 + OUTAGE_GRACE.as_secs()),
+            "{band:?}"
+        );
+    }
+
+    /// A stream that never carried a frame (its first read stalled behind
+    /// comment keep-alives) and is closed at the five-minute cap is no
+    /// recovery: the band stays and the clock keeps running.
+    #[tokio::test(start_paused = true)]
+    async fn a_five_minute_close_without_a_frame_is_no_recovery() {
+        use super::{Ended, pump};
+        let start = tokio::time::Instant::now();
+        let mut outage = reported_outage(start);
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let ended = pump(
+            every_10s(vec![COMMENT; 30], false),
+            &mut None,
+            &mut outage,
+            &tx,
+        )
+        .await;
+        assert!(matches!(ended, Ended::Retry { stable: false, .. }));
+        assert!(outage.reported() && outage.mark.since.is_some());
     }
 
     /// A frame the client cannot read proves nothing: the band stays.
