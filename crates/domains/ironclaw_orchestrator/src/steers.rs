@@ -174,7 +174,8 @@ impl Settle {
 
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
-     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for";
+     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
+     COALESCE(unattended, 0)";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -196,6 +197,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         claim_run: c.otext()?,
         prepared: c.otext()?,
         prepared_for: c.otext()?,
+        unattended: c.int()? != 0,
     })
 }
 
@@ -210,11 +212,12 @@ impl Store {
         text: &str,
         prepared: Option<&str>,
         author: Author,
+        unattended: bool,
     ) -> Result<()> {
         self.exec(
-            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, prepared_for) \
+            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, prepared_for, unattended) \
              VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
-             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?3)",
+             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?3, ?7)",
             vec![
                 s(id.as_str()),
                 s(thread.as_str()),
@@ -222,6 +225,7 @@ impl Store {
                 s(author.as_str()),
                 now_ms().into(),
                 opt(prepared.map(str::to_string)),
+                i64::from(unattended).into(),
             ],
         )
         .await?;
@@ -292,6 +296,7 @@ impl Store {
             ("claim_run", "TEXT"),
             ("prepared", "TEXT"),
             ("prepared_for", "TEXT"),
+            ("unattended", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
@@ -327,7 +332,7 @@ impl Store {
         &self,
         thread: &ThreadId,
         text: &str,
-        author: Author,
+        from: crate::admission::Sender,
         kind: QueueKind,
         steer_run: Option<&str>,
         claim: Option<&str>,
@@ -341,20 +346,21 @@ impl Store {
         };
         self.exec(
             "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, \
-             updated_at, kind, steer_run, seq, claim, claimed_at) \
+             updated_at, kind, steer_run, seq, claim, claimed_at, unattended) \
              VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
-             ?3, ?4, ?5, ?6, ?6, ?7, ?8, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?9, ?10)",
+             ?3, ?4, ?5, ?6, ?6, ?7, ?8, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?9, ?10, ?11)",
             vec![
                 s(id.as_str()),
                 s(thread.as_str()),
                 s(text),
                 s(status.as_str()),
-                s(author.as_str()),
+                s(from.author.as_str()),
                 now.into(),
                 s(kind.as_str()),
                 opt(steer_run.map(str::to_string)),
                 opt(claim.map(str::to_string)),
                 opt(claim.map(|_| now)),
+                i64::from(from.unattended).into(),
             ],
         )
         .await?;

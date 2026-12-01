@@ -119,6 +119,7 @@ async fn delegate(starts: bool) -> (Arc<Engine>, TurnRunId, CapabilityActivityId
         name: "t3_delegate",
         engine: Arc::clone(&engine),
         fallback_user_id: UserId::new("user-1").unwrap(),
+        unattended: false,
     };
     let run = TurnRunId::new();
     let activity = CapabilityActivityId::new();

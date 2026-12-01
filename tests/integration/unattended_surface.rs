@@ -1265,3 +1265,77 @@ async fn an_orchestrator_schedule_turn_on_an_in_app_thread_gets_no_computer_use(
     );
     Ok(())
 }
+
+/// Tool names the model received on the delegated child's first call: the
+/// one call whose user message carries `marker` (the child's brief; the
+/// parent only sees it inside its own tool call and result).
+async fn delegated_child_tools(fixture: &Fixture, marker: &str) -> HarnessResult<BTreeSet<String>> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let child = fixture
+            .scripted_llm
+            .captured_requests()
+            .iter()
+            .position(|messages| {
+                messages
+                    .iter()
+                    .any(|message| message.role == Role::User && message.content.contains(marker))
+            });
+        if let Some(index) = child {
+            return fixture.tools_at(index);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("the delegated child never called the model".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A trigger fire is unattended on its own surface only; with global
+/// auto-approve on, its `t3_delegate` runs without asking. The subagent it
+/// starts must be unattended too, or a prompt-injected automation could
+/// delegate "screenshot Mail and send it": the child is offered no computer
+/// use. A person's own chat delegating the same way gets a child that is
+/// offered the reading tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_of_a_trigger_fire_is_unattended_and_a_persons_is_not() -> HarnessResult<()> {
+    const FIRE_CHILD: &str = "fire-child-brief-7f3a";
+    const CHAT_CHILD: &str = "chat-child-brief-91c2";
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call("t3_delegate", json!({"task": FIRE_CHILD})),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ])
+    .await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    fire_trigger(&fixture, &runtime, None).await?;
+    let fire_child = delegated_child_tools(&fixture, FIRE_CHILD).await;
+    runtime.shutdown().await?;
+    let fire_child = fire_child?;
+
+    let fixture = Fixture::new([
+        RebornScriptedReply::tool_call("t3_delegate", json!({"task": CHAT_CHILD})),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ])
+    .await?;
+    let runtime = fixture.runtime(false).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    fixture.submit_chat(&runtime, "start").await?;
+    let chat_child = delegated_child_tools(&fixture, CHAT_CHILD).await;
+    runtime.shutdown().await?;
+    let chat_child = chat_child?;
+
+    assert!(
+        !fire_child
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "a trigger fire's subagent is offered no computer use; got {fire_child:?}"
+    );
+    assert!(
+        chat_child.contains("computer_use_list_windows"),
+        "control: a person's subagent is offered the reading tool; got {chat_child:?}"
+    );
+    Ok(())
+}

@@ -1093,6 +1093,7 @@ impl PeerReceiver {
             scope: self.scope.clone(),
             provider: None,
             run_id: None,
+            unattended: false,
             model: None,
         };
         let operate = caller.access >= PeerLinkAccess::Operate;

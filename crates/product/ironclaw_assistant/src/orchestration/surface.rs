@@ -457,6 +457,7 @@ impl OrchestratedProductSurface {
             provider: thread.provider.clone(),
             model: thread.model.clone(),
             run_id: None,
+            unattended: false,
         }
     }
 

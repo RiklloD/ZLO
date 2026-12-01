@@ -68,7 +68,14 @@ async fn a_started_queue_item_whose_settle_fails_is_settled_later_never_resent()
     let item = h
         .engine
         .store()
-        .queue_insert(&q, "hello", Author::User, QueueKind::Message, None, None)
+        .queue_insert(
+            &q,
+            "hello",
+            crate::admission::Sender::of(Author::User),
+            QueueKind::Message,
+            None,
+            None,
+        )
         .await
         .unwrap();
     break_writes(&h, "orch_queue", "NEW.status = 'sent'").await;
@@ -226,7 +233,14 @@ async fn a_turn_whose_running_state_is_owed_keeps_its_thread_busy() {
     for text in ["one", "two"] {
         h.engine
             .store()
-            .queue_insert(&q, text, Author::User, QueueKind::Message, None, None)
+            .queue_insert(
+                &q,
+                text,
+                crate::admission::Sender::of(Author::User),
+                QueueKind::Message,
+                None,
+                None,
+            )
             .await
             .unwrap();
     }

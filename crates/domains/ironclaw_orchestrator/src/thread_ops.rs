@@ -73,6 +73,19 @@ impl Engine {
         self.queue_add_prepared(thread, text, None, author).await
     }
 
+    /// An agent's queued message (`t3_queue add`, a `queue` send): from a
+    /// run nobody started by hand (`unattended`), the turn it becomes runs
+    /// unattended too.
+    pub(crate) async fn queue_add_from_agent(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+        unattended: bool,
+    ) -> Result<Value> {
+        self.queue_add_with(thread, text, None, Author::Agent, unattended)
+            .await
+    }
+
     /// [`Self::queue_add`] with the text the item goes out as
     /// ([`QueueItem::prepared`]); the queue keeps showing `text`.
     pub async fn queue_add_prepared(
@@ -82,10 +95,22 @@ impl Engine {
         prepared: Option<&str>,
         author: Author,
     ) -> Result<Value> {
+        self.queue_add_with(thread, text, prepared, author, false)
+            .await
+    }
+
+    async fn queue_add_with(
+        &self,
+        thread: &ThreadId,
+        text: &str,
+        prepared: Option<&str>,
+        author: Author,
+        unattended: bool,
+    ) -> Result<Value> {
         let text = require_text(text, "text")?;
         let id = QueueItemId::generate();
         self.store
-            .queue_add_prepared(&id, thread, &text, prepared, author)
+            .queue_add_prepared(&id, thread, &text, prepared, author, unattended)
             .await?;
         let mut view = self.queue_list(thread).await?;
         view["queuedId"] = json!(id.as_str());
@@ -179,9 +204,12 @@ impl Engine {
             ));
         }
         let record = self.owned_thread(thread, &ctx.scope).await?;
+        // From a run nobody started by hand, the turn this starts (now or
+        // from the queue) runs unattended too.
+        let unattended = self.caller_unattended(ctx);
         let intent = match mode {
             SendMode::Queue => {
-                let mut view = self.queue_add(thread, &text, Author::Agent).await?;
+                let mut view = self.queue_add_from_agent(thread, &text, unattended).await?;
                 view["delivery"] = json!("queued");
                 return Ok(view);
             }
@@ -201,37 +229,39 @@ impl Engine {
             }
         };
         let auto = intent == SendIntent::Auto;
-        Ok(match self.agent_send(thread, &text, intent).await? {
-            Admitted::Refused => json!({"ok": false, "status": "rejected"}),
-            Admitted::Turn(UserTurn::Started { .. }) => {
-                json!({"ok": true, "status": "started", "delivery": "started"})
-            }
-            Admitted::Turn(UserTurn::Restarted { .. }) => {
-                let status = if auto {
-                    "steered (restarted)"
-                } else {
-                    "restarted"
-                };
-                json!({"ok": true, "status": status, "delivery": "restarted"})
-            }
-            Admitted::Turn(UserTurn::Steered {
-                waiting_for_turn: true,
-                queued_id,
-                ..
-            }) => json!({"ok": true, "status": "steer_when_ready", "delivery": "steered",
+        Ok(
+            match self.agent_send(thread, &text, intent, unattended).await? {
+                Admitted::Refused => json!({"ok": false, "status": "rejected"}),
+                Admitted::Turn(UserTurn::Started { .. }) => {
+                    json!({"ok": true, "status": "started", "delivery": "started"})
+                }
+                Admitted::Turn(UserTurn::Restarted { .. }) => {
+                    let status = if auto {
+                        "steered (restarted)"
+                    } else {
+                        "restarted"
+                    };
+                    json!({"ok": true, "status": status, "delivery": "restarted"})
+                }
+                Admitted::Turn(UserTurn::Steered {
+                    waiting_for_turn: true,
+                    queued_id,
+                    ..
+                }) => json!({"ok": true, "status": "steer_when_ready", "delivery": "steered",
                          "queuedId": queued_id.as_ref().map(QueueItemId::as_str)}),
-            Admitted::Turn(UserTurn::Steered { steer_id, .. }) => {
-                let status = if auto { "steered (steered)" } else { "steered" };
-                json!({"ok": true, "status": status, "delivery": "steered",
+                Admitted::Turn(UserTurn::Steered { steer_id, .. }) => {
+                    let status = if auto { "steered (steered)" } else { "steered" };
+                    json!({"ok": true, "status": status, "delivery": "steered",
                        "steerId": steer_id.as_ref().map(SteerId::as_str)})
-            }
-            Admitted::Turn(UserTurn::Queued { queued_id, .. }) => {
-                let mut view = self.queue_list(thread).await?;
-                view["queuedId"] = json!(queued_id.as_str());
-                view["delivery"] = json!("queued");
-                json_ok(view)
-            }
-        })
+                }
+                Admitted::Turn(UserTurn::Queued { queued_id, .. }) => {
+                    let mut view = self.queue_list(thread).await?;
+                    view["queuedId"] = json!(queued_id.as_str());
+                    view["delivery"] = json!("queued");
+                    json_ok(view)
+                }
+            },
+        )
     }
 
     // ── runs, fork, merge-back ──────────────────────────────────────────
@@ -310,6 +340,7 @@ impl Engine {
             provider: source.provider.clone(),
             model: source.model.clone(),
             run_id: None,
+            unattended: false,
         };
         if target.is_some_and(|t| t.profile.as_deref().is_some_and(|p| !p.trim().is_empty())) {
             return Err(OrchestratorError::request(

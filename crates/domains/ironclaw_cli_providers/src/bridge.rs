@@ -1474,13 +1474,7 @@ async fn call_tool(
             return Err((-32603, "thread unavailable"));
         }
     };
-    let ctx = CallContext {
-        thread_id: thread.thread_id.clone(),
-        scope: thread.scope.clone(),
-        provider: thread.provider.clone(),
-        model: thread.model.clone(),
-        run_id: Some(grant.run_id.clone()),
-    };
+    let ctx = CallContext::as_thread(&thread, Some(grant.run_id.clone()));
     let arguments = match params.get("arguments") {
         Some(Value::Null) | None => json!({}),
         Some(args) => args.clone(),

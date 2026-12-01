@@ -239,6 +239,7 @@ fn ctx(thread: &str) -> CallContext {
         scope: scope(),
         provider: None,
         run_id: None,
+        unattended: false,
         model: None,
     }
 }

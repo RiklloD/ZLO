@@ -115,6 +115,8 @@ struct ChildSetup<'a> {
     context: Option<&'a str>,
     worktree: &'a ChildFolder,
     effort: Option<&'a str>,
+    /// The delegating run was started with nobody present: so is the child.
+    unattended: bool,
 }
 
 /// What a target says about the reasoning level.
@@ -553,6 +555,7 @@ impl Engine {
                     context: inherited.as_deref(),
                     worktree: &worktree,
                     effort: child_effort.as_deref(),
+                    unattended: self.caller_unattended(ctx),
                 },
             )
             .await
@@ -630,6 +633,7 @@ impl Engine {
             context,
             worktree,
             effort,
+            unattended,
         } = setup;
         let created = runtime
             .create_thread(CreateThread {
@@ -732,13 +736,12 @@ impl Engine {
         } else {
             Vec::new()
         };
-        // A subagent of a turn nobody started by hand runs unattended too.
-        if self
-            .unattended
-            .run_unattended(&task.parent_thread, task.parent_run_id.as_deref())
-        {
-            self.unattended.inherit(&child.thread_id);
-        }
+        // A subagent of a turn nobody started by hand runs unattended too,
+        // marked before its brief reaches the runtime.
+        let unattended = unattended
+            || self
+                .unattended
+                .run_unattended(&task.parent_thread, task.parent_run_id.as_deref());
         // The child is a fresh thread: no hold applies to it yet.
         if !self
             .deliver_with_files(
@@ -747,6 +750,7 @@ impl Engine {
                 TurnOrigin::DelegatedBrief,
                 false,
                 files,
+                unattended,
             )
             .await?
         {

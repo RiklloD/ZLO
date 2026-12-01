@@ -375,6 +375,23 @@ impl RefreshingCapabilityPort {
                 factory.with_capability_execution_mount(capability_id.clone(), mounts.clone());
         }
         let port = factory.for_run_context(self.run_context.clone());
+        // Synthetics bypass the host catalog's approval narrowing; a run that
+        // cannot ask loses the ones declared mutating here, and one nobody
+        // started by hand those that would run unasked in the person's
+        // presence. An orchestrator schedule's turn on this loop (and what it
+        // delegates or sends) reached us as an ordinary submit, so the engine
+        // says.
+        let scheduled_by_orchestrator = self.orchestrator.as_ref().is_some_and(|engine| {
+            engine.unattended_runs().run_unattended(
+                &self.run_context.thread_id,
+                Some(&self.run_context.run_id.to_string()),
+            )
+        });
+        let admission_policy = if scheduled_by_orchestrator {
+            std::borrow::Cow::Owned(self.surface_policy.as_ref().clone().unattended([]))
+        } else {
+            std::borrow::Cow::Borrowed(self.surface_policy.as_ref())
+        };
         let mut synthetic_capabilities = match &self.skill_activation_source {
             Some(skill_activation_source) => {
                 vec![skill_activation_capability(Arc::clone(
@@ -410,6 +427,9 @@ impl RefreshingCapabilityPort {
                 ironclaw_assistant::orchestration::orchestrator_capabilities(
                     Arc::clone(engine),
                     self.fallback_user_id.clone(),
+                    // What this run delegates, sends or queues is as
+                    // unattended as the run itself.
+                    admission_policy.is_unattended(),
                 )?,
             );
         }
@@ -456,22 +476,6 @@ impl RefreshingCapabilityPort {
         if suppressed_scheduled_run {
             synthetic_capabilities.push(ironclaw_loop_host::nothing_to_report_result_capability()?);
         }
-        // Synthetics bypass the host catalog's approval narrowing; a run that
-        // cannot ask loses the ones declared mutating here, and one nobody
-        // started by hand those that would run unasked in the person's
-        // presence. An orchestrator schedule's turn on this loop (and what it
-        // delegates) reached us as an ordinary submit, so the engine says.
-        let scheduled_by_orchestrator = self.orchestrator.as_ref().is_some_and(|engine| {
-            engine.unattended_runs().run_unattended(
-                &self.run_context.thread_id,
-                Some(&self.run_context.run_id.to_string()),
-            )
-        });
-        let admission_policy = if scheduled_by_orchestrator {
-            std::borrow::Cow::Owned(self.surface_policy.as_ref().clone().unattended([]))
-        } else {
-            std::borrow::Cow::Borrowed(self.surface_policy.as_ref())
-        };
         synthetic_capabilities.retain(|capability| capability.admitted_by(&admission_policy));
         let port = wrap_synthetic_capabilities(
             port,
