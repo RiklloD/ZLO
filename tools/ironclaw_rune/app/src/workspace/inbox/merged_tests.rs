@@ -430,25 +430,61 @@ fn computers_page_reflects_peer_state_and_connect_performs_handover() {
     );
 }
 
-/// t3code's hover card: gliding from one card to the next while the
-/// details are open switches them at once; a press closes them.
+/// t3code's hover card, driven by the pointer: gliding from one card to
+/// the next while the details are open redraws them for the new card (and
+/// its hover pin) in the same frame; a press closes them.
 #[test]
 fn details_follow_the_pointer_and_close_on_press() {
     use crate::workspace::inbox::view::details;
     let mut rt = runtime_with(crate::workspace::fixtures::fixture_inbox_details);
-    let ids: Vec<RowId> = crate::workspace::inbox::merged::entries(&rt.state)
-        .iter()
-        .map(|e| e.id.clone())
-        .collect();
-    let (a, b) = (ids[0].clone(), ids[1].clone());
-    let s = &mut rt.state;
-    assert_eq!(s.workspace.inbox.hover.open.as_ref(), Some(&a));
-    details::card_hover(s, &a, false);
-    details::card_hover(s, &b, true);
-    assert_eq!(s.workspace.inbox.hover.row.as_ref(), Some(&b));
-    assert_eq!(s.workspace.inbox.hover.open.as_ref(), Some(&b));
-    details::close(s);
-    assert!(s.workspace.inbox.hover.open.is_none());
+    let open = rt
+        .state
+        .workspace
+        .inbox
+        .hover
+        .open
+        .clone()
+        .expect("details open");
+    let other = crate::workspace::inbox::merged::entries(&rt.state)
+        .into_iter()
+        .map(|e| e.id)
+        .find(|id| *id != open && id.thread_id != "t-plain")
+        .expect("a second card");
+    let shown = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    let centre = |rt: &Runtime<State>, key: &str| {
+        let r = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("`{key}` not drawn"));
+        (r[0] + r[2] / 2., r[1] + r[3] / 2.)
+    };
+    let body = |id: &RowId| format!("{}-body", details::details_key(id));
+    assert!(shown(&rt, &body(&open)), "the open card's details draw");
+
+    let (x, y) = centre(&rt, &format!("row-{}", open.key()));
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    let (x, y) = centre(&rt, &format!("row-{}", other.key()));
+    rt.pointer_move(x, y);
+    rt.frame(1. / 60.);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.state.workspace.inbox.hover.open.as_ref(), Some(&other));
+    assert!(shown(&rt, &body(&other)), "details redraw for the new card");
+    assert!(!shown(&rt, &body(&open)), "the old card's details are gone");
+    assert!(
+        shown(&rt, &format!("row-pin-{}", other.key())),
+        "the hovered card offers its pin"
+    );
+
+    rt.update(|s, _| details::close(s));
+    rt.frame(1. / 60.);
+    assert!(!shown(&rt, &body(&other)), "closed");
 }
 
 /// Every card carries t3code's bottom line: the computer and the engine logo.

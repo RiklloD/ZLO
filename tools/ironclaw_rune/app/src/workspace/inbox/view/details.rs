@@ -27,6 +27,11 @@ const OPEN_DELAY: Duration = Duration::from_millis(650);
 /// How long the details stay after the pointer leaves card and details.
 const LINGER: Duration = Duration::from_millis(160);
 
+/// The details' width.
+const WIDTH: f32 = 280.;
+/// The window's narrowest width (`main.rs`'s `min_size`).
+const MIN_WINDOW_WIDTH: f32 = 720.;
+
 /// The card under the pointer and the open details.
 #[derive(Debug, Default)]
 pub(in crate::workspace) struct Hover {
@@ -41,7 +46,7 @@ pub(in crate::workspace) struct Hover {
 }
 
 /// The details' key; the card wrapper is keyed `{key}-trigger`.
-pub(super) fn details_key(id: &RowId) -> String {
+pub(in crate::workspace) fn details_key(id: &RowId) -> String {
     format!("row-details-{}", id.key())
 }
 
@@ -118,10 +123,9 @@ pub(in crate::workspace) fn close(s: &mut State) {
 /// name it: this Mac by its own name, a peer by the name it paired with.
 pub(super) fn computer(s: &State, entry: &Entry<'_>) -> (&'static rune::Icon, String) {
     let this = entry.id.computer == THIS_MAC;
-    let name = if this && !s.fixture {
-        crate::system::computer_name_cached().to_string()
-    } else {
-        entry.label.clone()
+    let name = match crate::system::computer_name_ready() {
+        Some(name) if this && !s.fixture => name.to_string(),
+        _ => entry.label.clone(),
     };
     let glyph = if name.contains("MacBook") {
         &icons::LAPTOP
@@ -155,18 +159,26 @@ pub(super) fn card(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if s.workspace.inbox.snooze_menu.is_some() {
         return;
     }
-    let Some(entry) = merged::entries(s).into_iter().find(|e| e.id == id) else {
+    let Some(entry) = merged::entry_of(s, &id) else {
         return;
     };
     let lines = lines(s, &entry);
     if lines.is_empty() {
         return;
     }
+    // Beside the card while the window's narrowest width still has room
+    // right of the sidebar; under it (inside the sidebar) past that.
+    let sidebar = s.workspace.sidebar.width();
+    let (placement, width) = if sidebar + 8. + WIDTH + 8. <= MIN_WINDOW_WIDTH {
+        (Placement::RightStart, WIDTH)
+    } else {
+        (Placement::BottomStart, WIDTH.min(sidebar - 24.))
+    };
     let _ = HoverCard::new(details_key(&id))
         .open(true)
-        .placement(Placement::RightStart)
+        .placement(placement)
         .gutter(8.)
-        .width(280.)
+        .width(width)
         .role("note")
         .label(format!("About {}", title_of(entry.row)))
         .on_hover(|s: &mut State, over| details_hover(s, over))
@@ -224,11 +236,15 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
         out.push(line(p, muted(&icons::GIT_BRANCH), label));
     }
     if let Some(folder) = profile.and_then(|p| p.folder.as_deref()) {
-        out.push(line(
-            p,
-            muted(&icons::FOLDER),
-            crate::chat::side::short_path(std::path::Path::new(folder)),
-        ));
+        out.push(line(p, muted(&icons::FOLDER), {
+            let path = crate::chat::side::short_path(std::path::Path::new(folder));
+            // A worktree thread works elsewhere; this is its profile's folder.
+            if row_data.worktree_branch.is_some() {
+                format!("{path} · profile folder")
+            } else {
+                path
+            }
+        }));
     }
     if let Some(engine) = row_data.engines.first() {
         let ids = engine_ids(row_data);
@@ -298,8 +314,6 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
 
 /// The parent's title, when its row is listed on the same computer.
 fn parent_title(s: &State, entry: &Entry<'_>, parent: &str) -> Option<String> {
-    merged::entries(s)
-        .into_iter()
-        .find(|e| e.id.computer == entry.id.computer && e.row.thread_id == parent)
-        .map(|e| title_of(e.row).to_string())
+    let id = RowId::new(entry.id.computer.clone(), parent);
+    merged::find_row(s, &id).map(|r| title_of(r).to_string())
 }

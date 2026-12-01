@@ -140,6 +140,7 @@ fn main() {
     // ZLO owns the local backend's lifetime: started at launch, stopped on
     // quit (`service.rs`). Headless scenes and scripts leave it be.
     let headless = rune::is_headless();
+    system::warm_computer_name();
     // One process per install. macOS reopens the running app itself; Linux
     // starts a new process for every launch (the app menu, autostart), and a
     // second one would take the first's backend for a stale one and stop

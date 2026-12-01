@@ -180,6 +180,31 @@ pub(in crate::workspace) fn entry_at(
     })
 }
 
+/// Look up one entry by its identity, without building every entry.
+pub(in crate::workspace) fn entry_of<'a>(s: &'a State, id: &RowId) -> Option<Entry<'a>> {
+    if id.computer == s.onboarding.computer.key() {
+        let ix = s
+            .workspace
+            .inbox
+            .list
+            .rows
+            .iter()
+            .position(|r| r.thread_id == id.thread_id)?;
+        return entry_at(s, 0, ix);
+    }
+    let (peer_ix, peer) = peers::list(s)
+        .into_iter()
+        .enumerate()
+        .find(|(_, p)| p.computer.key() == id.computer)?;
+    let ix = peer
+        .inbox
+        .as_ref()?
+        .rows
+        .iter()
+        .position(|r| r.thread_id == id.thread_id)?;
+    entry_at(s, peer_ix + 1, ix)
+}
+
 /// Look up a row by its `(computer, thread_id)` identity.
 pub(in crate::workspace) fn find_row<'a>(s: &'a State, id: &RowId) -> Option<&'a InboxRow> {
     if id.computer == s.onboarding.computer.key() {

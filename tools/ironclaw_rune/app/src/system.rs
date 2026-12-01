@@ -110,11 +110,20 @@ pub fn computer_name() -> Option<String> {
         .filter(|n| !n.is_empty())
 }
 
-/// [`computer_name`] asked once per run (it spawns `scutil` on macOS), or
-/// [`FALLBACK_NAME`]: for views that draw it on every frame.
-pub fn computer_name_cached() -> &'static str {
-    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    NAME.get_or_init(|| computer_name().unwrap_or_else(|| FALLBACK_NAME.to_string()))
+static COMPUTER_NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Ask [`computer_name`] once, off the UI thread (it spawns `scutil` on
+/// macOS), for [`computer_name_ready`]. Called at startup.
+pub fn warm_computer_name() {
+    std::thread::spawn(|| {
+        COMPUTER_NAME.get_or_init(|| computer_name().unwrap_or_else(|| FALLBACK_NAME.to_string()));
+    });
+}
+
+/// This computer's name once [`warm_computer_name`] has it; never blocks,
+/// so views that draw it every frame fall back until it lands.
+pub fn computer_name_ready() -> Option<&'static str> {
+    COMPUTER_NAME.get().map(String::as_str)
 }
 
 /// What this computer is called when nothing better is known.

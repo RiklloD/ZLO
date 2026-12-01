@@ -219,7 +219,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .on_hover_change(move |s: &mut State, inside, tx| {
             details::card_hover(s, &hover_id, inside);
             if focused {
-                crate::chat::prewarm::hover(s, &warm_id, inside, tx);
+                crate::chat::prewarm::track(s, &warm_id, inside, tx);
             }
         })
         // Drop it on a chat to hand that chat this thread's transcript.
