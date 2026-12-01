@@ -395,8 +395,7 @@ impl Store {
             .await?;
         for (sql, params) in statements {
             if let Err(error) = tx.execute(&sql, params).await {
-                tx.rollback().await?;
-                return Err(error.into());
+                return Err(rolled_back(tx, error).await);
             }
         }
         tx.commit().await?;
@@ -889,19 +888,18 @@ impl Store {
         let (sql, params) = first;
         let changed = match tx.execute(&sql, params).await {
             Ok(n) => n > 0,
-            Err(error) => {
-                tx.rollback().await?;
-                return Err(error.into());
-            }
+            Err(error) => return Err(rolled_back(tx, error).await),
         };
         if !changed {
-            tx.rollback().await?;
+            // Nothing was written: a rollback that fails changes nothing.
+            if let Err(error) = tx.rollback().await {
+                tracing::warn!(%error, "orchestrator store rollback failed after an unchanged statement");
+            }
             return Ok(false);
         }
         for (sql, params) in rest {
             if let Err(error) = tx.execute(&sql, params).await {
-                tx.rollback().await?;
-                return Err(error.into());
+                return Err(rolled_back(tx, error).await);
             }
         }
         tx.commit().await?;
@@ -1271,6 +1269,15 @@ impl Store {
 /// The conditional status move of [`Store::move_task`], for a transaction.
 /// `from` empty = any non-terminal status; `require_live` additionally
 /// refuses cancel-requested rows.
+/// Roll `tx` back after `error`, which is what the caller gets: a rollback
+/// that fails too is logged, never put in its place.
+async fn rolled_back(tx: libsql::Transaction, error: libsql::Error) -> OrchestratorError {
+    if let Err(rollback) = tx.rollback().await {
+        tracing::warn!(%rollback, %error, "orchestrator store rollback failed after a statement error");
+    }
+    error.into()
+}
+
 pub(crate) fn move_task_sql(
     id: &TaskId,
     from: &[TaskStatus],
