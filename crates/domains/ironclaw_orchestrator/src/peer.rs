@@ -158,7 +158,66 @@ impl Store {
             "unattended",
             "INTEGER NOT NULL DEFAULT 0",
         )
+        .await?;
+        // Whether a pending cancel was asked by an unattended caller.
+        self.add_column_once(
+            "orch_remote_tasks",
+            "cancel_unattended",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
+        .await?;
+        // Whether a person asked it too: their ask is never withdrawn.
+        self.add_column_once(
+            "orch_remote_tasks",
+            "cancel_attended",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
         .await
+    }
+
+    /// Who asked the cancel pending on `task`: `(unattended, attended)`,
+    /// any of them when several asked. A missing row reads as an
+    /// unattended ask (fail closed).
+    async fn remote_cancel_askers(&self, task: &TaskId) -> Result<(bool, bool)> {
+        Ok(self
+            .row(
+                "SELECT cancel_unattended, cancel_attended FROM orch_remote_tasks \
+                 WHERE task_id = ?1",
+                vec![s(task.as_str())],
+                |r| {
+                    let mut c = Cols::new(r);
+                    Ok((c.int()? != 0, c.int()? != 0))
+                },
+            )
+            .await?
+            .unwrap_or((true, false)))
+    }
+
+    /// Clear `task`'s pending cancel unless a person asked it: `false`
+    /// when one did (their ask stays pending).
+    async fn withdraw_unattended_remote_cancel(&self, task: &TaskId) -> Result<bool> {
+        let n = self
+            .exec(
+                "UPDATE orch_remote_tasks SET cancel_pending = 0, cancel_unattended = 0, \
+                 updated_at = ?2 WHERE task_id = ?1 AND cancel_attended = 0",
+                vec![s(task.as_str()), Sql::Integer(now_ms())],
+            )
+            .await?;
+        Ok(n > 0)
+    }
+
+    /// A live task's cancel withdrawn (the other computer refused it),
+    /// `note` saying so in its error.
+    async fn withdraw_task_cancel(&self, task: &TaskId, note: &str) -> Result<()> {
+        self.exec(
+            &format!(
+                "UPDATE orch_tasks SET cancel_requested = 0, error = ?2 WHERE id = ?1 AND {}",
+                crate::model::TASK_ACTIVE_SQL
+            ),
+            vec![s(task.as_str()), s(clip(note, 4_000))],
+        )
+        .await?;
+        Ok(())
     }
 
     pub(crate) async fn remote_task(&self, task: &TaskId) -> Result<Option<RemoteTaskRecord>> {
@@ -240,21 +299,29 @@ impl Store {
         Ok(())
     }
 
+    /// Set or clear `task`'s pending cancel. Who asked is remembered with
+    /// the intent, OR-ed over every asker until it is sent: an unattended
+    /// caller (`by_unattended`, `cancel_unattended`) or a person
+    /// (`cancel_attended`). Clearing forgets both.
     pub(crate) async fn set_remote_cancel(
         &self,
         task: &TaskId,
         pending: bool,
         reason: Option<&str>,
+        by_unattended: bool,
     ) -> Result<()> {
         self.exec(
             "UPDATE orch_remote_tasks SET cancel_pending = ?2, \
              cancel_reason = COALESCE(?3, cancel_reason), next_poll_at = CASE WHEN ?2 = 1 THEN 0 \
-             ELSE next_poll_at END, updated_at = ?4 WHERE task_id = ?1",
+             ELSE next_poll_at END, cancel_unattended = CASE WHEN ?2 = 1 \
+             THEN MAX(cancel_unattended, ?5) ELSE 0 END, cancel_attended = CASE WHEN ?2 = 1 \
+             THEN MAX(cancel_attended, 1 - ?5) ELSE 0 END, updated_at = ?4 WHERE task_id = ?1",
             vec![
                 s(task.as_str()),
                 Sql::Integer(i64::from(pending)),
                 reason.map_or(Sql::Null, s),
                 Sql::Integer(now_ms()),
+                Sql::Integer(i64::from(by_unattended)),
             ],
         )
         .await?;
@@ -838,11 +905,110 @@ impl Engine {
         Ok(())
     }
 
-    /// Cancel intent for a task, carried to its remote child by the follower.
-    pub(crate) async fn mark_remote_cancel(&self, task: &TaskId, reason: &str) -> Result<()> {
+    /// Cancel intent for a task, carried to its remote child by the
+    /// follower with the canceller's mark (`by_unattended`), so the other
+    /// computer applies its unattended rules to a cancel an unattended run
+    /// asked for even when a person launched the task.
+    pub(crate) async fn mark_remote_cancel(
+        &self,
+        task: &TaskId,
+        reason: &str,
+        by_unattended: bool,
+    ) -> Result<()> {
         if self.store.remote_task(task).await?.is_some() {
             self.store
-                .set_remote_cancel(task, true, Some(reason))
+                .set_remote_cancel(task, true, Some(reason), by_unattended)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the cancel pending on `record` goes out unattended: a
+    /// person's ask makes it attended (never refused for being
+    /// unattended); otherwise the canceller's mark, OR-ed with the
+    /// launch's. Unreadable: unattended.
+    async fn remote_cancel_unattended(&self, record: &RemoteTaskRecord) -> bool {
+        match self.store.remote_cancel_askers(&record.task_id).await {
+            Ok((_, true)) => false,
+            Ok((unattended, false)) => record.unattended || unattended,
+            Err(error) => {
+                tracing::debug!(%error, "remote cancel requester unreadable; sent unattended");
+                true
+            }
+        }
+    }
+
+    /// Whether a cancel of `task` waits for the other computer's answer
+    /// instead of ending it here at once: a remote task already launched,
+    /// whose cancel goes out unattended ([`Self::remote_cancel_unattended`]:
+    /// no person asked it), which the other computer may refuse (a
+    /// person's turn there). Its follower ends it once the cancel is
+    /// accepted. With no links to follow it, it ends here as before.
+    pub(crate) async fn awaits_remote_cancel(&self, task: &TaskRecord) -> Result<bool> {
+        if task.child_thread.is_some() || self.peer_links.get().is_none() {
+            return Ok(false);
+        }
+        let Some(record) = self.store.remote_task(&task.id).await? else {
+            return Ok(false);
+        };
+        Ok(record.cancel_pending
+            && record.remote_task_id.is_some()
+            && self.remote_cancel_unattended(&record).await)
+    }
+
+    /// The other computer refused the cancel. A person's ask is never
+    /// withdrawn: one made while the refused unattended cancel was out is
+    /// sent again at once, attended; a refused attended cancel ends the
+    /// task here as before. Otherwise clear it here (the task stays live,
+    /// its cancel withdrawn), say why on the task where the requester
+    /// reads it (`t3_task status`), and keep following it.
+    async fn withdraw_remote_cancel(
+        &self,
+        task: &TaskRecord,
+        record: &RemoteTaskRecord,
+        sent_unattended: bool,
+        answer: &Value,
+    ) -> Result<()> {
+        if !sent_unattended {
+            return self.end_remote_cancel(task, record).await;
+        }
+        if !self
+            .store
+            .withdraw_unattended_remote_cancel(&record.task_id)
+            .await?
+        {
+            // A person asked meanwhile: sent again, attended.
+            return self.store.set_remote_poll(&record.task_id, 0, None).await;
+        }
+        if !task.status.is_terminal() {
+            let why = answer["message"].as_str().unwrap_or("no reason given");
+            let note = format!(
+                "{} refused the cancel; the task keeps running there: {why}",
+                record.environment_label
+            );
+            self.store.withdraw_task_cancel(&task.id, &note).await?;
+        }
+        // A later cancel gets its own grace (`finalize_stale_cancel`).
+        if let Ok(mut map) = self.enforced.lock() {
+            map.remove(&task.id);
+        }
+        self.store
+            .set_remote_poll(&record.task_id, now_ms() + POLL_MS, None)
+            .await
+    }
+
+    /// A remote cancel answered (or its link gone): clear it and end the
+    /// task here.
+    async fn end_remote_cancel(&self, task: &TaskRecord, record: &RemoteTaskRecord) -> Result<()> {
+        self.store
+            .set_remote_cancel(&record.task_id, false, None, false)
+            .await?;
+        if !task.status.is_terminal() {
+            let reason = record
+                .cancel_reason
+                .clone()
+                .unwrap_or_else(|| "cancelled by the parent".into());
+            self.finalize(task, TaskStatus::Cancelled, None, Some(reason))
                 .await?;
         }
         Ok(())
@@ -879,7 +1045,7 @@ impl Engine {
             if task.status.is_terminal() {
                 return self
                     .store
-                    .set_remote_cancel(&record.task_id, false, None)
+                    .set_remote_cancel(&record.task_id, false, None, false)
                     .await;
             }
             return match self.launch_remote(caller, record).await {
@@ -902,17 +1068,21 @@ impl Engine {
                 }
             };
         };
-        let request = |input: Value| async {
+        let request = |input: Value, unattended: bool| async move {
             let mode_limit = self.caller_mode(&caller).await;
             PeerToolRequest {
                 input,
                 mode_limit,
                 caller_key: caller_key(&caller),
                 origin_label: String::new(),
-                unattended: Some(record.unattended),
+                unattended: Some(unattended),
             }
         };
         if record.cancel_pending {
+            // The canceller's mark, OR-ed with the launch's: a cancel an
+            // unattended run asked for speaks for an unattended run there.
+            // A person's ask goes out attended.
+            let unattended = self.remote_cancel_unattended(record).await;
             let reason = record
                 .cancel_reason
                 .clone()
@@ -921,20 +1091,22 @@ impl Engine {
                 .call_tool(
                     &record.environment_id,
                     "t3_task",
-                    request(json!({"action": "cancel", "task_id": remote_task, "reason": reason}))
-                        .await,
+                    request(
+                        json!({"action": "cancel", "task_id": remote_task, "reason": reason}),
+                        unattended,
+                    )
+                    .await,
                 )
                 .await;
             return match call {
+                // Refused there (a person may run the task's turn): the
+                // cancel is withdrawn and the task followed on.
+                Ok(answer) if answer["error"] == "cancel_refused" => {
+                    self.withdraw_remote_cancel(&task, record, unattended, &answer)
+                        .await
+                }
                 Ok(_) | Err(PeerLinkError::NotLinked(_) | PeerLinkError::Revoked(_)) => {
-                    self.store
-                        .set_remote_cancel(&record.task_id, false, None)
-                        .await?;
-                    if !task.status.is_terminal() {
-                        self.finalize(&task, TaskStatus::Cancelled, None, Some(reason))
-                            .await?;
-                    }
-                    Ok(())
+                    self.end_remote_cancel(&task, record).await
                 }
                 Err(error) => {
                     self.store
@@ -951,7 +1123,11 @@ impl Engine {
             .call_tool(
                 &record.environment_id,
                 "t3_task",
-                request(json!({"action": "status", "task_id": remote_task})).await,
+                request(
+                    json!({"action": "status", "task_id": remote_task}),
+                    record.unattended,
+                )
+                .await,
             )
             .await;
         let view = match answer {

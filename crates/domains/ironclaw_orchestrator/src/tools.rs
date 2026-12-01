@@ -9,6 +9,7 @@ use ironclaw_host_api::ids::ThreadId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::admission::Sender;
 use crate::delegation::{DelegateRequest, Target};
 use crate::engine::{CallContext, Engine, Result};
 use crate::error::OrchestratorError;
@@ -362,6 +363,7 @@ impl Engine {
                     }
                     "merge_worktree" => {
                         let thread = self.owned_thread(&thread_id, &ctx.scope).await?;
+                        self.refuse_unattended_worktree(ctx, &thread).await?;
                         let strategy = MergeStrategy::parse(a.strategy.as_deref())?;
                         let on_conflict = OnConflict::parse(a.on_conflict.as_deref())?;
                         self.merge_worktree(&thread, strategy, on_conflict, Some(&ctx.thread_id))
@@ -369,6 +371,7 @@ impl Engine {
                     }
                     "remove_worktree" => {
                         let thread = self.owned_thread(&thread_id, &ctx.scope).await?;
+                        self.refuse_unattended_worktree(ctx, &thread).await?;
                         self.remove_worktree(&thread).await
                     }
                     _ => Err(OrchestratorError::invalid(
@@ -389,17 +392,29 @@ impl Engine {
                         self.queue_add_from_agent(&thread_id, text, unattended)
                             .await
                     }
-                    "clear" => self.queue_clear(&thread_id).await,
-                    "hold" => self.queue_hold(&thread_id, true).await,
-                    "release" => self.queue_hold(&thread_id, false).await,
+                    "clear" => {
+                        self.queue_clear_by(&thread_id, self.caller_unattended(ctx))
+                            .await
+                    }
+                    "hold" | "release" => {
+                        let held = a.action == "hold";
+                        self.queue_hold_by(&thread_id, held, self.caller_unattended(ctx))
+                            .await
+                    }
                     "edit" => {
                         let text = a.text.as_deref().unwrap_or("");
-                        self.queue_edit_by_agent(&thread_id, &item()?, text).await
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_edit_by_agent(&thread_id, &item()?, text, unattended)
+                            .await
                     }
-                    "remove" => self.queue_remove(&thread_id, &item()?).await,
+                    "remove" => {
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_remove_by(&thread_id, &item()?, unattended).await
+                    }
                     "reorder" => {
                         let before = a.before_id.as_deref().map(QueueItemId::new).transpose()?;
-                        self.queue_reorder(&thread_id, &item()?, before.as_ref())
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_reorder_by(&thread_id, &item()?, before.as_ref(), unattended)
                             .await
                     }
                     "promote" => {
@@ -407,7 +422,19 @@ impl Engine {
                             Some("restart") => SteerHow::Restart,
                             _ => SteerHow::Steer,
                         };
-                        self.queue_promote(&thread, &item()?, how).await
+                        // An unattended caller restarts only a turn it may join.
+                        let by = if self.caller_unattended(ctx) {
+                            Sender {
+                                author: Author::Agent,
+                                unattended: true,
+                                declared_reads: self
+                                    .unattended
+                                    .declared_reads(&ctx.thread_id, ctx.run_id.as_deref()),
+                            }
+                        } else {
+                            Sender::of(Author::Agent)
+                        };
+                        self.queue_promote_by(&thread, &item()?, how, &by).await
                     }
                     other => Err(OrchestratorError::invalid(format!(
                         "unknown action {other}"

@@ -562,8 +562,10 @@ impl Engine {
         {
             let message = error.to_string();
             // A worktree made before the failure holds no work yet.
-            if let Some(child) = &task.child_thread {
-                self.settle_worktree(child).await;
+            if let Some(child) = &task.child_thread
+                && let Err(error) = self.settle_worktree(child).await
+            {
+                tracing::debug!(%error, "worktree of a child that never started not settled");
             }
             self.store
                 .move_task(
@@ -960,11 +962,17 @@ impl Engine {
 
     pub async fn cancel_task(&self, ctx: &CallContext, id: &TaskId, reason: &str) -> Result<Value> {
         let task = self.visible_task(id, &ctx.thread_id).await?;
+        let by_unattended = self.caller_unattended(ctx);
         {
+            // Checked and marked under `dispatch`, which every start takes:
+            // no turn starts in the subtree between the check and the mark.
             let _guard = self.dispatch.lock().await;
-            self.mark_cancel(&task, reason).await?;
+            if by_unattended && let Some(child) = &task.child_thread {
+                self.refuse_unattended_cancel(child).await?;
+            }
+            self.mark_cancel(&task, reason, by_unattended).await?;
             if let Some(child) = &task.child_thread {
-                self.mark_cancel_tree(child, reason).await?;
+                self.mark_cancel_tree(child, reason, by_unattended).await?;
             }
         }
         self.enforce_cancel(&self.require_task(id).await?).await?;
@@ -975,20 +983,87 @@ impl Engine {
         self.task_view(&current, None).await.map(json_ok)
     }
 
-    async fn mark_cancel(&self, task: &TaskRecord, reason: &str) -> Result<()> {
+    /// An unattended caller's `t3_task cancel` never cuts a person's turn
+    /// nor overrides their hold anywhere it reaches: the child thread and
+    /// every thread beneath it (the cancel marks and stops them all). A
+    /// running turn there that is not surely unattended
+    /// (`UnattendedRuns::run_surely_unattended`: it may be the person's),
+    /// a hold the person put (a hold, a Stop), or a quit's hold
+    /// (`Interrupted`) over a thread that is not surely an unattended run's
+    /// (`Engine::thread_surely_unattended`: the quit may have cut the
+    /// person's turn) refuses it. Called under `dispatch`.
+    async fn refuse_unattended_cancel(&self, child: &ThreadId) -> Result<()> {
+        let mut stack = vec![child.clone()];
+        let mut seen = HashSet::new();
+        while let Some(key) = stack.pop() {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let record = self.store.thread(&key).await?;
+            if let Some(record) = &record
+                && record.is_running()
+                && !self
+                    .unattended
+                    .run_surely_unattended(&key, record.active_run_id.as_deref())
+            {
+                return Err(OrchestratorError::request(
+                    "cancel_refused",
+                    "A person may be running a turn in this task's thread or one beneath it; a \
+                     run nobody started by hand can't cancel it. Wait for the task instead.",
+                ));
+            }
+            let persons = match self.store.hold(&key).await? {
+                Some(HoldReason::User | HoldReason::Stopped) => true,
+                Some(HoldReason::Interrupted) => match &record {
+                    Some(record) => !self.thread_surely_unattended(record).await?,
+                    None => true,
+                },
+                _ => false,
+            };
+            if persons {
+                return Err(OrchestratorError::request(
+                    "cancel_refused",
+                    "A person (or a quit) holds this task's thread or one beneath it; a run \
+                     nobody started by hand can't cancel it. Wait for the task instead.",
+                ));
+            }
+            for task in self.store.tasks_for_parent(&key, false).await? {
+                if let Some(child) = task.child_thread {
+                    stack.push(child);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cancel intent on one task: its remote side is told who asked
+    /// (`by_unattended`), and its child thread is held `Cancelled`, except
+    /// over a hold the person put, which stays theirs.
+    async fn mark_cancel(
+        &self,
+        task: &TaskRecord,
+        reason: &str,
+        by_unattended: bool,
+    ) -> Result<()> {
         self.store.mark_task_cancel(&task.id, reason).await?;
-        self.mark_remote_cancel(&task.id, reason).await?;
+        self.mark_remote_cancel(&task.id, reason, by_unattended)
+            .await?;
         if let Some(child) = &task.child_thread {
-            self.store
-                .set_hold(child, Some(HoldReason::Cancelled))
-                .await?;
+            self.store.hold_cancelled(child).await?;
             self.store.cancel_armed_recoveries(child).await?;
         }
         Ok(())
     }
 
-    /// Durable cancel intent across the whole tree under `thread`.
-    pub(crate) async fn mark_cancel_tree(&self, thread: &ThreadId, reason: &str) -> Result<()> {
+    /// Durable cancel intent across the whole tree under `thread`, asked by
+    /// an unattended caller or not (`by_unattended`, carried to remote
+    /// children).
+    pub(crate) async fn mark_cancel_tree(
+        &self,
+        thread: &ThreadId,
+        reason: &str,
+        by_unattended: bool,
+    ) -> Result<()> {
         let mut stack = vec![thread.clone()];
         let mut seen = HashSet::new();
         while let Some(key) = stack.pop() {
@@ -997,7 +1072,7 @@ impl Engine {
             }
             for task in self.store.tasks_for_parent(&key, false).await? {
                 if !task.status.is_terminal() {
-                    self.mark_cancel(&task, reason).await?;
+                    self.mark_cancel(&task, reason, by_unattended).await?;
                 }
                 if let Some(child) = task.child_thread {
                     stack.push(child);
@@ -1054,6 +1129,9 @@ impl Engine {
                     tracing::debug!(%error, task = %task.id, "orchestrator child cancel failed; tick will finalize");
                 }
             }
+            // A remote task whose cancel the other computer may refuse
+            // ends when its follower hears it accepted.
+            _ if self.awaits_remote_cancel(task).await? => {}
             _ => {
                 let reason = task.error.clone().unwrap_or_else(|| "cancelled".into());
                 self.finalize(task, TaskStatus::Cancelled, None, Some(reason))

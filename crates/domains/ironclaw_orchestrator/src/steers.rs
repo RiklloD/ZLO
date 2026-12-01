@@ -89,6 +89,10 @@ pub struct SteerRecord {
     /// back unattended.
     #[serde(skip)]
     pub unattended: bool,
+    /// A schedule's fire: the computer-use reads its schedule declared
+    /// ([`QueueItem::declared_reads`]), kept for a recovery without its row.
+    #[serde(skip)]
+    pub declared_reads: Vec<String>,
 }
 
 impl SteerRecord {
@@ -118,11 +122,11 @@ impl SteerRecord {
 }
 
 const STEER_COLS: &str = "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, updated_at, \
-     COALESCE(unattended, 0)";
+     COALESCE(unattended, 0), declared_reads";
 
 /// [`STEER_COLS`] as written.
-const STEER_INSERT_COLS: &str =
-    "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, updated_at, unattended";
+const STEER_INSERT_COLS: &str = "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, \
+     updated_at, unattended, declared_reads";
 
 fn steer_row(row: &libsql::Row) -> Result<SteerRecord> {
     let mut c = Cols::new(row);
@@ -137,6 +141,7 @@ fn steer_row(row: &libsql::Row) -> Result<SteerRecord> {
         sent_at: c.int()?,
         updated_at: c.int()?,
         unattended: c.int()? != 0,
+        declared_reads: crate::schedule_reads::decode(c.otext()?)?,
     })
 }
 
@@ -168,6 +173,8 @@ pub(crate) struct Settle {
     pub(crate) claim_run: Option<String>,
     /// Move it ahead of every pending item.
     pub(crate) front: bool,
+    /// Set (or clear) [`QueueItem::send_next`]; `None` keeps it.
+    pub(crate) send_next: Option<bool>,
 }
 
 impl Settle {
@@ -178,6 +185,7 @@ impl Settle {
             steer_run: None,
             claim_run: None,
             front: false,
+            send_next: None,
         }
     }
 }
@@ -185,7 +193,7 @@ impl Settle {
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
      COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
-     COALESCE(unattended, 0), declared_reads";
+     COALESCE(unattended, 0), declared_reads, COALESCE(send_next, 0)";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -209,6 +217,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         prepared_for: c.otext()?,
         unattended: c.int()? != 0,
         declared_reads: crate::schedule_reads::decode(c.otext()?)?,
+        send_next: c.int()? != 0,
     })
 }
 
@@ -313,12 +322,15 @@ impl Store {
             ("prepared_for", "TEXT"),
             ("unattended", "INTEGER NOT NULL DEFAULT 0"),
             ("declared_reads", "TEXT"),
+            ("send_next", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
         self.add_column_once("orch_steers", "queue_id", "TEXT")
             .await?;
         self.add_column_once("orch_steers", "unattended", "INTEGER NOT NULL DEFAULT 0")
+            .await?;
+        self.add_column_once("orch_steers", "declared_reads", "TEXT")
             .await?;
         // Rows from before the column keep their insertion order.
         self.exec(
@@ -350,7 +362,7 @@ impl Store {
         &self,
         thread: &ThreadId,
         text: &str,
-        from: crate::admission::Sender,
+        from: &crate::admission::Sender,
         kind: QueueKind,
         steer_run: Option<&str>,
         claim: Option<&str>,
@@ -435,6 +447,7 @@ impl Store {
                 &format!(
                     "UPDATE orch_queue SET status = ?3, kind = ?4, steer_run = ?5, \
                      claim_run = COALESCE(?6, claim_run), position = {position}, updated_at = ?7, \
+                     send_next = COALESCE(?8, send_next), \
                      sent_at = CASE WHEN ?3 = 'sent' THEN ?7 ELSE sent_at END, \
                      claim = CASE WHEN ?3 = 'sending' THEN claim ELSE NULL END \
                      WHERE id = ?1 AND status = 'sending' AND claim = ?2"
@@ -447,6 +460,7 @@ impl Store {
                     opt(settle.steer_run.clone()),
                     opt(settle.claim_run.clone()),
                     now.into(),
+                    opt(settle.send_next.map(i64::from)),
                 ],
             )
             .await?;
@@ -491,7 +505,7 @@ impl Store {
         let n = self
             .exec(
                 &format!(
-                    "INSERT INTO orch_steers ({STEER_INSERT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+                    "INSERT INTO orch_steers ({STEER_INSERT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
                      ON CONFLICT(id) DO NOTHING"
                 ),
                 vec![
@@ -505,6 +519,7 @@ impl Store {
                     steer.sent_at.into(),
                     steer.updated_at.into(),
                     i64::from(steer.unattended).into(),
+                    crate::schedule_reads::encode(&steer.declared_reads)?,
                 ],
             )
             .await?;
@@ -922,9 +937,9 @@ async fn recover_in(
             )?;
             tx.execute(
                 "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, \
-                 updated_at, kind, steer_run, seq, unattended) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?6, \
-                 'recovered_steer', ?7, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?8) \
-                 ON CONFLICT(id) DO NOTHING",
+                 updated_at, kind, steer_run, seq, unattended, declared_reads) VALUES (?1, ?2, ?3, ?4, \
+                 'pending', ?5, ?6, ?6, 'recovered_steer', ?7, (SELECT COALESCE(MAX(seq), 0) + 1 FROM \
+                 orch_queue), ?8, ?9) ON CONFLICT(id) DO NOTHING",
                 vec![
                     s(queue_id.as_str()),
                     s(thread.as_str()),
@@ -934,6 +949,7 @@ async fn recover_in(
                     now.into(),
                     opt(steer.run_id.clone()),
                     i64::from(steer.unattended).into(),
+                    crate::schedule_reads::encode(&steer.declared_reads)?,
                 ],
             )
             .await?;
@@ -1071,6 +1087,7 @@ impl Engine {
                     sent_at: now,
                     updated_at: now,
                     unattended: false,
+                    declared_reads: Vec::new(),
                 })
                 .await?;
         }
@@ -1136,6 +1153,20 @@ impl Engine {
                     .await?;
             }
         }
+        // A fire the person sent next waits in the held queue like the rest.
+        self.store.clear_send_next(thread).await
+    }
+}
+
+impl Store {
+    /// Take back every "send next" mark of `thread`'s queue: its fire waits
+    /// in the held queue like the rest (a Stop, the person's hold).
+    pub(crate) async fn clear_send_next(&self, thread: &ThreadId) -> Result<()> {
+        self.exec(
+            "UPDATE orch_queue SET send_next = 0 WHERE thread_id = ?1 AND send_next = 1",
+            vec![s(thread.as_str())],
+        )
+        .await?;
         Ok(())
     }
 }

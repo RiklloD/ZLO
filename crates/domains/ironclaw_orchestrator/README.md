@@ -39,7 +39,64 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   delivery not confirmed" notice. Boot settles claims a crash left (an
   in-flight steer becomes unconfirmed, never replayed). `NotReady` steers
   wait as deferred queue items; `TurnEnded` ones start the next turn right
-  away. Delegated results and context handoffs steer a busy parent only
+  away. Unattended input (an unattended run's message, a schedule's
+  queued fire) joins a running turn only when that turn is unattended with
+  exactly the sender's declared computer-use reads
+  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn. A
+  run nobody started by hand never takes a person's turn or hold from
+  them, each refusal model-visible: its restart (`t3_thread send
+  mode=restart`, `t3_queue promote how=restart`; checked in
+  `attempt_steer`) is refused (`restart_refused`) unless both it and the
+  words may join the running turn; its `t3_task cancel` is refused
+  (`cancel_refused`), checked under `dispatch` across the child thread and
+  every thread beneath it, while any of them runs a turn not surely
+  unattended, carries a hold the person put (a hold, a Stop), or carries
+  a quit's `Interrupted` hold over a thread that is not surely an
+  unattended run's (`Engine::thread_surely_unattended`: its running turn
+  named by the mark or, idle, its last logged run named by it; a quit
+  over the run's own subagent run does not refuse it). A task cancel
+  never replaces a person's own `User` hold with `Cancelled`, and a remote
+  task's cancel carries the canceller's mark, OR-ed with the launch's
+  (`orch_remote_tasks.cancel_unattended`), unless a person asked it too
+  (`cancel_attended`): a person's ask always goes out attended and ends
+  the task here at once. An unattended remote cancel waits for the other
+  computer's answer (`awaits_remote_cancel`, within the cancel grace)
+  instead of ending the task here, and one it refuses (`cancel_refused`
+  in a successful answer) is withdrawn: the task stays live and
+  followed, its cancel cleared and the refusal on its `error` (`t3_task
+  status`). A refusal never withdraws a person's ask: one made while the
+  unattended cancel was out is sent again at once, attended, and a
+  refused attended cancel ends the task here as before. Its `t3_thread merge_worktree |
+  remove_worktree` is refused (`worktree_refused`) unless the thread is
+  surely an unattended run's (the same check). Its
+  `t3_queue release` of a hold the person put (a hold, a Stop) or a quit
+  left (`Interrupted`) is refused (`release_refused`), and its own hold
+  never replaces one already there. Its `t3_queue edit | remove | reorder
+  | promote` act only on items an unattended run queued
+  (`orch_queue.unattended`) or a schedule's own fire; anything a person or
+  an attended agent queued is refused (`queue_refused`); its `clear`
+  cancels only those items and reports how many it kept; its `reorder`
+  never puts its item ahead of one it may not touch that was ahead of it.
+  "May an unattended caller touch this turn" (join, restart, cancel) asks
+  `UnattendedRuns::run_surely_unattended`: only a run the mark names; a
+  start still waiting for its run, an unnamed run, and an unbound or
+  unreadable mark (`Mark::Unbound`) may be the person's and answer no.
+  "What may this run do" (`run_unattended`) still counts every doubt as
+  unattended. A person's restart over an unattended start still waiting
+  for its run turns that mark `Unbound`: nothing binds to the person's run
+  and no declared reads reach it (it counts as unattended, without reads,
+  until the person's next started turn). The engine's own follow-ups
+  (auto-continue, a delegated result, a handoff) on an `Unbound` thread
+  keep it `Unbound` (they may continue the person's turn), so no
+  unattended caller may cut them. The person's own actions are not
+  checked. A
+  person's "send now" of a fire puts it at the head of the queue, and it
+  starts once that turn ends even past a hold the person put on the queue
+  (`orch_queue.send_next`; every other item stays held; a Stop, or the
+  person's hold after it, takes it back). A fire
+  sent now on an idle thread starts as its own unattended turn with its
+  reads (`deliver_queued`), and its steer row keeps them
+  (`orch_steers.declared_reads`). Delegated results and context handoffs steer a busy parent only
   when its runtime's `steer_interrupts_tools` is false.
   Each tick wakes threads one by one (queue drains, results, handoffs,
   restart and usage-limit continuations; due schedules likewise): a wake
@@ -188,8 +245,8 @@ route, turn state), `orch_tasks`, `orch_queue`, `orch_holds`,
 `archived_at`; last use and thread count derive from `orch_threads`),
 `orch_settings`, `orch_meta`, `orch_schedules`, `orch_inbox`, `orch_goals`,
 `orch_cli_approvals`, `orch_session_imports` (imported terminal sessions: caller, source, native session id → thread, file watermark), `orch_session_import_state` (per-user import settings and last run), `orch_worktrees` (append-only; a thread's newest row is
-its binding), `orch_worktree_hook_approvals`, `orch_worktree_shares`
-(`Store::upgrade_worktree_schema` brings older databases up in place; the
+its binding), `orch_worktree_hook_approvals`, `orch_worktree_shares`, `orch_child_settles`
+(owed child settles, see Invariants; `Store::upgrade_worktree_schema` brings older databases up in place; the
 path-keyed `orch_worktree_hook_trust` of an earlier build is left unread). First open imports
 the legacy `ironclaw_threads` thread records once (marker
 `legacy_threads_imported_v1`).
@@ -200,11 +257,78 @@ the legacy `ironclaw_threads` thread records once (marker
   dispatch lock Stop also takes.
 - A start holds `dispatch` across the runtime's `start_turn`, and for
   IronClaw's loop that commits to the process journal, which waits for the
-  observers that call the turn event sink: `turn_started` never waits on
-  `dispatch` (it cancels a goal check under the goal-check gate). The one
-  remaining path is `turn_finished` settling a delegated child's own
-  worktree (`reserve_worktree`), which IronClaw's loop never has (it takes
-  no work dir).
+  observers that call the turn event sink: no turn event callback waits on
+  `dispatch`. `turn_started` cancels a goal check under the goal-check gate
+  only; `turn_finished` settles a delegated child's task inside
+  `worktree::in_turn_event`, where settling the child's own worktree
+  (`reserve_worktree`) takes `dispatch` only when it is free. `finalize`
+  settles the worktree before its one terminal write (which also carries
+  the turn's usage), so when a start holds the lock nothing was written:
+  the settle is owed in `orch_child_settles` with the turn's outcome and
+  paid from a task of its own (which waits for the start), by the tick, or
+  by the next engine after a quit or crash. A child that owes a settle owes
+  its later turn ends behind it, and a child running again keeps them owed
+  until that turn ends (`worktree::in_owed_settle`), so its turns settle in
+  order and never around a running turn. Paid rows are marked, never
+  deleted; a row whose outcome cannot be read is marked paid with a `note`
+  and fails its task ("settle record unreadable"). Whether the child runs
+  again (a restart continuation, or Continue after a quit: its
+  `Interrupted` hold) is recorded at the turn end, never read when the
+  settle is paid. A settle is paid exactly once: every turn end has a
+  settle key (`settle_<turn log id>`, kept on its owed row), every task write a settle makes (the
+  terminal write, a wait, a late reply, an owed turn's usage) records it
+  in `orch_tasks.settle_key`, and a settle whose key the task already
+  carries writes nothing, so a retry after an error that followed its
+  write, or a re-payment after its paid mark failed, never counts usage
+  twice nor sends the turn's text again as a late reply. The terminal
+  write and the result's transfer are one transaction. A store error at
+  the turn end never skips the turn's other steps (goal
+  check, listeners, memory; an unreadable hold reads as none, so the task
+  settles as not resumed and a later Continue's turn is a late reply). An
+  owed check that fails defers the settle (owed behind any earlier one,
+  so order holds). A direct settle that fails, or an owe that fails, is
+  retried from memory (`SettleRetries`, one worker per child): 5
+  attempts, back-off 200 ms doubling, while the task exists (an unreadable
+  task is retried, not taken as ended); each attempt owes the settle
+  behind an earlier owed one when the check reads, and settles directly
+  when none is owed. While a child has a settle retried from memory, its
+  later turn ends queue behind it there, in order, never settling ahead
+  of it. Retries that give up make a last attempt to owe the settle
+  durably; when that fails too, the child's queue stops there (the turn
+  ends behind it are dropped, logged at warn, never settled directly
+  ahead of the lost one) and the sweep below settles the task from the
+  child's last turn. One case is best effort: the last attempt, if the owed check
+  still cannot be read, settles directly (it may land ahead of an earlier
+  owed turn, which then arrives as a late reply). A settle lost anyway (a
+  quit before its retries land, a store down throughout) is found by the
+  tick (`sweep_lost_child_settles`): a running task whose child has been
+  idle for 60 s with a turn ended since the task started, nothing owed,
+  retried or being drained, no turn end of it in flight
+  (`TurnEndsInFlight`: from its turn log row until its settle lands or is
+  handed to an owed row or a retry, so a replayed old turn end at boot is
+  never settled around), and no restart, usage-limit resume or quit's
+  hold pending is settled from the child's last turn log row (8 per
+  tick), under the same key a live settle of that turn uses, so whichever
+  lands second writes nothing. An owed settle paid after its task already ended adds its
+  turn's usage to the task (the terminal write did not carry it); a
+  direct settle of an ended task adds none (that turn ran after the
+  task's end). A drain that finds another drain running, the child
+  running again, or its pass cap reached is a deferral: only an error
+  grows the tick's back-off. A drain repeats until no row is owed (bounded), so
+  rows owed while it ran are paid by it. Still open:
+  `child_settle_drains` and `SettleRetries` are per process, so two
+  engines on one database can pay one owed row at the same time (its
+  settle key keeps the second from writing again unless both read the
+  task before either wrote); and a Stop between
+  the deferral and the payment ends the task cancelled, not completed (the
+  finished turn's text is its result, or a late reply when the tick's
+  cancel enforcement finalized it first). Rollback: a binary from before
+  `orch_child_settles` ignores owed rows (the task stays live until the
+  child's next turn end settles it); after upgrading again the owed first
+  turn is paid and arrives as a late reply behind whatever settled
+  meanwhile. A binary from before settle keys ignores
+  `orch_tasks.settle_key` and `orch_child_settles.settle_key` (added
+  columns); rows it owes carry no key and are paid under `owed_<id>`.
 - A task reaches a terminal state exactly once (conditional updates).
 - Stop and cancel write durable intent across the whole subtree before
   enforcing it.

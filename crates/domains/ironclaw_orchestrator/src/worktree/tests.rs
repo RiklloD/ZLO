@@ -19,6 +19,8 @@ use crate::model::*;
 use crate::runtime::*;
 use crate::store::Store;
 
+mod child_settle;
+
 /// Runs commands with `sh -c` like the host process port does. A command
 /// containing one of `fail` cannot run (injected faults).
 #[derive(Default)]
@@ -56,6 +58,11 @@ struct DirRuntime {
     home: PathBuf,
     turns: Mutex<Vec<(ThreadId, String, Option<PathBuf>)>>,
     created: Mutex<u32>,
+    /// When set, the next turn start on another thread reports this child's
+    /// turn finished from inside `start_turn`, before answering (like
+    /// IronClaw's loop, whose start waits for the observers that call the
+    /// turn event sink).
+    finish_inside_start: Mutex<Option<(std::sync::Weak<Engine>, ThreadId, TurnOutcome)>>,
 }
 
 #[async_trait]
@@ -91,6 +98,20 @@ impl TurnRuntime for DirRuntime {
             .lock()
             .unwrap()
             .push((t.thread_id.clone(), input.text, input.work_dir));
+        let reenter = {
+            let mut slot = self.finish_inside_start.lock().unwrap();
+            match &*slot {
+                Some((_, child, _)) if *child != t.thread_id => slot.take(),
+                _ => None,
+            }
+        };
+        if let Some((engine, child, outcome)) = reenter {
+            let engine = engine.upgrade().unwrap();
+            let run = engine.store().thread(&child).await.unwrap().unwrap();
+            engine
+                .turn_finished(&child, run.active_run_id, outcome, now_ms())
+                .await;
+        }
         Ok(TurnAdmission::Started {
             run_id: Some(format!("run-{}", now_ms())),
         })
@@ -270,6 +291,7 @@ async fn repo(git: bool) -> Repo {
         home: repo.clone(),
         turns: Mutex::new(Vec::new()),
         created: Mutex::new(0),
+        finish_inside_start: Mutex::new(None),
     });
     engine.register_runtime(rt.clone());
     engine.register_runtime(Arc::new(PlainRuntime));
@@ -1363,6 +1385,7 @@ async fn an_older_database_upgrades_in_place() {
         home: dir.path().to_path_buf(),
         turns: Mutex::new(Vec::new()),
         created: Mutex::new(0),
+        finish_inside_start: Mutex::new(None),
     });
     engine.register_runtime(rt.clone());
     for id in ["owner", "helper"] {

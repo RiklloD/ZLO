@@ -26,6 +26,7 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 pub mod agent_requests;
+mod child_settle;
 pub mod cli_approvals;
 mod console;
 pub mod context_report;
@@ -62,6 +63,9 @@ pub mod session_imports;
 mod steer_tests;
 pub mod steers;
 pub mod store;
+mod store_recoveries;
+#[cfg(test)]
+mod store_tests;
 pub mod telemetry;
 mod thread_ops;
 pub mod thread_plugins;

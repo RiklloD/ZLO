@@ -664,6 +664,7 @@ fn unconfirmed_notices_quote_the_typed_text() {
         sent_at: 0,
         updated_at: 0,
         unattended: false,
+        declared_reads: Vec::new(),
     };
     assert_eq!(steer.typed_text(), "check [@a.rs](file:///a.rs)");
     assert!(!steer.unconfirmed_notice().contains("SECRET-EXCERPT"));
