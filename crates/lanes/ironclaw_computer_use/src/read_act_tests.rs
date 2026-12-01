@@ -26,6 +26,46 @@ async fn control(
     ComputerUseSessions::control(cu, key, action, None).await
 }
 
+/// A thread can be set read-only before its first computer-use call: no
+/// session, no engine process, yet the control answers with the backend's
+/// state, the session view and the viewer state (which lists the user's
+/// read-only threads whether or not they have a session) show it, and the
+/// first acting call is refused.
+#[tokio::test]
+async fn a_thread_is_read_only_before_its_first_call() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    let desk = crate::live::desk(&alice);
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["read_only_threads"], json!([]), "{view}");
+    assert_eq!(view["attached"], true, "{view}");
+
+    let answer = control(cu, &alice, ComputerUseControlAction::ReadOnlyOn).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["session"]["readOnly"], true, "{answer}");
+    assert_eq!(answer["session"]["state"], "none", "no session was started");
+    assert_eq!(starts(&fake.log), 0, "no engine process for a setting");
+    assert_eq!(
+        ComputerUseSessions::session_view(cu.as_ref(), &alice, None)["session"]["readOnly"],
+        true
+    );
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["sessions"], json!([]), "{view}");
+    assert_eq!(view["read_only_threads"], json!([alice.thread_id.as_str()]), "{view}");
+    let bobs = cu.viewer_state(&crate::live::desk(&bob), None);
+    assert_eq!(bobs["read_only_threads"], json!([]), "another user's: {bobs}");
+    assert_eq!(
+        run(cu, &alice, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::ReadOnly)
+    );
+
+    let off = control(cu, &alice, ComputerUseControlAction::ReadOnlyOff).await;
+    assert_eq!(off["session"]["readOnly"], false, "{off}");
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["read_only_threads"], json!([]), "{view}");
+}
+
 /// A read-only thread refuses every acting tool (`read_only`, a message
 /// saying what to do instead) and still runs reading ones; the setting is
 /// the caller's own session only, shows in the session view and the viewer
@@ -80,6 +120,8 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
     );
     let view = cu.viewer_state(&crate::live::desk(&alice), None);
     assert_eq!(view["sessions"][0]["read_only"], true, "{view}");
+    assert_eq!(view["read_only_threads"], json!([alice.thread_id.as_str()]), "{view}");
+    assert_eq!(view["read_only_everywhere"], false, "{view}");
 
     // A backend restart on the same home keeps it.
     let home = cu.config().zlo_home.clone().unwrap();

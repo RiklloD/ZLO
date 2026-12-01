@@ -35,10 +35,33 @@ pub struct ComputerUsePluginAnswer {
 pub struct ComputerState {
     #[serde(default)]
     pub enabled: bool,
+    /// A computer-use engine is installed (whether or not the live view is
+    /// on). `None` from a gateway that predates the field.
+    #[serde(default)]
+    pub attached: Option<bool>,
     #[serde(default)]
     pub now: i64,
     #[serde(default)]
     pub sessions: Vec<ComputerSession>,
+    /// The caller's threads set to read-only, with or without a session.
+    #[serde(default)]
+    pub read_only_threads: Vec<String>,
+    /// Every thread is read-only (the backend cannot read its setting and
+    /// fails closed).
+    #[serde(default)]
+    pub read_only_everywhere: bool,
+}
+
+impl ComputerState {
+    /// Thread `thread_id` is read-only, by the backend's own answer.
+    pub fn read_only(&self, thread_id: &str) -> bool {
+        self.read_only_everywhere
+            || self.read_only_threads.iter().any(|t| t == thread_id)
+            || self
+                .sessions
+                .iter()
+                .any(|s| s.thread_id == thread_id && s.read_only)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

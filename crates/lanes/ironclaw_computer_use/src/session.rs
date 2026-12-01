@@ -1337,9 +1337,18 @@ impl ComputerUse {
         );
         // No engine attached (a fresh install, or after removal): nothing
         // to watch, whatever the preview setting says.
-        if self.attached().is_none() {
+        let attached = self.attached().is_some();
+        if !attached {
             state["enabled"] = Value::Bool(false);
         }
+        // An engine is installed (and current), whether or not the live
+        // view is on: what the per-thread settings follow.
+        state["attached"] = Value::Bool(attached);
+        // Every read-only thread of this user, with or without a session:
+        // the setting can be made (and shown) before the first call.
+        let (read_only, everywhere) = self.read_only.of_desk(desk);
+        state["read_only_threads"] = json!(read_only);
+        state["read_only_everywhere"] = Value::Bool(everywhere);
         state
     }
 

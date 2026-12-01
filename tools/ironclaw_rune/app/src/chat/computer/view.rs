@@ -568,7 +568,7 @@ pub fn view(
     let read_only = ghost_button(k, "cu-read-only", "Read only", None, false, move |s| {
         toggle_read_only(s, &read_id)
     })
-    .help(if session.read_only {
+    .help(if cu.read_only {
         "The agent can only read the screen in this thread; click to let it act again"
     } else {
         "Let the agent only read the screen in this thread: no clicks or typing"
@@ -576,7 +576,7 @@ pub fn view(
     bar = bar.child(
         el().key("cu-read-only-wrap")
             .radius(6.)
-            .fill(if session.read_only {
+            .fill(if cu.read_only {
                 p.active
             } else {
                 Color::TRANSPARENT

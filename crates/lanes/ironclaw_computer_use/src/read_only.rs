@@ -187,6 +187,22 @@ impl ReadOnlyThreads {
         state.unreadable || state.threads.contains(key)
     }
 
+    /// The threads of `desk`'s user set to read-only (sorted), and whether
+    /// every thread is (the file is there but unreadable: fail closed, as
+    /// [`Self::is_on`]). For the viewer, which shows the setting before a
+    /// thread's first computer-use call.
+    pub(crate) fn of_desk(&self, desk: &crate::live::Desk) -> (Vec<String>, bool) {
+        let state = self.state();
+        let mut threads: Vec<String> = state
+            .threads
+            .iter()
+            .filter(|key| key.tenant_id == desk.0 && key.user_id == desk.1)
+            .map(|key| key.thread_id.as_str().to_string())
+            .collect();
+        threads.sort();
+        (threads, state.unreadable)
+    }
+
     /// Turn `key`'s read-only mode on or off, and write it down. Done under
     /// an exclusive lock on the plugin folder's `.read-only.lock`, with the
     /// file read again inside it, so two backends (or two toggles of this

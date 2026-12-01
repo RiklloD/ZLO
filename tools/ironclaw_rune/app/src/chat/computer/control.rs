@@ -94,10 +94,16 @@ pub(super) fn stop(s: &mut State, id: &str) {
 /// Turn the thread's read-only mode over. The toggle shows the backend's
 /// answer, never a guess: it changes when the reply lands.
 pub(super) fn toggle_read_only(s: &mut State, id: &str) {
-    let Some(cu) = slot(s, id) else { return };
-    let Some(on) = cu.session.as_ref().map(|session| !session.read_only) else {
+    let Some(on) = slot(s, id).map(|cu| !cu.read_only) else {
         return;
     };
+    set_read_only(s, id, on);
+}
+
+/// Ask for the thread's read-only mode `on`, with or without a session
+/// (it can be set before the thread's first computer-use call).
+pub(super) fn set_read_only(s: &mut State, id: &str, on: bool) {
+    let Some(cu) = slot(s, id) else { return };
     if cu.busy {
         return;
     }
@@ -126,6 +132,8 @@ pub(super) fn read_only_landed(
     cu.busy = false;
     match result {
         Ok(read_only) => {
+            cu.read_only = read_only;
+            cu.read_only_landed_at = Some(Instant::now());
             if let Some(session) = cu.session.as_mut() {
                 session.read_only = read_only;
             }
