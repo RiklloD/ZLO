@@ -246,28 +246,39 @@ async fn a_warmed_session_never_called_is_reaped_after_the_short_limit() {
 /// Warmed again before its limit ran out: the unused process is kept for a
 /// full limit from that second warm start, and no longer (the wait after it
 /// is the rest of the limit, not a whole new one).
+///
+/// Real time with wide margins (processes run, so the clock cannot be
+/// paused): limit 3 s, warmed again at 1.5 s. Right, it ends at ~4.5 s; a
+/// whole new limit after the first look would end it at ~6 s. It must still
+/// run at 3.6 s (0.6 s past the first limit) and be gone by 5.4 s.
 #[tokio::test]
 async fn a_rewarmed_session_is_reaped_one_limit_after_its_last_warm_start() {
+    const LIMIT: Duration = Duration::from_secs(3);
     let fake = fake(|config| {
         config.idle_reap = Duration::from_secs(60);
-        config.warm_idle_reap = Duration::from_millis(1000);
+        config.warm_idle_reap = LIMIT;
     });
     let cu = &fake.computer_use;
     let alice = key("alice");
     let first = std::time::Instant::now();
     cu.prewarm(&alice, Some(ACTING));
     until_started(&fake.log, 1).await;
-    tokio::time::sleep_until((first + Duration::from_millis(800)).into()).await;
-    cu.prewarm(&alice, Some(ACTING));
     tokio::time::sleep_until((first + Duration::from_millis(1500)).into()).await;
+    cu.prewarm(&alice, Some(ACTING));
+    tokio::time::sleep_until((first + Duration::from_millis(3600)).into()).await;
     assert!(
         cu.status(&alice).process_running,
         "the second warm start keeps it past the first limit"
     );
-    // Reaped one limit after the second start (~1.8 s); a whole new limit
-    // after the first look (~2.0 s) would still have it running here.
-    tokio::time::sleep_until((first + Duration::from_millis(1900)).into()).await;
-    assert!(!cu.status(&alice).process_running, "reaped on time");
+    let gone_by = first + Duration::from_millis(5400);
+    while cu.status(&alice).process_running {
+        assert!(
+            std::time::Instant::now() < gone_by,
+            "reaped one limit after the second warm start (~4.5 s), well before \
+             a whole new limit after the first look (~6 s)"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 /// No warm start for a call that would be refused: none attached, Stop,

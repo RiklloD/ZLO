@@ -457,6 +457,10 @@ mod tests {
     #[test]
     fn a_file_that_cannot_be_looked_at_fails_closed() {
         use std::os::unix::fs::PermissionsExt;
+        // Root ignores a folder's 0o000: nothing here can be made unlookable.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
         let home = private_home();
         // The plugin folder is there, the file not yet (nothing set).
         let folder = home.path().join("plugins/computer-use");
