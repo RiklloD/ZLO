@@ -1356,6 +1356,15 @@ fn trigger_record_error(error: TriggerError) -> FirstPartyCapabilityError {
         } => invalid_trigger_input(vec![
             invalid_value("prompt").expected("trigger prompt within the allowed byte limit"),
         ]),
+        // The execution contract's own checks (and the host preflight's:
+        // an unknown capability, a computer-use tool that acts) say what to
+        // fix; the model needs that sentence to correct its call.
+        TriggerError::InvalidRecord {
+            kind: TriggerRecordValidationKind::ExecutionSpecInvalid,
+            reason,
+        } => invalid_trigger_input(vec![
+            invalid_value("execution_contract.policy").expected(reason),
+        ]),
         other => invalid_trigger_input(vec![
             invalid_value("trigger").expected(trigger_error_kind(&other)),
         ]),

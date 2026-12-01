@@ -1098,14 +1098,20 @@ impl LoopCapabilityPortFactory for RuntimeProfiledCapabilityPortFactory {
         // capabilities that would run unasked (a private read of the
         // person's screen) only from this list (`unattended` below).
         let mut declared: Vec<CapabilityId> = Vec::new();
-        if let Some(allowed) = run_context
+        let execution_policy = run_context
             .product_context
             .as_ref()
-            .and_then(|context| context.execution_policy.as_ref())
+            .and_then(|context| context.execution_policy.as_ref());
+        if let Some(allowed) = execution_policy
             .and_then(|execution_policy| execution_policy.allowed_capability_ids.as_ref())
         {
             policy = policy.narrow_to_capability_ids(allowed.iter().cloned());
             declared.extend(allowed.iter().cloned());
+        }
+        // Screen reads the automation declared: named for the unattended
+        // rule, never narrowing the rest of the surface.
+        if let Some(execution_policy) = execution_policy {
+            declared.extend(execution_policy.computer_use_reads.iter().cloned());
         }
         let mut denied = self.global_denied.clone();
         let surface_profile_id = run_context

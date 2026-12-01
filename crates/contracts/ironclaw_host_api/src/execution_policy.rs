@@ -126,6 +126,13 @@ pub struct TurnExecutionPolicy {
     pub required_skills: Vec<RequiredSkill>,
     #[serde(default, skip_serializing_if = "is_default_result_delivery")]
     pub result_delivery: ResultDeliveryPolicy,
+    /// Computer-use reading tools (`computer_use.<engine>.<tool>`) a run
+    /// nobody started by hand may use. Declares them for the unattended
+    /// rule without narrowing the surface (unlike `allowed_capability_ids`);
+    /// the host checks them against the engine attached now, and an acting
+    /// tool is never admitted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computer_use_reads: Vec<CapabilityId>,
 }
 
 fn is_default_result_delivery(policy: &ResultDeliveryPolicy) -> bool {

@@ -156,6 +156,15 @@ fn validate_policy(policy: &TurnExecutionPolicy) -> Result<(), TriggerError> {
             return invalid("allowed_capability_ids must not contain duplicates");
         }
     }
+    if policy.computer_use_reads.len() > MAX_ALLOWED_CAPABILITIES {
+        return invalid(format!(
+            "computer_use_reads must contain at most {MAX_ALLOWED_CAPABILITIES} items"
+        ));
+    }
+    let unique = policy.computer_use_reads.iter().collect::<HashSet<_>>();
+    if unique.len() != policy.computer_use_reads.len() {
+        return invalid("computer_use_reads must not contain duplicates");
+    }
     if policy.required_skills.len() > MAX_REQUIRED_SKILLS {
         return invalid(format!(
             "required_skills must contain at most {MAX_REQUIRED_SKILLS} items"

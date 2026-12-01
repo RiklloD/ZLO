@@ -120,7 +120,7 @@ impl Engine {
 
 impl Store {
     /// A schedule's fire, carrying its declared reads to the turn it becomes.
-    pub(crate) async fn queue_add_scheduled(
+    pub async fn queue_add_scheduled(
         &self,
         thread: &ThreadId,
         text: &str,

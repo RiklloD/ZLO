@@ -39,6 +39,10 @@ pub struct ScheduleBody {
     pub signature: Option<Option<Value>>,
     #[serde(default)]
     pub client_request_id: Option<String>,
+    /// Screen-reading computer-use tools the runs may use; absent keeps,
+    /// `[]` clears.
+    #[serde(default)]
+    pub computer_use_reads: Option<Vec<String>>,
 }
 
 async fn mutate(
@@ -59,6 +63,7 @@ async fn mutate(
         enabled: body.enabled,
         signature: body.signature,
         client_request_id: body.client_request_id,
+        computer_use_reads: body.computer_use_reads,
     };
     Ok(Json(
         invoke_product_command(

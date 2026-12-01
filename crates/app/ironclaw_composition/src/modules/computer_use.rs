@@ -1,7 +1,8 @@
 //! The computer-use vertical on the product surface: the session, state,
 //! readiness and plugin views, the control and plugin-install commands
 //! (`ironclaw_assistant::computer_use`), and the same engine offered to CLI
-//! runs on the bridge. The engine itself and its Stop observer are built in
+//! runs on the bridge, and the catalog a schedule's declared screen reads
+//! are checked against. The engine itself and its Stop observer are built in
 //! boot stage 1 (`runtime/stage_substrate.rs`), where observer order is fixed.
 
 use std::sync::Arc;
@@ -28,6 +29,15 @@ impl RuntimeModule for ComputerUseModule {
         let Some(runtime) = ctx.runtime else {
             return Ok(surface);
         };
+        // A schedule's declared screen reads are checked against this
+        // host's attached engine (Automations page and `t3_schedule`).
+        if let Some(engine) = runtime.orchestrator.as_ref() {
+            engine.set_declared_read_check(Arc::new(
+                ironclaw_assistant::computer_use::unattended::ComputerUseReadCheck::new(
+                    Arc::clone(&runtime.computer_use),
+                ),
+            ));
+        }
         // A CLI thread drives the same engine and session as the API-model agent.
         if let Some(bridge) = runtime.cli_bridge.as_ref() {
             ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(

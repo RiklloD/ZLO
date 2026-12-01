@@ -561,35 +561,19 @@ async fn wait_for_approval_notification(
     }
 }
 
-/// Pair the trusted trigger adapter with the fixture's user and store a
-/// trigger that is due now, so the poller fires it through the production
-/// trusted-trigger path (`scheduled_trigger` run profile).
+/// Store a trigger that is due now, so the poller fires it through the
+/// production trusted-trigger path (`scheduled_trigger` run profile).
 async fn fire_trigger(
     fixture: &Fixture,
     runtime: &RebornRuntime,
     execution_spec: Option<TriggerExecutionSpec>,
 ) -> HarnessResult<()> {
-    runtime
-        .trigger_conversation_pairing()
-        .ok_or("poller-enabled runtime exposes conversation pairing")?
-        .pair_external_actor(
-            fixture.tenant_id.clone(),
-            AdapterKind::new(TRIGGER_TRUSTED_ADAPTER_KIND)?,
-            AdapterInstallationId::new(TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID)?,
-            ExternalActorRef::new(
-                TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE,
-                fixture.user_id.as_str(),
-                None::<String>,
-            )?,
-            fixture.user_id.clone(),
-        )
-        .await?;
     let due = Utc::now() - chrono::Duration::seconds(120);
-    let trigger_id = TriggerId::new();
-    let repository = runtime.trigger_repository();
-    repository
-        .upsert_trigger(TriggerRecord {
-            trigger_id,
+    fire_trigger_record(
+        fixture,
+        runtime,
+        TriggerRecord {
+            trigger_id: TriggerId::new(),
             tenant_id: fixture.tenant_id.clone(),
             creator_user_id: fixture.user_id.clone(),
             agent_id: Some(fixture.agent_id.clone()),
@@ -608,8 +592,34 @@ async fn fire_trigger(
             active_fire_slot: None,
             active_run_ref: None,
             created_at: Utc::now(),
-        })
+        },
+    )
+    .await
+}
+
+/// Pair the trusted trigger adapter with the fixture's user and store
+/// `record` (due now) for the poller to fire.
+async fn fire_trigger_record(
+    fixture: &Fixture,
+    runtime: &RebornRuntime,
+    record: TriggerRecord,
+) -> HarnessResult<()> {
+    runtime
+        .trigger_conversation_pairing()
+        .ok_or("poller-enabled runtime exposes conversation pairing")?
+        .pair_external_actor(
+            fixture.tenant_id.clone(),
+            AdapterKind::new(TRIGGER_TRUSTED_ADAPTER_KIND)?,
+            AdapterInstallationId::new(TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID)?,
+            ExternalActorRef::new(
+                TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE,
+                fixture.user_id.as_str(),
+                None::<String>,
+            )?,
+            fixture.user_id.clone(),
+        )
         .await?;
+    runtime.trigger_repository().upsert_trigger(record).await?;
     Ok(())
 }
 
@@ -1192,47 +1202,99 @@ async fn an_engine_installed_while_running_reaches_the_next_run() -> HarnessResu
     Ok(())
 }
 
-/// A trigger fire whose automation declares computer use by name is offered
-/// the reading tool it named and never the acting one, though it named both
-/// and auto-approve is on; the fire runs through the poller on the production
-/// `scheduled_trigger` path.
+/// The model creates an automation through `builtin.trigger_create` (the
+/// production capability path and its preflight): declaring an acting
+/// computer-use tool is refused with a reason the model reads, declaring the
+/// attached engine's reading tool is accepted. Fired through the poller on
+/// the production `scheduled_trigger` path, the run is offered that reading
+/// tool and never the acting one, though auto-approve is on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> HarnessResult<()> {
-    let fixture = Fixture::new([RebornScriptedReply::text("Nothing new.")]).await?;
+    let create = |tool: &str| {
+        RebornScriptedReply::tool_call(
+            "builtin.trigger_create",
+            json!({
+                "name": format!("screen-{tool}"),
+                "execution_contract": {
+                    "version": 1,
+                    "goal": "Summarize my chat list.",
+                    "success_criteria": ["Report the unread chats."],
+                    "output_instructions": "One line.",
+                    "no_result_text": "Nothing new.",
+                    "policy": {
+                        "result_delivery": "deliver",
+                        "computer_use_reads": [format!("computer_use.itest-engine.{tool}")],
+                    },
+                },
+                "schedule": {"kind": "once", "at": "2999-06-01T00:00:00", "timezone": "UTC"},
+            }),
+        )
+    };
+    let fixture = Fixture::new([
+        create("click"),
+        create("list_windows"),
+        RebornScriptedReply::text("Set up."),
+        RebornScriptedReply::text("Nothing new."),
+    ])
+    .await?;
     let runtime = fixture.runtime(true).await?;
     fixture.set_auto_approve(&runtime, true).await?;
-    let declared = ["list_windows", "click"].map(|tool| {
-        ironclaw_host_api::ids::CapabilityId::new(format!("computer_use.itest-engine.{tool}"))
-    });
-    let spec = TriggerExecutionSpec {
-        version: 1,
-        goal: "Check for anything new.".to_string(),
-        success_criteria: vec!["Report what changed.".to_string()],
-        output_instructions: "One line.".to_string(),
-        no_result_text: "Nothing new.".to_string(),
-        policy: ironclaw_host_api::execution_policy::TurnExecutionPolicy {
-            allowed_capability_ids: Some(declared.into_iter().collect::<Result<_, _>>()?),
-            ..Default::default()
-        },
-    };
-    fire_trigger(&fixture, &runtime, Some(spec)).await?;
+    let coordinator = runtime.product_turn_coordinator_for_test();
+    let (scope, run_id) = fixture
+        .submit_chat(&runtime, "every morning summarize my chat list")
+        .await?;
+    wait_for_status(&coordinator, scope, run_id, TurnStatus::Completed).await?;
+    let after_act = format!("{:?}", fixture.scripted_llm.captured_requests().get(1));
+
+    // Only the reading declaration was stored.
+    let stored = runtime
+        .trigger_repository()
+        .list_triggers(fixture.tenant_id.clone())
+        .await?;
+    let names: Vec<&str> = stored.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["screen-list_windows"], "{after_act}");
+    let mut trigger = stored.into_iter().next().ok_or("one trigger")?;
+    let reads = trigger
+        .execution_spec
+        .as_ref()
+        .map(|spec| spec.policy.computer_use_reads.clone())
+        .unwrap_or_default();
+    assert_eq!(
+        reads.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
+        vec!["computer_use.itest-engine.list_windows"]
+    );
+
+    // Make it due now and let the poller fire it.
+    let due = Utc::now() - chrono::Duration::seconds(120);
+    trigger.schedule = TriggerSchedule::once(due, "UTC")?;
+    trigger.next_run_at = due;
+    fire_trigger_record(&fixture, &runtime, trigger).await?;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while fixture.scripted_llm.captured_tool_definitions().is_empty() {
+    while fixture.scripted_llm.captured_tool_definitions().len() < 4 {
         if std::time::Instant::now() > deadline {
             return Err("the trigger never fired".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let tools = fixture.tools_at(0)?;
+    let attended = fixture.tools_at(0)?;
+    let tools = fixture.tools_at(3)?;
     runtime.shutdown().await?;
 
+    assert!(
+        after_act.contains("acts on the screen"),
+        "the refusal reaches the model with its reason: {after_act}"
+    );
+    assert!(
+        attended.contains("computer_use_click"),
+        "control: the person's chat is offered the acting tool; got {attended:?}"
+    );
     assert!(
         tools.contains("computer_use_list_windows"),
         "the declared read is offered; got {tools:?}"
     );
     assert!(
         !tools.contains("computer_use_click"),
-        "an acting tool never runs unattended, declared or not; got {tools:?}"
+        "an acting tool never runs unattended; got {tools:?}"
     );
     Ok(())
 }
@@ -1240,13 +1302,17 @@ async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> H
 /// An orchestrator schedule's prompt (`t3_schedule`) drains from the queue
 /// into an in-app thread (IronClaw's own loop) as an ordinary submit, yet
 /// nobody started it: its run is offered no computer use, while the
-/// person's own chat run in that thread was offered the reading tool.
+/// person's own chat run in that thread was offered the reading tool. A
+/// schedule that declares the reading tool on the desktop's schedule surface
+/// (the Automations page's "Allow reading the screen") gets exactly that
+/// tool; declaring the acting one is refused there.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_orchestrator_schedule_turn_on_an_in_app_thread_gets_no_computer_use()
 -> HarnessResult<()> {
     let fixture = Fixture::new([
         RebornScriptedReply::text("Hello."),
         RebornScriptedReply::text("Nothing new."),
+        RebornScriptedReply::text("Two unread chats."),
     ])
     .await?;
     let runtime = fixture.runtime(false).await?;
@@ -1294,7 +1360,52 @@ async fn an_orchestrator_schedule_turn_on_an_in_app_thread_gets_no_computer_use(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let scheduled = fixture.tools_at(1)?;
+
+    // The opt-in: an acting tool is refused, the reading tool is stored and
+    // offered to that schedule's own run.
+    let declare = |tool: &str| {
+        json!({
+            "action": "create",
+            "thread_id": scope.thread_id.as_str(),
+            "title": "Chats",
+            "prompt": "Summarize my chat list.",
+            "schedule": {"type": "interval", "everyMs": 3_600_000},
+            "computer_use_reads": [format!("computer_use.itest-engine.{tool}")],
+        })
+    };
+    let refused = format!("{:?}", mutate(declare("click")).await);
+    let declared = mutate(declare("list_windows")).await?;
+    let declared_id = declared["schedule"]["id"]
+        .as_str()
+        .ok_or_else(|| format!("no schedule id in {declared}"))?
+        .to_string();
+    mutate(json!({"action": "run_now", "schedule_id": declared_id})).await?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while fixture.scripted_llm.captured_tool_definitions().len() < 3 {
+        if std::time::Instant::now() > deadline {
+            return Err("the declaring schedule's turn never ran".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let reading = fixture.tools_at(2)?;
     runtime.shutdown().await?;
+
+    assert!(
+        refused.contains("acts on the screen"),
+        "an acting tool is refused with its reason: {refused}"
+    );
+    assert_eq!(
+        declared["schedule"]["computerUseReads"],
+        json!(["computer_use.itest-engine.list_windows"])
+    );
+    assert!(
+        reading.contains("computer_use_list_windows"),
+        "the declared read is offered; got {reading:?}"
+    );
+    assert!(
+        !reading.contains("computer_use_click"),
+        "an acting tool never runs in a schedule's turn; got {reading:?}"
+    );
 
     assert!(
         attended.contains("computer_use_list_windows"),

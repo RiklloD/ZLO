@@ -18,10 +18,11 @@
 //! A run nobody started by hand — an orchestrator schedule's turn, or a
 //! subagent such a turn delegated (the engine's
 //! [`UnattendedRuns`](ironclaw_orchestrator::unattended::UnattendedRuns)) —
-//! gets no computer use at all: no tools listed, and any call refused at
-//! once, reads included. A schedule cannot declare the tools it needs, so
-//! there is nothing to admit a read from (the in-app rule admits only
-//! declared reads).
+//! gets only the reading tools its schedule declared
+//! (`computer_use_reads`, [`UnattendedRuns::declared_reads`]): those are
+//! listed and run without asking; every other call, any acting one
+//! included, is refused at once. A run with nothing declared gets no
+//! computer use at all, as in-app.
 //!
 //! A thread that used computer use before (the same owner's session: tenant,
 //! user, thread) gets its engine started when a new run of it lists tools,
@@ -37,7 +38,7 @@ use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvide
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
-use ironclaw_orchestrator::unattended::UnattendedRuns;
+use ironclaw_orchestrator::unattended::{DeclaredReads, UnattendedRuns};
 use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseEngineBinding,
     ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
@@ -64,7 +65,7 @@ struct ComputerUseBridgeTools<S> {
 }
 
 /// The answer to a computer-use call from a run nobody started by hand.
-const UNATTENDED_REFUSAL: &str = "{\"ok\":false,\"code\":\"unattended\",\"error\":\"Computer use is off in a scheduled turn: nobody started it, so nobody is watching this computer's screen. Do the task without computer use, or say in your answer what needs the screen.\"}";
+const UNATTENDED_REFUSAL: &str = "{\"ok\":false,\"code\":\"unattended\",\"error\":\"Computer use is off in a scheduled turn beyond the reading tools its schedule allows: nobody started it, so nobody is watching this computer's screen. Do the task without it, or say in your answer what needs the screen.\"}";
 
 /// CLI sessions remembered at most. A binding is never dropped while its
 /// session's token can still be live; a new session finding the store full
@@ -125,11 +126,13 @@ fn remember_use(session: &ComputerUseSession) {
 }
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
-    /// Whether the CLI session's run was started with nobody present.
-    fn unattended(&self, grant: &SessionGrant) -> bool {
-        self.unattended
-            .as_ref()
-            .is_some_and(|runs| runs.run_unattended(&grant.thread_id, Some(&grant.run_id)))
+    /// The reads the CLI session's run declared, when it was started with
+    /// nobody present; `None` for a run a person started.
+    fn unattended(&self, grant: &SessionGrant) -> Option<DeclaredReads> {
+        let runs = self.unattended.as_ref()?;
+        let run = Some(grant.run_id.as_str());
+        runs.run_unattended(&grant.thread_id, run)
+            .then(|| runs.declared_reads(&grant.thread_id, run))
     }
 
     /// The engine's tool name behind an MCP name, when it is one of ours.
@@ -171,6 +174,11 @@ fn tool_entries(
         .collect()
 }
 
+/// A reading tool an unattended run's schedule declared by capability id.
+fn declared_read(declared: &DeclaredReads, spec: &ComputerUseToolSpec) -> bool {
+    spec.reads_only() && declared.iter().any(|id| *id == super::capability_id(spec))
+}
+
 /// A call that cannot be tied to the engine build its tools came from.
 fn unbound() -> Value {
     text_result(
@@ -198,7 +206,11 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// One snapshot of the engine's catalog: its tools are what this CLI
     /// session is shown, and its engine build what the session is bound to.
     fn tools_for(&self, grant: &SessionGrant, thread: Option<&ThreadRecord>) -> Vec<Value> {
-        if self.unattended(grant) {
+        let declared = self.unattended(grant);
+        if declared
+            .as_ref()
+            .is_some_and(|declared| declared.is_empty())
+        {
             return Vec::new();
         }
         let owner = thread.and_then(|thread| ComputerUseSession::from_scope(&thread_scope(thread)));
@@ -250,7 +262,18 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         {
             self.sessions.prewarm(&owner, None);
         }
-        tool_entries(&snapshot)
+        match declared {
+            // Nobody is present: only the reads its schedule declared.
+            Some(declared) => {
+                let shown: Vec<ComputerUseToolSpec> = snapshot
+                    .iter()
+                    .filter(|spec| declared_read(&declared, spec))
+                    .cloned()
+                    .collect();
+                tool_entries(&shown)
+            }
+            None => tool_entries(&snapshot),
+        }
     }
 
     /// By the catalog of the engine build this session was bound to when it
@@ -258,24 +281,37 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// besides the tool's name: a read-only tool runs without asking; an
     /// acting one the lane would refuse now (its owner set the thread to
     /// read-only) is refused with the lane's own answer; anything else asks.
-    /// In a run nobody started by hand every call is refused at once.
+    /// In a run nobody started by hand every call is refused at once but a
+    /// reading tool its schedule declared.
     fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
         let Some(tool) = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX) else {
             return BridgeCallApproval::Ask;
         };
-        if self.unattended(grant) {
-            return BridgeCallApproval::Refuse(UNATTENDED_REFUSAL.to_string());
-        }
+        let declared = self.unattended(grant);
+        let refuse = || BridgeCallApproval::Refuse(UNATTENDED_REFUSAL.to_string());
         let Some((Some(bound), _, owner)) = listed_engines().get(grant).cloned() else {
-            return BridgeCallApproval::Ask;
+            return match declared {
+                Some(_) => refuse(),
+                None => BridgeCallApproval::Ask,
+            };
         };
         let tools = self.sessions.tools();
         let Some(spec) = tools
             .iter()
             .find(|spec| spec.name == tool && spec.binding().as_ref() == Some(&bound))
         else {
-            return BridgeCallApproval::Ask;
+            return match declared {
+                Some(_) => refuse(),
+                None => BridgeCallApproval::Ask,
+            };
         };
+        if let Some(declared) = declared {
+            return if declared_read(&declared, spec) {
+                BridgeCallApproval::Allow
+            } else {
+                refuse()
+            };
+        }
         if spec.reads_only() {
             return BridgeCallApproval::Allow;
         }
@@ -315,18 +351,31 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
-        // Refused here too: a CLI whose gate this provider cannot answer
-        // (Antigravity asks the owner) must still never reach the engine.
-        if self.unattended(grant) {
-            return text_result(UNATTENDED_REFUSAL.to_string(), true);
-        }
         // The engine build this CLI session was shown (and approved the
         // call for). A call with no engine on record (never listed, or
         // listed while none was attached) is refused: it cannot be tied to
         // an engine.
+        let declared = self.unattended(grant);
         let Some((Some(engine), _, _)) = listed_engines().get(grant).cloned() else {
-            return unbound();
+            return match declared {
+                Some(_) => text_result(UNATTENDED_REFUSAL.to_string(), true),
+                None => unbound(),
+            };
         };
+        // Refused here too: a CLI whose gate this provider cannot answer
+        // (Antigravity asks the owner) must still never reach the engine
+        // with anything but a declared read.
+        if let Some(declared) = declared {
+            let tools = self.sessions.tools();
+            let allowed = tools.iter().any(|spec| {
+                spec.name == tool
+                    && spec.binding().as_ref() == Some(&engine)
+                    && declared_read(&declared, spec)
+            });
+            if !allowed {
+                return text_result(UNATTENDED_REFUSAL.to_string(), true);
+            }
+        }
         if !arguments.is_object() {
             return text_result("computer-use arguments must be an object".into(), true);
         }
@@ -1043,5 +1092,76 @@ mod tests {
             provider.call_approval(&grant("person-run"), "computer_use_get_app_state"),
             BridgeCallApproval::Allow
         );
+
+        // A schedule that declared reads: its run is listed and allowed
+        // exactly the declared reading tools; an acting tool stays refused
+        // even when declared.
+        let declared = ThreadId::new("cli-cu-declared").unwrap();
+        engine
+            .store()
+            .ensure_thread(&ThreadRecord::new(
+                declared.clone(),
+                ThreadScope {
+                    tenant_id: TenantId::new("t").unwrap(),
+                    user_id: UserId::new("u").unwrap(),
+                    agent_id: None,
+                    project_id: None,
+                },
+                RuntimeId::new("scheduled-cli").unwrap(),
+            ))
+            .await
+            .unwrap();
+        engine
+            .store()
+            .queue_add_scheduled(
+                &declared,
+                "[Scheduled: Chats]\n\nsummarize my chat list",
+                &[
+                    "computer_use.eng-a.get_app_state".to_string(),
+                    "computer_use.eng-a.click".to_string(),
+                ],
+            )
+            .await
+            .unwrap();
+        engine.tick().await;
+        let run = SessionGrant {
+            thread_id: declared.clone(),
+            run_id: "scheduled-run".into(),
+        };
+        let listed: Vec<String> = provider
+            .tools_for(&run, None)
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(listed, vec!["computer_use_get_app_state".to_string()]);
+        assert_eq!(
+            provider.call_approval(&run, "computer_use_get_app_state"),
+            BridgeCallApproval::Allow
+        );
+        assert!(matches!(
+            provider.call_approval(&run, "computer_use_click"),
+            BridgeCallApproval::Refuse(_)
+        ));
+        let record = engine.store().thread(&declared).await.unwrap().unwrap();
+        let clicked = provider
+            .call_in_run(&record, "scheduled-run", "computer_use_click", &json!({}))
+            .await;
+        assert_eq!(clicked["isError"], true, "{clicked}");
+        assert!(
+            sessions.calls.lock().unwrap().is_empty(),
+            "an act never runs"
+        );
+        let read = provider
+            .call_in_run(
+                &record,
+                "scheduled-run",
+                "computer_use_get_app_state",
+                &json!({"app": "WhatsApp"}),
+            )
+            .await;
+        assert_eq!(read["isError"], false, "{read}");
+        let calls = sessions.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2, "get_app_state");
     }
 }

@@ -8,6 +8,7 @@ use ironclaw_host_api::{
     turn::{ProductTurnContext, TurnId, TurnOriginKind, TurnOwner, TurnRunId, TurnScope},
 };
 use ironclaw_loop_contracts::{LoopRunContext, ResolvedRunProfile};
+use ironclaw_product_contracts::computer_use::ComputerUseSessions;
 use ironclaw_triggers::{TriggerError, TriggerRecordValidationKind};
 
 use super::ComposedSelectableSkillContextSource;
@@ -22,6 +23,9 @@ pub(super) struct StructuredTriggerExecutionPreflight {
     /// synthetic `ironclaw.tool_*` bridge id must fail preflight — accepting
     /// it would arm an allowlist whose only entries never exist at fire time.
     bridge_capabilities_enabled: bool,
+    /// The computer-use catalog a declared `computer_use.<engine>.<tool>`
+    /// is checked against: only reading tools of the engine attached now.
+    computer_use: Arc<dyn ComputerUseSessions>,
 }
 
 impl StructuredTriggerExecutionPreflight {
@@ -30,12 +34,14 @@ impl StructuredTriggerExecutionPreflight {
         skills: Option<Arc<ComposedSelectableSkillContextSource>>,
         resolved_run_profile: ResolvedRunProfile,
         bridge_capabilities_enabled: bool,
+        computer_use: Arc<dyn ComputerUseSessions>,
     ) -> Self {
         Self {
             registry,
             skills,
             resolved_run_profile,
             bridge_capabilities_enabled,
+            computer_use,
         }
     }
 }
@@ -47,9 +53,30 @@ impl TriggerExecutionPolicyPreflight for StructuredTriggerExecutionPreflight {
         scope: &ResourceScope,
         policy: &TurnExecutionPolicy,
     ) -> Result<(), TriggerError> {
+        if let Some(id) = policy.computer_use_reads.iter().find(|id| {
+            !ironclaw_assistant::computer_use::unattended::is_computer_use_id(id.as_str())
+        }) {
+            return Err(invalid_reference(format!(
+                "{id} is not a computer-use tool; computer_use_reads lists computer_use.<engine>.<tool> ids"
+            )));
+        }
+        ironclaw_assistant::computer_use::unattended::check_unattended_reads(
+            &self.computer_use.tools(),
+            policy.computer_use_reads.iter().map(|id| id.as_str()),
+        )
+        .map_err(invalid_reference)?;
         if let Some(allowed) = &policy.allowed_capability_ids {
+            // Computer-use tools are not extensions: a fired run may declare
+            // reading tools of the attached engine, never acting ones.
+            ironclaw_assistant::computer_use::unattended::check_unattended_reads(
+                &self.computer_use.tools(),
+                allowed.iter().map(|id| id.as_str()),
+            )
+            .map_err(invalid_reference)?;
             let registry = self.registry.snapshot();
-            for capability_id in allowed {
+            for capability_id in allowed.iter().filter(|id| {
+                !ironclaw_assistant::computer_use::unattended::is_computer_use_id(id.as_str())
+            }) {
                 // Fail closed: a capability with no visibility record is not
                 // model-visible; assuming the permissive default here would
                 // admit an allowlist entry that validation cannot vouch for.
