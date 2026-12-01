@@ -311,13 +311,21 @@ async fn an_unattended_run_never_calls_a_receiver_that_cannot_read_the_mark() {
     }
     assert!(recorder.calls().is_empty(), "nothing reached the receiver");
 
+    // `t3_task` (status, list, cancel) starts nothing: an automation's task
+    // launched before an update can still be followed and cancelled.
+    service
+        .call_tool(ENV, "t3_task", call(Some(true)))
+        .await
+        .unwrap();
+    assert_eq!(recorder.calls().len(), 1, "t3_task reached the receiver");
+
     service
         .call_tool(ENV, "t3_delegate", call(Some(false)))
         .await
         .unwrap();
     let calls = recorder.calls();
-    assert_eq!(calls.len(), 1);
-    assert!(!calls[0].0.unattended, "a person's call stays attended");
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[1].0.unattended, "a person's call stays attended");
 }
 
 /// An up-to-date receiver gets both kinds of call, each marked as sent.

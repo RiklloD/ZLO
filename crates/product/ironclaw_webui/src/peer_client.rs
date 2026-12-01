@@ -181,8 +181,14 @@ impl HttpPeerLinkService {
             // A receiver that does not read the unattended mark would run an
             // automation's call as a person's (computer use acting tools,
             // steering into a person's turn): an unattended run never calls
-            // it. Attended calls still go through.
-            if !reads_mark && body.is_some_and(PeerToolRequest::reads_unattended) {
+            // it. Attended calls still go through, and so does `t3_task`
+            // (status, list, cancel start and steer nothing, so the mark has
+            // nothing to protect there; refusing it would leave a task an
+            // automation launched before an update running forever, its
+            // person's Cancel included).
+            let starts_nothing = path == peer_tool_path("t3_task");
+            if !reads_mark && !starts_nothing && body.is_some_and(PeerToolRequest::reads_unattended)
+            {
                 return Err(PeerLinkError::Refused(format!(
                     "{} runs an older version that cannot tell an automation's call from a \
                      person's, so a run nobody started by hand may not call it. Update ZLO \
