@@ -651,7 +651,7 @@ impl Turn {
 
     /// One message from Codex, folded and shown. `true` once the turn has
     /// completed.
-    fn on_inbound(
+    async fn on_inbound(
         &self,
         client: &RpcClient,
         codex_thread: &str,
@@ -691,7 +691,7 @@ impl Turn {
                 fold.push(&method, &params)
             }
             Inbound::Request { id, method, params } => {
-                self.answer_request(client, id, &method, &params);
+                self.answer_request(client, id, &method, &params).await;
                 false
             }
         }
@@ -802,7 +802,7 @@ impl Turn {
             tokio::select! {
                 message = inbound.recv() => match message {
                     Some(message) => {
-                        done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message);
+                        done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
                     }
                     None => done = true,
                 },
@@ -819,7 +819,7 @@ impl Turn {
                         }
                         match inbound.try_recv() {
                             Ok(message) => {
-                                done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message);
+                                done = self.on_inbound(&client, &codex_thread, &root, &mut fold, &mut live, message).await;
                             }
                             Err(_) => break,
                         }
@@ -961,8 +961,8 @@ impl Turn {
 
     /// Server requests: approvals go through the shared seam; everything a
     /// person would have to answer mid-turn is declined.
-    fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
-        let route = route_ask(self, method, params);
+    async fn answer_request(&self, client: &RpcClient, id: Value, method: &str, params: &Value) {
+        let route = route_ask(self, method, params).await;
         let own_computer_use = route == Some(RouteAsk::Owner);
         if let Some(reply) = route.and_then(RouteAsk::reply_now) {
             let sent = client.respond(&id, reply);

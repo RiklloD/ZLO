@@ -43,13 +43,17 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
 /// How an MCP tool-call ask from ZLO's route is answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RouteAsk {
-    /// Accepted like the route's other tools: anything but computer use,
-    /// and a computer-use tool the bridge's own catalog says only reads
-    /// (this run's engine build, read-only, not on ZLO's deny list).
+    /// Accepted at once, nobody asked: anything but computer use; a
+    /// computer-use tool the bridge allows (a reading tool of this run's
+    /// engine build the person did not set to ask or disable); and one the
+    /// bridge refuses (an acting tool on a read-only thread, a disabled
+    /// tool, unreadable settings, a run nobody started). Codex's elicitation
+    /// reply has no message field, so a decline would reach the model as a
+    /// bare "declined": accepted instead, the call reaches the route, whose
+    /// provider refuses it again at call time with the reason, and Codex
+    /// shows that refusal as the tool's result. Accepting is never a bypass:
+    /// every refusal the bridge answers here is enforced again at call time.
     Accept,
-    /// Declined at once, nobody asked: computer use acting on a thread set
-    /// to read-only (the lane would refuse it anyway).
-    Decline,
     /// Put to the thread's owner through the shared approval seam.
     Owner,
 }
@@ -59,7 +63,6 @@ impl RouteAsk {
     pub(super) fn reply_now(self) -> Option<Value> {
         match self {
             Self::Accept => Some(serde_json::json!({"action": "accept", "content": {}})),
-            Self::Decline => Some(serde_json::json!({"action": "decline"})),
             Self::Owner => None,
         }
     }
@@ -67,30 +70,36 @@ impl RouteAsk {
 
 /// How an ask from ZLO's route ([`own_tool_call`], once this turn's route
 /// was granted) is answered; `None` for any other request. Only the tool's
-/// name comes from Codex; whether it reads, or the thread forbids it, is the
-/// bridge's call.
-pub(super) fn route_ask(turn: &super::Turn, method: &str, params: &Value) -> Option<RouteAsk> {
+/// name comes from Codex; whether it reads, the person's settings for it, or
+/// the thread forbidding it, is the bridge's call.
+pub(super) async fn route_ask(
+    turn: &super::Turn,
+    method: &str,
+    params: &Value,
+) -> Option<RouteAsk> {
     let own = turn.route_granted.load(std::sync::atomic::Ordering::SeqCst)
         && own_tool_call(method, params);
-    own.then(|| own_route_ask(turn, params))
+    if !own {
+        return None;
+    }
+    Some(own_route_ask(turn, params).await)
 }
 
-fn own_route_ask(turn: &super::Turn, params: &Value) -> RouteAsk {
+async fn own_route_ask(turn: &super::Turn, params: &Value) -> RouteAsk {
     let Some(tool) = computer_use_call(params) else {
         return RouteAsk::Accept;
+    };
+    let Some(bridge) = turn.bridge.as_ref() else {
+        return RouteAsk::Owner;
     };
     let grant = crate::bridge::SessionGrant {
         thread_id: turn.thread_id.clone(),
         run_id: turn.run_id.clone(),
     };
-    match turn
-        .bridge
-        .as_ref()
-        .map(|bridge| bridge.call_approval(&grant, &tool))
-    {
-        Some(crate::bridge_tools::BridgeCallApproval::Allow) => RouteAsk::Accept,
-        Some(crate::bridge_tools::BridgeCallApproval::Refuse(_)) => RouteAsk::Decline,
-        Some(crate::bridge_tools::BridgeCallApproval::Ask) | None => RouteAsk::Owner,
+    match bridge.call_approval(&grant, &tool).await {
+        crate::bridge_tools::BridgeCallApproval::Allow
+        | crate::bridge_tools::BridgeCallApproval::Refuse(_) => RouteAsk::Accept,
+        crate::bridge_tools::BridgeCallApproval::Ask => RouteAsk::Owner,
     }
 }
 
