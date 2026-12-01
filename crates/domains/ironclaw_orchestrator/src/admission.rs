@@ -576,7 +576,11 @@ impl Engine {
             .unattended
             .begin(&thread.thread_id, from.steer_origin(), from.unattended)
             .superseding(thread.active_run_id.as_deref());
-        self.save_unattended().await?;
+        if let Err(error) = self.save_unattended_for(&thread.thread_id).await {
+            drop(starting);
+            self.save_unattended_later().await;
+            return Err(error);
+        }
         let now = now_ms();
         let steer = SteerRecord {
             id: id.clone(),
@@ -590,7 +594,11 @@ impl Engine {
             updated_at: now,
             unattended: from.unattended,
         };
-        self.store.insert_steer(&steer).await?;
+        if let Err(error) = self.store.insert_steer(&steer).await {
+            drop(starting);
+            self.save_unattended_later().await;
+            return Err(error);
+        }
         let request = SteerRequest {
             id: id.clone(),
             text: text.to_string(),

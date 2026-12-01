@@ -684,11 +684,16 @@ impl Engine {
             .map(|g| g.objective);
         let memory = memory.filter(|_| !maintenance);
         let asked = text.clone();
+        let effort = self.store.thread_effort(thread_id).await?;
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
         let starting = self.unattended.begin(thread_id, origin, unattended);
         // Stored too, so a backend restart cannot lose it once the turn runs.
-        self.save_unattended().await?;
+        if let Err(error) = self.save_unattended_for(thread_id).await {
+            drop(starting);
+            self.save_unattended_later().await;
+            return Err(error);
+        }
         let admission = runtime
             .start_turn(
                 &thread,
@@ -698,50 +703,56 @@ impl Engine {
                     origin,
                     model: thread.model.clone(),
                     goal,
-                    effort: self.store.thread_effort(thread_id).await?,
+                    effort,
                     profile,
                     files,
                     work_dir,
                 },
             )
-            .await?;
-        match admission {
-            TurnAdmission::Started { run_id } => {
+            .await;
+        let run_id = match admission {
+            Ok(TurnAdmission::Started { run_id }) => {
                 starting.started(run_id.as_deref());
                 self.save_unattended_later().await;
-                // The turn runs: a failed write here must not read as "not
-                // delivered" (the caller would send it again). The runtime's
-                // own start event marks it running too.
-                let at = now_ms();
-                if let Err(error) = self
-                    .mark_running(&thread, run_id.as_deref(), at, maintenance)
-                    .await
-                {
-                    // The thread stays busy (`AckLedger::holds_running`) until
-                    // this run ends or the runtime's start event saves it.
-                    tracing::warn!(%error, "turn started; running state not saved");
-                    self.acks.reserve_running(thread_id, run_id.clone());
-                }
-                if !maintenance && remember {
-                    self.turn_memory
-                        .started(thread_id, run_id.as_deref(), &asked, origin);
-                }
-                // Provenance for history search: this run's prompt is the
-                // engine's text, not the person's.
-                if origin.is_engine_scaffolding()
-                    && let Some(run) = run_id.as_deref()
-                    && let Err(error) = self
-                        .store
-                        .record_scaffolding_run(thread_id, run, origin)
-                        .await
-                {
-                    tracing::debug!(%error, "scaffolding run origin not recorded");
-                }
-                Ok(true)
+                run_id
             }
-            TurnAdmission::Steered { .. } => Ok(true),
-            TurnAdmission::Busy => Ok(false),
+            // Refused, Busy or folded into the running turn: the mark put
+            // back is stored now, so a crash never leaves the start's.
+            other => {
+                drop(starting);
+                self.save_unattended_later().await;
+                return Ok(matches!(other?, TurnAdmission::Steered { .. }));
+            }
+        };
+        // The turn runs: a failed write here must not read as "not
+        // delivered" (the caller would send it again). The runtime's
+        // own start event marks it running too.
+        let at = now_ms();
+        if let Err(error) = self
+            .mark_running(&thread, run_id.as_deref(), at, maintenance)
+            .await
+        {
+            // The thread stays busy (`AckLedger::holds_running`) until
+            // this run ends or the runtime's start event saves it.
+            tracing::warn!(%error, "turn started; running state not saved");
+            self.acks.reserve_running(thread_id, run_id.clone());
         }
+        if !maintenance && remember {
+            self.turn_memory
+                .started(thread_id, run_id.as_deref(), &asked, origin);
+        }
+        // Provenance for history search: this run's prompt is the
+        // engine's text, not the person's.
+        if origin.is_engine_scaffolding()
+            && let Some(run) = run_id.as_deref()
+            && let Err(error) = self
+                .store
+                .record_scaffolding_run(thread_id, run, origin)
+                .await
+        {
+            tracing::debug!(%error, "scaffolding run origin not recorded");
+        }
+        Ok(true)
     }
 
     /// [`crate::turn_memory::TurnMemoryHooks::recall`] for a thread that
