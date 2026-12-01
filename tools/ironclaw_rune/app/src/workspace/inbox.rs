@@ -73,6 +73,9 @@ pub struct Inbox {
     pub show_settled: bool,
     pub settled_limit: usize,
     pub snooze_menu: Option<RowId>,
+    /// The card under the pointer and the details card resting on it
+    /// shows (t3code's sidebar hover card, `view::details`).
+    pub(in crate::workspace) hover: view::details::Hover,
     /// T3's "Custom snooze" dialog (open while its `row` is set).
     pub(in crate::workspace) custom_snooze: custom_snooze::CustomSnooze,
     /// Rows marked unread from the context menu. Local to this app run:
@@ -160,6 +163,7 @@ impl Inbox {
             show_settled: false,
             settled_limit: SETTLED_PAGE,
             snooze_menu: None,
+            hover: Default::default(),
             custom_snooze: Default::default(),
             unread: BTreeSet::new(),
             settle_poll_until: 0,

@@ -172,7 +172,6 @@ impl Ctx {
                     let meta = RowMeta {
                         active: self.active.as_ref() == Some(id),
                         jump: *jump,
-                        show_computer: self.multi && !entry.focused,
                         now: self.now,
                     };
                     card(s, &self.tree, &entry, meta, k)

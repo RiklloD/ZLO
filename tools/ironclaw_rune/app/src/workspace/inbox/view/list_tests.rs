@@ -42,7 +42,8 @@ fn a_long_history_builds_only_the_rows_on_screen() {
         .filter(|e| {
             e.key
                 .as_deref()
-                .is_some_and(|k| k.contains(":t-long") || k.starts_with("slim-row-"))
+                // The cards themselves, not their keyed parts.
+                .is_some_and(|k| k.starts_with("row-this-mac:t-long") || k.starts_with("slim-row-"))
         })
         .count();
     assert!(built > 0, "rows show");

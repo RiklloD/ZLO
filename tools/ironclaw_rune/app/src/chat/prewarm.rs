@@ -74,6 +74,12 @@ impl Prewarm {
 /// `thread`'s row. Live-only: nothing on screen depends on it.
 pub fn hover(s: &mut State, thread: &str, inside: bool, tx: &mut Tx) {
     tx.live_only();
+    track(s, thread, inside, tx);
+}
+
+/// [`hover`] for a row whose own hover changes what it draws (the inbox
+/// card's pin and details): leaves the rebuild to the caller.
+pub fn track(s: &mut State, thread: &str, inside: bool, tx: &mut Tx) {
     let p = &mut s.prewarm;
     if inside {
         if p.hovered() != Some(thread) {
