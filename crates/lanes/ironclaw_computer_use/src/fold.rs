@@ -8,7 +8,9 @@
 //! directly nested rows that are identical apart from indentation and the
 //! `[N]` index keeps its outermost and innermost rows (the innermost keeps
 //! its `[N]`, so its element token still works), with one line saying how
-//! many were folded between them.
+//! many were folded between them. Only tree rows (lines that start, after
+//! their indentation, with `- [N] `) ever fold: JSON or an app's own text
+//! that merely looks nested is left as it is.
 //!
 //! Pure text; only for engines of the generic dialect (never Open Computer
 //! Use's results, whose indexes the host reads).
@@ -17,40 +19,33 @@
 /// folded).
 const MIN_CHAIN: usize = 3;
 
-/// One row: its indentation (leading spaces/tabs, in bytes) and what makes
-/// it the same as another row (the row without its indentation and its
-/// first `[N]` index).
+/// One line: its indentation (leading spaces/tabs, in bytes) and, for an
+/// accessibility tree row (`- [N] ...`), what makes it the same as another
+/// row: the row after its `- [N] ` prefix. Any other line (JSON, an app's own
+/// text) has no key and is never folded.
 struct Row<'a> {
     indent: usize,
-    key: String,
+    key: Option<&'a str>,
     line: &'a str,
 }
 
 fn row(line: &str) -> Row<'_> {
     let body = line.trim_start_matches([' ', '\t']);
-    let indent = line.len() - body.len();
     Row {
-        indent,
-        key: without_index(body),
+        indent: line.len() - body.len(),
+        key: tree_row_key(body),
         line,
     }
 }
 
-/// `body` with its first `[digits]` removed (`- [12] AXButton` →
-/// `- [] AXButton`).
-fn without_index(body: &str) -> String {
-    let mut search = 0;
-    while let Some(open) = body[search..].find('[').map(|at| search + at) {
-        let rest = &body[open + 1..];
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 && rest.as_bytes().get(digits) == Some(&b']') {
-            // `open` is a `[` and `digits + 1` ends at a `]`, both ASCII.
-            let (head, tail) = (&body[..open + 1], &rest[digits + 1..]); // safety: ASCII char boundaries
-            return format!("{head}[]{tail}");
-        }
-        search = open + 1;
-    }
-    body.to_string()
+/// What follows `- [digits] ` when `body` starts with exactly that (a tree
+/// row as generic engines print it); `None` for anything else.
+fn tree_row_key(body: &str) -> Option<&str> {
+    let rest = body.strip_prefix("- [")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    // `digits` ASCII digits, then `] `: both ASCII, so char boundaries.
+    let key = rest.get(digits..)?.strip_prefix("] ")?;
+    (digits > 0 && !key.trim().is_empty()).then_some(key)
 }
 
 /// `text` with every chain of identical, directly nested rows folded. Text
@@ -98,7 +93,7 @@ pub(crate) fn fold_nested_rows(text: &str) -> String {
 /// outermost) is not folded, so no row is ever shown under the wrong parent.
 fn chain_end(rows: &[Row<'_>], start: usize) -> usize {
     let first = &rows[start];
-    if first.key.trim().is_empty() {
+    if first.key.is_none() {
         return start + 1;
     }
     let mut end = start + 1;
@@ -123,6 +118,20 @@ fn chain_end(rows: &[Row<'_>], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::fold_nested_rows;
+
+    /// Only `- [N] ` tree rows fold: indented JSON (nested arrays whose
+    /// lines look alike) and an app's own text never do.
+    #[test]
+    fn json_and_app_text_with_nested_brackets_are_never_folded() {
+        let json = "{\n  \"a\": [\n    [1] [x],\n      [2] [x],\n        [3] [x],\n          [4] [x]\n  ]\n}";
+        assert_eq!(fold_nested_rows(json), json);
+        let near = "- [1]x AXGroup\n  - [2]x AXGroup\n    - [3]x AXGroup\n      - [4]x AXGroup";
+        assert_eq!(fold_nested_rows(near), near, "no space after the index");
+        let unnumbered = "- [] AXGroup\n  - [] AXGroup\n    - [] AXGroup";
+        assert_eq!(fold_nested_rows(unnumbered), unnumbered);
+        let quoted = "* [1] AXGroup\n  * [2] AXGroup\n    * [3] AXGroup";
+        assert_eq!(fold_nested_rows(quoted), quoted, "not a `- ` row");
+    }
 
     const SEARCH: &str = "AXTextField = \"Search\" (Search) [id=Search Bar actions=[confirm]]";
 
