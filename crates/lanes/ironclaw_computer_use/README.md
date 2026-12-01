@@ -61,8 +61,10 @@ the backend runs. No UI.
   restart), lifted by a person's started turn, and no longer counted once the
   run ends (`finished`). Admission also keeps an unattended sender's steer
   out of a turn that is not itself unattended (`steers_into_attended`).
-  Marks are stored in `orch_unattended` (`Engine::save_unattended`) and
-  restored at `Engine::open`; transfers and peer calls carry them
+  Marks are stored in `orch_unattended` (`Engine::save_unattended`; only
+  the starting thread's own write can fail a start, other owed writes are
+  retried on the tick) and restored at `Engine::open` (a row that does not
+  read counts every run of its thread until a person's turn lifts it); transfers and peer calls carry them
   (`TransferRecord::unattended`, `PeerToolRequest::unattended`).
 
 ## Follow-ups
@@ -107,7 +109,9 @@ the backend runs. No UI.
   `orch_remote_tasks.unattended` and the `orch_unattended` table (the columns are added in place, `NOT NULL
   DEFAULT 0`, and nothing drops them): rolled back, they drain those rows as
   attended turns, which then offer computer use. Clear or hold such queues
-  before rolling back.
+  before rolling back. When rolling forward again after a rollback, clear
+  `orch_unattended` (`DELETE FROM orch_unattended`) first: the old binary
+  never wrote it, so its rows may have gone stale while it ran.
 - **Rune: Read only before the first call.** The card (and its Read only
   toggle) appears only once the thread has a computer-use session with a
   window; a thread cannot be set read-only before its first call. Offering
