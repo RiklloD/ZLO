@@ -391,8 +391,11 @@ impl Engine {
                             .await
                     }
                     "clear" => self.queue_clear(&thread_id).await,
-                    "hold" => self.queue_hold(&thread_id, true).await,
-                    "release" => self.queue_hold(&thread_id, false).await,
+                    "hold" | "release" => {
+                        let held = a.action == "hold";
+                        self.queue_hold_by(&thread_id, held, self.caller_unattended(ctx))
+                            .await
+                    }
                     "edit" => {
                         let text = a.text.as_deref().unwrap_or("");
                         self.queue_edit_by_agent(&thread_id, &item()?, text).await

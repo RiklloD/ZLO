@@ -836,12 +836,11 @@ mod tests {
         }
     }
 
-    /// An unattended run's restart of another thread's turn: the runtime
-    /// names the restarted run later, from its own task, so the cancelled
-    /// run's id (still the thread's active run when the restart returns) is
-    /// never what gets marked. Until the report every run of the thread
-    /// counts; after it only the new one. A refused restart leaves the
-    /// thread's mark alone.
+    /// An unattended run's restart of another thread's turn: refused into
+    /// a person's turn (nothing reaches the runtime, the mark stays). Into an
+    /// unattended turn the runtime names the restarted run later, so the
+    /// cancelled run's id is never what gets marked: until the report every
+    /// run of the thread counts; after it only the new one.
     #[tokio::test]
     async fn an_unattended_restart_marks_the_restarted_turn() {
         use crate::model::SendMode;
@@ -861,14 +860,11 @@ mod tests {
             .set_turn_running(&t, Some("r0"), crate::model::now_ms())
             .await
             .unwrap();
-        h.rt.script_steers(&[SteerOutcome::Rejected]);
-        h.engine
-            .send(&fire_ctx(), &t, "again", SendMode::Restart)
-            .await
-            .unwrap();
-        assert!(!runs.run_unattended(&t, None), "nothing restarted");
-
         h.rt.script_steers(&[SteerOutcome::Restarted]);
+        let refused = h.engine.send(&fire_ctx(), &t, "again", SendMode::Restart).await;
+        assert_eq!(refused.unwrap_err().code(), "restart_refused");
+        assert!(h.rt.steered_on(&t).is_empty() && !runs.run_unattended(&t, None));
+        runs.begin(&t, TurnOrigin::Schedule, false).started(Some("r0"));
         h.engine
             .send(&fire_ctx(), &t, "again", SendMode::Restart)
             .await

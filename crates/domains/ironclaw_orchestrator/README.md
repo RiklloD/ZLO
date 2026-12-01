@@ -42,14 +42,21 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   away. Unattended input (an unattended run's message, a schedule's
   queued fire) joins a running turn only when that turn is unattended with
   exactly the sender's declared computer-use reads
-  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn. An
-  unattended caller's `t3_queue promote how=restart` is refused
-  (`restart_refused`) unless both it and the item may join the running
-  turn; the person's own restart is not checked. A
+  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn. A
+  run nobody started by hand never takes a person's turn or hold from
+  them, each refusal model-visible: its restart (`t3_thread send
+  mode=restart`, `t3_queue promote how=restart`; checked in
+  `attempt_steer`) is refused (`restart_refused`) unless both it and the
+  words may join the running turn; its `t3_task cancel` is refused
+  (`cancel_refused`) while the person runs a turn in the child thread; its
+  `t3_queue release` of a hold the person put (a hold, a Stop) or a quit
+  left (`Interrupted`) is refused (`release_refused`), and its own hold
+  never replaces one already there. The person's own actions are not
+  checked. A
   person's "send now" of a fire puts it at the head of the queue, and it
   starts once that turn ends even past a hold the person put on the queue
-  (`orch_queue.send_next`; every other item stays held, a Stop takes it
-  back). A fire
+  (`orch_queue.send_next`; every other item stays held; a Stop, or the
+  person's hold after it, takes it back). A fire
   sent now on an idle thread starts as its own unattended turn with its
   reads (`deliver_queued`), and its steer row keeps them
   (`orch_steers.declared_reads`). Delegated results and context handoffs steer a busy parent only

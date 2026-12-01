@@ -1154,12 +1154,19 @@ impl Engine {
             }
         }
         // A fire the person sent next waits in the held queue like the rest.
-        self.store
-            .exec(
-                "UPDATE orch_queue SET send_next = 0 WHERE thread_id = ?1 AND send_next = 1",
-                vec![s(thread.as_str())],
-            )
-            .await?;
+        self.store.clear_send_next(thread).await
+    }
+}
+
+impl Store {
+    /// Take back every "send next" mark of `thread`'s queue: its fire waits
+    /// in the held queue like the rest (a Stop, the person's hold).
+    pub(crate) async fn clear_send_next(&self, thread: &ThreadId) -> Result<()> {
+        self.exec(
+            "UPDATE orch_queue SET send_next = 0 WHERE thread_id = ?1 AND send_next = 1",
+            vec![s(thread.as_str())],
+        )
+        .await?;
         Ok(())
     }
 }

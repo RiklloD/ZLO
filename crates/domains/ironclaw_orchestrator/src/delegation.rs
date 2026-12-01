@@ -962,6 +962,25 @@ impl Engine {
 
     pub async fn cancel_task(&self, ctx: &CallContext, id: &TaskId, reason: &str) -> Result<Value> {
         let task = self.visible_task(id, &ctx.thread_id).await?;
+        // A run nobody started by hand never cuts a person's turn: one the
+        // person runs in the child thread (they typed into it).
+        if self.caller_unattended(ctx)
+            && let Some(child) = &task.child_thread
+            && let Some(running) = self
+                .store
+                .thread(child)
+                .await?
+                .filter(ThreadRecord::is_running)
+            && !self
+                .unattended
+                .run_unattended(child, running.active_run_id.as_deref())
+        {
+            return Err(OrchestratorError::request(
+                "cancel_refused",
+                "A person is running a turn in this task's thread; a run nobody started by \
+                 hand can't cancel it. Wait for the task instead.",
+            ));
+        }
         {
             let _guard = self.dispatch.lock().await;
             self.mark_cancel(&task, reason).await?;

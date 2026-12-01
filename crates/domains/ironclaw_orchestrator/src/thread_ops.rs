@@ -197,12 +197,47 @@ impl Engine {
     }
 
     /// Releasing an `Interrupted` hold is the Continue action: the cut turn
-    /// resumes first, then the queue drains behind it.
+    /// resumes first, then the queue drains behind it. The person's hold
+    /// also takes back a fire they sent next (`send_next`), as a Stop does.
     pub async fn queue_hold(&self, thread: &ThreadId, held: bool) -> Result<Value> {
-        let was_interrupted = self.store.hold(thread).await? == Some(HoldReason::Interrupted);
+        self.queue_hold_by(thread, held, false).await
+    }
+
+    /// [`Self::queue_hold`] asked by a model call (`t3_queue hold` /
+    /// `release`). An unattended caller never lifts a hold a person put (a
+    /// hold, a Stop) or a quit left (`Interrupted`, whose release would
+    /// resume the cut turn), and its own hold never replaces one already
+    /// there.
+    pub(crate) async fn queue_hold_by(
+        &self,
+        thread: &ThreadId,
+        held: bool,
+        unattended: bool,
+    ) -> Result<Value> {
+        let current = self.store.hold(thread).await?;
+        if unattended && current.is_some() {
+            let persons = matches!(
+                current,
+                Some(HoldReason::User | HoldReason::Stopped | HoldReason::Interrupted)
+            );
+            if !held && persons {
+                return Err(OrchestratorError::request(
+                    "release_refused",
+                    "A person (or a quit) holds this queue; a run nobody started by hand can't \
+                     release it. It stays held until the person releases it.",
+                ));
+            }
+            if held {
+                return self.queue_list(thread).await.map(json_ok);
+            }
+        }
+        let was_interrupted = current == Some(HoldReason::Interrupted);
         self.store
             .set_hold(thread, held.then_some(HoldReason::User))
             .await?;
+        if held && !unattended {
+            self.store.clear_send_next(thread).await?;
+        }
         if !held && was_interrupted {
             self.deliver(thread, continue_prompt(), TurnOrigin::AutoContinue, true)
                 .await?;

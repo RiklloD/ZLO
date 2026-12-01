@@ -640,11 +640,12 @@ async fn an_unattended_caller_never_restarts_a_turn_it_may_not_join() {
 
 /// "Send now" of a fire into a person's turn on a held queue: the person
 /// asked for it, so it runs as its own turn, with its reads, once that turn
-/// ends; every other item stays held. A Stop after it takes that back.
+/// ends; every other item stays held. A Stop after it, or the person's
+/// hold, takes that back.
 #[tokio::test]
 async fn a_fire_sent_next_runs_past_a_hold_until_a_stop() {
     let h = harness().await;
-    for (name, stop) in [("reads-a", false), ("reads-b", true)] {
+    for (name, after) in [("reads-a", ""), ("reads-b", "stop"), ("reads-c", "hold")] {
         let a = tid(name);
         h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
         h.engine
@@ -665,15 +666,18 @@ async fn a_fire_sent_next_runs_past_a_hold_until_a_stop() {
             .await
             .unwrap();
         assert_eq!(sent["delivery"], "next_turn", "{sent}");
-        if stop {
-            h.engine.on_user_stop(&a).await.unwrap();
+        match after {
+            "stop" => drop(h.engine.on_user_stop(&a).await.unwrap()),
+            "hold" => drop(h.engine.queue_hold(&a, true).await.unwrap()),
+            _ => {}
         }
+        let stop = !after.is_empty();
         finish(&h.engine, &a, TurnOutcome::completed(None)).await;
         *h.rt.next_run.lock().unwrap() = Some(format!("fire-{name}"));
         h.engine.tick().await;
         let queue = h.engine.store().queue(&a, false).await.unwrap();
         if stop {
-            assert!(h.rt.starts_on(&a).is_empty(), "a Stop takes it back");
+            assert!(h.rt.starts_on(&a).is_empty(), "{after} takes it back");
             assert_eq!(queue.len(), 2, "{queue:?}");
             continue;
         }

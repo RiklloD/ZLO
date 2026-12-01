@@ -2018,6 +2018,7 @@ async fn an_effort_pick_rides_the_route_and_a_switch_keeps_only_its_own() {
 mod schedule_desktop;
 mod schedule_reads;
 mod subagent_anchor;
+mod unattended_hands_off;
 #[tokio::test]
 async fn cli_context_reports_sum_to_the_provider_count_and_reuse_the_turns_estimate() {
     use crate::telemetry::TurnTelemetry;

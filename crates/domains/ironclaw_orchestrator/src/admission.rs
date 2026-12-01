@@ -63,6 +63,23 @@ pub(crate) struct Sender {
     pub(crate) declared_reads: crate::unattended::DeclaredReads,
 }
 
+/// How a steer is asked: join the running turn or restart it, and who
+/// asks (`Engine::attempt_steer` checks an unattended restart against it).
+#[derive(Clone, Copy)]
+struct SteerAsk<'a> {
+    how: SteerHow,
+    by: &'a Sender,
+}
+
+impl<'a> SteerAsk<'a> {
+    fn steer(by: &'a Sender) -> Self {
+        Self {
+            how: SteerHow::Steer,
+            by,
+        }
+    }
+}
+
 impl Sender {
     pub(crate) fn of(author: Author) -> Self {
         Self::unattended(author, false)
@@ -370,7 +387,7 @@ impl Engine {
             SteerHow::Steer
         };
         let attempt = self
-            .attempt_steer(&current, &delivery, &claim, text, from, how)
+            .attempt_steer(&current, &delivery, &claim, text, from, SteerAsk { how, by: from })
             .await;
         match attempt.as_ref().map(|a| a.outcome) {
             Ok(SteerOutcome::Steered) => Ok(Admitted::Turn(UserTurn::Steered {
@@ -406,6 +423,13 @@ impl Engine {
                 self.wait_turn_end(thread_id).await?;
                 self.after_turn_end(thread_id, &delivery, &claim, text, from, steerable)
                     .await
+            }
+            Err(OrchestratorError::Request {
+                code: "restart_refused",
+                ..
+            }) => {
+                self.settle_refusal(&delivery, &claim).await?;
+                attempt.map(|_| Admitted::Refused)
             }
             other => {
                 if let Err(error) = other {
@@ -561,7 +585,12 @@ impl Engine {
     /// answers). A steered delivery is settled here; every other outcome
     /// leaves the claim to the caller. A steer never kills the turn: on a
     /// runtime without in-turn steering, or into a run a Stop reached, it
-    /// is `Rejected` without a call.
+    /// is `Rejected` without a call. A restart cancels the running turn:
+    /// asked (`by`) by an unattended caller it is refused (`restart_refused`,
+    /// no call) when the caller or the words (`from`) may not join that turn
+    /// (`Self::keeps_out_of_turn`): nobody unattended cancels a person's
+    /// turn, nor puts a fire's reads in its place. The person's own restart
+    /// is not checked.
     async fn attempt_steer(
         &self,
         thread: &ThreadRecord,
@@ -569,8 +598,20 @@ impl Engine {
         claim: &str,
         text: &str,
         from: &Sender,
-        how: SteerHow,
+        ask: SteerAsk<'_>,
     ) -> Result<SteerAttempt> {
+        let SteerAsk { how, by } = ask;
+        if how == SteerHow::Restart
+            && by.unattended
+            && (self.keeps_out_of_turn(thread, by) || self.keeps_out_of_turn(thread, from))
+        {
+            return Err(OrchestratorError::request(
+                "restart_refused",
+                "A run nobody started by hand can't restart this turn (a person's, or one \
+                 reading the screen otherwise). Send it with mode='queue' (or leave it queued) \
+                 to run it as its own turn after this one.",
+            ));
+        }
         let runtime = self.runtime(&thread.runtime_id)?;
         let id = SteerId::generate();
         let refused = (how == SteerHow::Steer
@@ -886,19 +927,6 @@ impl Engine {
                 "The thread is compacting its context; the message stays queued and runs after it.",
             ));
         }
-        // A restart cancels the running turn: unattended, nobody may cancel
-        // a turn they could not join, nor put a fire's reads in its place.
-        if how == SteerHow::Restart
-            && by.unattended
-            && (self.keeps_out_of_turn(&current, by)
-                || self.keeps_out_of_turn(&current, &Sender::of_item(&item)))
-        {
-            return Err(OrchestratorError::request(
-                "restart_refused",
-                "A run nobody started by hand can't restart this turn (a person's, or one \
-                 reading the screen otherwise); the message stays queued and runs as its own turn.",
-            ));
-        }
         let claim = new_claim();
         let Some(claimed) = self.store.queue_claim_item(id, &claim).await? else {
             return Err(OrchestratorError::request(
@@ -913,7 +941,7 @@ impl Engine {
                 &claim,
                 claimed.delivery_text(),
                 &Sender::of_item(&claimed),
-                how,
+                SteerAsk { how, by },
             )
             .await;
         let outcome = match &attempt {
@@ -1026,7 +1054,7 @@ impl Engine {
                     &claim,
                     claimed.delivery_text(),
                     &Sender::of_item(&claimed),
-                    SteerHow::Steer,
+                    SteerAsk::steer(&Sender::of_item(&claimed)),
                 )
                 .await;
             match attempt.as_ref().map(|a| a.outcome) {
@@ -1194,7 +1222,7 @@ impl Engine {
             )
             .await?;
         let attempt = self
-            .attempt_steer(&thread, &delivery, &claim, text, &from, SteerHow::Steer)
+            .attempt_steer(&thread, &delivery, &claim, text, &from, SteerAsk::steer(&from))
             .await;
         match attempt.as_ref().map(|a| a.outcome) {
             Ok(SteerOutcome::Steered) => return Ok(true),
