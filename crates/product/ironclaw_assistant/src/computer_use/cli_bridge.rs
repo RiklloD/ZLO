@@ -773,7 +773,11 @@ mod tests {
         let approval = |run: &str, name: &str| tools.call_approval(&grant(run), name);
         let read = "computer_use_get_app_state";
         let click = "computer_use_click";
-        assert_eq!(approval("r1", read), BridgeCallApproval::Ask, "never listed");
+        assert_eq!(
+            approval("r1", read),
+            BridgeCallApproval::Ask,
+            "never listed"
+        );
         assert!(!tools.tools_for(&grant("r1"), Some(&record)).is_empty());
         assert_eq!(approval("r1", read), BridgeCallApproval::Allow);
         assert_eq!(approval("r1", click), BridgeCallApproval::Ask);
@@ -802,9 +806,17 @@ mod tests {
         assert_eq!(warmed, [owner], "the next run warms the owner's engine");
 
         // Another user's thread with the same id is not that session.
-        assert!(!tools.tools_for(&grant("r3"), Some(&record_of("v"))).is_empty());
+        assert!(
+            !tools
+                .tools_for(&grant("r3"), Some(&record_of("v")))
+                .is_empty()
+        );
         assert!(!tools.tools_for(&grant("r4"), None).is_empty());
-        assert_eq!(sessions.warmed.lock().unwrap().len(), 1, "never by id alone");
+        assert_eq!(
+            sessions.warmed.lock().unwrap().len(),
+            1,
+            "never by id alone"
+        );
 
         // Another build attached: run r1 is bound to the old one, so its
         // reads ask again (the lane would refuse them anyway).

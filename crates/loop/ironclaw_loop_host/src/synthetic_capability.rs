@@ -961,15 +961,14 @@ mod tests {
         assert!(mutating.admitted_by(&attended));
         assert!(!mutating.admitted_by(&unattended));
         // A private read: attended always; unattended only when named.
-        let private = capability(SyntheticCapabilityEffect::PrivateRead(SyntheticApproval::new(
-            "test read requires approval",
-            "test",
-        )));
+        let private = capability(SyntheticCapabilityEffect::PrivateRead(
+            SyntheticApproval::new("test read requires approval", "test"),
+        ));
         let id = CapabilityId::new(TEST_CAPABILITY_ID).expect("id");
         let named = CapabilitySurfacePolicy::allow_only([id.clone()]).without_approval_gated();
-        let others = CapabilitySurfacePolicy::allow_only([CapabilityId::new("test.other")
-            .expect("id")])
-        .without_approval_gated();
+        let others =
+            CapabilitySurfacePolicy::allow_only([CapabilityId::new("test.other").expect("id")])
+                .without_approval_gated();
         assert!(private.admitted_by(&attended));
         assert!(!private.admitted_by(&unattended), "not named: not offered");
         assert!(private.admitted_by(&named));

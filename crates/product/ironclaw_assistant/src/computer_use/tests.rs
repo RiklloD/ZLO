@@ -131,7 +131,11 @@ fn acting_tools_ask_ignoring_global_auto_approve_and_reading_tools_do_not() {
     };
     assert!(!read.lasts_for_task());
     assert!(!read.honors_global_auto_approve());
-    assert_ne!(format!("{read:?}"), format!("{approval:?}"), "its own gate text");
+    assert_ne!(
+        format!("{read:?}"),
+        format!("{approval:?}"),
+        "its own gate text"
+    );
 }
 
 /// Approvals and permissions belong to one engine: the capability id names

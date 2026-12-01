@@ -257,11 +257,12 @@ async fn unattended_runs_get_computer_use_reads_only_when_declared() {
     let undeclared = CapabilitySurfacePolicy::allow_all().without_approval_gated();
     assert_eq!(offered(&undeclared), [false, false], "none by default");
 
-    let other_tools = CapabilitySurfacePolicy::allow_only([id("builtin.read_file")])
-        .without_approval_gated();
+    let other_tools =
+        CapabilitySurfacePolicy::allow_only([id("builtin.read_file")]).without_approval_gated();
     assert_eq!(offered(&other_tools), [false, false]);
 
-    let declared = CapabilitySurfacePolicy::allow_only([id(READ), id(ACT)]).without_approval_gated();
+    let declared =
+        CapabilitySurfacePolicy::allow_only([id(READ), id(ACT)]).without_approval_gated();
     assert_eq!(
         offered(&declared),
         [true, false],

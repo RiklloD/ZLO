@@ -118,17 +118,19 @@ pub(crate) fn capability_id(tool: &ComputerUseToolSpec) -> String {
 fn effect(tool: &ComputerUseToolSpec) -> SyntheticCapabilityEffect {
     match tool.effect {
         ComputerUseToolEffect::Read => {
-            SyntheticCapabilityEffect::PrivateRead(SyntheticApproval::new(
-                READ_APPROVAL_SUMMARY,
-                format!(
-                    "Let the agent read this Mac's screen with {}: it may see any \
+            SyntheticCapabilityEffect::PrivateRead(
+                SyntheticApproval::new(
+                    READ_APPROVAL_SUMMARY,
+                    format!(
+                        "Let the agent read this Mac's screen with {}: it may see any \
                      app's window. You set this tool to ask each time.",
-                    tool.name
-                ),
+                        tool.name
+                    ),
+                )
+                // Asked only on the person's own "ask each time", which a Full
+                // access merely inherited from the global switch must not undo.
+                .ignoring_global_auto_approve(),
             )
-            // Asked only on the person's own "ask each time", which a Full
-            // access merely inherited from the global switch must not undo.
-            .ignoring_global_auto_approve())
         }
         ComputerUseToolEffect::Act => SyntheticCapabilityEffect::Mutating(
             SyntheticApproval::new(
@@ -228,9 +230,10 @@ impl SyntheticCapabilityHandler for ToolHandler {
         let scope = invocation
             .run_context
             .acting_resource_scope(&self.fallback_user_id);
-        let Some(refusal) = ComputerUseSession::from_scope(&scope)
-            .and_then(|session| self.sessions.refusal_before_approval(&session, &self.tool.name))
-        else {
+        let Some(refusal) = ComputerUseSession::from_scope(&scope).and_then(|session| {
+            self.sessions
+                .refusal_before_approval(&session, &self.tool.name)
+        }) else {
             return Ok(None);
         };
         complete(invocation, refusal, &self.tool.name, |_| {})
