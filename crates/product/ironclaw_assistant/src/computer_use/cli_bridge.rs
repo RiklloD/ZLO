@@ -15,6 +15,14 @@
 //! read-only is refused at once, nobody asked
 //! ([`BridgeToolProvider::call_approval`]); the CLI only ever names the tool.
 //!
+//! A run nobody started by hand — an orchestrator schedule's turn, or a
+//! subagent such a turn delegated (the engine's
+//! [`UnattendedRuns`](ironclaw_orchestrator::unattended::UnattendedRuns)) —
+//! gets no computer use at all: no tools listed, and any call refused at
+//! once, reads included. A schedule cannot declare the tools it needs, so
+//! there is nothing to admit a read from (the in-app rule admits only
+//! declared reads).
+//!
 //! A thread that used computer use before (the same owner's session: tenant,
 //! user, thread) gets its engine started when a new run of it lists tools,
 //! so its first call does not wait for it.
@@ -29,23 +37,34 @@ use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvide
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_orchestrator::model::ThreadRecord;
+use ironclaw_orchestrator::unattended::UnattendedRuns;
 use ironclaw_product_contracts::computer_use::{
     COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseEngineBinding,
     ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
 };
 use serde_json::{Value, json};
 
-/// Offer this host's computer-use tools to CLI runs on `bridge`'s MCP route.
+/// Offer this host's computer-use tools to CLI runs on `bridge`'s MCP route,
+/// except to the runs `unattended` (the orchestrator's) says nobody started
+/// by hand.
 pub fn register_computer_use_bridge_tools<S: ComputerUseSessions + 'static>(
     bridge: &CliBridge,
     sessions: Arc<S>,
+    unattended: Option<Arc<UnattendedRuns>>,
 ) {
-    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools { sessions }));
+    bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools {
+        sessions,
+        unattended,
+    }));
 }
 
 struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
+    unattended: Option<Arc<UnattendedRuns>>,
 }
+
+/// The answer to a computer-use call from a run nobody started by hand.
+const UNATTENDED_REFUSAL: &str = "{\"ok\":false,\"code\":\"unattended\",\"error\":\"Computer use is off in a scheduled turn: nobody started it, so nobody is watching this computer's screen. Do the task without computer use, or say in your answer what needs the screen.\"}";
 
 /// CLI sessions remembered at most. A binding is never dropped while its
 /// session's token can still be live; a new session finding the store full
@@ -106,6 +125,13 @@ fn remember_use(session: &ComputerUseSession) {
 }
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
+    /// Whether the CLI session's run was started with nobody present.
+    fn unattended(&self, grant: &SessionGrant) -> bool {
+        self.unattended
+            .as_ref()
+            .is_some_and(|runs| runs.run_unattended(&grant.thread_id, Some(&grant.run_id)))
+    }
+
     /// The engine's tool name behind an MCP name, when it is one of ours.
     fn engine_tool(&self, name: &str) -> Option<String> {
         let tool = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX)?;
@@ -172,6 +198,9 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// One snapshot of the engine's catalog: its tools are what this CLI
     /// session is shown, and its engine build what the session is bound to.
     fn tools_for(&self, grant: &SessionGrant, thread: Option<&ThreadRecord>) -> Vec<Value> {
+        if self.unattended(grant) {
+            return Vec::new();
+        }
         let owner = thread.and_then(|thread| ComputerUseSession::from_scope(&thread_scope(thread)));
         // The catalog is read and the session's binding decided under one
         // lock, so two listings racing an engine switch can never show one
@@ -229,10 +258,14 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
     /// besides the tool's name: a read-only tool runs without asking; an
     /// acting one the lane would refuse now (its owner set the thread to
     /// read-only) is refused with the lane's own answer; anything else asks.
+    /// In a run nobody started by hand every call is refused at once.
     fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
         let Some(tool) = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX) else {
             return BridgeCallApproval::Ask;
         };
+        if self.unattended(grant) {
+            return BridgeCallApproval::Refuse(UNATTENDED_REFUSAL.to_string());
+        }
         let Some((Some(bound), _, owner)) = listed_engines().get(grant).cloned() else {
             return BridgeCallApproval::Ask;
         };
@@ -282,6 +315,11 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
+        // Refused here too: a CLI whose gate this provider cannot answer
+        // (Antigravity asks the owner) must still never reach the engine.
+        if self.unattended(grant) {
+            return text_result(UNATTENDED_REFUSAL.to_string(), true);
+        }
         // The engine build this CLI session was shown (and approved the
         // call for). A call with no engine on record (never listed, or
         // listed while none was attached) is refused: it cannot be tied to
@@ -496,7 +534,7 @@ mod tests {
             ..RecordingSessions::default()
         });
         let bridge = CliBridge::new(Duration::from_secs(10));
-        register_computer_use_bridge_tools(&bridge, Arc::clone(&sessions));
+        register_computer_use_bridge_tools(&bridge, Arc::clone(&sessions), None);
         let token = bridge.mint_token(
             SessionGrant {
                 thread_id: thread.clone(),
@@ -751,6 +789,7 @@ mod tests {
         });
         let tools = ComputerUseBridgeTools {
             sessions: Arc::clone(&sessions),
+            unattended: None,
         };
         let thread_id = ThreadId::new("cli-cu-reads").unwrap();
         let grant = |run: &str| SessionGrant {
@@ -824,5 +863,185 @@ mod tests {
             tool.generation = Some("g2".into());
         }
         assert_eq!(approval("r1", read), BridgeCallApproval::Ask);
+    }
+
+    /// A CLI runtime stand-in that starts each turn as the next pinned run.
+    struct ScheduledCli;
+
+    #[async_trait]
+    impl ironclaw_orchestrator::runtime::TurnRuntime for ScheduledCli {
+        fn id(&self) -> RuntimeId {
+            RuntimeId::new("scheduled-cli").unwrap()
+        }
+        fn capabilities(&self) -> ironclaw_orchestrator::runtime::RuntimeCapabilities {
+            ironclaw_orchestrator::runtime::RuntimeCapabilities::default()
+        }
+        async fn create_thread(
+            &self,
+            _request: ironclaw_orchestrator::runtime::CreateThread,
+        ) -> Result<
+            ironclaw_orchestrator::runtime::CreatedThread,
+            ironclaw_orchestrator::runtime::RuntimeError,
+        > {
+            Err(ironclaw_orchestrator::runtime::RuntimeError::Unavailable(
+                "unused".into(),
+            ))
+        }
+        async fn start_turn(
+            &self,
+            _thread: &ThreadRecord,
+            _input: ironclaw_orchestrator::runtime::TurnInput,
+        ) -> Result<
+            ironclaw_orchestrator::runtime::TurnAdmission,
+            ironclaw_orchestrator::runtime::RuntimeError,
+        > {
+            Ok(ironclaw_orchestrator::runtime::TurnAdmission::Started {
+                run_id: Some("scheduled-run".into()),
+            })
+        }
+        async fn steer(
+            &self,
+            _thread: &ThreadRecord,
+            _text: &str,
+            _how: ironclaw_orchestrator::runtime::SteerHow,
+        ) -> Result<
+            ironclaw_orchestrator::runtime::SteerOutcome,
+            ironclaw_orchestrator::runtime::RuntimeError,
+        > {
+            Ok(ironclaw_orchestrator::runtime::SteerOutcome::Steered)
+        }
+        async fn cancel(
+            &self,
+            _thread: &ThreadRecord,
+            _reason: &str,
+        ) -> Result<(), ironclaw_orchestrator::runtime::RuntimeError> {
+            Ok(())
+        }
+        async fn history(
+            &self,
+            _thread: &ThreadRecord,
+            _limit: usize,
+        ) -> Result<
+            Vec<ironclaw_orchestrator::runtime::HistoryMessage>,
+            ironclaw_orchestrator::runtime::RuntimeError,
+        > {
+            Ok(Vec::new())
+        }
+    }
+
+    /// An orchestrator schedule's prompt drains from the queue as a CLI
+    /// turn: on the bridge that run is listed no computer use, and every
+    /// call of it, a read included, is refused at once without reaching the
+    /// engine. Another run of the same thread keeps it.
+    #[tokio::test]
+    async fn a_scheduled_cli_run_gets_no_computer_use_over_the_bridge() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            libsql::Builder::new_local(dir.path().join("o.db"))
+                .build()
+                .await
+                .unwrap(),
+        );
+        let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+        let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+        engine.register_runtime(Arc::new(ScheduledCli));
+        let thread = ThreadId::new("cli-cu-scheduled").unwrap();
+        engine
+            .store()
+            .ensure_thread(&ThreadRecord::new(
+                thread.clone(),
+                ThreadScope {
+                    tenant_id: TenantId::new("t").unwrap(),
+                    user_id: UserId::new("u").unwrap(),
+                    agent_id: None,
+                    project_id: None,
+                },
+                RuntimeId::new("scheduled-cli").unwrap(),
+            ))
+            .await
+            .unwrap();
+        engine
+            .store()
+            .queue_add(
+                &thread,
+                "[Scheduled: Mail]\n\nread my mail",
+                ironclaw_orchestrator::model::Author::Schedule,
+            )
+            .await
+            .unwrap();
+        engine.tick().await;
+
+        let sessions = Arc::new(RecordingSessions {
+            tools: Mutex::new(vec![spec("get_app_state"), spec("click")]),
+            ..RecordingSessions::default()
+        });
+        let bridge = CliBridge::new(Duration::from_secs(10));
+        register_computer_use_bridge_tools(
+            &bridge,
+            Arc::clone(&sessions),
+            Some(engine.unattended_runs()),
+        );
+        let grant = |run: &str| SessionGrant {
+            thread_id: thread.clone(),
+            run_id: run.into(),
+        };
+        let token = bridge.mint_token(grant("scheduled-run"), Duration::from_secs(60));
+        let auth = format!("Bearer {token}");
+        let send = |body: Value| {
+            let (bridge, engine, auth) = (Arc::clone(&bridge), Arc::clone(&engine), auth.clone());
+            async move {
+                serve_mcp(
+                    &bridge,
+                    &engine,
+                    true,
+                    Some(&auth),
+                    body.to_string().as_bytes(),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+            }
+        };
+
+        let list = send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+            "a scheduled run is listed no computer use: {names:?}"
+        );
+        let read = send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Mail"}}}))
+        .await;
+        assert_eq!(read["result"]["isError"], true, "{read}");
+        assert!(read.to_string().contains("unattended"), "{read}");
+        assert!(sessions.calls.lock().unwrap().is_empty(), "never reached");
+
+        // The CLI's own gate (Claude's PreToolUse, Codex's elicitation) asks
+        // the provider first: refused at once, a read included.
+        let provider = ComputerUseBridgeTools {
+            sessions: Arc::clone(&sessions),
+            unattended: Some(engine.unattended_runs()),
+        };
+        for name in ["computer_use_get_app_state", "computer_use_click"] {
+            match provider.call_approval(&grant("scheduled-run"), name) {
+                BridgeCallApproval::Refuse(reason) => {
+                    assert!(reason.contains("unattended"), "{reason}")
+                }
+                other => panic!("{name}: refused at once, got {other:?}"),
+            }
+        }
+        // Another run of the thread (the person's) keeps computer use.
+        assert!(!provider.tools_for(&grant("person-run"), None).is_empty());
+        assert_eq!(
+            provider.call_approval(&grant("person-run"), "computer_use_get_app_state"),
+            BridgeCallApproval::Allow
+        );
     }
 }

@@ -732,6 +732,13 @@ impl Engine {
         } else {
             Vec::new()
         };
+        // A subagent of a turn nobody started by hand runs unattended too.
+        if self
+            .unattended
+            .run_unattended(&task.parent_thread, task.parent_run_id.as_deref())
+        {
+            self.unattended.inherit(&child.thread_id);
+        }
         // The child is a fresh thread: no hold applies to it yet.
         if !self
             .deliver_with_files(

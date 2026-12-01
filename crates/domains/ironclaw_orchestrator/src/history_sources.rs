@@ -45,6 +45,7 @@ impl TurnOrigin {
             TurnOrigin::AutoContinue => "auto_continue",
             TurnOrigin::AgentSend => "agent_send",
             TurnOrigin::UserPrompt => "user_prompt",
+            TurnOrigin::Schedule => "schedule",
         }
     }
 }

@@ -378,6 +378,10 @@ pub(crate) fn build_product_surface_with_channel_connection(
         ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(
             bridge,
             Arc::clone(&runtime.computer_use),
+            runtime
+                .orchestrator
+                .as_ref()
+                .map(|engine| engine.unattended_runs()),
         );
     }
     // This host's computer-use readiness (engine, macOS permissions of this

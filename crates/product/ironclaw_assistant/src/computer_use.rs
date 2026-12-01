@@ -142,7 +142,10 @@ fn effect(tool: &ComputerUseToolSpec) -> SyntheticCapabilityEffect {
                 ),
             )
             .ignoring_global_auto_approve()
-            .lasting_for_task(),
+            .lasting_for_task()
+            // Driving the person's apps needs the person: never in a run
+            // nobody started by hand, declared or not.
+            .attended_only(),
         ),
     }
 }
@@ -222,7 +225,9 @@ impl SyntheticCapabilityHandler for ToolHandler {
     }
 
     /// An acting tool on a thread set to read-only: the lane's refusal, as
-    /// the call's result, before anyone is asked to approve it.
+    /// the call's result, before anyone is asked to approve it. It comes
+    /// before the approval gate, so a tool that is also Disabled in the
+    /// person's settings is refused as `read_only`, not as disabled.
     async fn refusal_before_approval(
         &self,
         invocation: &SyntheticCapabilityInvocation,

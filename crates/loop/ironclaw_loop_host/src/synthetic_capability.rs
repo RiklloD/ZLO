@@ -104,23 +104,26 @@ impl SyntheticCapability {
     /// Synthetic capabilities join the surface after the host catalog's
     /// approval narrowing, so that narrowing cannot see them; this is their
     /// half of it. A mutating synthetic may have to ask for approval when it
-    /// is called, so a run that cannot ask (`include_requires_approval` off:
-    /// nobody is there to answer) never gets it. Read-only ones always may.
-    /// A private read reaches a run that cannot ask only when that run names
-    /// it explicitly (an automation's declared tools narrowed the surface to
-    /// a set that holds it); merely not being excluded is not enough.
+    /// is called, so a run that cannot ask (`include_requires_approval` off)
+    /// never gets it, and one declared attended-only
+    /// ([`SyntheticApproval::attended_only`]) never reaches a run nobody
+    /// started by hand ([`CapabilitySurfacePolicy::is_unattended`]), even
+    /// one that may park on an approval. Read-only ones always may. A
+    /// private read reaches an unattended run only when that run declared it
+    /// by name (its automation's capability ids, an unbound run's declared
+    /// tools); merely not being excluded is not enough.
     pub fn admitted_by(&self, policy: &CapabilitySurfacePolicy) -> bool {
-        match self.descriptor.effect {
+        let id = &self.descriptor.capability_id;
+        match &self.descriptor.effect {
             SyntheticCapabilityEffect::ReadOnly => true,
-            SyntheticCapabilityEffect::PrivateRead(_) => {
-                policy.include_requires_approval
-                    || matches!(
-                        &policy.capability_ids,
-                        ironclaw_host_api::capability_surface::CapabilityIdScope::Only(named)
-                            if named.contains(&self.descriptor.capability_id)
-                    )
+            SyntheticCapabilityEffect::PrivateRead(_) if policy.is_unattended() => {
+                policy.unattended_declares(id) && policy.permits_capability_id(id)
             }
-            SyntheticCapabilityEffect::Mutating(_) => policy.include_requires_approval,
+            SyntheticCapabilityEffect::PrivateRead(_) => policy.include_requires_approval,
+            SyntheticCapabilityEffect::Mutating(approval) => {
+                policy.include_requires_approval
+                    && !(approval.is_attended_only() && policy.is_unattended())
+            }
         }
     }
 }
@@ -135,15 +138,17 @@ pub enum SyntheticCapabilityEffect {
     /// Creates, changes, sends, schedules, or starts something. Every call
     /// passes the approval gate at the synthetic dispatch boundary (the
     /// handler never runs before it allows), and the capability is dropped
-    /// from runs nobody can approve for.
+    /// from runs that cannot ask — and, when its approval is attended-only,
+    /// from every run nobody started by hand.
     Mutating(SyntheticApproval),
     /// Reads state outside the run that the person may want kept from it
     /// (another app's window on their screen); changes nothing. Runs without
     /// asking, yet every call still passes the approval gate so the person's
     /// own setting for the tool rules: `Disabled` refuses, `Ask each time`
     /// asks (with this approval's text), and unreadable settings refuse.
-    /// Offered to a run nobody can approve for only when it names the
-    /// capability ([`SyntheticCapability::admitted_by`]).
+    /// Offered to a run nobody started by hand (an unattended surface) only
+    /// when it declared the capability by name
+    /// ([`SyntheticCapability::admitted_by`]).
     PrivateRead(SyntheticApproval),
 }
 
@@ -689,7 +694,9 @@ impl LoopCapabilityPort for SyntheticCapabilityPort {
         // Every gated synthetic (mutating, or a private read) passes the
         // approval gate here, at the one boundary all synthetic calls cross,
         // so no handler can forget it. A call its handler refuses anyway is
-        // answered first, without asking anyone.
+        // answered first, without asking anyone — so a call that is both
+        // refused by its handler and Disabled in the person's settings gets
+        // the handler's refusal (computer use: `read_only`, not `disabled`).
         if let Some((approval, asks_by_default)) = capability.descriptor.effect.gate() {
             if let Some(refusal) = handler.refusal_before_approval(&invocation).await? {
                 return Ok(refusal);
@@ -951,28 +958,52 @@ mod tests {
             )
         };
         let attended = CapabilitySurfacePolicy::allow_all();
-        let unattended = CapabilitySurfacePolicy::allow_all().without_approval_gated();
+        let cannot_ask = CapabilitySurfacePolicy::allow_all().without_approval_gated();
+        // A scheduled fire: nobody started it, yet an approval may park it.
+        let scheduled = CapabilitySurfacePolicy::allow_all().unattended([]);
         let read_only = capability(SyntheticCapabilityEffect::ReadOnly);
         let mutating = capability(SyntheticCapabilityEffect::Mutating(SyntheticApproval::new(
             "test requires approval",
             "test",
         )));
-        assert!(read_only.admitted_by(&attended) && read_only.admitted_by(&unattended));
+        let attended_only = capability(SyntheticCapabilityEffect::Mutating(
+            SyntheticApproval::new("test requires a person", "test").attended_only(),
+        ));
+        assert!(read_only.admitted_by(&attended) && read_only.admitted_by(&cannot_ask));
+        assert!(read_only.admitted_by(&scheduled));
         assert!(mutating.admitted_by(&attended));
-        assert!(!mutating.admitted_by(&unattended));
-        // A private read: attended always; unattended only when named.
+        assert!(!mutating.admitted_by(&cannot_ask));
+        assert!(mutating.admitted_by(&scheduled), "parks on an approval");
+        assert!(attended_only.admitted_by(&attended));
+        assert!(!attended_only.admitted_by(&scheduled), "never unattended");
+        // A private read: attended always; unattended only when declared.
         let private = capability(SyntheticCapabilityEffect::PrivateRead(
             SyntheticApproval::new("test read requires approval", "test"),
         ));
         let id = CapabilityId::new(TEST_CAPABILITY_ID).expect("id");
-        let named = CapabilitySurfacePolicy::allow_only([id.clone()]).without_approval_gated();
+        let unattended = CapabilitySurfacePolicy::allow_all()
+            .without_approval_gated()
+            .unattended([]);
+        let named = CapabilitySurfacePolicy::allow_only([id.clone()])
+            .without_approval_gated()
+            .unattended([id.clone()]);
+        let listed_not_declared = CapabilitySurfacePolicy::allow_only([id.clone()]).unattended([]);
         let others =
             CapabilitySurfacePolicy::allow_only([CapabilityId::new("test.other").expect("id")])
-                .without_approval_gated();
+                .unattended([id.clone()]);
         assert!(private.admitted_by(&attended));
         assert!(!private.admitted_by(&unattended), "not named: not offered");
+        assert!(!private.admitted_by(&scheduled), "not named: not offered");
         assert!(private.admitted_by(&named));
-        assert!(!private.admitted_by(&others));
+        assert!(
+            !private.admitted_by(&listed_not_declared),
+            "an allowlist the run did not declare (a profile's) is not a declaration"
+        );
+        assert!(
+            !private.admitted_by(&others),
+            "declared but outside the surface"
+        );
+        assert!(!attended_only.admitted_by(&named.clone().unattended([id.clone()])));
         assert!(!mutating.admitted_by(&named), "naming never admits an act");
     }
 

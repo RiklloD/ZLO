@@ -236,9 +236,11 @@ async fn a_read_only_thread_refuses_an_acting_tool_without_asking() {
     assert_eq!(*sessions.calls.lock().unwrap(), ["list_windows"]);
 }
 
-/// A run nobody can approve for (a scheduled automation) gets no computer
+/// A run nobody started by hand (a scheduled automation) gets no computer
 /// use by default. An automation that declares a reading tool by name gets
-/// that one; an acting tool never runs unattended, named or not.
+/// that one; an acting tool never runs unattended, named or not — not even on
+/// a fire that could park on an approval. An allowlist the run did not
+/// declare (a thread profile's) is not a declaration.
 #[tokio::test]
 async fn unattended_runs_get_computer_use_reads_only_when_declared() {
     let capabilities = ironclaw_assistant::computer_use::computer_use_capabilities(
@@ -254,19 +256,31 @@ async fn unattended_runs_get_computer_use_reads_only_when_declared() {
     };
     let id = |raw: &str| CapabilityId::new(raw).unwrap();
 
-    let undeclared = CapabilitySurfacePolicy::allow_all().without_approval_gated();
-    assert_eq!(offered(&undeclared), [false, false], "none by default");
+    // A scheduled fire keeps its approval channel; suggestions have none.
+    let fire = CapabilitySurfacePolicy::allow_all().unattended([]);
+    assert_eq!(offered(&fire), [false, false], "none by default");
+    let cannot_ask = CapabilitySurfacePolicy::allow_all()
+        .without_approval_gated()
+        .unattended([]);
+    assert_eq!(offered(&cannot_ask), [false, false], "none by default");
 
-    let other_tools =
-        CapabilitySurfacePolicy::allow_only([id("builtin.read_file")]).without_approval_gated();
+    let other_tools = CapabilitySurfacePolicy::allow_only([id("builtin.read_file")])
+        .unattended([id("builtin.read_file")]);
     assert_eq!(offered(&other_tools), [false, false]);
 
+    let profile_listed = CapabilitySurfacePolicy::allow_only([id(READ), id(ACT)]).unattended([]);
+    assert_eq!(offered(&profile_listed), [false, false]);
+
     let declared =
-        CapabilitySurfacePolicy::allow_only([id(READ), id(ACT)]).without_approval_gated();
+        CapabilitySurfacePolicy::allow_only([id(READ), id(ACT)]).unattended([id(READ), id(ACT)]);
     assert_eq!(
         offered(&declared),
         [true, false],
         "list_windows when declared, click never"
+    );
+    assert_eq!(
+        offered(&declared.clone().without_approval_gated()),
+        [true, false]
     );
 
     let attended = CapabilitySurfacePolicy::allow_all();

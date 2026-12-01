@@ -101,6 +101,8 @@ pub struct Engine {
     pub(crate) request_waiters: StdMutex<HashMap<String, Arc<Notify>>>,
     /// One admission path per thread (`crate::admission`).
     pub(crate) admission: crate::admission::AdmissionLocks,
+    /// Runs nobody started by hand (`crate::unattended`).
+    pub(crate) unattended: Arc<crate::unattended::UnattendedRuns>,
     /// Finds runtimes installed after boot, plugged in by the host.
     runtime_discovery: OnceLock<Arc<dyn RuntimeDiscovery>>,
 }
@@ -185,7 +187,14 @@ impl Engine {
             runtime_discovery: OnceLock::new(),
             request_waiters: StdMutex::new(HashMap::new()),
             admission: StdMutex::new(HashMap::new()),
+            unattended: Arc::default(),
         }))
+    }
+
+    /// Which runs nobody started by hand (an orchestrator schedule's turn and
+    /// what it delegates), for hosts that keep computer use from them.
+    pub fn unattended_runs(&self) -> Arc<crate::unattended::UnattendedRuns> {
+        Arc::clone(&self.unattended)
     }
 
     /// Enable `t3_schedule` with the host's schedule grammar (first call wins).
@@ -538,20 +547,26 @@ impl Engine {
     }
 
     /// A queued message going out: remembered only when the person wrote it
-    /// (an agent's queued text is not their words).
+    /// (an agent's queued text is not their words); a schedule's goes out as
+    /// a turn nobody started by hand.
     pub(crate) async fn deliver_queued(
         &self,
         thread_id: &ThreadId,
         text: String,
-        by_person: bool,
+        author: Author,
     ) -> Result<bool> {
+        let origin = if author == Author::Schedule {
+            TurnOrigin::Schedule
+        } else {
+            TurnOrigin::QueueDrain
+        };
         self.deliver_inner(
             thread_id,
             text,
-            TurnOrigin::QueueDrain,
+            origin,
             true,
             Vec::new(),
-            by_person,
+            author == Author::User,
         )
         .await
     }
@@ -618,6 +633,9 @@ impl Engine {
             .map(|g| g.objective);
         let memory = memory.filter(|_| !maintenance);
         let asked = text.clone();
+        // Marked before the runtime starts it: its first tool call can never
+        // come before the mark.
+        let starting = self.unattended.begin(thread_id, origin);
         let admission = runtime
             .start_turn(
                 &thread,
@@ -636,6 +654,7 @@ impl Engine {
             .await?;
         match admission {
             TurnAdmission::Started { run_id } => {
+                starting.started(run_id.as_deref());
                 // The turn runs: a failed write here must not read as "not
                 // delivered" (the caller would send it again). The runtime's
                 // own start event marks it running too.

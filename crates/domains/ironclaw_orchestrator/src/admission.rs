@@ -937,7 +937,7 @@ impl Engine {
             .deliver_queued(
                 thread_id,
                 claimed.delivery_text().to_string(),
-                head.created_by == Author::User,
+                head.created_by,
             )
             .await;
         let started = matches!(delivered, Ok(true));

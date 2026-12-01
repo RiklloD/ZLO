@@ -64,6 +64,7 @@ pub struct SyntheticApproval {
     reason: Arc<dyn Fn(&Value) -> String + Send + Sync>,
     global_auto_approve: bool,
     lasts_for_task: bool,
+    attended_only: bool,
 }
 
 impl std::fmt::Debug for SyntheticApproval {
@@ -72,6 +73,7 @@ impl std::fmt::Debug for SyntheticApproval {
             .field("summary", &self.summary)
             .field("global_auto_approve", &self.global_auto_approve)
             .field("lasts_for_task", &self.lasts_for_task)
+            .field("attended_only", &self.attended_only)
             .finish_non_exhaustive()
     }
 }
@@ -93,6 +95,7 @@ impl SyntheticApproval {
             reason: Arc::new(reason),
             global_auto_approve: true,
             lasts_for_task: false,
+            attended_only: false,
         }
     }
 
@@ -119,6 +122,19 @@ impl SyntheticApproval {
     pub fn lasting_for_task(mut self) -> Self {
         self.lasts_for_task = true;
         self
+    }
+
+    /// The capability acts where the person watches (their screen), so it is
+    /// never offered to a run nobody started by hand — a scheduled fire,
+    /// even though that one could park on an approval
+    /// (`SyntheticCapability::admitted_by`).
+    pub fn attended_only(mut self) -> Self {
+        self.attended_only = true;
+        self
+    }
+
+    pub fn is_attended_only(&self) -> bool {
+        self.attended_only
     }
 }
 

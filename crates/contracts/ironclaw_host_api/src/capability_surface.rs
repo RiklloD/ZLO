@@ -110,6 +110,14 @@ pub struct CapabilitySurfacePolicy {
     pub include_requires_approval: bool,
     /// Maximum returned capabilities in registry order.
     pub max_capabilities: Option<usize>,
+    /// `Some` when nobody can be asked during the run (a scheduled trigger
+    /// fire, an unbound background run, an orchestrator schedule's turn):
+    /// the capability ids the run itself declared by name (its automation's
+    /// `allowed_capability_ids`, an unbound run's declared tools). Hosts
+    /// offer capabilities that would otherwise run unasked in the person's
+    /// presence (a private read of their screen) only when named here.
+    /// `None`: someone started the run and can be asked.
+    pub unattended_declared: Option<BTreeSet<CapabilityId>>,
 }
 
 impl CapabilitySurfacePolicy {
@@ -120,6 +128,7 @@ impl CapabilitySurfacePolicy {
             allowed_effects: ALL_EFFECT_KINDS.to_vec(),
             include_requires_approval: true,
             max_capabilities: None,
+            unattended_declared: None,
         }
     }
 
@@ -169,6 +178,28 @@ impl CapabilitySurfacePolicy {
     pub fn without_approval_gated(mut self) -> Self {
         self.include_requires_approval = false;
         self
+    }
+
+    /// Mark the run as one nobody can be asked in, with the capability ids
+    /// it declared by name. Marking twice keeps both declaration sets.
+    pub fn unattended(mut self, declared: impl IntoIterator<Item = CapabilityId>) -> Self {
+        self.unattended_declared
+            .get_or_insert_with(BTreeSet::new)
+            .extend(declared);
+        self
+    }
+
+    /// Whether nobody can be asked during the run ([`Self::unattended`]).
+    pub fn is_unattended(&self) -> bool {
+        self.unattended_declared.is_some()
+    }
+
+    /// Whether an unattended run declared `id` by name; `false` for an
+    /// attended run, which declares nothing.
+    pub fn unattended_declares(&self, id: &CapabilityId) -> bool {
+        self.unattended_declared
+            .as_ref()
+            .is_some_and(|declared| declared.contains(id))
     }
 }
 
@@ -229,5 +260,22 @@ mod tests {
         let policy = policy.without_approval_gated();
 
         assert!(!policy.include_requires_approval);
+    }
+
+    #[test]
+    fn unattended_runs_carry_only_what_they_declared() {
+        let named = capability_id("demo.named");
+        let other = capability_id("demo.other");
+        let attended = CapabilitySurfacePolicy::allow_all();
+        assert!(!attended.is_unattended());
+        assert!(!attended.unattended_declares(&named));
+
+        let undeclared = CapabilitySurfacePolicy::allow_all().unattended([]);
+        assert!(undeclared.is_unattended());
+        assert!(!undeclared.unattended_declares(&named));
+
+        let declared = undeclared.unattended([named.clone()]).unattended([]);
+        assert!(declared.unattended_declares(&named));
+        assert!(!declared.unattended_declares(&other));
     }
 }
