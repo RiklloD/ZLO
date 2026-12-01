@@ -321,6 +321,7 @@ pub(super) async fn mutate(
                 "bind_to_current_thread": req.bind_to_current_thread,
                 "enabled": req.enabled,
                 "client_request_id": req.client_request_id,
+                "computer_use_reads": req.computer_use_reads,
             });
             // Absent keeps the stored signature on update; null removes it.
             if let Some(signature) = req.signature.clone() {

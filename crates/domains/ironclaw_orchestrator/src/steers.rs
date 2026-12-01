@@ -185,7 +185,7 @@ impl Settle {
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
      COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
-     COALESCE(unattended, 0)";
+     COALESCE(unattended, 0), declared_reads";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -208,6 +208,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         prepared: c.otext()?,
         prepared_for: c.otext()?,
         unattended: c.int()? != 0,
+        declared_reads: crate::schedule_reads::decode(c.otext()?)?,
     })
 }
 
@@ -243,22 +244,26 @@ impl Store {
     }
 
     /// Edit a pending item's text and what it goes out as (`None`: as
-    /// written); false when it is no longer pending.
+    /// written); false when it is no longer pending. Without `keep_reads`
+    /// a schedule's fire loses its declared screen reads.
     pub async fn queue_edit_prepared(
         &self,
         id: &QueueItemId,
         text: &str,
         prepared: Option<&str>,
+        keep_reads: bool,
     ) -> Result<bool> {
         let n = self
             .exec(
-                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3 \
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3, \
+                 declared_reads = CASE WHEN ?5 THEN declared_reads ELSE NULL END \
                  WHERE id = ?1 AND status = 'pending'",
                 vec![
                     s(id.as_str()),
                     s(text),
                     now_ms().into(),
                     opt(prepared.map(str::to_string)),
+                    i64::from(keep_reads).into(),
                 ],
             )
             .await?;
@@ -307,6 +312,7 @@ impl Store {
             ("prepared", "TEXT"),
             ("prepared_for", "TEXT"),
             ("unattended", "INTEGER NOT NULL DEFAULT 0"),
+            ("declared_reads", "TEXT"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }

@@ -59,6 +59,17 @@ pub const TRIGGER_PAUSE_CAPABILITY_ID: &str = "builtin.trigger_pause";
 pub const TRIGGER_RESUME_CAPABILITY_ID: &str = "builtin.trigger_resume";
 pub const TRIGGER_RUN_CAPABILITY_ID: &str = "builtin.trigger_run";
 pub const TRIGGER_STATUS_CAPABILITY_ID: &str = "builtin.trigger_status";
+/// Every capability that changes the trigger fleet (create, remove, pause,
+/// resume, run). A run nobody started by hand is denied all of them: a
+/// background run minting more background work is the runaway class
+/// (#5505). Read-only list and status are not here.
+pub const TRIGGER_MUTATION_CAPABILITY_IDS: &[&str] = &[
+    TRIGGER_CREATE_CAPABILITY_ID,
+    TRIGGER_REMOVE_CAPABILITY_ID,
+    TRIGGER_PAUSE_CAPABILITY_ID,
+    TRIGGER_RESUME_CAPABILITY_ID,
+    TRIGGER_RUN_CAPABILITY_ID,
+];
 
 struct ProjectedTriggerCapabilityCallFactsSource {
     projection: ReplayEventProjectionService,
@@ -363,7 +374,10 @@ impl TriggerCreateHook for NoopTriggerCreateHook {
         // carries nothing to validate; a restrictive one must fail closed —
         // persisting it would arm capability/skill restrictions nothing has
         // vouched for, and the fired run would only discover that at 3am.
-        if policy.allowed_capability_ids.is_some() || !policy.required_skills.is_empty() {
+        if policy.allowed_capability_ids.is_some()
+            || !policy.required_skills.is_empty()
+            || !policy.computer_use_reads.is_empty()
+        {
             return Err(TriggerError::InvalidRecord {
                 kind: TriggerRecordValidationKind::ExecutionSpecInvalid,
                 reason: "execution policy restrictions are not supported on this runtime path: \
@@ -513,14 +527,7 @@ impl FirstPartyCapabilityHandler for TriggerManagementToolHandler {
 }
 
 fn is_trigger_mutation(capability_id: &str) -> bool {
-    matches!(
-        capability_id,
-        TRIGGER_CREATE_CAPABILITY_ID
-            | TRIGGER_REMOVE_CAPABILITY_ID
-            | TRIGGER_PAUSE_CAPABILITY_ID
-            | TRIGGER_RESUME_CAPABILITY_ID
-            | TRIGGER_RUN_CAPABILITY_ID
-    )
+    TRIGGER_MUTATION_CAPABILITY_IDS.contains(&capability_id)
 }
 
 /// Origins that must never mutate routines. Both the model-initiated scheduled
@@ -631,6 +638,7 @@ async fn create_trigger(
         .validate()
         .map_err(trigger_record_error)?;
     reject_forbidden_scheduled_capabilities(&parsed_input.execution_contract)?;
+    reject_model_screen_reads(&parsed_input.execution_contract)?;
     create_hook
         .validate_execution_policy(scope, &parsed_input.execution_contract.policy)
         .await
@@ -709,19 +717,12 @@ fn require_explicit_result_delivery(input: &Value) -> Result<(), FirstPartyCapab
 fn reject_forbidden_scheduled_capabilities(
     spec: &TriggerExecutionSpec,
 ) -> Result<(), FirstPartyCapabilityError> {
-    const FORBIDDEN: &[&str] = &[
-        TRIGGER_CREATE_CAPABILITY_ID,
-        TRIGGER_REMOVE_CAPABILITY_ID,
-        TRIGGER_PAUSE_CAPABILITY_ID,
-        TRIGGER_RESUME_CAPABILITY_ID,
-        TRIGGER_RUN_CAPABILITY_ID,
-    ];
     let forbidden = spec
         .policy
         .allowed_capability_ids
         .iter()
         .flatten()
-        .find(|capability| FORBIDDEN.contains(&capability.as_str()));
+        .find(|capability| TRIGGER_MUTATION_CAPABILITY_IDS.contains(&capability.as_str()));
     if let Some(capability) = forbidden {
         return Err(FirstPartyCapabilityError::with_safe_summary(
             RuntimeDispatchErrorKind::InputEncode,
@@ -732,6 +733,22 @@ fn reject_forbidden_scheduled_capabilities(
         ));
     }
     Ok(())
+}
+
+/// Only the person turns on screen reading for an automation (the
+/// Automations page); the model never declares it, so a run nobody watches
+/// can only read the screen when someone chose that.
+fn reject_model_screen_reads(spec: &TriggerExecutionSpec) -> Result<(), FirstPartyCapabilityError> {
+    if spec.policy.computer_use_reads.is_empty() {
+        return Ok(());
+    }
+    Err(invalid_trigger_input(vec![
+        invalid_value("execution_contract.policy.computer_use_reads").expected(
+            "no computer_use_reads: only the person can let an automation read the screen. \
+             Create it without them and ask the person to turn on \"Allow reading the screen\" \
+             for it on the Automations page",
+        ),
+    ]))
 }
 
 async fn list_triggers(
@@ -1355,6 +1372,17 @@ fn trigger_record_error(error: TriggerError) -> FirstPartyCapabilityError {
             ..
         } => invalid_trigger_input(vec![
             invalid_value("prompt").expected("trigger prompt within the allowed byte limit"),
+        ]),
+        // The execution contract's own checks and the host preflight's (an
+        // unknown capability, a computer-use tool that acts) say what to fix;
+        // the model needs that sentence to correct its call. Each is written
+        // by those checks, never a lower layer's error (the preflight gives a
+        // skill-source failure a fixed sentence).
+        TriggerError::InvalidRecord {
+            kind: TriggerRecordValidationKind::ExecutionSpecInvalid,
+            reason,
+        } => invalid_trigger_input(vec![
+            invalid_value("execution_contract.policy").expected(reason),
         ]),
         other => invalid_trigger_input(vec![
             invalid_value("trigger").expected(trigger_error_kind(&other)),

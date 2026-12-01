@@ -420,6 +420,7 @@ pub(super) async fn wire_turn_layer(
             // Mirrors the runner's decorator-attach condition: bridge ids only
             // exist on fired runs when disclosure is enabled.
             handles.tool_disclosure.is_enabled(),
+            Arc::clone(&sub.computer_use) as _,
         )))
         .map_err(|error| RebornRuntimeError::InvalidArgument {
             reason: format!("structured trigger preflight could not be bound: {error}"),

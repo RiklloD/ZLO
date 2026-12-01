@@ -394,6 +394,12 @@ pub struct OrchestratorScheduleMutationRequest {
     pub signature: Option<Option<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// The computer-use reading tools (`computer_use.<engine>.<tool>`) the
+    /// schedule's runs may use with nobody present. Absent keeps the stored
+    /// list on update; `[]` clears it. Checked against the engine attached
+    /// now; acting tools are refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_use_reads: Option<Vec<String>>,
 }
 
 /// For `Option<Option<T>>` fields: a present key (even `null`) is `Some`,

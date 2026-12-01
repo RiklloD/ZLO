@@ -707,6 +707,7 @@ impl ProductSurface for ComputerUseProductSurface {
 }
 
 pub mod cli_bridge;
+pub mod unattended;
 
 #[cfg(test)]
 mod tests;

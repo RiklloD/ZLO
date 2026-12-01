@@ -882,6 +882,7 @@ where
     let unattended_denied = parts.config.unattended_denied_capability_ids.clone();
     let unbound_denied = UNBOUND_DENIED_CAPABILITY_IDS
         .iter()
+        .chain(ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS)
         .map(|id| CapabilityId::new(*id))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| DefaultPlannedRuntimeBuildError::RunProfile(error.to_string()))?;
@@ -1040,27 +1041,17 @@ where
 /// the
 /// [`crate::planned_driver_factory::SCHEDULED_TRIGGER_CAPABILITY_SURFACE_PROFILE_ID`]
 /// only.
-const SCHEDULED_TRIGGER_DENIED_CAPABILITY_IDS: &[&str] = &[
-    ironclaw_host_runtime::TRIGGER_CREATE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_REMOVE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_PAUSE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RESUME_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RUN_CAPABILITY_ID,
-];
+const SCHEDULED_TRIGGER_DENIED_CAPABILITY_IDS: &[&str] =
+    ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS;
 
 /// Unbound runs execute a prepared context with no conversation and no
 /// interactive principal: spawning subagents from one is denied outright
 /// (the spawn tree is a conversation-lane feature), and trigger mutators
 /// stay denied for the same reason a fire's are — a background run minting
 /// more background work is the runaway class this lane must not open.
-const UNBOUND_DENIED_CAPABILITY_IDS: &[&str] = &[
-    ironclaw_loop_host::DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_CREATE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_REMOVE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_PAUSE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RESUME_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RUN_CAPABILITY_ID,
-];
+/// (Plus [`ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS`].)
+const UNBOUND_DENIED_CAPABILITY_IDS: &[&str] =
+    &[ironclaw_loop_host::DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID];
 
 /// Runner-private per-run factory that preserves the canonical wrapper order
 /// while passing one resolved policy directly to every consumer that needs
@@ -1098,14 +1089,20 @@ impl LoopCapabilityPortFactory for RuntimeProfiledCapabilityPortFactory {
         // capabilities that would run unasked (a private read of the
         // person's screen) only from this list (`unattended` below).
         let mut declared: Vec<CapabilityId> = Vec::new();
-        if let Some(allowed) = run_context
+        let execution_policy = run_context
             .product_context
             .as_ref()
-            .and_then(|context| context.execution_policy.as_ref())
+            .and_then(|context| context.execution_policy.as_ref());
+        if let Some(allowed) = execution_policy
             .and_then(|execution_policy| execution_policy.allowed_capability_ids.as_ref())
         {
             policy = policy.narrow_to_capability_ids(allowed.iter().cloned());
             declared.extend(allowed.iter().cloned());
+        }
+        // Screen reads the automation declared: named for the unattended
+        // rule, never narrowing the rest of the surface.
+        if let Some(execution_policy) = execution_policy {
+            declared.extend(execution_policy.computer_use_reads.iter().cloned());
         }
         let mut denied = self.global_denied.clone();
         let surface_profile_id = run_context

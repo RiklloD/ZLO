@@ -66,12 +66,15 @@ impl CallContext {
 }
 
 /// How [`Engine::deliver_inner`] starts a turn.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct TurnStart {
     /// Long-term memory recalls for it and captures it (the person's words).
     remember: bool,
     /// An unattended run asked for it (`crate::unattended`).
     unattended: bool,
+    /// A schedule's fire: the computer-use reads its schedule declared
+    /// (`crate::schedule_reads`).
+    declared_reads: crate::unattended::DeclaredReads,
 }
 
 pub struct Engine {
@@ -100,6 +103,9 @@ pub struct Engine {
     pub(crate) shutting_down: AtomicBool,
     /// Schedule grammar for `t3_schedule`, plugged in by the host.
     pub(crate) schedule_planner: OnceLock<Arc<dyn crate::schedules::SchedulePlanner>>,
+    /// The computer-use catalog a schedule's declared reads are checked
+    /// against, plugged in by the host (`crate::schedule_reads`).
+    pub(crate) declared_read_check: OnceLock<Arc<dyn crate::schedule_reads::DeclaredReadCheck>>,
     /// Loopback base of the webhook route, known once the gateway is bound.
     pub(crate) webhook_base: OnceLock<String>,
     /// SOUL.md, folder and skills of a thread's profile for CLI turns.
@@ -208,6 +214,7 @@ impl Engine {
             booted: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             schedule_planner: OnceLock::new(),
+            declared_read_check: OnceLock::new(),
             webhook_base: OnceLock::new(),
             profile_context: OnceLock::new(),
             turn_memory: Default::default(),
@@ -590,6 +597,7 @@ impl Engine {
         let start = TurnStart {
             remember: true,
             unattended,
+            declared_reads: Arc::from([]),
         };
         self.deliver_inner(thread_id, text, origin, respect_hold, files, start)
             .await
@@ -617,9 +625,16 @@ impl Engine {
         } else {
             TurnOrigin::QueueDrain
         };
+        // Only a schedule's own fire carries its declaration.
+        let declared_reads = if item.created_by == Author::Schedule {
+            Arc::from(item.declared_reads.as_slice())
+        } else {
+            Arc::from([])
+        };
         let start = TurnStart {
             remember: item.created_by == Author::User,
             unattended: item.unattended,
+            declared_reads,
         };
         let text = item.delivery_text().to_string();
         self.deliver_inner(thread_id, text, origin, true, Vec::new(), start)
@@ -638,6 +653,7 @@ impl Engine {
         let TurnStart {
             remember,
             unattended,
+            declared_reads,
         } = start;
         // Recall before the engine-wide lock: a slow memory never holds up
         // another thread's start or Stop. Skipped for a thread that is busy
@@ -695,7 +711,9 @@ impl Engine {
         let effort = self.store.thread_effort(thread_id).await?;
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
-        let starting = self.unattended.begin(thread_id, origin, unattended);
+        let starting =
+            self.unattended
+                .begin_declared(thread_id, origin, unattended, declared_reads);
         // Stored too, so a backend restart cannot lose it once the turn runs.
         if let Err(error) = self.save_unattended_for(thread_id).await {
             drop(starting);

@@ -53,13 +53,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS orch_schedules_request ON orch_schedules(threa
 "#;
 
 /// Columns added after the table first shipped, with their definitions.
-const ADDED_COLUMNS: [(&str, &str); 6] = [
+const ADDED_COLUMNS: [(&str, &str); 7] = [
     ("new_thread", "INTEGER NOT NULL DEFAULT 0"),
     ("webhook_token", "TEXT"),
     ("signature", "TEXT"),
     ("last_run_thread_id", "TEXT"),
     ("last_delivery_at", "INTEGER"),
     ("last_delivery_status", "TEXT"),
+    ("computer_use_reads", "TEXT"),
 ];
 
 /// Bring an existing `orch_schedules` up to the current columns.
@@ -142,11 +143,15 @@ pub struct ScheduleRecord {
     /// arrived, and how it was answered (`crate::schedule_webhooks`).
     pub last_delivery_at: Option<Millis>,
     pub last_delivery_status: Option<String>,
+    /// The computer-use reading tools its runs may use with nobody present
+    /// (`crate::schedule_reads`); empty: none.
+    pub computer_use_reads: Vec<String>,
 }
 
 const COLS: &str = "id, tenant_id, user_id, thread_id, title, prompt, spec, enabled, next_run_at, \
                     last_run_at, run_count, last_error, created_at, new_thread, webhook_token, \
-                    signature, last_run_thread_id, last_delivery_at, last_delivery_status";
+                    signature, last_run_thread_id, last_delivery_at, last_delivery_status, \
+                    computer_use_reads";
 
 fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
     let mut c = Cols::new(row);
@@ -173,6 +178,7 @@ fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
         last_run_thread_id: c.otext()?.map(ThreadId::new).transpose()?,
         last_delivery_at: c.oint()?,
         last_delivery_status: c.otext()?,
+        computer_use_reads: crate::schedule_reads::decode(c.otext()?)?,
     })
 }
 
@@ -194,6 +200,9 @@ pub(crate) struct ScheduleArgs {
     #[serde(deserialize_with = "present")]
     signature: Option<Option<Value>>,
     client_request_id: Option<String>,
+    /// Computer-use reading tools the runs may use (`computer_use.<engine>.<tool>`).
+    /// Absent keeps the stored list on update; `[]` clears it.
+    computer_use_reads: Option<Vec<String>>,
 }
 
 /// Keeps a JSON `null` apart from an absent key (`Some(None)` vs `None`).
@@ -232,6 +241,18 @@ impl Engine {
         if let Some(Some(signature)) = a.signature.as_mut() {
             self.resolve_signature_secret_ref(signature).await?;
         }
+        // Only the person lets an automation read the screen (the
+        // Automations page); the model may clear the list, never fill it.
+        if authority == ScheduleAuthority::Model
+            && a.computer_use_reads
+                .as_ref()
+                .is_some_and(|ids| !ids.is_empty())
+        {
+            return Err(OrchestratorError::request(
+                "computer_use_reads_owner_only",
+                crate::schedule_reads::OWNER_ONLY,
+            ));
+        }
         match a.action.as_str() {
             "list" => self.schedule_list(ctx).await,
             "create" => self.schedule_create(ctx, a).await,
@@ -242,6 +263,18 @@ impl Engine {
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| OrchestratorError::invalid("id is required"))?;
                 let record = self.owned_schedule(ctx, &ScheduleId::new(id)?).await?;
+                // A run nobody started neither edits nor fires a schedule
+                // the person let read the screen.
+                if authority == ScheduleAuthority::Model
+                    && a.action != "delete"
+                    && !record.computer_use_reads.is_empty()
+                    && self.caller_unattended(ctx)
+                {
+                    return Err(OrchestratorError::request(
+                        "computer_use_reads_unattended",
+                        crate::schedule_reads::UNATTENDED_REFUSED,
+                    ));
+                }
                 match a.action.as_str() {
                     "update" => self.schedule_update(record, a, authority).await,
                     "delete" => self.schedule_delete(record).await,
@@ -297,6 +330,7 @@ impl Engine {
             "lastDelivery": r.last_delivery_status.as_ref().map(|status| {
                 json!({"status": status, "at": r.last_delivery_at})
             }),
+            "computerUseReads": r.computer_use_reads,
         });
         if is_webhook(&r.spec) {
             if reveal_url {
@@ -363,6 +397,10 @@ impl Engine {
             &spec,
             a.signature.clone().flatten().as_ref(),
         )?;
+        let reads =
+            crate::schedule_reads::normalize(a.computer_use_reads.as_deref().unwrap_or(&[]))?;
+        crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
+        self.check_declared_reads(&reads)?;
         let enabled = a.enabled.unwrap_or(true);
         let request = a
             .client_request_id
@@ -396,8 +434,8 @@ impl Engine {
             .exec(
                 "INSERT INTO orch_schedules (id, tenant_id, user_id, thread_id, title, prompt, spec, \
                  enabled, next_run_at, client_request_id, created_at, updated_at, new_thread, \
-                 webhook_token, signature) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
+                 webhook_token, signature, computer_use_reads) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?15)",
                 vec![
                     s(id.as_str()),
                     s(ctx.scope.tenant_id.as_str()),
@@ -413,6 +451,7 @@ impl Engine {
                     token.map_or(Sql::Null, s),
                     opt_json(signature.as_ref())?,
                     i64::from(enabled).into(),
+                    crate::schedule_reads::encode(&reads)?,
                 ],
             )
             .await?;
@@ -453,6 +492,23 @@ impl Engine {
             (false, _) => None,
         };
         let new_thread = a.bind_to_current_thread.map_or(r.new_thread, |bind| !bind);
+        // A list given is checked against the engine attached now; the
+        // stored one is kept as it is (the fire checks it again). The person
+        // let *this* automation read the screen: once the model changes what
+        // it runs, when, or where, the person must turn it on again.
+        let model_changed_run = authority == ScheduleAuthority::Model
+            && (prompt != r.prompt || spec != r.spec || new_thread != r.new_thread);
+        let reads = match a.computer_use_reads.as_deref() {
+            Some(raw) => {
+                let reads = crate::schedule_reads::normalize(raw)?;
+                self.check_declared_reads(&reads)?;
+                reads
+            }
+            None if model_changed_run => Vec::new(),
+            None => r.computer_use_reads.clone(),
+        };
+        let reads_cleared = !r.computer_use_reads.is_empty() && reads.is_empty();
+        crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
         let enabled = a.enabled.unwrap_or(r.enabled);
         let title = a
             .title
@@ -471,7 +527,7 @@ impl Engine {
             .exec(
                 "UPDATE orch_schedules SET title = ?2, prompt = ?3, spec = ?4, enabled = ?5, \
                  next_run_at = ?6, updated_at = ?7, new_thread = ?8, webhook_token = ?9, \
-                 signature = ?10 WHERE id = ?1",
+                 signature = ?10, computer_use_reads = ?11 WHERE id = ?1",
                 vec![
                     s(r.id.as_str()),
                     s(&title),
@@ -483,10 +539,15 @@ impl Engine {
                     i64::from(new_thread).into(),
                     token.map_or(Sql::Null, s),
                     opt_json(signature.as_ref())?,
+                    crate::schedule_reads::encode(&reads)?,
                 ],
             )
             .await?;
-        self.schedule_readback(&r.id).await
+        let mut view = self.schedule_readback(&r.id).await?;
+        if reads_cleared && model_changed_run {
+            view["note"] = json!(crate::schedule_reads::CLEARED_NOTE);
+        }
+        Ok(view)
     }
 
     async fn schedule_delete(&self, r: ScheduleRecord) -> Result<Value> {
@@ -516,6 +577,10 @@ impl Engine {
         now: Millis,
     ) -> Result<(QueueItemId, ThreadId)> {
         let text = format!("[Scheduled: {}]\n\n{}", r.title, prompt);
+        // Its declared reads must still be reading tools of the engine
+        // attached now: otherwise nothing is posted and the schedule says why.
+        crate::schedule_reads::refuse_on_webhook(&r.spec, &r.computer_use_reads)?;
+        self.check_declared_reads(&r.computer_use_reads)?;
         let target = if r.new_thread {
             self.schedule_run_thread(r, now).await?
         } else {
@@ -523,7 +588,7 @@ impl Engine {
         };
         let id = self
             .store
-            .queue_add(&target, &text, Author::Schedule)
+            .queue_add_scheduled(&target, &text, &r.computer_use_reads)
             .await?;
         self.store
             .exec(
@@ -616,7 +681,9 @@ impl Engine {
             // The slot is claimed: a failed post is recorded on its
             // schedule and the other due schedules still fire.
             if let Err(error) = self.post_schedule(&r, &r.prompt, now).await {
-                tracing::warn!(schedule = %r.id, %error, "scheduled run could not be posted");
+                // debug!: a background tick (REPL/TUI rule), and a stale
+                // schedule hits this every interval; `last_error` shows it.
+                tracing::debug!(schedule = %r.id, %error, "scheduled run could not be posted");
                 self.store
                     .exec(
                         "UPDATE orch_schedules SET last_error = ?2 WHERE id = ?1",
@@ -658,7 +725,11 @@ impl Engine {
             }
             views.push(view);
         }
-        Ok(json!({"ok": true, "schedules": views}))
+        // What the editor's "read the screen" opt-in would declare now.
+        let computer_use = self
+            .read_offer()
+            .map(|offer| json!({"engine": offer.engine, "reads": offer.reads}));
+        Ok(json!({"ok": true, "schedules": views, "computerUse": computer_use}))
     }
 
     /// Validate a schedule (and optionally its prompt) without storing

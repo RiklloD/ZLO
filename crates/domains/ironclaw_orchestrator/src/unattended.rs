@@ -35,24 +35,79 @@ use crate::store::{Cols, Store, opt, s};
 
 /// One row per thread whose runs were ever marked: its current mark. A
 /// lifted mark is kept as `none` so a late, older write never revives it
-/// (`generation` orders writes, across engine instances too).
+/// (`generation` orders writes, across engine instances too). A schedule
+/// turn's declared computer-use reads are stored with its mark
+/// (`declared_reads`, [`StoredReads`]): the queue item that carried them is
+/// spent once the turn starts, so a run recovered after a restart keeps its
+/// reads only through this row.
 pub(crate) const UNATTENDED_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS orch_unattended (
   thread_id TEXT PRIMARY KEY,
   mark TEXT NOT NULL,
   run_id TEXT,
   generation INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  declared_reads TEXT
 );
 "#;
+
+/// The computer-use reads a schedule's turn declared
+/// (`crate::schedule_reads`); empty for every other unattended turn.
+pub type DeclaredReads = Arc<[String]>;
+
+fn no_reads() -> DeclaredReads {
+    Arc::from([])
+}
+
+/// `orch_unattended.declared_reads`: the reads with the generation of the
+/// write that stored them. They count only while the row's generation is
+/// still that one, so an older backend sharing the database (it writes the
+/// mark alone) can never leave a later mark of its own holding them.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredReads {
+    generation: i64,
+    ids: Vec<String>,
+}
+
+impl StoredReads {
+    fn encode(generation: i64, ids: &[String]) -> Result<libsql::Value> {
+        if ids.is_empty() {
+            return Ok(libsql::Value::Null);
+        }
+        let stored = StoredReads {
+            generation,
+            ids: ids.to_vec(),
+        };
+        Ok(s(serde_json::to_string(&stored)?))
+    }
+
+    /// The reads stored for the row's `generation`; none for another
+    /// generation or a value that does not decode (fail closed).
+    fn decode(raw: Option<String>, generation: i64) -> DeclaredReads {
+        let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
+            return no_reads();
+        };
+        match serde_json::from_str::<StoredReads>(&raw) {
+            Ok(stored) if stored.generation == generation => stored.ids.into(),
+            Ok(_) => no_reads(),
+            Err(error) => {
+                tracing::debug!(%error, "unreadable declared reads on an unattended mark; none kept");
+                no_reads()
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     /// An unattended turn is being started; its run is not known yet. A
     /// restart names the run it cancels, which the new turn never is.
-    Starting { superseded: Option<String> },
+    Starting {
+        superseded: Option<String>,
+        declared: DeclaredReads,
+    },
     /// This run of the thread was started unattended.
-    Run(String),
+    Run(String, DeclaredReads),
     /// The thread's last unattended run ended: no run counts any more, but
     /// the engine's own follow-ups of it (a delegated result, a handoff,
     /// auto-continue) still start unattended.
@@ -64,26 +119,36 @@ impl Mark {
         matches!(self, Mark::Starting { .. })
     }
 
-    /// `(mark, run_id)` as stored; `None` is a lifted mark.
-    fn to_row(mark: Option<&Mark>) -> (&'static str, Option<String>) {
+    /// `(mark, run_id, declared reads)` as stored; `None` is a lifted mark.
+    fn to_row(mark: Option<&Mark>) -> (&'static str, Option<String>, &[String]) {
         match mark {
-            None => ("none", None),
-            Some(Mark::Starting { superseded }) => ("starting", superseded.clone()),
-            Some(Mark::Run(run)) => ("run", Some(run.clone())),
-            Some(Mark::Ended(run)) => ("ended", Some(run.clone())),
+            None => ("none", None, &[]),
+            Some(Mark::Starting {
+                superseded,
+                declared,
+            }) => ("starting", superseded.clone(), declared),
+            Some(Mark::Run(run, declared)) => ("run", Some(run.clone()), declared),
+            Some(Mark::Ended(run)) => ("ended", Some(run.clone()), &[]),
         }
     }
 
     /// A stored row back; an unknown or incomplete one reads as `Starting`
-    /// (every run of the thread counts): a mark is never lost to a row
-    /// this binary cannot read.
-    fn from_row(mark: &str, run: Option<String>) -> Option<Mark> {
+    /// (every run of the thread counts) with no reads: a mark is never
+    /// lost to a row this binary cannot read, and reads are never granted
+    /// by one.
+    fn from_row(mark: &str, run: Option<String>, declared: DeclaredReads) -> Option<Mark> {
         match (mark, run) {
             ("none", _) => None,
-            ("run", Some(run)) => Some(Mark::Run(run)),
+            ("run", Some(run)) => Some(Mark::Run(run, declared)),
             ("ended", Some(run)) => Some(Mark::Ended(run)),
-            ("starting", superseded) => Some(Mark::Starting { superseded }),
-            _ => Some(Mark::Starting { superseded: None }),
+            ("starting", superseded) => Some(Mark::Starting {
+                superseded,
+                declared,
+            }),
+            _ => Some(Mark::Starting {
+                superseded: None,
+                declared: no_reads(),
+            }),
         }
     }
 }
@@ -185,7 +250,20 @@ impl UnattendedRuns {
         self.with(|marks| match marks.get(thread) {
             None | Some(Mark::Ended(_)) => false,
             Some(Mark::Starting { .. }) => true,
-            Some(Mark::Run(marked)) => run.is_none_or(|run| run == marked),
+            Some(Mark::Run(marked, _)) => run.is_none_or(|run| run == marked),
+        })
+    }
+
+    /// The computer-use reads `run` of `thread` may use with nobody present:
+    /// what its schedule declared, when it is that schedule's unattended
+    /// turn; empty for any other run. Matched like [`Self::run_unattended`].
+    pub fn declared_reads(&self, thread: &ThreadId, run: Option<&str>) -> DeclaredReads {
+        self.with(|marks| match marks.get(thread) {
+            Some(Mark::Starting { declared, .. }) => Arc::clone(declared),
+            Some(Mark::Run(marked, declared)) if run.is_none_or(|run| run == marked) => {
+                Arc::clone(declared)
+            }
+            _ => no_reads(),
         })
     }
 
@@ -203,12 +281,30 @@ impl UnattendedRuns {
         origin: TurnOrigin,
         sent_unattended: bool,
     ) -> Starting {
+        self.begin_declared(thread, origin, sent_unattended, no_reads())
+    }
+
+    /// [`Self::begin`] for a schedule's turn carrying the reads its
+    /// schedule declared (kept only when the turn is unattended).
+    pub(crate) fn begin_declared(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        origin: TurnOrigin,
+        sent_unattended: bool,
+        declared: DeclaredReads,
+    ) -> Starting {
         let (unattended, previous) = self.update(thread, |marks| {
             let unattended = sent_unattended
                 || origin == TurnOrigin::Schedule
                 || (marks.contains_key(thread) && origin.is_engine_scaffolding());
             let previous = if unattended {
-                marks.insert(thread.clone(), Mark::Starting { superseded: None })
+                marks.insert(
+                    thread.clone(),
+                    Mark::Starting {
+                        superseded: None,
+                        declared: Arc::clone(&declared),
+                    },
+                )
             } else {
                 None
             };
@@ -218,6 +314,7 @@ impl UnattendedRuns {
             runs: Arc::clone(self),
             thread: thread.clone(),
             unattended,
+            declared,
             previous,
             settled: false,
         }
@@ -229,10 +326,14 @@ impl UnattendedRuns {
     /// that restart cancelled.
     pub(crate) fn bind_starting(&self, thread: &ThreadId, run: &str) {
         self.update(thread, |marks| {
-            if let Some(Mark::Starting { superseded }) = marks.get(thread)
+            if let Some(Mark::Starting {
+                superseded,
+                declared,
+            }) = marks.get(thread)
                 && superseded.as_deref() != Some(run)
             {
-                marks.insert(thread.clone(), Mark::Run(run.to_string()));
+                let declared = Arc::clone(declared);
+                marks.insert(thread.clone(), Mark::Run(run.to_string(), declared));
             }
         });
     }
@@ -242,7 +343,7 @@ impl UnattendedRuns {
     pub(crate) fn finished(&self, thread: &ThreadId, run: Option<&str>) {
         let Some(run) = run else { return };
         self.update(thread, |marks| {
-            if marks.get(thread) == Some(&Mark::Run(run.to_string())) {
+            if matches!(marks.get(thread), Some(Mark::Run(marked, _)) if marked == run) {
                 marks.insert(thread.clone(), Mark::Ended(run.to_string()));
             }
         });
@@ -258,6 +359,7 @@ pub(crate) struct Starting {
     runs: Arc<UnattendedRuns>,
     thread: ThreadId,
     unattended: bool,
+    declared: DeclaredReads,
     /// The thread's mark before an unattended start replaced it.
     previous: Option<Mark>,
     settled: bool,
@@ -272,7 +374,8 @@ impl Starting {
         self.runs
             .update(&self.thread, |marks| match (self.unattended, run) {
                 (true, Some(run)) => {
-                    marks.insert(self.thread.clone(), Mark::Run(run.to_string()));
+                    let declared = Arc::clone(&self.declared);
+                    marks.insert(self.thread.clone(), Mark::Run(run.to_string(), declared));
                 }
                 (true, None) => {}
                 (false, _) => {
@@ -291,6 +394,7 @@ impl Starting {
                         self.thread.clone(),
                         Mark::Starting {
                             superseded: run.map(str::to_string),
+                            declared: Arc::clone(&self.declared),
                         },
                     );
                 }
@@ -340,7 +444,9 @@ fn mark_row(row: &libsql::Row) -> Option<MarkWrite> {
     let rest = (|| -> Result<(Option<Mark>, i64)> {
         let mark = c.text()?;
         let run = c.otext()?;
-        Ok((Mark::from_row(&mark, run), c.int()?))
+        let generation = c.int()?;
+        let declared = StoredReads::decode(c.otext()?, generation);
+        Ok((Mark::from_row(&mark, run, declared), generation))
     })();
     Some(match rest {
         Ok((mark, generation)) => MarkWrite {
@@ -352,7 +458,10 @@ fn mark_row(row: &libsql::Row) -> Option<MarkWrite> {
             tracing::debug!(%error, thread = %thread.as_str(), "unreadable unattended mark; every run counts");
             MarkWrite {
                 thread,
-                mark: Some(Mark::Starting { superseded: None }),
+                mark: Some(Mark::Starting {
+                    superseded: None,
+                    declared: no_reads(),
+                }),
                 generation: 0,
             }
         }
@@ -369,7 +478,7 @@ impl Store {
     pub(crate) async fn unattended_marks(&self) -> Result<Vec<MarkWrite>> {
         let rows = self
             .rows(
-                "SELECT thread_id, mark, run_id, generation FROM orch_unattended",
+                "SELECT thread_id, mark, run_id, generation, declared_reads FROM orch_unattended",
                 vec![],
                 |row| Ok(mark_row(row)),
             )
@@ -379,13 +488,13 @@ impl Store {
 
     /// Write one thread's mark unless a newer write is already there.
     async fn put_unattended_mark(&self, write: &MarkWrite) -> Result<()> {
-        let (mark, run) = Mark::to_row(write.mark.as_ref());
+        let (mark, run, declared) = Mark::to_row(write.mark.as_ref());
         self.exec(
-            "INSERT INTO orch_unattended (thread_id, mark, run_id, generation, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) \
+            "INSERT INTO orch_unattended (thread_id, mark, run_id, generation, updated_at, declared_reads) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
              ON CONFLICT(thread_id) DO UPDATE SET mark = excluded.mark, \
              run_id = excluded.run_id, generation = excluded.generation, \
-             updated_at = excluded.updated_at \
+             updated_at = excluded.updated_at, declared_reads = excluded.declared_reads \
              WHERE excluded.generation > orch_unattended.generation \
              OR typeof(orch_unattended.generation) != 'integer'",
             vec![
@@ -394,16 +503,19 @@ impl Store {
                 opt(run),
                 write.generation.into(),
                 crate::model::now_ms().into(),
+                StoredReads::encode(write.generation, declared)?,
             ],
         )
         .await?;
         Ok(())
     }
 
-    /// Create `orch_unattended` (idempotent).
+    /// Create `orch_unattended` (idempotent); a table from before declared
+    /// reads gains the column (its rows read as declaring none).
     pub(crate) async fn upgrade_unattended_schema(&self) -> Result<()> {
         self.exec(UNATTENDED_SCHEMA.trim(), vec![]).await?;
-        Ok(())
+        self.add_column_once("orch_unattended", "declared_reads", "TEXT")
+            .await
     }
 }
 
@@ -973,13 +1085,16 @@ mod tests {
         first.register_runtime(h.rt.clone());
         let sched = thread("durable-schedule");
         let mine = thread("durable-person");
+        let reads = ["computer_use.eng.get_app_state".to_string()];
         for (t, run) in [(&sched, "sched-run"), (&mine, "mine-run")] {
             first.ensure_thread(t, &scope(), None).await.unwrap();
-            first
-                .store()
-                .queue_add(t, "[Scheduled: Mail]\n\ncheck mail", Author::Schedule)
-                .await
-                .unwrap();
+            let text = "[Scheduled: Mail]\n\ncheck mail";
+            let store = first.store();
+            if t == &sched {
+                store.queue_add_scheduled(t, text, &reads).await.unwrap();
+            } else {
+                store.queue_add(t, text, Author::Schedule).await.unwrap();
+            }
             *h.rt.next_run.lock().unwrap() = Some(run.into());
             first.tick().await;
         }
@@ -1004,11 +1119,31 @@ mod tests {
         );
         assert!(!runs.run_unattended(&sched, Some("other")));
         assert!(!runs.run_unattended(&mine, None), "lifted stays lifted");
+        // The schedule's declared reads came back with its run's mark.
+        assert_eq!(&*runs.declared_reads(&sched, Some("sched-run")), &reads);
         reopened
             .unattended
             .begin(&sched, TurnOrigin::AutoContinue, false)
             .started(Some("continued"));
         assert!(runs.run_unattended(&sched, Some("continued")));
+        assert!(runs.declared_reads(&sched, None).is_empty(), "follow-ups");
+        reopened.save_unattended().await.unwrap();
+
+        // An older backend writes the mark alone: reads stored for an
+        // earlier generation never count under its newer mark.
+        let store = reopened.store();
+        let stale = StoredReads::encode(1, &reads).unwrap();
+        store
+            .exec(
+                "UPDATE orch_unattended SET mark = 'run', run_id = 'old-run', \
+                 generation = 2, declared_reads = ?2 WHERE thread_id = ?1",
+                vec![s(sched.as_str()), stale],
+            )
+            .await
+            .unwrap();
+        let restored = UnattendedRuns::restore(store.unattended_marks().await.unwrap());
+        assert!(restored.run_unattended(&sched, Some("old-run")));
+        assert!(restored.declared_reads(&sched, Some("old-run")).is_empty());
         reopened
             .unattended
             .begin(&mine, TurnOrigin::AutoContinue, false)
@@ -1031,7 +1166,7 @@ mod tests {
         let store = h.engine.store();
         store.put_unattended_mark(&write(None, 20)).await.unwrap();
         store
-            .put_unattended_mark(&write(Some(Mark::Run("old".into())), 10))
+            .put_unattended_mark(&write(Some(Mark::Run("old".into(), no_reads())), 10))
             .await
             .unwrap();
         let rows = store.unattended_marks().await.unwrap();
@@ -1040,8 +1175,11 @@ mod tests {
         let restored = UnattendedRuns::restore(rows);
         assert!(!restored.run_unattended(&t, None));
         assert_eq!(
-            Mark::from_row("unknown", None),
-            Some(Mark::Starting { superseded: None })
+            Mark::from_row("unknown", None, no_reads()),
+            Some(Mark::Starting {
+                superseded: None,
+                declared: no_reads()
+            })
         );
     }
 
@@ -1059,7 +1197,7 @@ mod tests {
         let mut first = runs.take_dirty();
         first.sort_by(|a, b| a.thread.as_str().cmp(b.thread.as_str()));
         assert_eq!(first.len(), 2);
-        assert_eq!(first[0].mark, Some(Mark::Run("r1".into())));
+        assert_eq!(first[0].mark, Some(Mark::Run("r1".into(), no_reads())));
         assert!(runs.take_dirty().is_empty(), "handed to the writer");
 
         // A person's turn lifts `t` while the writes are in flight; both fail.

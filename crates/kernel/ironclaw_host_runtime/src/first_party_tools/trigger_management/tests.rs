@@ -385,6 +385,60 @@ async fn structured_trigger_create_persists_contract_and_frozen_prompt() {
     assert!(record.prompt.contains("## Success criteria"));
 }
 
+/// Only the person turns on screen reading for an automation: the model's
+/// `trigger_create` refuses `computer_use_reads` with a sentence telling it to
+/// ask, even when the preflight would accept the ids, and persists nothing.
+/// The preflight-less path refuses such a policy too (fail closed).
+#[tokio::test]
+async fn the_model_cannot_declare_screen_reads_on_a_trigger() {
+    let repository = InMemoryTriggerRepository::default();
+    let scope = ResourceScope::local_default(
+        UserId::new("screen-reads-user").expect("user"),
+        InvocationId::new(),
+    )
+    .expect("scope");
+    let mut contract = execution_contract("Summarize my chat list");
+    contract["policy"]["computer_use_reads"] = json!(["computer_use.cua.get_window_state"]);
+    let input = json!({
+        "name": "chats",
+        "execution_contract": contract,
+        "schedule": { "kind": "once", "at": "2999-01-01T00:00:00", "timezone": "UTC" }
+    });
+
+    let error = create_trigger(
+        &repository,
+        &AcceptAllTriggerCreateHook,
+        &scope,
+        input,
+        Utc::now(),
+    )
+    .await
+    .expect_err("the model may not declare screen reads");
+    let told = format!("{error:?}");
+    assert!(
+        told.contains("computer_use_reads") && told.contains("Allow reading the screen"),
+        "the refusal tells the model to ask the person: {told}"
+    );
+    assert!(
+        repository
+            .list_triggers(scope.tenant_id.clone())
+            .await
+            .expect("list records")
+            .is_empty()
+    );
+
+    let policy = TurnExecutionPolicy {
+        computer_use_reads: vec![
+            CapabilityId::new("computer_use.cua.get_window_state").expect("id"),
+        ],
+        ..Default::default()
+    };
+    NoopTriggerCreateHook
+        .validate_execution_policy(&scope, &policy)
+        .await
+        .expect_err("no preflight: declared reads fail closed");
+}
+
 #[tokio::test]
 async fn preflight_less_path_rejects_restrictive_policy_and_persists_nothing() {
     // The compatibility registration path (`NoopTriggerCreateHook`) has no

@@ -17,7 +17,7 @@ use zlo_client::product_wire::{
     RebornAutomationRecentRunStatus, RebornAutomationRunStatus, RebornAutomationSource,
     RebornAutomationState,
 };
-use zlo_client::schedules::{ScheduleInfo, ScheduleSecret};
+use zlo_client::schedules::{ComputerUseReads, ScheduleInfo, ScheduleSecret};
 
 use super::common::{
     Btn, Tone, XS, actions, button, button_xs, card, empty_state, error_line, glyph, header,
@@ -39,6 +39,9 @@ pub struct AutomationsState {
     pub renaming: Option<String>,
     pub rename_edit: TextEdit,
     pub schedules: Vec<ScheduleInfo>,
+    /// The attached computer-use engine's reading tools, which the form's
+    /// "Allow reading the screen" declares; `None` while none is attached.
+    pub computer_use: Option<ComputerUseReads>,
     /// The open create/edit form.
     pub form: Option<form::Form>,
     pub confirm_delete_schedule: Option<String>,
@@ -63,6 +66,7 @@ impl Default for AutomationsState {
             renaming: None,
             rename_edit: TextEdit::default(),
             schedules: Vec::new(),
+            computer_use: None,
             form: None,
             confirm_delete_schedule: None,
             confirm_rotate: None,
@@ -108,16 +112,22 @@ fn load(s: &mut State, shown: bool) {
     jobs::run(
         s,
         "automations",
-        |c| async move { c.list_schedules().await },
+        |c| async move { c.schedule_list().await },
         move |s, result, tx| {
             if shown {
                 tx.animated();
             }
             let this = &mut s.pages.automations;
             match result {
-                Ok(list) => this.schedules = list,
+                Ok(list) => {
+                    this.schedules = list.schedules;
+                    this.computer_use = list.computer_use;
+                }
                 // A gateway without the orchestrator lists routines only.
-                Err(e) if e.is_not_found() => this.schedules.clear(),
+                Err(e) if e.is_not_found() => {
+                    this.schedules.clear();
+                    this.computer_use = None;
+                }
                 Err(e) => this.error = Some(e.to_string()),
             }
         },

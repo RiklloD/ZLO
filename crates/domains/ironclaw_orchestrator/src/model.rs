@@ -446,6 +446,11 @@ pub struct QueueItem {
     /// read `false`.
     #[serde(skip)]
     pub unattended: bool,
+    /// A schedule's fire: the computer-use reads the schedule declared,
+    /// which the turn it becomes may use (`crate::schedule_reads`). Empty
+    /// for every other item, and for rows from before the column.
+    #[serde(skip)]
+    pub declared_reads: Vec<String>,
 }
 
 impl QueueItem {
