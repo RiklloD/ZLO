@@ -228,6 +228,49 @@ fn test_computer_use(
     )))
 }
 
+/// A trigger fire (auto-approve on) sends a message into another in-app
+/// thread with `t3_thread send`: the turn it starts there runs with nobody
+/// present, so it is offered no computer use, although the person's own
+/// chat run in that thread was offered the reading tool.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trigger_fires_send_into_another_thread_starts_an_unattended_turn() -> HarnessResult<()> {
+    const SENT: &str = "fire-sent-message-4b8e";
+    let fixture = Fixture::new([RebornScriptedReply::text("Hello.")]).await?;
+    let runtime = fixture.runtime(true).await?;
+    fixture.set_auto_approve(&runtime, true).await?;
+    let coordinator = runtime.product_turn_coordinator_for_test();
+    let (scope, run_id) = fixture.submit_chat(&runtime, "hello").await?;
+    wait_for_status(&coordinator, scope.clone(), run_id, TurnStatus::Completed).await?;
+    let attended = fixture.tools_at(0)?;
+    // The fire's script names the person's thread, known only now.
+    for reply in [
+        RebornScriptedReply::tool_call(
+            "t3_thread",
+            json!({"action": "send", "thread": scope.thread_id.as_str(), "message": SENT}),
+        ),
+        RebornScriptedReply::text("done"),
+        RebornScriptedReply::text("done"),
+    ] {
+        fixture.scripted_llm.push_step(reply.into_step());
+    }
+    fire_trigger(&fixture, &runtime, None).await?;
+    let sent = delegated_child_tools(&fixture, SENT).await;
+    runtime.shutdown().await?;
+    let sent = sent?;
+
+    assert!(
+        attended.contains("computer_use_list_windows"),
+        "control: the person's chat run is offered the reading tool; got {attended:?}"
+    );
+    assert!(
+        !sent
+            .iter()
+            .any(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX)),
+        "the turn a trigger fire's send starts is offered no computer use; got {sent:?}"
+    );
+    Ok(())
+}
+
 struct Fixture {
     root: TempDir,
     _session_root: TempDir,

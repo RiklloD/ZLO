@@ -1197,6 +1197,11 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
+        // An unattended start waiting for its run (a restart: the runtime
+        // names the new run only now) is bound to it.
+        if let Some(run) = run_id.as_deref() {
+            self.unattended.bind_starting(thread_id, run);
+        }
         let result: Result<()> = async {
             // A turn changes what a goal check verifies: a check in flight is
             // cancelled and runs again once this turn is done.
@@ -1302,6 +1307,8 @@ impl TurnEventSink for Engine {
         }
         // This run is over: a busy reservation for it goes.
         self.acks.release_running(thread_id, run_id.as_deref());
+        // Its unattended mark no longer counts for a run-less caller.
+        self.unattended.finished(thread_id, run_id.as_deref());
         let completed = outcome.status == TurnEndStatus::Completed;
         let result: Result<Option<ThreadRecord>> = async {
             let Some(thread) = self.store.thread(thread_id).await? else {

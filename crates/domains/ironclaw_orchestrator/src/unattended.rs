@@ -12,9 +12,12 @@
 //! run, and the in-app capability surface treats it as unattended. Nothing
 //! here asks or refuses; it only says which runs these are.
 //!
-//! The mark is set before the runtime is asked for the turn, so a run's first
-//! tool call can never come before it; until the runtime names the run,
-//! every run of the thread counts. Run marks are kept in memory: after a
+//! The mark is set before the runtime is asked for the turn (a start, or a
+//! steer that may become one), so a run's first tool call can never come
+//! before it; until the runtime names the run (at once, or later from its
+//! own task: [`UnattendedRuns::bind_starting`]), every run of the thread
+//! counts. A run's mark stops counting when it ends
+//! ([`UnattendedRuns::finished`]). Run marks are kept in memory: after a
 //! backend restart a recovered turn counts as attended (see the
 //! computer-use README's follow-ups); a queued item's mark is on its row.
 
@@ -27,10 +30,21 @@ use crate::runtime::TurnOrigin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
-    /// An unattended turn is being started; its run is not known yet.
-    Starting,
+    /// An unattended turn is being started; its run is not known yet. A
+    /// restart names the run it cancels, which the new turn never is.
+    Starting { superseded: Option<String> },
     /// This run of the thread was started unattended.
     Run(String),
+    /// The thread's last unattended run ended: no run counts any more, but
+    /// the engine's own follow-ups of it (a delegated result, a handoff,
+    /// auto-continue) still start unattended.
+    Ended(String),
+}
+
+impl Mark {
+    fn is_starting(&self) -> bool {
+        matches!(self, Mark::Starting { .. })
+    }
 }
 
 /// Which threads' runs nobody started by hand, shared by the engine with the
@@ -54,8 +68,8 @@ impl UnattendedRuns {
     /// (the run is not known) counts any unattended run of the thread.
     pub fn run_unattended(&self, thread: &ThreadId, run: Option<&str>) -> bool {
         self.with(|marks| match marks.get(thread) {
-            None => false,
-            Some(Mark::Starting) => true,
+            None | Some(Mark::Ended(_)) => false,
+            Some(Mark::Starting { .. }) => true,
             Some(Mark::Run(marked)) => run.is_none_or(|run| run == marked),
         })
     }
@@ -79,7 +93,7 @@ impl UnattendedRuns {
                 || origin == TurnOrigin::Schedule
                 || (marks.contains_key(thread) && origin.is_engine_scaffolding());
             let previous = if unattended {
-                marks.insert(thread.clone(), Mark::Starting)
+                marks.insert(thread.clone(), Mark::Starting { superseded: None })
             } else {
                 None
             };
@@ -92,6 +106,31 @@ impl UnattendedRuns {
             previous,
             settled: false,
         }
+    }
+
+    /// The runtime reported `run` of `thread` started: an unattended start
+    /// still waiting for its run (a restart, or a runtime that names runs
+    /// only from its own task) is bound to it, unless `run` is the turn
+    /// that restart cancelled.
+    pub(crate) fn bind_starting(&self, thread: &ThreadId, run: &str) {
+        self.with(|marks| {
+            if let Some(Mark::Starting { superseded }) = marks.get(thread)
+                && superseded.as_deref() != Some(run)
+            {
+                marks.insert(thread.clone(), Mark::Run(run.to_string()));
+            }
+        });
+    }
+
+    /// `run` of `thread` ended: its mark no longer counts for any run (an
+    /// unattended start already waiting for a newer run keeps its mark).
+    pub(crate) fn finished(&self, thread: &ThreadId, run: Option<&str>) {
+        let Some(run) = run else { return };
+        self.with(|marks| {
+            if marks.get(thread) == Some(&Mark::Run(run.to_string())) {
+                marks.insert(thread.clone(), Mark::Ended(run.to_string()));
+            }
+        });
     }
 }
 
@@ -111,7 +150,8 @@ pub(crate) struct Starting {
 
 impl Starting {
     /// The turn started as `run` (`None`: the runtime did not say, and every
-    /// run of the thread keeps counting while it is unattended).
+    /// run of the thread keeps counting while it is unattended, until the
+    /// runtime reports it: [`UnattendedRuns::bind_starting`]).
     pub(crate) fn started(mut self, run: Option<&str>) {
         self.settled = true;
         self.runs.with(|marks| match (self.unattended, run) {
@@ -124,6 +164,35 @@ impl Starting {
             }
         });
     }
+
+    /// This start is a steer into the running turn `run`: should it
+    /// restart that turn, `run` is the one turn the new mark never binds to.
+    pub(crate) fn superseding(self, run: Option<&str>) -> Self {
+        if self.unattended {
+            self.runs.with(|marks| {
+                if marks.get(&self.thread).is_some_and(Mark::is_starting) {
+                    marks.insert(
+                        self.thread.clone(),
+                        Mark::Starting {
+                            superseded: run.map(str::to_string),
+                        },
+                    );
+                }
+            });
+        }
+        self
+    }
+
+    /// The steer restarted the running turn (or became a new turn after it
+    /// ended). The new run is reported later, from the runtime's own task,
+    /// so an unattended one stays marked for every run of the thread until
+    /// [`UnattendedRuns::bind_starting`] names it. An attended one leaves
+    /// the marks as they were: the cancelled run's mark ends with it, and a
+    /// pending unattended start keeps counting (that can only cost the new
+    /// turn computer use, never leak it).
+    pub(crate) fn restarted(mut self) {
+        self.settled = true;
+    }
 }
 
 impl Drop for Starting {
@@ -131,7 +200,7 @@ impl Drop for Starting {
         if self.unattended && !self.settled {
             let previous = self.previous.take();
             self.runs.with(|marks| {
-                if marks.get(&self.thread) == Some(&Mark::Starting) {
+                if marks.get(&self.thread).is_some_and(Mark::is_starting) {
                     match previous {
                         Some(mark) => marks.insert(self.thread.clone(), mark),
                         None => marks.remove(&self.thread),
@@ -381,14 +450,41 @@ mod tests {
         assert!(runs.run_unattended(&from_schedule, None));
     }
 
-    /// An unattended run's restart of another thread's turn: the restarted
-    /// turn (the runtime starts it from the steer) is marked; a refused
-    /// restart leaves the thread's mark alone.
+    /// A thread running `run`, marked unattended as a schedule's turn.
+    async fn running_unattended(h: &crate::tests::Harness, raw: &str, run: &str) -> ThreadId {
+        use crate::tests::scope;
+        let t = thread(raw);
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        h.engine
+            .store()
+            .set_turn_running(&t, Some(run), crate::model::now_ms())
+            .await
+            .unwrap();
+        h.engine
+            .unattended_runs()
+            .begin(&t, TurnOrigin::Schedule, false)
+            .started(Some(run));
+        t
+    }
+
+    fn fire_ctx() -> CallContext {
+        CallContext {
+            unattended: true,
+            ..crate::tests::ctx("restart-fire")
+        }
+    }
+
+    /// An unattended run's restart of another thread's turn: the runtime
+    /// names the restarted run later, from its own task, so the cancelled
+    /// run's id (still the thread's active run when the restart returns) is
+    /// never what gets marked. Until the report every run of the thread
+    /// counts; after it only the new one. A refused restart leaves the
+    /// thread's mark alone.
     #[tokio::test]
     async fn an_unattended_restart_marks_the_restarted_turn() {
         use crate::model::SendMode;
-        use crate::runtime::SteerOutcome;
-        use crate::tests::{ctx, harness, scope};
+        use crate::runtime::{SteerOutcome, TurnEventSink as _};
+        use crate::tests::{harness, scope};
 
         let h = harness().await;
         let runs = h.engine.unattended_runs();
@@ -403,21 +499,220 @@ mod tests {
             .set_turn_running(&t, Some("r0"), crate::model::now_ms())
             .await
             .unwrap();
-        let fire = CallContext {
-            unattended: true,
-            ..ctx("restart-fire")
-        };
         h.rt.script_steers(&[SteerOutcome::Rejected]);
         h.engine
-            .send(&fire, &t, "again", SendMode::Restart)
+            .send(&fire_ctx(), &t, "again", SendMode::Restart)
             .await
             .unwrap();
         assert!(!runs.run_unattended(&t, None), "nothing restarted");
+
         h.rt.script_steers(&[SteerOutcome::Restarted]);
         h.engine
-            .send(&fire, &t, "again", SendMode::Restart)
+            .send(&fire_ctx(), &t, "again", SendMode::Restart)
             .await
             .unwrap();
+        assert!(
+            runs.run_unattended(&t, Some("r1")),
+            "every run counts until the runtime names the new one"
+        );
+        // A late report of the cancelled run never takes the mark.
+        h.engine
+            .turn_started(&t, Some("r0".into()), crate::model::now_ms())
+            .await;
+        h.engine
+            .turn_started(&t, Some("r1".into()), crate::model::now_ms())
+            .await;
+        assert!(runs.run_unattended(&t, Some("r1")));
+        assert!(!runs.run_unattended(&t, Some("r0")), "the cancelled run");
+    }
+
+    /// A plain steer the runtime turns into a new turn (the running one
+    /// ended mid-steer) is a start like any other: one an unattended run
+    /// sent, and automatic input into an unattended run, mark the new run;
+    /// a steer that joins the running turn leaves its mark as it was.
+    #[tokio::test]
+    async fn steers_that_become_new_turns_are_marked() {
+        use crate::model::SendMode;
+        use crate::runtime::{SteerOutcome, TurnEventSink as _};
+        use crate::tests::{FakeRuntime, harness_with, scope};
+
+        let h = harness_with(FakeRuntime {
+            gentle: true,
+            ..FakeRuntime::default()
+        })
+        .await;
+        let runs = h.engine.unattended_runs();
+        h.engine
+            .ensure_thread(&thread("restart-fire"), &scope(), None)
+            .await
+            .unwrap();
+
+        let t = running_unattended(&h, "steer-target", "s0").await;
+        h.engine
+            .send(&fire_ctx(), &t, "joins", SendMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(h.rt.steered_on(&t), vec!["joins"]);
+        assert!(runs.run_unattended(&t, Some("s0")), "steered: as it was");
+        assert!(!runs.run_unattended(&t, Some("other")));
+
+        h.rt.script_steers(&[SteerOutcome::Restarted]);
+        let sent = h
+            .engine
+            .send(&fire_ctx(), &t, "becomes a turn", SendMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(sent["delivery"], "restarted", "{sent}");
+        h.engine
+            .turn_started(&t, Some("s1".into()), crate::model::now_ms())
+            .await;
+        assert!(runs.run_unattended(&t, Some("s1")), "the new run");
+        assert!(!runs.run_unattended(&t, Some("s0")));
+
+        // A delegated result steered into an unattended parent.
+        let parent = running_unattended(&h, "steer-parent", "p0").await;
+        h.rt.script_steers(&[SteerOutcome::Restarted]);
+        h.engine
+            .steer_automatic(&parent, "the child's result")
+            .await
+            .unwrap();
+        h.engine
+            .turn_started(&parent, Some("p1".into()), crate::model::now_ms())
+            .await;
+        assert!(runs.run_unattended(&parent, Some("p1")));
+        assert!(!runs.run_unattended(&parent, Some("p0")));
+    }
+
+    /// An unattended run's message never joins a turn a person is running:
+    /// it waits in the queue (still marked) and runs as its own unattended
+    /// turn once the person's turn ends.
+    #[tokio::test]
+    async fn an_unattended_send_waits_for_a_persons_turn() {
+        use crate::model::SendMode;
+        use crate::tests::{finish, harness, scope};
+
+        let h = harness().await;
+        let runs = h.engine.unattended_runs();
+        h.engine
+            .ensure_thread(&thread("restart-fire"), &scope(), None)
+            .await
+            .unwrap();
+        let t = thread("person-running");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        h.engine
+            .store()
+            .set_turn_running(&t, Some("mine"), crate::model::now_ms())
+            .await
+            .unwrap();
+
+        let sent = h
+            .engine
+            .send(&fire_ctx(), &t, "look at Mail", SendMode::Auto)
+            .await
+            .unwrap();
+        assert_eq!(sent["delivery"], "queued", "{sent}");
+        assert!(h.rt.steered_on(&t).is_empty(), "never steered");
+        assert!(!runs.run_unattended(&t, Some("mine")));
+        let items = h.engine.store().queue(&t, false).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].unattended);
+
+        // An explicit steer is refused, as on a runtime that cannot steer.
+        let steer = h
+            .engine
+            .send(&fire_ctx(), &t, "steer it", SendMode::Steer)
+            .await
+            .unwrap();
+        assert_eq!(steer["status"], "rejected", "{steer}");
+        assert!(h.rt.steered_on(&t).is_empty());
+
+        finish(&h.engine, &t, crate::runtime::TurnOutcome::completed(None)).await;
+        *h.rt.next_run.lock().unwrap() = Some("drained".into());
+        h.engine.tick().await;
+        assert_eq!(h.rt.starts_on(&t), vec!["look at Mail"]);
+        assert!(runs.run_unattended(&t, Some("drained")));
+    }
+
+    /// A finished unattended run's mark no longer makes a run-less caller
+    /// count; the engine's own follow-up of it still starts unattended, and
+    /// a start already waiting for a newer run keeps its mark.
+    #[tokio::test]
+    async fn a_finished_run_no_longer_counts() {
+        use crate::model::Author;
+        use crate::tests::{finish, harness, scope};
+
+        let h = harness().await;
+        let runs = h.engine.unattended_runs();
+        let t = thread("finished-schedule");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        h.engine
+            .store()
+            .queue_add(&t, "[Scheduled: Mail]\n\ncheck mail", Author::Schedule)
+            .await
+            .unwrap();
+        *h.rt.next_run.lock().unwrap() = Some("sched".into());
+        h.engine.tick().await;
         assert!(runs.run_unattended(&t, None));
+        finish(&h.engine, &t, crate::runtime::TurnOutcome::completed(None)).await;
+        assert!(!runs.run_unattended(&t, None), "an old run's mark");
+        assert!(!runs.run_unattended(&t, Some("later")));
+
+        runs.begin(&t, TurnOrigin::ResultDelivery, false)
+            .started(Some("follow-up"));
+        assert!(runs.run_unattended(&t, Some("follow-up")));
+
+        // A restart waiting for its run outlives the cancelled run's end.
+        let starting = runs
+            .begin(&t, TurnOrigin::AgentSend, true)
+            .superseding(Some("follow-up"));
+        starting.restarted();
+        runs.finished(&t, Some("follow-up"));
+        assert!(runs.run_unattended(&t, None));
+        runs.bind_starting(&t, "next");
+        assert!(runs.run_unattended(&t, Some("next")));
+    }
+
+    /// A steer an unattended run sent that comes back to the queue after
+    /// its delivery row is gone comes back unattended.
+    #[tokio::test]
+    async fn a_recovered_steer_keeps_its_mark() {
+        use crate::model::{Author, SteerState};
+        use crate::runtime::SteerId;
+        use crate::steers::SteerRecord;
+        use crate::tests::{harness, scope};
+
+        let h = harness().await;
+        let t = thread("recovered-steer");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        for (raw, unattended) in [("unattended", true), ("attended", false)] {
+            let id = SteerId::generate();
+            let now = crate::model::now_ms();
+            h.engine
+                .store()
+                .insert_steer(&SteerRecord {
+                    id: id.clone(),
+                    thread_id: t.clone(),
+                    run_id: Some(format!("gone-{raw}")),
+                    text: raw.into(),
+                    created_by: Author::Agent,
+                    state: SteerState::Pending,
+                    queue_id: None,
+                    sent_at: now,
+                    updated_at: now,
+                    unattended,
+                })
+                .await
+                .unwrap();
+            h.engine.store().recover_steer(&t, &id).await.unwrap();
+        }
+        let items = h.engine.store().queue(&t, false).await.unwrap();
+        let marks: Vec<(String, bool)> = items
+            .iter()
+            .map(|q| (q.text.clone(), q.unattended))
+            .collect();
+        assert_eq!(
+            marks,
+            vec![("unattended".into(), true), ("attended".into(), false)]
+        );
     }
 }

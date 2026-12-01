@@ -74,6 +74,18 @@ impl Sender {
             unattended: item.unattended,
         }
     }
+
+    /// The origin of a turn this sender's steer becomes, should the runtime
+    /// start one with it (a restart, or a steer that came too late).
+    fn steer_origin(self) -> TurnOrigin {
+        match self.author {
+            Author::User => TurnOrigin::UserPrompt,
+            Author::Agent => TurnOrigin::AgentSend,
+            Author::Schedule => TurnOrigin::Schedule,
+            // Automatic input: a delegated result, a handoff.
+            Author::System => TurnOrigin::ResultDelivery,
+        }
+    }
 }
 
 /// What an admission did.
@@ -322,10 +334,14 @@ impl Engine {
                 .settle_queued(thread_id, &delivery, &claim, true, false)
                 .await;
         };
+        // An unattended run's words never join a turn a person runs: they
+        // wait for it to end and run as their own unattended turn
+        // (`attempt_steer` refuses the steer).
         let steerable = self
             .runtime(&current.runtime_id)?
             .capabilities()
-            .steer_in_turn;
+            .steer_in_turn
+            && !self.steers_into_attended(&current, from);
         // A compaction turn takes no steer: the message waits behind it.
         if self.compacting(thread_id).await? {
             if intent != SendIntent::Auto {
@@ -510,6 +526,15 @@ impl Engine {
 
     // ── one steer attempt ───────────────────────────────────────────────
 
+    /// Whether `from` is an unattended run's input aimed at a turn that is
+    /// not itself unattended (a person's): it must not join that turn.
+    fn steers_into_attended(&self, thread: &ThreadRecord, from: Sender) -> bool {
+        from.unattended
+            && !self
+                .unattended
+                .run_unattended(&thread.thread_id, thread.active_run_id.as_deref())
+    }
+
     /// Hand a claimed delivery to the running turn as one steer, recorded
     /// in the ledger first (the runtime may report it read before it
     /// answers). A steered delivery is settled here; every other outcome
@@ -527,7 +552,8 @@ impl Engine {
     ) -> Result<SteerAttempt> {
         let runtime = self.runtime(&thread.runtime_id)?;
         let id = SteerId::generate();
-        let refused = (how == SteerHow::Steer && !runtime.capabilities().steer_in_turn)
+        let refused = (how == SteerHow::Steer
+            && (!runtime.capabilities().steer_in_turn || self.steers_into_attended(thread, from)))
             || self
                 .store
                 .run_stopped(&thread.thread_id, thread.active_run_id.as_deref())
@@ -549,6 +575,7 @@ impl Engine {
             queue_id: Some(delivery.clone()),
             sent_at: now,
             updated_at: now,
+            unattended: from.unattended,
         };
         self.store.insert_steer(&steer).await?;
         let request = SteerRequest {
@@ -556,15 +583,22 @@ impl Engine {
             text: text.to_string(),
             how,
         };
-        // A restart starts a new turn with this text: one an unattended run
-        // sent is marked before the runtime is asked, like any other start.
-        let starting = (how == SteerHow::Restart && from.unattended).then(|| {
-            self.unattended
-                .begin(&thread.thread_id, TurnOrigin::AgentSend, true)
-        });
+        // Any steer may become a new turn with this text (a restart, or a
+        // steer the runtime starts as the next turn because the running one
+        // ended meanwhile): one an unattended sender sent, or automatic input
+        // into an unattended run, is marked before the runtime is asked, like
+        // any other start. The runtime names the new run later, from its own
+        // task (`Engine::turn_started` binds it); a steer that only joined
+        // the running turn, or was refused, puts the mark back as it was.
+        let starting = self
+            .unattended
+            .begin(&thread.thread_id, from.steer_origin(), from.unattended)
+            .superseding(thread.active_run_id.as_deref());
         let result = runtime.steer_message(thread, &request).await;
-        if let (Some(starting), Ok(SteerOutcome::Restarted)) = (starting, &result) {
-            starting.started(self.run_after_accept(&thread.thread_id).await.as_deref());
+        if matches!(result, Ok(SteerOutcome::Restarted)) {
+            starting.restarted();
+        } else {
+            drop(starting);
         }
         match &result {
             Ok(SteerOutcome::Steered) => {

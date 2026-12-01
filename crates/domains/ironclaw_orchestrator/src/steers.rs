@@ -84,6 +84,11 @@ pub struct SteerRecord {
     pub queue_id: Option<QueueItemId>,
     pub sent_at: Millis,
     pub updated_at: Millis,
+    /// Sent by a run nobody started by hand ([`QueueItem::unattended`]):
+    /// should it come back to the queue without its delivery row, it comes
+    /// back unattended.
+    #[serde(skip)]
+    pub unattended: bool,
 }
 
 impl SteerRecord {
@@ -112,8 +117,12 @@ impl SteerRecord {
     }
 }
 
-const STEER_COLS: &str =
-    "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, updated_at";
+const STEER_COLS: &str = "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, updated_at, \
+     COALESCE(unattended, 0)";
+
+/// [`STEER_COLS`] as written.
+const STEER_INSERT_COLS: &str =
+    "id, thread_id, run_id, text, created_by, state, queue_id, sent_at, updated_at, unattended";
 
 fn steer_row(row: &libsql::Row) -> Result<SteerRecord> {
     let mut c = Cols::new(row);
@@ -127,6 +136,7 @@ fn steer_row(row: &libsql::Row) -> Result<SteerRecord> {
         queue_id: c.otext()?.map(QueueItemId::new).transpose()?,
         sent_at: c.int()?,
         updated_at: c.int()?,
+        unattended: c.int()? != 0,
     })
 }
 
@@ -302,6 +312,8 @@ impl Store {
         }
         self.add_column_once("orch_steers", "queue_id", "TEXT")
             .await?;
+        self.add_column_once("orch_steers", "unattended", "INTEGER NOT NULL DEFAULT 0")
+            .await?;
         // Rows from before the column keep their insertion order.
         self.exec(
             "UPDATE orch_queue SET seq = rowid WHERE seq IS NULL",
@@ -473,7 +485,7 @@ impl Store {
         let n = self
             .exec(
                 &format!(
-                    "INSERT INTO orch_steers ({STEER_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                    "INSERT INTO orch_steers ({STEER_INSERT_COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
                      ON CONFLICT(id) DO NOTHING"
                 ),
                 vec![
@@ -486,6 +498,7 @@ impl Store {
                     opt(steer.queue_id.as_ref().map(|q| q.as_str().to_string())),
                     steer.sent_at.into(),
                     steer.updated_at.into(),
+                    i64::from(steer.unattended).into(),
                 ],
             )
             .await?;
@@ -903,8 +916,8 @@ async fn recover_in(
             )?;
             tx.execute(
                 "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, \
-                 updated_at, kind, steer_run, seq) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?6, \
-                 'recovered_steer', ?7, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue)) \
+                 updated_at, kind, steer_run, seq, unattended) VALUES (?1, ?2, ?3, ?4, 'pending', ?5, ?6, ?6, \
+                 'recovered_steer', ?7, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?8) \
                  ON CONFLICT(id) DO NOTHING",
                 vec![
                     s(queue_id.as_str()),
@@ -914,6 +927,7 @@ async fn recover_in(
                     s(steer.created_by.as_str()),
                     now.into(),
                     opt(steer.run_id.clone()),
+                    i64::from(steer.unattended).into(),
                 ],
             )
             .await?;
@@ -1050,6 +1064,7 @@ impl Engine {
                     queue_id: None,
                     sent_at: now,
                     updated_at: now,
+                    unattended: false,
                 })
                 .await?;
         }
