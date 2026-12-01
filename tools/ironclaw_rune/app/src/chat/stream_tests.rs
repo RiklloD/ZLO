@@ -581,3 +581,63 @@ fn a_send_after_a_long_answer_climbs_without_a_jump() {
         "the prompt is solid well before the climb lands: {solid_at:?}"
     );
 }
+
+/// Opening a finished tool group in a live turn (the reserve holding the
+/// prompt at the top, so the list sits on its end): the group opens below
+/// its header and nothing above it moves. Before Rune a1c12585 (#3097) the
+/// whole page rode up ~55 pt and sank back.
+#[test]
+fn opening_a_tool_group_in_a_live_turn_moves_nothing_above_it() {
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1000., 760.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    super::fixtures::running_with_group(&mut s);
+    if let Some(c) = s.chat.as_mut() {
+        c.reserve = Some(Reserve { held: true });
+        c.pin_next = true;
+        c.rise = None;
+    }
+    let mut rt = Runtime::new(s, crate::view, (1000., 760.), Env::new(true, 1.));
+    let dt = 1. / 60.;
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        sync_items(s, "t1", tx);
+    });
+    for _ in 0..120 {
+        rt.frame(dt);
+    }
+    // The send's climb is wall-clock time; the person clicks after it.
+    std::thread::sleep(super::view::CLIMB);
+    rt.frame(dt);
+    let head = "act-t:g1-head";
+    let top = |rt: &Runtime<State>, key: &str| rt.presented(key).map(|(r, _)| r[1]);
+    let (Some(prompt), Some((r, _))) = (top(&rt, "row:msg:5"), rt.presented(head)) else {
+        panic!("the prompt and the group's header are drawn");
+    };
+    let at = r[1];
+    let (x, y) = (r[0] + r[2] / 2., r[1] + r[3] / 2.);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    let mut worst: f32 = 0.;
+    for _ in 0..60 {
+        rt.frame(dt);
+        for (key, rest) in [("row:msg:5", prompt), (head, at)] {
+            if let Some(now) = top(&rt, key) {
+                worst = worst.max((now - rest).abs());
+            }
+        }
+    }
+    assert!(
+        rt.presented("t:g2-leaf").is_some(),
+        "the group opened to its steps"
+    );
+    assert!(
+        worst <= 1.,
+        "the prompt or the header moved {worst:.1} pt while the group opened"
+    );
+}
