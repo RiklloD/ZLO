@@ -395,6 +395,14 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
                 ReadSetting::Refuse(refusal) => BridgeCallApproval::Refuse(refusal),
             };
         }
+        // An acting tool the owner disabled (or whose settings cannot be read)
+        // is refused, as in-app, where Disabled wins over Full access;
+        // anything else is the CLI gate's to ask.
+        if let Some(scope) = scope.as_ref()
+            && let ReadSetting::Refuse(refusal) = self.read_setting(scope, &spec).await
+        {
+            return BridgeCallApproval::Refuse(refusal);
+        }
         let owner = scope.as_ref().and_then(ComputerUseSession::from_scope);
         match owner.and_then(|owner| self.sessions.refusal_before_approval(&owner, tool)) {
             Some(refusal) => BridgeCallApproval::Refuse(refusal.to_string()),
@@ -455,7 +463,6 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         // it. Ask each time was the CLI gate's to ask. An acting tool on a
         // read-only thread is refused by the lane (`read_only`).
         if let Some(spec) = self.bound_spec(&engine, &tool)
-            && spec.reads_only()
             && let ReadSetting::Refuse(refusal) = self.read_setting(&scope, &spec).await
         {
             return text_result(refusal, true);
@@ -1184,11 +1191,31 @@ mod tests {
         assert_eq!(called["isError"], false, "{called}");
         assert_eq!(sessions.calls.lock().unwrap().len(), 1);
 
-        // An acting tool is decided as before, whatever its setting.
+        // An acting tool the owner disabled is refused too, even on an
+        // explicit Full-access profile (Disabled wins, as in-app), and again
+        // when the call arrives; otherwise the CLI gate asks, as before.
         set(
             ToolOverrideLookup::Set(ToolPermissionOverride::Disabled),
-            FullAccessSource::Off,
+            FullAccessSource::Explicit,
         );
+        match approval(&tools, grant("r1"), click).await {
+            BridgeCallApproval::Refuse(reason) => {
+                let refusal: Value = serde_json::from_str(&reason).unwrap();
+                assert_eq!(refusal["code"], "disabled");
+            }
+            other => panic!("a disabled act is refused, got {other:?}"),
+        }
+        let before = sessions.calls.lock().unwrap().len();
+        let called = tools
+            .call_in_run(&record, "r1", click, &json!({"app": "Finder"}))
+            .await;
+        assert_eq!(called["isError"], true, "{called}");
+        assert_eq!(
+            sessions.calls.lock().unwrap().len(),
+            before,
+            "never reached"
+        );
+        set(ToolOverrideLookup::Unset, FullAccessSource::Off);
         assert_eq!(
             approval(&tools, grant("r1"), click).await,
             BridgeCallApproval::Ask
