@@ -56,6 +56,16 @@ impl Backend {
         self.client.subscribe(thread_id)
     }
 
+    /// [`Client::subscribe_in`] on the network runtime.
+    pub fn subscribe_in(
+        &self,
+        thread_id: &str,
+        lane: &crate::StreamLane,
+    ) -> (EventStream, mpsc::Receiver<StreamMessage>) {
+        let _guard = self.runtime.enter();
+        self.client.subscribe_in(thread_id, lane)
+    }
+
     pub fn subscribe_inbox(&self) -> (InboxEventStream, mpsc::Receiver<InboxStreamMessage>) {
         let _guard = self.runtime.enter();
         self.client.subscribe_inbox()

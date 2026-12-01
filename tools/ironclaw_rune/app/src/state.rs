@@ -103,6 +103,8 @@ pub struct State {
     pub intro: crate::workspace::intro::Intro,
     /// Coding-agent CLIs being installed from the app (`cli_install`).
     pub cli_installs: crate::cli_install::Installs,
+    /// One live-stream slot per chat pane (`chat::StreamLanes`).
+    pub stream_lanes: crate::chat::StreamLanes,
 }
 
 impl State {
@@ -135,6 +137,7 @@ impl State {
             prewarm: Default::default(),
             intro: Default::default(),
             cli_installs: Default::default(),
+            stream_lanes: Default::default(),
         }
     }
 

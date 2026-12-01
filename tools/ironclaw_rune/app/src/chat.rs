@@ -487,6 +487,16 @@ pub(crate) fn refresh_extras(s: &mut State, id: &str) {
     orchestration::refresh(s, id);
 }
 
+/// The gateway's live-stream slots the chats use: one for the open chat and
+/// one for its side chat. Opening the next thread in a pane takes over its
+/// slot at once, so switching threads never piles up slots the gateway has
+/// not yet seen closed (it allows three per person, then answers 429).
+#[derive(Default)]
+pub struct StreamLanes {
+    main: zlo_client::StreamLane,
+    side: zlo_client::StreamLane,
+}
+
 /// The thread's live event stream: a task on the network runtime forwards
 /// every burst of messages to the UI thread, where `on_stream` applies it
 /// to the chat if that thread is still open.
@@ -495,12 +505,17 @@ pub(crate) fn open_stream(s: &mut State, id: &str) {
         return;
     };
     let handle = s.rt.handle.clone();
+    let lane = match chat_ref(s, id) {
+        Some(c) if c.embedded => s.stream_lanes.side.clone(),
+        Some(_) => s.stream_lanes.main.clone(),
+        None => return,
+    };
     let Some(c) = chat_for(s, id) else { return };
     let generation = c.stream_gen.bump();
     let thread = c.thread_id.clone();
-    // Drop the old subscription first: one stream slot per open chat.
+    // Drop the old subscription first: one stream slot per chat pane.
     c.stream = None;
-    let (stream, mut rx) = backend.subscribe(&thread);
+    let (stream, mut rx) = backend.subscribe_in(&thread, &lane);
     c.stream = Some(stream);
     let inbox = std::sync::Arc::new(stream_inbox::StreamInbox::default());
     backend.spawn(move |_| async move {

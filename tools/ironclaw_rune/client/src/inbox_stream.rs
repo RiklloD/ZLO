@@ -18,7 +18,8 @@ use tokio::time::Instant;
 
 use crate::api::{Client, V2, seg};
 use crate::stream::{
-    BACKOFF_STEPS, STABLE_AFTER, StreamStatus, jitter, wait_for_listener, with_activity_timeout,
+    BACKOFF_STEPS, Close, Outage, RESPONSE_TIMEOUT, StreamStatus, close_after, jitter,
+    with_activity_timeout,
 };
 use crate::wire::StreamErrorFrame;
 
@@ -62,6 +63,9 @@ impl Client {
 }
 
 enum Ended {
+    /// A clean close after the stream stayed open (the gateway's lifetime
+    /// cap): reconnect at once.
+    Resume,
     Retry {
         stable: bool,
         retry_after: Option<u64>,
@@ -75,6 +79,7 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
     let connection_id = format!("desktop-inbox-{}", uuid::Uuid::new_v4().simple());
     let mut generation: u64 = 0;
     let mut attempt: u32 = 0;
+    let mut outage = Outage::default();
 
     if tx
         .send(InboxStreamMessage::Status(StreamStatus::Connecting))
@@ -86,7 +91,7 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
 
     loop {
         generation += 1;
-        let ended = connect_once(&client, &connection_id, generation, &tx).await;
+        let ended = connect_once(&client, &connection_id, generation, &mut outage, &tx).await;
 
         let (retry_after, listener_down) = match ended {
             Ended::Unsupported => {
@@ -98,6 +103,10 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
                     let _ = tx.send(InboxStreamMessage::Closed { reason }).await;
                 }
                 return;
+            }
+            Ended::Resume => {
+                attempt = 0;
+                continue;
             }
             Ended::Retry {
                 stable,
@@ -111,6 +120,7 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
             }
         };
 
+        outage.begin();
         let step = BACKOFF_STEPS[(attempt as usize).min(BACKOFF_STEPS.len() - 1)];
         let delay = retry_after.unwrap_or(step).max(step);
         attempt = attempt.saturating_add(1);
@@ -118,14 +128,19 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
             attempt,
             delay_secs: delay,
         };
-        if tx.send(InboxStreamMessage::Status(status)).await.is_err() {
-            return;
-        }
         let wait = jitter(Duration::from_secs(delay));
-        if listener_down {
-            wait_for_listener(&client, wait).await;
-        } else {
-            tokio::time::sleep(wait).await;
+        if !outage
+            .wait(
+                &client,
+                wait,
+                listener_down,
+                status,
+                &tx,
+                InboxStreamMessage::Status,
+            )
+            .await
+        {
+            return;
         }
     }
 }
@@ -134,6 +149,7 @@ async fn connect_once(
     client: &Client,
     connection_id: &str,
     generation: u64,
+    outage: &mut Outage,
     tx: &mpsc::Sender<InboxStreamMessage>,
 ) -> Ended {
     let path = format!(
@@ -144,14 +160,22 @@ async fn connect_once(
         .request(Method::GET, &path)
         .header(reqwest::header::ACCEPT, "text/event-stream");
 
-    let resp = match req.send().await {
-        Ok(resp) => resp,
-        Err(e) => {
+    let resp = match tokio::time::timeout(RESPONSE_TIMEOUT, req.send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => {
             tracing::debug!(error = %e, "inbox event stream connect failed");
             return Ended::Retry {
                 stable: false,
                 retry_after: None,
                 listener_down: e.is_connect(),
+            };
+        }
+        Err(_) => {
+            tracing::debug!("inbox event stream got no response in time");
+            return Ended::Retry {
+                stable: false,
+                retry_after: None,
+                listener_down: false,
             };
         }
     };
@@ -190,6 +214,7 @@ async fn connect_once(
         }
     }
 
+    outage.clear();
     if tx
         .send(InboxStreamMessage::Status(StreamStatus::Live))
         .await
@@ -201,6 +226,7 @@ async fn connect_once(
     let events = with_activity_timeout(resp.bytes_stream(), INBOX_ACTIVITY_TIMEOUT).eventsource();
     futures::pin_mut!(events);
 
+    let mut clean_end = false;
     loop {
         let next = events.next().await;
         let event = match next {
@@ -209,7 +235,10 @@ async fn connect_once(
                 tracing::debug!(error = %e, "inbox event stream read failed");
                 break;
             }
-            None => break,
+            None => {
+                clean_end = true;
+                break;
+            }
         };
 
         if event.event == "stream_error" {
@@ -244,10 +273,13 @@ async fn connect_once(
         }
     }
 
-    Ended::Retry {
-        stable: connected_at.elapsed() >= STABLE_AFTER,
-        retry_after: None,
-        listener_down: false,
+    match close_after(connected_at, clean_end) {
+        Close::Resume => Ended::Resume,
+        Close::Retry { stable } => Ended::Retry {
+            stable,
+            retry_after: None,
+            listener_down: false,
+        },
     }
 }
 
