@@ -28,6 +28,8 @@ use thiserror::Error;
 use ulid::Ulid;
 mod automation;
 mod capability_facts;
+mod codec;
+mod computer_use_reads;
 mod execution_spec;
 mod fire_access;
 mod in_memory;
@@ -49,6 +51,8 @@ pub use capability_facts::{
     TriggerCapabilityCallFactsRead, TriggerCapabilityCallFactsScope,
     TriggerCapabilityCallFactsSource, TriggerCapabilityCallStatus,
 };
+pub(crate) use codec::*;
+pub use computer_use_reads::{MAX_TRIGGER_COMPUTER_USE_READS, TriggerOwnerScope};
 pub use execution_spec::TriggerExecutionSpec;
 /// Fire-time access: the check contract plus the checkers that are pure
 /// trigger-scope policy. The deployment *grant* value and the identity-directory
@@ -389,6 +393,11 @@ pub struct TriggerRecord {
     pub active_fire_slot: Option<Timestamp>,
     pub active_run_ref: Option<TurnRunId>,
     pub created_at: Timestamp,
+    /// Screen reads the person allowed this trigger's runs
+    /// (`computer_use.<engine>.<tool>`), stored in their own column so an
+    /// older binary ignores them; see `computer_use_reads`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computer_use_reads: Vec<ironclaw_host_api::ids::CapabilityId>,
 }
 
 impl TriggerRecord {
@@ -413,6 +422,7 @@ impl TriggerRecord {
             // the current template would brick them on any template edit.
             spec.validate()?;
         }
+        computer_use_reads::validate_reads(&self.computer_use_reads)?;
         if self.active_run_ref.is_some() && self.active_fire_slot.is_none() {
             return Err(TriggerError::InvalidRecord {
                 kind: TriggerRecordValidationKind::Other,
@@ -754,76 +764,6 @@ pub enum TriggerRunHistoryStatus {
     Ok,
     Error,
 }
-pub(crate) fn trigger_run_history_status_text(value: TriggerRunHistoryStatus) -> &'static str {
-    match value {
-        TriggerRunHistoryStatus::Running => "running",
-        TriggerRunHistoryStatus::Ok => "ok",
-        TriggerRunHistoryStatus::Error => "error",
-    }
-}
-pub(crate) fn state_text_codec(value: TriggerState) -> &'static str {
-    match value {
-        TriggerState::Scheduled => "scheduled",
-        TriggerState::Paused => "paused",
-        TriggerState::Completed => "completed",
-    }
-}
-pub(crate) fn parse_state_codec(value: &str) -> Result<TriggerState, TriggerError> {
-    match value {
-        "scheduled" => Ok(TriggerState::Scheduled),
-        "paused" => Ok(TriggerState::Paused),
-        "completed" => Ok(TriggerState::Completed),
-        other => Err(TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::Other,
-            reason: format!("state: unsupported trigger state `{other}`"),
-        }),
-    }
-}
-pub(crate) fn source_kind_text_codec(value: TriggerSourceKind) -> &'static str {
-    match value {
-        TriggerSourceKind::Schedule => "schedule",
-        TriggerSourceKind::Manual => "manual",
-    }
-}
-pub(crate) fn parse_source_kind_codec(value: &str) -> Result<TriggerSourceKind, TriggerError> {
-    match value {
-        "schedule" => Ok(TriggerSourceKind::Schedule),
-        "manual" => Ok(TriggerSourceKind::Manual),
-        other => Err(TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::Other,
-            reason: format!("source: unsupported trigger source `{other}`"),
-        }),
-    }
-}
-pub(crate) fn status_text_codec(value: TriggerRunStatus) -> &'static str {
-    match value {
-        TriggerRunStatus::Ok => "ok",
-        TriggerRunStatus::Error => "error",
-    }
-}
-pub(crate) fn parse_run_status_codec(value: &str) -> Result<TriggerRunStatus, TriggerError> {
-    match value {
-        "ok" => Ok(TriggerRunStatus::Ok),
-        "error" => Ok(TriggerRunStatus::Error),
-        other => Err(TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::Other,
-            reason: format!("last_status: unsupported trigger run status `{other}`"),
-        }),
-    }
-}
-pub(crate) fn parse_run_history_status_codec(
-    value: &str,
-) -> Result<TriggerRunHistoryStatus, TriggerError> {
-    match value {
-        "running" => Ok(TriggerRunHistoryStatus::Running),
-        "ok" => Ok(TriggerRunHistoryStatus::Ok),
-        "error" => Ok(TriggerRunHistoryStatus::Error),
-        other => Err(TriggerError::InvalidRecord {
-            kind: TriggerRecordValidationKind::Other,
-            reason: format!("status: unsupported trigger run history status `{other}`"),
-        }),
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TriggerRunRecord {
@@ -1135,10 +1075,7 @@ impl TriggerSourceProvider for ScheduleTriggerSourceProvider {
             agent_id: record.agent_id.clone(),
             project_id: record.project_id.clone(),
             prompt: record.prompt.clone(),
-            execution_policy: record
-                .execution_spec
-                .as_ref()
-                .map(|spec| spec.policy.clone()),
+            execution_policy: record.fire_execution_policy(),
         }))
     }
 }
@@ -1228,6 +1165,20 @@ pub trait TriggerRepository: Send + Sync {
         trigger_id: TriggerId,
         state: TriggerState,
     ) -> Result<Option<TriggerRecord>, TriggerError>;
+
+    /// Sets (or, with `[]`, clears) the screen reads the person allowed a
+    /// caller-scoped trigger. Only this column changes; the caller checks
+    /// the ids against the attached engine first.
+    async fn set_scoped_trigger_computer_use_reads(
+        &self,
+        _scope: TriggerOwnerScope,
+        _trigger_id: TriggerId,
+        _reads: Vec<ironclaw_host_api::ids::CapabilityId>,
+    ) -> Result<Option<TriggerRecord>, TriggerError> {
+        Err(TriggerError::Backend {
+            reason: "trigger screen reads are not supported by this repository".to_string(),
+        })
+    }
 
     /// Renames a trigger only when the full caller scope matches the stored record.
     ///

@@ -49,11 +49,15 @@ impl TriggerRunRepositoryKey {
 impl TriggerRepository for InMemoryTriggerRepository {
     async fn upsert_trigger(&self, record: TriggerRecord) -> Result<(), TriggerError> {
         record.validate()?;
+        let mut record = record;
         let mut state = self.lock_state()?;
-        state.records.insert(
-            TriggerRepositoryKey::new(&record.tenant_id, record.trigger_id),
-            record,
-        );
+        let key = TriggerRepositoryKey::new(&record.tenant_id, record.trigger_id);
+        if let Some(stored) = state.records.get(&key)
+            && !crate::computer_use_reads::reads_survive_rewrite(stored, &record)
+        {
+            record.computer_use_reads.clear();
+        }
+        state.records.insert(key, record);
         Ok(())
     }
 
@@ -77,6 +81,7 @@ impl TriggerRepository for InMemoryTriggerRepository {
         }
         record.prompt = migrated.prompt;
         record.delivery_target = None;
+        record.computer_use_reads.clear();
         Ok(true)
     }
 
@@ -193,6 +198,24 @@ impl TriggerRepository for InMemoryTriggerRepository {
         record.next_run_at = next_run_at_for_state_transition(record, new_state, Utc::now())?;
         record.state = new_state;
         Ok(Some(record.clone()))
+    }
+
+    async fn set_scoped_trigger_computer_use_reads(
+        &self,
+        scope: crate::TriggerOwnerScope,
+        trigger_id: TriggerId,
+        reads: Vec<ironclaw_host_api::ids::CapabilityId>,
+    ) -> Result<Option<TriggerRecord>, TriggerError> {
+        crate::computer_use_reads::validate_reads(&reads)?;
+        let mut state = self.lock_state()?;
+        let key = TriggerRepositoryKey::new(&scope.tenant_id, trigger_id);
+        match state.records.get_mut(&key) {
+            Some(record) if scope.owns(record) => {
+                record.computer_use_reads = reads;
+                Ok(Some(record.clone()))
+            }
+            _ => Ok(None),
+        }
     }
 
     async fn rename_scoped_trigger(

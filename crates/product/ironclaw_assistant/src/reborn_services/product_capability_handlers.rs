@@ -1,5 +1,8 @@
 use super::*;
 use crate::LifecycleProductAction;
+use ironclaw_product_contracts::product_wire::{
+    AUTOMATION_SCREEN_READS_COMMAND_ID, RebornAutomationScreenReadsRequest,
+};
 use ironclaw_product_contracts::task_models::{
     TASK_COMPLETE_COMMAND_ID, TASK_MODELS_GET_COMMAND_ID, TASK_MODELS_SET_COMMAND_ID,
 };
@@ -43,6 +46,7 @@ pub(super) enum ProductCommandHandler {
     AutomationResume,
     AutomationRename,
     AutomationDelete,
+    AutomationScreenReads,
     NotificationChannelsSet,
     NotificationMarkRead,
     NotificationMarkAllRead,
@@ -96,6 +100,7 @@ impl ProductCommandHandler {
             AUTOMATION_RESUME_COMMAND_ID => Some(Self::AutomationResume),
             AUTOMATION_RENAME_COMMAND_ID => Some(Self::AutomationRename),
             AUTOMATION_DELETE_COMMAND_ID => Some(Self::AutomationDelete),
+            AUTOMATION_SCREEN_READS_COMMAND_ID => Some(Self::AutomationScreenReads),
             NOTIFICATION_CHANNELS_SET_COMMAND_ID => Some(Self::NotificationChannelsSet),
             NOTIFICATIONS_MARK_READ_COMMAND_ID => Some(Self::NotificationMarkRead),
             NOTIFICATIONS_MARK_ALL_READ_COMMAND_ID => Some(Self::NotificationMarkAllRead),
@@ -363,6 +368,14 @@ impl ProductCommandHandler {
                 command_output(
                     services
                         .delete_automation(caller, request.automation_id)
+                        .await?,
+                )
+            }
+            Self::AutomationScreenReads => {
+                let request: RebornAutomationScreenReadsRequest = product_command_input(input)?;
+                command_output(
+                    services
+                        .set_automation_screen_reads(caller, request)
                         .await?,
                 )
             }
@@ -976,6 +989,10 @@ mod tests {
             (
                 AUTOMATION_DELETE_COMMAND_ID,
                 ProductCommandHandler::AutomationDelete,
+            ),
+            (
+                AUTOMATION_SCREEN_READS_COMMAND_ID,
+                ProductCommandHandler::AutomationScreenReads,
             ),
             (
                 SUGGESTIONS_GENERATE_COMMAND_ID,

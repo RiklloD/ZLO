@@ -163,6 +163,23 @@ impl Client {
             .await
     }
 
+    /// The person's "Allow reading the screen (computer use)" switch for one
+    /// routine: on declares the attached engine's reading tools, off clears
+    /// them. `409` (field `computer_use_reads`) while no engine with reading
+    /// tools is attached.
+    pub async fn set_automation_screen_reads(
+        &self,
+        id: &str,
+        enabled: bool,
+    ) -> Result<RebornAutomationMutationResponse, ClientError> {
+        let body = serde_json::json!({ "enabled": enabled });
+        self.post(
+            &format!("{V2}/automations/{}/screen-reads", seg(id)),
+            &body,
+        )
+        .await
+    }
+
     // --- projects (behind the deployment's `reborn_projects` feature) ---
 
     pub async fn list_projects(&self) -> Result<RebornListProjectsResponse, ClientError> {

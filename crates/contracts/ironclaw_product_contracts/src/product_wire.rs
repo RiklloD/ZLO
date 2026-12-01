@@ -685,6 +685,23 @@ pub struct RebornAutomationRequest {
     pub automation_id: String,
 }
 
+/// The person's "Allow reading the screen (computer use)" switch for one
+/// trigger automation: on declares the attached engine's reading tools,
+/// off clears them. Never offered to the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RebornAutomationScreenReadsRequest {
+    pub automation_id: String,
+    pub enabled: bool,
+}
+
+pub const AUTOMATION_SCREEN_READS_COMMAND_ID: &str = "automation.screen_reads";
+
+pub const AUTOMATION_SCREEN_READS_COMMAND: crate::descriptors::ProductSurfaceCommandDescriptor<
+    RebornAutomationScreenReadsRequest,
+    RebornAutomationMutationResponse,
+> = crate::descriptors::ProductSurfaceCommandDescriptor::new(AUTOMATION_SCREEN_READS_COMMAND_ID);
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebornRenameAutomationProductRequest {
     pub automation_id: String,
@@ -1253,6 +1270,12 @@ pub struct RebornAutomationInfo {
     /// at read time from the active run's state; never persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_hold: Option<RebornAutomationActiveHold>,
+    /// Screen-reading computer-use tools the person allowed this
+    /// automation's runs (`computer_use.<engine>.<tool>`); empty while
+    /// "Allow reading the screen" is off. Set only through
+    /// [`AUTOMATION_SCREEN_READS_COMMAND`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computer_use_reads: Vec<String>,
 }
 
 /// Why an automation's schedule is currently held, plus elapsed-occurrence

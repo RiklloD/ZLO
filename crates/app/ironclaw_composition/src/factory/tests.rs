@@ -437,6 +437,7 @@ fn trigger_record_for_pairing_test() -> TriggerRecord {
         active_fire_slot: None,
         active_run_ref: None,
         created_at: chrono::Utc::now(),
+        computer_use_reads: Vec::new(),
     }
 }
 

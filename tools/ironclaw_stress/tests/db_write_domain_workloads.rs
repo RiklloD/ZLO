@@ -575,6 +575,7 @@ async fn seed_trigger(
             active_fire_slot: None,
             active_run_ref: None,
             created_at: first_fire_slot - Duration::minutes(1),
+            computer_use_reads: Vec::new(),
         })
         .await
         .map_err(|source| WorkloadFailure::source("seed trigger record", source))?;

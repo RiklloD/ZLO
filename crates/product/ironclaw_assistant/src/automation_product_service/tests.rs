@@ -126,6 +126,7 @@ fn make_record(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: now(),
+        computer_use_reads: Vec::new(),
     }
 }
 
@@ -151,10 +152,9 @@ fn make_active_fire_record(
 }
 
 fn make_run_record(trigger_id: TriggerId, status: TriggerRunHistoryStatus) -> TriggerRunRecord {
-    let tenant_id = TenantId::new("tenant-alpha").expect("valid tenant");
     let fire_slot = now();
     TriggerRunRecord {
-        tenant_id,
+        tenant_id: TenantId::new("tenant-alpha").expect("valid tenant"),
         trigger_id,
         fire_slot,
         source: TriggerSourceKind::Schedule,

@@ -3,6 +3,7 @@
 //! charter row in `AGENTS.md`).
 
 use super::*;
+use ironclaw_product_contracts::product_wire::RebornAutomationScreenReadsRequest;
 
 pub const AUTOMATION_PAUSE_CAPABILITY_ID: &str = "builtin.automation_pause";
 
@@ -194,6 +195,18 @@ pub trait AutomationProductService: Send + Sync {
         _caller: ProductAgentBoundCaller,
         _automation_id: String,
         _name: AutomationName,
+    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
+        Err(automation_unavailable())
+    }
+
+    /// The person's "Allow reading the screen" switch: on declares the
+    /// attached engine's reading tools for the trigger's runs, off clears
+    /// them. Caller-scoped like rename; never reached by the model.
+    async fn set_automation_screen_reads(
+        &self,
+        _caller: ProductAgentBoundCaller,
+        _automation_id: String,
+        _enabled: bool,
     ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
         Err(automation_unavailable())
     }
@@ -501,6 +514,23 @@ where
         let name = parse_automation_name(request)?;
         self.automation_service
             .rename_automation(caller, automation_id, name)
+            .await
+    }
+
+    pub(super) async fn set_automation_screen_reads(
+        &self,
+        caller: ProductSurfaceCaller,
+        request: RebornAutomationScreenReadsRequest,
+    ) -> Result<RebornAutomationMutationResponse, ProductSurfaceError> {
+        let Some(caller) = product_agent_bound_caller_from_webui(caller) else {
+            return Err(ProductSurfaceError::from_status(
+                ProductSurfaceErrorCode::InvalidRequest,
+                400,
+                false,
+            ));
+        };
+        self.automation_service
+            .set_automation_screen_reads(caller, request.automation_id, request.enabled)
             .await
     }
 

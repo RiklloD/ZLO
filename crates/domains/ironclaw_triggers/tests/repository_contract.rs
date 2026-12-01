@@ -5,7 +5,7 @@ use ironclaw_host_api::turn::TurnRunId;
 use ironclaw_host_api::{
     Timestamp,
     execution_policy::{RequiredSkill, TurnExecutionPolicy},
-    ids::{AgentId, ProjectId, TenantId, ThreadId, UserId},
+    ids::{AgentId, CapabilityId, ProjectId, TenantId, ThreadId, UserId},
     path::VirtualPath,
 };
 use ironclaw_libsql_runtime::LibSqlRuntime;
@@ -13,8 +13,9 @@ use ironclaw_triggers::AutomationName;
 use ironclaw_triggers::PostgresTriggerRepository;
 use ironclaw_triggers::{
     ActiveTriggerScanCursor, ClearActiveFireRequest, InMemoryTriggerRepository,
-    TriggerDeliveryTargetId, TriggerError, TriggerExecutionSpec, TriggerId, TriggerRecord,
-    TriggerRepository, TriggerRunStatus, TriggerSchedule, TriggerSourceKind, TriggerState,
+    TriggerDeliveryTargetId, TriggerError, TriggerExecutionSpec, TriggerId, TriggerOwnerScope,
+    TriggerRecord, TriggerRepository, TriggerRunStatus, TriggerSchedule, TriggerSourceKind,
+    TriggerState,
 };
 use {
     ironclaw_triggers::LibSqlTriggerRepository,
@@ -67,6 +68,7 @@ fn sample_record(
         active_fire_slot: None,
         active_run_ref: None,
         created_at: ts(1_704_067_200),
+        computer_use_reads: Vec::new(),
     }
 }
 
@@ -1245,6 +1247,152 @@ async fn assert_scoped_rename_updates_only_matching_scope(repo: &impl TriggerRep
         .expect("renamed record");
     assert_eq!(fetched.name, "morning inbox summary");
 }
+/// Screen reads only the person sets: scoped like rename, cleared by an
+/// upsert that changes the prompt or the schedule and by the legacy prompt
+/// migration, kept by one that changes neither.
+async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl TriggerRepository) {
+    let tenant_id = tenant("tenant-a");
+    let trigger_id = TriggerId::parse("01J00000000000000000000077").expect("ulid");
+    let record = sample_record(trigger_id, tenant_id.clone(), ts(1_704_067_260));
+    repo.upsert_trigger(record.clone()).await.expect("insert");
+    let read = CapabilityId::new("computer_use.cua-driver.get_window_state").expect("id");
+    let owner = TriggerOwnerScope {
+        tenant_id: tenant_id.clone(),
+        creator_user_id: user("user-a"),
+        agent_id: record.agent_id.clone(),
+        project_id: record.project_id.clone(),
+    };
+    let stranger = TriggerOwnerScope {
+        creator_user_id: user("user-b"),
+        ..owner.clone()
+    };
+    assert_eq!(
+        repo.set_scoped_trigger_computer_use_reads(stranger, trigger_id, vec![read.clone()])
+            .await
+            .expect("wrong scope"),
+        None
+    );
+    let set = repo
+        .set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
+        .await
+        .expect("set")
+        .expect("owner's record");
+    assert_eq!(set.computer_use_reads, vec![read.clone()]);
+    assert_eq!(
+        (set.prompt.as_str(), set.state),
+        (record.prompt.as_str(), record.state)
+    );
+    let stored = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(stored.computer_use_reads, vec![read.clone()]);
+    assert_eq!(
+        stored
+            .fire_execution_policy()
+            .expect("policy")
+            .computer_use_reads,
+        vec![read.clone()]
+    );
+
+    // Same prompt and schedule: the reads ride along.
+    let mut same = stored.clone();
+    same.name = "renamed by upsert".to_string();
+    repo.upsert_trigger(same).await.expect("same upsert");
+    let kept = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(kept.computer_use_reads, vec![read.clone()]);
+
+    // A new prompt clears them even when the incoming record carries them.
+    let mut new_prompt = kept.clone();
+    new_prompt.prompt = "summarize unread mail and the calendar".to_string();
+    repo.upsert_trigger(new_prompt)
+        .await
+        .expect("prompt upsert");
+    let cleared = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(
+        cleared.computer_use_reads.is_empty(),
+        "prompt change clears reads"
+    );
+
+    // So does a new schedule.
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
+        .await
+        .expect("set again");
+    let mut new_schedule = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    new_schedule.schedule = TriggerSchedule::cron("0 9 * * *").expect("cron");
+    repo.upsert_trigger(new_schedule)
+        .await
+        .expect("schedule upsert");
+    let cleared = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(
+        cleared.computer_use_reads.is_empty(),
+        "schedule change clears reads"
+    );
+
+    // The legacy migration rewrites the prompt: it clears them too.
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
+        .await
+        .expect("set before migration");
+    let mut legacy = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    legacy.delivery_target = Some(
+        TriggerDeliveryTargetId::new("slack:personal-dm:T123:user-a").expect("delivery target"),
+    );
+    repo.upsert_trigger(legacy.clone())
+        .await
+        .expect("legacy upsert");
+    assert!(
+        repo.migrate_legacy_delivery_target(&legacy, "migrated prompt".to_string())
+            .await
+            .expect("migrate")
+    );
+    let migrated = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(
+        migrated.computer_use_reads.is_empty(),
+        "migration clears reads"
+    );
+
+    // Clearing by hand.
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read])
+        .await
+        .expect("set");
+    let off = repo
+        .set_scoped_trigger_computer_use_reads(owner, trigger_id, Vec::new())
+        .await
+        .expect("clear")
+        .expect("row");
+    assert!(off.computer_use_reads.is_empty());
+}
+
+#[tokio::test]
+async fn in_memory_repository_screen_reads_contract() {
+    assert_screen_reads_are_scoped_and_cleared_by_rewrites(&InMemoryTriggerRepository::default())
+        .await;
+}
 async fn build_libsql_repo_with_db() -> (
     tempfile::TempDir,
     Arc<libsql::Database>,
@@ -1378,6 +1526,9 @@ async fn libsql_repository_contract_parity() {
 
     let (_dir, repo) = build_libsql_repo().await;
     assert_scoped_rename_updates_only_matching_scope(&repo).await;
+
+    let (_dir, repo) = build_libsql_repo().await;
+    assert_screen_reads_are_scoped_and_cleared_by_rewrites(&repo).await;
 }
 #[tokio::test]
 async fn libsql_repository_run_migrations_is_idempotent() {
@@ -1587,6 +1738,9 @@ async fn postgres_repository_contract_parity() {
 
     clear_postgres_triggers(&pool).await;
     assert_scoped_rename_updates_only_matching_scope(&repo).await;
+
+    clear_postgres_triggers(&pool).await;
+    assert_screen_reads_are_scoped_and_cleared_by_rewrites(&repo).await;
 }
 #[tokio::test]
 async fn postgres_repository_run_migrations_is_idempotent() {
