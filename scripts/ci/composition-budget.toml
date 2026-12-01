@@ -538,12 +538,12 @@ observed_date = "2026-12-01"
 # crate-private vertical `RuntimeModule`s under `src/modules/` (config_sync,
 # computer_use, usage, extensions_ui, hooks, skills, memory). The 2026-11-12
 # re-seed banked +2,312 LOC with zero hidden headroom; this wave evicts more
-# than that (-4,353), so the designed 150-line working tolerance is restored:
-# ceiling = observed, effective ceiling 30573 + 150 = 30723. New wiring goes
-# in a `src/modules/<slice>.rs` module (gated by
-# reborn_composition_modules.rs: shrink-only legacy file list, verticality,
-# <= 250 production lines per slice). Measured with
-# `bash scripts/ci/check-composition-budget.sh --print`.
+# than that (-4,353), so the designed 150-line working tolerance is restored
+# (ceiling = observed, effective ceiling 30573 + 150 = 30723) and the
+# 2026-11-30 temporary raise to 40000 is retired. New wiring goes in a
+# `src/modules/<slice>.rs` module (gated by reborn_composition_modules.rs:
+# shrink-only legacy file list, verticality, <= 250 production lines per
+# slice). Measured with `bash scripts/ci/check-composition-budget.sh --print`.
 loc_ceiling = 30573
 # Working slack for in-flight PRs. Deliberately small: the inflow this gate
 # exists to catch was +619 lines, and a tolerance that would have absorbed it

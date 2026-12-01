@@ -944,8 +944,12 @@ impl ironclaw_loop_contracts::LoopInputPort for MockHost {
         loop {
             let notified = self.live_steer_notify.notified();
             tokio::pin!(notified);
-            let has_steer = self.input_batches.lock().expect("lock").front().is_some_and(
-                |batch| {
+            let has_steer = self
+                .input_batches
+                .lock()
+                .expect("lock")
+                .front()
+                .is_some_and(|batch| {
                     batch.inputs.iter().any(|input| {
                         matches!(
                             input,
@@ -953,8 +957,7 @@ impl ironclaw_loop_contracts::LoopInputPort for MockHost {
                                 | ironclaw_loop_contracts::LoopInput::UserMessage { .. }
                         )
                     })
-                },
-            );
+                });
             if has_steer {
                 return;
             }
