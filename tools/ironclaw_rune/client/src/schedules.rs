@@ -345,6 +345,25 @@ pub struct ScheduleInfo {
     pub provider: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Screen-reading computer-use tools its runs may use with nobody
+    /// watching (`computer_use.<engine>.<tool>`); empty: none.
+    #[serde(default)]
+    pub computer_use_reads: Vec<String>,
+}
+
+/// What "Allow reading the screen" declares now: the computer-use engine
+/// attached on the backend and its reading tools. Absent while none is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ComputerUseReads {
+    pub engine: String,
+    pub reads: Vec<String>,
+}
+
+/// The schedules, and what a schedule may read of the screen now.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ScheduleList {
+    pub schedules: Vec<ScheduleInfo>,
+    pub computer_use: Option<ComputerUseReads>,
 }
 
 fn yes() -> bool {
@@ -442,6 +461,9 @@ pub struct ScheduleWrite {
     pub bind_to_current_thread: bool,
     pub enabled: bool,
     pub signed: Option<bool>,
+    /// `Some`: the reading tools its runs may use (`[]` clears them);
+    /// `None` keeps what is stored.
+    pub computer_use_reads: Option<Vec<String>>,
 }
 
 impl ScheduleWrite {
@@ -465,6 +487,9 @@ impl ScheduleWrite {
             (true, Some(false)) | (false, _) => body["signature"] = Value::Null,
             (true, None) => {}
         }
+        if let Some(reads) = &self.computer_use_reads {
+            body["computer_use_reads"] = json!(reads);
+        }
         body
     }
 }
@@ -475,8 +500,11 @@ struct ScheduleDoc {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ScheduleListDoc {
     schedules: Vec<ScheduleInfo>,
+    #[serde(default)]
+    computer_use: Option<ComputerUseReads>,
 }
 
 /// One POSIX shell word for `value`, whatever it holds: single-quoted, with
@@ -524,8 +552,16 @@ pub fn curl_example(
 
 impl Client {
     pub async fn list_schedules(&self) -> Result<Vec<ScheduleInfo>, ClientError> {
+        Ok(self.schedule_list().await?.schedules)
+    }
+
+    /// [`Self::list_schedules`] with what a schedule may read of the screen.
+    pub async fn schedule_list(&self) -> Result<ScheduleList, ClientError> {
         let doc: ScheduleListDoc = decode(self.get(&format!("{V2}/schedules")).await?)?;
-        Ok(doc.schedules)
+        Ok(ScheduleList {
+            schedules: doc.schedules,
+            computer_use: doc.computer_use,
+        })
     }
 
     /// Validate `schedule` (and `prompt`) and list its next fire times.
@@ -747,6 +783,44 @@ mod tests {
         );
     }
 
+    /// The list carries what "Allow reading the screen" would declare, each
+    /// row its stored reads; a write sends reads only when it sets them.
+    #[test]
+    fn screen_reads_travel_on_the_list_and_only_when_set_on_a_write() {
+        let doc = json!({"ok": true, "computerUse": {"engine": "cua-driver",
+            "reads": ["computer_use.cua-driver.get_window_state"]},
+            "schedules": [{"id": "s1", "title": "Chats", "prompt": "p",
+                "schedule": {"type": "interval", "everyMs": 3600000}, "enabled": true,
+                "threadId": "t1", "nextRunAt": null, "lastRunAt": null, "lastError": null,
+                "computerUseReads": ["computer_use.cua-driver.get_window_state"]}]});
+        let list: ScheduleListDoc = decode(doc).unwrap();
+        let offer = list.computer_use.unwrap();
+        assert_eq!(offer.engine, "cua-driver");
+        assert_eq!(list.schedules[0].computer_use_reads, offer.reads);
+        let none: ScheduleListDoc = decode(json!({"ok": true, "schedules": []})).unwrap();
+        assert!(
+            none.computer_use.is_none(),
+            "an older backend lists no offer"
+        );
+
+        let mut write = ScheduleWrite {
+            title: "Chats".into(),
+            prompt: "Summarize my chat list".into(),
+            schedule: ScheduleSpec::Interval {
+                every_ms: 3_600_000,
+            },
+            bind_to_current_thread: true,
+            enabled: true,
+            signed: None,
+            computer_use_reads: None,
+        };
+        assert!(write.body().get("computer_use_reads").is_none());
+        write.computer_use_reads = Some(offer.reads.clone());
+        assert_eq!(write.body()["computer_use_reads"], json!(offer.reads));
+        write.computer_use_reads = Some(Vec::new());
+        assert_eq!(write.body()["computer_use_reads"], json!([]));
+    }
+
     #[test]
     fn write_bodies_ask_for_a_generated_secret_and_never_carry_one() {
         let write = ScheduleWrite {
@@ -756,6 +830,7 @@ mod tests {
             bind_to_current_thread: false,
             enabled: true,
             signed: Some(true),
+            computer_use_reads: None,
         };
         let body = write.body();
         assert_eq!(body["signature"]["generate"], true);
