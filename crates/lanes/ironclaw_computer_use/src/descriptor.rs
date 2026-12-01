@@ -45,6 +45,13 @@ pub struct EngineDescriptor {
     /// The `https` hosts a download may touch: the asset's host and the
     /// storage host it redirects to.
     pub hosts: Vec<String>,
+    /// Hex Ed25519 public keys of the engine's release signer. A newer
+    /// release found in `source` after this ZLO was built is offered only
+    /// with a signature from one of them (`crate::updates`); without any,
+    /// the engine updates only with ZLO. Read from the shipped descriptor
+    /// only, never from a release.
+    #[serde(default)]
+    pub signing_keys: Vec<String>,
 }
 
 impl EngineDescriptor {
@@ -65,6 +72,10 @@ impl EngineDescriptor {
         }
         if self.hosts.is_empty() {
             return Err(format!("{}: no download hosts", self.engine));
+        }
+        for key in &self.signing_keys {
+            crate::updates::verifying_key(key)
+                .map_err(|error| format!("{}: signing key: {error}", self.engine))?;
         }
         for asset in self.assets.values() {
             let hex = asset.sha256.len() == 64
@@ -145,6 +156,19 @@ mod tests {
                 assert!(asset.url.contains(&descriptor.release), "{}", asset.url);
                 assert!(asset.url.starts_with(&descriptor.source), "{}", asset.url);
             }
+        }
+    }
+
+    /// Every shipped engine can update between ZLO builds: its descriptor
+    /// names the release signer's keys (primary and spare).
+    #[test]
+    fn shipped_engines_name_their_release_signing_keys() {
+        for descriptor in engine_descriptors() {
+            assert!(
+                descriptor.signing_keys.len() >= 2,
+                "{}: a primary and a spare signing key",
+                descriptor.engine
+            );
         }
     }
 

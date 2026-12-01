@@ -687,7 +687,7 @@ impl HostComputerUsePlugin {
                     tokio::spawn(async move {
                         let mut read = Vec::with_capacity(shipped.len());
                         for descriptor in &shipped {
-                            read.push(read_latest(downloader.as_ref(), descriptor).await);
+                            read.push(updates::read_latest(downloader.as_ref(), descriptor).await);
                         }
                         let mut releases = state.lock().unwrap_or_else(PoisonError::into_inner);
                         let mut complete = true;
@@ -833,21 +833,6 @@ impl HostComputerUsePlugin {
         });
         self.compute_status()
     }
-}
-
-/// `shipped`'s newest release as its repository publishes it: `Ok(None)`
-/// when that is no newer than the shipped one. The error is for the debug
-/// log.
-async fn read_latest(
-    downloader: &dyn EngineDownloader,
-    shipped: &EngineDescriptor,
-) -> Result<Option<EngineDescriptor>, String> {
-    let url = updates::latest_url(shipped);
-    let download = downloader.download(&url, &shipped.hosts, updates::MAX_DESCRIPTOR_BYTES);
-    let raw = tokio::time::timeout(updates::FETCH_TIMEOUT, download)
-        .await
-        .map_err(|elapsed| elapsed.to_string())??;
-    updates::adopt(shipped, &raw)
 }
 
 /// `generation` came from `descriptor`'s current release.
