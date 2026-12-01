@@ -357,7 +357,10 @@ mod tests {
         let on = menu(&pill, current, Some((true, false)));
         assert!(on.find(READ_ONLY_KEY).is_some_and(|row| row.is_checked()));
         let busy = menu(&pill, current, Some((true, true)));
-        assert!(busy.find(READ_ONLY_KEY).is_some_and(|row| !row.is_enabled()));
+        assert!(
+            busy.find(READ_ONLY_KEY)
+                .is_some_and(|row| !row.is_enabled())
+        );
         // The approval choices are unchanged.
         assert!(on.find("ask-first").is_some_and(|row| row.is_checked()));
     }

@@ -104,7 +104,7 @@ pub(super) fn toggle_read_only(s: &mut State, id: &str) {
 /// (it can be set before the thread's first computer-use call).
 pub(super) fn set_read_only(s: &mut State, id: &str, on: bool) {
     let Some(cu) = slot(s, id) else { return };
-    if cu.busy {
+    if cu.busy || cu.read_only_locked {
         return;
     }
     cu.busy = true;

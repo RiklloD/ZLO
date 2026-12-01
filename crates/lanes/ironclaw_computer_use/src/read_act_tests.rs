@@ -52,9 +52,17 @@ async fn a_thread_is_read_only_before_its_first_call() {
     );
     let view = cu.viewer_state(&desk, None);
     assert_eq!(view["sessions"], json!([]), "{view}");
-    assert_eq!(view["read_only_threads"], json!([alice.thread_id.as_str()]), "{view}");
+    assert_eq!(
+        view["read_only_threads"],
+        json!([alice.thread_id.as_str()]),
+        "{view}"
+    );
     let bobs = cu.viewer_state(&crate::live::desk(&bob), None);
-    assert_eq!(bobs["read_only_threads"], json!([]), "another user's: {bobs}");
+    assert_eq!(
+        bobs["read_only_threads"],
+        json!([]),
+        "another user's: {bobs}"
+    );
     assert_eq!(
         run(cu, &alice, ACTING).await,
         ComputerUseOutcome::Refused(RefusalCode::ReadOnly)
@@ -120,7 +128,11 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
     );
     let view = cu.viewer_state(&crate::live::desk(&alice), None);
     assert_eq!(view["sessions"][0]["read_only"], true, "{view}");
-    assert_eq!(view["read_only_threads"], json!([alice.thread_id.as_str()]), "{view}");
+    assert_eq!(
+        view["read_only_threads"],
+        json!([alice.thread_id.as_str()]),
+        "{view}"
+    );
     assert_eq!(view["read_only_everywhere"], false, "{view}");
 
     // A backend restart on the same home keeps it.
@@ -485,4 +497,3 @@ async fn a_generic_engine_folds_nested_rows_and_reports_its_cursor_after_acting(
     pointer_at((30.0, 40.0), "double_click", 2);
     cu.shutdown().await;
 }
-

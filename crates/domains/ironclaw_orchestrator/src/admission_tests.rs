@@ -539,9 +539,23 @@ async fn a_turn_start_event_during_a_drained_start_does_not_wait_on_it() {
         .await
         .expect("the tick finished")
         .unwrap();
-    assert_eq!(h.rt.starts_on(&a), vec!["[Scheduled: Look]\n\ncheck".to_string()]);
-    assert!(queued(&h, &a).await.is_empty(), "delivered, not stuck sending");
-    assert!(h.engine.store().thread(&a).await.unwrap().unwrap().is_running());
+    assert_eq!(
+        h.rt.starts_on(&a),
+        vec!["[Scheduled: Look]\n\ncheck".to_string()]
+    );
+    assert!(
+        queued(&h, &a).await.is_empty(),
+        "delivered, not stuck sending"
+    );
+    assert!(
+        h.engine
+            .store()
+            .thread(&a)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_running()
+    );
 }
 
 // ── 7: one delivery per client action ───────────────────────────────────

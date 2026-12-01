@@ -113,6 +113,9 @@ pub struct ComputerState {
     /// The thread is read-only, by the backend's last answer (with or
     /// without a session).
     read_only: bool,
+    /// The backend cannot read its read-only settings: every thread is held
+    /// read-only and the setting cannot be changed until that is fixed.
+    read_only_locked: bool,
     /// When the last read-only answer landed: a state poll asked before it
     /// is older than it and leaves the setting alone.
     read_only_landed_at: Option<Instant>,
@@ -140,6 +143,7 @@ impl Default for ComputerState {
             generation: Generation::default(),
             attached: false,
             read_only: false,
+            read_only_locked: false,
             read_only_landed_at: None,
         }
     }
@@ -225,6 +229,7 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
                         && let Some(cu) = same(s, &thread_id, generation)
                     {
                         cu.enabled = false;
+                        cu.attached = false;
                     }
                 }
             }
@@ -260,6 +265,7 @@ fn apply(
     cu.enabled = state.enabled;
     // A gateway from before `attached` only says whether the live view is on.
     cu.attached = state.attached.unwrap_or(state.enabled);
+    cu.read_only_locked = state.read_only_everywhere;
     // A toggle in flight, or one that landed after this poll was asked,
     // knows better than this answer.
     if !cu.busy && cu.read_only_landed_at.is_none_or(|at| asked_at > at) {
@@ -332,7 +338,10 @@ pub fn hidden(s: &State, id: &str) -> bool {
 /// answered yet), else `(on, busy)` by the backend's answer.
 pub fn read_only_setting(s: &State, id: &str) -> Option<(bool, bool)> {
     let cu = &crate::chat::chat_ref(s, id)?.computer;
-    cu.attached.then_some((cu.read_only, cu.busy))
+    // Locked (settings unreadable) shows as not changeable, like a toggle in
+    // flight: unchecking it would only be refused.
+    cu.attached
+        .then_some((cu.read_only, cu.busy || cu.read_only_locked))
 }
 
 /// Ask the backend to turn the thread's Read only setting to `on`; it shows

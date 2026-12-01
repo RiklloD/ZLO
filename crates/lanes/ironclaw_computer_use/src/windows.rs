@@ -34,8 +34,7 @@ pub(crate) fn find_window(pid: i64, title: Option<&str>) -> Option<WindowInfo> {
 }
 
 /// Window `window_id`'s bounds (x, y, width, height in top-left screen
-/// points), while it is on screen.
-/// Window `window_id`'s bounds, on screen or not (another Space, behind
+/// points), on screen or not (another Space, behind
 /// others): an engine acting in the background reads and acts on such
 /// windows too.
 pub(crate) fn window_bounds(window_id: u32) -> Option<(f64, f64, f64, f64)> {

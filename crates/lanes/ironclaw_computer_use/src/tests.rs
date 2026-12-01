@@ -628,7 +628,10 @@ async fn without_an_engine_calls_say_how_to_install_one() {
     assert!(ComputerUseConfig::default().live_preview);
     let view = cu.viewer_state(&crate::live::desk(&key("alice")), None);
     assert_eq!(view["enabled"], false, "{view}");
-    assert_eq!(view["attached"], false, "no engine, no per-thread settings: {view}");
+    assert_eq!(
+        view["attached"], false,
+        "no engine, no per-thread settings: {view}"
+    );
     let port: &dyn ComputerUseSessions = &cu;
     let taken = port
         .control(&key("alice"), ComputerUseControlAction::TakeOver, Some("v"))

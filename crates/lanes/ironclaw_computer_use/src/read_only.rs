@@ -41,6 +41,11 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub(crate) const RESTAT_EVERY: Duration = Duration::from_millis(250);
 
 /// Why a setting could not be changed, for the person.
+/// A toggle while the file cannot be read: every thread is held read-only
+/// (fail closed), and writing a fresh file from what this backend knows
+/// would silently drop the other threads' settings.
+pub(crate) const UNREADABLE: &str = "The read-only settings file cannot be read, so every thread stays read-only. Fix or remove plugins/computer-use/read-only.json in the ZLO data folder, then try again.";
+
 pub(crate) const FULL: &str =
     "Too many threads are set to read-only; turn it off on one you no longer use first.";
 
@@ -223,8 +228,10 @@ impl ReadOnlyThreads {
         let _lock = lock(home)?;
         let mut threads = match read(home) {
             Ok(threads) => threads,
-            // Unreadable: build on what this backend knows.
-            Err(()) => self.lock_state().threads.clone(),
+            // Unreadable: refuse rather than rebuild the file from what this
+            // backend knows, which would drop other threads' settings and
+            // turn them off silently.
+            Err(()) => return Err(UNREADABLE),
         };
         toggle(&mut threads, key, on)?;
         write(home, &threads)?;
@@ -430,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_file_fails_closed_until_a_change_rewrites_it() {
+    fn a_malformed_file_fails_closed_and_refuses_changes_until_it_is_fixed() {
         let home = private_home();
         ReadOnlyThreads::load(Some(home.path()))
             .set(&key("alice", "a"), true)
@@ -439,6 +446,14 @@ mod tests {
         std::fs::write(&file, b"{not json").unwrap();
         let threads = ReadOnlyThreads::load(Some(home.path()));
         assert!(threads.is_on(&key("bob", "anything")), "fails closed");
+        // A change would rebuild the file from what this backend knows and
+        // drop other threads' settings: it is refused, and all stays held.
+        assert_eq!(threads.set(&key("alice", "a"), false), Err(UNREADABLE));
+        assert_eq!(threads.set(&key("bob", "b"), true), Err(UNREADABLE));
+        assert!(threads.is_on(&key("bob", "anything")), "still closed");
+        // Once the file is removed, changes work again.
+        std::fs::remove_file(&file).unwrap();
+        std::thread::sleep(RESTAT_EVERY);
         threads.set(&key("alice", "a"), true).unwrap();
         assert!(!threads.is_on(&key("bob", "anything")));
         assert!(ReadOnlyThreads::load(Some(home.path())).is_on(&key("alice", "a")));
