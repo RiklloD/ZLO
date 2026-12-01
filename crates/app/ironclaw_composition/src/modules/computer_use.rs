@@ -28,7 +28,8 @@ impl RuntimeModule for ComputerUseModule {
         let Some(runtime) = ctx.runtime else {
             return Ok(surface);
         };
-        // A CLI thread drives the same engine and session as the API-model agent.
+        // A CLI thread drives the same engine and session as the API-model
+        // agent, under the same per-tool settings.
         if let Some(bridge) = runtime.cli_bridge.as_ref() {
             ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(
                 bridge,
@@ -37,6 +38,7 @@ impl RuntimeModule for ComputerUseModule {
                     .orchestrator
                     .as_ref()
                     .map(|engine| engine.unattended_runs()),
+                Arc::clone(&runtime.approval_settings),
             );
         }
         // This host's computer-use readiness (engine, macOS permissions of this

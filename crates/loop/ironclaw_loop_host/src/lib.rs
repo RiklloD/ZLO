@@ -193,7 +193,10 @@ pub use subagent_spawn_port::{
     build_spawn_subagent_parameters_schema,
 };
 pub use surface_disclosure::wrap_surface_disclosure;
-pub use synthetic_approval::{SyntheticApproval, SyntheticApprovalGate, SyntheticApprovalStores};
+pub use synthetic_approval::{
+    SETTINGS_UNAVAILABLE_REFUSAL, SyntheticApproval, SyntheticApprovalGate,
+    SyntheticApprovalStores, TOOL_DISABLED_REFUSAL,
+};
 pub use synthetic_capability::{
     SyntheticCapability, SyntheticCapabilityDescriptor, SyntheticCapabilityEffect,
     SyntheticCapabilityHandler, SyntheticCapabilityInvocation, wrap_synthetic_capabilities,

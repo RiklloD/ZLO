@@ -373,6 +373,7 @@ pub(super) async fn assemble_surfaces(
             .zip(services.default_system_prompt_path.clone()),
         tool_permission_overrides: services.tool_permission_overrides.clone(),
         auto_approve_settings: services.auto_approve_settings.clone(),
+        approval_settings: super::capability_host::approval_settings(&services),
         extension_registry: services.extension_registry.clone(),
         shared_extension_registry: services.shared_extension_registry.clone(),
         extension_settings: Arc::clone(&services.extension_settings),

@@ -52,8 +52,10 @@ pub trait BridgeToolProvider: Send + Sync {
     /// How a call of `name` from the CLI session of `grant` is approved,
     /// decided from the provider's own state (never from anything the CLI
     /// sends besides the name). [`BridgeCallApproval::Ask`] (the default)
-    /// goes through the CLI's approval gate.
-    fn call_approval(&self, _grant: &SessionGrant, _name: &str) -> BridgeCallApproval {
+    /// goes through the CLI's approval gate. May read the person's settings,
+    /// so it is awaited where the driver reads the ask (bounded by the
+    /// provider).
+    async fn call_approval(&self, _grant: &SessionGrant, _name: &str) -> BridgeCallApproval {
         BridgeCallApproval::Ask
     }
     /// The tool result `{content, isError}` for a call as `thread`.
@@ -82,8 +84,11 @@ pub enum BridgeCallApproval {
     /// (computer use's read-only tools).
     Allow,
     /// Refused at once, without asking anyone, with this reason for the
-    /// model (computer use acting on a thread set to read-only). The
-    /// provider still refuses such a call itself if it ever arrives.
+    /// model (computer use acting on a thread set to read-only, or a tool
+    /// the person disabled). The provider refuses such a call itself again
+    /// when it arrives, with the same reason: a driver whose CLI cannot carry
+    /// a reason in its approval reply (Codex) lets the call through so the
+    /// model reads the refusal as the tool's result.
     Refuse(String),
 }
 
@@ -198,13 +203,19 @@ impl CliBridge {
     /// How a call of the route's tool `name` (the MCP tool name, without
     /// the CLI's server prefix) from the CLI session of `grant` is approved:
     /// the provider that handles it says; anything else asks.
-    pub(crate) fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
-        self.tool_providers()
-            .iter()
-            .find(|provider| provider.handles(name))
-            .map_or(BridgeCallApproval::Ask, |provider| {
-                provider.call_approval(grant, name)
-            })
+    pub(crate) async fn call_approval(
+        &self,
+        grant: &SessionGrant,
+        name: &str,
+    ) -> BridgeCallApproval {
+        let provider = self
+            .tool_providers()
+            .into_iter()
+            .find(|provider| provider.handles(name));
+        match provider {
+            Some(provider) => provider.call_approval(grant, name).await,
+            None => BridgeCallApproval::Ask,
+        }
     }
 
     pub(crate) fn tool_providers(&self) -> Vec<Arc<dyn BridgeToolProvider>> {

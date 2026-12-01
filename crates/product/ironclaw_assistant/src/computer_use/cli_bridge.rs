@@ -11,9 +11,16 @@
 //! gate (Claude) or elicitation (Codex) for the thread's owner (or its "Full
 //! access" profile) before it reaches this provider, exactly like the CLI's
 //! own tools. A tool this provider's own catalog snapshot for the session
-//! marks read-only runs without asking, and an acting one on a thread set to
-//! read-only is refused at once, nobody asked
+//! marks read-only runs without asking unless the thread owner's per-tool
+//! setting says otherwise (read through the same settings provider and gate
+//! precedence as in-app, [`approval_gate_verdict`]: Disabled refuses, Ask
+//! each time asks, unreadable settings refuse), and an acting one on a
+//! thread set to read-only is refused at once, nobody asked
 //! ([`BridgeToolProvider::call_approval`]); the CLI only ever names the tool.
+//! Every refusal answered there is enforced again when the call arrives
+//! ([`BridgeToolProvider::call_in_run`]), with the same reason, so a CLI
+//! that lets a refused call through to read its reason (Codex) gains
+//! nothing by it.
 //!
 //! A run nobody started by hand — an orchestrator schedule's turn, or a
 //! subagent such a turn delegated (the engine's
@@ -28,14 +35,20 @@
 //! so its first call does not wait for it.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 
+use ironclaw_approvals::{
+    ApprovalGateQuery, ApprovalGateVerdict, ApprovalSettingsProvider, approval_gate_verdict,
+};
+
 use ironclaw_cli_providers::bridge::{CliBridge, SESSION_TOKEN_TTL, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
-use ironclaw_host_api::ids::InvocationId;
+use ironclaw_host_api::ids::{CapabilityId, InvocationId};
 use ironclaw_host_api::resource::ResourceScope;
+use ironclaw_host_api::scope::Principal;
+use ironclaw_loop_host::{SETTINGS_UNAVAILABLE_REFUSAL, TOOL_DISABLED_REFUSAL};
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_orchestrator::unattended::UnattendedRuns;
 use ironclaw_product_contracts::computer_use::{
@@ -46,21 +59,44 @@ use serde_json::{Value, json};
 
 /// Offer this host's computer-use tools to CLI runs on `bridge`'s MCP route,
 /// except to the runs `unattended` (the orchestrator's) says nobody started
-/// by hand.
+/// by hand. `settings` is the approval settings provider the in-app gate
+/// reads (the thread owner's per-tool settings, under the thread's profile).
 pub fn register_computer_use_bridge_tools<S: ComputerUseSessions + 'static>(
     bridge: &CliBridge,
     sessions: Arc<S>,
     unattended: Option<Arc<UnattendedRuns>>,
+    settings: Arc<dyn ApprovalSettingsProvider>,
 ) {
     bridge.add_tool_provider(Arc::new(ComputerUseBridgeTools {
         sessions,
         unattended,
+        settings,
     }));
 }
 
 struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
     unattended: Option<Arc<UnattendedRuns>>,
+    settings: Arc<dyn ApprovalSettingsProvider>,
+}
+
+/// How long a reading tool's settings may take to read: longer is read as
+/// unreadable (refused). The CLI's ask waits on it.
+const SETTINGS_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What the thread owner's settings say about one reading call.
+#[derive(Debug, PartialEq, Eq)]
+enum ReadSetting {
+    Run,
+    /// The person set it to ask each time.
+    Ask,
+    /// Disabled, or the settings could not be read: the refusal the model
+    /// reads.
+    Refuse(String),
+}
+
+fn settings_refusal(code: &str, message: &str) -> String {
+    json!({"ok": false, "code": code, "error": message}).to_string()
 }
 
 /// The answer to a computer-use call from a run nobody started by hand.
@@ -73,14 +109,14 @@ const LISTED_SESSIONS: usize = 4096;
 
 /// Each CLI session's binding (one run of a thread, by its session grant):
 /// the engine build it was first shown tools of (`None`: none was
-/// attached), when, and the computer-use session of its thread's owner
-/// (when the thread record could be read).
+/// attached), when, and its thread's scope (owner, profile, thread; when
+/// the thread record could be read).
 type ListedEngines = std::collections::HashMap<
     SessionGrant,
     (
         Option<ComputerUseEngineBinding>,
         Instant,
-        Option<ComputerUseSession>,
+        Option<ResourceScope>,
     ),
 >;
 
@@ -130,6 +166,78 @@ impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
         self.unattended
             .as_ref()
             .is_some_and(|runs| runs.run_unattended(&grant.thread_id, Some(&grant.run_id)))
+    }
+
+    /// The thread owner's per-tool setting for a reading tool, decided like
+    /// the in-app private-read gate (`SyntheticCapabilityEffect::PrivateRead`):
+    /// the same settings provider, capability id (`computer_use.<engine>.<tool>`),
+    /// grantee and precedence. Never runs on a global auto-approve (nor a Full
+    /// access only inherited from it); an explicit Full-access profile runs it.
+    async fn read_setting(&self, scope: &ResourceScope, spec: &ComputerUseToolSpec) -> ReadSetting {
+        let unreadable = || {
+            ReadSetting::Refuse(settings_refusal(
+                "settings_unavailable",
+                SETTINGS_UNAVAILABLE_REFUSAL,
+            ))
+        };
+        let capability = match CapabilityId::new(super::capability_id(spec)) {
+            Ok(capability) => capability,
+            Err(error) => {
+                tracing::debug!(%error, "computer use: tool has no valid capability id");
+                return unreadable();
+            }
+        };
+        let grantee = match crate::outbound_delivery_synthetic_provider() {
+            Ok(provider) => Principal::Extension(provider),
+            Err(error) => {
+                tracing::debug!(%error, "computer use: synthetic grantee is invalid");
+                return unreadable();
+            }
+        };
+        let mut scope = scope.clone();
+        scope.invocation_id = InvocationId::new();
+        let verdict = approval_gate_verdict(
+            self.settings.as_ref(),
+            ApprovalGateQuery {
+                scope: &scope,
+                capability_id: &capability,
+                grantee: &grantee,
+                approved_for_this_invocation: false,
+                force_approval: false,
+                exempt_from_approval: true,
+                global_auto_approve_eligible: false,
+                inherited_full_access_eligible: false,
+                always_allow_eligible: true,
+                approved_for_this_task: false,
+                policy_requires_approval: true,
+            },
+        );
+        match tokio::time::timeout(SETTINGS_READ_TIMEOUT, verdict).await {
+            Ok(ApprovalGateVerdict::Allow) => ReadSetting::Run,
+            Ok(ApprovalGateVerdict::RequireApproval) => ReadSetting::Ask,
+            Ok(ApprovalGateVerdict::Deny) => {
+                ReadSetting::Refuse(settings_refusal("disabled", TOOL_DISABLED_REFUSAL))
+            }
+            Ok(ApprovalGateVerdict::SettingsUnavailable) => unreadable(),
+            Err(_elapsed) => {
+                tracing::debug!("computer use: tool approval settings read timed out");
+                unreadable()
+            }
+        }
+    }
+
+    /// The catalog entry of `tool` in the engine build `bound`, while that
+    /// build is still attached.
+    fn bound_spec(
+        &self,
+        bound: &ComputerUseEngineBinding,
+        tool: &str,
+    ) -> Option<ComputerUseToolSpec> {
+        self.sessions
+            .tools()
+            .iter()
+            .find(|spec| spec.name == tool && spec.binding().as_ref() == Some(bound))
+            .cloned()
     }
 
     /// The engine's tool name behind an MCP name, when it is one of ours.
@@ -201,7 +309,8 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         if self.unattended(grant) {
             return Vec::new();
         }
-        let owner = thread.and_then(|thread| ComputerUseSession::from_scope(&thread_scope(thread)));
+        let scope = thread.map(thread_scope);
+        let owner = scope.as_ref().and_then(ComputerUseSession::from_scope);
         // The catalog is read and the session's binding decided under one
         // lock, so two listings racing an engine switch can never show one
         // build's tools while pinning another.
@@ -223,16 +332,16 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         // is only ever shown tools of the build it is bound to (a later run
         // is shown the new one). A listing with none attached takes no slot.
         let shown = match (listed.get_mut(grant), &current) {
-            (Some((bound, _, session)), _) => {
-                if session.is_none() {
-                    session.clone_from(&owner);
+            (Some((bound, _, bound_scope)), _) => {
+                if bound_scope.is_none() {
+                    bound_scope.clone_from(&scope);
                 }
                 bound.is_some() && *bound == current
             }
             (None, Some(_)) => {
                 listed.insert(
                     grant.clone(),
-                    (current.clone(), Instant::now(), owner.clone()),
+                    (current.clone(), Instant::now(), scope.clone()),
                 );
                 true
             }
@@ -255,30 +364,38 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
 
     /// By the catalog of the engine build this session was bound to when it
     /// listed tools (and still attached), never by anything the CLI sends
-    /// besides the tool's name: a read-only tool runs without asking; an
-    /// acting one the lane would refuse now (its owner set the thread to
+    /// besides the tool's name: a read-only tool runs without asking unless
+    /// the thread owner's setting for it says otherwise (Disabled and
+    /// unreadable settings refuse, Ask each time asks; [`Self::read_setting`]);
+    /// an acting one the lane would refuse now (its owner set the thread to
     /// read-only) is refused with the lane's own answer; anything else asks.
     /// In a run nobody started by hand every call is refused at once.
-    fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
+    async fn call_approval(&self, grant: &SessionGrant, name: &str) -> BridgeCallApproval {
         let Some(tool) = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX) else {
             return BridgeCallApproval::Ask;
         };
         if self.unattended(grant) {
             return BridgeCallApproval::Refuse(UNATTENDED_REFUSAL.to_string());
         }
-        let Some((Some(bound), _, owner)) = listed_engines().get(grant).cloned() else {
+        let Some((Some(bound), _, scope)) = listed_engines().get(grant).cloned() else {
             return BridgeCallApproval::Ask;
         };
-        let tools = self.sessions.tools();
-        let Some(spec) = tools
-            .iter()
-            .find(|spec| spec.name == tool && spec.binding().as_ref() == Some(&bound))
-        else {
+        let Some(spec) = self.bound_spec(&bound, tool) else {
             return BridgeCallApproval::Ask;
         };
         if spec.reads_only() {
-            return BridgeCallApproval::Allow;
+            // A thread whose record could not be read has no owner to read
+            // settings for: its owner is asked.
+            let Some(scope) = scope else {
+                return BridgeCallApproval::Ask;
+            };
+            return match self.read_setting(&scope, &spec).await {
+                ReadSetting::Run => BridgeCallApproval::Allow,
+                ReadSetting::Ask => BridgeCallApproval::Ask,
+                ReadSetting::Refuse(refusal) => BridgeCallApproval::Refuse(refusal),
+            };
         }
+        let owner = scope.as_ref().and_then(ComputerUseSession::from_scope);
         match owner.and_then(|owner| self.sessions.refusal_before_approval(&owner, tool)) {
             Some(refusal) => BridgeCallApproval::Refuse(refusal.to_string()),
             None => BridgeCallApproval::Ask,
@@ -331,6 +448,18 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             return text_result("computer-use arguments must be an object".into(), true);
         }
         let scope = thread_scope(thread);
+        // A reading tool the person disabled (or whose settings cannot be
+        // read) is refused here as at the ask, with the same answer: a CLI
+        // that let the call through to read the reason (Codex), or one whose
+        // gate this provider cannot answer, never reaches the engine with
+        // it. Ask each time was the CLI gate's to ask. An acting tool on a
+        // read-only thread is refused by the lane (`read_only`).
+        if let Some(spec) = self.bound_spec(&engine, &tool)
+            && spec.reads_only()
+            && let ReadSetting::Refuse(refusal) = self.read_setting(&scope, &spec).await
+        {
+            return text_result(refusal, true);
+        }
         let session = ComputerUseSession::from_scope(&scope);
         if let Some(session) = &session {
             remember_use(session);
@@ -371,6 +500,9 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use ironclaw_approvals::{
+        EmptyApprovalSettingsProvider, FullAccessSource, ToolOverrideLookup, ToolPermissionOverride,
+    };
     use ironclaw_cli_providers::bridge::{SessionGrant, serve_mcp};
     use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
     use ironclaw_orchestrator::engine::Engine;
@@ -484,6 +616,64 @@ mod tests {
         async fn turn_ended(&self, _: &TenantId, _: &ThreadId) {}
     }
 
+    /// The thread owner's per-tool setting and Full access as the in-app
+    /// gate's settings provider answers them, recording what was asked.
+    /// Global auto-approve is on: it must never let a read asked each time
+    /// run.
+    #[derive(Default)]
+    struct SettingsDouble {
+        tool: Mutex<Option<ToolOverrideLookup>>,
+        full_access: Mutex<Option<FullAccessSource>>,
+        asked: Mutex<Vec<(ResourceScope, String)>>,
+    }
+
+    #[async_trait]
+    impl ApprovalSettingsProvider for SettingsDouble {
+        async fn global_auto_approve(&self, _: &ResourceScope) -> bool {
+            true
+        }
+        async fn tool_always_allow(
+            &self,
+            _: &ResourceScope,
+            _: &CapabilityId,
+            _: &Principal,
+        ) -> bool {
+            false
+        }
+        async fn tool_override_lookup(
+            &self,
+            scope: &ResourceScope,
+            capability_id: &CapabilityId,
+        ) -> ToolOverrideLookup {
+            self.asked
+                .lock()
+                .unwrap()
+                .push((scope.clone(), capability_id.as_str().to_string()));
+            self.tool
+                .lock()
+                .unwrap()
+                .unwrap_or(ToolOverrideLookup::Unset)
+        }
+        async fn full_access_source(&self, _: &ResourceScope) -> FullAccessSource {
+            self.full_access
+                .lock()
+                .unwrap()
+                .unwrap_or(FullAccessSource::Off)
+        }
+    }
+
+    fn no_settings() -> Arc<dyn ApprovalSettingsProvider> {
+        Arc::new(EmptyApprovalSettingsProvider)
+    }
+
+    async fn approval<S: ComputerUseSessions + 'static>(
+        tools: &ComputerUseBridgeTools<S>,
+        grant: SessionGrant,
+        name: &str,
+    ) -> BridgeCallApproval {
+        tools.call_approval(&grant, name).await
+    }
+
     fn spec(name: &str) -> ComputerUseToolSpec {
         ComputerUseToolSpec {
             name: name.into(),
@@ -534,7 +724,7 @@ mod tests {
             ..RecordingSessions::default()
         });
         let bridge = CliBridge::new(Duration::from_secs(10));
-        register_computer_use_bridge_tools(&bridge, Arc::clone(&sessions), None);
+        register_computer_use_bridge_tools(&bridge, Arc::clone(&sessions), None, no_settings());
         let token = bridge.mint_token(
             SessionGrant {
                 thread_id: thread.clone(),
@@ -790,6 +980,7 @@ mod tests {
         let tools = ComputerUseBridgeTools {
             sessions: Arc::clone(&sessions),
             unattended: None,
+            settings: no_settings(),
         };
         let thread_id = ThreadId::new("cli-cu-reads").unwrap();
         let grant = |run: &str| SessionGrant {
@@ -809,18 +1000,26 @@ mod tests {
             )
         };
         let record = record_of("u");
-        let approval = |run: &str, name: &str| tools.call_approval(&grant(run), name);
         let read = "computer_use_get_app_state";
         let click = "computer_use_click";
         assert_eq!(
-            approval("r1", read),
+            approval(&tools, grant("r1"), read).await,
             BridgeCallApproval::Ask,
             "never listed"
         );
         assert!(!tools.tools_for(&grant("r1"), Some(&record)).is_empty());
-        assert_eq!(approval("r1", read), BridgeCallApproval::Allow);
-        assert_eq!(approval("r1", click), BridgeCallApproval::Ask);
-        assert_eq!(approval("r1", "get_app_state"), BridgeCallApproval::Ask);
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Allow
+        );
+        assert_eq!(
+            approval(&tools, grant("r1"), click).await,
+            BridgeCallApproval::Ask
+        );
+        assert_eq!(
+            approval(&tools, grant("r1"), "get_app_state").await,
+            BridgeCallApproval::Ask
+        );
         assert!(
             sessions.warmed.lock().unwrap().is_empty(),
             "a thread that never used computer use is not warmed"
@@ -830,11 +1029,14 @@ mod tests {
         // the lane's answer, nobody asked; reads still run.
         let owner = ComputerUseSession::from_scope(&thread_scope(&record)).unwrap();
         sessions.read_only.lock().unwrap().push(owner.clone());
-        match approval("r1", click) {
+        match approval(&tools, grant("r1"), click).await {
             BridgeCallApproval::Refuse(reason) => assert!(reason.contains("read_only"), "{reason}"),
             other => panic!("refused at once, got {other:?}"),
         }
-        assert_eq!(approval("r1", read), BridgeCallApproval::Allow);
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Allow
+        );
         sessions.read_only.lock().unwrap().clear();
 
         tools
@@ -862,7 +1064,135 @@ mod tests {
         for tool in sessions.tools.lock().unwrap().iter_mut() {
             tool.generation = Some("g2".into());
         }
-        assert_eq!(approval("r1", read), BridgeCallApproval::Ask);
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Ask
+        );
+    }
+
+    /// A reading tool over the CLI follows its owner's per-tool setting
+    /// exactly as in-app: read for the thread's whole scope and the tool's
+    /// `computer_use.<engine>.<tool>` id, Disabled and unreadable settings
+    /// refuse (at the ask and again at the call), Ask each time asks (global
+    /// auto-approve and an inherited Full access never undo it; an explicit
+    /// Full-access profile does). An acting tool is unchanged.
+    #[tokio::test]
+    async fn a_cli_read_follows_the_owners_per_tool_setting() {
+        let sessions = Arc::new(RecordingSessions {
+            tools: Mutex::new(vec![spec("get_app_state"), spec("click")]),
+            ..RecordingSessions::default()
+        });
+        let settings = Arc::new(SettingsDouble::default());
+        let tools = ComputerUseBridgeTools {
+            sessions: Arc::clone(&sessions),
+            unattended: None,
+            settings: Arc::clone(&settings) as Arc<dyn ApprovalSettingsProvider>,
+        };
+        let thread_id = ThreadId::new("cli-cu-settings").unwrap();
+        let grant = |run: &str| SessionGrant {
+            thread_id: thread_id.clone(),
+            run_id: run.into(),
+        };
+        let record = ThreadRecord::new(
+            thread_id.clone(),
+            ThreadScope {
+                tenant_id: TenantId::new("t").unwrap(),
+                user_id: UserId::new("u").unwrap(),
+                agent_id: None,
+                project_id: None,
+            },
+            RuntimeId::new("claude-cli-2").unwrap(),
+        );
+        let (read, click) = ("computer_use_get_app_state", "computer_use_click");
+        let set = |lookup: ToolOverrideLookup, full: FullAccessSource| {
+            *settings.tool.lock().unwrap() = Some(lookup);
+            *settings.full_access.lock().unwrap() = Some(full);
+        };
+        assert!(!tools.tools_for(&grant("r1"), Some(&record)).is_empty());
+
+        // Nothing set: the read runs, read for the owner's thread and tool.
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Allow
+        );
+        {
+            let asked = settings.asked.lock().unwrap();
+            let (scope, capability) = asked.last().unwrap();
+            assert_eq!(capability, "computer_use.eng-a.get_app_state");
+            assert_eq!(scope.thread_id.as_ref(), Some(&thread_id));
+            assert_eq!(scope.user_id.as_str(), "u");
+            assert_eq!(scope.tenant_id.as_str(), "t");
+        }
+
+        // Disabled: refused at the ask with the in-app text, and again when
+        // the call arrives (a CLI that let it through never reaches the engine).
+        set(
+            ToolOverrideLookup::Set(ToolPermissionOverride::Disabled),
+            FullAccessSource::Explicit,
+        );
+        let disabled = match approval(&tools, grant("r1"), read).await {
+            BridgeCallApproval::Refuse(reason) => reason,
+            other => panic!("a disabled read is refused, got {other:?}"),
+        };
+        let refusal: Value = serde_json::from_str(&disabled).unwrap();
+        assert_eq!(refusal["code"], "disabled");
+        assert_eq!(refusal["error"], TOOL_DISABLED_REFUSAL);
+        let called = tools
+            .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
+            .await;
+        assert_eq!(called["isError"], true, "{called}");
+        assert_eq!(called["content"][0]["text"], disabled.as_str());
+        assert!(sessions.calls.lock().unwrap().is_empty(), "never reached");
+
+        // Unreadable settings: refused, as a temporary outage.
+        set(ToolOverrideLookup::Unavailable, FullAccessSource::Explicit);
+        match approval(&tools, grant("r1"), read).await {
+            BridgeCallApproval::Refuse(reason) => {
+                let refusal: Value = serde_json::from_str(&reason).unwrap();
+                assert_eq!(refusal["code"], "settings_unavailable");
+                assert_eq!(refusal["error"], SETTINGS_UNAVAILABLE_REFUSAL);
+            }
+            other => panic!("unreadable settings refuse, got {other:?}"),
+        }
+        let called = tools
+            .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
+            .await;
+        assert!(
+            called.to_string().contains("settings_unavailable"),
+            "{called}"
+        );
+        assert!(sessions.calls.lock().unwrap().is_empty(), "never reached");
+
+        // Ask each time: asked, over global auto-approve and an inherited
+        // Full access; an explicit Full-access profile runs it.
+        let ask_each_time = ToolOverrideLookup::Set(ToolPermissionOverride::AskEachTime);
+        set(ask_each_time, FullAccessSource::InheritedGlobal);
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Ask
+        );
+        set(ask_each_time, FullAccessSource::Explicit);
+        assert_eq!(
+            approval(&tools, grant("r1"), read).await,
+            BridgeCallApproval::Allow
+        );
+        // Once the CLI's gate asked and the owner approved, the call runs.
+        set(ask_each_time, FullAccessSource::Off);
+        let called = tools
+            .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
+            .await;
+        assert_eq!(called["isError"], false, "{called}");
+        assert_eq!(sessions.calls.lock().unwrap().len(), 1);
+
+        // An acting tool is decided as before, whatever its setting.
+        set(
+            ToolOverrideLookup::Set(ToolPermissionOverride::Disabled),
+            FullAccessSource::Off,
+        );
+        assert_eq!(
+            approval(&tools, grant("r1"), click).await,
+            BridgeCallApproval::Ask
+        );
     }
 
     /// A CLI runtime stand-in that starts each turn as the next pinned run.
@@ -980,6 +1310,7 @@ mod tests {
             &bridge,
             Arc::clone(&sessions),
             Some(engine.unattended_runs()),
+            no_settings(),
         );
         let grant = |run: &str| SessionGrant {
             thread_id: thread.clone(),
@@ -1028,9 +1359,10 @@ mod tests {
         let provider = ComputerUseBridgeTools {
             sessions: Arc::clone(&sessions),
             unattended: Some(engine.unattended_runs()),
+            settings: no_settings(),
         };
         for name in ["computer_use_get_app_state", "computer_use_click"] {
-            match provider.call_approval(&grant("scheduled-run"), name) {
+            match provider.call_approval(&grant("scheduled-run"), name).await {
                 BridgeCallApproval::Refuse(reason) => {
                     assert!(reason.contains("unattended"), "{reason}")
                 }
@@ -1038,9 +1370,16 @@ mod tests {
             }
         }
         // Another run of the thread (the person's) keeps computer use.
-        assert!(!provider.tools_for(&grant("person-run"), None).is_empty());
+        let record = engine.store().thread(&thread).await.unwrap().unwrap();
+        assert!(
+            !provider
+                .tools_for(&grant("person-run"), Some(&record))
+                .is_empty()
+        );
         assert_eq!(
-            provider.call_approval(&grant("person-run"), "computer_use_get_app_state"),
+            provider
+                .call_approval(&grant("person-run"), "computer_use_get_app_state")
+                .await,
             BridgeCallApproval::Allow
         );
     }

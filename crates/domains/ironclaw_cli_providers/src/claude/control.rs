@@ -449,7 +449,7 @@ impl BridgedTurn {
         input: &Value,
         call_id: Option<&str>,
     ) -> bool {
-        if let Some(decision) = self.route_decision(tool) {
+        if let Some(decision) = self.route_decision(tool).await {
             self.input
                 .frame_unawaited(hook_answer(request_id, &decision));
             return true;
@@ -519,11 +519,13 @@ impl BridgedTurn {
     /// asks about the exact call itself (`plugin_call` gates the plugin tool
     /// and its input; asking here too would show the person the same call
     /// twice), and one the route's provider allows or refuses outright
-    /// (computer use: a read-only tool, or an acting one on a thread set to
-    /// read-only, decided from the bridge's own state for this run). Only
-    /// the route's own server can match: Claude runs with
+    /// (computer use: a reading tool the person did not set to ask or
+    /// disable, an acting one on a thread set to read-only, or a disabled
+    /// one, decided from the bridge's own state and the person's settings
+    /// for this run; the deny carries the refusal as the model's reason).
+    /// Only the route's own server can match: Claude runs with
     /// `--strict-mcp-config`.
-    fn route_decision(&self, tool: &str) -> Option<ToolDecision> {
+    async fn route_decision(&self, tool: &str) -> Option<ToolDecision> {
         let name = tool.strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))?;
         if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name) {
             return Some(ToolDecision::Allow);
@@ -532,7 +534,7 @@ impl BridgedTurn {
             thread_id: self.thread.clone(),
             run_id: self.run_id.clone(),
         };
-        match self.bridge.call_approval(&grant, name) {
+        match self.bridge.call_approval(&grant, name).await {
             crate::bridge_tools::BridgeCallApproval::Allow => Some(ToolDecision::Allow),
             crate::bridge_tools::BridgeCallApproval::Refuse(reason) => {
                 Some(ToolDecision::Deny(reason))
@@ -756,9 +758,12 @@ mod tests {
     }
 
     /// The route's computer-use provider: `list_windows` only reads (its
-    /// own catalog says so), `click` acts, and `type_text` is refused (the
-    /// thread is read-only).
+    /// own catalog says so), `click` acts, `type_text` is refused (the
+    /// thread is read-only) and `screenshot` reads but its owner disabled it.
+    /// Its answers are awaited, like the real provider's settings read.
     struct ReadingTools;
+
+    const DISABLED: &str = r#"{"ok":false,"code":"disabled","error":"this tool is disabled by tool approval settings"}"#;
 
     #[async_trait::async_trait]
     impl crate::bridge_tools::BridgeToolProvider for ReadingTools {
@@ -771,16 +776,18 @@ mod tests {
         fn handles(&self, name: &str) -> bool {
             name.starts_with("computer_use_")
         }
-        fn call_approval(
+        async fn call_approval(
             &self,
             grant: &crate::bridge::SessionGrant,
             name: &str,
         ) -> crate::bridge_tools::BridgeCallApproval {
             use crate::bridge_tools::BridgeCallApproval;
+            tokio::task::yield_now().await;
             match name {
                 _ if grant.run_id != "run-c" => BridgeCallApproval::Ask,
                 "computer_use_list_windows" => BridgeCallApproval::Allow,
                 "computer_use_type_text" => BridgeCallApproval::Refuse("read-only thread".into()),
+                "computer_use_screenshot" => BridgeCallApproval::Refuse(DISABLED.into()),
                 _ => BridgeCallApproval::Ask,
             }
         }
@@ -795,9 +802,9 @@ mod tests {
     }
 
     /// A read-only computer-use tool on ZLO's route runs without a gate; an
-    /// acting one the route refuses (a read-only thread) is denied at once
-    /// with the route's reason, nobody asked; any other acting one waits on
-    /// the owner's approval.
+    /// acting one the route refuses (a read-only thread), and a read its
+    /// owner disabled, are denied at once with the route's reason, nobody
+    /// asked; any other acting one waits on the owner's approval.
     #[tokio::test]
     async fn a_reading_computer_use_tool_is_allowed_and_an_acting_one_asks() {
         let bridge = CliBridge::new(std::time::Duration::from_secs(5));
@@ -840,6 +847,19 @@ mod tests {
                 .is_none_or(|snap| snap.gates.is_empty()),
             "nobody is asked about a refused call"
         );
+
+        // A read the owner disabled: denied with the setting's refusal.
+        turn.on_line(&hook(
+            "h-disabled",
+            &format!("{route}computer_use_screenshot"),
+            json!({}),
+        ))
+        .await;
+        let frame = next_frame(&mut out).await;
+        let output = &frame["response"]["response"]["hookSpecificOutput"];
+        assert_eq!(frame["response"]["request_id"], "h-disabled");
+        assert_eq!(output["permissionDecision"], "deny");
+        assert_eq!(output["permissionDecisionReason"], DISABLED);
 
         turn.on_line(&hook(
             "h-act",
