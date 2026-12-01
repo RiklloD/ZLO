@@ -639,3 +639,36 @@ pub(crate) fn close_side_chat(s: &mut State) {
         c.side.chat = None;
     }
 }
+
+/// A live turn whose finished work folds into one group above the agent's
+/// words, a command still running under them.
+pub fn running_with_group(s: &mut State) {
+    let mut rows = history();
+    rows.truncate(6);
+    rows.push(user("msg:5", "Pull the newest HTML and add the side rail."));
+    for i in 1..=4 {
+        rows.push(tool(
+            &format!("t:g{i}"),
+            "cli.bash",
+            &format!("git pull && ls step {i}"),
+            ToolStatus::Completed,
+        ));
+    }
+    rows.push(tool(
+        "t:g5",
+        "cli.read",
+        "template.html",
+        ToolStatus::Completed,
+    ));
+    rows.push(Row::Narration {
+        key: "say:g".into(),
+        text: "Pulled the repo. Next I'll add the side rail as a separate file.".into(),
+    });
+    rows.push(tool(
+        "t:g6",
+        "cli.bash",
+        "grep -n rail template.html",
+        ToolStatus::Running,
+    ));
+    shell_with(s, rows, true);
+}
