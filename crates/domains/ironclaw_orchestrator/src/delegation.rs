@@ -973,7 +973,7 @@ impl Engine {
                 .filter(ThreadRecord::is_running)
             && !self
                 .unattended
-                .run_unattended(child, running.active_run_id.as_deref())
+                .run_surely_unattended(child, running.active_run_id.as_deref())
         {
             return Err(OrchestratorError::request(
                 "cancel_refused",

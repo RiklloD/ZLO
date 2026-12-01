@@ -112,6 +112,14 @@ enum Mark {
     /// the engine's own follow-ups of it (a delegated result, a handoff,
     /// auto-continue) still start unattended.
     Ended(String),
+    /// Some run of the thread may be unattended, but which one cannot be
+    /// told: a person restarted the thread while an unattended start was
+    /// still waiting for its run, or the stored row could not be read.
+    /// Every run counts as unattended (fail closed for what a run may do),
+    /// none gets declared reads, nothing binds to it, and no unattended
+    /// caller may touch a run here (it may be the person's). A person's
+    /// started turn lifts it.
+    Unbound,
 }
 
 impl Mark {
@@ -129,12 +137,14 @@ impl Mark {
             }) => ("starting", superseded.clone(), declared),
             Some(Mark::Run(run, declared)) => ("run", Some(run.clone()), declared),
             Some(Mark::Ended(run)) => ("ended", Some(run.clone()), &[]),
+            Some(Mark::Unbound) => ("unbound", None, &[]),
         }
     }
 
-    /// A stored row back; an unknown or incomplete one reads as `Starting`
-    /// (every run of the thread counts) with no reads: a mark is never
-    /// lost to a row this binary cannot read, and reads are never granted
+    /// A stored row back; an unknown or incomplete one reads as `Unbound`
+    /// (every run of the thread counts, none is surely unattended, nothing
+    /// binds): a mark is never lost to a row this binary cannot read, and
+    /// neither reads nor an unattended caller's say over a run are granted
     /// by one.
     fn from_row(mark: &str, run: Option<String>, declared: DeclaredReads) -> Option<Mark> {
         match (mark, run) {
@@ -145,10 +155,7 @@ impl Mark {
                 superseded,
                 declared,
             }),
-            _ => Some(Mark::Starting {
-                superseded: None,
-                declared: no_reads(),
-            }),
+            _ => Some(Mark::Unbound),
         }
     }
 }
@@ -246,12 +253,26 @@ impl UnattendedRuns {
 
     /// Whether `run` of `thread` was started with nobody present. `None`
     /// (the run is not known) counts any unattended run of the thread.
+    ///
+    /// This is the question "what may this run do": every doubt answers
+    /// unattended. Whether an unattended caller may touch a run (join,
+    /// restart, cancel it) asks [`Self::run_surely_unattended`] instead.
     pub fn run_unattended(&self, thread: &ThreadId, run: Option<&str>) -> bool {
         self.with(|marks| match marks.get(thread) {
             None | Some(Mark::Ended(_)) => false,
-            Some(Mark::Starting { .. }) => true,
+            Some(Mark::Starting { .. } | Mark::Unbound) => true,
             Some(Mark::Run(marked, _)) => run.is_none_or(|run| run == marked),
         })
+    }
+
+    /// Whether `run` of `thread` is known to be an unattended run, for "may
+    /// an unattended caller touch it" (join, restart, cancel): only a run
+    /// the mark names. A start still waiting for its run, an unbound or
+    /// unreadable mark, and an unnamed run (`None`) may each be a person's,
+    /// so they answer no (fail closed toward the person).
+    pub(crate) fn run_surely_unattended(&self, thread: &ThreadId, run: Option<&str>) -> bool {
+        let Some(run) = run else { return false };
+        self.with(|marks| matches!(marks.get(thread), Some(Mark::Run(marked, _)) if marked == run))
     }
 
     /// The computer-use reads `run` of `thread` may use with nobody present:
@@ -413,12 +434,23 @@ impl Starting {
     /// The steer restarted the running turn (or became a new turn after it
     /// ended). The new run is reported later, from the runtime's own task,
     /// so an unattended one stays marked for every run of the thread until
-    /// [`UnattendedRuns::bind_starting`] names it. An attended one leaves
-    /// the marks as they were: the cancelled run's mark ends with it, and a
-    /// pending unattended start keeps counting (that can only cost the new
-    /// turn computer use, never leak it).
+    /// [`UnattendedRuns::bind_starting`] names it. An attended one (a
+    /// person's) supersedes an unattended start still waiting for its run:
+    /// the next run named may be the person's, so that start never binds
+    /// nor hands its reads to it. Its mark becomes [`Mark::Unbound`]: every
+    /// run still counts as unattended (it costs the person's turn computer
+    /// use until their next started turn, never leaks it) and no unattended
+    /// caller may touch the thread's run. A named unattended run's mark
+    /// (`Run`) is left: the cancelled run's mark ends with it.
     pub(crate) fn restarted(mut self) {
         self.settled = true;
+        if !self.unattended {
+            self.runs.update(&self.thread, |marks| {
+                if marks.get(&self.thread).is_some_and(Mark::is_starting) {
+                    marks.insert(self.thread.clone(), Mark::Unbound);
+                }
+            });
+        }
     }
 }
 
@@ -465,10 +497,7 @@ fn mark_row(row: &libsql::Row) -> Option<MarkWrite> {
             tracing::debug!(%error, thread = %thread.as_str(), "unreadable unattended mark; every run counts");
             MarkWrite {
                 thread,
-                mark: Some(Mark::Starting {
-                    superseded: None,
-                    declared: no_reads(),
-                }),
+                mark: Some(Mark::Unbound),
                 generation: 0,
             }
         }
@@ -481,7 +510,9 @@ impl Store {
     /// thread reads but whose mark or generation does not counts every run
     /// of that thread (`Starting`, generation 0, which any later write
     /// replaces) until a person's started turn lifts it; a row whose thread
-    /// does not read names no thread and is skipped.
+    /// does not read names no thread and is skipped. Such a row restores
+    /// as [`Mark::Unbound`], never as a start that could bind a person's run
+    /// or let an unattended caller touch it.
     pub(crate) async fn unattended_marks(&self) -> Result<Vec<MarkWrite>> {
         let rows = self
             .rows(

@@ -580,7 +580,11 @@ impl Engine {
             return false;
         }
         let run = thread.active_run_id.as_deref();
-        !self.unattended.run_unattended(&thread.thread_id, run)
+        // Touching a turn: an ambiguous one (unnamed, still starting,
+        // unbound) may be the person's, so it is kept out of.
+        !self
+            .unattended
+            .run_surely_unattended(&thread.thread_id, run)
             || !crate::schedule_reads::same_reads(
                 &self.unattended.declared_reads(&thread.thread_id, run),
                 &from.declared_reads,

@@ -609,10 +609,7 @@ async fn an_older_mark_write_never_wins() {
     assert!(!restored.run_unattended(&t, None));
     assert_eq!(
         Mark::from_row("unknown", None, no_reads()),
-        Some(Mark::Starting {
-            superseded: None,
-            declared: no_reads()
-        })
+        Some(Mark::Unbound)
     );
 }
 
@@ -688,6 +685,42 @@ async fn a_bad_mark_row_never_stops_the_engine_opening() {
     let runs = reopened.unattended_runs();
     assert!(runs.run_unattended(&bad, Some("any")), "every run counts");
     assert!(runs.run_unattended(&thread("good-row"), Some("g1")));
+    // ...yet none is surely unattended: an unattended caller may not
+    // restart the turn running there (it may be the person's), and the
+    // next run named never binds the bad row.
+    assert!(!runs.run_surely_unattended(&bad, Some("r1")));
+    reopened.register_runtime(h.rt.clone());
+    reopened
+        .ensure_thread(&bad, &crate::tests::scope(), None)
+        .await
+        .unwrap();
+    reopened
+        .ensure_thread(&thread("restart-fire"), &crate::tests::scope(), None)
+        .await
+        .unwrap();
+    reopened
+        .store()
+        .set_turn_running(&bad, Some("r1"), crate::model::now_ms())
+        .await
+        .unwrap();
+    h.rt.script_steers(&[crate::runtime::SteerOutcome::Restarted]);
+    let refused = reopened
+        .send(&fire_ctx(), &bad, "again", crate::model::SendMode::Restart)
+        .await;
+    assert_eq!(refused.unwrap_err().code(), "restart_refused");
+    assert!(h.rt.steered_on(&bad).is_empty());
+    reopened.unattended.bind_starting(&bad, "r2");
+    assert!(
+        reopened
+            .unattended_runs()
+            .declared_reads(&bad, Some("r2"))
+            .is_empty()
+    );
+    assert!(
+        !reopened
+            .unattended_runs()
+            .run_surely_unattended(&bad, Some("r2"))
+    );
 
     reopened
         .unattended
@@ -921,4 +954,76 @@ async fn an_unattended_runs_handoff_starts_an_unattended_turn() {
     merge(by_person.clone(), fire, Author::User).await;
     h.engine.tick().await;
     assert!(!runs.run_unattended(&by_person, None));
+}
+
+/// A person restarts a thread while an unattended restart there still
+/// waits for its run: the next run named may be the person's, so the
+/// pending start never binds to it nor hands it the fire's reads. Every
+/// run still counts as unattended for what it may do (fail closed), but no
+/// unattended caller may restart it: it may be the person's.
+#[tokio::test]
+async fn a_persons_restart_supersedes_a_pending_unattended_start() {
+    use crate::model::SendMode;
+    use crate::runtime::{SteerOutcome, TurnEventSink as _};
+    use crate::tests::{ctx, harness, scope};
+
+    let h = harness().await;
+    let runs = h.engine.unattended_runs();
+    let t = running_unattended(&h, "superseded-by-person", "r0").await;
+    h.engine
+        .ensure_thread(&thread("restart-fire"), &scope(), None)
+        .await
+        .unwrap();
+    h.engine
+        .ensure_thread(&thread("person"), &scope(), None)
+        .await
+        .unwrap();
+    // A fire's restart (with reads) is waiting for its run.
+    let reads: DeclaredReads = Arc::from(["cu.read_screen".to_string()]);
+    h.engine
+        .unattended
+        .begin_declared(&t, TurnOrigin::Schedule, false, Arc::clone(&reads))
+        .superseding(Some("r0"))
+        .restarted();
+    assert_eq!(runs.declared_reads(&t, Some("r1")), reads);
+
+    // The person restarts it before the runtime names that run.
+    h.rt.script_steers(&[SteerOutcome::Restarted]);
+    let out = h
+        .engine
+        .send(&ctx("person"), &t, "mine", SendMode::Restart)
+        .await
+        .unwrap();
+    assert_eq!(out["delivery"], "restarted", "{out}");
+    h.engine
+        .turn_started(&t, Some("person-run".into()), crate::model::now_ms())
+        .await;
+    assert!(
+        runs.declared_reads(&t, Some("person-run")).is_empty(),
+        "the fire's reads never reach the person's run"
+    );
+    assert!(
+        !runs.run_surely_unattended(&t, Some("person-run")),
+        "never bound to the person's run"
+    );
+    assert!(
+        runs.run_unattended(&t, Some("person-run")),
+        "what the run may do still fails closed"
+    );
+    h.engine
+        .store()
+        .set_turn_running(&t, Some("person-run"), crate::model::now_ms())
+        .await
+        .unwrap();
+    h.rt.script_steers(&[SteerOutcome::Restarted]);
+    let refused = h
+        .engine
+        .send(&fire_ctx(), &t, "again", SendMode::Restart)
+        .await;
+    assert_eq!(refused.unwrap_err().code(), "restart_refused");
+
+    // The person's next started turn lifts the mark.
+    runs.begin(&t, TurnOrigin::UserPrompt, false)
+        .started(Some("person-2"));
+    assert!(!runs.run_unattended(&t, None));
 }
