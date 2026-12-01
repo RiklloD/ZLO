@@ -244,22 +244,26 @@ impl Store {
     }
 
     /// Edit a pending item's text and what it goes out as (`None`: as
-    /// written); false when it is no longer pending.
+    /// written); false when it is no longer pending. Without `keep_reads`
+    /// a schedule's fire loses its declared screen reads.
     pub async fn queue_edit_prepared(
         &self,
         id: &QueueItemId,
         text: &str,
         prepared: Option<&str>,
+        keep_reads: bool,
     ) -> Result<bool> {
         let n = self
             .exec(
-                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3 \
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3, \
+                 declared_reads = CASE WHEN ?5 THEN declared_reads ELSE NULL END \
                  WHERE id = ?1 AND status = 'pending'",
                 vec![
                     s(id.as_str()),
                     s(text),
                     now_ms().into(),
                     opt(prepared.map(str::to_string)),
+                    i64::from(keep_reads).into(),
                 ],
             )
             .await?;

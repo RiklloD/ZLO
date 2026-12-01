@@ -26,6 +26,35 @@ use crate::error::OrchestratorError;
 use crate::model::{Author, QueueItemId, now_ms};
 use crate::store::{Store, s};
 
+/// Why the model's `t3_schedule` cannot declare reads.
+pub(crate) const OWNER_ONLY: &str = "Only the person can let an automation read the screen. \
+     Leave computer_use_reads out and ask them to turn on \"Allow reading the screen\" for \
+     this automation on the Automations page.";
+
+/// Why a run nobody started cannot edit or run a schedule that reads.
+pub(crate) const UNATTENDED_REFUSED: &str = "This automation may read the screen, so a \
+     scheduled or automated run cannot change or run it. Ask the person to do it on the \
+     Automations page.";
+
+/// What the model is told after its edit turned screen reading off.
+pub(crate) const CLEARED_NOTE: &str = "Screen reading was turned off because the automation \
+     changed. Ask the person to turn \"Allow reading the screen\" on again on the Automations \
+     page if it should still read the screen.";
+
+/// A webhook schedule's prompt carries outside text (`{{body}}`): a run
+/// that can read the screen never takes it.
+pub(crate) fn refuse_on_webhook(spec: &serde_json::Value, reads: &[String]) -> Result<()> {
+    if reads.is_empty() || !crate::schedules::is_webhook(spec) {
+        return Ok(());
+    }
+    Err(OrchestratorError::request(
+        "computer_use_reads_webhook",
+        "A webhook automation cannot read the screen: its prompt carries text from outside \
+         (the request that triggers it). Turn off \"Allow reading the screen\" first, or use a \
+         timed schedule.",
+    ))
+}
+
 /// Ids one schedule may declare.
 pub const MAX_DECLARED_READS: usize = 32;
 const MAX_ID_BYTES: usize = 200;

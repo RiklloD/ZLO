@@ -241,17 +241,16 @@ impl Engine {
         if let Some(Some(signature)) = a.signature.as_mut() {
             self.resolve_signature_secret_ref(signature).await?;
         }
-        // A run nobody started cannot grant a schedule screen reads: that
-        // would let one unattended run widen what later ones may see.
+        // Only the person lets an automation read the screen (the
+        // Automations page); the model may clear the list, never fill it.
         if authority == ScheduleAuthority::Model
             && a.computer_use_reads
                 .as_ref()
                 .is_some_and(|ids| !ids.is_empty())
-            && self.caller_unattended(ctx)
         {
             return Err(OrchestratorError::request(
-                "computer_use_reads_unattended",
-                "A scheduled or automated run cannot give a schedule screen reads. Ask the person to add them on the Automations page.",
+                "computer_use_reads_owner_only",
+                crate::schedule_reads::OWNER_ONLY,
             ));
         }
         match a.action.as_str() {
@@ -264,6 +263,18 @@ impl Engine {
                         .filter(|v| !v.is_empty())
                         .ok_or_else(|| OrchestratorError::invalid("id is required"))?;
                 let record = self.owned_schedule(ctx, &ScheduleId::new(id)?).await?;
+                // A run nobody started neither edits nor fires a schedule
+                // the person let read the screen.
+                if authority == ScheduleAuthority::Model
+                    && a.action != "delete"
+                    && !record.computer_use_reads.is_empty()
+                    && self.caller_unattended(ctx)
+                {
+                    return Err(OrchestratorError::request(
+                        "computer_use_reads_unattended",
+                        crate::schedule_reads::UNATTENDED_REFUSED,
+                    ));
+                }
                 match a.action.as_str() {
                     "update" => self.schedule_update(record, a, authority).await,
                     "delete" => self.schedule_delete(record).await,
@@ -388,6 +399,7 @@ impl Engine {
         )?;
         let reads =
             crate::schedule_reads::normalize(a.computer_use_reads.as_deref().unwrap_or(&[]))?;
+        crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
         self.check_declared_reads(&reads)?;
         let enabled = a.enabled.unwrap_or(true);
         let request = a
@@ -479,17 +491,24 @@ impl Engine {
             (true, None) => Some(crate::schedule_webhooks::new_token()),
             (false, _) => None,
         };
+        let new_thread = a.bind_to_current_thread.map_or(r.new_thread, |bind| !bind);
         // A list given is checked against the engine attached now; the
-        // stored one is kept as it is (the fire checks it again).
+        // stored one is kept as it is (the fire checks it again). The person
+        // let *this* automation read the screen: once the model changes what
+        // it runs, when, or where, the person must turn it on again.
+        let model_changed_run = authority == ScheduleAuthority::Model
+            && (prompt != r.prompt || spec != r.spec || new_thread != r.new_thread);
         let reads = match a.computer_use_reads.as_deref() {
             Some(raw) => {
                 let reads = crate::schedule_reads::normalize(raw)?;
                 self.check_declared_reads(&reads)?;
                 reads
             }
+            None if model_changed_run => Vec::new(),
             None => r.computer_use_reads.clone(),
         };
-        let new_thread = a.bind_to_current_thread.map_or(r.new_thread, |bind| !bind);
+        let reads_cleared = !r.computer_use_reads.is_empty() && reads.is_empty();
+        crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
         let enabled = a.enabled.unwrap_or(r.enabled);
         let title = a
             .title
@@ -524,7 +543,11 @@ impl Engine {
                 ],
             )
             .await?;
-        self.schedule_readback(&r.id).await
+        let mut view = self.schedule_readback(&r.id).await?;
+        if reads_cleared && model_changed_run {
+            view["note"] = json!(crate::schedule_reads::CLEARED_NOTE);
+        }
+        Ok(view)
     }
 
     async fn schedule_delete(&self, r: ScheduleRecord) -> Result<Value> {
@@ -556,6 +579,7 @@ impl Engine {
         let text = format!("[Scheduled: {}]\n\n{}", r.title, prompt);
         // Its declared reads must still be reading tools of the engine
         // attached now: otherwise nothing is posted and the schedule says why.
+        crate::schedule_reads::refuse_on_webhook(&r.spec, &r.computer_use_reads)?;
         self.check_declared_reads(&r.computer_use_reads)?;
         let target = if r.new_thread {
             self.schedule_run_thread(r, now).await?
@@ -657,7 +681,9 @@ impl Engine {
             // The slot is claimed: a failed post is recorded on its
             // schedule and the other due schedules still fire.
             if let Err(error) = self.post_schedule(&r, &r.prompt, now).await {
-                tracing::warn!(schedule = %r.id, %error, "scheduled run could not be posted");
+                // debug!: a background tick (REPL/TUI rule), and a stale
+                // schedule hits this every interval; `last_error` shows it.
+                tracing::debug!(schedule = %r.id, %error, "scheduled run could not be posted");
                 self.store
                     .exec(
                         "UPDATE orch_schedules SET last_error = ?2 WHERE id = ?1",

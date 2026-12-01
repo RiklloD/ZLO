@@ -117,8 +117,9 @@ impl Engine {
         Ok(json_ok(view))
     }
 
-    /// Edit a pending item: its text, and what it goes out as (`None`: as
-    /// written).
+    /// The person's edit of a pending item (the desktop's queue): its text,
+    /// and what it goes out as (`None`: as written). A schedule's fire keeps
+    /// the screen reads the person gave that schedule.
     pub async fn queue_edit(
         &self,
         thread: &ThreadId,
@@ -126,9 +127,35 @@ impl Engine {
         text: &str,
         prepared: Option<&str>,
     ) -> Result<Value> {
+        self.queue_edit_as(thread, id, text, prepared, true).await
+    }
+
+    /// The model's edit (`t3_queue edit`): a schedule's fire it rewrites no
+    /// longer carries the screen reads the person gave that schedule.
+    pub(crate) async fn queue_edit_by_agent(
+        &self,
+        thread: &ThreadId,
+        id: &QueueItemId,
+        text: &str,
+    ) -> Result<Value> {
+        self.queue_edit_as(thread, id, text, None, false).await
+    }
+
+    async fn queue_edit_as(
+        &self,
+        thread: &ThreadId,
+        id: &QueueItemId,
+        text: &str,
+        prepared: Option<&str>,
+        keep_reads: bool,
+    ) -> Result<Value> {
         self.pending_item(thread, id).await?;
         let text = require_text(text, "text")?;
-        if !self.store.queue_edit_prepared(id, &text, prepared).await? {
+        if !self
+            .store
+            .queue_edit_prepared(id, &text, prepared, keep_reads)
+            .await?
+        {
             return Err(OrchestratorError::request(
                 "not_queued",
                 "The message was sent meanwhile.",
