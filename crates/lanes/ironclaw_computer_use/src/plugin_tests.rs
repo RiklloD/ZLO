@@ -87,7 +87,21 @@ fn offer(engine: &str, release: &str, bytes: &[u8]) -> EngineDescriptor {
             },
         )]),
         hosts: vec!["github.com".to_string()],
+        signing_keys: vec![hex::encode(release_signer().verifying_key().as_bytes())],
     }
+}
+
+/// The test engines' release signer.
+fn release_signer() -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&[7u8; 32])
+}
+
+/// `raw`'s release signature by `signer`, as the release script writes it.
+fn signature(signer: &ed25519_dalek::SigningKey, raw: &[u8]) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let mut message = crate::updates::SIGNATURE_CONTEXT.to_vec();
+    message.extend_from_slice(raw);
+    format!("{}\n", hex::encode(signer.sign(&message).to_bytes())).into_bytes()
 }
 
 struct Rig {
@@ -920,6 +934,33 @@ fn published(descriptor: &EngineDescriptor) -> Vec<u8> {
     .into_bytes()
 }
 
+/// Publish `release` of `shipped`'s engine in the fake repository: its
+/// descriptor as latest, signed by `signer` (unsigned with `None`), and its
+/// package.
+fn publish(
+    rig: &Rig,
+    shipped: &EngineDescriptor,
+    release: &EngineDescriptor,
+    signer: Option<&ed25519_dalek::SigningKey>,
+    package: Vec<u8>,
+) {
+    let raw = published(release);
+    let mut files = rig.fake.files.lock().unwrap();
+    if let Some(signer) = signer {
+        files.insert(
+            crate::updates::signature_url(shipped, &release.release),
+            signature(signer, &raw),
+        );
+    }
+    files.insert(crate::updates::latest_url(shipped), raw);
+    let url = release
+        .asset(EnginePlatform::current())
+        .unwrap()
+        .url
+        .clone();
+    files.insert(url, package);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_newer_release_in_the_engines_repository_is_offered_and_update_installs_it() {
@@ -932,12 +973,7 @@ async fn a_newer_release_in_the_engines_repository_is_offered_and_update_install
     let bytes = package_zip("alpha", &[]);
     let r1 = offer("alpha", "r1", &bytes);
     let r2 = offer("alpha", "r2", &bytes);
-    let package = r2.asset(EnginePlatform::current()).unwrap().url.clone();
-    {
-        let mut files = rig.fake.files.lock().unwrap();
-        files.insert(crate::updates::latest_url(&r1), published(&r2));
-        files.insert(package, bytes);
-    }
+    publish(&rig, &r1, &r2, Some(&release_signer()), bytes);
     rig.plugin.check_for_updates().await;
     let status = rig.plugin.status();
     assert_eq!(status.engines[0].release, "r2");
@@ -991,11 +1027,46 @@ async fn a_repository_release_for_another_engine_is_never_offered() {
     let r1 = offer("alpha", "r1", &bytes);
     let mut other = offer("beta", "r9", &bytes);
     other.source = r1.source.clone();
-    rig.fake
-        .files
-        .lock()
-        .unwrap()
-        .insert(crate::updates::latest_url(&r1), published(&other));
+    publish(&rig, &r1, &other, Some(&release_signer()), bytes);
     rig.plugin.check_for_updates().await;
     assert_eq!(rig.plugin.status().engines[0].release, "r1");
+}
+
+/// Taking over the repository is not enough: a release without the
+/// signer's signature, or signed by any other key, is never offered.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unsigned_or_wrongly_signed_release_is_never_offered() {
+    let impostor = ed25519_dalek::SigningKey::from_bytes(&[8u8; 32]);
+    for signer in [None, Some(&impostor)] {
+        let home = tempfile::tempdir().unwrap();
+        let rig = alpha(home.path());
+        let bytes = package_zip("alpha", &[]);
+        let r1 = offer("alpha", "r1", &bytes);
+        publish(&rig, &r1, &offer("alpha", "r2", &bytes), signer, bytes);
+        rig.plugin.check_for_updates().await;
+        let status = rig.plugin.status();
+        assert_eq!(
+            status.engines[0].release,
+            "r1",
+            "signer {:?}",
+            signer.is_some()
+        );
+        assert!(!status.engines[0].update_available);
+    }
+}
+
+/// An engine that names no signing key updates only with ZLO: its
+/// repository is not even asked.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_engine_without_signing_keys_is_not_checked() {
+    let home = tempfile::tempdir().unwrap();
+    let bytes = package_zip("alpha", &[]);
+    let mut r1 = offer("alpha", "r1", &bytes);
+    r1.signing_keys.clear();
+    let rig = rig(home.path(), vec![(r1, bytes)]);
+    rig.plugin.check_for_updates().await;
+    let asked = rig.fake.asked.lock().unwrap().len();
+    assert_eq!(asked, 0);
 }

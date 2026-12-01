@@ -34,5 +34,9 @@
     "github.com",
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com"
+  ],
+  "signing_keys": [
+    "4e58f9a39d577e2fb2be003ac6059d764560db8169fb041fe95370b92bac0b35",
+    "b1e996ec986834cceb40e5de85d8a03d6b6ece615273e9f2960aa60022758a57"
   ]
 }

@@ -36,28 +36,48 @@ other bytes.
 
 ## Updates without a new ZLO
 
-Publish the same descriptor, for the new release, as a release asset named
-`<engine>.json` (both engine repositories' release workflows already do). When
-the person opens Settings → Plugins, ZLO reads
+Name the release signer's Ed25519 public keys (hex, a primary and a spare) in
+the shipped descriptor:
+
+```json
+  "signing_keys": ["<64 hex>", "<64 hex>"]
+```
+
+Each release then publishes, as release assets, the descriptor for that
+release as `<engine>.json`, and `<engine>.json.sig`: the hex Ed25519
+signature, by one of those keys, of the bytes `zlo.engine_descriptor.v1\n`
+followed by the exact bytes of `<engine>.json`. The engine repositories make
+this a two-step release: CI builds and uploads a **draft** release (invisible
+to ZLO), then the signer runs `scripts/sign-release.sh <tag>` on their own
+machine, which checks the descriptor against the release's `SHA256SUMS`,
+signs it with the private key (never on GitHub), uploads the `.sig` and
+publishes the release.
+
+When the person opens Settings → Plugins, ZLO reads
 `<source>/releases/latest/download/<engine>.json` (at most once an hour, ten
 minutes after a failed read) and offers that release in place of the shipped
-one when:
+one only when:
 
 - it passes the same checks as a shipped descriptor;
 - `engine` and `source` are the shipped ones;
 - every asset URL is a file of that release:
   `<source>/releases/download/<release>/<file>`;
 - `release` sorts after the shipped one (digit runs compare as numbers), so a
-  "latest" that points back never offers a downgrade.
+  "latest" that points back never offers a downgrade;
+- `<source>/releases/download/<release>/<engine>.json.sig` verifies against
+  one of the shipped `signing_keys`.
 
-`hosts` is always the shipped list: a release cannot widen where ZLO
-downloads from. The installed engine then shows **Update**, which installs the
-new release exactly like Install (checksum from the release's descriptor,
-archive bounds, manifest, executable, macOS code signature, atomic switch).
-For an update the trust anchor is therefore the engine repository's releases,
-fetched over HTTPS through the policy-checked egress, not a pin compiled into
-ZLO. Shipping a new `engines/<engine>.json` with ZLO still works and wins when
-it is the newer release.
+`hosts` and `signing_keys` always stay the shipped ones: a release cannot
+widen where ZLO downloads from or bring its own key. An engine without
+`signing_keys` is never checked and updates only with ZLO. The installed
+engine then shows **Update**, which installs the new release exactly like
+Install (the SHA-256 the signed descriptor names, archive bounds, manifest,
+executable, macOS code signature, atomic switch).
+
+The trust anchor for an update is the signer's key compiled into ZLO, not
+the GitHub repository: taking over the account or a release workflow is not
+enough to ship an engine. If the primary key is lost or leaks, sign with the
+spare and ship a ZLO whose descriptors drop the old key and add a new spare.
 
 ## The release asset
 

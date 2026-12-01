@@ -2,7 +2,7 @@
 //! can update without a new ZLO build.
 //!
 //! Every engine release publishes its descriptor as a release asset named
-//! `<engine>.json`, in the same shape as `engines/<engine>.json`. GitHub
+//! `<engine>.json`, in the same shape as `engines/<engine>.json`. The host
 //! serves the newest one at `<source>/releases/latest/download/<engine>.json`.
 //! The Plugins page asks for it (at most once an hour) and a release is taken
 //! only when:
@@ -12,19 +12,34 @@
 //!   descriptor;
 //! - every package it lists is an asset of that release in that repository;
 //! - its release sorts after the shipped one (a repository whose "latest"
-//!   points back never offers a downgrade).
+//!   points back never offers a downgrade);
+//! - the release's `<engine>.json.sig` is an Ed25519 signature of those exact
+//!   bytes (prefixed with [`SIGNATURE_CONTEXT`]) by one of the shipped
+//!   descriptor's `signing_keys`. An engine without keys updates only with
+//!   ZLO.
 //!
-//! Download hosts always stay the shipped descriptor's: a release can never
-//! widen where ZLO downloads from. The package's SHA-256 then comes from the
-//! release's own descriptor, so the trust anchor for an update is the engine
-//! repository's releases (over HTTPS, through the policy-checked egress), and
-//! every other install check still applies: checksum, archive bounds,
+//! The trust anchor for an update is therefore the release signer's key,
+//! compiled into ZLO, not the repository: whoever takes over the repository
+//! account or a release workflow cannot ship an engine without that private
+//! key, which never leaves the signer's machine (the engine repositories'
+//! `scripts/sign-release.sh`). Download hosts and signing keys always stay
+//! the shipped descriptor's, and every other install check still applies to
+//! the package: the SHA-256 the signed descriptor names, archive bounds,
 //! manifest, executable, macOS code signature.
 
 use std::cmp::Ordering;
 use std::time::Duration;
 
+use ed25519_dalek::{Signature, VerifyingKey};
+
 use crate::descriptor::EngineDescriptor;
+use crate::plugin::EngineDownloader;
+
+/// Signed ahead of the descriptor's bytes, so a signature made for anything
+/// else never verifies as a release.
+pub(crate) const SIGNATURE_CONTEXT: &[u8] = b"zlo.engine_descriptor.v1\n";
+/// Largest signature file read (128 hex characters and a newline).
+pub(crate) const MAX_SIGNATURE_BYTES: u64 = 1024;
 
 /// Largest descriptor read (a real one is about 2 KiB).
 pub(crate) const MAX_DESCRIPTOR_BYTES: u64 = 64 * 1024;
@@ -45,6 +60,51 @@ pub(crate) fn latest_url(shipped: &EngineDescriptor) -> String {
         shipped.source.trim_end_matches('/'),
         shipped.engine
     )
+}
+
+/// Where `release`'s descriptor signature is published: the exact release,
+/// never "latest", so it always belongs to the descriptor already read.
+pub(crate) fn signature_url(shipped: &EngineDescriptor, release: &str) -> String {
+    format!(
+        "{}/releases/download/{release}/{}.json.sig",
+        shipped.source.trim_end_matches('/'),
+        shipped.engine
+    )
+}
+
+/// A hex Ed25519 public key.
+pub(crate) fn verifying_key(hex_key: &str) -> Result<VerifyingKey, String> {
+    let raw = hex::decode(hex_key).map_err(|error| format!("not hex: {error}"))?;
+    let raw: [u8; 32] = raw
+        .try_into()
+        .map_err(|raw: Vec<u8>| format!("{} bytes, not 32", raw.len()))?;
+    VerifyingKey::from_bytes(&raw).map_err(|error| error.to_string())
+}
+
+/// `sig` (hex, surrounding whitespace allowed) signs `raw` with one of
+/// `shipped`'s signing keys.
+pub(crate) fn verify_signature(
+    shipped: &EngineDescriptor,
+    raw: &[u8],
+    sig: &[u8],
+) -> Result<(), String> {
+    if shipped.signing_keys.is_empty() {
+        return Err("the engine names no release signing key".to_string());
+    }
+    let text = std::str::from_utf8(sig).map_err(|error| error.to_string())?;
+    let bytes = hex::decode(text.trim()).map_err(|error| format!("signature: {error}"))?;
+    let signature = Signature::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let mut message = Vec::with_capacity(SIGNATURE_CONTEXT.len() + raw.len());
+    message.extend_from_slice(SIGNATURE_CONTEXT);
+    message.extend_from_slice(raw);
+    let signed = shipped.signing_keys.iter().any(|key| {
+        verifying_key(key).is_ok_and(|key| key.verify_strict(&message, &signature).is_ok())
+    });
+    if signed {
+        Ok(())
+    } else {
+        Err("no signing key verifies the release signature".to_string())
+    }
 }
 
 /// `raw` read as `shipped`'s newest release, when it may replace it: `None`
@@ -87,6 +147,34 @@ pub(crate) fn adopt(
         return Ok(None);
     }
     found.hosts = shipped.hosts.clone();
+    found.signing_keys = shipped.signing_keys.clone();
+    Ok(Some(found))
+}
+
+/// `shipped`'s newest release as its repository publishes it, signed by
+/// its release signer: `Ok(None)` when that is no newer than the shipped one,
+/// or the engine names no signing key (it updates only with ZLO). The error
+/// is for the debug log.
+pub(crate) async fn read_latest(
+    downloader: &dyn EngineDownloader,
+    shipped: &EngineDescriptor,
+) -> Result<Option<EngineDescriptor>, String> {
+    if shipped.signing_keys.is_empty() {
+        return Ok(None);
+    }
+    let fetch = |url: String, max_bytes: u64| async move {
+        let download = downloader.download(&url, &shipped.hosts, max_bytes);
+        tokio::time::timeout(FETCH_TIMEOUT, download)
+            .await
+            .map_err(|elapsed| elapsed.to_string())?
+    };
+    let raw = fetch(latest_url(shipped), MAX_DESCRIPTOR_BYTES).await?;
+    let Some(found) = adopt(shipped, &raw)? else {
+        return Ok(None);
+    };
+    let url = signature_url(shipped, &found.release);
+    let sig = fetch(url, MAX_SIGNATURE_BYTES).await?;
+    verify_signature(shipped, &raw, &sig)?;
     Ok(Some(found))
 }
 
@@ -233,6 +321,51 @@ mod tests {
         assert!(adopt_json(&bad_sum).is_err());
         let big = vec![b' '; MAX_DESCRIPTOR_BYTES as usize + 1];
         assert!(adopt(&shipped(), &big).is_err());
+    }
+
+    #[test]
+    fn a_release_never_brings_its_own_signing_keys() {
+        let mut value = released("engine-v9.0.0");
+        value["signing_keys"] = serde_json::json!([hex::encode([9u8; 32])]);
+        let found = adopt_json(&value).unwrap().unwrap();
+        assert_eq!(found.signing_keys, shipped().signing_keys);
+    }
+
+    /// A signature made by `scripts/sign-release.sh` (OpenSSL `pkeyutl
+    /// -rawin` over the context and the file) verifies here; a throwaway key.
+    #[test]
+    fn an_openssl_signature_from_the_release_script_verifies() {
+        let mut shipped = shipped();
+        shipped.signing_keys =
+            vec!["2a5bb5a2fab5aa781a50f42319ec7f608b162da495c51988db397613eefb01d8".to_string()];
+        let raw = b"{\"engine\":\"interop\"}\n";
+        let sig = b"caa58ae62e420ced3b82fd772cedbd9414439b53a1a7c37a50d15da6fef4b5d6b89312fb2f1c66f9662c5803609f6897afd9663002b012daead3f70b8d8f1708\n";
+        assert_eq!(verify_signature(&shipped, raw, sig), Ok(()));
+        // One byte changed, or the signature without its context, fails.
+        assert!(verify_signature(&shipped, b"{\"engine\":\"interoq\"}\n", sig).is_err());
+        shipped.signing_keys = vec![hex::encode([1u8; 32])];
+        assert!(verify_signature(&shipped, raw, sig).is_err(), "another key");
+        shipped.signing_keys.clear();
+        assert!(
+            verify_signature(&shipped, raw, sig).is_err(),
+            "no keys, no updates"
+        );
+    }
+
+    #[test]
+    fn a_signature_is_read_only_as_hex_of_the_right_length() {
+        let shipped = shipped();
+        for sig in [&b""[..], b"zz", b"00", &[0xff, 0xfe]] {
+            assert!(verify_signature(&shipped, b"{}", sig).is_err());
+        }
+    }
+
+    #[test]
+    fn the_signature_belongs_to_the_exact_release() {
+        assert_eq!(
+            signature_url(&shipped(), "engine-v9.0.0"),
+            "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v9.0.0/open-computer-use.json.sig"
+        );
     }
 
     #[test]

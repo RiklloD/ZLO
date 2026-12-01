@@ -3896,6 +3896,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "core-foundation-sys",
+ "ed25519-dalek",
  "hex",
  "image",
  "ironclaw_host_api",
