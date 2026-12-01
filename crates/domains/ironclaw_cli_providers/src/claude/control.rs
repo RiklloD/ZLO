@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::input::Input;
 use super::steer::SteerLedger;
 use super::tasks::TaskRefresher;
-use crate::bridge::{CliBridge, Receipt, ToolDecision};
+use crate::bridge::{CallClaim, CliBridge, Receipt, ToolDecision};
 use crate::interaction;
 
 const INIT_REQUEST_ID: &str = "ironclaw-init";
@@ -251,6 +251,103 @@ impl Drop for Answering {
     }
 }
 
+/// A call of ZLO's own route, by how it is answered. Only the route's own
+/// server can match: Claude runs with `--strict-mcp-config`.
+enum RouteTool {
+    /// It asks about the exact call itself (`plugin_call` gates the plugin
+    /// tool and its input; asking here too would show the person the same
+    /// call twice): allowed at once.
+    SelfGated,
+    /// The route's provider decides (`BridgeToolProvider::call_approval`),
+    /// by this MCP tool name.
+    Provider(String),
+}
+
+fn route_tool(tool: &str) -> Option<RouteTool> {
+    let name = tool.strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))?;
+    Some(
+        if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name) {
+            RouteTool::SelfGated
+        } else {
+            RouteTool::Provider(name.to_string())
+        },
+    )
+}
+
+/// One hook call answered off the read loop.
+struct HookCall {
+    bridge: Arc<CliBridge>,
+    input: Input,
+    thread: ThreadId,
+    run: String,
+    request_id: String,
+    tool: String,
+    tool_input: Value,
+    reason: Option<String>,
+}
+
+impl HookCall {
+    /// A route call its provider allows or refuses outright (computer use:
+    /// a reading tool the person did not set to ask or disable, an acting
+    /// one on a thread set to read-only, or a disabled one, decided from the
+    /// bridge's own state and the person's settings for this run; the deny
+    /// carries the refusal as the model's reason). `None`: the gate asks.
+    async fn route_decision(&self, name: &str) -> Option<ToolDecision> {
+        let grant = crate::bridge::SessionGrant {
+            thread_id: self.thread.clone(),
+            run_id: self.run.clone(),
+        };
+        match self.bridge.call_approval(&grant, name).await {
+            crate::bridge_tools::BridgeCallApproval::Allow => Some(ToolDecision::Allow),
+            crate::bridge_tools::BridgeCallApproval::Refuse(reason) => {
+                Some(ToolDecision::Deny(reason))
+            }
+            crate::bridge_tools::BridgeCallApproval::Ask => None,
+        }
+    }
+
+    async fn answer(&self, decision: &ToolDecision) -> bool {
+        let written = self
+            .input
+            .frame(hook_answer(&self.request_id, decision))
+            .await;
+        if !written {
+            tracing::debug!("claude cli: hook answer not delivered");
+        }
+        written
+    }
+
+    /// The ordinary gate: the thread's owner (or its profile) decides a
+    /// call claimed in stream order; an unknown hook is denied.
+    async fn decide_and_answer(self, claim: Option<CallClaim>) {
+        let (mut decision, mut receipt) = match claim {
+            Some(claim) => {
+                let reason = self.reason.clone();
+                self.bridge
+                    .decide_call_receipted(
+                        &self.thread,
+                        &self.run,
+                        &self.tool,
+                        &self.tool_input,
+                        reason,
+                        claim,
+                    )
+                    .await
+            }
+            None => (ToolDecision::Deny("Unknown hook.".into()), Receipt::none()),
+        };
+        // A steer that gave up waiting sends its words itself: the denial
+        // then goes plain, or they would arrive twice.
+        if !receipt.claim() {
+            decision = ToolDecision::Deny(crate::bridge::PLAIN_DECLINE.into());
+        }
+        // The receipt says whether the answer (a steer's words as its deny
+        // reason, maybe) is on the CLI's stdin.
+        let written = self.answer(&decision).await;
+        receipt.delivered(written);
+    }
+}
+
 impl BridgedTurn {
     pub(super) fn new(turn: TurnIo, prompt: String, task_store: Option<PathBuf>) -> Self {
         Self {
@@ -393,41 +490,52 @@ impl BridgedTurn {
                     self.input.frame_unawaited(hook_answer(&request_id, &deny));
                     return;
                 }
-                if known
+                // ZLO's own route: answered off the read loop, since the
+                // provider may read the person's settings (bounded at 5 s)
+                // and the CLI keeps streaming meanwhile. Claimed here, in
+                // stream order, like every other gate; a call the provider
+                // allows or refuses outright leaves its claim unused.
+                let route = known.then(|| route_tool(&tool)).flatten();
+                if let Some(RouteTool::SelfGated) = route {
+                    self.input
+                        .frame_unawaited(hook_answer(&request_id, &ToolDecision::Allow));
+                    return;
+                }
+                if route.is_none()
+                    && known
                     && self
                         .on_interaction_tool(&request_id, &tool, &tool_input, use_id.as_deref())
                         .await
                 {
                     return;
                 }
-                let call_id = input["tool_use_id"].as_str().map(str::to_string);
-                let (bridge, input) = (Arc::clone(&self.bridge), self.input.clone());
-                let (thread, run) = (self.thread.clone(), self.run_id.clone());
+                let hook = HookCall {
+                    bridge: Arc::clone(&self.bridge),
+                    input: self.input.clone(),
+                    thread: self.thread.clone(),
+                    run: self.run_id.clone(),
+                    request_id,
+                    tool,
+                    tool_input,
+                    reason,
+                };
                 // Claimed here, in stream order, before the answer is spawned.
-                let claim = known.then(|| bridge.claim_call(&thread, &run).with_call_id(call_id));
+                let claim = known.then(|| {
+                    hook.bridge
+                        .claim_call(&hook.thread, &hook.run)
+                        .with_call_id(use_id)
+                });
                 let answering = Answering::new(&self.answering);
                 // Answered off the read loop: the CLI keeps streaming meanwhile.
                 tokio::spawn(async move {
                     let _answering = answering;
-                    let (mut decision, mut receipt) = if let Some(claim) = claim {
-                        bridge
-                            .decide_call_receipted(&thread, &run, &tool, &tool_input, reason, claim)
-                            .await
-                    } else {
-                        (ToolDecision::Deny("Unknown hook.".into()), Receipt::none())
-                    };
-                    // A steer that gave up waiting sends its words itself:
-                    // the denial then goes plain, or they would arrive twice.
-                    if !receipt.claim() {
-                        decision = ToolDecision::Deny(crate::bridge::PLAIN_DECLINE.into());
+                    if let Some(RouteTool::Provider(name)) = route
+                        && let Some(decision) = hook.route_decision(&name).await
+                    {
+                        hook.answer(&decision).await;
+                        return;
                     }
-                    // The receipt says whether the answer (a steer's words as
-                    // its deny reason, maybe) is on the CLI's stdin.
-                    let written = input.frame(hook_answer(&request_id, &decision)).await;
-                    if !written {
-                        tracing::debug!("claude cli: hook answer not delivered");
-                    }
-                    receipt.delivered(written);
+                    hook.decide_and_answer(claim).await;
                 });
             }
             // An MCP server asks the person for structured input.
@@ -456,11 +564,6 @@ impl BridgedTurn {
         input: &Value,
         call_id: Option<&str>,
     ) -> bool {
-        if let Some(decision) = self.route_decision(tool).await {
-            self.input
-                .frame_unawaited(hook_answer(request_id, &decision));
-            return true;
-        }
         match tool {
             // Bookkeeping in the session's own task store, or loading those
             // tools' schemas: no approval. The plan follows once a call ran.
@@ -519,34 +622,6 @@ impl BridgedTurn {
                 true
             }
             _ => false,
-        }
-    }
-
-    /// A call of ZLO's own route that is answered without asking: one that
-    /// asks about the exact call itself (`plugin_call` gates the plugin tool
-    /// and its input; asking here too would show the person the same call
-    /// twice), and one the route's provider allows or refuses outright
-    /// (computer use: a reading tool the person did not set to ask or
-    /// disable, an acting one on a thread set to read-only, or a disabled
-    /// one, decided from the bridge's own state and the person's settings
-    /// for this run; the deny carries the refusal as the model's reason).
-    /// Only the route's own server can match: Claude runs with
-    /// `--strict-mcp-config`.
-    async fn route_decision(&self, tool: &str) -> Option<ToolDecision> {
-        let name = tool.strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))?;
-        if crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name) {
-            return Some(ToolDecision::Allow);
-        }
-        let grant = crate::bridge::SessionGrant {
-            thread_id: self.thread.clone(),
-            run_id: self.run_id.clone(),
-        };
-        match self.bridge.call_approval(&grant, name).await {
-            crate::bridge_tools::BridgeCallApproval::Allow => Some(ToolDecision::Allow),
-            crate::bridge_tools::BridgeCallApproval::Refuse(reason) => {
-                Some(ToolDecision::Deny(reason))
-            }
-            crate::bridge_tools::BridgeCallApproval::Ask => None,
         }
     }
 
@@ -914,6 +989,81 @@ mod tests {
         })
         .await;
         assert!(gated.is_ok(), "the click waits on the owner's gate");
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "test teardown; the child may already have exited"
+        )]
+        let _ = child.kill().await;
+    }
+
+    /// A route provider whose approval for `computer_use_screenshot` waits
+    /// until the test releases it, like a slow settings read.
+    struct SlowSettings(Arc<tokio::sync::Notify>);
+
+    #[async_trait::async_trait]
+    impl crate::bridge_tools::BridgeToolProvider for SlowSettings {
+        fn tools(&self) -> Vec<Value> {
+            vec![json!({"name": "computer_use_screenshot", "description": "d", "inputSchema": {}})]
+        }
+        fn handles(&self, name: &str) -> bool {
+            name.starts_with("computer_use_")
+        }
+        async fn call_approval(
+            &self,
+            _: &crate::bridge::SessionGrant,
+            _: &str,
+        ) -> crate::bridge_tools::BridgeCallApproval {
+            self.0.notified().await;
+            crate::bridge_tools::BridgeCallApproval::Allow
+        }
+        async fn call(
+            &self,
+            _: &ironclaw_orchestrator::model::ThreadRecord,
+            _: &str,
+            _: &Value,
+        ) -> Value {
+            Value::Null
+        }
+    }
+
+    /// A computer-use ask whose settings read is slow never stops the read
+    /// loop: the next hook is answered while it waits, and it is answered
+    /// once its read finishes.
+    #[tokio::test]
+    async fn a_slow_settings_read_never_stalls_the_read_loop() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        let release = Arc::new(tokio::sync::Notify::new());
+        bridge.add_tool_provider(Arc::new(SlowSettings(Arc::clone(&release))));
+        let (mut turn, mut out, mut child) = turn_over_cat(&bridge);
+        let route = format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME);
+        let read = hook(
+            "h-slow",
+            &format!("{route}computer_use_screenshot"),
+            json!({}),
+        );
+        let returned =
+            tokio::time::timeout(std::time::Duration::from_secs(2), turn.on_line(&read)).await;
+        assert!(
+            returned.is_ok(),
+            "the read loop waited on the settings read"
+        );
+        let todos = json!({"todos": [{"content": "A", "status": "pending", "activeForm": "A"}]});
+        turn.on_line(&hook("h-next", "TodoWrite", todos)).await;
+        let frame = next_frame(&mut out).await;
+        assert_eq!(frame["response"]["request_id"], "h-next");
+        assert_eq!(
+            turn.answers()
+                .count
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        release.notify_one();
+        let frame = next_frame(&mut out).await;
+        assert_eq!(frame["response"]["request_id"], "h-slow");
+        assert_eq!(
+            frame["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+            "allow"
+        );
         #[expect(
             clippy::let_underscore_must_use,
             reason = "test teardown; the child may already have exited"

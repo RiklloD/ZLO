@@ -89,12 +89,24 @@ mod tests {
 
     #[test]
     fn claude_bash_and_skill_calls_are_checked_and_other_tools_are_not() {
-        assert!(claude_side_door("Bash", &json!({"command": "cua-driver click '{}'"})));
+        assert!(claude_side_door(
+            "Bash",
+            &json!({"command": "cua-driver click '{}'"})
+        ));
         assert!(claude_side_door("Skill", &json!({"skill": "cua-driver"})));
-        assert!(claude_side_door("Skill", &json!({"skill": "cua:cua-driver"})));
-        assert!(!claude_side_door("Skill", &json!({"skill": "frontend-design"})));
+        assert!(claude_side_door(
+            "Skill",
+            &json!({"skill": "cua:cua-driver"})
+        ));
+        assert!(!claude_side_door(
+            "Skill",
+            &json!({"skill": "frontend-design"})
+        ));
         assert!(!claude_side_door("Bash", &json!({"command": "ls"})));
-        assert!(!claude_side_door("Read", &json!({"file_path": "/bin/cua-driver"})));
+        assert!(!claude_side_door(
+            "Read",
+            &json!({"file_path": "/bin/cua-driver"})
+        ));
         assert!(!claude_side_door("Bash", &json!({})));
     }
 
