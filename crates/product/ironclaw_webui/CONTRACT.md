@@ -181,7 +181,7 @@ DTOs, paths and ports are `ironclaw_product_contracts::peer`; behaviour is
 
 | Route | Who | Result |
 |---|---|---|
-| `POST /api/peer/v1/tools/{tool}` | a peer-link grant only | Runs one `t3_*` tool here through `PeerToolHandler` with access `min(link access, body.mode_limit)`; the orchestrator fences it (below full access: only threads the link started, no schedules, no further hops). |
+| `POST /api/peer/v1/tools/{tool}` | a peer-link grant only | Runs one `t3_*` tool here through `PeerToolHandler` with access `min(link access, body.mode_limit)`; the orchestrator fences it (below full access: only threads the link started, no schedules, no further hops). An optional `body.unattended` (default `false`; older peers omit it, older receivers ignore it) says the calling run was unattended there: what the call starts here runs unattended too (`PeerCaller::unattended`). |
 | `GET /api/peer/v1/resources` | peer link, or `orchestration:read` | `EnvironmentResources` (CPU, load, memory, running turns). |
 | `GET/POST /api/peer-links`, `DELETE /api/peer-links/{id}`, `POST /api/peer-links/{id}/preference` | `access:manage`, never a peer link | This machine's links out: list, link with a peer-link code from the other machine (`LinkEnvironmentRequest`), forget, balance preference. |
 | `GET /api/agent-requests`, `POST /api/agent-requests/{id}` | `orchestration:read` / `:operate`; link answers also `access:manage`; never a peer link | Secret and machine-link requests agents wait for (`t3_request_secret`, `t3_environment_link`), answerable from any paired device. A secret answer never comes back. |

@@ -474,6 +474,10 @@ pub struct TransferRecord {
     pub created_by: Author,
     pub created_at: Millis,
     pub consumed_at: Option<Millis>,
+    /// Made by a run nobody started by hand (`crate::unattended`): the turn
+    /// it is delivered as runs unattended too.
+    #[serde(default)]
+    pub unattended: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

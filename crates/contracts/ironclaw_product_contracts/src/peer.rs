@@ -62,6 +62,12 @@ pub struct PeerToolRequest {
     pub caller_key: String,
     /// The linking environment's display name, shown as "From <label>".
     pub origin_label: String,
+    /// The calling run was started with nobody present (a schedule, a
+    /// trigger fire, an automation, or what one of those started), so what
+    /// the call starts here runs unattended too. Absent from older peers,
+    /// which read as attended; older receivers ignore it.
+    #[serde(default)]
+    pub unattended: bool,
 }
 
 /// Who is calling a peer tool, as the receiving transport established it.
@@ -74,6 +80,9 @@ pub struct PeerCaller {
     /// `min(link access, the agent's mode limit)`.
     pub access: PeerLinkAccess,
     pub caller_key: String,
+    /// The calling run on the other side was unattended
+    /// ([`PeerToolRequest::unattended`]).
+    pub unattended: bool,
 }
 
 /// Runs a linked environment's tool calls here. Implemented by the

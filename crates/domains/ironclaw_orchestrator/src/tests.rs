@@ -81,7 +81,7 @@ impl FakeRuntime {
     }
 }
 
-fn msg(role: HistoryRole, text: &str) -> HistoryMessage {
+pub(crate) fn msg(role: HistoryRole, text: &str) -> HistoryMessage {
     HistoryMessage {
         role,
         text: text.into(),

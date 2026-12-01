@@ -564,6 +564,23 @@ impl Engine {
                 id,
             });
         }
+        // Any steer may become a new turn with this text (a restart, or a
+        // steer the runtime starts as the next turn because the running one
+        // ended meanwhile): one an unattended sender sent, or automatic input
+        // into an unattended run, is marked (and stored) before the runtime
+        // is asked, like any other start. The runtime names the new run
+        // later, from its own task (`Engine::turn_started` binds it); a steer
+        // that only joined the running turn, or was refused, puts the mark
+        // back as it was.
+        let starting = self
+            .unattended
+            .begin(&thread.thread_id, from.steer_origin(), from.unattended)
+            .superseding(thread.active_run_id.as_deref());
+        if let Err(error) = self.save_unattended_for(&thread.thread_id).await {
+            drop(starting);
+            self.save_unattended_later().await;
+            return Err(error);
+        }
         let now = now_ms();
         let steer = SteerRecord {
             id: id.clone(),
@@ -577,29 +594,23 @@ impl Engine {
             updated_at: now,
             unattended: from.unattended,
         };
-        self.store.insert_steer(&steer).await?;
+        if let Err(error) = self.store.insert_steer(&steer).await {
+            drop(starting);
+            self.save_unattended_later().await;
+            return Err(error);
+        }
         let request = SteerRequest {
             id: id.clone(),
             text: text.to_string(),
             how,
         };
-        // Any steer may become a new turn with this text (a restart, or a
-        // steer the runtime starts as the next turn because the running one
-        // ended meanwhile): one an unattended sender sent, or automatic input
-        // into an unattended run, is marked before the runtime is asked, like
-        // any other start. The runtime names the new run later, from its own
-        // task (`Engine::turn_started` binds it); a steer that only joined
-        // the running turn, or was refused, puts the mark back as it was.
-        let starting = self
-            .unattended
-            .begin(&thread.thread_id, from.steer_origin(), from.unattended)
-            .superseding(thread.active_run_id.as_deref());
         let result = runtime.steer_message(thread, &request).await;
         if matches!(result, Ok(SteerOutcome::Restarted)) {
             starting.restarted();
         } else {
             drop(starting);
         }
+        self.save_unattended_later().await;
         match &result {
             Ok(SteerOutcome::Steered) => {
                 let state = if runtime.reports_steer_reads() {
@@ -1038,7 +1049,16 @@ impl Engine {
     /// `thread`: steered into its running turn only when the runtime steers
     /// without cancelling tool calls (t3code's rule for wakes, which never
     /// restart). `false`: not delivered, the caller waits for the turn end.
-    pub(crate) async fn steer_automatic(&self, thread_id: &ThreadId, text: &str) -> Result<bool> {
+    /// A runtime that answers by restarting the turn with it (`Restarted`)
+    /// delivered it: it is the new turn's prompt and never goes out again.
+    /// `unattended`: an unattended run asked for it (a handoff it sent), so
+    /// a turn it becomes is unattended too (`crate::unattended`).
+    pub(crate) async fn steer_automatic(
+        &self,
+        thread_id: &ThreadId,
+        text: &str,
+        unattended: bool,
+    ) -> Result<bool> {
         let Some(_admission) = self.try_admit(thread_id)? else {
             return Ok(false);
         };
@@ -1053,32 +1073,32 @@ impl Engine {
             return Ok(false);
         }
         let claim = new_claim();
+        let from = Sender {
+            author: Author::System,
+            unattended,
+        };
         let delivery = self
             .store
             .queue_insert(
                 thread_id,
                 text,
-                Sender::of(Author::System),
+                from,
                 QueueKind::Message,
                 None,
                 Some(&claim),
             )
             .await?;
         let attempt = self
-            .attempt_steer(
-                &thread,
-                &delivery,
-                &claim,
-                text,
-                Sender::of(Author::System),
-                SteerHow::Steer,
-            )
+            .attempt_steer(&thread, &delivery, &claim, text, from, SteerHow::Steer)
             .await;
-        if matches!(
-            attempt.as_ref().map(|a| a.outcome),
-            Ok(SteerOutcome::Steered)
-        ) {
-            return Ok(true);
+        match attempt.as_ref().map(|a| a.outcome) {
+            Ok(SteerOutcome::Steered) => return Ok(true),
+            Ok(SteerOutcome::Restarted) => {
+                self.settle_delivery(&delivery, &claim, &Settle::to(QueueStatus::Sent))
+                    .await;
+                return Ok(true);
+            }
+            _ => {}
         }
         if let Err(error) = &attempt {
             tracing::debug!(%error, "automatic steer failed; it waits for the turn end");

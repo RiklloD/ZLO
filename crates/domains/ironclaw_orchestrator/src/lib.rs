@@ -41,6 +41,8 @@ mod migrate;
 pub mod model;
 pub mod operator_vault;
 pub mod peer;
+#[cfg(test)]
+mod peer_tests;
 pub(crate) mod peer_workspace;
 pub mod profile_runtime;
 pub mod profiles;
@@ -63,6 +65,7 @@ pub mod telemetry;
 mod thread_ops;
 pub mod thread_plugins;
 pub mod tools;
+pub mod transfers;
 pub mod turn_memory;
 pub mod unattended;
 mod wake_backoff;

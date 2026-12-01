@@ -443,3 +443,36 @@ async fn cancelling_a_child_with_a_reserved_run_stops_it() {
         "waits for the run's end"
     );
 }
+
+/// A delegated result the runtime takes by restarting the parent's turn
+/// (`SteerOutcome::Restarted`: the result is the new turn's prompt) is
+/// delivered: it is never sent again when that turn ends.
+#[tokio::test]
+async fn a_result_steer_that_restarts_the_turn_is_delivered_once() {
+    use crate::runtime::{SteerOutcome, TurnEventSink as _};
+    let h = crate::tests::harness_with(crate::tests::FakeRuntime {
+        gentle: true,
+        ..crate::tests::FakeRuntime::default()
+    })
+    .await;
+    let (id, child) = delegate_from(&h, "restart-parent", "work").await;
+    let parent = running(&h, "restart-parent").await.thread_id;
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("done".into())),
+    )
+    .await;
+    h.rt.script_steers(&[SteerOutcome::Restarted]);
+    h.engine.tick().await;
+    assert_eq!(h.rt.steered_on(&parent).len(), 1, "taken as a restart");
+    assert_eq!(delivery_of(&h, &id).await, Delivery::Delivered);
+    h.engine
+        .turn_started(&parent, Some("r2".into()), now_ms())
+        .await;
+    finish(&h.engine, &parent, TurnOutcome::completed(None)).await;
+    h.engine.tick().await;
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&parent).is_empty(), "never delivered again");
+    assert_eq!(h.rt.steered_on(&parent).len(), 1);
+}

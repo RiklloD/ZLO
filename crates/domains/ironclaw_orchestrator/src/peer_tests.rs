@@ -1,0 +1,205 @@
+//! Linked computers and unattended runs: a call an unattended run makes
+//! over a peer link carries its mark, and what it starts on the other
+//! computer runs unattended; a launch the follower retries from the tick
+//! (the engine's own automation) never reads as attended there.
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::environment_access::{DeviceId, EnvironmentId, PeerLinkAccess};
+use ironclaw_product_contracts::peer::{
+    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PeerCaller, PeerLinkError,
+    PeerLinkService, PeerLinkSummary, PeerToolHandler, PeerToolRequest,
+};
+use serde_json::{Value, json};
+
+use crate::engine::CallContext;
+use crate::peer::PeerReceiver;
+use crate::tests::{Harness, ctx, harness, scope};
+
+const ENV: &str = "0b7c1f6e-1a2b-4c3d-8e9f-001122334455";
+const DEVICE: &str = "00112233445566778899aabbccddeeff";
+
+/// This side's links: one environment, `vps`, whose calls reach the other
+/// engine's receiver as `peer_routes` hands them over.
+struct Loopback {
+    receiver: PeerReceiver,
+    sent: Mutex<Vec<(String, PeerToolRequest)>>,
+    /// Calls left to fail as unreachable.
+    unreachable: Mutex<u32>,
+}
+
+#[async_trait]
+impl PeerLinkService for Loopback {
+    async fn local_environment(&self) -> Result<(EnvironmentId, String), PeerLinkError> {
+        Ok((EnvironmentId::new(ENV).unwrap(), "laptop".into()))
+    }
+    async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError> {
+        let link: PeerLinkSummary = serde_json::from_value(json!({
+            "environment_id": ENV,
+            "label": "vps",
+            "urls": ["http://127.0.0.1:1"],
+            "access": "full",
+            "linked_at": "2026-12-01T00:00:00Z",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }))
+        .unwrap();
+        Ok(vec![link])
+    }
+    async fn link(&self, _: LinkEnvironmentRequest) -> Result<PeerLinkSummary, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+    async fn forget(&self, _: &str) -> Result<bool, PeerLinkError> {
+        Ok(false)
+    }
+    async fn set_preference(
+        &self,
+        _: &str,
+        _: BalancePreference,
+    ) -> Result<PeerLinkSummary, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+    async fn call_tool(
+        &self,
+        _environment_id: &str,
+        tool: &str,
+        request: PeerToolRequest,
+    ) -> Result<Value, PeerLinkError> {
+        {
+            let mut left = self.unreachable.lock().unwrap();
+            if *left > 0 {
+                *left -= 1;
+                return Err(PeerLinkError::Unreachable("vps".into()));
+            }
+        }
+        self.sent
+            .lock()
+            .unwrap()
+            .push((tool.to_string(), request.clone()));
+        // Over the wire, as an older or newer peer would read it.
+        let wire: PeerToolRequest =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        let caller = PeerCaller {
+            device_id: DeviceId::new(DEVICE).unwrap(),
+            label: "laptop".into(),
+            access: PeerLinkAccess::Full.min(wire.mode_limit),
+            caller_key: wire.caller_key.clone(),
+            unattended: wire.unattended,
+        };
+        Ok(self.receiver.call_peer_tool(caller, tool, wire.input).await)
+    }
+    async fn resources(&self, _: &str) -> Result<EnvironmentResources, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+}
+
+/// Two computers: `here` linked to `there` (full access).
+async fn linked() -> (Harness, Harness, Arc<Loopback>) {
+    let here = harness().await;
+    let there = harness().await;
+    let link = Arc::new(Loopback {
+        receiver: PeerReceiver::new(Arc::clone(&there.engine), scope()),
+        sent: Mutex::new(Vec::new()),
+        unreachable: Mutex::new(0),
+    });
+    here.engine.set_peer_links(link.clone());
+    (here, there, link)
+}
+
+/// The thread the last turn started on `there` ran in.
+fn last_started(there: &Harness) -> ThreadId {
+    there.rt.started.lock().unwrap().last().unwrap().0.clone()
+}
+
+async fn delegate_there(here: &Harness, from: &CallContext) -> Value {
+    here.engine
+        .ensure_thread(&from.thread_id, &scope(), None)
+        .await
+        .unwrap();
+    let input = json!({"task": "look at Mail", "environment": "vps"});
+    here.engine
+        .forward_tool("t3_delegate", from, &input)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_unattended_runs_delegate_runs_unattended_on_the_linked_computer() {
+    let (here, there, link) = linked().await;
+    let runs = there.engine.unattended_runs();
+
+    let fire = CallContext {
+        unattended: true,
+        ..ctx("peer-fire")
+    };
+    delegate_there(&here, &fire).await;
+    let sent = link.sent.lock().unwrap().last().unwrap().1.clone();
+    assert!(sent.unattended, "the mark travels with the call");
+    let child = last_started(&there);
+    assert!(runs.run_unattended(&child, None), "unattended there");
+
+    // A person's run delegating the same way starts an attended child.
+    delegate_there(&here, &ctx("peer-person")).await;
+    assert!(!link.sent.lock().unwrap().last().unwrap().1.unattended);
+    let child = last_started(&there);
+    assert!(!runs.run_unattended(&child, None));
+}
+
+/// A launch that first fails (the other computer unreachable) is retried
+/// by the follower from the tick, after a restart too: it still says the
+/// run was unattended.
+#[tokio::test]
+async fn a_retried_launch_of_an_unattended_delegate_stays_unattended() {
+    let (here, there, link) = linked().await;
+    *link.unreachable.lock().unwrap() = 1;
+    let fire = CallContext {
+        unattended: true,
+        ..ctx("peer-retry")
+    };
+    delegate_there(&here, &fire).await;
+    assert!(link.sent.lock().unwrap().is_empty(), "not launched yet");
+
+    let reopened = crate::tests::open_engine(&here.db).await;
+    reopened.register_runtime(here.rt.clone());
+    reopened.set_peer_links(link.clone());
+    here.db
+        .connect()
+        .unwrap()
+        // safety: one test-only statement, nothing to keep atomic
+        .execute("UPDATE orch_remote_tasks SET next_poll_at = 0", ())
+        .await
+        .unwrap();
+    reopened.tick().await;
+    let launches: Vec<PeerToolRequest> = link
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(tool, _)| tool == "t3_delegate")
+        .map(|(_, r)| r.clone())
+        .collect();
+    assert_eq!(launches.len(), 1, "launched from the tick");
+    assert!(launches[0].unattended);
+    assert!(
+        there
+            .engine
+            .unattended_runs()
+            .run_unattended(&last_started(&there), None)
+    );
+}
+
+/// An older peer sends no mark: its calls read as attended (the field is
+/// optional both ways).
+#[test]
+fn an_older_peers_request_reads_as_attended() {
+    let old = json!({
+        "input": {"task": "x"},
+        "mode_limit": "operate",
+        "caller_key": "k",
+        "origin_label": "old laptop",
+    });
+    let request: PeerToolRequest = serde_json::from_value(old).unwrap();
+    assert!(!request.unattended);
+}

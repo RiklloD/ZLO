@@ -685,6 +685,7 @@ impl Engine {
                 created_by: Author::Agent,
                 created_at: now_ms(),
                 consumed_at: Some(now_ms()),
+                unattended: false,
             })
             .await?;
         let brief = self.brief(
