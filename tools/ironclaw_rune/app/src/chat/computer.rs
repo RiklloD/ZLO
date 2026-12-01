@@ -107,6 +107,18 @@ pub struct ComputerState {
     permissions_hidden: bool,
     /// Invalidates the poll loop of an earlier `start`.
     generation: Generation,
+    /// A computer-use engine is installed, by the backend's last answer
+    /// (false until it answered): the thread's Read only setting shows.
+    attached: bool,
+    /// The thread is read-only, by the backend's last answer (with or
+    /// without a session).
+    read_only: bool,
+    /// The backend cannot read its read-only settings: every thread is held
+    /// read-only and the setting cannot be changed until that is fixed.
+    read_only_locked: bool,
+    /// When the last read-only answer landed: a state poll asked before it
+    /// is older than it and leaves the setting alone.
+    read_only_landed_at: Option<Instant>,
 }
 
 impl Default for ComputerState {
@@ -129,6 +141,10 @@ impl Default for ComputerState {
             remote: None,
             permissions_hidden: false,
             generation: Generation::default(),
+            attached: false,
+            read_only: false,
+            read_only_locked: false,
+            read_only_landed_at: None,
         }
     }
 }
@@ -196,6 +212,7 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
         return;
     };
     let viewer = cu.viewer.clone();
+    let asked_at = Instant::now();
     jobs::run(
         s,
         "computer use",
@@ -203,7 +220,7 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
         move |s, result, _| {
             let active = crate::workspace::window_active(s);
             match result {
-                Ok(state) => apply(s, &thread_id, generation, state),
+                Ok(state) => apply(s, &thread_id, generation, state, asked_at),
                 // silent-ok: an older gateway has no live view route, and a
                 // failed poll is retried on the next tick.
                 Err(e) => {
@@ -212,6 +229,7 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
                         && let Some(cu) = same(s, &thread_id, generation)
                     {
                         cu.enabled = false;
+                        cu.attached = false;
                     }
                 }
             }
@@ -232,12 +250,27 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
     );
 }
 
-fn apply(s: &mut State, thread_id: &str, generation: Generation, state: WireState) {
+/// `asked_at`: when the poll that answered `state` was sent.
+fn apply(
+    s: &mut State,
+    thread_id: &str,
+    generation: Generation,
+    state: WireState,
+    asked_at: Instant,
+) {
     let remote = crate::remote::backend_is_remote(s);
     let Some(cu) = same(s, thread_id, generation) else {
         return;
     };
     cu.enabled = state.enabled;
+    // A gateway from before `attached` only says whether the live view is on.
+    cu.attached = state.attached.unwrap_or(state.enabled);
+    cu.read_only_locked = state.read_only_everywhere;
+    // A toggle in flight, or one that landed after this poll was asked,
+    // knows better than this answer.
+    if !cu.busy && cu.read_only_landed_at.is_none_or(|at| asked_at > at) {
+        cu.read_only = state.read_only(&cu.thread_id);
+    }
     cu.missing = if state.enabled {
         permissions::missing_for_backend(remote)
     } else {
@@ -298,6 +331,23 @@ pub fn has_session(s: &State, id: &str) -> bool {
 
 pub fn hidden(s: &State, id: &str) -> bool {
     crate::chat::chat_ref(s, id).is_some_and(|c| c.computer.hidden)
+}
+
+/// The thread's Read only setting, for the composer's access menu: `None`
+/// while no computer-use engine is installed (or the backend has not
+/// answered yet), else `(on, busy)` by the backend's answer.
+pub fn read_only_setting(s: &State, id: &str) -> Option<(bool, bool)> {
+    let cu = &crate::chat::chat_ref(s, id)?.computer;
+    // Locked (settings unreadable) shows as not changeable, like a toggle in
+    // flight: unchecking it would only be refused.
+    cu.attached
+        .then_some((cu.read_only, cu.busy || cu.read_only_locked))
+}
+
+/// Ask the backend to turn the thread's Read only setting to `on`; it shows
+/// when the answer lands.
+pub fn set_read_only(s: &mut State, id: &str, on: bool) {
+    control::set_read_only(s, id, on);
 }
 
 pub fn toggle_hidden(s: &mut State, id: &str) {

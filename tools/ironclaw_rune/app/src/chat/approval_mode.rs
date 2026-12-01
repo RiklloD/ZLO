@@ -8,7 +8,11 @@
 //! The menu is the native pop-up menu
 //! (`Tx::popup_menu`): a disabled "Access" heading, the three choices with a
 //! check on the current one (the global row says what it resolves to), and
-//! the hint for the current choice at the bottom.
+//! the hint for the current choice. While a computer-use engine is installed,
+//! a "Computer use" section follows with this thread's Read only switch (the
+//! agent may read the screen but not click or type), usable before the
+//! thread's first computer-use call; it shows the backend's answer, never a
+//! guess, and the session card's toggle is the same setting.
 
 use rune::{Color, El, PopupItem, PopupMenu, Tx, icon, row};
 use rune_kit::Kit;
@@ -207,9 +211,18 @@ fn tint(mode: Option<ApprovalMode>, global: Option<bool>, p: &Palette) -> Color 
     }
 }
 
+/// The computer-use Read only row's key.
+const READ_ONLY_KEY: &str = "computer-use-read-only";
+
 /// The menu: a heading, one line per choice with a check on the picked one,
-/// and a hint for the current choice.
-fn menu(pill: &ApprovalPill, current: Option<ApprovalMode>) -> PopupMenu {
+/// and a hint for the current choice; then, with `read_only` (`(on, busy)`,
+/// `None` while no computer-use engine is installed), the thread's computer
+/// use Read only switch.
+fn menu(
+    pill: &ApprovalPill,
+    current: Option<ApprovalMode>,
+    read_only: Option<(bool, bool)>,
+) -> PopupMenu {
     let hint = match current {
         Some(ApprovalMode::FullAccess) => "Tool calls run without asking.",
         Some(ApprovalMode::AskFirst) => "Calls that need approval wait for you.",
@@ -224,8 +237,20 @@ fn menu(pill: &ApprovalPill, current: Option<ApprovalMode>) -> PopupMenu {
         };
         m = m.item(PopupItem::new(key(mode), title).checked(current == mode));
     }
-    m.separator()
-        .item(PopupItem::new("hint", hint).enabled(false))
+    m = m
+        .separator()
+        .item(PopupItem::new("hint", hint).enabled(false));
+    if let Some((on, busy)) = read_only {
+        m = m
+            .separator()
+            .item(PopupItem::new("computer-use", "Computer use").enabled(false))
+            .item(
+                PopupItem::new(READ_ONLY_KEY, "Read only: no clicks or typing")
+                    .checked(on)
+                    .enabled(!busy),
+            );
+    }
+    m
 }
 
 /// The approval pill's key in chat `thread`.
@@ -249,13 +274,17 @@ pub fn pill(s: &State, chat: &ChatState, _k: &Kit) -> El {
         Some(ApprovalMode::AskFirst)
     };
     let id = chat.thread_id.clone();
+    let read_only = super::computer::read_only_setting(s, &id);
     // Scoped by chat: the main chat's and a side chat's pills are both on
     // screen, and the menu anchors to the key.
     let anchor = pill_key(&id);
     let mut pill = row()
         .key(anchor.clone())
         .role("button")
-        .label(format!("Approvals: {label_text}"))
+        .label(match read_only {
+            Some((true, _)) => format!("Approvals: {label_text}, computer use read only"),
+            _ => format!("Approvals: {label_text}"),
+        })
         .gap(6.)
         .px(8.)
         .h(28.)
@@ -292,14 +321,47 @@ pub fn pill(s: &State, chat: &ChatState, _k: &Kit) -> El {
     pill.press_scale(design::motion::PRESS)
         .on_press_tx(move |s: &mut State, tx: &mut Tx| {
             let Some(c) = chat_ref(s, &id) else { return };
-            let menu = menu(&c.approval, current);
+            let read_only = super::computer::read_only_setting(s, &id);
+            let menu = menu(&c.approval, current, read_only);
             // Re-read, so an edit on the Profiles page shows next time.
             load(s, &id);
             let thread = id.clone();
             tx.popup_menu(menu, anchor.clone(), move |s: &mut State, picked, _| {
-                if let Some(mode) = picked.and_then(from_key) {
+                if picked == Some(READ_ONLY_KEY) {
+                    // The backend's state now, not the menu's snapshot.
+                    if let Some((on, false)) = super::computer::read_only_setting(s, &thread) {
+                        super::computer::set_read_only(s, &thread, !on);
+                    }
+                } else if let Some(mode) = picked.and_then(from_key) {
                     pick(s, &thread, mode);
                 }
             });
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The computer-use Read only row is there only while an engine is
+    /// installed, checked by the backend's answer, and disabled while a
+    /// toggle is in flight.
+    #[test]
+    fn the_access_menu_offers_computer_use_read_only_only_with_an_engine() {
+        let pill = ApprovalPill::default();
+        let current = Some(ApprovalMode::AskFirst);
+        assert!(menu(&pill, current, None).find(READ_ONLY_KEY).is_none());
+        let off = menu(&pill, current, Some((false, false)));
+        let row = off.find(READ_ONLY_KEY).expect("offered with an engine");
+        assert!(!row.is_checked() && row.is_enabled());
+        let on = menu(&pill, current, Some((true, false)));
+        assert!(on.find(READ_ONLY_KEY).is_some_and(|row| row.is_checked()));
+        let busy = menu(&pill, current, Some((true, true)));
+        assert!(
+            busy.find(READ_ONLY_KEY)
+                .is_some_and(|row| !row.is_enabled())
+        );
+        // The approval choices are unchanged.
+        assert!(on.find("ask-first").is_some_and(|row| row.is_checked()));
+    }
 }

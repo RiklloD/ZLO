@@ -34,17 +34,22 @@ pub(crate) fn find_window(pid: i64, title: Option<&str>) -> Option<WindowInfo> {
 }
 
 /// Window `window_id`'s bounds (x, y, width, height in top-left screen
-/// points), while it is on screen.
+/// points), on screen or not (another Space, behind
+/// others): an engine acting in the background reads and acts on such
+/// windows too.
 pub(crate) fn window_bounds(window_id: u32) -> Option<(f64, f64, f64, f64)> {
-    list_windows()
-        .into_iter()
-        .find(|window| window.window_id == window_id)?
+    one_window(window_id)?
         .bounds
         .filter(|(_, _, width, height)| *width > 0.0 && *height > 0.0)
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{list_windows, main_display_bounds, main_display_height};
+pub(crate) use mac::{list_windows, main_display_bounds, main_display_height, one_window};
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn one_window(_window_id: u32) -> Option<WindowInfo> {
+    None
+}
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn list_windows() -> Vec<WindowInfo> {
@@ -106,6 +111,7 @@ mod mac {
     }
 
     const ON_SCREEN_ONLY: u32 = 1;
+    const INCLUDING_WINDOW: u32 = 8;
     const EXCLUDE_DESKTOP_ELEMENTS: u32 = 16;
 
     /// A CFString key, released on drop.
@@ -200,9 +206,19 @@ mod mac {
 
     /// On-screen windows, front to back.
     pub(crate) fn list_windows() -> Vec<WindowInfo> {
+        copy_windows(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0)
+    }
+
+    /// Window `window_id` alone, on screen or not.
+    pub(crate) fn one_window(window_id: u32) -> Option<WindowInfo> {
+        copy_windows(INCLUDING_WINDOW, window_id)
+            .into_iter()
+            .find(|window| window.window_id == window_id)
+    }
+
+    fn copy_windows(option: u32, relative_to: u32) -> Vec<WindowInfo> {
         // SAFETY: a copy (create rule), released below; null is handled.
-        let array =
-            unsafe { CGWindowListCopyWindowInfo(ON_SCREEN_ONLY | EXCLUDE_DESKTOP_ELEMENTS, 0) };
+        let array = unsafe { CGWindowListCopyWindowInfo(option, relative_to) };
         if array.is_null() {
             return Vec::new();
         }

@@ -9,6 +9,7 @@ fn wire() -> WireState {
         enabled: false,
         now: 0,
         sessions: fixture("sc2").session.clone().into_iter().collect(),
+        ..WireState::default()
     }
 }
 
@@ -19,14 +20,14 @@ fn a_poll_lands_in_its_own_chat_and_is_dropped_once_that_chat_closed() {
     if let Some(c) = chat_for(&mut s, "sc2") {
         c.computer.thread_id = "sc2".into();
     }
-    apply(&mut s, "sc2", Generation::default(), wire());
+    apply(&mut s, "sc2", Generation::default(), wire(), Instant::now());
     assert!(chat_ref(&s, "sc2").is_some_and(|c| c.computer.session.is_some()));
     assert!(
         chat_ref(&s, "t1").is_some_and(|c| c.computer.session.is_none()),
         "the open chat's share is its own"
     );
     close_side_chat(&mut s);
-    apply(&mut s, "sc2", Generation::default(), wire());
+    apply(&mut s, "sc2", Generation::default(), wire(), Instant::now());
     assert!(chat_ref(&s, "t1").is_some_and(|c| c.computer.session.is_none()));
 }
 
@@ -93,12 +94,16 @@ fn the_read_only_toggle_follows_the_backends_answer() {
     if let Some(c) = chat_for(&mut s, "sc2") {
         c.computer.thread_id = "sc2".into();
     }
-    apply(&mut s, "sc2", Generation::default(), wire());
+    apply(&mut s, "sc2", Generation::default(), wire(), Instant::now());
     let generation = slot(&mut s, "sc2").map(|cu| cu.generation).expect("share");
     let read_only = |s: &State| {
-        chat_ref(s, "sc2")
-            .and_then(|c| c.computer.session.as_ref().map(|session| session.read_only))
-            .unwrap_or_default()
+        chat_ref(s, "sc2").is_some_and(|c| {
+            c.computer.read_only
+                && c.computer
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.read_only)
+        })
     };
     assert!(!read_only(&s));
     read_only_landed(&mut s, "sc2", generation, Ok(true));
@@ -118,4 +123,112 @@ fn the_read_only_toggle_follows_the_backends_answer() {
         note.as_deref(),
         Some("Could not save the read-only setting.")
     );
+}
+
+/// The thread's Read only setting before its first computer-use call: it is
+/// offered only once the backend says an engine is installed, shows the
+/// backend's list of read-only threads (no session needed), follows the
+/// toggle's answer, and a poll asked before that answer cannot undo it.
+#[test]
+fn read_only_is_offered_before_a_session_and_follows_the_backend() {
+    let mut s = test_state();
+    with_side_chat(&mut s, "sc2");
+    if let Some(c) = chat_for(&mut s, "sc2") {
+        c.computer.thread_id = "sc2".into();
+    }
+    let generation = slot(&mut s, "sc2").map(|cu| cu.generation).expect("share");
+    assert_eq!(
+        read_only_setting(&s, "sc2"),
+        None,
+        "unknown before the backend answers"
+    );
+    let no_engine = WireState {
+        attached: Some(false),
+        ..WireState::default()
+    };
+    apply(&mut s, "sc2", generation, no_engine, Instant::now());
+    assert_eq!(read_only_setting(&s, "sc2"), None, "no engine, no setting");
+
+    let installed = |threads: &[&str]| WireState {
+        enabled: true,
+        attached: Some(true),
+        read_only_threads: threads.iter().map(|t| t.to_string()).collect(),
+        ..WireState::default()
+    };
+    apply(&mut s, "sc2", generation, installed(&[]), Instant::now());
+    assert_eq!(read_only_setting(&s, "sc2"), Some((false, false)));
+    // Another thread's setting is not this one's; this one's shows on reload
+    // without any session.
+    apply(
+        &mut s,
+        "sc2",
+        generation,
+        installed(&["t1"]),
+        Instant::now(),
+    );
+    assert_eq!(read_only_setting(&s, "sc2"), Some((false, false)));
+    apply(
+        &mut s,
+        "sc2",
+        generation,
+        installed(&["sc2"]),
+        Instant::now(),
+    );
+    assert_eq!(read_only_setting(&s, "sc2"), Some((true, false)));
+    assert!(chat_ref(&s, "sc2").is_some_and(|c| c.computer.session.is_none()));
+    let everywhere = WireState {
+        read_only_everywhere: true,
+        ..installed(&[])
+    };
+    apply(&mut s, "sc2", generation, everywhere, Instant::now());
+    assert_eq!(
+        read_only_setting(&s, "sc2"),
+        Some((true, true)),
+        "fails closed, and cannot be changed while the backend cannot read it"
+    );
+    set_read_only(&mut s, "sc2", false);
+    assert!(
+        !chat_ref(&s, "sc2").is_some_and(|c| c.computer.busy),
+        "nothing sent"
+    );
+    apply(
+        &mut s,
+        "sc2",
+        generation,
+        installed(&["sc2"]),
+        Instant::now(),
+    );
+    assert_eq!(read_only_setting(&s, "sc2"), Some((true, false)));
+
+    // The toggle's answer turns it off; a poll sent before that answer
+    // landed still lists the thread and changes nothing; a later one rules.
+    let asked_before = Instant::now();
+    read_only_landed(&mut s, "sc2", generation, Ok(false));
+    assert_eq!(read_only_setting(&s, "sc2"), Some((false, false)));
+    apply(&mut s, "sc2", generation, installed(&["sc2"]), asked_before);
+    assert_eq!(
+        read_only_setting(&s, "sc2"),
+        Some((false, false)),
+        "an older poll"
+    );
+    apply(
+        &mut s,
+        "sc2",
+        generation,
+        installed(&["sc2"]),
+        Instant::now(),
+    );
+    assert_eq!(
+        read_only_setting(&s, "sc2"),
+        Some((true, false)),
+        "a newer poll"
+    );
+
+    // A gateway from before the field: the live view's switch decides.
+    let old_gateway = WireState {
+        enabled: true,
+        ..WireState::default()
+    };
+    apply(&mut s, "sc2", generation, old_gateway, Instant::now());
+    assert_eq!(read_only_setting(&s, "sc2"), Some((false, false)));
 }

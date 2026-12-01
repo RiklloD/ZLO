@@ -26,6 +26,54 @@ async fn control(
     ComputerUseSessions::control(cu, key, action, None).await
 }
 
+/// A thread can be set read-only before its first computer-use call: no
+/// session, no engine process, yet the control answers with the backend's
+/// state, the session view and the viewer state (which lists the user's
+/// read-only threads whether or not they have a session) show it, and the
+/// first acting call is refused.
+#[tokio::test]
+async fn a_thread_is_read_only_before_its_first_call() {
+    let fake = fake(|_| {});
+    let cu = &fake.computer_use;
+    let (alice, bob) = (key("alice"), key("bob"));
+    let desk = crate::live::desk(&alice);
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["read_only_threads"], json!([]), "{view}");
+    assert_eq!(view["attached"], true, "{view}");
+
+    let answer = control(cu, &alice, ComputerUseControlAction::ReadOnlyOn).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["session"]["readOnly"], true, "{answer}");
+    assert_eq!(answer["session"]["state"], "none", "no session was started");
+    assert_eq!(starts(&fake.log), 0, "no engine process for a setting");
+    assert_eq!(
+        ComputerUseSessions::session_view(cu.as_ref(), &alice, None)["session"]["readOnly"],
+        true
+    );
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["sessions"], json!([]), "{view}");
+    assert_eq!(
+        view["read_only_threads"],
+        json!([alice.thread_id.as_str()]),
+        "{view}"
+    );
+    let bobs = cu.viewer_state(&crate::live::desk(&bob), None);
+    assert_eq!(
+        bobs["read_only_threads"],
+        json!([]),
+        "another user's: {bobs}"
+    );
+    assert_eq!(
+        run(cu, &alice, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::ReadOnly)
+    );
+
+    let off = control(cu, &alice, ComputerUseControlAction::ReadOnlyOff).await;
+    assert_eq!(off["session"]["readOnly"], false, "{off}");
+    let view = cu.viewer_state(&desk, None);
+    assert_eq!(view["read_only_threads"], json!([]), "{view}");
+}
+
 /// A read-only thread refuses every acting tool (`read_only`, a message
 /// saying what to do instead) and still runs reading ones; the setting is
 /// the caller's own session only, shows in the session view and the viewer
@@ -80,6 +128,12 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
     );
     let view = cu.viewer_state(&crate::live::desk(&alice), None);
     assert_eq!(view["sessions"][0]["read_only"], true, "{view}");
+    assert_eq!(
+        view["read_only_threads"],
+        json!([alice.thread_id.as_str()]),
+        "{view}"
+    );
+    assert_eq!(view["read_only_everywhere"], false, "{view}");
 
     // A backend restart on the same home keeps it.
     let home = cu.config().zlo_home.clone().unwrap();
@@ -310,7 +364,9 @@ async fn a_warm_start_never_runs_for_a_refused_call_or_without_an_engine() {
 
 /// A generic engine: `get_window_state` answers Outlook's 25 nested search
 /// rows, `click` acts, and `get_agent_cursor_state` (read-only) answers a
-/// position. Logs every line to `$1`.
+/// position per engine session, as Cua Driver 0.70.6 does: the implicit
+/// session's at (10, 20), session `calc`'s at (30, 40), any other labelled
+/// session's as `null` (it never acted). Logs every line to `$1`.
 const GENERIC_SERVER: &str = r#"log="$1"
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$log"
@@ -322,7 +378,12 @@ while IFS= read -r line; do
       i=1; pad=''
       while [ $i -le 25 ]; do pad="$pad  "; tree="$tree\\n$pad- [$i] AXTextField = \\\"Search\\\" (Search) [id=Search Bar actions=[confirm]]"; i=$((i+1)); done
       printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"%s"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}\n' "$id" "$tree" ;;
-    *'"name":"get_agent_cursor_state"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"cursor"}],"structuredContent":{"position":{"x":10,"y":20}}}}\n' "$id" ;;
+    *'"name":"get_agent_cursor_state"'*)
+      case "$line" in
+        *'"session":"calc"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"Agent cursor state for session '"'"'calc'"'"'."}],"structuredContent":{"badge":{"show_session_label":true},"enabled":true,"position":{"x":30.0,"y":40.0},"session":"calc","visual_state":{"frame":23,"modifiers":[],"phase":"loop","requested_action":"click","resolved_action":"click"}}}}\n' "$id" ;;
+        *'"session":'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"cursor"}],"structuredContent":{"enabled":true,"position":null,"session":"other"}}}\n' "$id" ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"cursor"}],"structuredContent":{"enabled":true,"position":{"x":10,"y":20},"session":"mcp-1-2"}}}\n' "$id" ;;
+      esac ;;
     *'"name":"get_desktop_state"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"desktop"},{"type":"image","mimeType":"image/png","data":"iVBORw0KGgo="}]}}\n' "$id" ;;
     *'"method":"tools/call"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"done"}]}}\n' "$id" ;;
   esac
@@ -345,6 +406,7 @@ fn generic_engine(dir: &Path, log: &Path) -> Engine {
         {"name": "get_desktop_state", "description": "d", "inputSchema": schema, "annotations": read},
         {"name": "get_agent_cursor_state", "description": "d", "inputSchema": schema, "annotations": read},
         {"name": "click", "description": "d", "inputSchema": schema, "annotations": {"destructiveHint": true}},
+        {"name": "run_steps", "description": "d", "inputSchema": schema, "annotations": {"destructiveHint": true}},
     ]});
     std::fs::write(root.join("catalog.json"), catalog.to_string()).unwrap();
     Engine::load(&root, None, EnginePlatform::current().unwrap()).unwrap()
@@ -393,21 +455,45 @@ async fn a_generic_engine_folds_nested_rows_and_reports_its_cursor_after_acting(
             .await
     ));
     assert_eq!(cursor_queries(), 1, "asked once after acting");
-    let view = cu.viewer_state(&crate::live::desk(&alice), None);
-    let pointer = &view["sessions"][0]["pointer"];
-    if let Some((x0, y0, width, height)) = crate::windows::main_display_bounds() {
-        assert_eq!(pointer["kind"], "click", "{view}");
-        let expect_x = ((10.0 - x0) / width * 10_000.0).round() / 10_000.0;
-        let expect_y = ((20.0 - y0) / height * 10_000.0).round() / 10_000.0;
-        assert_eq!(pointer["x"].as_f64(), Some(expect_x.clamp(0.0, 1.0)));
-        assert_eq!(pointer["y"].as_f64(), Some(expect_y.clamp(0.0, 1.0)));
-        let window = pointer["window_id"].as_u64().unwrap();
-        assert!(
-            window >= u64::from(crate::live::AGENT_VIEW_BASE),
-            "drawn on the session's picture: {view}"
-        );
-    } else {
-        assert!(pointer.is_null(), "no region known, no pointer: {view}");
-    }
+    let pointer_at = |(x, y): (f64, f64), kind: &str, seq: u64| {
+        let view = cu.viewer_state(&crate::live::desk(&alice), None);
+        let pointer = view["sessions"][0]["pointer"].clone();
+        if let Some((x0, y0, width, height)) = crate::windows::main_display_bounds() {
+            assert_eq!(pointer["kind"], kind, "{view}");
+            assert_eq!(pointer["seq"], seq, "{view}");
+            let expect_x = ((x - x0) / width * 10_000.0).round() / 10_000.0;
+            let expect_y = ((y - y0) / height * 10_000.0).round() / 10_000.0;
+            assert_eq!(pointer["x"].as_f64(), Some(expect_x.clamp(0.0, 1.0)));
+            assert_eq!(pointer["y"].as_f64(), Some(expect_y.clamp(0.0, 1.0)));
+            let window = pointer["window_id"].as_u64().unwrap();
+            assert!(
+                window >= u64::from(crate::live::AGENT_VIEW_BASE),
+                "drawn on the session's picture: {view}"
+            );
+        } else {
+            assert!(pointer.is_null(), "no region known, no pointer: {view}");
+        }
+    };
+    pointer_at((10.0, 20.0), "click", 1);
+
+    // A call that names its engine session (the engine's guide asks for a
+    // label on every call) gets that session's cursor, not the implicit
+    // session's; a batch draws as its last step.
+    let steps = json!({"session": "calc", "steps": [
+        {"tool": "type_text", "args": {"text": "1"}},
+        {"tool": "double_click", "args": {"x": 1, "y": 2}},
+    ]});
+    assert!(completed(&cu.call(&alice, "run_steps", steps, 4096).await));
+    assert_eq!(cursor_queries(), 2);
+    let log_text = std::fs::read_to_string(&log).unwrap();
+    let query = log_text
+        .lines()
+        .rfind(|line| line.contains("\"name\":\"get_agent_cursor_state\""))
+        .unwrap();
+    assert!(
+        query.contains(r#""arguments":{"session":"calc"}"#),
+        "the cursor query names the call's session: {query}"
+    );
+    pointer_at((30.0, 40.0), "double_click", 2);
     cu.shutdown().await;
 }

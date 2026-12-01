@@ -882,6 +882,10 @@ impl ComputerUse {
             .map(|picture| tokio::task::spawn_blocking(move || picture.region()));
         let probe_cursor =
             !ocu && acts && self.live.enabled() && agent_cursor::offers_cursor(&engine);
+        let cursor_session = probe_cursor
+            .then(|| agent_cursor::session_label(&arguments))
+            .flatten();
+        let cursor_kind = agent_cursor::pointer_kind(tool, &arguments);
         // Subscribe before checking, so a Stop between the two is still seen.
         let mut stop = session.stop.subscribe();
         if let Some(code) = self.refusal(key, &session, tool) {
@@ -964,7 +968,7 @@ impl ComputerUse {
             tokio::select! {
                 biased;
                 _ = stop.changed() => server = None,
-                at = agent_cursor::probe(running) => cursor_at = at,
+                at = agent_cursor::probe(running, cursor_session.as_deref()) => cursor_at = at,
             }
         }
         session.flags().process_running = server.is_some();
@@ -1024,9 +1028,8 @@ impl ComputerUse {
             && let Some(at) = agent_cursor::fraction(region, at)
         {
             let window_id = crate::live::agent_view_window(session.id);
-            let kind = agent_cursor::pointer_kind(tool);
             self.live
-                .pointer(key, session.id, kind, (at, None), (0, window_id));
+                .pointer(key, session.id, cursor_kind, (at, None), (0, window_id));
         }
         if let Some(watch) = watch {
             watch.finish().await;
@@ -1334,9 +1337,18 @@ impl ComputerUse {
         );
         // No engine attached (a fresh install, or after removal): nothing
         // to watch, whatever the preview setting says.
-        if self.attached().is_none() {
+        let attached = self.attached().is_some();
+        if !attached {
             state["enabled"] = Value::Bool(false);
         }
+        // An engine is installed (and current), whether or not the live
+        // view is on: what the per-thread settings follow.
+        state["attached"] = Value::Bool(attached);
+        // Every read-only thread of this user, with or without a session:
+        // the setting can be made (and shown) before the first call.
+        let (read_only, everywhere) = self.read_only.of_desk(desk);
+        state["read_only_threads"] = json!(read_only);
+        state["read_only_everywhere"] = Value::Bool(everywhere);
         state
     }
 

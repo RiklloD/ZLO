@@ -142,7 +142,8 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   then the check needs the person. Each change to a check is a new
   revision: "Run check now" must name the revision it approves, and only the
   execution in flight (its run id) may record a result; a failure and its
-  follow-up commit in one transaction. Launches happen under `dispatch`;
+  follow-up commit in one transaction. Launches happen under `dispatch` and
+  the goal-check gate (a starting turn's cancel takes only the gate);
   Stop and a starting turn cancel a run (back to `pending`), automatic turns
   wait for it, shutdown cancels it and boot runs it again. A folder that
   cannot be resolved blocks the check instead of falling back. At most four
@@ -197,6 +198,13 @@ the legacy `ironclaw_threads` thread records once (marker
 
 - Automatic turns start only on an idle, unheld thread, decided under the
   dispatch lock Stop also takes.
+- A start holds `dispatch` across the runtime's `start_turn`, and for
+  IronClaw's loop that commits to the process journal, which waits for the
+  observers that call the turn event sink: `turn_started` never waits on
+  `dispatch` (it cancels a goal check under the goal-check gate). The one
+  remaining path is `turn_finished` settling a delegated child's own
+  worktree (`reserve_worktree`), which IronClaw's loop never has (it takes
+  no work dir).
 - A task reaches a terminal state exactly once (conditional updates).
 - Stop and cancel write durable intent across the whole subtree before
   enforcing it.

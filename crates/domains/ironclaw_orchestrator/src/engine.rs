@@ -79,7 +79,14 @@ pub struct Engine {
     runtimes: RwLock<HashMap<RuntimeId, Arc<dyn TurnRuntime>>>,
     pub(crate) default_runtime: RuntimeId,
     /// Serializes "check hold + idle → start turn" against Stop / cancel.
+    /// Held across a runtime's `start_turn`, which for IronClaw's own loop
+    /// commits to the process journal and waits for its observers: a turn
+    /// event sink callback (run from those observers) must never wait on it.
     pub(crate) dispatch: Mutex<()>,
+    /// Serializes a goal check's launch (taken inside `dispatch`) against
+    /// the cancel a turn start makes, without the turn start waiting on
+    /// `dispatch`.
+    pub(crate) goal_check_gate: Mutex<()>,
     waiters: StdMutex<HashMap<TaskId, Arc<Notify>>>,
     pub(crate) enforced: StdMutex<HashMap<TaskId, Millis>>,
     /// Threads whose automatic wake failed lately (t3code's back-off).
@@ -190,6 +197,7 @@ impl Engine {
             runtimes: RwLock::new(HashMap::new()),
             default_runtime,
             dispatch: Mutex::new(()),
+            goal_check_gate: Mutex::new(()),
             waiters: StdMutex::new(HashMap::new()),
             enforced: StdMutex::new(HashMap::new()),
             wake_backoff: Default::default(),
@@ -1227,9 +1235,12 @@ impl TurnEventSink for Engine {
         }
         let result: Result<()> = async {
             // A turn changes what a goal check verifies: a check in flight is
-            // cancelled and runs again once this turn is done.
+            // cancelled and runs again once this turn is done. Under the
+            // goal-check gate, not `dispatch`: this runs from the process
+            // journal's observers, which a turn start holding `dispatch`
+            // waits for (the two would wait on each other for good).
             {
-                let _guard = self.dispatch.lock().await;
+                let _gate = self.goal_check_gate.lock().await;
                 self.cancel_goal_check(thread_id).await?;
             }
             let Some(thread) = self.store.thread(thread_id).await? else {

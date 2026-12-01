@@ -41,6 +41,11 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 pub(crate) const RESTAT_EVERY: Duration = Duration::from_millis(250);
 
 /// Why a setting could not be changed, for the person.
+/// A toggle while the file cannot be read: every thread is held read-only
+/// (fail closed), and writing a fresh file from what this backend knows
+/// would silently drop the other threads' settings.
+pub(crate) const UNREADABLE: &str = "The read-only settings file cannot be read, so every thread stays read-only. Fix or remove plugins/computer-use/read-only.json in the ZLO data folder, then try again.";
+
 pub(crate) const FULL: &str =
     "Too many threads are set to read-only; turn it off on one you no longer use first.";
 
@@ -187,6 +192,22 @@ impl ReadOnlyThreads {
         state.unreadable || state.threads.contains(key)
     }
 
+    /// The threads of `desk`'s user set to read-only (sorted), and whether
+    /// every thread is (the file is there but unreadable: fail closed, as
+    /// [`Self::is_on`]). For the viewer, which shows the setting before a
+    /// thread's first computer-use call.
+    pub(crate) fn of_desk(&self, desk: &crate::live::Desk) -> (Vec<String>, bool) {
+        let state = self.state();
+        let mut threads: Vec<String> = state
+            .threads
+            .iter()
+            .filter(|key| key.tenant_id == desk.0 && key.user_id == desk.1)
+            .map(|key| key.thread_id.as_str().to_string())
+            .collect();
+        threads.sort();
+        (threads, state.unreadable)
+    }
+
     /// Turn `key`'s read-only mode on or off, and write it down. Done under
     /// an exclusive lock on the plugin folder's `.read-only.lock`, with the
     /// file read again inside it, so two backends (or two toggles of this
@@ -207,8 +228,10 @@ impl ReadOnlyThreads {
         let _lock = lock(home)?;
         let mut threads = match read(home) {
             Ok(threads) => threads,
-            // Unreadable: build on what this backend knows.
-            Err(()) => self.lock_state().threads.clone(),
+            // Unreadable: refuse rather than rebuild the file from what this
+            // backend knows, which would drop other threads' settings and
+            // turn them off silently.
+            Err(()) => return Err(UNREADABLE),
         };
         toggle(&mut threads, key, on)?;
         write(home, &threads)?;
@@ -414,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_file_fails_closed_until_a_change_rewrites_it() {
+    fn a_malformed_file_fails_closed_and_refuses_changes_until_it_is_fixed() {
         let home = private_home();
         ReadOnlyThreads::load(Some(home.path()))
             .set(&key("alice", "a"), true)
@@ -423,6 +446,14 @@ mod tests {
         std::fs::write(&file, b"{not json").unwrap();
         let threads = ReadOnlyThreads::load(Some(home.path()));
         assert!(threads.is_on(&key("bob", "anything")), "fails closed");
+        // A change would rebuild the file from what this backend knows and
+        // drop other threads' settings: it is refused, and all stays held.
+        assert_eq!(threads.set(&key("alice", "a"), false), Err(UNREADABLE));
+        assert_eq!(threads.set(&key("bob", "b"), true), Err(UNREADABLE));
+        assert!(threads.is_on(&key("bob", "anything")), "still closed");
+        // Once the file is removed, changes work again.
+        std::fs::remove_file(&file).unwrap();
+        std::thread::sleep(RESTAT_EVERY);
         threads.set(&key("alice", "a"), true).unwrap();
         assert!(!threads.is_on(&key("bob", "anything")));
         assert!(ReadOnlyThreads::load(Some(home.path())).is_on(&key("alice", "a")));
