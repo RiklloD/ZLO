@@ -71,7 +71,7 @@ async fn a_started_queue_item_whose_settle_fails_is_settled_later_never_resent()
         .queue_insert(
             &q,
             "hello",
-            crate::admission::Sender::of(Author::User),
+            &crate::admission::Sender::of(Author::User),
             QueueKind::Message,
             None,
             None,
@@ -236,7 +236,7 @@ async fn a_turn_whose_running_state_is_owed_keeps_its_thread_busy() {
             .queue_insert(
                 &q,
                 text,
-                crate::admission::Sender::of(Author::User),
+                &crate::admission::Sender::of(Author::User),
                 QueueKind::Message,
                 None,
                 None,

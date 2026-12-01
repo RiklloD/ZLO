@@ -39,7 +39,14 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   delivery not confirmed" notice. Boot settles claims a crash left (an
   in-flight steer becomes unconfirmed, never replayed). `NotReady` steers
   wait as deferred queue items; `TurnEnded` ones start the next turn right
-  away. Delegated results and context handoffs steer a busy parent only
+  away. Unattended input (an unattended run's message, a schedule's
+  queued fire) joins a running turn only when that turn is unattended with
+  exactly the sender's declared computer-use reads
+  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn, and a
+  person's "send now" of a fire puts it at the head of the queue. A fire
+  sent now on an idle thread starts as its own unattended turn with its
+  reads (`deliver_queued`), and its steer row keeps them
+  (`orch_steers.declared_reads`). Delegated results and context handoffs steer a busy parent only
   when its runtime's `steer_interrupts_tools` is false.
   Each tick wakes threads one by one (queue drains, results, handoffs,
   restart and usage-limit continuations; due schedules likewise): a wake

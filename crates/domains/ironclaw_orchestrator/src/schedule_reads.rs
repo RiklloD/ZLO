@@ -114,6 +114,14 @@ pub(crate) fn encode(ids: &[String]) -> Result<libsql::Value> {
     })
 }
 
+/// Whether two declarations name the same reads (order and repeats aside):
+/// a fire joins a running turn only when this holds
+/// (`Engine::keeps_out_of_turn`).
+pub(crate) fn same_reads(a: &[String], b: &[String]) -> bool {
+    use std::collections::BTreeSet;
+    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+}
+
 impl Engine {
     /// Plug in the host's computer-use catalog. Once; later calls are
     /// ignored. Without one, a schedule can declare no reads.

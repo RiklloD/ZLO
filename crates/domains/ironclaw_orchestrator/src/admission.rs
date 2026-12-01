@@ -53,31 +53,46 @@ pub(crate) enum SendIntent {
 
 /// Who a delivery comes from: its author, and whether the run that sent it
 /// was started with nobody present (`crate::unattended`), so the turn it
-/// becomes runs unattended too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// becomes runs unattended too. A schedule's queued fire is unattended and
+/// carries the computer-use reads its schedule declared
+/// (`crate::schedule_reads`) to the turn it becomes.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Sender {
     pub(crate) author: Author,
     pub(crate) unattended: bool,
+    pub(crate) declared_reads: crate::unattended::DeclaredReads,
 }
 
 impl Sender {
     pub(crate) fn of(author: Author) -> Self {
+        Self::unattended(author, false)
+    }
+
+    pub(crate) fn unattended(author: Author, unattended: bool) -> Self {
         Self {
             author,
-            unattended: false,
+            unattended,
+            declared_reads: Arc::from([]),
         }
     }
 
+    /// A queued item's sender. Only a schedule's own fire carries reads.
     fn of_item(item: &QueueItem) -> Self {
+        let fire = item.created_by == Author::Schedule;
         Self {
             author: item.created_by,
-            unattended: item.unattended,
+            unattended: item.unattended || fire,
+            declared_reads: if fire {
+                Arc::from(item.declared_reads.as_slice())
+            } else {
+                Arc::from([])
+            },
         }
     }
 
     /// The origin of a turn this sender's steer becomes, should the runtime
     /// start one with it (a restart, or a steer that came too late).
-    fn steer_origin(self) -> TurnOrigin {
+    fn steer_origin(&self) -> TurnOrigin {
         match self.author {
             Author::User => TurnOrigin::UserPrompt,
             Author::Agent => TurnOrigin::AgentSend,
@@ -228,7 +243,7 @@ impl Engine {
         // A send started after a Stop releases its hold.
         self.on_user_prompt(thread_id).await?;
         let turn = match self
-            .admit_locked(thread_id, text, Sender::of(Author::User), SendIntent::Auto)
+            .admit_locked(thread_id, text, &Sender::of(Author::User), SendIntent::Auto)
             .await?
         {
             Admitted::Turn(turn) => turn,
@@ -256,11 +271,8 @@ impl Engine {
         unattended: bool,
     ) -> Result<Admitted> {
         let _admission = self.admit(thread).await?;
-        let from = Sender {
-            author: Author::Agent,
-            unattended,
-        };
-        self.admit_locked(thread, text, from, intent).await
+        let from = Sender::unattended(Author::Agent, unattended);
+        self.admit_locked(thread, text, &from, intent).await
     }
 
     /// One send, under the thread's admission lock.
@@ -268,7 +280,7 @@ impl Engine {
         &self,
         thread_id: &ThreadId,
         text: &str,
-        from: Sender,
+        from: &Sender,
         intent: SendIntent,
     ) -> Result<Admitted> {
         self.recover_first(thread_id).await;
@@ -341,7 +353,7 @@ impl Engine {
             .runtime(&current.runtime_id)?
             .capabilities()
             .steer_in_turn
-            && !self.steers_into_attended(&current, from);
+            && !self.keeps_out_of_turn(&current, from);
         // A compaction turn takes no steer: the message waits behind it.
         if self.compacting(thread_id).await? {
             if intent != SendIntent::Auto {
@@ -428,7 +440,7 @@ impl Engine {
         delivery: &QueueItemId,
         claim: &str,
         text: &str,
-        from: Sender,
+        from: &Sender,
         steerable: bool,
     ) -> Result<Admitted> {
         self.recover_first(thread_id).await;
@@ -480,7 +492,7 @@ impl Engine {
         delivery: &QueueItemId,
         claim: &str,
         text: &str,
-        from: Sender,
+        from: &Sender,
         respect_hold: bool,
     ) -> Result<Option<UserTurn>> {
         let origin = if from.author == Author::User {
@@ -526,13 +538,22 @@ impl Engine {
 
     // ── one steer attempt ───────────────────────────────────────────────
 
-    /// Whether `from` is an unattended run's input aimed at a turn that is
-    /// not itself unattended (a person's): it must not join that turn.
-    fn steers_into_attended(&self, thread: &ThreadRecord, from: Sender) -> bool {
-        from.unattended
-            && !self
-                .unattended
-                .run_unattended(&thread.thread_id, thread.active_run_id.as_deref())
+    /// Whether `from` is unattended input (an unattended run's, or a
+    /// schedule's fire) that must not join `thread`'s running turn: a turn
+    /// that is not itself unattended (a person's), or one whose declared
+    /// computer-use reads are not exactly the sender's. Joining never widens
+    /// the running turn's reads and never hands the text reads it did not
+    /// declare; kept out, it waits and runs as its own turn.
+    pub(crate) fn keeps_out_of_turn(&self, thread: &ThreadRecord, from: &Sender) -> bool {
+        if !from.unattended {
+            return false;
+        }
+        let run = thread.active_run_id.as_deref();
+        !self.unattended.run_unattended(&thread.thread_id, run)
+            || !crate::schedule_reads::same_reads(
+                &self.unattended.declared_reads(&thread.thread_id, run),
+                &from.declared_reads,
+            )
     }
 
     /// Hand a claimed delivery to the running turn as one steer, recorded
@@ -547,13 +568,13 @@ impl Engine {
         delivery: &QueueItemId,
         claim: &str,
         text: &str,
-        from: Sender,
+        from: &Sender,
         how: SteerHow,
     ) -> Result<SteerAttempt> {
         let runtime = self.runtime(&thread.runtime_id)?;
         let id = SteerId::generate();
         let refused = (how == SteerHow::Steer
-            && (!runtime.capabilities().steer_in_turn || self.steers_into_attended(thread, from)))
+            && (!runtime.capabilities().steer_in_turn || self.keeps_out_of_turn(thread, from)))
             || self
                 .store
                 .run_stopped(&thread.thread_id, thread.active_run_id.as_deref())
@@ -574,7 +595,12 @@ impl Engine {
         // back as it was.
         let starting = self
             .unattended
-            .begin(&thread.thread_id, from.steer_origin(), from.unattended)
+            .begin_declared(
+                &thread.thread_id,
+                from.steer_origin(),
+                from.unattended,
+                Arc::clone(&from.declared_reads),
+            )
             .superseding(thread.active_run_id.as_deref());
         if let Err(error) = self.save_unattended_for(&thread.thread_id).await {
             drop(starting);
@@ -593,6 +619,7 @@ impl Engine {
             sent_at: now,
             updated_at: now,
             unattended: from.unattended,
+            declared_reads: from.declared_reads.to_vec(),
         };
         if let Err(error) = self.store.insert_steer(&steer).await {
             drop(starting);
@@ -703,12 +730,20 @@ impl Engine {
     pub async fn queue_send_now(&self, thread: &ThreadRecord, id: &QueueItemId) -> Result<Value> {
         let thread_id = &thread.thread_id;
         let _admission = self.admit(thread_id).await?;
-        if self
+        if let Some(current) = self
             .store
             .thread(thread_id)
             .await?
-            .is_some_and(|t| t.is_running())
+            .filter(ThreadRecord::is_running)
         {
+            // A schedule's fire never joins a turn it may not (a person's,
+            // or one reading otherwise): it runs next, as its own turn.
+            let item = self.pending_item(thread_id, id).await?;
+            if item.created_by == Author::Schedule
+                && self.keeps_out_of_turn(&current, &Sender::of_item(&item))
+            {
+                return self.send_next(thread_id, &item).await;
+            }
             match self.promote_locked(thread_id, id, SteerHow::Steer).await {
                 // Too late to steer: it starts the next turn below.
                 Err(OrchestratorError::Request {
@@ -736,9 +771,12 @@ impl Engine {
         };
         // `respect_hold: false` starts this one item; the hold itself (and
         // so every other queued item) is left as it is. An item an
-        // unattended run queued keeps that mark even when a person sends it.
-        let delivered = self
-            .deliver_with_files(
+        // unattended run queued keeps that mark even when a person sends it;
+        // a schedule's fire starts as its own turn, with its declared reads.
+        let delivered = if claimed.created_by == Author::Schedule {
+            self.deliver_queued(thread_id, &claimed, false).await
+        } else {
+            self.deliver_with_files(
                 thread_id,
                 claimed.delivery_text().to_string(),
                 origin,
@@ -746,7 +784,8 @@ impl Engine {
                 Vec::new(),
                 claimed.unattended,
             )
-            .await;
+            .await
+        };
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
             QueueStatus::Sent
@@ -770,6 +809,35 @@ impl Engine {
         let mut view = self.queue_list(thread_id).await?;
         view["delivery"] = json!("started");
         view["runId"] = json!(settle.claim_run);
+        Ok(json_ok(view))
+    }
+
+    /// "Send now" of a fire that may not join the running turn: claimed and
+    /// moved ahead of every pending item, so it starts as its own turn once
+    /// that one ends (a held queue stays held).
+    async fn send_next(&self, thread_id: &ThreadId, item: &QueueItem) -> Result<Value> {
+        let claim = new_claim();
+        if self
+            .store
+            .queue_claim_item(&item.id, &claim)
+            .await?
+            .is_none()
+        {
+            return Err(OrchestratorError::request(
+                "not_queued",
+                format!("Queued message {} was sent meanwhile.", item.id),
+            ));
+        }
+        let settle = Settle {
+            front: true,
+            ..Settle::to(QueueStatus::Pending)
+        };
+        self.settle_delivery(&item.id, &claim, &settle).await;
+        let mut view = self.queue_list(thread_id).await?;
+        view["delivery"] = json!("next_turn");
+        view["note"] = json!(
+            "This automation's run can't join the running turn; it runs as its own turn next."
+        );
         Ok(json_ok(view))
     }
 
@@ -812,7 +880,7 @@ impl Engine {
                 id,
                 &claim,
                 claimed.delivery_text(),
-                Sender::of_item(&claimed),
+                &Sender::of_item(&claimed),
                 how,
             )
             .await;
@@ -925,7 +993,7 @@ impl Engine {
                     &item.id,
                     &claim,
                     claimed.delivery_text(),
-                    Sender::of_item(&claimed),
+                    &Sender::of_item(&claimed),
                     SteerHow::Steer,
                 )
                 .await;
@@ -1027,7 +1095,7 @@ impl Engine {
         let Some(claimed) = self.store.queue_claim_item(&head.id, &claim).await? else {
             return Ok(false);
         };
-        let delivered = self.deliver_queued(thread_id, &claimed).await;
+        let delivered = self.deliver_queued(thread_id, &claimed, true).await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
             QueueStatus::Sent
@@ -1073,23 +1141,20 @@ impl Engine {
             return Ok(false);
         }
         let claim = new_claim();
-        let from = Sender {
-            author: Author::System,
-            unattended,
-        };
+        let from = Sender::unattended(Author::System, unattended);
         let delivery = self
             .store
             .queue_insert(
                 thread_id,
                 text,
-                from,
+                &from,
                 QueueKind::Message,
                 None,
                 Some(&claim),
             )
             .await?;
         let attempt = self
-            .attempt_steer(&thread, &delivery, &claim, text, from, SteerHow::Steer)
+            .attempt_steer(&thread, &delivery, &claim, text, &from, SteerHow::Steer)
             .await;
         match attempt.as_ref().map(|a| a.outcome) {
             Ok(SteerOutcome::Steered) => return Ok(true),

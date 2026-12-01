@@ -256,10 +256,17 @@ impl UnattendedRuns {
 
     /// The computer-use reads `run` of `thread` may use with nobody present:
     /// what its schedule declared, when it is that schedule's unattended
-    /// turn; empty for any other run. Matched like [`Self::run_unattended`].
+    /// turn; empty for any other run. Matched like [`Self::run_unattended`],
+    /// except that a start superseding a run (a restart) never grants them
+    /// to that run, nor to an unnamed one that may be it.
     pub fn declared_reads(&self, thread: &ThreadId, run: Option<&str>) -> DeclaredReads {
         self.with(|marks| match marks.get(thread) {
-            Some(Mark::Starting { declared, .. }) => Arc::clone(declared),
+            Some(Mark::Starting {
+                declared,
+                superseded,
+            }) if superseded.is_none() || run.is_some_and(|r| Some(r) != superseded.as_deref()) => {
+                Arc::clone(declared)
+            }
             Some(Mark::Run(marked, declared)) if run.is_none_or(|run| run == marked) => {
                 Arc::clone(declared)
             }
@@ -1055,6 +1062,7 @@ mod tests {
                     sent_at: now,
                     updated_at: now,
                     unattended,
+                    declared_reads: Vec::new(),
                 })
                 .await
                 .unwrap();

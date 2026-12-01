@@ -342,3 +342,246 @@ async fn the_models_edit_of_a_queued_fire_drops_its_reads() {
     assert!(edited.get("error").is_none(), "{edited}");
     assert!(reads_of(&by_model).await.is_empty());
 }
+
+/// A queued fire of `thread` carrying `reads` (the schedule's declaration).
+async fn fire(h: &Harness, thread: &ThreadId, text: &str, reads: &[&str]) -> QueueItemId {
+    let reads: Vec<String> = reads.iter().map(|r| r.to_string()).collect();
+    h.engine
+        .store()
+        .queue_add_scheduled(thread, text, &reads)
+        .await
+        .unwrap()
+}
+
+async fn record(h: &Harness, thread: &ThreadId) -> ThreadRecord {
+    h.engine.store().thread(thread).await.unwrap().unwrap()
+}
+
+/// "Send now" on a queued fire starts the fire's own unattended turn with
+/// the reads its schedule declared, held queue or not.
+#[tokio::test]
+async fn send_now_of_a_fire_starts_its_own_turn_with_its_reads() {
+    let h = harness().await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine.queue_hold(&a, true).await.unwrap();
+    let id = fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+    *h.rt.next_run.lock().unwrap() = Some("fire-run".into());
+
+    let sent = h
+        .engine
+        .queue_send_now(&record(&h, &a).await, &id)
+        .await
+        .unwrap();
+    assert_eq!(sent["delivery"], "started", "{sent}");
+    assert_eq!(h.rt.starts_on(&a), vec!["[Scheduled: Chats]".to_string()]);
+    let runs = h.engine.unattended_runs();
+    assert!(runs.run_unattended(&a, Some("fire-run")));
+    assert_eq!(
+        &*runs.declared_reads(&a, Some("fire-run")),
+        [READ.to_string()]
+    );
+}
+
+/// A fire never joins a person's running turn, "send now" included: it
+/// goes to the front of the queue and runs as its own turn, with its reads,
+/// once the person's turn ends. The person's turn never gets them.
+#[tokio::test]
+async fn a_fire_waits_for_a_persons_turn_and_keeps_its_reads() {
+    let h = harness().await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&a, Some("person-run"), now_ms())
+        .await
+        .unwrap();
+    let earlier = h.engine.queue_add(&a, "later", Author::User).await.unwrap();
+    assert!(earlier.get("error").is_none(), "{earlier}");
+    let id = fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+
+    let promoted = h
+        .engine
+        .queue_promote(&record(&h, &a).await, &id, SteerHow::Steer)
+        .await
+        .unwrap_err();
+    assert_eq!(promoted.code(), "steer_rejected", "{promoted}");
+    let sent = h
+        .engine
+        .queue_send_now(&record(&h, &a).await, &id)
+        .await
+        .unwrap();
+    assert_eq!(sent["delivery"], "next_turn", "{sent}");
+    assert!(
+        h.rt.steered_on(&a).is_empty(),
+        "the fire joined the person's turn"
+    );
+    let runs = h.engine.unattended_runs();
+    assert!(!runs.run_unattended(&a, Some("person-run")));
+    assert!(runs.declared_reads(&a, Some("person-run")).is_empty());
+    let queue = h.engine.store().queue(&a, false).await.unwrap();
+    assert_eq!(queue[0].id, id, "the fire goes next");
+    assert_eq!(queue[0].declared_reads, vec![READ.to_string()]);
+
+    finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+    *h.rt.next_run.lock().unwrap() = Some("fire-run".into());
+    assert!(h.engine.drain_thread(&a).await.unwrap());
+    assert_eq!(h.rt.starts_on(&a), vec!["[Scheduled: Chats]".to_string()]);
+    assert_eq!(
+        &*runs.declared_reads(&a, Some("fire-run")),
+        [READ.to_string()]
+    );
+}
+
+/// Into another unattended turn a fire is steered only when that turn's
+/// reads are exactly its own: never widening the running turn's reads, and
+/// never handing the fire reads its schedule did not declare. An unattended
+/// run's message never joins a reading turn either.
+#[tokio::test]
+async fn a_fire_joins_an_unattended_turn_only_with_the_same_reads() {
+    let h = harness().await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+    *h.rt.next_run.lock().unwrap() = Some("fire-run".into());
+    assert!(h.engine.drain_thread(&a).await.unwrap());
+    let runs = h.engine.unattended_runs();
+    let reading = || runs.declared_reads(&a, Some("fire-run")).to_vec();
+    assert_eq!(reading(), vec![READ.to_string()]);
+
+    let other = fire(&h, &a, "[Scheduled: Mail]", &[]).await;
+    let refused = h
+        .engine
+        .queue_promote(&record(&h, &a).await, &other, SteerHow::Steer)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "steer_rejected", "{refused}");
+    let wider = fire(&h, &a, "[Scheduled: Screen]", &[READ, ACT]).await;
+    let refused = h
+        .engine
+        .queue_promote(&record(&h, &a).await, &wider, SteerHow::Steer)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), "steer_rejected", "{refused}");
+    let sent = h
+        .engine
+        .agent_send(
+            &a,
+            "from a trigger",
+            crate::admission::SendIntent::Auto,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            sent,
+            crate::admission::Admitted::Turn(crate::profile_runtime::UserTurn::Queued { .. })
+        ),
+        "{sent:?}"
+    );
+    assert!(h.rt.steered_on(&a).is_empty());
+
+    let same = fire(&h, &a, "[Scheduled: Chats again]", &[READ]).await;
+    let steered = h
+        .engine
+        .queue_promote(&record(&h, &a).await, &same, SteerHow::Steer)
+        .await
+        .unwrap();
+    assert_eq!(steered["delivery"], "steered", "{steered}");
+    assert_eq!(
+        h.rt.steered_on(&a),
+        vec!["[Scheduled: Chats again]".to_string()]
+    );
+    assert_eq!(
+        reading(),
+        vec![READ.to_string()],
+        "the turn's reads are unchanged"
+    );
+}
+
+/// A fire's steer that comes back to the queue without its delivery row is
+/// recovered from its ledger row with its reads, as a schedule's fire.
+#[tokio::test]
+async fn a_recovered_fire_steer_keeps_its_reads() {
+    let h = harness_with(FakeRuntime {
+        reads: true,
+        ..FakeRuntime::default()
+    })
+    .await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+    *h.rt.next_run.lock().unwrap() = Some("fire-run".into());
+    assert!(h.engine.drain_thread(&a).await.unwrap());
+    let again = fire(&h, &a, "[Scheduled: Chats again]", &[READ]).await;
+    h.engine
+        .queue_promote(&record(&h, &a).await, &again, SteerHow::Steer)
+        .await
+        .unwrap();
+    let steer = h.engine.thread_steers(&a).await.unwrap().pop().unwrap();
+    assert_eq!(steer.declared_reads, vec![READ.to_string()]);
+    h.engine
+        .store()
+        .exec(
+            "DELETE FROM orch_queue WHERE id = ?1",
+            vec![again.as_str().into()],
+        )
+        .await
+        .unwrap();
+
+    finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+    let queue = h.engine.store().queue(&a, false).await.unwrap();
+    let back = queue
+        .iter()
+        .find(|item| item.text == "[Scheduled: Chats again]")
+        .expect("the unread steer is queued again");
+    assert_eq!(back.created_by, Author::Schedule);
+    assert_eq!(back.declared_reads, vec![READ.to_string()]);
+    *h.rt.next_run.lock().unwrap() = Some("again-run".into());
+    assert!(h.engine.drain_thread(&a).await.unwrap());
+    assert_eq!(
+        &*h.engine
+            .unattended_runs()
+            .declared_reads(&a, Some("again-run")),
+        [READ.to_string()]
+    );
+}
+
+/// A fire that restarts a person's turn becomes its own turn with its
+/// reads; the run it cancels, or a caller that cannot name its run, never
+/// gets them while the new run is still unnamed.
+#[tokio::test]
+async fn a_fire_restarting_a_turn_never_lends_its_reads_to_the_cancelled_run() {
+    let h = harness().await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&a, Some("person-run"), now_ms())
+        .await
+        .unwrap();
+    let id = fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+    h.rt.script_steers(&[SteerOutcome::Restarted]);
+    let restarted = h
+        .engine
+        .queue_promote(&record(&h, &a).await, &id, SteerHow::Restart)
+        .await
+        .unwrap();
+    assert_eq!(restarted["delivery"], "restarted", "{restarted}");
+    let runs = h.engine.unattended_runs();
+    assert!(runs.declared_reads(&a, Some("person-run")).is_empty());
+    assert!(runs.declared_reads(&a, None).is_empty());
+    assert_eq!(
+        &*runs.declared_reads(&a, Some("fire-run")),
+        [READ.to_string()]
+    );
+    h.engine
+        .turn_started(&a, Some("fire-run".into()), now_ms())
+        .await;
+    assert_eq!(
+        &*runs.declared_reads(&a, Some("fire-run")),
+        [READ.to_string()]
+    );
+    assert!(runs.declared_reads(&a, Some("person-run")).is_empty());
+}

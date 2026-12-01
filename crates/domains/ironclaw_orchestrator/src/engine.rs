@@ -619,6 +619,7 @@ impl Engine {
         &self,
         thread_id: &ThreadId,
         item: &QueueItem,
+        respect_hold: bool,
     ) -> Result<bool> {
         let origin = if item.created_by == Author::Schedule {
             TurnOrigin::Schedule
@@ -637,7 +638,7 @@ impl Engine {
             declared_reads,
         };
         let text = item.delivery_text().to_string();
-        self.deliver_inner(thread_id, text, origin, true, Vec::new(), start)
+        self.deliver_inner(thread_id, text, origin, respect_hold, Vec::new(), start)
             .await
     }
 
