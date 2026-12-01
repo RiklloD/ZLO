@@ -633,8 +633,8 @@ pub struct CliBridge {
     plans: Mutex<HashMap<ThreadId, (u64, String, AgentPlan)>>,
     /// Host tools beside the orchestrator's on the MCP route.
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn crate::bridge_tools::BridgeToolProvider>>>,
-    /// Refusals Codex accepted, held for their calls (`refusal_ledger`).
-    pub(crate) refusals: crate::refusal_ledger::RefusalLedger,
+    /// What Codex's asks decided, held for their calls (`decision_ledger`).
+    pub(crate) decisions: crate::decision_ledger::DecisionLedger,
 }
 
 impl std::fmt::Debug for CliBridge {
@@ -657,7 +657,7 @@ impl CliBridge {
             ledger: OnceLock::new(),
             plans: Mutex::new(HashMap::new()),
             tool_providers: Mutex::new(Vec::new()),
-            refusals: Default::default(),
+            decisions: Default::default(),
         })
     }
 
@@ -939,7 +939,7 @@ impl CliBridge {
 
     /// The turn is over: deny whatever still waits and forget its state.
     pub fn turn_ended(&self, thread: &ThreadId, run_id: &str, status: &'static str) {
-        self.refusals.clear_run(thread, run_id);
+        self.decisions.clear_run(thread, run_id);
         let mut turn = self.live.lock().ok().and_then(|mut live| {
             if live.get(thread).is_some_and(|t| t.run_id == run_id) {
                 live.remove(thread)

@@ -6,10 +6,12 @@ use std::sync::Arc;
 use ironclaw_host_api::ids::ThreadId;
 use serde_json::Value;
 
-use crate::bridge::{CallClaim, CliBridge};
+use crate::bridge::{CallClaim, CliBridge, SessionGrant};
 use crate::bridge_tools::BridgeCallApproval;
+use crate::decision_ledger::{self, HeldDecision};
 use crate::permissions::{self, PermissionDecision, PermissionRequest};
 use crate::rpc::RpcClient;
+use ironclaw_host_api::turn::DenialFeedback;
 
 /// Codex asks before every MCP tool call (an elicitation of kind
 /// `mcp_tool_call`). ZLO's own route (this turn's token, the thread
@@ -43,7 +45,7 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
     params["_meta"]
         .get("tool_name")
         .and_then(Value::as_str)
-        .filter(|name| name.starts_with("computer_use_"))
+        .filter(|name| decision_ledger::decided_at_ask(name))
         .map(str::to_string)
 }
 
@@ -56,16 +58,19 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
 ///
 /// - anything but computer use is accepted at once, as Claude Code runs it
 ///   without asking;
-/// - a computer-use tool the bridge allows (a reading tool of this run's
-///   engine build the person did not set to ask or disable) is accepted;
-/// - one the bridge refuses (an acting tool on a read-only thread, a
-///   disabled tool, unreadable settings, a run nobody started) is accepted
-///   too, since Codex's elicitation reply has no message field and a decline
-///   would reach the model as a bare "declined": the refusal is held for the
-///   call first (`CliBridge::hold_refusal`), and the route answers that call
-///   with it, never reaching the provider, so accepting is never a bypass
-///   even when the state changes before the call arrives;
-/// - anything else is put to the thread's owner through the shared seam.
+/// - every computer-use ask is accepted, since Codex's elicitation reply has
+///   no message field and a decline would reach the model as a bare
+///   "declined"; what was decided is held first for that very call (its
+///   tool and arguments, `CliBridge::hold_decision`), and the route answers
+///   the call by it: allowed (a reading tool of this run's engine build the
+///   person did not set to ask or disable, or one the thread's owner
+///   approved), or refused with its reason, never reaching the provider (an
+///   acting tool on a read-only thread, a disabled tool, unreadable
+///   settings, a run nobody started, or the owner's decline with their
+///   feedback). Accepting is never a bypass: a call no ask decided is
+///   refused at the route (`decision_ledger`);
+/// - anything else the bridge leaves to the thread's owner, through the
+///   shared seam.
 ///
 /// The approval claim is taken here, in stream order, before the decision
 /// is spawned (as for every other approval), so the words that explain a
@@ -86,6 +91,7 @@ pub(super) fn spawn_route_ask(
         accept(client, id);
         return true;
     };
+    let arguments = decision_ledger::call_arguments(params["_meta"].get("tool_params"));
     let claim = permissions::claim(turn.bridge.as_deref(), &turn.thread_id, &turn.run_id);
     let approval = Approval {
         client: client.clone(),
@@ -98,6 +104,10 @@ pub(super) fn spawn_route_ask(
             reason: crate::approval_reason::explicit(params, &["reason"]),
         },
         reply: Reply::Elicitation,
+        route_call: Some(RouteCall {
+            tool: tool.clone(),
+            arguments,
+        }),
         claim,
         bridge: turn.bridge.clone(),
         door: Arc::clone(&turn.door),
@@ -105,24 +115,20 @@ pub(super) fn spawn_route_ask(
         run: turn.run_id.clone(),
     };
     tokio::spawn(async move {
-        let grant = crate::bridge::SessionGrant {
-            thread_id: approval.thread.clone(),
-            run_id: approval.run.clone(),
-        };
         let verdict = match approval.bridge.as_deref() {
-            Some(bridge) => bridge.call_approval(&grant, &tool).await,
+            Some(bridge) => bridge.call_approval(&approval.grant(), &tool).await,
             // Nobody to ask: the shared seam denies it.
             None => BridgeCallApproval::Ask,
         };
-        match verdict {
-            BridgeCallApproval::Allow => accept(&approval.client, &approval.id),
-            BridgeCallApproval::Refuse(reason) => {
-                if let Some(bridge) = approval.bridge.as_deref() {
-                    bridge.hold_refusal(&grant, &tool, reason);
-                }
-                accept(&approval.client, &approval.id);
-            }
-            BridgeCallApproval::Ask => decide_and_reply(approval).await,
+        let held = match verdict {
+            BridgeCallApproval::Allow => HeldDecision::Allowed,
+            BridgeCallApproval::Refuse(reason) => HeldDecision::Refused(reason),
+            BridgeCallApproval::Ask => return decide_and_reply(approval).await,
+        };
+        if approval.hold(held) {
+            accept(&approval.client, &approval.id);
+        } else {
+            decline(&approval.client, &approval.id, Reply::Elicitation);
         }
     });
     true
@@ -147,12 +153,22 @@ fn accept(client: &RpcClient, id: &Value) {
     }
 }
 
+/// A computer-use call on ZLO's route that Codex asked about: what it
+/// decides is held for this call (`decision_ledger`).
+pub(super) struct RouteCall {
+    pub(super) tool: String,
+    pub(super) arguments: Value,
+}
+
 /// One approval put to the thread's owner, claimed where Codex asked.
 pub(super) struct Approval {
     pub(super) client: RpcClient,
     pub(super) id: Value,
     pub(super) request: PermissionRequest,
     pub(super) reply: Reply,
+    /// Set for a computer-use ask of ZLO's route (answered by holding the
+    /// decision and accepting); `None` for every other approval.
+    pub(super) route_call: Option<RouteCall>,
     pub(super) claim: CallClaim,
     pub(super) bridge: Option<Arc<CliBridge>>,
     pub(super) door: super::Door,
@@ -160,25 +176,81 @@ pub(super) struct Approval {
     pub(super) run: String,
 }
 
+impl Approval {
+    fn grant(&self) -> SessionGrant {
+        SessionGrant {
+            thread_id: self.thread.clone(),
+            run_id: self.run.clone(),
+        }
+    }
+
+    /// Hold `decision` for this route call; `false` when there is no route
+    /// call or no bridge to hold it (the ask is then declined).
+    fn hold(&self, decision: HeldDecision) -> bool {
+        match (&self.route_call, self.bridge.as_deref()) {
+            (Some(call), Some(bridge)) => {
+                bridge.hold_decision(&self.grant(), &call.tool, call.arguments.clone(), decision);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Wait for the owner's answer (the turn's events keep flowing), then send
 /// it in the shape Codex asked for; a rejection's feedback follows as a
-/// steer, or waits for the next turn.
-pub(super) async fn decide_and_reply(approval: Approval) {
+/// steer, or waits for the next turn. A computer-use ask of ZLO's route is
+/// accepted either way, its decision held for the call: a decline reaches
+/// the model as that call's result ("The person declined this call." and
+/// their feedback), never as a bare decline plus a steer.
+pub(super) async fn decide_and_reply(mut approval: Approval) {
+    let claim = std::mem::take(&mut approval.claim);
+    let (decision, mut receipt) = permissions::decide_receipted(
+        approval.bridge.as_deref(),
+        &approval.thread,
+        &approval.run,
+        &approval.request,
+        claim,
+    )
+    .await;
+    // `false`: the steer that answered this gate gave up waiting and sends
+    // its words itself, so they must not go out here too.
+    let words_here = receipt.claim();
+    if approval.route_call.is_some() {
+        let held = match &decision {
+            PermissionDecision::AllowOnce => HeldDecision::Allowed,
+            PermissionDecision::Deny { feedback } => {
+                HeldDecision::Refused(decision_ledger::declined_reason(
+                    feedback
+                        .as_ref()
+                        .map(DenialFeedback::as_str)
+                        .filter(|_| words_here),
+                ))
+            }
+        };
+        let answer = if approval.hold(held) {
+            serde_json::json!({"action": "accept", "content": {}})
+        } else {
+            serde_json::json!({"action": "decline"})
+        };
+        match approval.client.respond_acked(&approval.id, answer) {
+            Ok(mut written) => receipt.delivered(written.outcome().await),
+            Err(error) => {
+                tracing::debug!(error = %error.label(), "codex: approval reply not sent");
+                receipt.delivered(false);
+            }
+        }
+        return;
+    }
     let Approval {
         client,
         id,
-        request,
         reply,
-        claim,
         bridge,
         door,
         thread,
-        run,
+        ..
     } = approval;
-    let (decision, mut receipt) =
-        permissions::decide_receipted(bridge.as_deref(), &thread, &run, &request, claim).await;
-    // Codex's answer carries no message: plain either way.
-    receipt.claim();
     let feedback = match &decision {
         PermissionDecision::Deny { feedback } => feedback.clone(),
         PermissionDecision::AllowOnce => None,

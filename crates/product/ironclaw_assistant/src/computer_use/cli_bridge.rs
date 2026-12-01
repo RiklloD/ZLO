@@ -19,10 +19,12 @@
 //! ([`BridgeToolProvider::call_approval`]); the CLI only ever names the tool.
 //! An acting tool on a read-only thread is refused `read_only` before its
 //! setting is read, as in-app. A CLI that lets a refused call through to
-//! read its reason (Codex) gains nothing by it: the bridge holds that
-//! refusal and answers the call with it, whatever changed since the ask
-//! (`ironclaw_cli_providers`' refusal ledger). Every call that does reach
-//! this provider is checked again ([`BridgeToolProvider::call_in_run`]).
+//! read its reason (Codex) gains nothing by it: the bridge holds each
+//! ask's decision for that very call (its tool and arguments) and answers
+//! the call by it, whatever changed since the ask, and refuses a call no
+//! ask decided (`ironclaw_cli_providers`' decision ledger). Every call that
+//! does reach this provider is checked again
+//! ([`BridgeToolProvider::call_in_run`]).
 //!
 //! A run nobody started by hand — an orchestrator schedule's turn, or a
 //! subagent such a turn delegated (the engine's

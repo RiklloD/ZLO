@@ -709,6 +709,14 @@ impl Turn {
         // for this turn only: revoked when `drive` returns.
         let mcp = TurnMcpToken::mint(self.bridge.as_ref(), &self.thread_id, &self.run_id);
         self.route_granted.store(mcp.is_some(), Ordering::SeqCst);
+        // Codex asks before each call of the route: a computer-use call no
+        // ask decided is refused there (`decision_ledger`).
+        if let (Some(bridge), Some(_)) = (self.bridge.as_deref(), mcp.as_ref()) {
+            bridge.asks_each_call(&crate::bridge::SessionGrant {
+                thread_id: self.thread_id.clone(),
+                run_id: self.run_id.clone(),
+            });
+        }
         let codex_thread = match self.open(&client, &mut fold, mcp.as_ref()).await {
             Ok(id) => id,
             Err(error) => return (open_failed(&error), None),
@@ -1046,6 +1054,7 @@ impl Turn {
             id,
             request,
             reply,
+            route_call: None,
             claim,
             bridge: self.bridge.clone(),
             door: Arc::clone(&self.door),
