@@ -126,6 +126,8 @@ pub struct Engine {
     pub(crate) worktree_ops: StdMutex<std::collections::HashSet<ThreadId>>,
     /// Children whose owed settles are being paid (`crate::child_settle`).
     pub(crate) child_settle_drains: StdMutex<std::collections::HashSet<ThreadId>>,
+    /// Child settles retried from memory, per child, in turn order.
+    pub(crate) child_settle_retries: crate::child_settle::SettleRetries,
     /// Checkouts a merge is writing into; turn admission skips their folders.
     pub(crate) reserved_dirs: StdMutex<std::collections::HashSet<std::path::PathBuf>>,
     /// One merge at a time per target checkout.
@@ -227,6 +229,7 @@ impl Engine {
             worktree_host: OnceLock::new(),
             worktree_ops: StdMutex::new(std::collections::HashSet::new()),
             child_settle_drains: StdMutex::new(std::collections::HashSet::new()),
+            child_settle_retries: Default::default(),
             reserved_dirs: StdMutex::new(std::collections::HashSet::new()),
             checkout_locks: StdMutex::new(HashMap::new()),
             extra_turn_listeners: StdMutex::new(Vec::new()),
@@ -439,6 +442,7 @@ impl Engine {
         log_step("deferred steers", self.deliver_all_deferred_steers().await);
         log_step("queues", self.drain_queues().await);
         log_step("child settles", self.pay_owed_child_settles().await);
+        log_step("lost child settles", self.sweep_lost_child_settles().await);
         log_step("results", self.deliver_results().await);
         log_step("transfers", self.deliver_transfers_now().await);
         log_step("usage limits", self.fire_usage_limits().await);
@@ -902,12 +906,14 @@ impl Engine {
         result: Option<String>,
         error: Option<String>,
     ) -> Result<bool> {
-        self.finalize_with_usage(task, status, result, error, None)
+        self.finalize_with_usage(task, status, result, error, None, None)
             .await
     }
 
-    /// [`Self::finalize`], writing the task's total `usage` in the same
-    /// terminal update.
+    /// [`Self::finalize`], writing the task's total `usage` and the child
+    /// turn end it settles (`settle_key`, `crate::child_settle`) in the same
+    /// terminal update. The terminal update and the result's transfer are
+    /// one transaction: neither is written without the other.
     pub(crate) async fn finalize_with_usage(
         &self,
         task: &TaskRecord,
@@ -915,6 +921,7 @@ impl Engine {
         result: Option<String>,
         error: Option<String>,
         usage: Option<TurnUsage>,
+        settle_key: Option<String>,
     ) -> Result<bool> {
         let waited = self
             .waiters
@@ -946,41 +953,37 @@ impl Engine {
             finished_at: Some(now_ms()),
             delivery: Some(delivery),
             usage,
+            settle_key,
             ..TaskPatch::default()
         };
-        if !self
-            .store
-            .move_task(&task.id, &[], false, status, patch)
-            .await?
-        {
+        let transfer = crate::transfers::insert_transfer_sql(&TransferRecord {
+            id: TransferId::generate(),
+            kind: TransferKind::SubagentResult,
+            source_thread: task
+                .child_thread
+                .clone()
+                .unwrap_or_else(|| task.parent_thread.clone()),
+            target_thread: Some(task.parent_thread.clone()),
+            source_point: None,
+            base_point: None,
+            strategy: TransferStrategy::ResultCard,
+            status: if delivery == Delivery::Pending {
+                TransferStatus::Pending
+            } else {
+                TransferStatus::Consumed
+            },
+            delivery: TransferDelivery::Now,
+            handoff: None,
+            created_by: Author::System,
+            created_at: now_ms(),
+            consumed_at: None,
+            // Delivered as the parent's own follow-up: its mark decides.
+            unattended: false,
+        })?;
+        let terminal = crate::store::move_task_sql(&task.id, &[], false, status, patch)?;
+        if !self.store.tx_when(terminal, vec![transfer]).await? {
             return Ok(false);
         }
-        self.store
-            .insert_transfer(&TransferRecord {
-                id: TransferId::generate(),
-                kind: TransferKind::SubagentResult,
-                source_thread: task
-                    .child_thread
-                    .clone()
-                    .unwrap_or_else(|| task.parent_thread.clone()),
-                target_thread: Some(task.parent_thread.clone()),
-                source_point: None,
-                base_point: None,
-                strategy: TransferStrategy::ResultCard,
-                status: if delivery == Delivery::Pending {
-                    TransferStatus::Pending
-                } else {
-                    TransferStatus::Consumed
-                },
-                delivery: TransferDelivery::Now,
-                handoff: None,
-                created_by: Author::System,
-                created_at: now_ms(),
-                consumed_at: None,
-                // Delivered as the parent's own follow-up: its mark decides.
-                unattended: false,
-            })
-            .await?;
         if status == TaskStatus::Completed
             && let Some(child) = &task.child_thread
         {
@@ -1042,13 +1045,17 @@ impl Engine {
     /// A finished task's child answered again: a reply that landed after a
     /// cancel, or a follow-up the user asked for in the child chat. The
     /// parent gets it as a fresh result card instead of never seeing it.
+    /// The same write records the settle (`settle`: the turn end's key and
+    /// the task's new total usage, `crate::child_settle`). `false`: nothing
+    /// was written (a replay, no text).
     pub(crate) async fn redeliver_late_reply(
         &self,
         task: &TaskRecord,
         thread: &ThreadRecord,
         run_id: Option<&str>,
         outcome: &TurnOutcome,
-    ) -> Result<()> {
+        settle: (&str, Option<TurnUsage>),
+    ) -> Result<bool> {
         // The same run's completion replayed is not a new reply. The turn log
         // row for this event is already written, so a repeat counts two.
         if let Some(run) = run_id
@@ -1058,12 +1065,12 @@ impl Engine {
                 .await?
                 > 1
         {
-            return Ok(());
+            return Ok(false);
         }
         let text = self.final_text(thread, outcome).await;
         let text = text.trim();
         if text.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let reply = format!("Reply from the child chat after the task ended:\n\n{text}");
         // Replies the parent has not seen yet are kept, the new one appended.
@@ -1091,11 +1098,12 @@ impl Engine {
                 TaskPatch {
                     result: Some(Some(clip(&result, 60_000))),
                     delivery: Some(delivery),
+                    usage: settle.1,
+                    settle_key: Some(settle.0.to_string()),
                     ..TaskPatch::default()
                 },
             )
-            .await?;
-        Ok(())
+            .await
     }
 }
 
@@ -1318,7 +1326,9 @@ impl TurnEventSink for Engine {
             // A start may hold `dispatch` while it waits for this callback:
             // a child's worktree settle that would wait on it runs later. A
             // failed settle never skips the steps after it.
+            let key = crate::child_settle::new_settle_key();
             let child = crate::child_settle::ChildTurnEnd {
+                key: &key,
                 thread: &thread,
                 run_id: run_id.as_deref(),
                 outcome: &outcome,

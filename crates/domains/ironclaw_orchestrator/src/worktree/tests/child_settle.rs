@@ -503,3 +503,6 @@ async fn a_busy_drain_is_a_deferral_not_a_failure() {
         Drained::Clear
     );
 }
+
+#[path = "child_settle_once.rs"]
+mod once;

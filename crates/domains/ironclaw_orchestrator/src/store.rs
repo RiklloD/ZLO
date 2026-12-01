@@ -888,47 +888,42 @@ impl Store {
         to: TaskStatus,
         patch: TaskPatch,
     ) -> Result<bool> {
-        let guard = if from.is_empty() {
-            TASK_ACTIVE_SQL.to_string()
-        } else {
-            let list: Vec<String> = from.iter().map(|st| format!("'{}'", st.as_str())).collect();
-            format!("status IN ({})", list.join(","))
-        };
-        let live = if require_live {
-            " AND cancel_requested = 0"
-        } else {
-            ""
-        };
-        let n = self
-            .exec(
-                &format!(
-                    "UPDATE orch_tasks SET status = ?2, \
-                     result = CASE WHEN ?3 THEN ?4 ELSE result END, \
-                     error = CASE WHEN ?5 THEN ?6 ELSE error END, \
-                     started_at = COALESCE(started_at, ?7), \
-                     finished_at = COALESCE(?8, finished_at), \
-                     delivery = COALESCE(?9, delivery), \
-                     limit_reset_at = CASE WHEN ?10 THEN ?11 ELSE limit_reset_at END, \
-                     usage = COALESCE(?12, usage) \
-                     WHERE id = ?1 AND {guard}{live}"
-                ),
-                vec![
-                    s(id.as_str()),
-                    s(to.as_str()),
-                    patch.result.is_some().into(),
-                    opt(patch.result.flatten()),
-                    patch.error.is_some().into(),
-                    opt(patch.error.flatten()),
-                    opt(patch.started_at),
-                    opt(patch.finished_at),
-                    opt(patch.delivery.map(Delivery::as_str)),
-                    patch.limit_reset_at.is_some().into(),
-                    opt(patch.limit_reset_at.flatten()),
-                    json_opt(patch.usage.as_ref())?,
-                ],
-            )
+        let (sql, params) = move_task_sql(id, from, require_live, to, patch)?;
+        Ok(self.exec(&sql, params).await? > 0)
+    }
+
+    /// Run `first`, then (only when it changed a row) `rest`, in one
+    /// IMMEDIATE transaction. `false`: `first` changed nothing and nothing
+    /// is written.
+    pub(crate) async fn tx_when(
+        &self,
+        first: (String, Vec<Value>),
+        rest: Vec<(String, Vec<Value>)>,
+    ) -> Result<bool> {
+        let conn = self.db.write().await?;
+        let tx = conn
+            .transaction_with_behavior(libsql::TransactionBehavior::Immediate)
             .await?;
-        Ok(n > 0)
+        let (sql, params) = first;
+        let changed = match tx.execute(&sql, params).await {
+            Ok(n) => n > 0,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error.into());
+            }
+        };
+        if !changed {
+            tx.rollback().await?;
+            return Ok(false);
+        }
+        for (sql, params) in rest {
+            if let Err(error) = tx.execute(&sql, params).await {
+                tx.rollback().await?;
+                return Err(error.into());
+            }
+        }
+        tx.commit().await?;
+        Ok(true)
     }
 
     pub async fn set_task_progress(&self, id: &TaskId, progress: &serde_json::Value) -> Result<()> {
@@ -1427,6 +1422,57 @@ impl Store {
     }
 }
 
+/// The conditional status move of [`Store::move_task`], for a transaction.
+/// `from` empty = any non-terminal status; `require_live` additionally
+/// refuses cancel-requested rows.
+pub(crate) fn move_task_sql(
+    id: &TaskId,
+    from: &[TaskStatus],
+    require_live: bool,
+    to: TaskStatus,
+    patch: TaskPatch,
+) -> Result<(String, Vec<Value>)> {
+    let guard = if from.is_empty() {
+        TASK_ACTIVE_SQL.to_string()
+    } else {
+        let list: Vec<String> = from.iter().map(|st| format!("'{}'", st.as_str())).collect();
+        format!("status IN ({})", list.join(","))
+    };
+    let live = if require_live {
+        " AND cancel_requested = 0"
+    } else {
+        ""
+    };
+    Ok((
+        format!(
+            "UPDATE orch_tasks SET status = ?2, \
+             result = CASE WHEN ?3 THEN ?4 ELSE result END, \
+             error = CASE WHEN ?5 THEN ?6 ELSE error END, \
+             started_at = COALESCE(started_at, ?7), \
+             finished_at = COALESCE(?8, finished_at), \
+             delivery = COALESCE(?9, delivery), \
+             limit_reset_at = CASE WHEN ?10 THEN ?11 ELSE limit_reset_at END, \
+             usage = COALESCE(?12, usage), settle_key = COALESCE(?13, settle_key) \
+             WHERE id = ?1 AND {guard}{live}"
+        ),
+        vec![
+            s(id.as_str()),
+            s(to.as_str()),
+            patch.result.is_some().into(),
+            opt(patch.result.flatten()),
+            patch.error.is_some().into(),
+            opt(patch.error.flatten()),
+            opt(patch.started_at),
+            opt(patch.finished_at),
+            opt(patch.delivery.map(Delivery::as_str)),
+            patch.limit_reset_at.is_some().into(),
+            opt(patch.limit_reset_at.flatten()),
+            json_opt(patch.usage.as_ref())?,
+            opt(patch.settle_key),
+        ],
+    ))
+}
+
 /// Optional field updates for [`Store::move_task`]. `Some(None)` clears.
 #[derive(Debug, Default, Clone)]
 pub struct TaskPatch {
@@ -1437,4 +1483,6 @@ pub struct TaskPatch {
     pub delivery: Option<Delivery>,
     pub limit_reset_at: Option<Option<Millis>>,
     pub usage: Option<TurnUsage>,
+    /// The child turn end this write settles (`crate::child_settle`).
+    pub settle_key: Option<String>,
 }
