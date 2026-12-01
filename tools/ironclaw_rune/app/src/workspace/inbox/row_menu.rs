@@ -36,7 +36,9 @@ pub(in crate::workspace) fn open_row_menu(
                 .into_iter()
                 .fold(PopupMenu::new(), |sub, (label, until)| {
                     sub.item(PopupItem::new(format!("snooze:{until}"), label))
-                });
+                })
+                .separator()
+                .item(PopupItem::new("snooze-custom", "Custom…"));
             menu.item(pin)
                 .submenu("Snooze", snooze)
                 .item(PopupItem::new("settle", "Settle").enabled(blocker.is_none()))
@@ -77,6 +79,7 @@ pub(in crate::workspace) fn open_row_menu(
             "copy-title" => tx.copy(title.clone()),
             "copy-id" => tx.copy(row_id.thread_id),
             "delete" => s.workspace.confirm_delete = Some(row_id),
+            "snooze-custom" => super::custom_snooze::open(s, row_id),
             other => {
                 if let Some(until) = other
                     .strip_prefix("snooze:")

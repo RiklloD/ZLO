@@ -110,6 +110,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     confirm_delete(s, &k, &mut layer);
+    super::inbox::custom_snooze::view(s, &k, &mut layer);
     update_button::preview_card(s, &k, &mut layer);
     update_button::confirm(s, &k, &mut layer);
     update_button::downloaded_toast(s, &k, &mut layer);
