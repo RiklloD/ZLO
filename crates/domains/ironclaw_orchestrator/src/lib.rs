@@ -63,6 +63,7 @@ pub mod session_imports;
 mod steer_tests;
 pub mod steers;
 pub mod store;
+mod store_recoveries;
 pub mod telemetry;
 mod thread_ops;
 pub mod thread_plugins;
