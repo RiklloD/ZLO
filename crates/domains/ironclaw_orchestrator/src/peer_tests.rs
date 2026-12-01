@@ -28,6 +28,9 @@ struct Loopback {
     sent: Mutex<Vec<(String, PeerToolRequest)>>,
     /// Calls left to fail as unreachable.
     unreachable: Mutex<u32>,
+    /// The next cancel call stops here (reached, release) before it is
+    /// answered there.
+    pause_cancel: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 #[async_trait]
@@ -77,6 +80,13 @@ impl PeerLinkService for Loopback {
             .lock()
             .unwrap()
             .push((tool.to_string(), request.clone()));
+        if request.input["action"] == "cancel" {
+            let pause = self.pause_cancel.lock().unwrap().take();
+            if let Some((reached, release)) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
         // Over the wire, as an older or newer peer would read it.
         let wire: PeerToolRequest =
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
@@ -102,6 +112,7 @@ async fn linked() -> (Harness, Harness, Arc<Loopback>) {
         receiver: PeerReceiver::new(Arc::clone(&there.engine), scope()),
         sent: Mutex::new(Vec::new()),
         unreachable: Mutex::new(0),
+        pause_cancel: Mutex::new(None),
     });
     here.engine.set_peer_links(link.clone());
     (here, there, link)
@@ -310,4 +321,98 @@ async fn a_remote_cancel_the_other_computer_refuses_keeps_following() {
     here.engine.tick().await;
     let task = store.task(&id).await.unwrap().unwrap();
     assert_eq!(task.status, crate::model::TaskStatus::Cancelled, "{task:?}");
+}
+
+/// A person's cancel and an unattended run's cancel of the same remote task
+/// (a person running its turn there, so the unattended one is refused). In
+/// either order, the person's cancel is never lost: it goes out attended,
+/// ends the task here, and reaches the other computer. Person first, then
+/// the unattended cancel before the follower sends; and the unattended
+/// cancel in flight when the person cancels, refused after.
+#[tokio::test]
+async fn a_persons_remote_cancel_survives_an_unattended_cancel_refused() {
+    for person_first in [true, false] {
+        let (here, there, link) = linked().await;
+        let view = delegate_there(&here, &ctx("peer-both")).await;
+        let id = crate::model::TaskId::new(view["taskId"].as_str().unwrap()).unwrap();
+        let remote_child = last_started(&there);
+        there
+            .engine
+            .store()
+            .set_turn_running(&remote_child, Some("person-run"), crate::model::now_ms())
+            .await
+            .unwrap();
+        let person = ctx("peer-both");
+        let unattended = CallContext {
+            unattended: true,
+            ..ctx("peer-both")
+        };
+        if person_first {
+            here.engine
+                .cancel_task(&person, &id, "stop it")
+                .await
+                .unwrap();
+            here.engine
+                .cancel_task(&unattended, &id, "stop it")
+                .await
+                .unwrap();
+            here.engine.tick().await;
+        } else {
+            here.engine
+                .cancel_task(&unattended, &id, "stop it")
+                .await
+                .unwrap();
+            let (reached, release) = (
+                Arc::new(tokio::sync::Notify::new()),
+                Arc::new(tokio::sync::Notify::new()),
+            );
+            *link.pause_cancel.lock().unwrap() = Some((reached.clone(), release.clone()));
+            let engine = Arc::clone(&here.engine);
+            let tick = tokio::spawn(async move { engine.tick().await });
+            reached.notified().await;
+            here.engine
+                .cancel_task(&person, &id, "stop it")
+                .await
+                .unwrap();
+            release.notify_one();
+            tick.await.unwrap();
+            // The refused cancel is sent again, attended.
+            here.engine.tick().await;
+        }
+        let store = here.engine.store();
+        let task = store.task(&id).await.unwrap().unwrap();
+        assert_eq!(
+            task.status,
+            crate::model::TaskStatus::Cancelled,
+            "person_first={person_first}: {task:?}"
+        );
+        let record = store.remote_task(&id).await.unwrap().unwrap();
+        assert!(!record.cancel_pending, "{record:?}");
+        let cancels: Vec<bool> = link
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, r)| tool == "t3_task" && r.input["action"] == "cancel")
+            .map(|(_, r)| r.unattended)
+            .collect();
+        assert_eq!(
+            cancels.last(),
+            Some(&false),
+            "person_first={person_first}: {cancels:?}"
+        );
+        let remote_id =
+            crate::model::TaskId::new(record.remote_task_id.as_deref().unwrap()).unwrap();
+        let remote = there
+            .engine
+            .store()
+            .task(&remote_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            remote.cancel_requested || remote.status.is_terminal(),
+            "person_first={person_first}: the person's cancel reached there: {remote:?}"
+        );
+    }
 }

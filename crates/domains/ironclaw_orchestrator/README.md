@@ -57,12 +57,16 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   over the run's own subagent run does not refuse it). A task cancel
   never replaces a person's own `User` hold with `Cancelled`, and a remote
   task's cancel carries the canceller's mark, OR-ed with the launch's
-  (`orch_remote_tasks.cancel_unattended`); such an unattended remote
-  cancel waits for the other computer's answer (`awaits_remote_cancel`,
-  within the cancel grace) instead of ending the task here, and one it
-  refuses (`cancel_refused` in a successful answer) is withdrawn: the
-  task stays live and followed, its cancel cleared and the refusal on its
-  `error` (`t3_task status`). Its `t3_thread merge_worktree |
+  (`orch_remote_tasks.cancel_unattended`), unless a person asked it too
+  (`cancel_attended`): a person's ask always goes out attended and ends
+  the task here at once. An unattended remote cancel waits for the other
+  computer's answer (`awaits_remote_cancel`, within the cancel grace)
+  instead of ending the task here, and one it refuses (`cancel_refused`
+  in a successful answer) is withdrawn: the task stays live and
+  followed, its cancel cleared and the refusal on its `error` (`t3_task
+  status`). A refusal never withdraws a person's ask: one made while the
+  unattended cancel was out is sent again at once, attended, and a
+  refused attended cancel ends the task here as before. Its `t3_thread merge_worktree |
   remove_worktree` is refused (`worktree_refused`) unless the thread is
   surely an unattended run's (the same check). Its
   `t3_queue release` of a hold the person put (a hold, a Stop) or a quit
