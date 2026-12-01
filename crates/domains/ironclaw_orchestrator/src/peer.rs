@@ -187,6 +187,20 @@ impl Store {
         }
     }
 
+    /// A live task's cancel withdrawn (the other computer refused it),
+    /// `note` saying so in its error.
+    async fn withdraw_task_cancel(&self, task: &TaskId, note: &str) -> Result<()> {
+        self.exec(
+            &format!(
+                "UPDATE orch_tasks SET cancel_requested = 0, error = ?2 WHERE id = ?1 AND {}",
+                crate::model::TASK_ACTIVE_SQL
+            ),
+            vec![s(task.as_str()), s(clip(note, 4_000))],
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn remote_task(&self, task: &TaskId) -> Result<Option<RemoteTaskRecord>> {
         self.row(
             &format!("SELECT {REMOTE_COLS} FROM orch_remote_tasks WHERE task_id = ?1"),
@@ -888,6 +902,53 @@ impl Engine {
         Ok(())
     }
 
+    /// Whether a cancel of `task` waits for the other computer's answer
+    /// instead of ending it here at once: a remote task already launched,
+    /// whose cancel goes out unattended (the canceller's mark or the
+    /// launch's), which the other computer may refuse (a person's turn
+    /// there). Its follower ends it once the cancel is accepted. With no
+    /// links to follow it, it ends here as before.
+    pub(crate) async fn awaits_remote_cancel(&self, task: &TaskRecord) -> Result<bool> {
+        if task.child_thread.is_some() || self.peer_links.get().is_none() {
+            return Ok(false);
+        }
+        let Some(record) = self.store.remote_task(&task.id).await? else {
+            return Ok(false);
+        };
+        Ok(record.cancel_pending
+            && record.remote_task_id.is_some()
+            && (record.unattended || self.store.remote_cancel_unattended(&task.id).await))
+    }
+
+    /// The other computer refused the cancel: clear it here (the task
+    /// stays live, its cancel withdrawn), say why on the task where the
+    /// requester reads it (`t3_task status`), and keep following it.
+    async fn withdraw_remote_cancel(
+        &self,
+        task: &TaskRecord,
+        record: &RemoteTaskRecord,
+        answer: &Value,
+    ) -> Result<()> {
+        self.store
+            .set_remote_cancel(&record.task_id, false, None, false)
+            .await?;
+        if !task.status.is_terminal() {
+            let why = answer["message"].as_str().unwrap_or("no reason given");
+            let note = format!(
+                "{} refused the cancel; the task keeps running there: {why}",
+                record.environment_label
+            );
+            self.store.withdraw_task_cancel(&task.id, &note).await?;
+        }
+        // A later cancel gets its own grace (`finalize_stale_cancel`).
+        if let Ok(mut map) = self.enforced.lock() {
+            map.remove(&task.id);
+        }
+        self.store
+            .set_remote_poll(&record.task_id, now_ms() + POLL_MS, None)
+            .await
+    }
+
     /// Tick step: follow every due remote task.
     pub(crate) async fn follow_remote_tasks(&self) -> Result<()> {
         let Some(peers) = self.peer_links.get().cloned() else {
@@ -973,6 +1034,11 @@ impl Engine {
                 )
                 .await;
             return match call {
+                // Refused there (a person may run the task's turn): the
+                // cancel is withdrawn and the task followed on.
+                Ok(answer) if answer["error"] == "cancel_refused" => {
+                    self.withdraw_remote_cancel(&task, record, &answer).await
+                }
                 Ok(_) | Err(PeerLinkError::NotLinked(_) | PeerLinkError::Revoked(_)) => {
                     self.store
                         .set_remote_cancel(&record.task_id, false, None, false)

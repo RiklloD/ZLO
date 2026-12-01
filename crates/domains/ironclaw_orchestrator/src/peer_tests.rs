@@ -239,3 +239,75 @@ fn an_older_peers_request_reads_as_attended() {
     let request: PeerToolRequest = serde_json::from_value(old).unwrap();
     assert!(!request.unattended);
 }
+
+/// The other computer refuses an unattended run's cancel (a person may be
+/// running the task's turn there; `cancel_refused` comes back as a tool
+/// answer, not a transport error). The task here is not finalized: its
+/// cancel is withdrawn, the refusal is on the task where the model reads
+/// it, and the follower keeps following the task there. A person's cancel
+/// still ends it.
+#[tokio::test]
+async fn a_remote_cancel_the_other_computer_refuses_keeps_following() {
+    let (here, there, link) = linked().await;
+    let view = delegate_there(&here, &ctx("peer-refused")).await;
+    let id = crate::model::TaskId::new(view["taskId"].as_str().unwrap()).unwrap();
+    let remote_child = last_started(&there);
+    there
+        .engine
+        .store()
+        .set_turn_running(&remote_child, Some("person-run"), crate::model::now_ms())
+        .await
+        .unwrap();
+    let canceller = CallContext {
+        unattended: true,
+        ..ctx("peer-refused")
+    };
+    here.engine
+        .cancel_task(&canceller, &id, "stop it")
+        .await
+        .unwrap();
+    here.engine.tick().await;
+    let store = here.engine.store();
+    let task = store.task(&id).await.unwrap().unwrap();
+    assert!(!task.status.is_terminal(), "{task:?}");
+    assert!(!task.cancel_requested, "{task:?}");
+    let error = task.error.clone().unwrap_or_default();
+    assert!(error.contains("refused"), "{task:?}");
+    let record = store.remote_task(&id).await.unwrap().unwrap();
+    assert!(!record.cancel_pending, "{record:?}");
+    let status = here
+        .engine
+        .task_status(&ctx("peer-refused"), &id)
+        .await
+        .unwrap();
+    assert!(status.to_string().contains("refused"), "{status}");
+
+    // Followed still: the status poll goes out again.
+    here.db
+        .connect()
+        .unwrap()
+        // safety: one test-only statement, nothing to keep atomic
+        .execute("UPDATE orch_remote_tasks SET next_poll_at = 0", ())
+        .await
+        .unwrap();
+    let polls = |link: &Loopback| {
+        link.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, r)| tool == "t3_task" && r.input["action"] == "status")
+            .count()
+    };
+    let before = polls(&link);
+    here.engine.tick().await;
+    assert!(polls(&link) > before, "still followed");
+
+    // The person's cancel goes through.
+    here.engine
+        .cancel_task(&ctx("peer-refused"), &id, "stop it")
+        .await
+        .unwrap();
+    here.engine.tick().await;
+    let task = store.task(&id).await.unwrap().unwrap();
+    assert_eq!(task.status, crate::model::TaskStatus::Cancelled, "{task:?}");
+}

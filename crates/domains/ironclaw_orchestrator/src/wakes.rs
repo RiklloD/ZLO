@@ -216,6 +216,13 @@ impl Engine {
             }
             None => false,
         };
+        // A remote cancel the other computer may refuse waits for its
+        // answer (`Engine::awaits_remote_cancel`), within the grace: one
+        // that never comes ends the task here as before.
+        let awaited = now - first <= CANCEL_GRACE_MS && self.awaits_remote_cancel(task).await?;
+        if awaited {
+            return Ok(());
+        }
         if !child_running || now - first > CANCEL_GRACE_MS {
             let reason = task.error.clone().unwrap_or_else(|| "cancelled".into());
             self.finalize(task, TaskStatus::Cancelled, None, Some(reason))

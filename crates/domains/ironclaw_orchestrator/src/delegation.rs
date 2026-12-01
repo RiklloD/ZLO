@@ -1129,6 +1129,9 @@ impl Engine {
                     tracing::debug!(%error, task = %task.id, "orchestrator child cancel failed; tick will finalize");
                 }
             }
+            // A remote task whose cancel the other computer may refuse
+            // ends when its follower hears it accepted.
+            _ if self.awaits_remote_cancel(task).await? => {}
             _ => {
                 let reason = task.error.clone().unwrap_or_else(|| "cancelled".into());
                 self.finalize(task, TaskStatus::Cancelled, None, Some(reason))
