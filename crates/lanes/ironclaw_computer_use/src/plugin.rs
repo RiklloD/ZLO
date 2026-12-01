@@ -26,11 +26,15 @@
 //! engine (its sessions end) and clears `current`. An engine bundled into the
 //! app or named by `COMPUTER_USE_ENGINE_DIR` is built in: never installed or
 //! removed here.
+//!
+//! Update is Install of the engine in use when a newer release is on offer:
+//! the shipped descriptor's, or a newer one its repository published since
+//! (`crate::updates`), looked for when the Plugins page reads the status.
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::computer_use::{
@@ -42,6 +46,7 @@ use sha2::{Digest, Sha256};
 use crate::descriptor::{DEFAULT_ENGINE, EngineDescriptor, engine_descriptors};
 use crate::engine::{Engine, EngineId, EnginePlatform, MANIFEST_FILE};
 use crate::session::ComputerUse;
+use crate::updates;
 
 /// The plugin's folder under the ZLO data folder.
 const PLUGIN_DIR: &str = "plugins/computer-use";
@@ -546,6 +551,18 @@ struct Progress {
     last_error: Option<String>,
 }
 
+/// Newer releases found in the engines' own repositories, and when to look
+/// again.
+#[derive(Debug, Default)]
+struct Releases {
+    /// A release newer than the shipped one, per engine that has one.
+    newer: Vec<EngineDescriptor>,
+    /// No check before this.
+    next_check: Option<Instant>,
+    /// The check under way; it turns `true` once done.
+    running: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
 /// Everything a background job needs; immutable.
 struct Job {
     paths: Option<Paths>,
@@ -561,8 +578,9 @@ pub struct HostComputerUsePlugin {
     job: Arc<Job>,
     progress: Arc<Mutex<Progress>>,
     host: Arc<ComputerUse>,
-    /// The engines on offer (`engines/*.json`).
+    /// The engines shipped with this ZLO (`engines/*.json`).
     offers: Vec<EngineDescriptor>,
+    releases: Arc<Mutex<Releases>>,
 }
 
 impl HostComputerUsePlugin {
@@ -600,20 +618,114 @@ impl HostComputerUsePlugin {
             progress: Arc::new(Mutex::new(Progress::default())),
             host,
             offers,
+            releases: Arc::new(Mutex::new(Releases::default())),
         }
     }
 
-    fn offer(&self, engine: &EngineId) -> Option<&EngineDescriptor> {
+    fn releases(&self) -> std::sync::MutexGuard<'_, Releases> {
+        self.releases.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The engines on offer now, in the shipped order: each one's newest
+    /// release known here.
+    fn offers_now(&self) -> Vec<EngineDescriptor> {
+        let releases = self.releases();
         self.offers
             .iter()
+            .map(|shipped| {
+                releases
+                    .newer
+                    .iter()
+                    .find(|newer| newer.engine == shipped.engine)
+                    .unwrap_or(shipped)
+                    .clone()
+            })
+            .collect()
+    }
+
+    fn offer(&self, engine: &EngineId) -> Option<EngineDescriptor> {
+        self.offers_now()
+            .into_iter()
             .find(|descriptor| descriptor.engine == *engine)
     }
 
-    fn default_offer(&self) -> Option<&EngineDescriptor> {
-        EngineId::new(DEFAULT_ENGINE)
-            .ok()
-            .and_then(|id| self.offer(&id))
-            .or_else(|| self.offers.first())
+    fn default_offer(&self) -> Option<EngineDescriptor> {
+        let offers = self.offers_now();
+        let default = EngineId::new(DEFAULT_ENGINE).ok();
+        offers
+            .iter()
+            .find(|descriptor| Some(&descriptor.engine) == default.as_ref())
+            .or_else(|| offers.first())
+            .cloned()
+    }
+
+    /// Look for newer releases in the engines' repositories, at most once an
+    /// hour (ten minutes after a failed read), waiting a few seconds for the
+    /// answer; a slower check finishes in the background and the next status
+    /// read shows what it found. Never a failure: without an answer the
+    /// releases known already stay on offer.
+    async fn check_releases(&self) {
+        if self.job.platform.is_none() || self.host.built_in() || self.host.turned_off() {
+            return;
+        }
+        let mut done = {
+            let mut releases = self.releases();
+            match &releases.running {
+                Some(running) => running.clone(),
+                None if releases
+                    .next_check
+                    .is_some_and(|next| Instant::now() < next) =>
+                {
+                    return;
+                }
+                None => {
+                    let (tx, rx) = tokio::sync::watch::channel(false);
+                    releases.running = Some(rx.clone());
+                    let downloader = Arc::clone(&self.job.downloader);
+                    let shipped = self.offers.clone();
+                    let state = Arc::clone(&self.releases);
+                    tokio::spawn(async move {
+                        let mut read = Vec::with_capacity(shipped.len());
+                        for descriptor in &shipped {
+                            read.push(read_latest(downloader.as_ref(), descriptor).await);
+                        }
+                        let mut releases = state.lock().unwrap_or_else(PoisonError::into_inner);
+                        let mut complete = true;
+                        for (descriptor, result) in shipped.iter().zip(read) {
+                            match result {
+                                Ok(found) => {
+                                    releases.newer.retain(|d| d.engine != descriptor.engine);
+                                    releases.newer.extend(found);
+                                }
+                                // A failed read keeps what an earlier check found.
+                                Err(error) => {
+                                    complete = false;
+                                    tracing::debug!(
+                                        engine = %descriptor.engine,
+                                        %error,
+                                        "computer-use engine release check failed"
+                                    );
+                                }
+                            }
+                        }
+                        let wait = if complete {
+                            updates::CHECK_EVERY
+                        } else {
+                            updates::RETRY_AFTER
+                        };
+                        releases.next_check = Some(Instant::now() + wait);
+                        releases.running = None;
+                        drop(releases);
+                        tx.send_replace(true);
+                    });
+                    rx
+                }
+            }
+        };
+        let waited = tokio::time::timeout(updates::CHECK_WAIT, done.wait_for(|done| *done)).await;
+        if let Err(elapsed) = waited {
+            tracing::debug!(%elapsed, "computer-use engine release check still running");
+        }
     }
 
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
@@ -641,8 +753,8 @@ impl HostComputerUsePlugin {
         } else {
             ComputerUsePluginState::NotInstalled
         };
-        let engines: Vec<ComputerUseEngineOffer> = self
-            .offers
+        let offers = self.offers_now();
+        let engines: Vec<ComputerUseEngineOffer> = offers
             .iter()
             .map(|descriptor| {
                 let running = attached
@@ -672,6 +784,7 @@ impl HostComputerUsePlugin {
             .as_ref()
             .and_then(|engine| self.offer(engine.id()))
             .or_else(|| self.default_offer());
+        let shown = shown.as_ref();
         ComputerUsePluginStatus {
             state,
             active: attached.is_some(),
@@ -720,6 +833,21 @@ impl HostComputerUsePlugin {
         });
         self.compute_status()
     }
+}
+
+/// `shipped`'s newest release as its repository publishes it: `Ok(None)`
+/// when that is no newer than the shipped one. The error is for the debug
+/// log.
+async fn read_latest(
+    downloader: &dyn EngineDownloader,
+    shipped: &EngineDescriptor,
+) -> Result<Option<EngineDescriptor>, String> {
+    let url = updates::latest_url(shipped);
+    let download = downloader.download(&url, &shipped.hosts, updates::MAX_DESCRIPTOR_BYTES);
+    let raw = tokio::time::timeout(updates::FETCH_TIMEOUT, download)
+        .await
+        .map_err(|elapsed| elapsed.to_string())??;
+    updates::adopt(shipped, &raw)
 }
 
 /// `generation` came from `descriptor`'s current release.
@@ -1338,12 +1466,15 @@ impl ComputerUsePluginHost for HostComputerUsePlugin {
             Some(raw) => EngineId::new(raw).ok().and_then(|id| self.offer(&id)),
             None => self.default_offer(),
         }
-        .cloned()
         .ok_or_else(|| say::UNKNOWN.to_string())?;
         if descriptor.asset(self.job.platform).is_none() {
             return Err(say::NOT_HERE.to_string());
         }
         Ok(self.start(ComputerUsePluginAction::Install, Some(descriptor)))
+    }
+
+    async fn check_for_updates(&self) {
+        self.check_releases().await;
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {

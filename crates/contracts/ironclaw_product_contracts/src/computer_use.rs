@@ -347,8 +347,9 @@ pub struct ComputerUseEngineOffer {
     /// The version running, when it is the attached engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// The attached engine came from an older release than the one offered:
-    /// Install again to update.
+    /// The attached engine came from an older release than the one offered
+    /// (shipped with ZLO, or published since in `source`): Install again to
+    /// update.
     #[serde(default)]
     pub update_available: bool,
 }
@@ -434,4 +435,10 @@ pub trait ComputerUsePluginHost: Send + Sync {
     /// engine installed now.
     async fn install(&self, engine: Option<&str>) -> Result<ComputerUsePluginStatus, String>;
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String>;
+    /// Look for newer engine releases than the ones on offer (in the
+    /// engines' own repositories), so the next [`Self::status`] lists them
+    /// and an installed engine shows `update_available`. Bounded and cached
+    /// by the host; never a failure (without an answer the releases known
+    /// already stay on offer).
+    async fn check_for_updates(&self) {}
 }

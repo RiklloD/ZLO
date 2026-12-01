@@ -890,3 +890,112 @@ async fn link_chains_case_aliases_and_the_lease_name_are_refused() {
         );
     }
 }
+
+/// `descriptor` as its repository publishes it with a release.
+fn published(descriptor: &EngineDescriptor) -> Vec<u8> {
+    let assets: serde_json::Map<String, serde_json::Value> = descriptor
+        .assets
+        .iter()
+        .map(|(platform, asset)| {
+            (
+                serde_json::to_value(platform)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+                serde_json::json!({"url": asset.url, "sha256": asset.sha256}),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "engine": descriptor.engine.as_str(),
+        "name": descriptor.name,
+        "summary": descriptor.summary,
+        "source": descriptor.source,
+        "release": descriptor.release,
+        "assets": assets,
+        "hosts": descriptor.hosts,
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_newer_release_in_the_engines_repository_is_offered_and_update_installs_it() {
+    let home = tempfile::tempdir().unwrap();
+    let rig = alpha(home.path());
+    install(&rig, Some("alpha")).await;
+    assert!(!rig.plugin.status().engines[0].update_available);
+
+    // The repository publishes r2 after this ZLO shipped with r1.
+    let bytes = package_zip("alpha", &[]);
+    let r1 = offer("alpha", "r1", &bytes);
+    let r2 = offer("alpha", "r2", &bytes);
+    let package = r2.asset(EnginePlatform::current()).unwrap().url.clone();
+    {
+        let mut files = rig.fake.files.lock().unwrap();
+        files.insert(crate::updates::latest_url(&r1), published(&r2));
+        files.insert(package, bytes);
+    }
+    rig.plugin.check_for_updates().await;
+    let status = rig.plugin.status();
+    assert_eq!(status.engines[0].release, "r2");
+    assert!(status.engines[0].update_available, "Update shows");
+    let asked = rig.fake.asked.lock().unwrap().clone();
+    let check = asked
+        .iter()
+        .find(|(url, _, _)| url.ends_with("/releases/latest/download/alpha.json"))
+        .expect("the release was looked up");
+    assert_eq!(check.1, r1.hosts, "only the shipped hosts");
+    assert_eq!(check.2, crate::updates::MAX_DESCRIPTOR_BYTES);
+
+    // Update is Install of the engine in use.
+    let status = install(&rig, Some("alpha")).await;
+    assert_eq!(status.last_error, None);
+    assert!(current(home.path()).unwrap().starts_with("alpha-r2-"));
+    assert_eq!(status.release, "r2");
+    assert!(!status.engines[0].update_available);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_release_check_keeps_the_shipped_release_and_is_not_repeated_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let rig = alpha(home.path());
+    // Nothing published: the read fails.
+    rig.plugin.check_for_updates().await;
+    rig.plugin.check_for_updates().await;
+    let checks = rig
+        .fake
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(url, _, _)| url.contains("/releases/latest/"))
+        .count();
+    assert_eq!(checks, 1, "a failed check waits before trying again");
+    let status = rig.plugin.status();
+    assert_eq!(status.engines[0].release, "r1");
+    let status = install(&rig, Some("alpha")).await;
+    assert_eq!(status.last_error, None);
+    assert!(current(home.path()).unwrap().starts_with("alpha-r1-"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_repository_release_for_another_engine_is_never_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let rig = alpha(home.path());
+    let bytes = package_zip("alpha", &[]);
+    let r1 = offer("alpha", "r1", &bytes);
+    let mut other = offer("beta", "r9", &bytes);
+    other.source = r1.source.clone();
+    rig.fake
+        .files
+        .lock()
+        .unwrap()
+        .insert(crate::updates::latest_url(&r1), published(&other));
+    rig.plugin.check_for_updates().await;
+    assert_eq!(rig.plugin.status().engines[0].release, "r1");
+}

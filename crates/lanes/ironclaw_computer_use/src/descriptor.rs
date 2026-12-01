@@ -1,7 +1,8 @@
 //! The engines ZLO offers as Computer Use plugins: one data file per engine
 //! in `engines/`, naming its release and the pinned SHA-256 of each
 //! platform's package. Adding an engine is adding a file here; nothing else
-//! about it is compiled in.
+//! about it is compiled in. A newer release an engine's repository publishes
+//! later is picked up at run time (`crate::updates`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -52,7 +53,7 @@ impl EngineDescriptor {
         self.assets.get(&platform?)
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         let release_ok = !self.release.is_empty()
             && self.release.len() <= 48
             && self
