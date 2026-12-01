@@ -1605,6 +1605,10 @@ fn build_sse_stream(
         let surface = ironclaw_product_contracts::surface::BoundProductSurface::new(services, caller);
 
         let mut idle_polls = 0_u32;
+        // The drain path's last frame: an idle drain stream sends the same
+        // typed keep_alive the subscription path does, since clients judge a
+        // stream's health by frames (comment keep-alives never reach them).
+        let mut last_frame_at = started_at;
         loop {
             // Force a clean close once the budget is exhausted so the
             // browser can reconnect with Last-Event-ID; this caps single-
@@ -1657,6 +1661,7 @@ fn build_sse_stream(
                     }
                     for envelope in events {
                         if let Some(event) = webchat_sse_event_from_envelope(envelope) {
+                            last_frame_at = tokio::time::Instant::now();
                             yield Ok(event);
                         }
                     }
@@ -1732,6 +1737,10 @@ fn build_sse_stream(
                         biased;
                         _ = slot_guard.cancelled() => return,
                         _ = tokio::time::sleep(sleep_for) => {}
+                    }
+                    if last_frame_at.elapsed() >= SSE_KEEPALIVE_INTERVAL {
+                        last_frame_at = tokio::time::Instant::now();
+                        yield Ok(sse_keep_alive_event());
                     }
                 }
                 Ok(Err(error)) => {

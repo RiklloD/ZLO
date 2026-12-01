@@ -8274,6 +8274,42 @@ async fn stream_events_emits_application_keep_alive_while_subscription_is_idle()
     assert!(text.contains(r#"data: {"type":"keep_alive"}"#), "{text}");
 }
 
+/// The drain-only path (no product subscription) is idle too: it must send
+/// the same typed keep_alive frame, or a client that judges stream health by
+/// frames (comment keep-alives never reach it) sees a dead stream.
+#[tokio::test(start_paused = true)]
+async fn stream_events_emits_application_keep_alive_while_drain_is_idle() {
+    let services = Arc::new(StubServices::default());
+
+    let response = router_with(services)
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/webchat/v2/threads/thread-x/events")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot");
+    let mut body = response.into_body();
+    let body_task = tokio::spawn(async move {
+        collect_sse_until(&mut body, Duration::from_secs(30), |buffer| {
+            String::from_utf8_lossy(buffer).contains("event: keep_alive")
+        })
+        .await
+    });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    tokio::task::yield_now().await;
+
+    let bytes = body_task.await.expect("SSE body task");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("event: keep_alive"), "{text}");
+    assert!(text.contains(r#"data: {"type":"keep_alive"}"#), "{text}");
+}
+
 // Keep-alive frames are liveness pings, not durable resume positions.
 // The product seam stamps an advancing cursor into every envelope
 // (including `KeepAlive`), and the browser's `EventSource` echoes the
