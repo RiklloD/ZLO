@@ -5,7 +5,6 @@
 use super::*;
 
 use super::assembly::{bootstrap_llm_mcp_from_stored_key, seed_llm_mcp_bootstrap_config};
-use super::assembly_support::computer_use_config_for_boot;
 use super::startup_guards::{
     ValidatedRuntimeIdentity, check_production_scheduler_wake_wiring, enforce_runtime_cutover_gate,
     validate_runtime_identity,
@@ -28,7 +27,7 @@ pub(super) struct Stage1SubstrateBundle {
     pub(super) scheduler_wake_wiring: Option<ironclaw_turn_runner::runtime::SchedulerWakeWiring>,
     pub(super) suggestions_store:
         Arc<ironclaw_assistant::FilesystemSuggestionsStore<CompositeRootFilesystem>>,
-    pub(super) computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
+    pub(super) computer_use: Arc<ironclaw_computer_use::ComputerUse>,
     /// Wakes live inbox streams; projection services feed it turn events.
     pub(super) inbox_hints: Arc<ironclaw_assistant::inbox_hints::InboxHintBus>,
 }
@@ -137,7 +136,7 @@ pub(super) async fn assemble_substrate(
         suggestions_store,
         computer_use,
         inbox_hints,
-    } = subscribe_process_observers(&mut services, &parts, input, modules)?;
+    } = subscribe_process_observers(&mut services, &parts, &deployment, input, modules)?;
 
     Ok(Stage1SubstrateBundle {
         services,
@@ -176,7 +175,7 @@ fn observer_error<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> RebornR
 
 struct ObserverOutputs {
     suggestions_store: Arc<ironclaw_assistant::FilesystemSuggestionsStore<CompositeRootFilesystem>>,
-    computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
+    computer_use: Arc<ironclaw_computer_use::ComputerUse>,
     inbox_hints: Arc<ironclaw_assistant::inbox_hints::InboxHintBus>,
 }
 
@@ -186,6 +185,7 @@ struct ObserverOutputs {
 fn subscribe_process_observers(
     services: &mut RebornRuntimeStores,
     parts: &RuntimeStoreParts,
+    deployment: &DeploymentConfig,
     input: &mut RebornRuntimeInput,
     modules: &ModuleRegistry,
 ) -> Result<ObserverOutputs, RebornRuntimeError> {
@@ -213,26 +213,24 @@ fn subscribe_process_observers(
             Arc::clone(thread_service),
         )))
         .map_err(observer_error("suggestion generation observer"))?;
-    // Computer use is on when the engine is bundled, installed (plugin) or configured; a thread's Stop ends its session.
-    let zlo_home = input.boot.as_ref().map(|boot| boot.home().path());
-    let computer_use = ironclaw_computer_use::ComputerUseConfig::from_env(zlo_home)
+    // Computer use: always built, so an engine can be installed while the
+    // backend runs; a thread's Stop ends its session.
+    let computer_use = Arc::new(
+        ironclaw_computer_use::ComputerUse::for_host(
+            input.boot.as_ref().map(|boot| boot.home().path().to_path_buf()),
+            deployment.profile().drives_the_local_desktop(),
+        )
         .map_err(|error| RebornRuntimeError::MalformedConfig {
             reason: error.to_string(),
-        })?
-        .map(|config| {
-            Arc::new(ironclaw_computer_use::ComputerUse::new(
-                computer_use_config_for_boot(input.boot.as_ref(), config),
-            ))
-        });
+        })?,
+    );
     #[cfg(any(test, feature = "test-support"))]
-    let computer_use = input.computer_use_override.take().or(computer_use);
-    if let Some(computer_use) = &computer_use {
-        processes
-            .subscribe_process_observer(ironclaw_assistant::computer_use::stop_observer(
-                computer_use,
-            ))
-            .map_err(observer_error("computer use stop observer"))?;
-    }
+    let computer_use = input.computer_use_override.take().unwrap_or(computer_use);
+    processes
+        .subscribe_process_observer(ironclaw_assistant::computer_use::stop_observer(
+            &computer_use,
+        ))
+        .map_err(observer_error("computer use stop observer"))?;
     if let Some(engine) = &services.orchestrator {
         // Turn lifecycle for the orchestrator, replayed from the durable cursor.
         processes

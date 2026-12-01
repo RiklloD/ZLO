@@ -44,9 +44,9 @@ pub(super) async fn assemble_runtime(
                 filesystem,
             )) as _
         }),
-        tool_image_port: sub.computer_use.clone().map(|computer_use| {
-            Arc::new(ironclaw_loop_host::ComputerUseToolImages::new(computer_use)) as _
-        }),
+        tool_image_port: Some(Arc::new(ironclaw_loop_host::ComputerUseToolImages::new(
+            Arc::clone(&sub.computer_use),
+        )) as _),
         prompt_diagnostic_sink: Some(loop_parts.prompt_diagnostic_sink),
         reply_attachment_intent_port: Some(Arc::clone(&services.reply_attachment_intents)),
         // §5.2.9 render-from-record: the SAME filesystem + per-user mount view

@@ -107,18 +107,48 @@ pub fn extensions(s: &mut State) {
     ext.installed = decode::<Vec<_>>("installed extensions", installed).unwrap_or_default();
     ext.catalog = decode::<Vec<_>>("extension registry", catalog).unwrap_or_default();
     ext.notice = Some("Installed Linear. Add its key to finish.".into());
-    // The Computer Use plugin, installed and waiting for a restart.
+    // The Computer Use plugins: Open Computer Use in use, Cua Driver on offer.
+    let offer = |engine: &str, name: &str, summary: &str, installed: bool| {
+        zlo_client::computer_use::ComputerUseEngineOffer {
+            engine: engine.into(),
+            name: name.into(),
+            summary: summary.into(),
+            release: "engine-v1.0.0".into(),
+            source: format!("https://github.com/RiklloD/{engine}"),
+            available: true,
+            installed,
+            version: installed.then(|| "1.1.6".to_string()),
+            update_available: false,
+        }
+    };
     super::computer::fixture(
         s,
         zlo_client::computer_use::ComputerUsePluginStatus {
             state: zlo_client::computer_use::ComputerUsePluginState::Installed,
-            active: false,
-            restart_needed: true,
+            active: true,
+            restart_needed: false,
             turned_off: false,
             busy: None,
+            busy_engine: None,
             last_error: None,
-            release: "engine-v0.7.0".into(),
+            release: "engine-v0.8.0".into(),
             source: "https://github.com/RiklloD/better-computer-use-plus".into(),
+            engine: Some("open-computer-use".into()),
+            engine_name: Some("Open Computer Use".into()),
+            engines: vec![
+                offer(
+                    "open-computer-use",
+                    "Open Computer Use",
+                    "The ChatGPT-style engine, with verified writes and pinned windows.",
+                    true,
+                ),
+                offer(
+                    "cua-driver",
+                    "Cua Driver",
+                    "Works in the background without taking your focus; macOS, Windows and Linux.",
+                    false,
+                ),
+            ],
         },
     );
     let ext = &mut s.pages.extensions;

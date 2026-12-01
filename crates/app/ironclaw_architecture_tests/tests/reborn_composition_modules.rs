@@ -75,6 +75,7 @@ const LEGACY_COMPOSITION_PRODUCTION_FILES: &[&str] = &[
     "observability/trajectory_observer.rs",
     "operator_secret_store.rs",
     "outbound_store_assembly.rs",
+    "plugin_host.rs",
     "product_capability.rs",
     "product_surface.rs",
     "production_runtime_policy.rs",

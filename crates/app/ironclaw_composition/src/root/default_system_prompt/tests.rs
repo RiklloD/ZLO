@@ -267,29 +267,80 @@ async fn benchmarking_mode_active_appends_no_human_protocol_to_system_prompt() {
     assert!(on_content.contains("no one to answer a clarifying question"));
 }
 
-/// Computer use on: the lane's own section (the server's instructions) is
-/// appended verbatim; off: nothing names the computer-use tools.
+/// The engine's pointer is in the prompt only while an engine is attached,
+/// read when the prompt is built: installing or removing an engine while the
+/// backend runs changes the next prompt, and nothing names computer-use tools
+/// without one.
 #[tokio::test]
-async fn computer_use_guidance_is_appended_only_while_computer_use_is_wired() {
+async fn computer_use_pointer_follows_the_attached_engine() {
+    use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
+    use ironclaw_host_api::resource::ResourceScope;
+    use ironclaw_product_contracts::computer_use::{
+        ComputerUseControlAction, ComputerUseFrameRequest, ComputerUseSession, ComputerUseSessions,
+        ComputerUseToolSpec,
+    };
+    use serde_json::Value;
+
+    #[derive(Default)]
+    struct Switchable(std::sync::Mutex<Option<String>>);
+
+    #[async_trait::async_trait]
+    impl ComputerUseSessions for Switchable {
+        fn tools(&self) -> Arc<[ComputerUseToolSpec]> {
+            Arc::from(Vec::new())
+        }
+        fn pointer(&self) -> Option<String> {
+            self.0.lock().unwrap().clone()
+        }
+        async fn call_tool(
+            &self,
+            _: ResourceScope,
+            _: Option<&ironclaw_product_contracts::computer_use::ComputerUseEngineBinding>,
+            _: &str,
+            _: Value,
+        ) -> Value {
+            Value::Null
+        }
+        fn session_view(&self, _: &ComputerUseSession, _: Option<u64>) -> Value {
+            Value::Null
+        }
+        fn viewer_state(&self, _: &TenantId, _: &UserId, _: Option<&str>) -> Value {
+            Value::Null
+        }
+        async fn window_frame(&self, _: &ComputerUseSession, _: &ComputerUseFrameRequest) -> Value {
+            Value::Null
+        }
+        async fn control(
+            &self,
+            _: &ComputerUseSession,
+            _: ComputerUseControlAction,
+            _: Option<&str>,
+        ) -> Value {
+            Value::Null
+        }
+        async fn thread_stopped(&self, _: &TenantId, _: &ThreadId) {}
+        async fn turn_ended(&self, _: &TenantId, _: &ThreadId) {}
+    }
+
     let root = tempfile::tempdir().expect("tempdir");
     let storage_root = root.path().canonicalize().expect("canonical root");
     let prompt_path = storage_root.join("system/prompts/default-system.md");
     seed_default_system_prompt(&storage_root, &prompt_path).expect("prompt seeds");
-    let section = "Computer Use tools let you interact with macOS apps.";
-    let source = |guidance: Option<&str>| {
-        DefaultSystemPromptIdentitySource::try_new(
-            storage_root.clone(),
-            prompt_path.clone(),
-            SystemPromptProtocols {
-                computer_use_guidance: guidance.map(str::to_string),
-                ..SystemPromptProtocols::default()
-            },
-        )
-        .expect("source loads")
-    };
+    let pointer = "Computer use: start with computer_use_list_apps.";
+    let engine = Arc::new(Switchable::default());
+    let source = DefaultSystemPromptIdentitySource::try_new(
+        storage_root.clone(),
+        prompt_path.clone(),
+        SystemPromptProtocols {
+            computer_use: ComputerUsePointer::new(Arc::clone(&engine)),
+            ..SystemPromptProtocols::default()
+        },
+    )
+    .expect("source loads");
     let context = test_run_context().await;
-    let content = |source: DefaultSystemPromptIdentitySource| {
+    let content = || {
         let context = &context;
+        let source = &source;
         async move {
             let candidates = source
                 .load_identity_candidates(context, PromptMode::TextOnly)
@@ -309,10 +360,17 @@ async fn computer_use_guidance_is_appended_only_while_computer_use_is_wired() {
                 .content
         }
     };
-    let on = content(source(Some(section))).await;
-    let off = content(source(None)).await;
-    assert!(on.contains(section));
-    assert!(!off.contains("Computer Use tools"));
+    assert!(
+        !content().await.contains("computer_use_"),
+        "no engine, no pointer"
+    );
+    *engine.0.lock().unwrap() = Some(pointer.to_string());
+    assert!(
+        content().await.contains(pointer),
+        "installed: the next prompt says so"
+    );
+    *engine.0.lock().unwrap() = None;
+    assert!(!content().await.contains(pointer), "removed: gone again");
 }
 
 /// A `Disabled` memory binding registers no memory package, so the model's

@@ -36,6 +36,8 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 mod detail;
+mod liveness;
+pub use liveness::stop_requested;
 
 /// What the agent reads when it reaches for its own subagent tool.
 const BUILTIN_SUBAGENT_DENIAL: &str = "Built-in subagents, agent teams and their tools are switched off \
@@ -296,7 +298,7 @@ impl CallClaim {
 }
 
 /// What a session token stands for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionGrant {
     pub thread_id: ThreadId,
     pub run_id: String,
@@ -509,6 +511,8 @@ struct LiveTurn {
     diff: detail::Detail,
     review: Option<String>,
     questions: Vec<questions::PendingQuestion>,
+    /// Stop was asked for: the turn is tearing down and acts for nobody.
+    stopping: bool,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -528,6 +532,7 @@ impl LiveTurn {
             diff: detail::Detail::default(),
             review: None,
             questions: Vec::new(),
+            stopping: false,
         }
     }
 
@@ -1038,13 +1043,6 @@ impl CliBridge {
             self.emit_text(thread, run_id, unsent);
         }
         claim
-    }
-
-    fn is_live(&self, thread: &ThreadId, run_id: &str) -> bool {
-        self.live
-            .lock()
-            .ok()
-            .is_some_and(|live| live.get(thread).is_some_and(|t| t.run_id == run_id))
     }
 
     /// Decide a call claimed with [`Self::claim_call`]: deny it when its turn

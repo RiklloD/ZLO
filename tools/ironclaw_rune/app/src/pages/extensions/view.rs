@@ -603,10 +603,10 @@ fn render_catalog(s: &State, k: &Kit, ix: usize, entry: &RebornExtensionRegistry
         .child(rule(p))
 }
 
-/// The Computer Use plugin: installed on the backend's machine from our git
-/// repository's engine release. A card under Installed, a row under
-/// Available; `None` while the backend has not answered (or the person is
-/// not its operator).
+/// The Computer Use plugins: the engines the backend offers, one of which is
+/// installed on its machine from its git repository's release. A card under
+/// Installed, a row under Available; `None` while the backend has not
+/// answered (or the person is not its operator).
 fn render_computer(s: &State, k: &Kit) -> Option<El> {
     use super::computer;
     use zlo_client::computer_use::{ComputerUsePluginAction, ComputerUsePluginState};
@@ -631,6 +631,10 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
     );
     let mut head = row().w_full().gap(8.).center_y().child(info);
     match status.state {
+        ComputerUsePluginState::NotInstalled if !status.engines.is_empty() => {
+            head = head.child(outlined_tag(p, Tone::Secondary, "plugin"));
+        }
+        // A backend from before engine choice: one engine, one button.
         ComputerUsePluginState::NotInstalled => {
             head = head.child(outlined_tag(p, Tone::Secondary, "plugin"));
             head = head.child(
@@ -638,7 +642,7 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                     button_sized("Install", Look::Outline, Size::Small)
                         .help("Download the computer-use engine from its git repository")
                         .disabled(busy)
-                        .on_press(|s: &mut State| computer::install(s)),
+                        .on_press(|s: &mut State| computer::install(s, None)),
                     running == Some(ComputerUsePluginAction::Install),
                 )
                 .build(k)
@@ -680,6 +684,15 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
         }
     }
     let mut body = col().w_full().gap(8.).child(head);
+    let choosing = matches!(
+        status.state,
+        ComputerUsePluginState::NotInstalled | ComputerUsePluginState::Installed
+    ) && !status.turned_off;
+    if choosing {
+        for offer in &status.engines {
+            body = body.child(render_engine_offer(s, k, status, offer, busy));
+        }
+    }
     if status.restart_needed {
         if computer::can_restart_here(s) {
             body = body.child(
@@ -707,12 +720,14 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
             );
         }
     }
-    body = body.child(
-        text(format!("{} · {}", status.source, status.release))
-            .font(xs())
-            .color(p.text_muted)
-            .truncate(),
-    );
+    if status.engines.is_empty() || plugin.installed() {
+        body = body.child(
+            text(format!("{} · {}", status.source, status.release))
+                .font(xs())
+                .color(p.text_muted)
+                .truncate(),
+        );
+    }
     if running.is_none()
         && let Some(e) = plugin.failure()
     {
@@ -733,4 +748,57 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
             .child(col().w_full().py(8.).child(body))
             .child(rule(p))
     })
+}
+
+/// One engine on offer: its name and line, and what the person can do with
+/// it here (it is in use, Install / Switch, Update, or not for this computer).
+fn render_engine_offer(
+    s: &State,
+    k: &Kit,
+    status: &zlo_client::computer_use::ComputerUsePluginStatus,
+    offer: &zlo_client::computer_use::ComputerUseEngineOffer,
+    busy: bool,
+) -> El {
+    use super::computer;
+    use zlo_client::computer_use::ComputerUsePluginAction;
+    let p = &s.palette;
+    let plugin = &s.pages.extensions.computer;
+    let in_use = status.engine.as_deref() == Some(offer.engine.as_str());
+    let name = match (&offer.version, in_use) {
+        (Some(version), true) => format!("{} {version}", offer.name),
+        _ => offer.name.clone(),
+    };
+    let info = col()
+        .grow(1.)
+        .min_w(0.)
+        .child(text(name).font(sm_medium()).color(p.text))
+        .child(text(offer.summary.clone()).font(xs()).color(p.text_muted).wrap());
+    let mut line = row().w_full().gap(8.).center_y().child(info);
+    let installing = plugin.running() == Some(ComputerUsePluginAction::Install)
+        && plugin.running_engine() == Some(offer.engine.as_str());
+    let action = |label: &'static str, help: &'static str| {
+        let engine = offer.engine.clone();
+        loading(
+            button_sized(label, Look::Outline, Size::Small)
+                .help(help)
+                .disabled(busy)
+                .on_press(move |s: &mut State| computer::install(s, Some(engine.clone()))),
+            installing,
+        )
+        .build(k)
+        .key(format!("computer-engine-{}", offer.engine))
+        .press_scale(motion::PRESS)
+    };
+    line = if in_use && offer.update_available {
+        line.child(action("Update", "Install this engine's newest release"))
+    } else if in_use {
+        line.child(outlined_tag(p, Tone::Success, "In use"))
+    } else if !offer.available {
+        line.child(text("Not for this computer").font(xs()).color(p.text_muted))
+    } else if status.engine.is_some() {
+        line.child(action("Switch", "Install this engine instead of the one in use"))
+    } else {
+        line.child(action("Install", "Download this engine from its git repository"))
+    };
+    line.key(format!("computer-offer-{}", offer.engine))
 }

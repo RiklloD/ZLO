@@ -29,28 +29,23 @@ impl RuntimeModule for ComputerUseModule {
             return Ok(surface);
         };
         // A CLI thread drives the same engine and session as the API-model agent.
-        if let (Some(bridge), Some(computer_use)) =
-            (runtime.cli_bridge.as_ref(), runtime.computer_use.as_ref())
-        {
+        if let Some(bridge) = runtime.cli_bridge.as_ref() {
             ironclaw_assistant::computer_use::cli_bridge::register_computer_use_bridge_tools(
                 bridge,
-                Arc::clone(computer_use),
+                Arc::clone(&runtime.computer_use),
             );
         }
-        // This host's readiness (engine, macOS permissions of this process),
-        // probed whether or not computer use is on, and the plugin's one-click
-        // install into ZLO_HOME.
-        let config = runtime.computer_use.as_ref().map(|engine| engine.config());
-        let readiness = HostComputerUseReadiness::from_env(config);
+        // This host's computer-use readiness (engine, macOS permissions of this
+        // process) and the Computer Use plugins' one-click install into
+        // ZLO_HOME, attached to the running host at once.
+        let readiness = HostComputerUseReadiness::for_host(Arc::clone(&runtime.computer_use));
         let home = runtime.webui_boot_config().map(|b| b.home().path().into());
-        let active = config.map(|config| config.binary.clone());
-        let downloader = Arc::new(EgressEngineDownloader(PolicyNetworkHttpEgress::new(
-            ReqwestNetworkTransport::default(),
-        )));
-        let plugin = HostComputerUsePlugin::for_host(home, active, downloader);
+        let downloader = Arc::new(EgressEngineDownloader::for_host());
+        let plugin =
+            HostComputerUsePlugin::for_host(home, Arc::clone(&runtime.computer_use), downloader);
         Ok(ironclaw_assistant::computer_use::wrap_surface(
             surface,
-            runtime.computer_use.clone(),
+            Some(Arc::clone(&runtime.computer_use)),
             Arc::new(readiness),
             Arc::new(plugin),
         ))
@@ -61,15 +56,29 @@ impl RuntimeModule for ComputerUseModule {
 /// policy-checked host egress, limited to the release's own hosts.
 struct EgressEngineDownloader(PolicyNetworkHttpEgress<ReqwestNetworkTransport>);
 
+impl EgressEngineDownloader {
+    /// A package can be tens of megabytes: the transport is made for
+    /// downloads (the default one stops at 10 MiB and 30 s).
+    fn for_host() -> Self {
+        Self(PolicyNetworkHttpEgress::new(
+            ReqwestNetworkTransport::for_downloads(
+                std::time::Duration::from_secs(600),
+                ironclaw_computer_use::MAX_ENGINE_DOWNLOAD_BYTES,
+            ),
+        ))
+    }
+}
+
 #[async_trait::async_trait]
 impl ironclaw_computer_use::EngineDownloader for EgressEngineDownloader {
     async fn download(
         &self,
         url: &str,
-        hosts: &'static [&'static str],
+        hosts: &[String],
         max_bytes: u64,
     ) -> Result<Vec<u8>, String> {
-        let download = ironclaw_network::https_download(&self.0, url, hosts, max_bytes, 300_000);
+        let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+        let download = ironclaw_network::https_download(&self.0, url, &hosts, max_bytes, 600_000);
         download.await.map_err(|error| error.to_string())
     }
 }

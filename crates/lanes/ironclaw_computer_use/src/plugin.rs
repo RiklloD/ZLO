@@ -1,79 +1,47 @@
-//! The Computer Use plugin: the patched Open Computer Use engine installed
-//! into the ZLO data folder with one click, instead of shipping inside
-//! ZLO.app.
+//! The Computer Use plugins: the engines ZLO offers (`descriptor`), one of
+//! which the person installs into the ZLO data folder with one click. The
+//! installed engine is attached to the running backend at once: no restart.
 //!
 //! Layout under `<ZLO_HOME>/plugins/computer-use/`:
 //!
-//! - `engines/<generation>/ZLO Computer Use.app` — one folder per install,
-//!   never changed once in place;
-//! - `current` — the generation the next backend start uses, switched by an
-//!   atomic rename;
-//! - `.lock` — held (`flock`) by whichever backend installs or removes, so two
+//! - `engines/<generation>/` — one unpacked engine package per install
+//!   (`zlo-engine.json` at its root), never changed once in place.
+//!   `<generation>` is `<engine>-<release>-<uuid>`;
+//! - `current` — the generation in use, switched by an atomic rename;
+//! - `.lock` — held by whichever backend installs or removes, so two
 //!   backends sharing a home never race;
-//! - `engines/<generation>/.lease` — every backend holds a shared `flock` on
-//!   the generation it started with for as long as it runs; a generation is
-//!   deleted only once its lease can be taken exclusively, so no backend ever
-//!   loses the engine it runs.
+//! - `engines/<generation>/.lease` — every backend holds a shared lock on the
+//!   generation it runs for as long as it runs it; a generation is deleted
+//!   only once its lease can be taken exclusively, so no backend ever loses
+//!   the engine it runs.
 //!
-//! Install downloads the pinned engine release from our git repository
-//! ([`ENGINE_RELEASE`]) through the injected [`EngineDownloader`] (this lane
-//! holds no network path; composition supplies one over the policy-checked
-//! egress), checks its SHA-256, unpacks it in-process with every entry checked
-//! (no symlinks, no path escaping the folder, bounded size), verifies the
-//! app's code signature, and only then points `current` at it. A crash at any
-//! point leaves the previous generation in charge. The engine runs as it was
-//! signed: it runs in-process under the backend, so macOS charges
-//! Accessibility and Screen Recording to ZLO, not to it.
-//!
-//! The engine is wired when the backend starts and the backend keeps its
-//! generation until it restarts, so neither a reinstall nor Remove touches a
-//! running engine; [`ComputerUsePluginStatus::restart_needed`] says when the
-//! generation the backend runs differs from `current`. Install and remove run
-//! in the background (the download async, every disk change in one blocking
-//! job that holds the home lock to its end); the status reports them as
-//! `busy` and keeps the last failure. An engine bundled into the app or named by `COMPUTER_USE_BINARY`
-//! is built in: never installed or removed here.
+//! Install downloads the engine's pinned package for this platform through
+//! the injected [`EngineDownloader`] (this lane holds no network path;
+//! composition supplies one over the policy-checked egress), checks its
+//! SHA-256, unpacks it in-process with every entry checked (nothing outside
+//! the folder, links only relative and inside it, bounded size), reads and
+//! checks its manifest (`Engine::load`), verifies a macOS app's code
+//! signature, and only then points `current` at it and attaches it. A crash
+//! at any point leaves the previous generation in charge. Remove detaches the
+//! engine (its sessions end) and clears `current`. An engine bundled into the
+//! app or named by `COMPUTER_USE_ENGINE_DIR` is built in: never installed or
+//! removed here.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::computer_use::{
-    ComputerUsePluginAction, ComputerUsePluginHost, ComputerUsePluginState, ComputerUsePluginStatus,
+    ComputerUseEngineOffer, ComputerUsePluginAction, ComputerUsePluginHost, ComputerUsePluginState,
+    ComputerUsePluginStatus,
 };
 use sha2::{Digest, Sha256};
 
-/// One engine release of the plugin's git repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EngineRelease {
-    /// The git tag of the release.
-    pub tag: &'static str,
-    /// The repository it is published from.
-    pub source: &'static str,
-    /// The release asset (an `https` URL).
-    pub url: &'static str,
-    /// The asset's SHA-256, lowercase hex.
-    pub sha256: &'static str,
-    /// The `https` hosts the download may touch: the asset's, and the
-    /// storage host it redirects to.
-    pub hosts: &'static [&'static str],
-}
-
-/// The engine a one-click install downloads. Bump the tag, URL and checksum
-/// together (the repository's `scripts/build-engine.py` prints the checksum).
-pub const ENGINE_RELEASE: EngineRelease = EngineRelease {
-    tag: "engine-v0.7.0",
-    source: "https://github.com/RiklloD/better-computer-use-plus",
-    url: "https://github.com/RiklloD/better-computer-use-plus/releases/download/engine-v0.7.0/open-computer-use-engine-arm64.zip",
-    sha256: "d2322d74910f9d26e97ab2deddbcd0df64ffdd0ba247617f7e37e17591067083",
-    hosts: &[
-        "github.com",
-        "release-assets.githubusercontent.com",
-        "objects.githubusercontent.com",
-    ],
-};
+use crate::descriptor::{DEFAULT_ENGINE, EngineDescriptor, engine_descriptors};
+use crate::engine::{Engine, EngineId, EnginePlatform, MANIFEST_FILE};
+use crate::session::ComputerUse;
 
 /// The plugin's folder under the ZLO data folder.
 const PLUGIN_DIR: &str = "plugins/computer-use";
@@ -81,24 +49,17 @@ const ENGINES_DIR: &str = "engines";
 const CURRENT_FILE: &str = "current";
 const LOCK_FILE: &str = ".lock";
 const LEASE_FILE: &str = ".lease";
-/// The installed engine app. Its name marks it as the patched fork
-/// (`config::is_fork`).
-const ENGINE_APP: &str = "ZLO Computer Use.app";
-const ENGINE_EXE: &str = "Contents/MacOS/OpenComputerUse";
 /// Staging folders are `.staging-<uuid>` inside [`ENGINES_DIR`].
 const STAGING_PREFIX: &str = ".staging-";
 /// A generation being deleted is first renamed to `.trash-<uuid>`, so a
 /// backend starting up can never take a lease on it.
 const TRASH_PREFIX: &str = ".trash-";
-/// Boot picks `current` again this many times when its pick is swept away
-/// while it takes the lease.
-const LEASE_ATTEMPTS: usize = 3;
-/// The release is about 2 MB; anything this large is not it.
-pub const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-/// Bounds on what the release may unpack to.
-const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10_000;
-const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bounds from `ENGINE_PACKAGE.md`.
+pub const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 20_000;
+const MAX_LINK_TARGET_BYTES: u64 = 1024;
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What failed, in words for the person: stable, with no paths, URLs or tool
 /// output (those go to the debug log).
@@ -109,81 +70,106 @@ mod say {
         "Could not write the Computer Use plugin folder. Check free disk space and try again.";
     pub(super) const LOCKED: &str =
         "Another ZLO backend is installing or removing Computer Use. Try again in a minute.";
-    pub(super) const TOO_BIG: &str = "The download is larger than an engine release can be.";
+    pub(super) const TOO_BIG: &str = "The download is larger than an engine package can be.";
     pub(super) const CHECKSUM: &str =
         "The download's checksum does not match the release. Try again.";
     pub(super) const BAD_ARCHIVE: &str =
-        "The release archive is not a valid engine (unexpected contents).";
-    pub(super) const NO_APP: &str = "The release does not contain the engine app.";
+        "The release archive is not a valid engine package (unexpected contents).";
+    pub(super) const BAD_PACKAGE: &str =
+        "The engine package does not work with this ZLO (its manifest was refused).";
     pub(super) const SIGNATURE: &str = "The engine's code signature does not check out.";
-    pub(super) const UNSUPPORTED: &str = "Computer use drives macOS apps only.";
-    pub(super) const BUILT_IN: &str = "Computer use is built into this ZLO and cannot be removed.";
+    pub(super) const UNSUPPORTED: &str = "Computer use has no engine for this computer yet.";
+    pub(super) const NOT_HERE: &str = "That engine is not available for this computer.";
+    pub(super) const UNKNOWN: &str = "ZLO does not offer that computer-use engine.";
+    pub(super) const BUILT_IN: &str =
+        "Computer use is built into this ZLO and cannot be changed here.";
+    pub(super) const TURNED_OFF: &str =
+        "Computer use is turned off on this backend (COMPUTER_USE_ENABLED=false).";
+    pub(super) const REMOVED_ELSEWHERE: &str =
+        "Installed, but another ZLO backend on this computer removed computer use right after.";
+    pub(super) const SUPERSEDED: &str = "Installed, but another ZLO backend on this computer switched engines right after; that one is in use now.";
+    pub(super) const DOWNLOAD: &str =
+        "Could not download the engine. Check the internet connection and try again.";
 }
 
-/// Fetches a release asset's bytes: `url` is an `https` URL of
-/// [`ENGINE_RELEASE`], `hosts` the only hosts it may reach, the answer at
-/// most `max_bytes` long. The error is a sentence the person can read.
+/// Fetches a release asset's bytes: `url` is an `https` URL of an engine
+/// descriptor, `hosts` the only hosts it may reach, the answer at most
+/// `max_bytes` long. The error is a sentence the person can read.
 #[async_trait]
 pub trait EngineDownloader: Send + Sync {
     async fn download(
         &self,
         url: &str,
-        hosts: &'static [&'static str],
+        hosts: &[String],
         max_bytes: u64,
     ) -> Result<Vec<u8>, String>;
 }
 
-/// The engine executable `current` points at under `zlo_home`, when every
-/// folder from the home down to it and the file itself are safe to run (see
-/// [`safe_dir`], [`Paths::check_engine`]).
-#[cfg(test)]
-pub(crate) fn installed_engine(zlo_home: &Path) -> Option<PathBuf> {
-    let paths = Paths::new(zlo_home);
-    let generation = paths.current_generation()?;
-    paths.check_engine(&generation).ok()
-}
-
-/// A backend's shared hold on the generation it started with: while it
-/// lives, no sweep deletes that generation.
+/// A backend's shared hold on the generation it runs: while it lives, no
+/// sweep deletes that generation.
 #[derive(Debug)]
 pub(crate) struct EngineLease {
     _file: std::fs::File,
 }
 
-/// [`installed_engine`] for the backend that will run it: the engine, and the
-/// lease that keeps it on disk for as long as the backend holds it. `None`
-/// when there is none, it is unsafe, or a sweep is deleting it right now.
-pub(crate) fn open_installed_engine(zlo_home: &Path) -> Option<(PathBuf, EngineLease)> {
-    let paths = Paths::new(zlo_home);
-    for _ in 0..LEASE_ATTEMPTS {
-        let generation = paths.current_generation()?;
-        // Swept by a backend that just switched `current`: read it again.
-        if paths.check_engine(&generation).is_err() {
-            continue;
-        }
-        // A sweep renames a generation away while it holds the exclusive
-        // lease, so a lease taken here is on a generation still in place;
-        // checked again under it. Gone meanwhile: `current` moved on.
-        if let Some(lease) = take_lease(&paths.engines().join(&generation), false)
-            && let Ok(engine) = paths.check_engine(&generation)
-        {
-            return Some((engine, lease));
-        }
+/// The engine of `generation` under `zlo_home`, read, checked and leased
+/// for the backend that will run it. `None` when it is missing, unsafe or
+/// unreadable (an older package without a manifest included), or a sweep is
+/// deleting it right now.
+pub(crate) fn open_generation(
+    zlo_home: &Path,
+    generation: &str,
+    platform: EnginePlatform,
+) -> Option<Engine> {
+    if !valid_generation(generation) {
+        return None;
     }
-    None
+    let paths = Paths::new(zlo_home);
+    // A sweep renames a generation away while it holds the exclusive lease,
+    // so a lease taken here is on a generation still in place; checked
+    // under it.
+    paths.check_package(generation, platform).ok()?; // silent-ok: refused or swept; the debug log has why
+    let lease = take_lease(&paths.engines().join(generation), false)?;
+    let mut engine = paths.check_package(generation, platform).ok()?; // silent-ok: as above
+    engine.generation = Some(generation.to_string());
+    engine.lease = Some(lease);
+    let stamped: Vec<_> = engine
+        .tools
+        .iter()
+        .cloned()
+        .map(|mut tool| {
+            tool.generation = Some(generation.to_string());
+            tool
+        })
+        .collect();
+    engine.tools = stamped.into();
+    Some(engine)
 }
 
-/// `binary` lies inside the plugin's managed folder under `zlo_home`, by
-/// what it resolves to or by where its own name sits (a link in the managed
-/// folder pointing elsewhere is launched through that folder), compared
+/// The generation `current` names under `zlo_home`, without opening it.
+pub(crate) fn current_generation(zlo_home: &Path) -> Option<String> {
+    Paths::new(zlo_home).current_generation()
+}
+
+/// [`current_generation`], or `None` when `current` could not be read for a
+/// passing reason (no file handles left, a read error): that says nothing
+/// about what is installed, so a follower keeps what it has. Missing, a
+/// link, or not a well-formed generation all read as nothing installed.
+pub(crate) fn read_current(zlo_home: &Path) -> Option<Option<String>> {
+    Paths::new(zlo_home).read_current()
+}
+
+/// `dir` lies inside the plugin's managed folder under `zlo_home`, by what
+/// it resolves to or by where its own name sits (a link in the managed
+/// folder pointing elsewhere is reached through that folder), compared
 /// canonically so no alias slips past.
-pub(crate) fn is_managed(zlo_home: &Path, binary: &Path) -> bool {
+pub(crate) fn is_managed(zlo_home: &Path, dir: &Path) -> bool {
     let plugin = canonical_lenient(&Paths::new(zlo_home).plugin());
-    let by_name = match (binary.parent(), binary.file_name()) {
+    let by_name = match (dir.parent(), dir.file_name()) {
         (Some(parent), Some(name)) => canonical_lenient(parent).join(name),
-        _ => binary.to_path_buf(),
+        _ => dir.to_path_buf(),
     };
-    canonical_lenient(binary).starts_with(&plugin) || by_name.starts_with(&plugin)
+    canonical_lenient(dir).starts_with(&plugin) || by_name.starts_with(&plugin)
 }
 
 /// `path` with its nearest existing ancestor made canonical and the rest
@@ -198,32 +184,36 @@ fn canonical_lenient(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Open (creating) `path` for locking, without following a final link.
+fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(not(unix))]
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(std::io::Error::other("lock file is a link"));
+    }
+    options.open(path)
+}
+
 /// Open `folder`'s lease and lock it, shared (a running backend) or
 /// exclusive (a sweep), without waiting. `None` when it is held the other
 /// way (or cannot be opened).
-#[cfg(unix)]
 fn take_lease(folder: &Path, exclusive: bool) -> Option<EngineLease> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(folder.join(LEASE_FILE))
-        .ok()?; // silent-ok: an unopenable lease means no hold; the caller treats it as unavailable
-    let operation = if exclusive {
-        rustix::fs::FlockOperation::NonBlockingLockExclusive
+    let file = open_lock_file(&folder.join(LEASE_FILE)).ok()?; // silent-ok: an unopenable lease means no hold; the caller treats it as unavailable
+    let locked = if exclusive {
+        file.try_lock()
     } else {
-        rustix::fs::FlockOperation::NonBlockingLockShared
+        file.try_lock_shared()
     };
-    rustix::fs::flock(&file, operation).ok()?; // silent-ok: held the other way
+    locked.ok()?; // silent-ok: held the other way
     Some(EngineLease { _file: file })
-}
-
-#[cfg(not(unix))]
-fn take_lease(_folder: &Path, _exclusive: bool) -> Option<EngineLease> {
-    None
 }
 
 /// The plugin's paths under one ZLO home.
@@ -248,38 +238,54 @@ impl Paths {
         self.plugin().join(ENGINES_DIR)
     }
 
-    fn engine(&self, generation: &str) -> PathBuf {
-        self.engines()
-            .join(generation)
-            .join(ENGINE_APP)
-            .join(ENGINE_EXE)
-    }
-
     /// The generation `current` names, if it is a well-formed one. Read only
     /// once the folders on the way are trusted, without following a link,
     /// from the opened file itself, and bounded.
     fn current_generation(&self) -> Option<String> {
-        self.check_tree().ok()?;
-        let file = open_no_follow(&self.plugin().join(CURRENT_FILE))?;
-        let meta = file.metadata().ok()?; // silent-ok: no readable `current` means nothing installed
-        if !meta.is_file() {
-            return None;
-        }
-        let mut raw = String::new();
-        file.take(257).read_to_string(&mut raw).ok()?; // silent-ok: as above
-        if raw.len() > 256 {
-            return None;
-        }
-        let generation = raw.trim();
-        valid_generation(generation).then(|| generation.to_string())
+        self.read_current().flatten()
     }
 
-    /// The generation `binary` runs from, if it is one of this home's.
-    fn generation_of(&self, binary: &Path) -> Option<String> {
-        let rest = binary.strip_prefix(self.engines()).ok()?;
-        let generation = rest.components().next()?.as_os_str().to_str()?;
-        (valid_generation(generation) && *binary == self.engine(generation))
-            .then(|| generation.to_string())
+    /// See [`read_current`].
+    fn read_current(&self) -> Option<Option<String>> {
+        // An untrusted folder on the way names nothing.
+        if self.check_tree().is_err() {
+            return Some(None);
+        }
+        let passing = |error: std::io::Error| {
+            tracing::debug!(%error, "computer-use current not read");
+        };
+        let file = match open_no_follow_io(&self.plugin().join(CURRENT_FILE)) {
+            Ok(file) => file,
+            Err(error) if names_nothing(&error) => return Some(None),
+            Err(error) => {
+                passing(error);
+                return None;
+            }
+        };
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(error) => {
+                passing(error);
+                return None;
+            }
+        };
+        if !meta.is_file() {
+            return Some(None);
+        }
+        let mut raw = String::new();
+        if let Err(error) = file.take(257).read_to_string(&mut raw) {
+            // Not UTF-8 is a malformed `current`, not a passing failure.
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                return Some(None);
+            }
+            passing(error);
+            return None;
+        }
+        if raw.len() > 256 {
+            return Some(None);
+        }
+        let generation = raw.trim();
+        Some(valid_generation(generation).then(|| generation.to_string()))
     }
 
     /// The plugin folders from `plugins` down to `engines` are real folders
@@ -299,23 +305,36 @@ impl Paths {
         safe_dir(&self.home)
     }
 
-    /// Every folder from the ZLO home down to the engine's `MacOS` folder is
-    /// a real folder of this user that nobody else can write, and the engine
-    /// is a non-empty executable regular file of this user (never a link):
-    /// nobody but this user can swap anything on the way to it.
-    fn check_engine(&self, generation: &str) -> Result<PathBuf, &'static str> {
+    /// The package of `generation`, read and checked: every folder from the
+    /// ZLO home down to its executable is a real folder of this user that
+    /// nobody else can write, and the executable is a non-empty executable
+    /// regular file of this user. Nobody but this user can swap anything on
+    /// the way to it.
+    fn check_package(
+        &self,
+        generation: &str,
+        platform: EnginePlatform,
+    ) -> Result<Engine, &'static str> {
         self.check_tree()?;
-        let app = self.engines().join(generation).join(ENGINE_APP);
-        for dir in [
-            self.engines().join(generation),
-            app.clone(),
-            app.join("Contents"),
-            app.join("Contents/MacOS"),
-        ] {
+        let root = self.engines().join(generation);
+        safe_dir(&root)?;
+        let engine = Engine::load(&root, None, platform).map_err(|error| {
+            tracing::debug!(%error, "computer-use installed engine refused");
+            say::BAD_PACKAGE
+        })?;
+        let root = std::fs::canonicalize(&root)
+            .map_err(|error| traced(&error, "gone", say::UNSAFE_DIR))?;
+        let exe = engine.executable();
+        let rel = exe
+            .strip_prefix(&root)
+            .map_err(|error| traced(&error, "outside", say::UNSAFE_DIR))?;
+        let mut dir = root.clone();
+        let parts: Vec<_> = rel.components().collect();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            dir.push(part);
             safe_dir(&dir)?;
         }
-        let engine = app.join(ENGINE_EXE);
-        safe_executable(&engine)?;
+        safe_executable(exe)?;
         Ok(engine)
     }
 
@@ -338,32 +357,57 @@ impl Paths {
 
 /// Open `path` for reading without following a final link (and without
 /// blocking on a pipe).
-#[cfg(unix)]
-fn open_no_follow(path: &Path) -> Option<std::fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(flags.bits() as i32)
-        .open(path)
-        .ok() // silent-ok: missing or a link both read as "no current"
+/// Open `path` for reading without following a final link; a link is
+/// refused (see [`names_nothing`]).
+fn open_no_follow_io(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a link is never followed",
+            ));
+        }
+        std::fs::File::open(path)
+    }
 }
 
-/// The plugin installs on macOS only: elsewhere nothing is ever read.
-#[cfg(not(unix))]
-fn open_no_follow(_path: &Path) -> Option<std::fs::File> {
-    None
+/// An open refused because the file is missing or is a link: it names
+/// nothing (any other failure is a passing one).
+fn names_nothing(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let link = error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error());
+    #[cfg(not(unix))]
+    let link = error.kind() == std::io::ErrorKind::InvalidInput;
+    link || error.kind() == std::io::ErrorKind::NotFound
 }
 
-/// A generation is `<tag>-<id>`: letters, digits, `.`, `_`, `-`; never
-/// hidden, never a path.
+/// A generation is `<engine>-<release>-<id>`: letters, digits, `.`, `_`,
+/// `-`; never hidden, never a path.
 fn valid_generation(generation: &str) -> bool {
     !generation.is_empty()
-        && generation.len() <= 96
+        && generation.len() <= 128
         && !generation.starts_with('.')
         && generation
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// The engine a generation folder belongs to, by its name.
+fn generation_engine(generation: &str, engine: &EngineId) -> bool {
+    generation
+        .strip_prefix(engine.as_str())
+        .is_some_and(|rest| rest.starts_with('-'))
 }
 
 #[cfg(unix)]
@@ -394,6 +438,30 @@ fn safe_dir(dir: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A link, junction or other reparse point (Windows).
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    meta.file_type().is_symlink() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// Off Unix: a real folder, never a link or junction. Who may write it is
+/// left to the profile folder it must sit in (see [`trusted_ancestry`]),
+/// which Windows keeps private to its user by default; ACLs are not read.
+#[cfg(not(unix))]
+fn safe_dir(dir: &Path) -> Result<(), &'static str> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => Ok(()),
+        _ => Err(say::UNSAFE_DIR),
+    }
+}
+
 /// Every folder above `path` belongs to this user or root and nobody else can
 /// write it, except a sticky folder (like `/tmp`), where others cannot rename
 /// what is ours. `path` is canonical, so none of them is a link. macOS ACLs
@@ -406,7 +474,8 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt;
     let me = rustix::process::getuid().as_raw();
     for dir in path.ancestors().skip(1) {
-        let meta = std::fs::symlink_metadata(dir).map_err(|_unreadable| say::UNSAFE_DIR)?;
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
         let owner_ok = meta.uid() == me || meta.uid() == 0;
         let writable_by_others = meta.mode() & 0o022 != 0;
         let sticky = meta.mode() & 0o1000 != 0;
@@ -418,17 +487,40 @@ fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Off Unix the ZLO home must sit inside this user's profile folder
+/// (`USERPROFILE`), with no link or junction between the two: a home a
+/// shared folder could reach would let another account swap installed code.
 #[cfg(not(unix))]
-fn trusted_ancestry(_path: &Path) -> Result<(), &'static str> {
+fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
+    let profile = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .and_then(|profile| std::fs::canonicalize(profile).ok())
+        .ok_or(say::UNSAFE_DIR)?;
+    if !path.starts_with(&profile) {
+        tracing::debug!(path = %path.display(), "computer-use home is outside the profile");
+        return Err(say::UNSAFE_DIR);
+    }
+    for dir in path.ancestors().skip(1) {
+        if !dir.starts_with(&profile) {
+            break;
+        }
+        let meta = std::fs::symlink_metadata(dir)
+            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
+        if !meta.is_dir() || is_reparse_point(&meta) {
+            return Err(say::UNSAFE_DIR);
+        }
+    }
     Ok(())
 }
 
-/// `file` is a non-empty, executable regular file (not a link) of this user
-/// that nobody else can write.
+/// `file` is a non-empty, executable regular file of this user that nobody
+/// else can write. `file` is canonical (links already resolved inside the
+/// package).
 #[cfg(unix)]
 fn safe_executable(file: &Path) -> Result<(), &'static str> {
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(file).map_err(|_missing| say::NO_APP)?;
+    let meta = std::fs::symlink_metadata(file)
+        .map_err(|error| traced(&error, "missing", say::BAD_PACKAGE))?;
     let ours = meta.uid() == rustix::process::getuid().as_raw();
     let writable_by_others = meta.mode() & 0o022 != 0;
     let executable = meta.mode() & 0o100 != 0;
@@ -442,34 +534,25 @@ fn safe_executable(file: &Path) -> Result<(), &'static str> {
 #[cfg(not(unix))]
 fn safe_executable(file: &Path) -> Result<(), &'static str> {
     match std::fs::symlink_metadata(file) {
-        Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(()),
-        _ => Err(say::NO_APP),
-    }
-}
-
-#[cfg(not(unix))]
-fn safe_dir(dir: &Path) -> Result<(), &'static str> {
-    match std::fs::symlink_metadata(dir) {
-        Ok(meta) if meta.is_dir() => Ok(()),
-        _ => Err(say::UNSAFE_DIR),
+        Ok(meta) if meta.is_file() && meta.len() > 0 && !is_reparse_point(&meta) => Ok(()),
+        _ => Err(say::BAD_PACKAGE),
     }
 }
 
 /// What the background job is doing, and how the last one ended.
 #[derive(Debug, Default)]
 struct Progress {
-    busy: Option<ComputerUsePluginAction>,
+    busy: Option<(ComputerUsePluginAction, Option<EngineId>)>,
     last_error: Option<String>,
 }
 
 /// Everything a background job needs; immutable.
 struct Job {
     paths: Option<Paths>,
-    /// The generation the backend started with, if it runs the plugin's.
-    active_generation: Option<String>,
-    release: EngineRelease,
+    platform: Option<EnginePlatform>,
     downloader: Arc<dyn EngineDownloader>,
-    /// `codesign --verify` the unpacked app (off only for fake apps in tests).
+    /// `codesign --verify` a package's macOS app (off only for fake packages
+    /// in tests).
     verify_signature: bool,
 }
 
@@ -477,88 +560,60 @@ struct Job {
 pub struct HostComputerUsePlugin {
     job: Arc<Job>,
     progress: Arc<Mutex<Progress>>,
-    /// Computer use is on (an engine was wired at startup).
-    active: bool,
-    /// An engine ships inside the app bundle, or `COMPUTER_USE_BINARY` names
-    /// one, or the backend runs one that is not the plugin's.
-    built_in: bool,
-    /// `COMPUTER_USE_ENABLED=false`.
-    turned_off: bool,
-    macos: bool,
-}
-
-/// What the host says about computer use besides its paths.
-struct HostFacts {
-    /// An engine ships inside the app bundle or `COMPUTER_USE_BINARY` names
-    /// one.
-    bundled: bool,
-    /// `COMPUTER_USE_ENABLED=false`.
-    turned_off: bool,
-    release: EngineRelease,
-    /// `codesign --verify` the unpacked app (off only for fake apps in tests).
-    verify_signature: bool,
-}
-
-fn turned_off_by_env() -> bool {
-    std::env::var("COMPUTER_USE_ENABLED").is_ok_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "false" | "no" | "off"
-        )
-    })
+    host: Arc<ComputerUse>,
+    /// The engines on offer (`engines/*.json`).
+    offers: Vec<EngineDescriptor>,
 }
 
 impl HostComputerUsePlugin {
     /// For this host: `zlo_home` is the host-resolved ZLO data folder
-    /// (`None` without a boot config: nothing can be installed) and
-    /// `active_binary` the engine computer use started with.
+    /// (`None` without a boot config: nothing can be installed) and `host`
+    /// the computer-use host an installed engine is attached to.
     pub fn for_host(
         zlo_home: Option<PathBuf>,
-        active_binary: Option<PathBuf>,
+        host: Arc<ComputerUse>,
         downloader: Arc<dyn EngineDownloader>,
     ) -> Self {
-        let configured = std::env::var("COMPUTER_USE_BINARY").is_ok_and(|v| !v.trim().is_empty());
-        let host = HostFacts {
-            bundled: configured || crate::config::bundled_engine().is_some(),
-            turned_off: turned_off_by_env(),
-            release: ENGINE_RELEASE,
-            verify_signature: true,
-        };
-        Self::build(zlo_home, active_binary, downloader, host)
+        Self::build(
+            zlo_home,
+            host,
+            downloader,
+            true,
+            engine_descriptors().to_vec(),
+        )
     }
 
     fn build(
         zlo_home: Option<PathBuf>,
-        active_binary: Option<PathBuf>,
+        host: Arc<ComputerUse>,
         downloader: Arc<dyn EngineDownloader>,
-        host: HostFacts,
+        verify_signature: bool,
+        offers: Vec<EngineDescriptor>,
     ) -> Self {
-        let HostFacts {
-            bundled,
-            turned_off,
-            release,
-            verify_signature,
-        } = host;
-        let paths = zlo_home.as_deref().map(Paths::new);
-        let active_generation = match (&paths, &active_binary) {
-            (Some(paths), Some(binary)) => paths.generation_of(binary),
-            _ => None,
-        };
-        let built_in = bundled || (active_binary.is_some() && active_generation.is_none());
         Self {
             job: Arc::new(Job {
-                paths,
-                active_generation,
-                release,
+                paths: zlo_home.as_deref().map(Paths::new),
+                platform: host.platform(),
                 downloader,
                 verify_signature,
             }),
             progress: Arc::new(Mutex::new(Progress::default())),
-            active: active_binary.is_some(),
-            built_in,
-            turned_off,
-            macos: cfg!(target_os = "macos"),
+            host,
+            offers,
         }
+    }
+
+    fn offer(&self, engine: &EngineId) -> Option<&EngineDescriptor> {
+        self.offers
+            .iter()
+            .find(|descriptor| descriptor.engine == *engine)
+    }
+
+    fn default_offer(&self) -> Option<&EngineDescriptor> {
+        EngineId::new(DEFAULT_ENGINE)
+            .ok()
+            .and_then(|id| self.offer(&id))
+            .or_else(|| self.offers.first())
     }
 
     fn progress(&self) -> std::sync::MutexGuard<'_, Progress> {
@@ -570,55 +625,94 @@ impl HostComputerUsePlugin {
         // job not busy here has finished with the disk read below.
         let (busy, last_error) = {
             let progress = self.progress();
-            (progress.busy, progress.last_error.clone())
+            (progress.busy.clone(), progress.last_error.clone())
         };
-        let desired = self.job.paths.as_ref().and_then(|paths| {
-            let generation = paths.current_generation()?;
-            paths.check_engine(&generation).ok().map(|_| generation)
-        });
-        let (state, restart_needed) = if !self.macos {
-            (ComputerUsePluginState::Unsupported, false)
-        } else if self.built_in {
-            (ComputerUsePluginState::BuiltIn, false)
+        // Another backend sharing this home may have switched engines.
+        self.host.refresh_from_disk();
+        let platform = self.job.platform;
+        let current = self.job.paths.as_ref().and_then(Paths::current_generation);
+        let attached = self.host.attached();
+        let state = if platform.is_none() {
+            ComputerUsePluginState::Unsupported
+        } else if self.host.built_in() {
+            ComputerUsePluginState::BuiltIn
+        } else if attached.is_some() {
+            ComputerUsePluginState::Installed
         } else {
-            let state = if desired.is_some() {
-                ComputerUsePluginState::Installed
-            } else {
-                ComputerUsePluginState::NotInstalled
-            };
-            // The engine the backend runs is not the one it would start.
-            let owed = !self.turned_off && desired != self.job.active_generation;
-            (state, owed)
+            ComputerUsePluginState::NotInstalled
         };
+        let engines: Vec<ComputerUseEngineOffer> = self
+            .offers
+            .iter()
+            .map(|descriptor| {
+                let running = attached
+                    .as_ref()
+                    .filter(|engine| engine.id() == &descriptor.engine);
+                ComputerUseEngineOffer {
+                    engine: descriptor.engine.to_string(),
+                    name: descriptor.name.clone(),
+                    summary: descriptor.summary.clone(),
+                    release: descriptor.release.clone(),
+                    source: descriptor.source.clone(),
+                    available: descriptor.asset(platform).is_some(),
+                    installed: running.is_some()
+                        || current.as_deref().is_some_and(|generation| {
+                            generation_engine(generation, &descriptor.engine)
+                        }),
+                    version: running.map(|engine| engine.version().to_string()),
+                    update_available: running.is_some_and(|engine| {
+                        engine.generation.as_deref().is_some_and(|generation| {
+                            !generation_is_release(generation, descriptor)
+                        })
+                    }),
+                }
+            })
+            .collect();
+        let shown = attached
+            .as_ref()
+            .and_then(|engine| self.offer(engine.id()))
+            .or_else(|| self.default_offer());
         ComputerUsePluginStatus {
             state,
-            active: self.active,
-            restart_needed,
-            turned_off: self.turned_off,
-            busy,
+            active: attached.is_some(),
+            restart_needed: false,
+            turned_off: self.host.turned_off(),
+            busy: busy.as_ref().map(|(action, _)| *action),
+            busy_engine: busy.and_then(|(_, engine)| engine.map(|engine| engine.to_string())),
             last_error,
-            release: self.job.release.tag.to_string(),
-            source: self.job.release.source.to_string(),
+            release: shown.map(|d| d.release.clone()).unwrap_or_default(),
+            source: shown.map(|d| d.source.clone()).unwrap_or_default(),
+            engine: attached.as_ref().map(|engine| engine.id().to_string()),
+            engine_name: attached.as_ref().map(|engine| engine.name().to_string()),
+            engines,
         }
     }
 
     /// Start `action` in the background unless one is running.
-    fn start(&self, action: ComputerUsePluginAction) -> ComputerUsePluginStatus {
+    fn start(
+        &self,
+        action: ComputerUsePluginAction,
+        engine: Option<EngineDescriptor>,
+    ) -> ComputerUsePluginStatus {
         {
             let mut progress = self.progress();
             if progress.busy.is_some() {
                 drop(progress);
                 return self.compute_status();
             }
-            progress.busy = Some(action);
+            progress.busy = Some((action, engine.as_ref().map(|d| d.engine.clone())));
             progress.last_error = None;
         }
         let job = Arc::clone(&self.job);
         let progress = Arc::clone(&self.progress);
+        let host = Arc::clone(&self.host);
         tokio::spawn(async move {
-            let result = match action {
-                ComputerUsePluginAction::Install => Job::install(job).await,
-                ComputerUsePluginAction::Remove => Job::blocking(job, Job::remove).await,
+            let result = match (action, engine) {
+                (ComputerUsePluginAction::Install, Some(descriptor)) => {
+                    Job::install(job, &host, Arc::new(descriptor)).await
+                }
+                (ComputerUsePluginAction::Install, None) => Err(say::UNKNOWN),
+                (ComputerUsePluginAction::Remove, _) => Job::remove(job, &host).await,
             };
             let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
             progress.busy = None;
@@ -628,38 +722,30 @@ impl HostComputerUsePlugin {
     }
 }
 
+/// `generation` came from `descriptor`'s current release.
+fn generation_is_release(generation: &str, descriptor: &EngineDescriptor) -> bool {
+    generation
+        .strip_prefix(descriptor.engine.as_str())
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_prefix(descriptor.release.as_str()))
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// The home lock, held for the life of the value.
 struct HomeLock {
     _file: std::fs::File,
 }
 
-#[cfg(unix)]
 fn lock_home(plugin_dir: &Path) -> Result<HomeLock, &'static str> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let path = plugin_dir.join(LOCK_FILE);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&path)
-        .map_err(|error| {
-            tracing::debug!(%error, "computer-use plugin lock not opened");
-            say::STORAGE
-        })?;
-    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
-        |error| {
-            tracing::debug!(%error, "computer-use plugin lock held elsewhere");
-            say::LOCKED
-        },
-    )?;
+    let file = open_lock_file(&plugin_dir.join(LOCK_FILE)).map_err(|error| {
+        tracing::debug!(%error, "computer-use plugin lock not opened");
+        say::STORAGE
+    })?;
+    file.try_lock().map_err(|error| {
+        tracing::debug!(%error, "computer-use plugin lock held elsewhere");
+        say::LOCKED
+    })?;
     Ok(HomeLock { _file: file })
-}
-
-#[cfg(not(unix))]
-fn lock_home(_plugin_dir: &Path) -> Result<HomeLock, &'static str> {
-    Err(say::UNSUPPORTED)
 }
 
 impl Job {
@@ -667,45 +753,80 @@ impl Job {
         self.paths.as_ref().ok_or(say::NO_HOME)
     }
 
+    fn platform(&self) -> Result<EnginePlatform, &'static str> {
+        self.platform.ok_or(say::UNSUPPORTED)
+    }
+
     /// Run `work` on a blocking thread. Once started it runs to its end, so a
     /// lock it takes is held until every disk change is done, even when the
     /// task awaiting it is dropped.
-    async fn blocking(
+    async fn blocking<T: Send + 'static>(
         job: Arc<Self>,
-        work: fn(&Self) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+        work: impl FnOnce(&Self) -> Result<T, &'static str> + Send + 'static,
+    ) -> Result<T, &'static str> {
         tokio::task::spawn_blocking(move || work(&job))
             .await
-            .map_err(|_join| say::STORAGE)?
+            .map_err(|error| traced(&error, "join", say::STORAGE))?
     }
 
     /// Download and check (async, nothing on disk), then unpack, verify and
-    /// commit in one blocking job under the home lock.
-    async fn install(job: Arc<Self>) -> Result<(), &'static str> {
+    /// commit in one blocking job under the home lock, then attach.
+    async fn install(
+        job: Arc<Self>,
+        host: &ComputerUse,
+        descriptor: Arc<EngineDescriptor>,
+    ) -> Result<(), &'static str> {
+        let platform = job.platform()?;
+        let asset = descriptor.asset(Some(platform)).ok_or(say::NOT_HERE)?;
         // Fail fast, before downloading: an unsafe folder or another backend
         // at work. The real lock is taken again for the disk changes below.
         Self::blocking(Arc::clone(&job), Self::precheck).await?;
         let bytes = job
             .downloader
-            .download(
-                job.release.url,
-                job.release.hosts,
-                MAX_ENGINE_DOWNLOAD_BYTES,
-            )
+            .download(&asset.url, &descriptor.hosts, MAX_ENGINE_DOWNLOAD_BYTES)
             .await
             .map_err(|error| {
                 tracing::debug!(%error, "computer-use engine download failed");
-                "Could not download the engine. Check the internet connection and try again."
+                say::DOWNLOAD
             })?;
         if bytes.len() as u64 > MAX_ENGINE_DOWNLOAD_BYTES {
             return Err(say::TOO_BIG);
         }
-        if hex::encode(Sha256::digest(&bytes)) != job.release.sha256 {
+        if hex::encode(Sha256::digest(&bytes)) != asset.sha256 {
             return Err(say::CHECKSUM);
         }
-        tokio::task::spawn_blocking(move || job.install_unpacked(&bytes))
-            .await
-            .map_err(|_join| say::STORAGE)?
+        let generation = Self::blocking(Arc::clone(&job), move |job| {
+            job.install_unpacked(&descriptor, platform, &bytes)
+        })
+        .await?;
+        // Publish it the one way every engine change is published: follow
+        // `current` (which now names it). Its lease is taken there, and the
+        // sessions of the engine it replaces are retired.
+        host.refresh_from_disk();
+        let attached = host.attached().and_then(|engine| engine.generation.clone());
+        if attached.as_deref() != Some(generation.as_str()) {
+            let current = job.paths().ok().and_then(Paths::current_generation);
+            // Current here but would not load; or, committed, then removed or
+            // replaced by another backend.
+            return Err(match current {
+                Some(current) if current == generation => say::BAD_PACKAGE,
+                Some(_) => say::SUPERSEDED,
+                None => say::REMOVED_ELSEWHERE,
+            });
+        }
+        // The engine replaced is no longer held here (unless a session still
+        // runs it): reclaim its folder now rather than on the next install.
+        let swept = Self::blocking(job, |job| {
+            let paths = job.paths()?;
+            let _lock = lock_home(&paths.plugin())?;
+            sweep(paths);
+            Ok(())
+        })
+        .await;
+        if let Err(error) = swept {
+            tracing::debug!(error, "computer-use sweep after install skipped");
+        }
+        Ok(())
     }
 
     fn precheck(&self) -> Result<(), &'static str> {
@@ -714,12 +835,23 @@ impl Job {
         lock_home(&paths.plugin()).map(drop)
     }
 
-    fn install_unpacked(&self, bytes: &[u8]) -> Result<(), &'static str> {
+    /// The new generation's name, once `current` names it.
+    fn install_unpacked(
+        &self,
+        descriptor: &EngineDescriptor,
+        platform: EnginePlatform,
+        bytes: &[u8],
+    ) -> Result<String, &'static str> {
         let paths = self.paths()?;
         paths.ensure_tree()?;
         let _lock = lock_home(&paths.plugin())?;
-        sweep(paths, &[self.active_generation.as_deref()]);
-        let generation = format!("{}-{}", self.release.tag, uuid::Uuid::new_v4().simple());
+        sweep(paths);
+        let generation = format!(
+            "{}-{}-{}",
+            descriptor.engine,
+            descriptor.release,
+            uuid::Uuid::new_v4().simple()
+        );
         let staging = paths
             .engines()
             .join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4().simple()));
@@ -727,47 +859,105 @@ impl Job {
             tracing::debug!(%error, "computer-use staging folder not created");
             say::STORAGE
         })?;
-        let result =
-            unpack(bytes, &staging).and_then(|()| self.commit(paths, &staging, &generation));
+        let result = unpack(bytes, &staging)
+            .and_then(|()| self.verify(&staging, &descriptor.engine, platform))
+            .and_then(|()| commit(paths, &staging, &generation, platform));
         if result.is_err()
             && let Err(error) = std::fs::remove_dir_all(&staging)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             tracing::debug!(%error, "computer-use staging folder left behind");
         }
-        result
+        result.map(|()| generation)
     }
 
-    /// Verify the staged app, move it in as `generation`, switch `current`
-    /// to it, and drop generations nothing uses any more.
-    fn commit(&self, paths: &Paths, staging: &Path, generation: &str) -> Result<(), &'static str> {
-        if self.verify_signature {
-            verify_signature(&staging.join(ENGINE_APP))?;
-        }
-        let folder = paths.engines().join(generation);
-        std::fs::rename(staging, &folder).map_err(|error| {
-            tracing::debug!(%error, "computer-use engine not moved into place");
-            say::STORAGE
+    /// The staged package is the engine asked for, built for this platform,
+    /// and (on macOS) its app's signature checks out.
+    fn verify(
+        &self,
+        staging: &Path,
+        engine: &EngineId,
+        platform: EnginePlatform,
+    ) -> Result<(), &'static str> {
+        let staged = Engine::load(staging, Some(engine), platform).map_err(|error| {
+            tracing::debug!(%error, "computer-use downloaded package refused");
+            say::BAD_PACKAGE
         })?;
-        paths.check_engine(generation)?;
-        write_current(paths, Some(generation))?;
-        let keep = [Some(generation), self.active_generation.as_deref()];
-        sweep(paths, &keep);
+        safe_executable(staged.executable())
+            .map_err(|error| traced(&error, "refused", say::BAD_PACKAGE))?;
+        if self.verify_signature
+            && platform.is_macos()
+            && let Some(app) = &staged.macos_app
+        {
+            verify_signature(app)?;
+        }
         Ok(())
     }
 
-    fn remove(&self) -> Result<(), &'static str> {
-        let paths = self.paths()?;
-        if std::fs::symlink_metadata(paths.plugin()).is_err() {
-            return Ok(());
+    async fn remove(job: Arc<Self>, host: &ComputerUse) -> Result<(), &'static str> {
+        // `current` goes first, so nothing (another call following `current`,
+        // another backend) can attach the engine again; following it then
+        // detaches the engine here and retires its sessions, so this
+        // backend's lease goes and the sweep reclaims the folder now rather
+        // than on the next install.
+        let cleared = Self::blocking(Arc::clone(&job), |job| {
+            let paths = job.paths()?;
+            if std::fs::symlink_metadata(paths.plugin()).is_err() {
+                return Ok(false);
+            }
+            paths.check_tree()?;
+            let _lock = lock_home(&paths.plugin())?;
+            write_current(paths, None)?;
+            Ok(true)
+        })
+        .await?;
+        host.refresh_from_disk();
+        if cleared {
+            // Done already: reclaiming the folder now is a bonus (another
+            // backend may hold the lock; the next install or removal sweeps).
+            let swept = Self::blocking(job, |job| {
+                let paths = job.paths()?;
+                let _lock = lock_home(&paths.plugin())?;
+                // An engine another backend runs stays until it lets go.
+                sweep(paths);
+                Ok(())
+            })
+            .await;
+            if let Err(error) = swept {
+                tracing::debug!(error, "computer-use sweep after removal skipped");
+            }
         }
-        paths.check_tree()?;
-        let _lock = lock_home(&paths.plugin())?;
-        write_current(paths, None)?;
-        // An engine this (or any) backend runs stays until it restarts.
-        sweep(paths, &[self.active_generation.as_deref()]);
         Ok(())
     }
+}
+
+/// Move the verified staging folder in as `generation`, check it again in
+/// place, switch `current` to it, and drop generations nothing uses.
+fn commit(
+    paths: &Paths,
+    staging: &Path,
+    generation: &str,
+    platform: EnginePlatform,
+) -> Result<(), &'static str> {
+    let folder = paths.engines().join(generation);
+    std::fs::rename(staging, &folder).map_err(|error| {
+        tracing::debug!(%error, "computer-use engine not moved into place");
+        say::STORAGE
+    })?;
+    // The generation must be one a backend can lease before `current` names
+    // it, or every backend would be left without an engine.
+    let placed = paths
+        .check_package(generation, platform)
+        .and_then(|_engine| take_lease(&folder, false).ok_or(say::BAD_PACKAGE))
+        .and_then(|_lease| write_current(paths, Some(generation)));
+    if let Err(error) = placed {
+        if let Err(cleanup) = std::fs::remove_dir_all(&folder) {
+            tracing::debug!(%cleanup, "computer-use refused generation left behind");
+        }
+        return Err(error);
+    }
+    sweep(paths);
+    Ok(())
 }
 
 /// Point `current` at `generation` (or nowhere), atomically.
@@ -796,10 +986,9 @@ fn write_current(paths: &Paths, generation: Option<&str>) -> Result<(), &'static
     }
 }
 
-/// Remove staging folders and every generation not in `keep` and not named
-/// by `current` that no backend holds a lease on. Runs only under the home
-/// lock.
-fn sweep(paths: &Paths, keep: &[Option<&str>]) {
+/// Remove staging folders and every generation not named by `current` that
+/// no backend holds a lease on. Runs only under the home lock.
+fn sweep(paths: &Paths) {
     let current = paths.current_generation();
     let Ok(entries) = std::fs::read_dir(paths.engines()) else {
         return; // silent-ok: nothing to sweep yet
@@ -808,7 +997,7 @@ fn sweep(paths: &Paths, keep: &[Option<&str>]) {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let stale_staging = name.starts_with(STAGING_PREFIX) || name.starts_with(TRASH_PREFIX);
-        let kept = keep.contains(&Some(name)) || current.as_deref() == Some(name);
+        let kept = current.as_deref() == Some(name);
         if !(stale_staging || (valid_generation(name) && !kept)) {
             continue;
         }
@@ -838,72 +1027,135 @@ fn sweep(paths: &Paths, keep: &[Option<&str>]) {
     }
 }
 
-/// Unpack the release zip into `dest`: exactly one top-level `.app`, renamed
-/// to [`ENGINE_APP`]. Every entry's name must stay inside the folder; links
-/// and special files are refused; size and count are bounded. macOS
-/// metadata (`__MACOSX/`) is skipped.
+/// What one zip entry becomes.
+enum EntryKind {
+    Dir,
+    File,
+    Link(PathBuf),
+}
+
+/// `path` folded for comparison the way a case-insensitive filesystem
+/// (macOS, Windows) compares names.
+fn folded(path: &Path) -> String {
+    path.to_string_lossy().to_lowercase()
+}
+
+/// The public answer for a failed step, with its cause kept in the debug
+/// log (the answer never carries paths or OS errors).
+fn traced(error: &dyn std::fmt::Display, step: &str, answer: &'static str) -> &'static str {
+    tracing::debug!(%error, step, "computer-use plugin step failed");
+    answer
+}
+
+/// Unpack the package zip into `dest`, in passes:
+///
+/// 1. read every entry's name and kind: each must stay inside the folder
+///    (no `..`, no absolute path), be unique even case-insensitively, not be
+///    or sit under the reserved `.lease`, and not be a device or pipe; a
+///    link must be relative and stay inside lexically. No entry may sit
+///    under a link (also case-insensitively), so nothing is ever written
+///    through one;
+/// 2. folders and files are written (no link exists yet);
+/// 3. links are made;
+/// 4. every link is resolved for real and must land inside the folder, so a
+///    chain of links cannot climb out either.
+///
+/// Size and count are bounded; macOS metadata (`__MACOSX/`) is skipped. The
+/// manifest must be at the root.
 fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     let bad = |what: &str| {
         tracing::debug!(what, "computer-use release archive refused");
         say::BAD_ARCHIVE
     };
-    let mut archive =
-        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_zip| bad("not a zip"))?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|error| traced(&error, "zip", bad("not a zip")))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many entries"));
     }
-    let mut top: Option<std::ffi::OsString> = None;
-    let mut written: u64 = 0;
-    let mut targets = std::collections::HashSet::new();
+    // Pass 1: names and kinds.
+    let mut entries: Vec<(usize, PathBuf, EntryKind)> = Vec::new();
+    let mut names = std::collections::HashSet::new();
+    let mut links = std::collections::HashSet::new();
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
-            .map_err(|_zip| bad("unreadable entry"))?;
+            .map_err(|error| traced(&error, "zip", bad("unreadable entry")))?;
         let Some(name) = entry.enclosed_name() else {
             return Err(bad("entry escapes the folder"));
         };
-        let mut parts = name.components();
-        let Some(std::path::Component::Normal(first)) = parts.next() else {
+        let Some(Component::Normal(first)) = name.components().next() else {
             return Err(bad("entry has no name"));
         };
         if first == "__MACOSX" {
             continue;
         }
-        if !first.to_string_lossy().ends_with(".app") {
-            return Err(bad("entry outside the app"));
+        if first.to_string_lossy().eq_ignore_ascii_case(LEASE_FILE) {
+            return Err(bad("reserved name"));
         }
-        match &top {
-            None => top = Some(first.to_os_string()),
-            Some(app) if app == first => {}
-            Some(_) => return Err(bad("more than one app")),
-        }
-        let rest: PathBuf = parts.collect();
-        let target = dest.join(ENGINE_APP).join(&rest);
-        if entry.is_symlink() {
-            return Err(bad("link"));
-        }
-        if !plain_kind(entry.unix_mode()) {
-            return Err(bad("special file"));
-        }
-        if !targets.insert(rest.clone()) {
+        if !names.insert(folded(&name)) {
             return Err(bad("duplicate entry"));
         }
-        if entry.is_dir() {
-            std::fs::create_dir_all(&target).map_err(|_io| say::STORAGE)?;
-            continue;
+        let kind = if entry.is_symlink() {
+            let mut raw = Vec::new();
+            (&mut entry)
+                .take(MAX_LINK_TARGET_BYTES + 1)
+                .read_to_end(&mut raw)
+                .map_err(|error| traced(&error, "io", bad("unreadable link")))?;
+            let target = PathBuf::from(
+                String::from_utf8(raw)
+                    .map_err(|error| traced(&error, "utf8", bad("link not text")))?,
+            );
+            if !link_stays_inside(&name, &target) {
+                return Err(bad("link leaves the folder"));
+            }
+            links.insert(folded(&name));
+            EntryKind::Link(target)
+        } else if !plain_kind(entry.unix_mode()) {
+            return Err(bad("special file"));
+        } else if entry.is_dir() {
+            EntryKind::Dir
+        } else {
+            EntryKind::File
+        };
+        entries.push((index, name, kind));
+    }
+    for (_, name, _) in &entries {
+        if name
+            .ancestors()
+            .skip(1)
+            .any(|ancestor| links.contains(&folded(ancestor)))
+        {
+            return Err(bad("entry under a link"));
         }
+    }
+    // Pass 2: folders and files.
+    let mut written: u64 = 0;
+    for (index, name, kind) in &entries {
+        let target = dest.join(name);
+        match kind {
+            EntryKind::Link(_) => continue,
+            EntryKind::Dir => {
+                std::fs::create_dir_all(&target)
+                    .map_err(|error| traced(&error, "io", say::STORAGE))?;
+                continue;
+            }
+            EntryKind::File => {}
+        }
+        let mut entry = archive
+            .by_index(*index)
+            .map_err(|error| traced(&error, "zip", bad("unreadable entry")))?;
         written = written.saturating_add(entry.size());
         if written > MAX_UNPACKED_BYTES {
             return Err(bad("too large"));
         }
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|_io| say::STORAGE)?;
+            std::fs::create_dir_all(parent).map_err(|error| traced(&error, "io", say::STORAGE))?;
         }
         let mut data = Vec::new();
         (&mut entry)
             .take(MAX_UNPACKED_BYTES + 1)
             .read_to_end(&mut data)
-            .map_err(|_io| bad("unreadable data"))?;
+            .map_err(|error| traced(&error, "io", bad("unreadable data")))?;
         if data.len() as u64 != entry.size() {
             return Err(bad("size mismatch"));
         }
@@ -913,15 +1165,91 @@ fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
             say::STORAGE
         })?;
     }
-    let engine = dest.join(ENGINE_APP).join(ENGINE_EXE);
-    if top.is_none() || safe_executable(&engine).is_err() {
-        return Err(say::NO_APP);
+    // Pass 3: links. Every link's parent folders are made while no link
+    // exists yet, and each link is made only when every folder on the way
+    // to it is a real folder: a name an earlier link aliases (another case,
+    // another Unicode spelling of it) cannot carry a link out.
+    for (_, name, kind) in &entries {
+        if matches!(kind, EntryKind::Link(_))
+            && let Some(parent) = dest.join(name).parent()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| traced(&error, "io", say::STORAGE))?;
+        }
+    }
+    for (_, name, kind) in &entries {
+        let EntryKind::Link(target) = kind else {
+            continue;
+        };
+        let mut folder = dest.to_path_buf();
+        let parents: Vec<_> = name.components().collect();
+        for part in parents.iter().take(parents.len().saturating_sub(1)) {
+            folder.push(part);
+            let real = std::fs::symlink_metadata(&folder)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
+            if !real {
+                return Err(bad("link under a link"));
+            }
+        }
+        let link = dest.join(name);
+        make_link(target, &link).map_err(|error| {
+            tracing::debug!(%error, "computer-use package link not made");
+            bad("link")
+        })?;
+    }
+    // Pass 4: every link resolves inside the folder (a dangling one fails).
+    let root = std::fs::canonicalize(dest).map_err(|error| traced(&error, "io", say::STORAGE))?;
+    for (_, name, kind) in &entries {
+        if matches!(kind, EntryKind::Link(_)) {
+            let resolved = std::fs::canonicalize(dest.join(name))
+                .map_err(|error| traced(&error, "io", bad("dangling link")))?;
+            if !resolved.starts_with(&root) {
+                return Err(bad("link resolves outside the folder"));
+            }
+        }
+    }
+    let manifest = std::fs::symlink_metadata(dest.join(MANIFEST_FILE));
+    if !manifest.is_ok_and(|meta| meta.is_file()) {
+        return Err(bad("no manifest at the root"));
     }
     Ok(())
 }
 
+/// A link at `name` (relative to the package root) pointing at `target`
+/// stays inside the package: `target` is relative, and walking it from the
+/// link's folder never climbs above the root.
+fn link_stays_inside(name: &Path, target: &Path) -> bool {
+    let mut depth: usize = name.components().count().saturating_sub(1);
+    let mut any = false;
+    for component in target.components() {
+        match component {
+            Component::Normal(_) => {
+                depth += 1;
+                any = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return false,
+            },
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    any
+}
+
+#[cfg(unix)]
+fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Windows packages carry no links.
+#[cfg(not(unix))]
+fn make_link(_target: &Path, _link: &Path) -> std::io::Result<()> {
+    Err(std::io::Error::other("links are not supported here"))
+}
+
 /// A zip entry's Unix type is a folder or a regular file (or not recorded):
-/// never a device, pipe, socket or link.
+/// never a device, pipe or socket. Links are handled before this.
 fn plain_kind(mode: Option<u32>) -> bool {
     const S_IFMT: u32 = 0o170_000;
     matches!(
@@ -946,7 +1274,12 @@ fn write_file(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
 
 #[cfg(not(unix))]
 fn write_file(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
-    std::fs::write(path, data)
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(data)
 }
 
 /// `codesign --verify --strict` the staged app (a fixed host tool, no
@@ -991,21 +1324,33 @@ impl ComputerUsePluginHost for HostComputerUsePlugin {
         self.compute_status()
     }
 
-    async fn install(&self) -> Result<ComputerUsePluginStatus, String> {
-        if !self.macos {
+    async fn install(&self, engine: Option<&str>) -> Result<ComputerUsePluginStatus, String> {
+        if self.job.platform.is_none() {
             return Err(say::UNSUPPORTED.to_string());
         }
-        if self.built_in {
-            return Ok(self.compute_status());
+        if self.host.built_in() {
+            return Err(say::BUILT_IN.to_string());
         }
-        Ok(self.start(ComputerUsePluginAction::Install))
+        if self.host.turned_off() {
+            return Err(say::TURNED_OFF.to_string());
+        }
+        let descriptor = match engine {
+            Some(raw) => EngineId::new(raw).ok().and_then(|id| self.offer(&id)),
+            None => self.default_offer(),
+        }
+        .cloned()
+        .ok_or_else(|| say::UNKNOWN.to_string())?;
+        if descriptor.asset(self.job.platform).is_none() {
+            return Err(say::NOT_HERE.to_string());
+        }
+        Ok(self.start(ComputerUsePluginAction::Install, Some(descriptor)))
     }
 
     async fn remove(&self) -> Result<ComputerUsePluginStatus, String> {
-        if self.built_in {
+        if self.host.built_in() {
             return Err(say::BUILT_IN.to_string());
         }
-        Ok(self.start(ComputerUsePluginAction::Remove))
+        Ok(self.start(ComputerUsePluginAction::Remove, None))
     }
 }
 

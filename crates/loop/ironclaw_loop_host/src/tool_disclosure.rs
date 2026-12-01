@@ -49,6 +49,10 @@ pub(crate) const CORE_TOOL_NAMES: &[&str] = &[
     "shell",
     // planning
     "plan_update",
+    // on-demand plugins: offered only while the thread's profile leaves an
+    // installed plugin out, and its description names those plugins. Deferred
+    // behind tool_search, the agent could not know they exist.
+    "plugins",
     // outbound delivery lane. Kept core deliberately: the loop driver host
     // renders the delivery-guidance block only while BOTH tools are on the
     // visible surface (`delivery_tools_visible`), and that surface is the
@@ -399,18 +403,14 @@ fn builtin_discovery_namespace(local_id: &str) -> DiscoveryNamespace {
     }
 }
 
-/// Capability-id prefixes whose every tool is core. Computer use is offered
-/// up front the way Codex lists it: its server instructions tell the model to
-/// call `get_app_state` before any action, which a deferred surface breaks.
-const CORE_CAPABILITY_PREFIXES: &[&str] = &["computer_use."];
-
+/// Computer use is not core: in a thread with many tools it is deferred like
+/// any other group (its own `computer_use` namespace in the catalog index),
+/// and the engine's system-prompt pointer says to search for it. A thread
+/// that never drives the desktop then pays nothing for its schemas.
 fn is_core_tool_definition(definition: &ProviderToolDefinition) -> bool {
     CORE_TOOL_NAMES
         .iter()
         .any(|core_name| definition_matches_core_name(definition, core_name))
-        || CORE_CAPABILITY_PREFIXES
-            .iter()
-            .any(|prefix| definition.capability_id.as_str().starts_with(prefix))
 }
 
 /// Encode a capability id the way the provider/gateway encodes tool names for
@@ -1045,6 +1045,8 @@ mod tests {
             TOOL_DESCRIBE_NAME,
             TOOL_CALL_NAME,
             "result_read",
+            // ironclaw_assistant's on-demand `plugins` (ironclaw.plugins).
+            "plugins",
         ];
         let mut covered_names = BTreeSet::new();
 
@@ -1316,11 +1318,17 @@ mod tests {
             names,
             vec!["alpha_tool", "computer_use_click", "read_file", "zeta_tool"]
         );
+        // Computer use is deferred like any other group, under its own
+        // namespace in the catalog index.
         assert_eq!(
             catalog
                 .entry_by_name("computer_use_click")
                 .map(|entry| entry.tier),
-            Some(ToolTier::Core)
+            Some(ToolTier::Discoverable)
+        );
+        assert_eq!(
+            discovery_namespace(&CapabilityId::new("computer_use.click").unwrap()).as_str(),
+            "computer_use"
         );
         assert_eq!(
             catalog.entry_by_name("read_file").map(|entry| entry.tier),
@@ -1752,8 +1760,11 @@ mod tests {
             .iter()
             .filter(|name| !is_bridge_name(name))
             .count();
+        // 15/12 since `plugins` (2026-11-30): it exists only on runs whose
+        // profile leaves installed plugins out, and stands in for every
+        // schema those plugins would otherwise advertise.
         assert!(
-            CORE_TOOL_NAMES.len() <= 14 && non_bridge_core <= 11,
+            CORE_TOOL_NAMES.len() <= 15 && non_bridge_core <= 12,
             "core grew to {} names ({non_bridge_core} non-bridge): {CORE_TOOL_NAMES:?}",
             CORE_TOOL_NAMES.len()
         );

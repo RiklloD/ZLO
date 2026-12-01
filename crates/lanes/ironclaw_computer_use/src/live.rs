@@ -45,6 +45,16 @@ pub(crate) fn now_ms() -> i64 {
 
 pub(crate) type Desk = (TenantId, UserId);
 
+/// Window ids from here up are no real window: one per session of an engine
+/// that does not name its windows, shown from that engine's own screenshots.
+pub(crate) const AGENT_VIEW_BASE: u32 = 0xF000_0000;
+
+/// The agent-view window of engine session `session_id`.
+pub(crate) fn agent_view_window(session_id: u64) -> u32 {
+    let low = u32::try_from(session_id % u64::from(u32::MAX - AGENT_VIEW_BASE)).unwrap_or(0); // silent-ok: the remainder is below 0x0FFF_FFFF
+    AGENT_VIEW_BASE + low
+}
+
 pub(crate) fn desk(key: &ComputerUseSession) -> Desk {
     (key.tenant_id.clone(), key.user_id.clone())
 }
@@ -90,6 +100,11 @@ struct Failure {
 
 #[derive(Debug, Clone)]
 struct ViewSession {
+    /// The engine session writing this entry (a rising number): an older
+    /// session's late write is ignored, a newer session starts it afresh.
+    owner: u64,
+    /// The owner session ended: nothing it writes later lands here.
+    closed: bool,
     apps: Vec<AppWindow>,
     inflight: u32,
     label: String,
@@ -107,9 +122,32 @@ struct ViewSession {
     target: Option<(i64, u32, String)>,
 }
 
+/// The view entry of `key` that session `owner` may write: made if missing,
+/// started afresh for a newer session (nothing of the old engine's windows
+/// carries over), `None` for an older session's late write (an aborted call
+/// of an engine that was replaced or removed).
+fn owned<'a>(
+    sessions: &'a mut HashMap<ComputerUseSession, ViewSession>,
+    key: &ComputerUseSession,
+    owner: u64,
+) -> Option<&'a mut ViewSession> {
+    let entry = sessions
+        .entry(key.clone())
+        .or_insert_with(|| ViewSession::new(owner));
+    if entry.owner > owner || (entry.owner == owner && entry.closed) {
+        return None;
+    }
+    if entry.owner < owner {
+        *entry = ViewSession::new(owner);
+    }
+    Some(entry)
+}
+
 impl ViewSession {
-    fn new() -> Self {
+    fn new(owner: u64) -> Self {
         Self {
+            owner,
+            closed: false,
             apps: Vec::new(),
             inflight: 0,
             label: String::new(),
@@ -125,6 +163,19 @@ impl ViewSession {
             last_failure: None,
             target: None,
         }
+    }
+
+    /// The closed entry of a session that ended before it showed anything.
+    fn placeholder(owner: u64) -> Self {
+        let mut session = Self::new(owner);
+        session.closed = true;
+        session.ended_at = Some((now_ms(), Instant::now()));
+        session
+    }
+
+    /// Nothing to show: it ended before it did anything.
+    fn blank(&self) -> bool {
+        self.closed && self.apps.is_empty() && self.action.is_empty()
     }
 
     fn touch(&mut self) {
@@ -214,15 +265,23 @@ pub(crate) struct WindowTarget<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct WatchedWindow {
     pub session: ComputerUseSession,
+    /// The engine session that used the window: a later session of the
+    /// thread on the same window is another stream.
+    pub owner: u64,
     pub pid: i64,
     pub window_id: u32,
 }
+
+/// A screenshot's bytes, the session (owner) that took it, and when.
+type Snapshot = (Arc<Vec<u8>>, u64, Instant);
 
 #[derive(Default)]
 struct State {
     sessions: HashMap<ComputerUseSession, ViewSession>,
     geometry: HashMap<(i64, u32), Geometry>,
-    snapshots: HashMap<u32, (Arc<Vec<u8>>, Instant)>,
+    /// The agent's latest screenshot of a window, per session that took it
+    /// (never shown to another session's viewer).
+    snapshots: HashMap<(ComputerUseSession, u32), Snapshot>,
     health: HashMap<u32, Health>,
     viewers: HashMap<String, Instant>,
     leases: HashMap<Desk, Lease>,
@@ -257,25 +316,31 @@ impl Live {
 
     // ── window geometry ──
 
-    pub(crate) fn set_target(&self, key: &ComputerUseSession, target: WindowTarget<'_>) {
+    pub(crate) fn set_target(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        target: WindowTarget<'_>,
+    ) {
         let mut state = self.state();
-        let geometry = state
-            .geometry
-            .entry((target.pid, target.window_id))
-            .or_default();
-        if target.size.is_some() {
-            geometry.size = target.size;
-        }
-        if target.bounds.is_some_and(|(_, _, w, h)| w > 0.0 && h > 0.0) {
-            geometry.bounds = target.bounds;
-        }
-        if !target.title.is_empty() {
-            geometry.title = target.title.to_string();
-        }
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        // A retired session's late write changes nothing, not even the
+        // window's geometry.
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
+        let window = geometry.entry((target.pid, target.window_id)).or_default();
+        if target.size.is_some() {
+            window.size = target.size;
+        }
+        if target.bounds.is_some_and(|(_, _, w, h)| w > 0.0 && h > 0.0) {
+            window.bounds = target.bounds;
+        }
+        if !target.title.is_empty() {
+            window.title = target.title.to_string();
+        }
         session.target = Some((target.pid, target.window_id, target.app.to_string()));
         session.touch_app(geometry, target.pid, target.window_id, target.app);
     }
@@ -287,21 +352,47 @@ impl Live {
             .and_then(|geometry| geometry.bounds)
     }
 
-    /// The screenshot from the agent's latest state of this window: the
-    /// viewer's fallback picture.
-    pub(crate) fn remember_snapshot(&self, window_id: u32, png: Vec<u8>) {
-        if self.enabled && !png.is_empty() {
-            self.state()
-                .snapshots
-                .insert(window_id, (Arc::new(png), Instant::now()));
+    /// The screenshot (PNG or JPEG) from the agent's latest state of this
+    /// window: the viewer's fallback picture. Kept only while session
+    /// `owner` still writes `key`'s entry (a retired session's late result
+    /// lands nowhere).
+    pub(crate) fn remember_snapshot(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        window_id: u32,
+        picture: Vec<u8>,
+    ) {
+        if !self.enabled || picture.is_empty() {
+            return;
+        }
+        let mut state = self.state();
+        let current = state
+            .sessions
+            .get(key)
+            .is_some_and(|session| session.owner == owner && !session.closed);
+        if current {
+            state.snapshots.insert(
+                (key.clone(), window_id),
+                (Arc::new(picture), owner, Instant::now()),
+            );
         }
     }
 
-    pub(crate) fn snapshot_png(&self, window_id: u32) -> Option<Arc<Vec<u8>>> {
-        self.state()
+    pub(crate) fn snapshot_picture(
+        &self,
+        key: &ComputerUseSession,
+        window_id: u32,
+    ) -> Option<Arc<Vec<u8>>> {
+        // Only the current session's own picture: one an earlier session of
+        // the thread took of the same window is never shown for it.
+        let state = self.state();
+        let owner = state.sessions.get(key)?.owner;
+        state
             .snapshots
-            .get(&window_id)
-            .map(|(png, _)| Arc::clone(png))
+            .get(&(key.clone(), window_id))
+            .filter(|(_, taken_by, _)| *taken_by == owner)
+            .map(|(picture, _, _)| Arc::clone(picture))
     }
 
     pub(crate) fn health(&self, window_id: u32) -> Health {
@@ -318,7 +409,13 @@ impl Live {
 
     // ── activity and pointer ──
 
-    pub(crate) fn activity_start(&self, key: &ComputerUseSession, action: &str, label: &str) {
+    pub(crate) fn activity_start(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        action: &str,
+        label: &str,
+    ) {
         if !self.enabled {
             return;
         }
@@ -326,7 +423,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         session.inflight += 1;
         session.label = label.to_string();
         session.action = action.to_string();
@@ -348,14 +447,14 @@ impl Live {
         }
     }
 
+    /// `(status, ok, code)`: how the call ended, for the viewer.
     pub(crate) fn activity_end(
         &self,
         key: &ComputerUseSession,
+        owner: u64,
         action: &str,
         label: &str,
-        status: &'static str,
-        ok: bool,
-        code: Option<&str>,
+        (status, ok, code): (&'static str, bool, Option<&str>),
     ) {
         if !self.enabled {
             return;
@@ -364,7 +463,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         session.inflight = session.inflight.saturating_sub(1);
         session.label = label.to_string();
         session.action = action.to_string();
@@ -387,15 +488,14 @@ impl Live {
     }
 
     /// Where input is about to land, as fractions of the window (0..1,
-    /// origin top-left).
+    /// origin top-left), in window `(pid, window_id)`.
     pub(crate) fn pointer(
         &self,
         key: &ComputerUseSession,
+        owner: u64,
         kind: &'static str,
-        at: (f64, f64),
-        to: Option<(f64, f64)>,
-        pid: i64,
-        window_id: u32,
+        (at, to): ((f64, f64), Option<(f64, f64)>),
+        (pid, window_id): (i64, u32),
     ) {
         if !self.enabled {
             return;
@@ -404,7 +504,9 @@ impl Live {
         let State {
             sessions, geometry, ..
         } = &mut *state;
-        let session = sessions.entry(key.clone()).or_insert_with(ViewSession::new);
+        let Some(session) = owned(sessions, key, owner) else {
+            return;
+        };
         let seq = session.pointer.as_ref().map_or(0, |p| p.seq) + 1;
         session.pointer = Some(Pointer {
             kind,
@@ -427,11 +529,24 @@ impl Live {
         session.touch_app(geometry, pid, window_id, &app);
     }
 
-    pub(crate) fn ended(&self, key: &ComputerUseSession) {
-        if let Some(session) = self.state().sessions.get_mut(key) {
-            session.ended_at = Some((now_ms(), Instant::now()));
-            session.inflight = 0;
+    /// Session `owner` of `key` ended, for good: recorded under the view's
+    /// lock even when it never wrote here yet, so a write of it still in
+    /// flight lands nowhere. A newer session's entry is left be.
+    pub(crate) fn ended(&self, key: &ComputerUseSession, owner: u64) {
+        let mut state = self.state();
+        let session = state
+            .sessions
+            .entry(key.clone())
+            .or_insert_with(|| ViewSession::placeholder(owner));
+        if session.owner > owner {
+            return;
         }
+        if session.owner < owner {
+            *session = ViewSession::placeholder(owner);
+        }
+        session.closed = true;
+        session.ended_at.get_or_insert((now_ms(), Instant::now()));
+        session.inflight = 0;
     }
 
     // ── viewers and take over ──
@@ -516,10 +631,17 @@ impl Live {
             return None;
         }
         let state = self.state();
-        let session = state.sessions.get(key).filter(|s| s.watchable())?;
+        // An ended session stays listed for a moment, but nothing of its
+        // windows is captured once it ended: pixels drawn after a Stop or
+        // a removal are never its to show.
+        let session = state
+            .sessions
+            .get(key)
+            .filter(|s| s.watchable() && !s.closed)?;
         let app = session.apps.iter().find(|a| a.window_id == window_id)?;
         Some(WatchedWindow {
             session: key.clone(),
+            owner: session.owner,
             pid: app.pid,
             window_id,
         })
@@ -540,6 +662,12 @@ impl Live {
         state
             .sessions
             .retain(|_, session| session.last_seen.elapsed() < SESSION_TTL);
+        let State {
+            sessions,
+            snapshots,
+            ..
+        } = &mut *state;
+        snapshots.retain(|(key, _), _| sessions.contains_key(key));
         let held = state
             .leases
             .get(desk)
@@ -547,7 +675,9 @@ impl Live {
         let mut sessions: Vec<(i64, Value)> = state
             .sessions
             .iter()
-            .filter(|(key, _)| key.tenant_id == desk.0 && key.user_id == desk.1)
+            .filter(|(key, session)| {
+                key.tenant_id == desk.0 && key.user_id == desk.1 && !session.blank()
+            })
             .map(|(key, session)| {
                 let apps: Vec<Value> = session
                     .apps

@@ -177,7 +177,7 @@ pub(super) async fn assemble_kernel(
         Some(Arc::new(tool_diagnostic_sink)),
         input.trigger_poller.enabled,
         Some(Arc::clone(&supermemory)),
-        sub.computer_use.clone(),
+        Some(Arc::clone(&sub.computer_use)),
     )?;
     _ = reply_projection.bind_display_previews(Arc::clone(&capability_host.display_previews));
     let model_gateway = capability_host.model_gateway;

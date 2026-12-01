@@ -119,6 +119,15 @@ impl ExtensionCapabilitySurface {
         handles
     }
 
+    /// Every active extension capability, whoever owns it. For policy
+    /// *widening* only (which ids a profile may leave on demand); grants stay
+    /// owner-filtered through [`Self::grants`].
+    pub fn capability_ids(&self) -> impl Iterator<Item = &CapabilityId> {
+        self.active_capabilities
+            .iter()
+            .map(|capability| &capability.id)
+    }
+
     pub fn capability(&self, capability_id: &CapabilityId) -> Option<&ActiveExtensionCapability> {
         self.active_capabilities
             .iter()

@@ -24,11 +24,55 @@ use crate::bridge::{CliBridge, SessionGrant, handle_mcp};
 
 #[async_trait]
 pub trait BridgeToolProvider: Send + Sync {
-    /// `{name, description, inputSchema}` entries for `tools/list`.
+    /// A stable name for this kind of provider: registering one with the
+    /// same id replaces the earlier one even when neither lists a tool yet
+    /// (a provider whose tools come and go, like computer use).
+    fn provider_id(&self) -> Option<&'static str> {
+        None
+    }
+    /// `{name, description, inputSchema}` entries for `tools/list`, read on
+    /// every listing (a CLI lists once per turn).
     fn tools(&self) -> Vec<Value>;
+    /// A sentence for the route's MCP `initialize` instructions while this
+    /// provider has something to say (the CLI shows server instructions to
+    /// its model).
+    fn instructions(&self) -> Option<String> {
+        None
+    }
+    /// The entries `tools/list` answers the CLI session of `grant` (one run
+    /// of a thread) with: what that CLI's model and its approval prompts
+    /// see from now on. A provider whose tools can change underneath
+    /// (computer use) takes one snapshot here and binds the session to it.
+    fn tools_for(&self, _grant: &SessionGrant) -> Vec<Value> {
+        self.tools()
+    }
     fn handles(&self, name: &str) -> bool;
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
+    /// [`Self::call`] with the run the session token was minted for — the
+    /// route's authenticated binding, not the thread's current run. A tool
+    /// that acts for the turn (asks the person, dispatches) overrides this.
+    async fn call_in_run(
+        &self,
+        thread: &ThreadRecord,
+        _run_id: &str,
+        name: &str,
+        arguments: &Value,
+    ) -> Value {
+        self.call(thread, name, arguments).await
+    }
+}
+
+/// Bridge tools that hold their own approval gate for the exact call they
+/// make (`plugin_call` asks about the plugin tool and its input), so a
+/// driver that can verify the call reaches ZLO's route lets the outer MCP
+/// call through instead of asking twice. Claude can (`--strict-mcp-config`:
+/// ZLO's is its only MCP server); Antigravity cannot, and asks twice.
+pub const SELF_GATED_BRIDGE_TOOLS: [&str; 1] = ["plugin_call"];
+
+/// Whether `server`'s tool `tool` is one of ZLO's self-gated bridge tools.
+pub fn is_self_gated(server: &str, tool: &str) -> bool {
+    server == crate::bridge::MCP_SERVER_NAME && SELF_GATED_BRIDGE_TOOLS.contains(&tool)
 }
 
 /// [`handle_mcp`] plus the bridge's extra tools, when it has any.
@@ -55,7 +99,7 @@ pub(crate) async fn handle_with_tools(
                     Some(Value::Null) | None => json!({}),
                     Some(args) => args.clone(),
                 };
-                json!({"jsonrpc": "2.0", "id": id, "result": provider.call(&thread, name, &arguments).await})
+                json!({"jsonrpc": "2.0", "id": id, "result": provider.call_in_run(&thread, &grant.run_id, name, &arguments).await})
             }
             Ok(None) => json!({"jsonrpc": "2.0", "id": id,
                 "error": {"code": -32602, "message": "thread not found"}}),
@@ -68,6 +112,18 @@ pub(crate) async fn handle_with_tools(
         return Some(result);
     }
     let mut answer = handle_mcp(engine, grant, message).await?;
+    if method == "initialize" {
+        let said: Vec<String> = providers
+            .iter()
+            .filter_map(|provider| provider.instructions())
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        if !said.is_empty()
+            && let Some(result) = answer.get_mut("result").and_then(Value::as_object_mut)
+        {
+            result.insert("instructions".to_string(), Value::String(said.join("\n\n")));
+        }
+    }
     if method == "tools/list"
         && let Some(tools) = answer["result"]["tools"].as_array_mut()
     {
@@ -76,7 +132,7 @@ pub(crate) async fn handle_with_tools(
             .filter_map(|tool| tool["name"].as_str().map(str::to_string))
             .collect();
         for provider in &providers {
-            for tool in provider.tools() {
+            for tool in provider.tools_for(grant) {
                 let fresh = tool["name"]
                     .as_str()
                     .is_some_and(|name| seen.insert(name.to_string()));
@@ -96,11 +152,15 @@ impl CliBridge {
     /// surface over the same runtime) never lists a tool twice.
     pub fn add_tool_provider(&self, provider: Arc<dyn BridgeToolProvider>) {
         let names = tool_names(provider.as_ref());
+        let id = provider.provider_id();
         let mut providers = self
             .tool_providers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        providers.retain(|existing| tool_names(existing.as_ref()).is_disjoint(&names));
+        providers.retain(|existing| {
+            let same_kind = id.is_some() && existing.provider_id() == id;
+            !same_kind && tool_names(existing.as_ref()).is_disjoint(&names)
+        });
         providers.push(provider);
     }
 
@@ -192,6 +252,37 @@ mod tests {
 
     #[derive(Default)]
     struct Recorder(Mutex<Vec<(String, Value)>>);
+
+    /// Tools and instructions that come and go (computer use while its
+    /// engine is installed or removed).
+    #[derive(Default)]
+    struct ComesAndGoes(Mutex<bool>);
+
+    #[async_trait]
+    impl BridgeToolProvider for ComesAndGoes {
+        fn provider_id(&self) -> Option<&'static str> {
+            Some("comes-and-goes")
+        }
+        fn tools(&self) -> Vec<Value> {
+            if *self.0.lock().unwrap() {
+                vec![json!({"name": "computer_use_click", "description": "d", "inputSchema": {}})]
+            } else {
+                Vec::new()
+            }
+        }
+        fn instructions(&self) -> Option<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .then(|| "Start with computer_use_click.".to_string())
+        }
+        fn handles(&self, name: &str) -> bool {
+            *self.0.lock().unwrap() && name == "computer_use_click"
+        }
+        async fn call(&self, _thread: &ThreadRecord, _name: &str, _arguments: &Value) -> Value {
+            json!({"content": [], "isError": false})
+        }
+    }
 
     #[async_trait]
     impl BridgeToolProvider for Recorder {
@@ -297,6 +388,39 @@ mod tests {
         assert_eq!(
             calls,
             vec![("cli-1".to_string(), json!({"query": "deploy"}))]
+        );
+
+        // A provider with no tools yet, registered by two product surfaces:
+        // its id keeps it to one copy once its tools appear, and its
+        // instructions reach the CLI at `initialize` only while it has some.
+        let first = Arc::new(ComesAndGoes::default());
+        let second = Arc::new(ComesAndGoes::default());
+        bridge.add_tool_provider(first.clone());
+        bridge.add_tool_provider(second.clone());
+        let init = json!({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}});
+        assert!(
+            call(init.clone()).await["result"]
+                .get("instructions")
+                .is_none()
+        );
+        *first.0.lock().unwrap() = true;
+        *second.0.lock().unwrap() = true;
+        assert_eq!(
+            call(init).await["result"]["instructions"],
+            "Start with computer_use_click."
+        );
+        let listed = call(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})).await;
+        assert_eq!(
+            names(&listed)
+                .iter()
+                .filter(|name| *name == "computer_use_click")
+                .count(),
+            1
+        );
+        assert_eq!(
+            bridge.tool_providers().len(),
+            2,
+            "history + one computer use"
         );
     }
 

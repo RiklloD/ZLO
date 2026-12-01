@@ -45,14 +45,14 @@ pub struct ProfileSettings {
     /// profile's threads. Empty means none.
     #[serde(default)]
     pub soul: String,
-    /// Capability ids the model may see (`extension.capability`). `None`
-    /// shows everything.
+    /// Capability ids loaded at turn start; `None` loads all. Plugins left out
+    /// stay on demand (the `plugins` tool); builtins left out stay off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_capabilities: Option<Vec<String>>,
     /// Shared skills this profile hides. Empty shows all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_skills: Vec<String>,
-    /// Shared MCP server definitions this profile enables. `None` enables all.
+    /// MCP servers loaded at turn start; `None` loads all, the rest on demand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled_mcp_servers: Option<Vec<String>>,
     /// Provider new threads start on. Saving rejects one the catalog does

@@ -1,7 +1,7 @@
-//! One `OpenComputerUse mcp` process spoken to over newline-delimited
-//! JSON-RPC on stdio. Dropping a [`StdioServer`] kills the process, so a
-//! cancelled, timed-out or failed call can never leave a late reply behind
-//! for the next call to read.
+//! One engine process spoken to over newline-delimited JSON-RPC on stdio
+//! (MCP). Dropping a [`StdioServer`] kills the process, so a cancelled,
+//! timed-out or failed call can never leave a late reply behind for the next
+//! call to read.
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 use crate::config::{ComputerUseConfig, INHERITED_ENV};
+use crate::engine::Engine;
 use crate::error::ComputerUseError;
 
 const PROTOCOL_VERSION: &str = "2025-03-26";
@@ -18,6 +19,12 @@ const SERVER_ERROR_CHARS: usize = 300;
 
 pub(crate) struct StdioServer {
     child: Child,
+    /// The engine's process group (it leads one), killed whole so a helper
+    /// it started cannot outlive it. Only signalled while the leader is
+    /// unreaped (its pid, and so the group id, cannot be reused yet); `None`
+    /// once it has been signalled or the leader reaped.
+    #[cfg(unix)]
+    group: Option<rustix::process::Pid>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     next_id: u64,
@@ -25,14 +32,19 @@ pub(crate) struct StdioServer {
 }
 
 impl StdioServer {
-    /// Spawn the server and run the MCP handshake. `session_env` is this
-    /// session's own `OPEN_COMPUTER_USE_*` switches (cursor file, results).
+    /// Spawn `engine` and run the MCP handshake. It starts in its package
+    /// folder with a scrubbed environment plus the package's own variables
+    /// and `session_env` (this session's cursor file and screenshot switch).
     pub(crate) async fn start(
+        engine: &Engine,
         config: &ComputerUseConfig,
         session_env: &[(String, String)],
     ) -> Result<Self, ComputerUseError> {
-        let mut command = Command::new(&config.binary);
-        command.args(&config.args).env_clear();
+        let mut command = Command::new(&engine.executable);
+        command
+            .args(&engine.args)
+            .current_dir(&engine.root)
+            .env_clear();
         for name in INHERITED_ENV {
             if let Ok(value) = std::env::var(name) {
                 command.env(name, value);
@@ -40,7 +52,7 @@ impl StdioServer {
         }
         command
             .envs(
-                config
+                engine
                     .env
                     .iter()
                     .chain(session_env)
@@ -50,13 +62,21 @@ impl StdioServer {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .spawn()
             .map_err(|error| ComputerUseError::Spawn { kind: error.kind() })?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(ComputerUseError::Exited);
         };
+        #[cfg(unix)]
+        let group = child
+            .id()
+            .and_then(|pid| rustix::process::Pid::from_raw(pid as i32));
         let mut server = Self {
+            #[cfg(unix)]
+            group,
             child,
             stdin,
             stdout: BufReader::new(stdout),
@@ -79,7 +99,38 @@ impl StdioServer {
     }
 
     pub(crate) fn alive(&mut self) -> bool {
+        // An exited leader is still a zombie here (looked at, not reaped):
+        // end its group while the id is still its own, then reap.
+        // The answer comes from the probe alone while it works, so the
+        // leader is never reaped between looking and signalling.
+        #[cfg(unix)]
+        if let Some(group) = self.group {
+            match rustix::process::waitid(
+                rustix::process::WaitId::Pid(group),
+                rustix::process::WaitIdOptions::EXITED
+                    | rustix::process::WaitIdOptions::NOHANG
+                    | rustix::process::WaitIdOptions::NOWAIT,
+            ) {
+                Ok(None) => return true,
+                Ok(Some(_exited)) => self.kill_group(),
+                // Not ours to probe any more (reaped elsewhere): never
+                // signal the old id.
+                Err(_) => self.group = None,
+            }
+        }
         matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Kill the engine's process group, once, while the leader is unreaped.
+    #[cfg(unix)]
+    fn kill_group(&mut self) {
+        if let Some(group) = self.group.take()
+            && let Err(error) =
+                rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::debug!(%error, "computer-use engine process group not killed");
+        }
     }
 
     /// One request; replies with another id and notifications are skipped.
@@ -127,8 +178,11 @@ impl StdioServer {
             .await
     }
 
-    /// Close stdin and kill; waits briefly so the child is reaped.
+    /// Close stdin and kill; waits briefly so the child is reaped. The group
+    /// goes first, while the leader is unreaped.
     pub(crate) async fn shutdown(mut self) {
+        #[cfg(unix)]
+        self.kill_group();
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the process is being killed anyway"
@@ -178,5 +232,15 @@ impl StdioServer {
                 return Ok(line);
             }
         }
+    }
+}
+impl Drop for StdioServer {
+    /// `kill_on_drop` ends the engine itself; this ends anything it started
+    /// in its process group (a daemon its launcher script ran, say). Runs
+    /// before the child field is dropped, so the leader is still unreaped
+    /// unless `alive` or `shutdown` reaped it, and they cleared the group.
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        self.kill_group();
     }
 }

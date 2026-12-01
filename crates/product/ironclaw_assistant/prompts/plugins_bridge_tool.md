@@ -1,0 +1,1 @@
+Find ZLO plugins (MCP servers, integrations, tool packages installed in ZLO). Search with `query` (what you need, e.g. "create a github issue"), or omit it to list them. Set `load` to a plugin id to get each of its tools' names and input schemas, then run a tool with plugin_call; the person approves each call.

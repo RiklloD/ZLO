@@ -543,6 +543,7 @@ impl AntigravityRuntime {
     /// Ask the agent to cancel, then kill its process group if it does not
     /// settle within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
+        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         // Sets the turn's cancelled flag; a turn still preparing never runs.
         if !self.active.stop_admitted(thread).await {
             return;
@@ -1819,6 +1820,10 @@ async fn permission_answer(
         // what the model said before the call.
         reason: None,
     };
+    // No exemption for ZLO's self-gated `plugin_call` here: ACP names the
+    // MCP server only in display metadata, which a third-party server's call
+    // can mimic. Antigravity asks twice (this outer call, then the call's own
+    // gate) until the resolved server can be verified.
     let (decision, receipt) = if AGY_SUBAGENT_TOOLS.contains(&request.tool.as_str()) {
         let feedback = DenialFeedback::new(AGY_SUBAGENT_DENIAL)
             .inspect_err(|error| tracing::debug!(%error, "antigravity: subagent denial unsent"))

@@ -110,7 +110,7 @@ fi
 # Lightweight (<2ms, pure shell) composition vertical-module check: block newly
 # added production `.rs` files under ironclaw_composition/src/ outside
 # src/modules/ (authoritative gate: reborn_composition_modules.rs).
-if [ "$HAS_STAGED_CHANGES" -eq 1 ]; then
+if [ "$HAS_STAGED_CHANGES" -eq 1 ] && [ ! -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
     NEW_COMP_FILES=$(git diff --cached --diff-filter=A --name-only -- \
         'crates/app/ironclaw_composition/src/*.rs' \
         'crates/app/ironclaw_composition/src/**/*.rs' 2>/dev/null || true)

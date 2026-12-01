@@ -6,6 +6,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use ironclaw_assistant::computer_use::ComputerUsePointer;
 use ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT;
 use ironclaw_host_api::turn::TurnOriginKind;
 use ironclaw_loop_contracts::{LoopRunContext, PromptMode};
@@ -48,7 +49,7 @@ pub(crate) enum DefaultSystemPromptError {
 /// Named fields rather than positional `bool`s: every one of these describes a
 /// capability the prompt is allowed to claim, and a swapped pair would silently
 /// tell the model about a surface it does not have.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct SystemPromptProtocols {
     /// When true, the progressive tool-disclosure protocol is appended to the
     /// system prompt so the model is told to discover deferred tools via
@@ -76,11 +77,13 @@ pub(crate) struct SystemPromptProtocols {
     /// deployment does not have. Same reasoning as `disclosure`: guidance that
     /// names concrete tools must not outlive those tools.
     pub(crate) memory_guidance: Option<String>,
-    /// The computer-use section (the server's instructions for these tools),
-    /// or `None` when computer use is off. Content for the same reason as
-    /// `memory_guidance`: the lane that runs the server owns what it says,
-    /// and it must not outlive the tools it names.
-    pub(crate) computer_use_guidance: Option<String>,
+    /// The computer-use engine's one-line pointer, read when the prompt is
+    /// built (an engine can be installed, switched or removed while the
+    /// backend runs), or nothing while no engine is attached. Content for the
+    /// same reason as `memory_guidance`: the engine package owns what it
+    /// says, and it must not outlive the tools it names. The engine's full
+    /// guide reaches the agent with the first result of each session.
+    pub(crate) computer_use: ComputerUsePointer,
 }
 
 #[derive(Debug, Clone)]
@@ -133,9 +136,10 @@ impl DefaultSystemPromptIdentitySource {
         if self.protocols.disclosure {
             append_section(&mut content, TOOL_DISCLOSURE_PROTOCOL_PROMPT);
         }
-        // After discovery: computer use is the exception to "search first".
-        if let Some(guidance) = self.protocols.computer_use_guidance.as_deref() {
-            append_section(&mut content, guidance);
+        // After discovery: computer use is one more tool group to search for
+        // when it is deferred; the pointer says where to start.
+        if let Some(pointer) = self.protocols.computer_use.pointer() {
+            append_section(&mut content, &pointer);
         }
         if self.protocols.benchmarking_mode {
             append_section(&mut content, BENCHMARKING_MODE_PROTOCOL_PROMPT);

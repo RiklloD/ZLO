@@ -108,6 +108,9 @@ async fn standalone_yolo_shell_translates_workspace_workdir_without_scoped_mount
         trajectory_observer: None,
         outbound_preferences_service: None,
         orchestrator: None,
+        extension_registry: Arc::new(ironclaw_extension_registry::SharedExtensionRegistry::new(
+            ironclaw_extension_registry::ExtensionRegistry::new(),
+        )),
         supermemory: None,
         computer_use: None,
         outbound_preference_write_requires_approval: false,

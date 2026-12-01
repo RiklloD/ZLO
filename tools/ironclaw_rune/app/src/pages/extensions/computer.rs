@@ -1,10 +1,11 @@
-//! Settings → Plugins → Computer Use: the one-click plugin that installs the
-//! patched Open Computer Use engine from our git repository on the
-//! backend's machine (`GET/POST /computer-use/plugin`). The backend does the
-//! download, checksum and unpack; this card shows its state, Install and
-//! Remove, and Restart when the backend must start again to pick the change
-//! up. The app never restarts the backend on its own: a restart stops the
-//! threads running now, so the person presses it.
+//! Settings → Plugins → Computer Use: the one-click plugins that install a
+//! computer-use engine (Open Computer Use, Cua Driver, …) on the backend's
+//! machine (`GET/POST /computer-use/plugin`). The backend does the download,
+//! checksum, unpack and attach; this card lists the engines on offer, which
+//! one is in use, and Install / Switch / Update / Remove. A current backend
+//! attaches the engine at once. An older one needs a restart, which this
+//! card still offers then (the app never restarts the backend on its own: a
+//! restart stops the threads running now, so the person presses it).
 //!
 //! Install and Remove run in the backend's background: the POST answers at
 //! once with `busy`, and the card reads the status again every second until
@@ -39,13 +40,16 @@ pub struct ComputerPlugin {
     pub status: Option<ComputerUsePluginStatus>,
     /// The action the person just asked for, until the backend answered.
     pub busy: Option<ComputerUsePluginAction>,
+    /// The engine that action is for.
+    pub busy_engine: Option<String>,
     /// The reconcile under way; a newer one (or another computer's) ends an
     /// older one: a process-unique value, so a timer queued for one computer
     /// never matches a poll started on the next.
     poll_generation: jobs::Generation,
     /// An action whose outcome this card has not seen yet (its request
-    /// timed out or moved to another connection, or its job still runs).
-    pending: Option<ComputerUsePluginAction>,
+    /// timed out or moved to another connection, or its job still runs),
+    /// and the engine it is for.
+    pending: Option<(ComputerUsePluginAction, Option<String>)>,
     pub confirm_remove: bool,
     /// Waiting for the restarted backend.
     pub restarting: bool,
@@ -58,6 +62,16 @@ impl ComputerPlugin {
     pub fn running(&self) -> Option<ComputerUsePluginAction> {
         self.busy
             .or_else(|| self.status.as_ref().and_then(|status| status.busy))
+    }
+
+    /// The engine an install running now is for, if one is.
+    pub fn running_engine(&self) -> Option<&str> {
+        if self.busy.is_some() {
+            return self.busy_engine.as_deref();
+        }
+        self.status
+            .as_ref()
+            .and_then(|status| status.busy_engine.as_deref())
     }
 
     /// What to tell the person went wrong: this card's own failure, else the
@@ -114,35 +128,40 @@ pub fn refresh(s: &mut State) {
     );
 }
 
-pub fn install(s: &mut State) {
-    act(s, ComputerUsePluginAction::Install);
+/// Install `engine` (switching to it when another one is in use), or the
+/// backend's default engine when `None` (a backend that lists no engines).
+pub fn install(s: &mut State, engine: Option<String>) {
+    act(s, ComputerUsePluginAction::Install, engine);
 }
 
 pub fn remove(s: &mut State) {
     st(s).confirm_remove = false;
-    act(s, ComputerUsePluginAction::Remove);
+    act(s, ComputerUsePluginAction::Remove, None);
 }
 
 pub fn ask_remove(s: &mut State) {
     st(s).confirm_remove = true;
 }
 
-fn act(s: &mut State, action: ComputerUsePluginAction) {
+fn act(s: &mut State, action: ComputerUsePluginAction, engine: Option<String>) {
     let plugin = st(s);
     if plugin.running().is_some() || plugin.restarting {
         return;
     }
     plugin.busy = Some(action);
+    plugin.busy_engine = engine.clone();
     plugin.error = None;
+    let asked = engine.clone();
     jobs::run_rerouted(
         s,
         "computer-plugin",
-        move |c| async move { c.computer_plugin_action(action).await },
+        move |c| async move { c.computer_plugin_action(action, asked).await },
         move |s, reply, tx| {
             // The reply to the person's own action: let it move.
             tx.animated();
             let plugin = st(s);
             plugin.busy = None;
+            plugin.busy_engine = None;
             match reply {
                 jobs::Reply::Fresh(Ok(answer)) => {
                     let ComputerUsePluginAnswer { status, error } = answer;
@@ -150,7 +169,7 @@ fn act(s: &mut State, action: ComputerUsePluginAction) {
                     plugin.error = error;
                     plugin.status = Some(status);
                     if running {
-                        plugin.pending = Some(action);
+                        plugin.pending = Some((action, engine.clone()));
                         reconcile(s, JOB_POLL);
                     }
                 }
@@ -159,11 +178,11 @@ fn act(s: &mut State, action: ComputerUsePluginAction) {
                 // ask again.
                 jobs::Reply::Fresh(Err(e)) => {
                     plugin.error = Some(e.to_string());
-                    plugin.pending = Some(action);
+                    plugin.pending = Some((action, engine.clone()));
                     reconcile(s, Duration::ZERO);
                 }
                 jobs::Reply::Rerouted => {
-                    plugin.pending = Some(action);
+                    plugin.pending = Some((action, engine.clone()));
                     reconcile(s, Duration::ZERO);
                 }
             }
@@ -204,8 +223,9 @@ fn read_status(s: &mut State, generation: jobs::Generation, delay: Duration, tri
                         }
                         tx.animated();
                         let plugin = st(s);
-                        if let Some(action) = plugin.pending.take()
-                            && (outcome_shown(action, &status) || status.last_error.is_some())
+                        if let Some((action, engine)) = plugin.pending.take()
+                            && (outcome_shown(action, engine.as_deref(), &status)
+                                || status.last_error.is_some())
                         {
                             plugin.error = None;
                         }
@@ -245,10 +265,17 @@ fn read_status(s: &mut State, generation: jobs::Generation, delay: Duration, tri
     });
 }
 
-/// The status shows `action` took effect.
-fn outcome_shown(action: ComputerUsePluginAction, status: &ComputerUsePluginStatus) -> bool {
+/// The status shows `action` (on `engine`, for an install) took effect.
+fn outcome_shown(
+    action: ComputerUsePluginAction,
+    engine: Option<&str>,
+    status: &ComputerUsePluginStatus,
+) -> bool {
     match action {
-        ComputerUsePluginAction::Install => status.state == ComputerUsePluginState::Installed,
+        ComputerUsePluginAction::Install => {
+            status.state == ComputerUsePluginState::Installed
+                && engine.is_none_or(|engine| status.engine.as_deref() == Some(engine))
+        }
         ComputerUsePluginAction::Remove => status.state == ComputerUsePluginState::NotInstalled,
     }
 }
@@ -318,21 +345,35 @@ fn poll_restarted(s: &mut State, deadline: Instant) {
 }
 
 /// The card's one-line state, for the person.
-pub fn summary(status: &ComputerUsePluginStatus) -> &'static str {
+pub fn summary(status: &ComputerUsePluginStatus) -> String {
+    let engine = status.engine_name.as_deref();
     match status.state {
-        ComputerUsePluginState::Unsupported => "Computer use drives macOS apps only.",
-        _ if status.turned_off => "Turned off on this backend (COMPUTER_USE_ENABLED=false).",
-        ComputerUsePluginState::BuiltIn => "Built into this ZLO.",
-        ComputerUsePluginState::Installed if status.restart_needed => {
-            "Installed. Restart ZLO's backend to turn it on."
+        ComputerUsePluginState::Unsupported => {
+            "No computer-use engine runs on this computer yet.".to_string()
         }
-        ComputerUsePluginState::Installed if !status.active => "Installed, not running.",
-        ComputerUsePluginState::Installed => "Installed and on.",
+        _ if status.turned_off => {
+            "Turned off on this backend (COMPUTER_USE_ENABLED=false).".to_string()
+        }
+        ComputerUsePluginState::BuiltIn => match engine {
+            Some(name) => format!("Built into this ZLO: {name}."),
+            None => "Built into this ZLO.".to_string(),
+        },
+        ComputerUsePluginState::Installed if status.restart_needed => {
+            "Installed. Restart ZLO's backend to turn it on.".to_string()
+        }
+        ComputerUsePluginState::Installed if !status.active => {
+            "Installed, not running.".to_string()
+        }
+        ComputerUsePluginState::Installed => match engine {
+            Some(name) => format!("On, with {name}."),
+            None => "Installed and on.".to_string(),
+        },
         ComputerUsePluginState::NotInstalled if status.restart_needed => {
-            "Removed. Restart ZLO's backend to turn it off."
+            "Removed. Restart ZLO's backend to turn it off.".to_string()
         }
         ComputerUsePluginState::NotInstalled => {
-            "Lets agents see and use your Mac's apps: clicks, typing and screenshots, with your approval."
+            "Lets agents see and use this computer's apps: clicks, typing and screenshots, with your approval. Pick an engine."
+                .to_string()
         }
     }
 }
@@ -345,6 +386,7 @@ pub fn fixture(s: &mut State, status: ComputerUsePluginStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zlo_client::computer_use::ComputerUseEngineOffer;
 
     fn status(state: ComputerUsePluginState, restart_needed: bool) -> ComputerUsePluginStatus {
         ComputerUsePluginStatus {
@@ -353,14 +395,32 @@ mod tests {
             restart_needed,
             turned_off: false,
             busy: None,
+            busy_engine: None,
             last_error: None,
-            release: "engine-v0.7.0".to_string(),
+            release: "engine-v0.8.0".to_string(),
             source: "https://github.com/RiklloD/better-computer-use-plus".to_string(),
+            engine: None,
+            engine_name: None,
+            engines: Vec::new(),
+        }
+    }
+
+    fn offer(engine: &str, installed: bool) -> ComputerUseEngineOffer {
+        ComputerUseEngineOffer {
+            engine: engine.to_string(),
+            name: engine.to_string(),
+            summary: String::new(),
+            release: "r1".to_string(),
+            source: String::new(),
+            available: true,
+            installed,
+            version: None,
+            update_available: false,
         }
     }
 
     #[test]
-    fn the_card_says_when_a_restart_is_owed() {
+    fn the_card_names_the_engine_in_use_and_an_older_backends_restart() {
         assert!(summary(&status(ComputerUsePluginState::Installed, true)).contains("Restart"));
         assert!(
             summary(&status(ComputerUsePluginState::NotInstalled, true)).contains("turn it off")
@@ -369,19 +429,30 @@ mod tests {
         assert_eq!(summary(&on), "Installed, not running.");
         on.active = true;
         assert_eq!(summary(&on), "Installed and on.");
+        on.engine_name = Some("Cua Driver".to_string());
+        assert_eq!(summary(&on), "On, with Cua Driver.");
         let mut off = status(ComputerUsePluginState::Installed, false);
         off.turned_off = true;
         assert!(summary(&off).contains("COMPUTER_USE_ENABLED"));
+        assert!(summary(&status(ComputerUsePluginState::NotInstalled, false)).contains("Pick an engine"));
     }
 
     #[test]
-    fn a_pending_action_counts_as_done_once_the_status_shows_it() {
-        let installed = status(ComputerUsePluginState::Installed, true);
-        let removed = status(ComputerUsePluginState::NotInstalled, true);
-        assert!(outcome_shown(ComputerUsePluginAction::Install, &installed));
-        assert!(!outcome_shown(ComputerUsePluginAction::Install, &removed));
-        assert!(outcome_shown(ComputerUsePluginAction::Remove, &removed));
-        assert!(!outcome_shown(ComputerUsePluginAction::Remove, &installed));
+    fn a_pending_install_counts_as_done_once_its_engine_is_the_one_in_use() {
+        let mut installed = status(ComputerUsePluginState::Installed, false);
+        installed.engine = Some("open-computer-use".to_string());
+        installed.engines = vec![offer("open-computer-use", true), offer("cua-driver", false)];
+        let removed = status(ComputerUsePluginState::NotInstalled, false);
+        let install = ComputerUsePluginAction::Install;
+        assert!(outcome_shown(install, None, &installed));
+        assert!(outcome_shown(install, Some("open-computer-use"), &installed));
+        assert!(
+            !outcome_shown(install, Some("cua-driver"), &installed),
+            "a switch is not done while the old engine is still in use"
+        );
+        assert!(!outcome_shown(install, None, &removed));
+        assert!(outcome_shown(ComputerUsePluginAction::Remove, None, &removed));
+        assert!(!outcome_shown(ComputerUsePluginAction::Remove, None, &installed));
     }
 
     #[test]
@@ -397,8 +468,9 @@ mod tests {
     }
 
     #[test]
-    fn the_plugin_answer_reads_the_backends_wire() {
-        let answer: ComputerUsePluginAnswer = serde_json::from_value(serde_json::json!({
+    fn the_plugin_answer_reads_the_backends_wire_old_and_new() {
+        // A backend from before engine choice: no engines, a restart owed.
+        let old: ComputerUsePluginAnswer = serde_json::from_value(serde_json::json!({
             "state": "installed",
             "active": false,
             "restart_needed": true,
@@ -409,11 +481,29 @@ mod tests {
             "error": "Could not download the engine.",
         }))
         .unwrap();
-        assert_eq!(answer.status.state, ComputerUsePluginState::Installed);
-        assert!(answer.status.restart_needed);
-        assert_eq!(
-            answer.error.as_deref(),
-            Some("Could not download the engine.")
-        );
+        assert_eq!(old.status.state, ComputerUsePluginState::Installed);
+        assert!(old.status.restart_needed);
+        assert!(old.status.engines.is_empty());
+        assert_eq!(old.error.as_deref(), Some("Could not download the engine."));
+        let new: ComputerUsePluginAnswer = serde_json::from_value(serde_json::json!({
+            "state": "installed",
+            "active": true,
+            "turned_off": false,
+            "release": "engine-v1.0.0",
+            "source": "https://github.com/RiklloD/zlo-cua-driver",
+            "engine": "cua-driver",
+            "engine_name": "Cua Driver",
+            "busy_engine": "open-computer-use",
+            "engines": [{
+                "engine": "cua-driver", "name": "Cua Driver", "summary": "s",
+                "release": "engine-v1.0.0", "source": "x", "available": true,
+                "installed": true, "version": "0.69.1"
+            }],
+        }))
+        .unwrap();
+        assert!(!new.status.restart_needed);
+        assert_eq!(new.status.engine.as_deref(), Some("cua-driver"));
+        assert_eq!(new.status.busy_engine.as_deref(), Some("open-computer-use"));
+        assert!(new.status.engines[0].installed);
     }
 }

@@ -1,0 +1,38 @@
+{
+  "engine": "cua-driver",
+  "name": "Cua Driver",
+  "summary": "Cua's background computer-use driver for macOS, Windows and Linux: acts on apps by accessibility element without taking your pointer or focus.",
+  "source": "https://github.com/RiklloD/zlo-cua-driver",
+  "release": "v0.69.1-zlo.2",
+  "assets": {
+    "macos-arm64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-macos-arm64.zip",
+      "sha256": "5421acc6e3796f6fa1fc01ea2cde8f92808234febadf49313bbad13e940e3b0e"
+    },
+    "macos-x86_64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-macos-x86_64.zip",
+      "sha256": "1765ba902805143f39ac40e77ef402f52044f3005f96cf32dd19ee5c3f6cae61"
+    },
+    "linux-x86_64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-linux-x86_64.zip",
+      "sha256": "0d27c6e701d0aaea808af9ccc5c1da5e990ef2cca416168e31e269124aae2281"
+    },
+    "linux-arm64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-linux-arm64.zip",
+      "sha256": "927df6994021b7c965ecbe27543c4d592f188472a6a267fe84716d1f92dc381d"
+    },
+    "windows-x86_64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-windows-x86_64.zip",
+      "sha256": "05f31ff3cd7c6ac968cd3cad094382b97b7e6986649bd63e7d0b2fb0270e005c"
+    },
+    "windows-arm64": {
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.69.1-zlo.2/zlo-cua-driver-0.69.1-zlo.2-windows-arm64.zip",
+      "sha256": "75f140a3a73b8be81be35846880c9eec0a6cc058358ae902b88656e62a2facd1"
+    }
+  },
+  "hosts": [
+    "github.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com"
+  ]
+}

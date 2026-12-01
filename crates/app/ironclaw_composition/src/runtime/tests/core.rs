@@ -602,6 +602,19 @@ fn two_thread_runtime_input(storage_root: std::path::PathBuf) -> RebornRuntimeIn
     .with_model_gateway_override(gateway)
 }
 
+/// The desktop app's backend is `serve` on the standalone profile, which
+/// scopes workspaces per caller: its computer use stays on (the plugin can
+/// attach an engine). Only a hosted or production profile turns it off.
+#[tokio::test]
+async fn the_desktop_backend_keeps_computer_use_with_per_caller_workspaces() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let input = two_thread_runtime_input(root.path().join("standalone"))
+        .with_workspace_scoped_per_caller_services(true);
+    let runtime = build_reborn_runtime(input).await.expect("runtime builds");
+    assert!(!runtime.computer_use.turned_off());
+    runtime.shutdown().await.expect("runtime shutdown");
+}
+
 // Scenario-grouped test modules; each pulls the shared fixtures above in
 // through `use super::*`.
 #[path = "core/llm_gateway.rs"]

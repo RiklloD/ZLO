@@ -52,6 +52,7 @@ mod notification_store_assembly;
 mod observability;
 mod operator_secret_store;
 mod outbound_store_assembly;
+mod plugin_host;
 mod product_capability;
 mod product_surface;
 mod production_runtime_policy;

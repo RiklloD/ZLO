@@ -124,19 +124,10 @@ pub(super) async fn assemble_loop(
             profile_identity_source, profile_surface_resolver,
         };
         identity_context_source = profile_identity_source(identity_context_source, engine);
-        let registry = Arc::clone(&sub.services.shared_extension_registry);
-        let mcp_capabilities: ironclaw_assistant::orchestration::McpCapabilityLister =
-            Arc::new(move || {
-                registry
-                    .snapshot()
-                    .capabilities()
-                    .filter(|c| c.runtime == ironclaw_host_api::runtime::RuntimeKind::Mcp)
-                    .map(|c| (c.provider.clone(), c.id.clone()))
-                    .collect()
-            });
+        let plugins = Arc::new(crate::plugin_host::RuntimePluginHost::for_stores(&sub.services));
         let surface_resolver = &mut kernel.capabilities.surface_resolver;
         *surface_resolver =
-            profile_surface_resolver(Arc::clone(surface_resolver), engine, mcp_capabilities);
+            profile_surface_resolver(Arc::clone(surface_resolver), engine, plugins);
     }
 
     Ok(Stage3LoopBundle {
@@ -376,10 +367,9 @@ fn identity_context_source(
                     memory_guidance,
                     // The computer-use server's own instructions, only while
                     // its tools are wired.
-                    computer_use_guidance: sub
-                        .computer_use
-                        .as_ref()
-                        .map(|computer_use| computer_use.instructions()),
+                    computer_use: ironclaw_assistant::computer_use::ComputerUsePointer::new(
+                        Arc::clone(&sub.computer_use),
+                    ),
                 },
             )
             .map_err(|error| RebornRuntimeError::InvalidArgument {

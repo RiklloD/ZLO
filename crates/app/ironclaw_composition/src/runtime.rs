@@ -484,7 +484,7 @@ pub struct RebornRuntime {
     pub(crate) cli_bridge: Option<Arc<ironclaw_cli_providers::bridge::CliBridge>>,
     /// See `factory`'s field of the same name.
     pub(crate) workspace_host_root: Option<std::path::PathBuf>,
-    pub(crate) computer_use: Option<Arc<ironclaw_computer_use::ComputerUse>>,
+    pub(crate) computer_use: Arc<ironclaw_computer_use::ComputerUse>,
     /// Late-bound manual-fire runner shared by product automation actions and
     /// the scheduler so both surfaces execute through the same worker graph.
     pub(crate) trigger_manual_fire_runner: Arc<dyn ironclaw_triggers::TriggerManualFireRunner>,

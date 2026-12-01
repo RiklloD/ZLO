@@ -313,7 +313,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             p,
             "row-tools",
             "Tools",
-            Some("Limit the tools this profile can call."),
+            Some("Tools loaded at the start. Plugins left out stay on demand: the agent finds and loads them when a task needs one."),
             picker(
                 s,
                 k,
@@ -344,7 +344,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             p,
             "row-mcp",
             "MCP servers",
-            Some("Servers this profile can reach."),
+            Some("Servers loaded at the start. The others stay on demand."),
             picker(
                 s,
                 k,
