@@ -233,13 +233,30 @@ the legacy `ironclaw_threads` thread records once (marker
   its later turn ends behind it, and a child running again keeps them owed
   until that turn ends (`worktree::in_owed_settle`), so its turns settle in
   order and never around a running turn. Paid rows are marked, never
-  deleted. Still open: a store failure between paying a settle and marking
-  it paid pays it once more on the retry (the terminal write is
-  conditional and a same-run late reply is not redelivered, but a usage-limit
-  or waiting-for-children move can count its usage twice), and a Stop between
+  deleted; a row whose outcome cannot be read is marked paid with a `note`
+  and fails its task ("settle record unreadable"). Whether the child runs
+  again (a restart continuation, or Continue after a quit: its
+  `Interrupted` hold) is recorded at the turn end, never read when the
+  settle is paid. A store error at the turn end never loses the settle nor
+  skips the turn's other steps (goal check, listeners, memory): a failed
+  owed check settles directly (order behind earlier owed settles is then
+  best effort), and a failed owe is retried from memory (lost if the
+  process quits first). A drain repeats until no row is owed (bounded), so
+  rows owed while it ran are paid by it. Still open: a store failure
+  between paying a settle and marking it paid pays it once more on the
+  retry (the terminal write is conditional and a same-run late reply is not
+  redelivered, but a runtime that names no run delivers the turn's text a
+  second time as a late reply, and a usage-limit or waiting-for-children
+  move can count its usage twice); `child_settle_drains` keeps one drain
+  per child within one process only, so two engines on one database can
+  pay the same row twice (the same duplicates); and a Stop between
   the deferral and the payment ends the task cancelled, not completed (the
   finished turn's text is its result, or a late reply when the tick's
-  cancel enforcement finalized it first).
+  cancel enforcement finalized it first). Rollback: a binary from before
+  `orch_child_settles` ignores owed rows (the task stays live until the
+  child's next turn end settles it); after upgrading again the owed first
+  turn is paid and arrives as a late reply behind whatever settled
+  meanwhile.
 - A task reaches a terminal state exactly once (conditional updates).
 - Stop and cancel write durable intent across the whole subtree before
   enforcing it.

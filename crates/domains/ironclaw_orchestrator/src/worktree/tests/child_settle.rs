@@ -190,3 +190,130 @@ async fn an_owed_settle_waits_for_the_childs_next_turn_and_keeps_order() {
     let after = r.engine.store().worktree(&child).await.unwrap().unwrap();
     assert_eq!(after.state, WorktreeState::Removed);
 }
+
+/// Records which threads' turns the engine reported completed.
+#[derive(Default)]
+struct Completions(Mutex<Vec<ThreadId>>);
+
+impl crate::engine::TurnCompletedListener for Completions {
+    fn turn_completed(&self, thread: &ThreadRecord) {
+        self.0.lock().unwrap().push(thread.thread_id.clone());
+    }
+    fn busy(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+}
+
+/// A store error at a child's turn end (here the owed-settle table is
+/// gone: the owed check and the owe both fail) never loses the settle: the
+/// owed check falls through to the direct settle, the deferred one is
+/// retried from memory, and the turn's other steps (listeners) still run.
+#[tokio::test]
+async fn a_store_error_at_a_childs_turn_end_still_settles_it() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    let seen = Arc::new(Completions::default());
+    r.engine.add_turn_listener(seen.clone());
+    r.engine
+        .store()
+        .exec("DROP TABLE orch_child_settles", vec![])
+        .await
+        .unwrap();
+    r.finish_inside_a_start(&child, done_with_usage("done"))
+        .await;
+    assert!(
+        seen.0.lock().unwrap().contains(&child),
+        "the turn-completed listeners still ran"
+    );
+    let task = r.wait_status(&id, TaskStatus::Completed).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+    assert_eq!(task.usage, Some(USAGE), "counted once");
+    let after = r.engine.store().worktree(&child).await.unwrap().unwrap();
+    assert_eq!(after.state, WorktreeState::Removed);
+}
+
+/// An owed settle whose record cannot be read is marked paid with a note
+/// and fails its task, so the child's later turn ends do not queue behind
+/// it forever.
+#[tokio::test]
+async fn an_unreadable_owed_settle_fails_its_task_and_unblocks_the_child() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    r.engine
+        .store()
+        .exec(
+            "INSERT INTO orch_child_settles (thread_id, run_id, outcome, usage_armed, \
+             restart_pending, owed_at) VALUES (?1, NULL, 'not json', 0, 0, 0)",
+            vec![crate::store::s(child.as_str())],
+        )
+        .await
+        .unwrap();
+    // The child's turn ends behind the unreadable row.
+    r.engine
+        .turn_finished(
+            &child,
+            None,
+            TurnOutcome::completed(Some("later".into())),
+            now_ms(),
+        )
+        .await;
+    r.engine.tick().await;
+    let task = r.wait_status(&id, TaskStatus::Failed).await;
+    assert_eq!(task.status, TaskStatus::Failed, "{task:?}");
+    assert!(
+        task.error
+            .as_deref()
+            .is_some_and(|e| e.contains("settle record unreadable")),
+        "{task:?}"
+    );
+    assert!(!r.engine.store().child_settle_owed(&child).await.unwrap());
+    let notes = r
+        .engine
+        .store()
+        .rows(
+            "SELECT note FROM orch_child_settles WHERE paid_at IS NOT NULL",
+            vec![],
+            |row| crate::store::Cols::new(row).otext(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        notes.iter().flatten().any(|n| n.contains("unreadable")),
+        "{notes:?}"
+    );
+}
+
+/// The first turn's settle is owed, the child runs again and the app quits
+/// mid-turn (an `Interrupted` hold). The next engine pays the owed settle
+/// from the outcome recorded at that first turn's end, not from the hold
+/// it finds: the task completes with the first turn's result.
+#[tokio::test]
+async fn an_owed_settle_paid_after_a_quit_keeps_its_completed_outcome() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    r.engine
+        .child_settle_drains
+        .lock()
+        .unwrap()
+        .insert(child.clone());
+    r.finish_inside_a_start(&child, TurnOutcome::completed(Some("first".into())))
+        .await;
+    r.engine
+        .store()
+        .set_hold(&child, Some(HoldReason::Interrupted))
+        .await
+        .unwrap();
+
+    let again = r.reopen().await;
+    again.tick().await;
+    let task = r.task(&id).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+    assert!(task.result.unwrap_or_default().contains("first"));
+    assert!(!again.store().child_settle_owed(&child).await.unwrap());
+}

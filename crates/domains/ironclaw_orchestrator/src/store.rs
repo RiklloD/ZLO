@@ -459,6 +459,7 @@ impl Store {
         self.upgrade_peer_schema().await?;
         self.upgrade_unattended_schema().await?;
         self.upgrade_tasks_schema().await?;
+        self.upgrade_child_settles_schema().await?;
         self.close_interrupted_cli_approvals(crate::model::now_ms())
             .await?;
         self.import_legacy_threads(legacy_runtime).await

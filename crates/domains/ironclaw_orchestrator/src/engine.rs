@@ -1301,8 +1301,13 @@ impl TurnEventSink for Engine {
                 .await?;
                 restart_pending = true;
             }
+            // The person's Continue after a quit runs the child again too:
+            // read now, so a settle paid later keeps this turn's outcome.
+            restart_pending = restart_pending
+                || self.store.hold(thread_id).await? == Some(HoldReason::Interrupted);
             // A start may hold `dispatch` while it waits for this callback:
-            // a child's worktree settle that would wait on it runs later.
+            // a child's worktree settle that would wait on it runs later. A
+            // failed settle never skips the steps after it.
             let child = crate::child_settle::ChildTurnEnd {
                 thread: &thread,
                 run_id: run_id.as_deref(),
@@ -1310,7 +1315,10 @@ impl TurnEventSink for Engine {
                 usage_armed,
                 restart_pending,
             };
-            self.settle_child_task_in_turn_event(child).await?;
+            log_step(
+                "child settle",
+                self.settle_child_task_in_turn_event(child).await,
+            );
             if completed {
                 // A verified goal checks itself once the turn is done.
                 self.store.arm_goal_check(thread_id, at).await?;
