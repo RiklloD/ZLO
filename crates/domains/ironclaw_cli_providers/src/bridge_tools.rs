@@ -85,10 +85,11 @@ pub enum BridgeCallApproval {
     Allow,
     /// Refused at once, without asking anyone, with this reason for the
     /// model (computer use acting on a thread set to read-only, or a tool
-    /// the person disabled). The provider refuses such a call itself again
-    /// when it arrives, with the same reason: a driver whose CLI cannot carry
-    /// a reason in its approval reply (Codex) lets the call through so the
-    /// model reads the refusal as the tool's result.
+    /// the person disabled). A driver whose CLI cannot carry a reason in its
+    /// approval reply (Codex) lets the call through so the model reads the
+    /// refusal as the tool's result, and holds the refusal for that call
+    /// (`CliBridge::hold_refusal`): the route answers the call with it,
+    /// whatever the state is by then, never calling the provider.
     Refuse(String),
 }
 
@@ -122,6 +123,12 @@ pub(crate) async fn handle_with_tools(
         .flatten();
     if let Some(provider) = handler {
         let id = message.get("id").cloned()?;
+        // A refusal the driver accepted at the ask is binding: this call is
+        // answered with it, and the provider is never reached.
+        if let Some(reason) = bridge.refusals.take(grant, name) {
+            let refused = json!({"content": [{"type": "text", "text": reason}], "isError": true});
+            return Some(json!({"jsonrpc": "2.0", "id": id, "result": refused}));
+        }
         let result = match engine.store().thread(&grant.thread_id).await {
             Ok(Some(thread)) => {
                 let arguments = match message["params"].get("arguments") {
@@ -181,6 +188,42 @@ pub(crate) async fn handle_with_tools(
     Some(answer)
 }
 
+/// An orchestrator tool's call on the route, run as the session's thread.
+pub(crate) async fn call_orchestrator_tool(
+    engine: &Engine,
+    grant: &SessionGrant,
+    params: &Value,
+) -> Result<Value, (i64, &'static str)> {
+    let name = params["name"].as_str().unwrap_or("");
+    if !ironclaw_orchestrator::tools::TOOLS
+        .iter()
+        .any(|t| t.name == name)
+    {
+        return Err((-32602, "unknown tool"));
+    }
+    // The call runs as the CLI thread: its owner's scope and current route.
+    let thread = match engine.store().thread(&grant.thread_id).await {
+        Ok(Some(thread)) => thread,
+        Ok(None) => return Err((-32602, "thread not found")),
+        Err(error) => {
+            tracing::debug!(%error, "cli bridge: thread lookup failed");
+            return Err((-32603, "thread unavailable"));
+        }
+    };
+    let ctx =
+        ironclaw_orchestrator::engine::CallContext::as_thread(&thread, Some(grant.run_id.clone()));
+    let arguments = match params.get("arguments") {
+        Some(Value::Null) | None => json!({}),
+        Some(args) => args.clone(),
+    };
+    let output = engine.call_tool(name, &ctx, &arguments).await;
+    let failed = output.get("ok") == Some(&Value::Bool(false));
+    Ok(json!({
+        "content": [{"type": "text", "text": output.to_string()}],
+        "isError": failed,
+    }))
+}
+
 impl CliBridge {
     /// Add host tools to the MCP route. A call goes to the first provider
     /// that handles its name. A provider offering a name an earlier one
@@ -216,6 +259,14 @@ impl CliBridge {
             Some(provider) => provider.call_approval(grant, name).await,
             None => BridgeCallApproval::Ask,
         }
+    }
+
+    /// A driver accepted a call of the route's tool `name` that the bridge
+    /// refused at the ask (Codex, whose reply cannot carry the reason): the
+    /// next such call from `grant`'s session is answered with `reason`
+    /// (see `refusal_ledger`).
+    pub(crate) fn hold_refusal(&self, grant: &SessionGrant, name: &str, reason: String) {
+        self.refusals.hold(grant, name, reason);
     }
 
     pub(crate) fn tool_providers(&self) -> Vec<Arc<dyn BridgeToolProvider>> {

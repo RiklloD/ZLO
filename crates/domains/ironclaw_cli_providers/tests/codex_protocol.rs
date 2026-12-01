@@ -939,8 +939,9 @@ async fn serve_route(
 
 /// What Codex reads when the bridge refuses a computer-use call: the ask is
 /// accepted (no gate, nobody asked), the call reaches ZLO's route, and the
-/// provider's refusal comes back as the tool's result, reason and all — for
-/// an act on a read-only thread and for a read the owner disabled.
+/// refusal held at the ask comes back as the tool's result, reason and all,
+/// without calling the provider — for an act on a read-only thread and for
+/// a read the owner disabled.
 #[tokio::test]
 async fn a_refused_computer_use_call_reaches_codex_as_the_tool_result_with_its_reason() {
     let read_only = r#"{"ok":false,"code":"read_only","error":"The person set this thread's computer use to read-only: you may read the screen but not click. This action did not run."}"#;
@@ -1009,8 +1010,8 @@ async fn a_refused_computer_use_call_reaches_codex_as_the_tool_result_with_its_r
         );
         assert_eq!(
             *provider.called.lock().unwrap(),
-            1,
-            "refused again at call time"
+            0,
+            "the held refusal answers the call: the provider is never reached"
         );
     }
 }

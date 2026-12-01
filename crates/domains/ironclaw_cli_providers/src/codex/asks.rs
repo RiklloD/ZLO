@@ -1,14 +1,21 @@
 //! What Codex asks mid-turn about MCP tool calls, and how its answers are
 //! shaped.
 
+use std::sync::Arc;
+
+use ironclaw_host_api::ids::ThreadId;
 use serde_json::Value;
+
+use crate::bridge::{CallClaim, CliBridge};
+use crate::bridge_tools::BridgeCallApproval;
+use crate::permissions::{self, PermissionDecision, PermissionRequest};
+use crate::rpc::RpcClient;
 
 /// Codex asks before every MCP tool call (an elicitation of kind
 /// `mcp_tool_call`). ZLO's own route (this turn's token, the thread
-/// owner's tools only, each with its own checks behind it) is answered yes,
-/// as Claude Code runs it without asking, except computer use, which goes
-/// through the shared approval seam ([`computer_use_call`]); any other
-/// server's ask is still put to the person as a question (`plan.rs`).
+/// owner's tools only, each with its own checks behind it) is answered by
+/// [`spawn_route_ask`]; any other server's ask is still put to the person
+/// as a question (`plan.rs`).
 pub(super) fn own_tool_call(method: &str, params: &Value) -> bool {
     method == "mcpServer/elicitation/request"
         && params.get("serverName").and_then(Value::as_str)
@@ -40,66 +47,156 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// How an MCP tool-call ask from ZLO's route is answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteAsk {
-    /// Accepted at once, nobody asked: anything but computer use; a
-    /// computer-use tool the bridge allows (a reading tool of this run's
-    /// engine build the person did not set to ask or disable); and one the
-    /// bridge refuses (an acting tool on a read-only thread, a disabled
-    /// tool, unreadable settings, a run nobody started). Codex's elicitation
-    /// reply has no message field, so a decline would reach the model as a
-    /// bare "declined": accepted instead, the call reaches the route, whose
-    /// provider refuses it again at call time with the reason, and Codex
-    /// shows that refusal as the tool's result. Accepting is never a bypass:
-    /// every refusal the bridge answers here is enforced again at call time.
-    Accept,
-    /// Put to the thread's owner through the shared approval seam.
-    Owner,
-}
-
-impl RouteAsk {
-    /// The reply sent at once, or `None` when the owner decides.
-    pub(super) fn reply_now(self) -> Option<Value> {
-        match self {
-            Self::Accept => Some(serde_json::json!({"action": "accept", "content": {}})),
-            Self::Owner => None,
-        }
-    }
-}
-
-/// How an ask from ZLO's route ([`own_tool_call`], once this turn's route
-/// was granted) is answered; `None` for any other request. Only the tool's
-/// name comes from Codex; whether it reads, the person's settings for it, or
-/// the thread forbidding it, is the bridge's call.
-pub(super) async fn route_ask(
+/// An MCP tool-call ask from ZLO's route ([`own_tool_call`], once this
+/// turn's route was granted), answered off the message loop so a slow
+/// settings read never stalls streaming or steers; `false` for any other
+/// request. Only the tool's name comes from Codex; whether it reads, the
+/// person's settings for it, or the thread forbidding it, is the bridge's
+/// call:
+///
+/// - anything but computer use is accepted at once, as Claude Code runs it
+///   without asking;
+/// - a computer-use tool the bridge allows (a reading tool of this run's
+///   engine build the person did not set to ask or disable) is accepted;
+/// - one the bridge refuses (an acting tool on a read-only thread, a
+///   disabled tool, unreadable settings, a run nobody started) is accepted
+///   too, since Codex's elicitation reply has no message field and a decline
+///   would reach the model as a bare "declined": the refusal is held for the
+///   call first (`CliBridge::hold_refusal`), and the route answers that call
+///   with it, never reaching the provider, so accepting is never a bypass
+///   even when the state changes before the call arrives;
+/// - anything else is put to the thread's owner through the shared seam.
+///
+/// The approval claim is taken here, in stream order, before the decision
+/// is spawned (as for every other approval), so the words that explain a
+/// call are cut where Codex asked; an accepted ask leaves its claim unused.
+pub(super) fn spawn_route_ask(
     turn: &super::Turn,
+    client: &RpcClient,
+    id: &Value,
     method: &str,
     params: &Value,
-) -> Option<RouteAsk> {
+) -> bool {
     let own = turn.route_granted.load(std::sync::atomic::Ordering::SeqCst)
         && own_tool_call(method, params);
     if !own {
-        return None;
+        return false;
     }
-    Some(own_route_ask(turn, params).await)
+    let Some(tool) = computer_use_call(params) else {
+        accept(client, id);
+        return true;
+    };
+    let claim = permissions::claim(turn.bridge.as_deref(), &turn.thread_id, &turn.run_id);
+    let approval = Approval {
+        client: client.clone(),
+        id: id.clone(),
+        request: PermissionRequest {
+            runtime: turn.config.runtime_id.clone(),
+            session_id: turn.session.clone(),
+            tool: tool.clone(),
+            subject: computer_use_subject(params),
+            reason: crate::approval_reason::explicit(params, &["reason"]),
+        },
+        reply: Reply::Elicitation,
+        claim,
+        bridge: turn.bridge.clone(),
+        door: Arc::clone(&turn.door),
+        thread: turn.thread_id.clone(),
+        run: turn.run_id.clone(),
+    };
+    tokio::spawn(async move {
+        let grant = crate::bridge::SessionGrant {
+            thread_id: approval.thread.clone(),
+            run_id: approval.run.clone(),
+        };
+        let verdict = match approval.bridge.as_deref() {
+            Some(bridge) => bridge.call_approval(&grant, &tool).await,
+            // Nobody to ask: the shared seam denies it.
+            None => BridgeCallApproval::Ask,
+        };
+        match verdict {
+            BridgeCallApproval::Allow => accept(&approval.client, &approval.id),
+            BridgeCallApproval::Refuse(reason) => {
+                if let Some(bridge) = approval.bridge.as_deref() {
+                    bridge.hold_refusal(&grant, &tool, reason);
+                }
+                accept(&approval.client, &approval.id);
+            }
+            BridgeCallApproval::Ask => decide_and_reply(approval).await,
+        }
+    });
+    true
 }
 
-async fn own_route_ask(turn: &super::Turn, params: &Value) -> RouteAsk {
-    let Some(tool) = computer_use_call(params) else {
-        return RouteAsk::Accept;
+fn accept(client: &RpcClient, id: &Value) {
+    let sent = client.respond(id, serde_json::json!({"action": "accept", "content": {}}));
+    if let Err(error) = sent {
+        tracing::debug!(error = %error.label(), "codex: tool-call approval not sent");
+    }
+}
+
+/// One approval put to the thread's owner, claimed where Codex asked.
+pub(super) struct Approval {
+    pub(super) client: RpcClient,
+    pub(super) id: Value,
+    pub(super) request: PermissionRequest,
+    pub(super) reply: Reply,
+    pub(super) claim: CallClaim,
+    pub(super) bridge: Option<Arc<CliBridge>>,
+    pub(super) door: super::Door,
+    pub(super) thread: ThreadId,
+    pub(super) run: String,
+}
+
+/// Wait for the owner's answer (the turn's events keep flowing), then send
+/// it in the shape Codex asked for; a rejection's feedback follows as a
+/// steer, or waits for the next turn.
+pub(super) async fn decide_and_reply(approval: Approval) {
+    let Approval {
+        client,
+        id,
+        request,
+        reply,
+        claim,
+        bridge,
+        door,
+        thread,
+        run,
+    } = approval;
+    let (decision, mut receipt) =
+        permissions::decide_receipted(bridge.as_deref(), &thread, &run, &request, claim).await;
+    // Codex's answer carries no message: plain either way.
+    receipt.claim();
+    let feedback = match &decision {
+        PermissionDecision::Deny { feedback } => feedback.clone(),
+        PermissionDecision::AllowOnce => None,
     };
-    let Some(bridge) = turn.bridge.as_ref() else {
-        return RouteAsk::Owner;
+    let answer = match (decision, reply) {
+        (PermissionDecision::AllowOnce, Reply::V2) => serde_json::json!({"decision": "accept"}),
+        (PermissionDecision::Deny { .. }, Reply::V2) => serde_json::json!({"decision": "decline"}),
+        (PermissionDecision::AllowOnce, Reply::V1) => serde_json::json!({"decision": "approved"}),
+        (PermissionDecision::Deny { .. }, Reply::V1) => serde_json::json!({"decision": "denied"}),
+        (PermissionDecision::AllowOnce, Reply::Elicitation) => {
+            serde_json::json!({"action": "accept", "content": {}})
+        }
+        (PermissionDecision::Deny { .. }, Reply::Elicitation) => {
+            serde_json::json!({"action": "decline"})
+        }
     };
-    let grant = crate::bridge::SessionGrant {
-        thread_id: turn.thread_id.clone(),
-        run_id: turn.run_id.clone(),
-    };
-    match bridge.call_approval(&grant, &tool).await {
-        crate::bridge_tools::BridgeCallApproval::Allow
-        | crate::bridge_tools::BridgeCallApproval::Refuse(_) => RouteAsk::Accept,
-        crate::bridge_tools::BridgeCallApproval::Ask => RouteAsk::Owner,
+    // The receipt follows the reply onto Codex's stdin: a steer that
+    // declined this call goes out only after it.
+    match client.respond_acked(&id, answer) {
+        Ok(mut written) => receipt.delivered(written.outcome().await),
+        Err(error) => {
+            tracing::debug!(error = %error.label(), "codex: approval reply not sent");
+            receipt.delivered(false);
+            return;
+        }
+    }
+    if let Some(feedback) = feedback
+        && !super::steer_rejection_feedback(&door, &feedback).await
+    {
+        super::deliver_later(bridge.as_deref(), &thread, &feedback).await;
     }
 }
 
