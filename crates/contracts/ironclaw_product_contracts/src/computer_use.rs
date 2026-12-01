@@ -182,6 +182,15 @@ pub trait ComputerUseSessions: Send + Sync {
     /// is attached, or when that call would be refused anyway (Stop, take
     /// over, a read-only thread). Never fails.
     fn prewarm(&self, _session: &ComputerUseSession, _tool: Option<&str>) {}
+    /// The refusal a call of `tool` in `session` gets now whatever its
+    /// approval says (an acting tool on a thread set to read-only), as the
+    /// model-visible document [`Self::call_tool`] would answer; `None` when
+    /// the call may go on to be approved. Asked before a person is asked, so
+    /// nobody approves a call that cannot run; `call_tool` still refuses on
+    /// its own authority.
+    fn refusal_before_approval(&self, _session: &ComputerUseSession, _tool: &str) -> Option<Value> {
+        None
+    }
     async fn thread_stopped(&self, tenant_id: &TenantId, thread_id: &ThreadId);
     /// A turn on the thread ended normally.
     async fn turn_ended(&self, tenant_id: &TenantId, thread_id: &ThreadId);

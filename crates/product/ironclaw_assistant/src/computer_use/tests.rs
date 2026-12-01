@@ -112,9 +112,10 @@ impl ComputerUseSessions for FakeSessions {
 
 /// An acting tool asks like this: global auto-approve never hands the
 /// desktop over, and one approval covers the rest of its task. A reading
-/// tool is read-only (no approval). The shared synthetic gate's own tests
-/// pin what those settings do; composition's computer-use gate test drives
-/// both through it.
+/// tool is a private read (asks only when set to ask each time), with its
+/// own gate text, so approving a read never stands for the task's approval
+/// to act. The shared synthetic gate's own tests pin what those settings
+/// do; composition's computer-use gate test drives both through it.
 #[test]
 fn acting_tools_ask_ignoring_global_auto_approve_and_reading_tools_do_not() {
     let capabilities =
@@ -125,10 +126,12 @@ fn acting_tools_ask_ignoring_global_auto_approve_and_reading_tools_do_not() {
     };
     assert!(!approval.honors_global_auto_approve());
     assert!(approval.lasts_for_task());
-    assert!(matches!(
-        capabilities[1].effect(),
-        SyntheticCapabilityEffect::ReadOnly
-    ));
+    let SyntheticCapabilityEffect::PrivateRead(read) = capabilities[1].effect() else {
+        panic!("a reading tool must be declared a private read");
+    };
+    assert!(!read.lasts_for_task());
+    assert!(!read.honors_global_auto_approve());
+    assert_ne!(format!("{read:?}"), format!("{approval:?}"), "its own gate text");
 }
 
 /// Approvals and permissions belong to one engine: the capability id names

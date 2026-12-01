@@ -5,17 +5,21 @@
 //! - every server tool as a synthetic loop capability (`computer_use.<tool>`).
 //!   A tool the host classified as reading only
 //!   ([`ComputerUseToolEffect::Read`]: the engine's catalog marks it
-//!   read-only and ZLO's deny list does not name it) is declared read-only:
-//!   it needs no approval and is offered to unattended runs too (a scheduled
-//!   "summarize my inbox" may read the screen, never act on it). Every other
-//!   tool is declared mutating: the shared synthetic approval gate raises a
-//!   durable approval request unless the user chose "always allow" for that
-//!   tool or the thread runs on Full access. A tool setting of `Disabled`
-//!   denies, `AskEachTime` always asks, and global auto-approve is ignored:
-//!   it never hands the desktop to the model on its own. One approval covers
-//!   the rest of its task. While that approval waits, the thread's engine is
-//!   started so the approved call does not wait for it. An allowed call
-//!   reaches the thread's session through the port;
+//!   read-only and ZLO's deny list does not name it) is declared a private
+//!   read: it runs without asking, but still passes the shared synthetic
+//!   approval gate, so the person's setting for that tool rules (`Disabled`
+//!   denies, `AskEachTime` asks each call, unreadable settings refuse). A
+//!   run nobody can approve for (a scheduled automation) is offered it only
+//!   when that automation declares it by name. Every other tool is declared
+//!   mutating: the gate raises a durable approval request unless the user
+//!   chose "always allow" for that tool or the thread runs on Full access. A
+//!   tool setting of `Disabled` denies, `AskEachTime` always asks, and
+//!   global auto-approve is ignored: it never hands the desktop to the model
+//!   on its own. One approval covers the rest of its task. An acting call on
+//!   a thread set to read-only is refused before anyone is asked. While an
+//!   approval waits, the thread's engine is started so the approved call
+//!   does not wait for it. An allowed call reaches the thread's session
+//!   through the port;
 //! - the thread Stop hook: a turn that is stopped or cancelled ends the
 //!   thread's session (kills the process), any other turn end sends the
 //!   server its turn-ended notification;
@@ -69,6 +73,10 @@ use serde_json::{Value, json};
 /// Fixed, interpolation-free gate text, shared by every computer-use tool so
 /// one approval covers the task's later calls of any of them.
 const APPROVAL_SUMMARY: &str = "computer use requires approval";
+/// The gate text of a reading tool, asked about only when the person set it
+/// to ask each time. Its own text, so approving a read never counts as the
+/// task's approval to act.
+const READ_APPROVAL_SUMMARY: &str = "reading the screen requires approval";
 
 /// Where a system prompt reads the computer-use pointer from: the attached
 /// engine's sentence, read when the prompt is built (an engine can be
@@ -104,11 +112,24 @@ pub(crate) fn capability_id(tool: &ComputerUseToolSpec) -> String {
     }
 }
 
-/// The capability's effect: a reading tool runs without an approval; any
-/// other one passes the approval gate.
+/// The capability's effect: a reading tool runs without asking unless the
+/// person set it to ask each time (and a Disabled one is refused); any other
+/// one asks unless always allowed.
 fn effect(tool: &ComputerUseToolSpec) -> SyntheticCapabilityEffect {
     match tool.effect {
-        ComputerUseToolEffect::Read => SyntheticCapabilityEffect::ReadOnly,
+        ComputerUseToolEffect::Read => {
+            SyntheticCapabilityEffect::PrivateRead(SyntheticApproval::new(
+                READ_APPROVAL_SUMMARY,
+                format!(
+                    "Let the agent read this Mac's screen with {}: it may see any \
+                     app's window. You set this tool to ask each time.",
+                    tool.name
+                ),
+            )
+            // Asked only on the person's own "ask each time", which a Full
+            // access merely inherited from the global switch must not undo.
+            .ignoring_global_auto_approve())
+        }
         ComputerUseToolEffect::Act => SyntheticCapabilityEffect::Mutating(
             SyntheticApproval::new(
                 APPROVAL_SUMMARY,
@@ -124,7 +145,7 @@ fn effect(tool: &ComputerUseToolSpec) -> SyntheticCapabilityEffect {
     }
 }
 
-/// One capability per server tool: reading tools read-only, acting tools
+/// One capability per server tool: reading tools private reads, acting tools
 /// approval-gated.
 pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
     sessions: Arc<S>,
@@ -196,6 +217,25 @@ impl SyntheticCapabilityHandler for ToolHandler {
         if let Some(session) = ComputerUseSession::from_scope(&scope) {
             self.sessions.prewarm(&session, Some(&self.tool.name));
         }
+    }
+
+    /// An acting tool on a thread set to read-only: the lane's refusal, as
+    /// the call's result, before anyone is asked to approve it.
+    async fn refusal_before_approval(
+        &self,
+        invocation: &SyntheticCapabilityInvocation,
+    ) -> Result<Option<Resolution>, AgentLoopHostError> {
+        let scope = invocation
+            .run_context
+            .acting_resource_scope(&self.fallback_user_id);
+        let Some(refusal) = ComputerUseSession::from_scope(&scope)
+            .and_then(|session| self.sessions.refusal_before_approval(&session, &self.tool.name))
+        else {
+            return Ok(None);
+        };
+        complete(invocation, refusal, &self.tool.name, |_| {})
+            .await
+            .map(Some)
     }
 
     async fn invoke(

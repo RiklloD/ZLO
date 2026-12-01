@@ -55,6 +55,18 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
         completed(&run(cu, &alice, READING).await),
         "reads still run"
     );
+    // Asked ahead of an approval: the same refusal, so nobody is asked.
+    let early = ComputerUseSessions::refusal_before_approval(cu.as_ref(), &alice, ACTING);
+    assert_eq!(early, Some(document.clone()));
+    assert_eq!(
+        ComputerUseSessions::refusal_before_approval(cu.as_ref(), &alice, READING),
+        None
+    );
+    assert_eq!(
+        ComputerUseSessions::refusal_before_approval(cu.as_ref(), &bob, ACTING),
+        None,
+        "another user's session of the thread id"
+    );
 
     // Bob's session of the same thread id is his own: not read-only, and
     // his control never touches Alice's.

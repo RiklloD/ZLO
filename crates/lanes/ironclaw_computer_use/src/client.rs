@@ -201,6 +201,12 @@ impl ComputerUseSessions for ComputerUse {
         ComputerUse::prewarm(self, session, tool);
     }
 
+    fn refusal_before_approval(&self, session: &ComputerUseSession, tool: &str) -> Option<Value> {
+        let acts = !self.attached()?.tool(tool)?.reads_only();
+        (acts && self.read_only(session))
+            .then(|| crate::ComputerUseOutcome::Refused(crate::RefusalCode::ReadOnly).to_json())
+    }
+
     async fn thread_stopped(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
         self.stop_thread(tenant_id, thread_id).await;
     }

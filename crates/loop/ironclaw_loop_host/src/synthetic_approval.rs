@@ -1,10 +1,12 @@
-//! The approval gate every mutating synthetic capability passes before its
-//! handler runs.
+//! The approval gate every mutating synthetic capability (and every private
+//! read) passes before its handler runs.
 //!
 //! Synthetic capabilities do not cross the capability host's authorization
 //! fold, so [`SyntheticCapabilityPort`](crate::synthetic_capability) runs this
 //! gate itself, at its one dispatch boundary, for every capability declared
-//! [`SyntheticCapabilityEffect::Mutating`](crate::SyntheticCapabilityEffect).
+//! [`SyntheticCapabilityEffect::Mutating`](crate::SyntheticCapabilityEffect)
+//! or `PrivateRead` (which asks only when the person set the tool to ask
+//! each time; a Disabled tool and unreadable settings refuse it too).
 //! The decision is the kernel's own precedence
 //! ([`ironclaw_approvals::approval_gate_verdict`]) over the invocation's full
 //! resource scope, thread included, so a thread profile decides exactly as it
@@ -173,6 +175,7 @@ impl SyntheticApprovalGate {
         request: &LoopRequest,
         input: &Value,
         approval: &SyntheticApproval,
+        asks_by_default: bool,
     ) -> Result<GateOutcome, AgentLoopHostError> {
         if request.auth_resume.is_some() {
             return Err(host_error(
@@ -201,7 +204,10 @@ impl SyntheticApprovalGate {
                 grantee: &self.grantee,
                 approved_for_this_invocation: lease.is_ok(),
                 force_approval: false,
-                exempt_from_approval: false,
+                // A private read never asks on its own: only the person's
+                // `Ask each time` for the tool makes it (Disabled and
+                // unreadable settings still refuse, ahead of this).
+                exempt_from_approval: !asks_by_default,
                 global_auto_approve_eligible: approval.global_auto_approve,
                 // A Full access the thread only inherits from the global
                 // switch is global auto-approve by another name.
