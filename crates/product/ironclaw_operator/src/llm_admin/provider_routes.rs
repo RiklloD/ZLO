@@ -23,7 +23,7 @@ use ironclaw_product_contracts::operator_llm::{NativeModelRoute, NativeModelRout
 
 use crate::LlmKeyStore;
 use crate::llm_admin::llm_catalog::{
-    apply_stored_api_key, resolve_llm_selection_allow_missing_key,
+    RebornLlmCatalogError, apply_stored_api_key, resolve_llm_selection_allow_missing_key,
 };
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
@@ -129,6 +129,20 @@ fn route_error(provider_id: &str, reason: impl Into<String>) -> LlmError {
     }
 }
 
+/// A provider the catalog cannot build from the current configuration (an
+/// unknown id — a CLI runtime id reaching IronClaw's own loop is one — or an
+/// unbuildable entry) is a configuration fault, not an availability one: the
+/// model gateway fails the run at once instead of retrying it.
+fn catalog_route_error(provider_id: &str, error: &RebornLlmCatalogError) -> LlmError {
+    if error.is_configuration_fault() {
+        return LlmError::ProviderNotConfigured {
+            provider: provider_id.to_string(),
+            reason: error.to_string(),
+        };
+    }
+    route_error(provider_id, error.to_string())
+}
+
 #[async_trait]
 impl RoutedProviderSource for RebornProviderRoutes {
     async fn provider(&self, provider_id: &str) -> Result<Arc<dyn LlmProvider>, LlmError> {
@@ -143,7 +157,7 @@ impl RoutedProviderSource for RebornProviderRoutes {
             &selection,
             Some(self.providers_path.as_path()),
         )
-        .map_err(|error| route_error(provider_id, error.to_string()))?;
+        .map_err(|error| catalog_route_error(provider_id, &error))?;
         let key = self
             .keys
             .read(provider_id)
@@ -267,6 +281,53 @@ mod tests {
             ["low", "medium", "high", "max"]
         );
         assert!(per_model["claude-3-5-haiku"].is_empty());
+    }
+
+    fn routes_over_empty_home(dir: &tempfile::TempDir) -> RebornProviderRoutes {
+        use ironclaw_config::{RebornHome, RebornProfile};
+        use ironclaw_product_contracts::test_support::fakes::FakeOperatorSecretValueStore;
+        let home = RebornHome::resolve_from_env_parts(
+            Some(dir.path().as_os_str().to_os_string()),
+            None,
+            None,
+        )
+        .expect("home");
+        let boot = RebornBootConfig::new(home, RebornProfile::Standalone);
+        let session = Arc::new(SessionManager::new(ironclaw_llm::SessionConfig {
+            auth_base_url: "https://private.near.ai".to_string(),
+            session_path: dir.path().join("session.json"),
+        }));
+        RebornProviderRoutes::new(
+            &boot,
+            LlmKeyStore::new(Arc::new(FakeOperatorSecretValueStore::new())),
+            session,
+        )
+    }
+
+    /// Regression (live, 2026-12-01): a profile default on a CLI runtime
+    /// (`claude-cli`) reached IronClaw's own loop as a route. The catalog
+    /// does not know the id, and the miss rode `RequestFailed` — an
+    /// availability error — so the run retried every minute, forever. A
+    /// provider the catalog cannot build is a configuration fault.
+    #[tokio::test]
+    async fn a_provider_the_catalog_does_not_know_is_not_configured_not_unavailable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let routes = routes_over_empty_home(&dir);
+        let error = match routes.provider("claude-cli").await {
+            Ok(_) => panic!("a CLI runtime id is not an LLM provider"),
+            Err(error) => error,
+        };
+        match &error {
+            LlmError::ProviderNotConfigured { provider, reason } => {
+                assert_eq!(provider, "claude-cli");
+                assert!(
+                    reason.contains("not found in the provider catalog"),
+                    "{reason}"
+                );
+            }
+            other => panic!("expected ProviderNotConfigured, got {other:?}"),
+        }
+        assert!(!ironclaw_llm::retry::is_retryable(&error));
     }
 
     /// The product side encodes the turn model, the LLM router decodes it;

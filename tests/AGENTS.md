@@ -241,6 +241,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | Stopping a running turn actually stops it (Cancelled, not Completed) | `cancel.rs` |
 | Typing again while the assistant is working queues the message and it gets picked up mid-run | `steering.rs` |
 | A flaky model provider is retried and recovered from, with typed errors | `model_recovery.rs` |
+| A run whose model can't be resolved (the provider it names isn't configured — e.g. a CLI runtime id reaching IronClaw's own loop) fails on the first model call with a durable `model_not_configured` failure telling the person to pick a model, instead of retrying forever | `model_recovery.rs::unconfigured_provider_fails_fast_with_a_pick_a_model_explanation` |
 | A cumulative compaction barrier supersedes earlier summaries and raw covered history in the model prompt while every original row remains durable | `model_recovery.rs::cumulative_compaction_barrier_replaces_earlier_summaries_and_raw_history` |
 | The selected model's context window naturally triggers one checkpoint compaction, and the next model request contains only the cumulative barrier, retained tail, and live suffix | `model_recovery.rs::model_window_threshold_compacts_once_and_projects_barrier_tail_and_suffix` |
 | Ordered model fallback reapplies the fallback model's smaller cached context window to its provider request without dropping the recent suffix | `model_recovery.rs::fallback_request_uses_its_own_smaller_cached_context_window` |

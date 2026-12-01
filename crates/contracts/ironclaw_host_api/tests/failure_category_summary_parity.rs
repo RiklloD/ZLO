@@ -13,9 +13,10 @@ use ironclaw_host_api::failure::categories::{
     HOST_STAGE_UNAVAILABLE_INPUT_CATEGORY, HOST_STAGE_UNAVAILABLE_MODEL_CATEGORY,
     HOST_STAGE_UNAVAILABLE_PROMPT_CATEGORY, HOST_STAGE_UNAVAILABLE_TRANSCRIPT_CATEGORY,
     HOST_STAGE_UNAVAILABLE_UNKNOWN_CATEGORY, MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-    MODEL_CREDITS_EXHAUSTED_CATEGORY, MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
-    MODEL_STAGE_POLICY_DENIED_CATEGORY, MODEL_STAGE_REQUEST_INVALID_CATEGORY,
-    MODEL_STAGE_SCOPE_MISMATCH_CATEGORY, TRANSCRIPT_WRITE_FAILED_CATEGORY,
+    MODEL_CREDITS_EXHAUSTED_CATEGORY, MODEL_NOT_CONFIGURED_CATEGORY,
+    MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY, MODEL_STAGE_POLICY_DENIED_CATEGORY,
+    MODEL_STAGE_REQUEST_INVALID_CATEGORY, MODEL_STAGE_SCOPE_MISMATCH_CATEGORY,
+    TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
 #[test]
@@ -28,6 +29,10 @@ fn failure_summary_covers_reborn_failure_category_constants() {
         (
             MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
             "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+        ),
+        (
+            MODEL_NOT_CONFIGURED_CATEGORY,
+            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile, then try again.",
         ),
         (
             MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,

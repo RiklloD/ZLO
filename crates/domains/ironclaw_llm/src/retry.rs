@@ -38,9 +38,11 @@ pub(crate) const MAX_RETRY_AFTER_SECS: u64 = 3600;
 ///
 /// Non-retryable: `InvalidRequest`, `AuthFailed`, `SessionExpired`,
 /// `ContextLengthExceeded`, `ModelNotAvailable`, `QuotaExceeded`, `Json`,
-/// `InvalidResponse`, `EmptyResponse`.
+/// `InvalidResponse`, `EmptyResponse`, `ProviderNotConfigured`.
 /// - `SessionExpired` — handled by session renewal layer, not by retry
 /// - `ModelNotAvailable` — the model won't appear between attempts
+/// - `ProviderNotConfigured` — no client exists until someone picks or
+///   configures a model
 /// - `QuotaExceeded` — billing or credits require user action
 /// - `Json` — a serde parse bug, not a transient failure
 ///
@@ -63,6 +65,7 @@ pub fn is_retryable(err: &LlmError) -> bool {
         | LlmError::QuotaExceeded { .. }
         | LlmError::AuthFailed { .. }
         | LlmError::SessionExpired { .. }
+        | LlmError::ProviderNotConfigured { .. }
         | LlmError::Json(_) => false,
     }
 }
@@ -820,6 +823,13 @@ mod tests {
             std::io::ErrorKind::PermissionDenied,
             "session file denied"
         ))));
+        // A provider the catalog cannot build is a configuration fault: the
+        // live 2026-12-01 run that named a CLI runtime as an LLM provider
+        // re-tried it forever while it rode `RequestFailed`.
+        assert!(!is_retryable(&LlmError::ProviderNotConfigured {
+            provider: "claude-cli".into(),
+            reason: "not in the provider catalog".into(),
+        }));
     }
 
     /// Regression for PR #2753 review: when `BadGateway` carries

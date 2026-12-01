@@ -33,6 +33,16 @@ pub enum LlmError {
     #[error("Provider {provider} request failed: {reason}")]
     RequestFailed { provider: String, reason: String },
 
+    /// No client can be built for the requested provider from the current
+    /// configuration: the id is not in the provider catalog, the selection
+    /// names no provider, or no LLM is configured at all (the placeholder
+    /// provider, [`UNCONFIGURED_PROVIDER_ID`]). A configuration fault, never
+    /// an availability one: retrying the identical request cannot succeed
+    /// until someone picks or configures a model, so it is never retried and
+    /// never trips the circuit breaker.
+    #[error("Provider {provider} is not configured: {reason}")]
+    ProviderNotConfigured { provider: String, reason: String },
+
     #[error("Provider {provider} rejected the request: {reason}")]
     InvalidRequest { provider: String, reason: String },
 

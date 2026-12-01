@@ -783,6 +783,9 @@ pub enum RecoverableModelFailure {
     ProviderJson,
     ProviderInvalidResponse,
     ProviderEmptyResponse,
+    /// The run's provider cannot be built: an id the catalog does not know
+    /// (a CLI runtime's, as the live 2026-12-01 run sent), or no LLM at all.
+    ProviderNotConfigured,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1161,6 +1164,13 @@ impl RecoverableFailureLlm {
             RecoverableModelFailure::ProviderEmptyResponse => Err(LlmError::EmptyResponse {
                 provider: "scripted".to_string(),
             }),
+            RecoverableModelFailure::ProviderNotConfigured => {
+                Err(LlmError::ProviderNotConfigured {
+                    provider: "claude-cli".to_string(),
+                    reason: "llm provider id `claude-cli` not found in the provider catalog"
+                        .to_string(),
+                })
+            }
         })
     }
 }

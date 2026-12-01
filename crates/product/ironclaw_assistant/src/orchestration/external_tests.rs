@@ -1105,3 +1105,174 @@ fn cli_timeline_never_marks_a_runs_last_assistant_row_as_commentary() {
         vec![("Running the suite.".into(), false)]
     );
 }
+
+/// IronClaw's own surface creating session threads, as `POST /threads` does.
+struct CreatesThreads;
+
+#[async_trait]
+impl ProductSurface for CreatesThreads {
+    async fn invoke(
+        &self,
+        _: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        if request.operation_id.as_str() != crate::reborn_services::CREATE_THREAD_COMMAND_ID {
+            return Err(ProductSurfaceError::not_found());
+        }
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({"thread": {"thread_id": "plain-new-thread"}}),
+        })
+    }
+    async fn query(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+    async fn stream_events(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+/// A signed-in CLI runtime whose catalog lists its own provider and which
+/// opens a session per thread.
+struct SignedInCli;
+
+#[async_trait]
+impl TurnRuntime for SignedInCli {
+    fn id(&self) -> RuntimeId {
+        RuntimeId::new("claude-cli").unwrap()
+    }
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+    async fn create_thread(&self, request: CreateThread) -> Result<CreatedThread, RuntimeError> {
+        Ok(CreatedThread {
+            thread_id: ThreadId::new("native-thread").unwrap(),
+            native_session_id: Some("session-1".into()),
+            provider: request.provider,
+            model: request.model,
+        })
+    }
+    async fn start_turn(
+        &self,
+        _: &ThreadRecord,
+        _: TurnInput,
+    ) -> Result<TurnAdmission, RuntimeError> {
+        Err(RuntimeError::Unsupported("turns"))
+    }
+    async fn steer(
+        &self,
+        _: &ThreadRecord,
+        _: &str,
+        _: SteerHow,
+    ) -> Result<SteerOutcome, RuntimeError> {
+        Err(RuntimeError::Unsupported("steer"))
+    }
+    async fn cancel(&self, _: &ThreadRecord, _: &str) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    async fn history(
+        &self,
+        _: &ThreadRecord,
+        _: usize,
+    ) -> Result<Vec<HistoryMessage>, RuntimeError> {
+        Ok(Vec::new())
+    }
+    async fn catalog(
+        &self,
+        _: &ironclaw_orchestrator::model::ThreadScope,
+    ) -> Result<Vec<ironclaw_orchestrator::runtime::CatalogProvider>, RuntimeError> {
+        Ok(vec![ironclaw_orchestrator::runtime::CatalogProvider {
+            provider: "claude-cli".into(),
+            name: "Claude Code".into(),
+            authenticated: true,
+            current: false,
+            models: vec!["claude-opus-5-5".into()],
+            efforts: Vec::new(),
+            model_efforts: Default::default(),
+            brand: None,
+            launch: None,
+        }])
+    }
+}
+
+/// Regression (live, 2026-12-01): `POST /threads` made a thread on
+/// IronClaw's loop with no route while the person's default profile runs on
+/// the Claude CLI. The first message then carried `claude-cli` to the loop as
+/// an LLM provider, which the catalog does not know, and the run retried
+/// forever. A thread created without a route starts on the default
+/// profile's provider and model — the same pick the new-thread screen shows
+/// and `POST /profiles/{id}/threads` binds.
+#[tokio::test]
+async fn a_plain_new_thread_starts_on_the_default_profiles_route() {
+    use ironclaw_orchestrator::profiles::{ProfileOwner, default_profile_id};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    engine.register_runtime(Arc::new(SignedInCli));
+    let owner = ProductSurfaceCaller::new(
+        TenantId::new("t").unwrap(),
+        UserId::new("owner").unwrap(),
+        Some(AgentId::new("agent").unwrap()),
+        None,
+    );
+    let profile_owner = ProfileOwner::from(&scope_of(&owner));
+    let default = default_profile_id().unwrap();
+    engine
+        .store()
+        .ensure_default_profile(&profile_owner)
+        .await
+        .unwrap();
+    let mut settings = engine
+        .store()
+        .profile(&profile_owner, &default, false)
+        .await
+        .unwrap()
+        .expect("default profile")
+        .settings;
+    settings.default_provider = Some("claude-cli".into());
+    settings.default_model = Some("claude-opus-5-5".into());
+    engine
+        .store()
+        .update_profile(&profile_owner, &default, &settings)
+        .await
+        .unwrap();
+    let surface = OrchestratedProductSurface::new(Arc::new(CreatesThreads), engine.clone(), None);
+
+    surface
+        .invoke(
+            owner,
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(crate::reborn_services::CREATE_THREAD_COMMAND_ID)
+                    .unwrap(),
+                input: json!({}),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap();
+
+    let thread = engine
+        .store()
+        .thread(&ThreadId::new("plain-new-thread").unwrap())
+        .await
+        .unwrap()
+        .expect("the new thread is registered");
+    assert_eq!(thread.runtime_id.as_str(), "claude-cli");
+    assert_eq!(thread.provider.as_deref(), Some("claude-cli"));
+    assert_eq!(thread.model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(thread.native_session_id.as_deref(), Some("session-1"));
+}

@@ -267,8 +267,8 @@ impl CircuitBreakerProvider {
 ///
 /// Excludes client errors that are the caller's problem, not backend trouble:
 /// `InvalidRequest`, `AuthFailed`, `ContextLengthExceeded`,
-/// `ModelNotAvailable`, `QuotaExceeded`, `Json`, completed malformed/empty
-/// responses, and local/unknown I/O failures.
+/// `ModelNotAvailable`, `QuotaExceeded`, `ProviderNotConfigured`, `Json`,
+/// completed malformed/empty responses, and local/unknown I/O failures.
 ///
 /// See also `retry::is_retryable()` which answers a different question:
 /// "could retrying this exact request succeed?"
@@ -289,6 +289,7 @@ fn is_transient(err: &LlmError) -> bool {
         | LlmError::ModelNotAvailable { .. }
         | LlmError::QuotaExceeded { .. }
         | LlmError::AuthFailed { .. }
+        | LlmError::ProviderNotConfigured { .. }
         | LlmError::Json(_) => false,
     }
 }
@@ -759,6 +760,10 @@ mod tests {
         assert!(!is_transient(&LlmError::ModelNotAvailable {
             provider: "p".into(),
             model: "m".into(),
+        }));
+        assert!(!is_transient(&LlmError::ProviderNotConfigured {
+            provider: "claude-cli".into(),
+            reason: "not in the provider catalog".into(),
         }));
         assert!(!is_transient(&LlmError::InvalidResponse {
             provider: "p".into(),

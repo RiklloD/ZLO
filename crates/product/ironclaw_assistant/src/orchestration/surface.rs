@@ -633,9 +633,7 @@ impl OrchestratedProductSurface {
                 self.engine.ensure_thread(&thread, scope, None).await?;
                 self.engine.store().set_thread_profile(&thread, &id).await?;
                 // A profile on a CLI provider runs its threads there.
-                if let Some(profile) = self.engine.store().thread_profile(&thread).await? {
-                    self.engine.bind_profile_runtime(&thread, &profile).await?;
-                }
+                self.engine.bind_thread_profile_route(&thread).await?;
                 to_json(ProfileThreadCreateResponse {
                     thread_id: thread.to_string(),
                     profile_id,
@@ -1313,10 +1311,22 @@ impl ProductSurface for OrchestratedProductSurface {
                     .as_str()
                     .and_then(|raw| ThreadId::new(raw).ok())
                 {
-                    soft(
-                        "register thread",
-                        self.engine.ensure_thread(&id, &scope, None).await,
-                    );
+                    // A thread created with no route starts on the person's
+                    // default profile's provider and model — the pick the
+                    // new-thread screen shows — not on IronClaw's loop with
+                    // that profile's provider name riding along (a CLI
+                    // runtime id there is no LLM provider). A failed bind
+                    // leaves the thread on the loop; a run then fails fast
+                    // with "no model is configured" rather than retrying.
+                    let registered = self.engine.ensure_thread(&id, &scope, None).await;
+                    let bound = registered.is_ok();
+                    soft("register thread", registered);
+                    if bound {
+                        soft(
+                            "bind default route",
+                            self.engine.bind_thread_profile_route(&id).await,
+                        );
+                    }
                 }
                 Ok(response)
             }

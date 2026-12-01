@@ -737,6 +737,61 @@ async fn deterministic_provider_response_errors_use_bounded_invalid_output_recov
     }
 }
 
+/// Regression (live, 2026-12-01): a run whose model cannot be resolved —
+/// the provider it names is not configured — retried as "retrying model
+/// request" forever and never told the person. Through the real gateway,
+/// loop, runner and turn store it must fail on the first call, durably, with
+/// the `model_not_configured` category whose explanation says to pick a
+/// model, and never enter the availability retry lane.
+#[tokio::test]
+async fn unconfigured_provider_fails_fast_with_a_pick_a_model_explanation() {
+    let harness = RebornIntegrationHarness::test_default()
+        .with_turn_event_sink()
+        .with_durable_milestone_event_store_for_test()
+        .provider_response_error_model_times(RecoverableModelFailure::ProviderNotConfigured, 1)
+        // A retry would succeed on this reply; the run must not make one.
+        .script([RebornScriptedReply::text(
+            "a retry must never reach this reply",
+        )])
+        .build()
+        .await
+        .expect("harness builds");
+
+    let run_id = harness
+        .submit_turn_async("hello")
+        .await
+        .expect("turn submitted");
+    let state = harness
+        .wait_for_status(run_id, TurnStatus::Failed)
+        .await
+        .expect("an unconfigured provider fails the run instead of retrying");
+    let failure = state
+        .failure
+        .as_ref()
+        .expect("failed run carries a durable failure");
+    assert_eq!(failure.category(), "model_not_configured");
+    assert_eq!(
+        ironclaw_host_api::failure::summary::reborn_failure_summary_for_category(Some(
+            failure.category()
+        )),
+        "The run failed because no model is configured for this thread. Pick a model in the \
+         model picker, or set a default model for the profile, then try again.",
+        "the person is told what is missing and how to fix it"
+    );
+    harness
+        .assert_interactive_model_provider_call_count(1)
+        .await
+        .expect("a configuration fault is never retried");
+    harness
+        .assert_failed_turn_event("model_not_configured", "not found in the provider catalog")
+        .await
+        .expect("durable failed event carries the category and the sanitized cause");
+    harness
+        .assert_no_turn_event_recorded(TurnEventKind::Completed)
+        .await
+        .expect("no false completion");
+}
+
 /// Regression for #6700: a provider's output-token ceiling is not an input
 /// context overflow. The real gateway caller must preserve that distinction,
 /// skip context compaction, and give the model an actionable finalization turn.

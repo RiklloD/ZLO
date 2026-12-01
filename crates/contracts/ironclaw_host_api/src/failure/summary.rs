@@ -26,7 +26,8 @@ use crate::turn::ModelInvalidOutputDetailReason;
 use super::categories::{
     BUDGET_ACCOUNTING_FAILED_CATEGORY, CHECKPOINT_REJECTED_CATEGORY,
     MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY, MODEL_CREDITS_EXHAUSTED_CATEGORY,
-    MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY, TRANSCRIPT_WRITE_FAILED_CATEGORY,
+    MODEL_NOT_CONFIGURED_CATEGORY, MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
+    TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
 /// Opening literal of the host-authored checkpoint-rejection envelope. Shared
@@ -330,6 +331,9 @@ pub fn pinned_failure_summary_for_category(category: &str) -> Option<&'static st
         ),
         MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY => Some(
             "The run failed because model credentials or provider configuration are invalid. Check the selected provider's API key and base URL, then try again.",
+        ),
+        MODEL_NOT_CONFIGURED_CATEGORY => Some(
+            "The run failed because no model is configured for this thread. Pick a model in the model picker, or set a default model for the profile, then try again.",
         ),
         MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY => Some(
             "The run stopped because its configured model spend budget was exhausted. Increase the budget or start a new run.",

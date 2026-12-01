@@ -275,7 +275,7 @@ impl ironclaw_llm::LlmProvider for PlaceholderLlmProvider {
 }
 
 fn placeholder_unconfigured_error() -> ironclaw_llm::LlmError {
-    ironclaw_llm::LlmError::RequestFailed {
+    ironclaw_llm::LlmError::ProviderNotConfigured {
         provider: ironclaw_llm::UNCONFIGURED_PROVIDER_ID.to_string(),
         reason: "no LLM provider is configured yet; choose one in Settings → Inference".to_string(),
     }

@@ -104,6 +104,7 @@ fn tool_completion_usage(response: &ToolCompletionResponse) -> LlmResponseRecord
 fn llm_error_kind(error: &LlmError) -> &'static str {
     match error {
         LlmError::RequestFailed { .. } => "request_failed",
+        LlmError::ProviderNotConfigured { .. } => "provider_not_configured",
         LlmError::InvalidRequest { .. } => "invalid_request",
         LlmError::RateLimited { .. } => "rate_limited",
         LlmError::BadGateway { .. } => "bad_gateway",

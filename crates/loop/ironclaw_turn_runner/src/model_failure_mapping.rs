@@ -1,12 +1,15 @@
 use ironclaw_agent_loop::executor::HostStage;
 use ironclaw_loop_contracts::{AgentLoopHostErrorKind, AgentLoopHostErrorReasonKind};
 
-use crate::failure_categories::MODEL_CREDITS_EXHAUSTED_REASON_KIND;
+use crate::failure_categories::{
+    MODEL_CREDITS_EXHAUSTED_REASON_KIND, MODEL_NOT_CONFIGURED_REASON_KIND,
+};
 use ironclaw_host_api::failure::categories::{
     BUDGET_ACCOUNTING_FAILED_CATEGORY, MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY,
-    MODEL_CREDITS_EXHAUSTED_CATEGORY, MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY,
-    MODEL_STAGE_POLICY_DENIED_CATEGORY, MODEL_STAGE_REQUEST_INVALID_CATEGORY,
-    MODEL_STAGE_SCOPE_MISMATCH_CATEGORY, TRANSCRIPT_WRITE_FAILED_CATEGORY,
+    MODEL_CREDITS_EXHAUSTED_CATEGORY, MODEL_NOT_CONFIGURED_CATEGORY,
+    MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY, MODEL_STAGE_POLICY_DENIED_CATEGORY,
+    MODEL_STAGE_REQUEST_INVALID_CATEGORY, MODEL_STAGE_SCOPE_MISMATCH_CATEGORY,
+    TRANSCRIPT_WRITE_FAILED_CATEGORY,
 };
 
 pub(crate) fn host_stage_failure_category(
@@ -23,6 +26,12 @@ pub(crate) fn host_stage_failure_category(
 
     if reason_kind == Some(MODEL_CREDITS_EXHAUSTED_REASON_KIND) {
         return Some(MODEL_CREDITS_EXHAUSTED_CATEGORY);
+    }
+
+    // No usable model for the run: tell the person to pick one rather than
+    // to check an API key.
+    if reason_kind == Some(MODEL_NOT_CONFIGURED_REASON_KIND) {
+        return Some(MODEL_NOT_CONFIGURED_CATEGORY);
     }
 
     if kind == AgentLoopHostErrorKind::BudgetAccountingFailed {
@@ -162,6 +171,29 @@ mod tests {
                 "non-model stage must not produce model-specific category for {kind:?}"
             );
         }
+    }
+
+    /// A run whose model cannot be resolved is told to pick a model, not to
+    /// check an API key: the reason outranks the credential category.
+    #[test]
+    fn model_not_configured_reason_selects_its_own_category() {
+        let reason = Some(AgentLoopHostErrorReasonKind::ModelNotConfigured);
+        assert_eq!(
+            host_stage_failure_category(
+                HostStage::Model,
+                AgentLoopHostErrorKind::CredentialUnavailable,
+                reason
+            ),
+            Some(MODEL_NOT_CONFIGURED_CATEGORY)
+        );
+        assert_eq!(
+            host_stage_failure_category(
+                HostStage::Prompt,
+                AgentLoopHostErrorKind::CredentialUnavailable,
+                reason
+            ),
+            None
+        );
     }
 
     #[test]

@@ -18,6 +18,10 @@ pub(crate) const MODEL_CREDITS_EXHAUSTED_REASON_KIND:
     ironclaw_loop_contracts::AgentLoopHostErrorReasonKind =
     ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelCreditsExhausted;
 
+pub(crate) const MODEL_NOT_CONFIGURED_REASON_KIND:
+    ironclaw_loop_contracts::AgentLoopHostErrorReasonKind =
+    ironclaw_loop_contracts::AgentLoopHostErrorReasonKind::ModelNotConfigured;
+
 pub(crate) fn host_stage_unavailable_category(reason: &str) -> &'static str {
     let stage = reason
         .split_once(':')

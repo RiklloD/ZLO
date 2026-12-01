@@ -27,6 +27,11 @@ pub const MODEL_CREDITS_EXHAUSTED_CATEGORY: &str = "model_credits_exhausted";
 /// Exposed for cross-crate consumers that project this category to a user-facing message.
 pub const MODEL_CREDENTIALS_UNAVAILABLE_CATEGORY: &str = "model_credentials_unavailable";
 
+/// Failure category for a run whose model cannot be resolved: the provider it
+/// names is not configured (unknown to the provider catalog, or no LLM
+/// configured at all). Permanent until someone picks a model.
+pub const MODEL_NOT_CONFIGURED_CATEGORY: &str = "model_not_configured";
+
 /// Failure category for an exhausted host-configured model spend budget.
 pub const MODEL_SPEND_BUDGET_EXHAUSTED_CATEGORY: &str = "model_spend_budget_exhausted";
 
