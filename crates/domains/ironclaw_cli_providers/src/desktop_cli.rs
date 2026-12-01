@@ -23,8 +23,8 @@ const ENGINE_PROGRAMS: &[&str] = &[
 
 /// What the model reads when its side door is refused.
 pub(crate) const SIDE_DOOR_REASON: &str = "Refused: the desktop is driven only through ZLO's \
-computer use tools (the `computer_use` tools of the zlo MCP server), never a computer use \
-engine run from the shell or a skill. Those tools apply this thread's approvals and read-only \
+computer use tools (the `computer_use_*` MCP tools; search your tools for `computer_use` if \
+they are not loaded), never a computer use engine run from the shell or a skill. Those tools apply this thread's approvals and read-only \
 setting, and show the person what you do. Use them instead.";
 
 /// True when `command` runs one of the engines' programs: a word, after
@@ -96,5 +96,13 @@ mod tests {
         assert!(!claude_side_door("Bash", &json!({"command": "ls"})));
         assert!(!claude_side_door("Read", &json!({"file_path": "/bin/cua-driver"})));
         assert!(!claude_side_door("Bash", &json!({})));
+    }
+
+    /// The reason names the tools the model can find, not a server name
+    /// it would look for in vain (the bridge's server is not called zlo).
+    #[test]
+    fn the_refusal_points_at_tools_the_model_can_find() {
+        assert!(SIDE_DOOR_REASON.contains("`computer_use_*`"));
+        assert!(!SIDE_DOOR_REASON.contains("zlo MCP server"));
     }
 }
