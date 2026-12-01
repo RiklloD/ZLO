@@ -9,6 +9,10 @@
 //! that exists but cannot be read or parsed fails closed: every thread reads
 //! as read-only until the person changes a thread's setting, which writes a
 //! fresh file.
+//!
+//! Several backends may share one ZLO home: each answer looks at the file
+//! first (its length, time and identity) and reads it again once another
+//! backend changed it, and a change is made under an exclusive file lock.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -20,6 +24,7 @@ use ironclaw_product_contracts::computer_use::ComputerUseSession;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "read-only.json";
+const LOCK_FILE: &str = ".read-only.lock";
 const VERSION: u32 = 1;
 /// Read-only threads kept at most; turning one more on is refused.
 pub(crate) const MAX_THREADS: usize = 4096;
@@ -50,38 +55,71 @@ struct State {
     /// The file exists but could not be read: every thread is read-only
     /// until a change writes a fresh one.
     unreadable: bool,
+    /// The file as it was when `threads` was read from it: a change (another
+    /// backend sharing this ZLO home wrote it) is read again.
+    seen: Option<Signature>,
+}
+
+/// What tells one version of the file from the next: a write renames a new
+/// file over it, so its identity changes even within one mtime tick.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signature {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    inode: (u64, u64),
+}
+
+impl Signature {
+    /// The file at `path` now; `None` when it is missing or cannot be
+    /// looked at (reading it then decides).
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::symlink_metadata(path).ok()?; // silent-ok: no signature; the read that follows reports why
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(), // silent-ok: platforms without mtime still compare length and identity
+            #[cfg(unix)]
+            inode: {
+                use std::os::unix::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            },
+        })
+    }
 }
 
 pub(crate) struct ReadOnlyThreads {
     /// `None`: kept in memory only (no ZLO home).
     home: Option<PathBuf>,
+    /// The file under `home`, looked at (never opened) before each answer.
+    file: Option<PathBuf>,
     state: Mutex<State>,
 }
 
 impl ReadOnlyThreads {
     /// What `zlo_home` holds now.
     pub(crate) fn load(zlo_home: Option<&Path>) -> Self {
-        let state = match zlo_home {
-            Some(home) => match read(home) {
-                Ok(threads) => State {
-                    threads,
-                    unreadable: false,
-                },
-                Err(()) => State {
-                    threads: HashSet::new(),
-                    unreadable: true,
-                },
-            },
-            None => State::default(),
-        };
+        let file = zlo_home.map(|home| crate::plugin::state_file_path(home, FILE));
+        let mut state = State::default();
+        if let (Some(home), Some(file)) = (zlo_home, &file) {
+            reload(&mut state, home, file);
+        }
         Self {
             home: zlo_home.map(Path::to_path_buf),
+            file,
             state: Mutex::new(state),
         }
     }
 
+    /// The state, read again first when the file changed since it was read
+    /// (a toggle another backend sharing this ZLO home made).
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(home), Some(file)) = (&self.home, &self.file)
+            && Signature::of(file) != state.seen
+        {
+            reload(&mut state, home, file);
+        }
+        state
     }
 
     pub(crate) fn is_on(&self, key: &ComputerUseSession) -> bool {
@@ -89,11 +127,16 @@ impl ReadOnlyThreads {
         state.unreadable || state.threads.contains(key)
     }
 
-    /// Turn `key`'s read-only mode on or off, and write it down. The file is
-    /// read again first, so a change another backend sharing this ZLO home
-    /// made meanwhile is kept. On a failed write nothing changes.
+    /// Turn `key`'s read-only mode on or off, and write it down. Done under
+    /// an exclusive lock on the plugin folder's `.read-only.lock`, with the
+    /// file read again inside it, so two backends sharing this ZLO home
+    /// never lose each other's change. On a failed write nothing changes.
     pub(crate) fn set(&self, key: &ComputerUseSession, on: bool) -> Result<(), &'static str> {
-        let mut state = self.state();
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let _lock = match &self.home {
+            Some(home) => Some(lock(home)?),
+            None => None,
+        };
         let mut threads = match self.home.as_deref().map(read) {
             Some(Ok(threads)) => threads,
             // Unreadable (or no home): build on what this backend knows.
@@ -110,10 +153,44 @@ impl ReadOnlyThreads {
         if let Some(home) = &self.home {
             write(home, &threads)?;
         }
+        state.seen = self.file.as_deref().and_then(Signature::of);
         state.threads = threads;
         state.unreadable = false;
         Ok(())
     }
+}
+
+/// Read the file into `state`, noting which version of it that was.
+fn reload(state: &mut State, home: &Path, file: &Path) {
+    let seen = Signature::of(file);
+    match read(home) {
+        Ok(threads) => {
+            state.threads = threads;
+            state.unreadable = false;
+        }
+        Err(()) => {
+            state.threads = HashSet::new();
+            state.unreadable = true;
+        }
+    }
+    state.seen = seen;
+}
+
+/// The exclusive lock every backend sharing `home` takes around a change,
+/// held for the life of the returned file. Waits for a holder (it only ever
+/// holds it for one small read and write).
+fn lock(home: &Path) -> Result<std::fs::File, &'static str> {
+    const LOCK: &str = "Could not save the read-only setting. Try again.";
+    let folder = crate::plugin::state_folder(home)?;
+    let file = crate::plugin::open_lock_file(&folder.join(LOCK_FILE)).map_err(|error| {
+        tracing::debug!(%error, "computer-use read-only lock not opened");
+        LOCK
+    })?;
+    file.lock().map_err(|error| {
+        tracing::debug!(%error, "computer-use read-only lock not taken");
+        LOCK
+    })?;
+    Ok(file)
 }
 
 /// The file's threads; `Err` when it exists but cannot be trusted or read.
@@ -260,6 +337,24 @@ mod tests {
         threads.set(&key("alice", "a"), true).unwrap();
         assert!(!threads.is_on(&key("bob", "anything")));
         assert!(ReadOnlyThreads::load(Some(home.path())).is_on(&key("alice", "a")));
+    }
+
+    /// Two backends on one ZLO home: each sees the other's toggles at once,
+    /// and changes made one after the other keep each other.
+    #[test]
+    fn two_backends_on_one_home_see_each_others_toggles() {
+        let home = private_home();
+        let first = ReadOnlyThreads::load(Some(home.path()));
+        let second = ReadOnlyThreads::load(Some(home.path()));
+        assert!(!second.is_on(&key("alice", "a")));
+        first.set(&key("alice", "a"), true).unwrap();
+        assert!(second.is_on(&key("alice", "a")), "a toggle the other made");
+        second.set(&key("alice", "b"), true).unwrap();
+        assert!(first.is_on(&key("alice", "a")));
+        assert!(first.is_on(&key("alice", "b")));
+        first.set(&key("alice", "a"), false).unwrap();
+        assert!(!second.is_on(&key("alice", "a")), "turned off elsewhere");
+        assert!(second.is_on(&key("alice", "b")), "the other change kept");
     }
 
     #[test]

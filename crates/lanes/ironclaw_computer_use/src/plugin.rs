@@ -169,6 +169,12 @@ pub(crate) fn state_folder(zlo_home: &Path) -> Result<PathBuf, &'static str> {
     Ok(paths.plugin())
 }
 
+/// Where a state file in the plugin's folder lives (nothing is checked or
+/// created): for noticing that another backend rewrote it.
+pub(crate) fn state_file_path(zlo_home: &Path, name: &str) -> PathBuf {
+    Paths::new(zlo_home).plugin().join(name)
+}
+
 /// Open a state file in the plugin's folder for reading: `Ok(None)` when
 /// neither it nor the folder exists yet; an error when a folder on the way
 /// is not safe or the file cannot be opened (a link is refused).
@@ -217,7 +223,7 @@ fn canonical_lenient(path: &Path) -> PathBuf {
 }
 
 /// Open (creating) `path` for locking, without following a final link.
-fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(false).write(true);
     #[cfg(unix)]

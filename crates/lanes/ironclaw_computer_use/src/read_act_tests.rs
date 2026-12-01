@@ -84,6 +84,17 @@ async fn a_read_only_thread_refuses_acting_tools_and_keeps_it_across_a_restart()
     let off = control(&again, &alice, ComputerUseControlAction::ReadOnlyOff).await;
     assert_eq!(off["session"]["readOnly"], false, "{off}");
     assert!(completed(&run(&again, &alice, ACTING).await));
+
+    // Both still running on one home (two backends): each follows the
+    // other's toggles without a restart.
+    assert!(!cu.read_only(&alice), "turned off by the other backend");
+    assert!(completed(&run(cu, &alice, ACTING).await));
+    control(cu, &bob, ComputerUseControlAction::ReadOnlyOn).await;
+    assert_eq!(
+        run(&again, &bob, ACTING).await,
+        ComputerUseOutcome::Refused(RefusalCode::ReadOnly),
+        "turned on by the other backend"
+    );
     again.shutdown().await;
 }
 
