@@ -20,8 +20,11 @@
 //! that was allowed (closed) while the other is checked by the provider at
 //! call time as before.
 //!
-//! Entries live [`REFUSAL_TTL`] and are dropped when their turn ends; an
-//! entry left behind only ever refuses.
+//! An entry refuses its call however late it arrives: it is dropped only
+//! when its turn ends (the run's token is revoked first, so no call of that
+//! run can follow), or, as a leak bound for runs that never report an end,
+//! after [`REFUSAL_TTL`]. Age never lets a call through: an entry left
+//! behind only ever refuses.
 //!
 //! [`BridgeCallApproval::Refuse`]: crate::bridge_tools::BridgeCallApproval::Refuse
 
@@ -33,8 +36,9 @@ use ironclaw_host_api::ids::ThreadId;
 
 use crate::bridge::SessionGrant;
 
-/// How long an accepted refusal waits for its call.
-pub(crate) const REFUSAL_TTL: Duration = Duration::from_secs(60);
+/// How long an entry is kept at most when its run never reports an end
+/// (a leak bound, far beyond any turn; the turn's end drops it first).
+pub(crate) const REFUSAL_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 type Key = (SessionGrant, String);
 
@@ -70,13 +74,8 @@ impl RefusalLedger {
         let key = (grant.clone(), name.to_string());
         let mut held = self.held();
         let queue = held.get_mut(&key)?;
-        let reason = loop {
-            match queue.pop_front() {
-                Some((at, reason)) if at.elapsed() < REFUSAL_TTL => break Some(reason),
-                Some(_expired) => {}
-                None => break None,
-            }
-        };
+        // Never skipped for its age: a late call is refused as its ask was.
+        let reason = queue.pop_front().map(|(_, reason)| reason);
         if queue.is_empty() {
             held.remove(&key);
         }
@@ -122,5 +121,25 @@ mod tests {
         assert_eq!(ledger.take(&grant("r1"), "computer_use_click"), None);
         ledger.clear_run(&ThreadId::new("t").unwrap(), "r2");
         assert_eq!(ledger.take(&grant("r2"), "computer_use_click"), None);
+    }
+
+    /// A call that arrives long after its ask is still refused: age never
+    /// hands it to the weaker call-time check (a late click whose setting
+    /// changed meanwhile would otherwise run with nobody asked).
+    #[test]
+    fn a_late_call_is_still_refused() {
+        let ledger = RefusalLedger::default();
+        let long_ago = Instant::now()
+            .checked_sub(Duration::from_secs(10 * 60))
+            .unwrap();
+        ledger
+            .held()
+            .entry((grant("r1"), "computer_use_click".to_string()))
+            .or_default()
+            .push_back((long_ago, "refused at the ask".into()));
+        assert_eq!(
+            ledger.take(&grant("r1"), "computer_use_click").as_deref(),
+            Some("refused at the ask")
+        );
     }
 }
