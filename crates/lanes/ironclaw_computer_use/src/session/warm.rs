@@ -79,7 +79,51 @@ async fn start(session: Arc<Session>, config: crate::config::ComputerUseConfig) 
             *slot = Some(server);
             session.flags().process_running = true;
         }
-        Ok(server) => server.shutdown().await,
-        Err(error) => tracing::debug!(%error, "computer-use warm start failed"),
+        Ok(server) => {
+            server.shutdown().await;
+            return;
+        }
+        Err(error) => {
+            tracing::debug!(%error, "computer-use warm start failed");
+            return;
+        }
+    }
+    drop(slot);
+    end_if_never_called(session, config.warm_idle_reap.min(config.idle_reap)).await;
+}
+
+/// The call it was warmed for never came within `limit` (an approval
+/// denied, a CLI run that never used computer use): end the process, so it
+/// is not kept until the next session is opened. Its slot goes at that
+/// next opening (`idle_for`'s short limit).
+async fn end_if_never_called(session: Arc<Session>, limit: std::time::Duration) {
+    let mut stop = session.stop.subscribe();
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.changed() => return,
+            () = tokio::time::sleep(limit) => {}
+        }
+        let (called, since) = {
+            let flags = session.flags();
+            let called = flags.last_tool.is_some() || flags.current_tool.is_some();
+            (called, flags.last_used.map(|at| at.elapsed()))
+        };
+        if called {
+            return;
+        }
+        // Warmed again meanwhile: wait out the rest of its limit.
+        if since.is_some_and(|since| since < limit) {
+            continue;
+        }
+        // A call holding the process now uses it.
+        let Ok(mut slot) = session.server.try_lock() else {
+            return;
+        };
+        if let Some(server) = slot.take() {
+            session.flags().process_running = false;
+            server.shutdown().await;
+        }
+        return;
     }
 }

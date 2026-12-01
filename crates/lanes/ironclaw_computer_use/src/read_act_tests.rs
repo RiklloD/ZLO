@@ -223,12 +223,15 @@ async fn a_warmed_session_never_called_is_reaped_after_the_short_limit() {
         ComputerUseOutcome::Refused(RefusalCode::Busy),
         "the warm session holds the only slot meanwhile"
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(
+        !cu.status(&alice).process_running,
+        "its process ended on its own, before any other session opened"
+    );
     assert!(
         completed(&run(cu, &bob, ACTING).await),
         "the unused warm session was reaped"
     );
-    assert!(!cu.status(&alice).process_running);
 
     // Bob's session made a call: the full idle timeout holds.
     tokio::time::sleep(Duration::from_millis(300)).await;
