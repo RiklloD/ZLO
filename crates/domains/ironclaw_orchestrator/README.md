@@ -294,7 +294,10 @@ the legacy `ironclaw_threads` thread records once (marker
   when none is owed. While a child has a settle retried from memory, its
   later turn ends queue behind it there, in order, never settling ahead
   of it. Retries that give up make a last attempt to owe the settle
-  durably. One case is best effort: the last attempt, if the owed check
+  durably; when that fails too, the child's queue stops there (the turn
+  ends behind it are dropped, logged at warn, never settled directly
+  ahead of the lost one) and the sweep below settles the task from the
+  child's last turn. One case is best effort: the last attempt, if the owed check
   still cannot be read, settles directly (it may land ahead of an earlier
   owed turn, which then arrives as a late reply). A settle lost anyway (a
   quit before its retries land, a store down throughout) is found by the

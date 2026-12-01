@@ -38,7 +38,9 @@
 //! it. A retry is owed behind earlier owed rows when the check reads; only
 //! the last retry, when the owed check still cannot be read, settles
 //! directly (it may land ahead of an earlier owed turn: order best effort).
-//! Retries that give up make a last attempt to owe the settle durably. A
+//! Retries that give up make a last attempt to owe the settle durably;
+//! failing that, the child's queue stops there (its later turn ends are
+//! dropped, never settled directly ahead of the lost one). A
 //! settle lost anyway (a quit before the retries finish, a store down
 //! throughout) is found by the tick ([`Engine::sweep_lost_child_settles`]):
 //! a live task whose child has been idle past a grace, its last turn ended
@@ -191,6 +193,14 @@ impl SettleRetries {
 
     fn front(&self, thread: &ThreadId) -> Option<OwnedTurnEnd> {
         self.queues().get(thread).and_then(|q| q.front().cloned())
+    }
+
+    /// The front was lost: drop the child's queue (its worker ends), so no
+    /// later turn end settles directly ahead of it. How many waited behind.
+    fn stop(&self, thread: &ThreadId) -> usize {
+        self.queues()
+            .remove(thread)
+            .map_or(0, |queue| queue.len().saturating_sub(1))
     }
 
     /// The front is done; `false` when the child's queue is now empty (its
@@ -530,7 +540,14 @@ impl Engine {
         }
         tokio::spawn(async move {
             while let Some(end) = engine.child_settle_retries.front(&thread) {
-                engine.retry_settle(&end).await;
+                if !engine.retry_settle(&end).await {
+                    // Lost: the ends behind it are left to the tick's sweep
+                    // (it settles the task from the child's last turn)
+                    // rather than settled directly ahead of it.
+                    let dropped = engine.child_settle_retries.stop(&thread);
+                    tracing::warn!(%thread, dropped, "child settle lost after retries; its later turn ends are left to the tick's sweep");
+                    return;
+                }
                 if !engine.child_settle_retries.pop(&thread) {
                     return;
                 }
@@ -543,20 +560,21 @@ impl Engine {
     /// ended. Each attempt keeps turn order ([`Self::settle_in_order`]),
     /// and a write that landed is never made twice (its settle key). Given
     /// up, it makes a last attempt to owe the settle durably (the tick then
-    /// pays it); failing that, the tick's sweep finds the task.
-    async fn retry_settle(&self, end: &OwnedTurnEnd) {
+    /// pays it); failing that, the tick's sweep finds the task. `false`:
+    /// the settle is lost (neither written nor owed).
+    async fn retry_settle(&self, end: &OwnedTurnEnd) -> bool {
         let thread = &end.thread.thread_id;
         for attempt in 1..=MEMORY_RETRIES {
             let last = attempt == MEMORY_RETRIES;
             match self.settle_in_order(end.end(), last).await {
-                Ok(()) => return,
+                Ok(()) => return true,
                 Err(error) => {
                     tracing::debug!(%error, %thread, attempt, "child settle retry failed");
                 }
             }
             match self.store.task_for_child(thread).await {
                 Ok(Some(_)) => {}
-                Ok(None) => return,
+                Ok(None) => return true,
                 Err(error) => {
                     tracing::debug!(%error, %thread, "child task unreadable; settle retried");
                 }
@@ -567,9 +585,13 @@ impl Engine {
             }
         }
         match self.store.owe_child_settle(&end.end()).await {
-            Ok(()) => self.drain_child_settles_later(thread),
+            Ok(()) => {
+                self.drain_child_settles_later(thread);
+                true
+            }
             Err(error) => {
                 tracing::warn!(%error, %thread, "child settle not written after retries; the tick's sweep settles the task");
+                false
             }
         }
     }

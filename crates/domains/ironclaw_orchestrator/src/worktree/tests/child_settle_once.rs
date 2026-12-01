@@ -295,3 +295,76 @@ async fn the_sweep_leaves_a_turn_end_in_flight_to_its_live_settle() {
         }
     }
 }
+
+/// Turn N's settle can be neither written nor owed throughout its retries
+/// (lost); turn N+1 waits behind it. Given up, the child's queue stops: N+1
+/// never settles directly ahead of the lost N. The tick's sweep then
+/// settles the task from the child's last turn, once.
+#[tokio::test]
+async fn a_lost_settle_stops_its_childs_queue_for_the_sweep() {
+    let r = repo(true).await;
+    let view = r.delegate("look only").await;
+    let child = child_of(&view);
+    let id = view["taskId"].as_str().unwrap().to_string();
+    sql(
+        &r,
+        "CREATE TRIGGER fail_first BEFORE UPDATE ON orch_tasks WHEN NEW.result LIKE 'first%' \
+         BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .await;
+    sql(
+        &r,
+        "CREATE TRIGGER no_first_owe BEFORE INSERT ON orch_child_settles \
+         WHEN NEW.outcome LIKE '%first%' BEGIN SELECT RAISE(ABORT, 'injected'); END",
+    )
+    .await;
+    for text in ["first", "second"] {
+        r.engine
+            .turn_finished(
+                &child,
+                None,
+                TurnOutcome::completed(Some(text.into())),
+                now_ms(),
+            )
+            .await;
+    }
+    for _ in 0..100 {
+        if !r.engine.child_settle_retries.pending(&child) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!r.engine.child_settle_retries.pending(&child), "given up");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let task = r.task(&id).await;
+    assert_eq!(
+        task.status,
+        TaskStatus::Running,
+        "N+1 settled ahead of the lost N: {task:?}"
+    );
+
+    // The store back and past the grace: the sweep settles it from the
+    // last turn, once.
+    sql(&r, "DROP TRIGGER fail_first").await;
+    sql(&r, "DROP TRIGGER no_first_owe").await;
+    let long_ago = now_ms() - 300_000;
+    let store = r.engine.store();
+    store
+        .exec(
+            "UPDATE orch_tasks SET started_at = ?2 WHERE id = ?1",
+            vec![libsql::Value::Text(id.clone()), (long_ago - 1).into()],
+        )
+        .await
+        .unwrap();
+    store
+        .exec(
+            "UPDATE orch_threads SET turn_ended_at = ?2 WHERE thread_id = ?1",
+            vec![libsql::Value::Text(child.as_str().into()), long_ago.into()],
+        )
+        .await
+        .unwrap();
+    r.engine.sweep_lost_child_settles().await.unwrap();
+    let task = r.task(&id).await;
+    assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
+    assert_eq!(result_transfers(&r, "parent").await, 1);
+}
