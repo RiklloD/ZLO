@@ -609,7 +609,12 @@ async fn an_unattended_caller_never_restarts_a_turn_it_may_not_join() {
         .await
         .unwrap();
     h.rt.script_steers(&[SteerOutcome::Restarted]);
-    for item in [&id, &mine] {
+    // The fire may not restart a turn it could not join; an attended
+    // agent's message it may not even send early (`queue_refused`).
+    for (item, code, says) in [
+        (&id, "restart_refused", "its own turn"),
+        (&mine, "queue_refused", "person"),
+    ] {
         let refused = h
             .engine
             .call_tool(
@@ -618,8 +623,8 @@ async fn an_unattended_caller_never_restarts_a_turn_it_may_not_join() {
                 &json!({"action": "promote", "id": item.as_str(), "how": "restart"}),
             )
             .await;
-        assert_eq!(refused["error"], "restart_refused", "{refused}");
-        assert!(refused.to_string().contains("its own turn"), "{refused}");
+        assert_eq!(refused["error"], code, "{refused}");
+        assert!(refused.to_string().contains(says), "{refused}");
     }
     assert!(h.rt.steered_on(&a).is_empty(), "the runtime was asked");
     assert!(!h.engine.unattended_runs().run_unattended(&a, None));

@@ -21,6 +21,25 @@ fn require_text(text: &str, field: &str) -> Result<String> {
     Ok(text.to_string())
 }
 
+/// Whether an unattended caller may change `item` (edit, remove, clear,
+/// reorder, promote): only an item an unattended run queued, or a
+/// schedule's own fire. What a person or an attended agent queued is theirs.
+pub(crate) fn unattended_may_touch(item: &QueueItem) -> bool {
+    item.unattended || item.created_by == Author::Schedule
+}
+
+/// The model-visible refusal of an unattended caller's `action` on an item
+/// it may not touch.
+pub(crate) fn queue_refused(action: &str) -> OrchestratorError {
+    OrchestratorError::request(
+        "queue_refused",
+        format!(
+            "A run nobody started by hand can't {action} a message a person (or an attended \
+             agent) queued. Leave it as it is; queue your own message with action='add'."
+        ),
+    )
+}
+
 impl Engine {
     // ── queue ───────────────────────────────────────────────────────────
 
@@ -131,13 +150,22 @@ impl Engine {
     }
 
     /// The model's edit (`t3_queue edit`): a schedule's fire it rewrites no
-    /// longer carries the screen reads the person gave that schedule.
+    /// longer carries the screen reads the person gave that schedule. An
+    /// unattended caller edits only unattended items
+    /// ([`unattended_may_touch`]).
     pub(crate) async fn queue_edit_by_agent(
         &self,
         thread: &ThreadId,
         id: &QueueItemId,
         text: &str,
+        unattended: bool,
     ) -> Result<Value> {
+        if unattended {
+            let item = self.pending_item(thread, id).await?;
+            if !unattended_may_touch(&item) {
+                return Err(queue_refused("edit"));
+            }
+        }
         self.queue_edit_as(thread, id, text, None, false).await
     }
 
@@ -170,13 +198,66 @@ impl Engine {
         id: &QueueItemId,
         before: Option<&QueueItemId>,
     ) -> Result<Value> {
-        self.pending_item(thread, id).await?;
+        self.queue_reorder_by(thread, id, before, false).await
+    }
+
+    /// [`Self::queue_reorder`] asked by a model call (`t3_queue reorder`).
+    /// An unattended caller moves only an unattended item, and never ahead
+    /// of an item it may not touch that was ahead of it.
+    pub(crate) async fn queue_reorder_by(
+        &self,
+        thread: &ThreadId,
+        id: &QueueItemId,
+        before: Option<&QueueItemId>,
+        unattended: bool,
+    ) -> Result<Value> {
+        let item = self.pending_item(thread, id).await?;
+        if unattended {
+            if !unattended_may_touch(&item) {
+                return Err(queue_refused("reorder"));
+            }
+            let rest: Vec<QueueItem> = self
+                .store
+                .queue(thread, false)
+                .await?
+                .into_iter()
+                .filter(|q| q.status == QueueStatus::Pending && &q.id != id)
+                .collect();
+            let at = before
+                .and_then(|b| rest.iter().position(|q| &q.id == b))
+                .unwrap_or(rest.len());
+            let jumps_a_person = rest
+                .iter()
+                .enumerate()
+                .any(|(i, q)| i >= at && q.position < item.position && !unattended_may_touch(q));
+            if jumps_a_person {
+                return Err(OrchestratorError::request(
+                    "queue_refused",
+                    "A run nobody started by hand can't move its message ahead of one a person \
+                     (or an attended agent) queued. It can only move it behind them.",
+                ));
+            }
+        }
         self.store.queue_reorder(thread, id, before).await?;
         self.queue_list(thread).await.map(json_ok)
     }
 
     pub async fn queue_remove(&self, thread: &ThreadId, id: &QueueItemId) -> Result<Value> {
-        self.pending_item(thread, id).await?;
+        self.queue_remove_by(thread, id, false).await
+    }
+
+    /// [`Self::queue_remove`] asked by a model call: an unattended caller
+    /// removes only unattended items.
+    pub(crate) async fn queue_remove_by(
+        &self,
+        thread: &ThreadId,
+        id: &QueueItemId,
+        unattended: bool,
+    ) -> Result<Value> {
+        let item = self.pending_item(thread, id).await?;
+        if unattended && !unattended_may_touch(&item) {
+            return Err(queue_refused("remove"));
+        }
         // A drain or Send now may claim it between the check and here.
         if !self
             .store
@@ -192,8 +273,34 @@ impl Engine {
     }
 
     pub async fn queue_clear(&self, thread: &ThreadId) -> Result<Value> {
-        self.store.queue_clear(thread).await?;
-        self.queue_list(thread).await.map(json_ok)
+        self.queue_clear_by(thread, false).await
+    }
+
+    /// [`Self::queue_clear`] asked by a model call: an unattended caller
+    /// clears only unattended items (one statement); what a person or an
+    /// attended agent queued stays, and the answer says how many.
+    pub(crate) async fn queue_clear_by(
+        &self,
+        thread: &ThreadId,
+        unattended: bool,
+    ) -> Result<Value> {
+        if !unattended {
+            self.store.queue_clear(thread).await?;
+            return self.queue_list(thread).await.map(json_ok);
+        }
+        self.store.queue_clear_unattended(thread).await?;
+        let mut view = self.queue_list(thread).await?;
+        let kept = view["items"].as_array().map_or(0, |items| {
+            items.iter().filter(|i| i["status"] == "pending").count()
+        });
+        if kept > 0 {
+            view["kept"] = json!(kept);
+            view["note"] = json!(
+                "Only messages a run nobody started by hand queued were cleared; what a person \
+                 (or an attended agent) queued stays."
+            );
+        }
+        Ok(json_ok(view))
     }
 
     /// Releasing an `Interrupted` hold is the Continue action: the cut turn

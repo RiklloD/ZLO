@@ -7,6 +7,9 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "unattended_queue.rs"]
+mod queue;
+
 fn unattended(thread: &str) -> CallContext {
     CallContext {
         unattended: true,
@@ -104,7 +107,11 @@ async fn an_unattended_caller_never_lifts_a_persons_hold() {
         .await;
         assert_eq!(held["ok"], true, "{raw}: {held}");
         h.engine.tick().await;
-        assert_eq!(h.engine.store().hold(&t).await.unwrap(), Some(hold), "{raw}");
+        assert_eq!(
+            h.engine.store().hold(&t).await.unwrap(),
+            Some(hold),
+            "{raw}"
+        );
         assert!(h.rt.starts_on(&t).is_empty(), "{raw}: nothing ran");
 
         h.engine.queue_hold(&t, false).await.unwrap();
@@ -144,7 +151,10 @@ async fn an_unattended_cancel_never_cuts_a_persons_turn_in_the_child() {
     )
     .await;
     assert_eq!(refused["error"], "cancel_refused", "{refused}");
-    assert!(h.rt.cancelled.lock().unwrap().is_empty(), "the turn was cut");
+    assert!(
+        h.rt.cancelled.lock().unwrap().is_empty(),
+        "the turn was cut"
+    );
     let record = h
         .engine
         .store()

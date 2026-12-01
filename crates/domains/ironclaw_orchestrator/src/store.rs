@@ -1109,6 +1109,17 @@ impl Store {
         .await
     }
 
+    /// [`Self::queue_clear`] of only the items an unattended run queued (or
+    /// a schedule's fires): an unattended caller's clear.
+    pub async fn queue_clear_unattended(&self, thread: &ThreadId) -> Result<u64> {
+        self.exec(
+            "UPDATE orch_queue SET status = 'cancelled', updated_at = ?2 WHERE thread_id = ?1 \
+             AND status = 'pending' AND (unattended = 1 OR created_by = 'schedule')",
+            vec![s(thread.as_str()), now_ms().into()],
+        )
+        .await
+    }
+
     /// Move `id` before `before` (or to the end) by renumbering positions.
     pub async fn queue_reorder(
         &self,

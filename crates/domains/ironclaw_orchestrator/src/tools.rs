@@ -390,7 +390,10 @@ impl Engine {
                         self.queue_add_from_agent(&thread_id, text, unattended)
                             .await
                     }
-                    "clear" => self.queue_clear(&thread_id).await,
+                    "clear" => {
+                        self.queue_clear_by(&thread_id, self.caller_unattended(ctx))
+                            .await
+                    }
                     "hold" | "release" => {
                         let held = a.action == "hold";
                         self.queue_hold_by(&thread_id, held, self.caller_unattended(ctx))
@@ -398,12 +401,18 @@ impl Engine {
                     }
                     "edit" => {
                         let text = a.text.as_deref().unwrap_or("");
-                        self.queue_edit_by_agent(&thread_id, &item()?, text).await
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_edit_by_agent(&thread_id, &item()?, text, unattended)
+                            .await
                     }
-                    "remove" => self.queue_remove(&thread_id, &item()?).await,
+                    "remove" => {
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_remove_by(&thread_id, &item()?, unattended).await
+                    }
                     "reorder" => {
                         let before = a.before_id.as_deref().map(QueueItemId::new).transpose()?;
-                        self.queue_reorder(&thread_id, &item()?, before.as_ref())
+                        let unattended = self.caller_unattended(ctx);
+                        self.queue_reorder_by(&thread_id, &item()?, before.as_ref(), unattended)
                             .await
                     }
                     "promote" => {

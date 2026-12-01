@@ -387,7 +387,14 @@ impl Engine {
             SteerHow::Steer
         };
         let attempt = self
-            .attempt_steer(&current, &delivery, &claim, text, from, SteerAsk { how, by: from })
+            .attempt_steer(
+                &current,
+                &delivery,
+                &claim,
+                text,
+                from,
+                SteerAsk { how, by: from },
+            )
             .await;
         match attempt.as_ref().map(|a| a.outcome) {
             Ok(SteerOutcome::Steered) => Ok(Admitted::Turn(UserTurn::Steered {
@@ -770,6 +777,12 @@ impl Engine {
     ) -> Result<Value> {
         let thread_id = &thread.thread_id;
         let _admission = self.admit(thread_id).await?;
+        // An unattended caller sends early only what an unattended run queued.
+        if by.unattended
+            && !crate::thread_ops::unattended_may_touch(&self.pending_item(thread_id, id).await?)
+        {
+            return Err(crate::thread_ops::queue_refused("promote"));
+        }
         self.promote_locked(thread_id, id, how, by).await
     }
 
@@ -1222,7 +1235,14 @@ impl Engine {
             )
             .await?;
         let attempt = self
-            .attempt_steer(&thread, &delivery, &claim, text, &from, SteerAsk::steer(&from))
+            .attempt_steer(
+                &thread,
+                &delivery,
+                &claim,
+                text,
+                &from,
+                SteerAsk::steer(&from),
+            )
             .await;
         match attempt.as_ref().map(|a| a.outcome) {
             Ok(SteerOutcome::Steered) => return Ok(true),
