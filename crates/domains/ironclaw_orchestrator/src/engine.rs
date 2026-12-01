@@ -566,7 +566,8 @@ impl Engine {
             self.store.cancel_armed_recoveries(thread_id).await?;
             self.steers_on_stop(thread_id).await?;
             self.cancel_goal_check(thread_id).await?;
-            self.mark_cancel_tree(thread_id, "parent stopped").await?;
+            self.mark_cancel_tree(thread_id, "parent stopped", false)
+                .await?;
         }
         self.stop_descendants(thread_id).await
     }

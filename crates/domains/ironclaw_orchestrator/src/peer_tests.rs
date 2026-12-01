@@ -190,6 +190,42 @@ async fn a_retried_launch_of_an_unattended_delegate_stays_unattended() {
     );
 }
 
+/// A remote task a person launched, cancelled later by an unattended run
+/// (a schedule's turn in the same thread): the cancel carries the
+/// canceller's mark, not the launch's, so the other computer applies its
+/// unattended rules to it. A person's cancel stays attended.
+#[tokio::test]
+async fn a_remote_cancel_carries_the_cancellers_mark() {
+    for (by_unattended, sent_unattended) in [(true, true), (false, false)] {
+        let (here, _there, link) = linked().await;
+        let view = delegate_there(&here, &ctx("peer-cancel")).await;
+        assert!(!link.sent.lock().unwrap().last().unwrap().1.unattended);
+        let id = crate::model::TaskId::new(view["taskId"].as_str().unwrap()).unwrap();
+        let canceller = CallContext {
+            unattended: by_unattended,
+            ..ctx("peer-cancel")
+        };
+        here.engine
+            .cancel_task(&canceller, &id, "stop it")
+            .await
+            .unwrap();
+        here.engine.tick().await;
+        let cancels: Vec<bool> = link
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, r)| tool == "t3_task" && r.input["action"] == "cancel")
+            .map(|(_, r)| r.unattended)
+            .collect();
+        assert_eq!(
+            cancels,
+            vec![sent_unattended],
+            "by_unattended={by_unattended}"
+        );
+    }
+}
+
 /// An older peer sends no mark: its calls read as attended (the field is
 /// optional both ways).
 #[test]

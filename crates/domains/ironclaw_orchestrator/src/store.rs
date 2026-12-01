@@ -1184,6 +1184,24 @@ impl Store {
         Ok(())
     }
 
+    /// Hold `thread` as `Cancelled` (a task cancel), unless the person
+    /// holds it: their hold stays theirs, and still keeps the queue held.
+    pub async fn hold_cancelled(&self, thread: &ThreadId) -> Result<()> {
+        self.exec(
+            "INSERT INTO orch_holds (thread_id, reason, created_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(thread_id) DO UPDATE SET reason = excluded.reason, \
+             created_at = excluded.created_at WHERE orch_holds.reason != ?4",
+            vec![
+                s(thread.as_str()),
+                s(HoldReason::Cancelled.as_str()),
+                now_ms().into(),
+                s(HoldReason::User.as_str()),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
     // ── recoveries ──────────────────────────────────────────────────────
 
     pub async fn recovery_at(

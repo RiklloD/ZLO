@@ -158,7 +158,33 @@ impl Store {
             "unattended",
             "INTEGER NOT NULL DEFAULT 0",
         )
+        .await?;
+        // Whether a pending cancel was asked by an unattended caller.
+        self.add_column_once(
+            "orch_remote_tasks",
+            "cancel_unattended",
+            "INTEGER NOT NULL DEFAULT 0",
+        )
         .await
+    }
+
+    /// Whether the cancel pending on `task` was asked by an unattended
+    /// caller (any of them, when several asked). Unreadable: yes.
+    pub(crate) async fn remote_cancel_unattended(&self, task: &TaskId) -> bool {
+        match self
+            .row(
+                "SELECT cancel_unattended FROM orch_remote_tasks WHERE task_id = ?1",
+                vec![s(task.as_str())],
+                |r| Cols::new(r).int(),
+            )
+            .await
+        {
+            Ok(flag) => flag.is_none_or(|flag| flag != 0),
+            Err(error) => {
+                tracing::debug!(%error, "remote cancel requester unreadable; sent unattended");
+                true
+            }
+        }
     }
 
     pub(crate) async fn remote_task(&self, task: &TaskId) -> Result<Option<RemoteTaskRecord>> {
@@ -240,21 +266,27 @@ impl Store {
         Ok(())
     }
 
+    /// Set or clear `task`'s pending cancel. A cancel asked by an
+    /// unattended caller (`by_unattended`) is remembered with the intent
+    /// (OR-ed over every asker until it is sent); clearing forgets it.
     pub(crate) async fn set_remote_cancel(
         &self,
         task: &TaskId,
         pending: bool,
         reason: Option<&str>,
+        by_unattended: bool,
     ) -> Result<()> {
         self.exec(
             "UPDATE orch_remote_tasks SET cancel_pending = ?2, \
              cancel_reason = COALESCE(?3, cancel_reason), next_poll_at = CASE WHEN ?2 = 1 THEN 0 \
-             ELSE next_poll_at END, updated_at = ?4 WHERE task_id = ?1",
+             ELSE next_poll_at END, cancel_unattended = CASE WHEN ?2 = 1 \
+             THEN MAX(cancel_unattended, ?5) ELSE 0 END, updated_at = ?4 WHERE task_id = ?1",
             vec![
                 s(task.as_str()),
                 Sql::Integer(i64::from(pending)),
                 reason.map_or(Sql::Null, s),
                 Sql::Integer(now_ms()),
+                Sql::Integer(i64::from(by_unattended)),
             ],
         )
         .await?;
@@ -838,11 +870,19 @@ impl Engine {
         Ok(())
     }
 
-    /// Cancel intent for a task, carried to its remote child by the follower.
-    pub(crate) async fn mark_remote_cancel(&self, task: &TaskId, reason: &str) -> Result<()> {
+    /// Cancel intent for a task, carried to its remote child by the
+    /// follower with the canceller's mark (`by_unattended`), so the other
+    /// computer applies its unattended rules to a cancel an unattended run
+    /// asked for even when a person launched the task.
+    pub(crate) async fn mark_remote_cancel(
+        &self,
+        task: &TaskId,
+        reason: &str,
+        by_unattended: bool,
+    ) -> Result<()> {
         if self.store.remote_task(task).await?.is_some() {
             self.store
-                .set_remote_cancel(task, true, Some(reason))
+                .set_remote_cancel(task, true, Some(reason), by_unattended)
                 .await?;
         }
         Ok(())
@@ -879,7 +919,7 @@ impl Engine {
             if task.status.is_terminal() {
                 return self
                     .store
-                    .set_remote_cancel(&record.task_id, false, None)
+                    .set_remote_cancel(&record.task_id, false, None, false)
                     .await;
             }
             return match self.launch_remote(caller, record).await {
@@ -902,17 +942,21 @@ impl Engine {
                 }
             };
         };
-        let request = |input: Value| async {
+        let request = |input: Value, unattended: bool| async move {
             let mode_limit = self.caller_mode(&caller).await;
             PeerToolRequest {
                 input,
                 mode_limit,
                 caller_key: caller_key(&caller),
                 origin_label: String::new(),
-                unattended: record.unattended,
+                unattended,
             }
         };
         if record.cancel_pending {
+            // The canceller's mark, OR-ed with the launch's: a cancel an
+            // unattended run asked for speaks for an unattended run there.
+            let unattended =
+                record.unattended || self.store.remote_cancel_unattended(&record.task_id).await;
             let reason = record
                 .cancel_reason
                 .clone()
@@ -921,14 +965,17 @@ impl Engine {
                 .call_tool(
                     &record.environment_id,
                     "t3_task",
-                    request(json!({"action": "cancel", "task_id": remote_task, "reason": reason}))
-                        .await,
+                    request(
+                        json!({"action": "cancel", "task_id": remote_task, "reason": reason}),
+                        unattended,
+                    )
+                    .await,
                 )
                 .await;
             return match call {
                 Ok(_) | Err(PeerLinkError::NotLinked(_) | PeerLinkError::Revoked(_)) => {
                     self.store
-                        .set_remote_cancel(&record.task_id, false, None)
+                        .set_remote_cancel(&record.task_id, false, None, false)
                         .await?;
                     if !task.status.is_terminal() {
                         self.finalize(&task, TaskStatus::Cancelled, None, Some(reason))
@@ -951,7 +998,11 @@ impl Engine {
             .call_tool(
                 &record.environment_id,
                 "t3_task",
-                request(json!({"action": "status", "task_id": remote_task})).await,
+                request(
+                    json!({"action": "status", "task_id": remote_task}),
+                    record.unattended,
+                )
+                .await,
             )
             .await;
         let view = match answer {

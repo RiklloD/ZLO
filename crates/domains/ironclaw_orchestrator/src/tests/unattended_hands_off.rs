@@ -179,3 +179,122 @@ async fn an_unattended_cancel_never_cuts_a_persons_turn_in_the_child() {
     .await;
     assert_ne!(cancelled["error"], "cancel_refused", "{cancelled}");
 }
+
+/// An unattended cancel reaches the whole subtree, so it checks the whole
+/// subtree: a person's turn (or hold) in a grandchild refuses it, and
+/// nothing is marked. The person's own cancel never replaces a hold they
+/// put with `Cancelled`.
+#[tokio::test]
+async fn an_unattended_cancel_checks_the_whole_subtree_and_keeps_a_persons_hold() {
+    let h = harness().await;
+    h.engine
+        .ensure_thread(&tid("sched"), &scope(), None)
+        .await
+        .unwrap();
+    *h.rt.next_run.lock().unwrap() = Some("child-run".into());
+    let task = call(
+        &h,
+        &unattended("sched"),
+        "t3_delegate",
+        json!({"task": "look around"}),
+    )
+    .await;
+    let id = TaskId::new(task["taskId"].as_str().unwrap()).unwrap();
+    let child = tid(task["childThreadId"].as_str().unwrap());
+    *h.rt.next_run.lock().unwrap() = Some("grand-run".into());
+    let child_ctx = CallContext {
+        run_id: Some("child-run".into()),
+        ..unattended(child.as_str())
+    };
+    let grand_task = call(&h, &child_ctx, "t3_delegate", json!({"task": "deeper"})).await;
+    let grand_id = TaskId::new(grand_task["taskId"].as_str().unwrap()).unwrap();
+    let grand = tid(grand_task["childThreadId"].as_str().unwrap());
+    let store = h.engine.store();
+    let untouched = |why: &'static str| {
+        let (h, id, grand_id) = (&h, id.clone(), grand_id.clone());
+        async move {
+            for task in [&id, &grand_id] {
+                let record = h.engine.store().task(task).await.unwrap().unwrap();
+                assert!(!record.cancel_requested, "{why}: {record:?}");
+            }
+            assert!(h.rt.cancelled.lock().unwrap().is_empty(), "{why}");
+        }
+    };
+
+    // A person's turn in the grandchild.
+    store
+        .set_turn_running(&grand, Some("person-run"), now_ms())
+        .await
+        .unwrap();
+    let refused = call(
+        &h,
+        &unattended("sched"),
+        "t3_task",
+        json!({"action": "cancel", "task_id": id.as_str()}),
+    )
+    .await;
+    assert_eq!(refused["error"], "cancel_refused", "{refused}");
+    untouched("a person's turn below").await;
+
+    // The grandchild's own run again, but the person holds its queue.
+    store
+        .set_turn_running(&grand, Some("grand-run"), now_ms())
+        .await
+        .unwrap();
+    store
+        .set_hold(&grand, Some(HoldReason::User))
+        .await
+        .unwrap();
+    let refused = call(
+        &h,
+        &unattended("sched"),
+        "t3_task",
+        json!({"action": "cancel", "task_id": id.as_str()}),
+    )
+    .await;
+    assert_eq!(refused["error"], "cancel_refused", "{refused}");
+    untouched("a person's hold below").await;
+
+    // With neither, its own subtree it may cancel.
+    store.set_hold(&grand, None).await.unwrap();
+    let cancelled = call(
+        &h,
+        &unattended("sched"),
+        "t3_task",
+        json!({"action": "cancel", "task_id": id.as_str()}),
+    )
+    .await;
+    assert_ne!(cancelled["error"], "cancel_refused", "{cancelled}");
+    assert!(
+        store
+            .task(&grand_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+
+    // The person's cancel goes through their own hold, and keeps it.
+    let (person_task, person_child) = delegate_from(&h, "person-parent", "look").await;
+    store
+        .set_hold(&person_child, Some(HoldReason::User))
+        .await
+        .unwrap();
+    h.engine
+        .cancel_task(&ctx("person-parent"), &person_task, "stop")
+        .await
+        .unwrap();
+    assert!(
+        store
+            .task(&person_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .cancel_requested
+    );
+    assert_eq!(
+        store.hold(&person_child).await.unwrap(),
+        Some(HoldReason::User),
+        "the person's hold stays theirs"
+    );
+}
