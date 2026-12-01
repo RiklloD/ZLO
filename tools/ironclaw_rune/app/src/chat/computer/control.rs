@@ -91,6 +91,55 @@ pub(super) fn stop(s: &mut State, id: &str) {
     crate::chat::stop_run(s, id);
 }
 
+/// Turn the thread's read-only mode over. The toggle shows the backend's
+/// answer, never a guess: it changes when the reply lands.
+pub(super) fn toggle_read_only(s: &mut State, id: &str) {
+    let Some(cu) = slot(s, id) else { return };
+    let Some(on) = cu.session.as_ref().map(|session| !session.read_only) else {
+        return;
+    };
+    if cu.busy {
+        return;
+    }
+    cu.busy = true;
+    cu.note = None;
+    let (thread_id, generation) = (cu.thread_id.clone(), cu.generation);
+    let asked = thread_id.clone();
+    jobs::run(
+        s,
+        "computer use",
+        move |c| async move { c.computer_set_read_only(&thread_id, on).await },
+        move |s, result, _| read_only_landed(s, &asked, generation, result),
+    );
+}
+
+/// The read-only toggle's answer.
+pub(super) fn read_only_landed(
+    s: &mut State,
+    asked: &str,
+    generation: Generation,
+    result: Result<bool, zlo_client::ClientError>,
+) {
+    let Some(cu) = same(s, asked, generation) else {
+        return;
+    };
+    cu.busy = false;
+    match result {
+        Ok(read_only) => {
+            if let Some(session) = cu.session.as_mut() {
+                session.read_only = read_only;
+            }
+        }
+        Err(e) => {
+            cu.note = Some(match &e {
+                zlo_client::ClientError::Refused { message, .. } => message.clone(),
+                _ => "Could not change read-only".into(),
+            });
+            tracing::warn!(error = %e, "computer-use read-only toggle failed");
+        }
+    }
+}
+
 pub(super) fn take_over_or_back(s: &mut State, id: &str) {
     let Some(cu) = slot(s, id) else { return };
     let action = if cu.mine {

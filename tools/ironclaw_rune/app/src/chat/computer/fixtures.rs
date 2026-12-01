@@ -51,6 +51,7 @@ pub fn fixture(thread_id: &str) -> ComputerState {
         last_failure: None,
         human_has_control: false,
         stopping: false,
+        read_only: false,
         watchable: true,
     };
     let mut cu = ComputerState::default();

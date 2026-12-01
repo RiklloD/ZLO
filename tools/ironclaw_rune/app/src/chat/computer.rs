@@ -58,8 +58,8 @@ pub use view::view;
 
 use self::cards::{Card, Mode, click_card, close_big, sync_cards};
 #[cfg(test)]
-use self::control::{HANDED_BACK, control_landed};
-use self::control::{stop, take_over_or_back};
+use self::control::{HANDED_BACK, control_landed, read_only_landed};
+use self::control::{stop, take_over_or_back, toggle_read_only};
 #[cfg(test)]
 use self::fixtures::fixture;
 use self::pointer::{Frac, Glide, Ripple, follow_pointer, trail_alpha};

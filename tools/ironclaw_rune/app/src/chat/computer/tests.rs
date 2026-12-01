@@ -83,3 +83,39 @@ fn a_take_over_landing_after_close_is_handed_back() {
     );
     assert!(HANDED_BACK.with(|h| h.borrow().is_empty()));
 }
+
+/// The read-only toggle shows the backend's answer: on when it said so,
+/// unchanged (with its sentence) when it refused.
+#[test]
+fn the_read_only_toggle_follows_the_backends_answer() {
+    let mut s = test_state();
+    with_side_chat(&mut s, "sc2");
+    if let Some(c) = chat_for(&mut s, "sc2") {
+        c.computer.thread_id = "sc2".into();
+    }
+    apply(&mut s, "sc2", Generation::default(), wire());
+    let generation = slot(&mut s, "sc2").map(|cu| cu.generation).expect("share");
+    let read_only = |s: &State| {
+        chat_ref(s, "sc2")
+            .and_then(|c| c.computer.session.as_ref().map(|session| session.read_only))
+            .unwrap_or_default()
+    };
+    assert!(!read_only(&s));
+    read_only_landed(&mut s, "sc2", generation, Ok(true));
+    assert!(read_only(&s));
+    read_only_landed(
+        &mut s,
+        "sc2",
+        generation,
+        Err(zlo_client::ClientError::Refused {
+            code: "read_only".into(),
+            message: "Could not save the read-only setting.".into(),
+        }),
+    );
+    assert!(read_only(&s), "a refusal changes nothing");
+    let note = chat_ref(&s, "sc2").and_then(|c| c.computer.note.clone());
+    assert_eq!(
+        note.as_deref(),
+        Some("Could not save the read-only setting.")
+    );
+}

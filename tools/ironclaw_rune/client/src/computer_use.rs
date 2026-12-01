@@ -1,6 +1,6 @@
 //! Computer use's live view: which windows the agent drives in each of the
 //! caller's threads (with its cursor, status and typing), one window's
-//! picture, and Stop / take over / hand back. The gateway answers `Value`
+//! picture, and Stop / take over / hand back / read-only. The gateway answers `Value`
 //! documents; the shapes below are the subset the viewer reads.
 
 use base64::Engine as _;
@@ -10,16 +10,16 @@ use serde_json::{Value, json};
 use crate::api::{Client, V2, seg};
 use crate::error::ClientError;
 
-/// `GET /computer-use/readiness`: the backend machine's own answer (its
-/// `ready` field is [`ComputerUseReadiness::ready`]).
-pub use ironclaw_product_contracts::computer_use::{
-    ComputerUseEngineState, ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
-};
 /// `GET/POST /computer-use/plugin`: the Computer Use plugin on the backend's
 /// machine.
 pub use ironclaw_product_contracts::computer_use::{
     ComputerUseEngineOffer, ComputerUsePluginAction, ComputerUsePluginCommandRequest,
     ComputerUsePluginState, ComputerUsePluginStatus,
+};
+/// `GET /computer-use/readiness`: the backend machine's own answer (its
+/// `ready` field is [`ComputerUseReadiness::ready`]).
+pub use ironclaw_product_contracts::computer_use::{
+    ComputerUseEngineState, ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
 };
 
 /// The plugin answer: its status, and why an action failed.
@@ -68,6 +68,10 @@ pub struct ComputerSession {
     pub human_has_control: bool,
     #[serde(default)]
     pub stopping: bool,
+    /// The person set this thread to read-only: the agent may read the
+    /// screen but not act on it.
+    #[serde(default)]
+    pub read_only: bool,
     #[serde(default)]
     pub watchable: bool,
 }
@@ -242,6 +246,35 @@ impl Client {
             width: u32::try_from(number("width")).unwrap_or(0),
             height: u32::try_from(number("height")).unwrap_or(0),
         }))
+    }
+
+    /// Turn the thread's read-only mode on or off; the backend's answer
+    /// (whether it is read-only now). A refusal (the setting could not be
+    /// saved) comes back as [`ClientError::Refused`] with its sentence.
+    pub async fn computer_set_read_only(
+        &self,
+        thread_id: &str,
+        on: bool,
+    ) -> Result<bool, ClientError> {
+        let action = if on { "read_only_on" } else { "read_only_off" };
+        let value: Value = self
+            .post(
+                &format!("{V2}/threads/{}/computer-use", seg(thread_id)),
+                &json!({ "action": action }),
+            )
+            .await?;
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = value
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("The read-only setting could not be changed.")
+                .to_string();
+            return Err(ClientError::Refused {
+                code: "read_only".into(),
+                message,
+            });
+        }
+        Ok(value["session"]["readOnly"].as_bool().unwrap_or(on))
     }
 
     pub async fn computer_control(
