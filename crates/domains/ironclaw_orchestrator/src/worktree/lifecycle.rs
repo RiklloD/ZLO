@@ -7,6 +7,12 @@
 //! the same lock) refuses to start a turn on a reserved worktree, so a turn
 //! can never begin in a folder that is being merged or removed. Merges into
 //! one checkout additionally run one at a time.
+//!
+//! A start holds `dispatch` across the runtime's `start_turn`, which may wait
+//! for the observers that call the turn event sink. Inside such a callback
+//! ([`in_turn_event`]) a reservation never waits on `dispatch`: it takes it
+//! only when free, else answers [`SETTLE_DEFERRED`] and the caller retries
+//! from its own task.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -52,6 +58,27 @@ async fn canonical(path: &Path) -> PathBuf {
     tokio::fs::canonicalize(path)
         .await
         .unwrap_or_else(|_| path.to_path_buf()) // silent-ok: a missing folder compares as written
+}
+
+tokio::task_local! {
+    /// Set while a turn event sink callback runs ([`in_turn_event`]).
+    static IN_TURN_EVENT: ();
+}
+
+/// Why a reservation asked from a turn event callback did not wait.
+pub(crate) const SETTLE_DEFERRED: &str = "worktree_settle_deferred";
+
+/// Run `step` as part of a turn event sink callback: a start may be holding
+/// `dispatch` while it waits for this callback, so no worktree reservation
+/// in `step` waits on that lock (it fails with [`SETTLE_DEFERRED`] instead).
+pub(crate) async fn in_turn_event<F: std::future::Future>(step: F) -> F::Output {
+    IN_TURN_EVENT.scope((), step).await
+}
+
+/// A reservation refused because it would have waited inside a turn event
+/// callback ([`in_turn_event`]): nothing was reserved or changed.
+pub(crate) fn is_deferred(error: &OrchestratorError) -> bool {
+    error.code() == SETTLE_DEFERRED
 }
 
 fn busy(message: &str) -> OrchestratorError {
@@ -150,9 +177,20 @@ impl Engine {
 
     /// Reserve `owner`'s worktree for one lifecycle step: under the dispatch
     /// lock, refuse when the owner or a thread sharing its worktree runs or
-    /// another step holds it. Turns stay out until the guard drops.
+    /// another step holds it. Turns stay out until the guard drops. Inside a
+    /// turn event callback the lock is only taken when free
+    /// ([`in_turn_event`]).
     pub(crate) async fn reserve_worktree(&self, owner: &ThreadId) -> Result<WorktreeOp<'_>> {
-        let _admission = self.dispatch.lock().await;
+        let _admission = if IN_TURN_EVENT.try_with(|()| ()).is_ok() {
+            self.dispatch.try_lock().map_err(|_busy| {
+                OrchestratorError::request(
+                    SETTLE_DEFERRED,
+                    "A turn is starting; the worktree step runs once it has.",
+                )
+            })?
+        } else {
+            self.dispatch.lock().await
+        };
         let mut threads = vec![owner.clone()];
         if let Some(binding) = self.store.worktree(owner).await? {
             threads.extend(self.store.worktree_sharers(binding.id).await?);

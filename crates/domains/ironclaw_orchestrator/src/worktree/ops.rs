@@ -196,15 +196,18 @@ impl Engine {
     /// remove it with its branch when it holds no work and HEAD is still on
     /// that branch, else keep it for the parent. Returns a line for the
     /// parent's result; `None` without an active worktree. Never fails the
-    /// task: a settle error keeps the worktree and says so.
-    pub(crate) async fn settle_worktree(&self, thread: &ThreadId) -> Option<String> {
+    /// task: a settle error keeps the worktree and says so. The one error
+    /// is a settle that would have waited on `dispatch` inside a turn event
+    /// callback (`lifecycle::is_deferred`): nothing changed, retry it later.
+    pub(crate) async fn settle_worktree(&self, thread: &ThreadId) -> Result<Option<String>> {
         match self.try_settle_worktree(thread).await {
-            Ok(note) => note,
+            Ok(note) => Ok(note),
+            Err(error) if super::lifecycle::is_deferred(&error) => Err(error),
             Err(error) => {
                 tracing::debug!(%error, %thread, "worktree settle failed; kept");
-                Some(format!(
+                Ok(Some(format!(
                     "Worktree kept (settle failed: {error}). t3_thread action=worktree_status thread={thread}."
-                ))
+                )))
             }
         }
     }

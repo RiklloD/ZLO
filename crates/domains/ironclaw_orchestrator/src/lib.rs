@@ -26,6 +26,7 @@ mod admission;
 #[cfg(test)]
 mod admission_tests;
 pub mod agent_requests;
+mod child_settle;
 pub mod cli_approvals;
 mod console;
 pub mod context_report;

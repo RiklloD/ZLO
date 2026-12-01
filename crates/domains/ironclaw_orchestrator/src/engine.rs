@@ -584,7 +584,7 @@ impl Engine {
 
     /// [`Self::deliver`], handing the runtime host files to attach, for a
     /// turn an unattended run asked for when `unattended`
-    /// ([`crate::unattended::UnattendedRuns::begin`]).
+    /// ([`crate::unattended::UnattendedRuns::begin_declared`]).
     pub(crate) async fn deliver_with_files(
         &self,
         thread_id: &ThreadId,
@@ -913,7 +913,7 @@ impl Engine {
         // A child in its own worktree settles it first, so the parent's
         // result says whether its branch is waiting to be merged.
         let worktree_note = match &task.child_thread {
-            Some(child) if !task.status.is_terminal() => self.settle_worktree(child).await,
+            Some(child) if !task.status.is_terminal() => self.settle_worktree(child).await?,
             _ => None,
         };
         let result = match (result, worktree_note) {
@@ -1006,7 +1006,7 @@ impl Engine {
         }
     }
 
-    async fn final_text(&self, thread: &ThreadRecord, outcome: &TurnOutcome) -> String {
+    pub(crate) async fn final_text(&self, thread: &ThreadRecord, outcome: &TurnOutcome) -> String {
         if let Some(text) = outcome.final_text.as_ref().filter(|t| !t.trim().is_empty()) {
             return text.clone();
         }
@@ -1022,7 +1022,7 @@ impl Engine {
     /// A finished task's child answered again: a reply that landed after a
     /// cancel, or a follow-up the user asked for in the child chat. The
     /// parent gets it as a fresh result card instead of never seeing it.
-    async fn redeliver_late_reply(
+    pub(crate) async fn redeliver_late_reply(
         &self,
         task: &TaskRecord,
         thread: &ThreadRecord,
@@ -1075,137 +1075,6 @@ impl Engine {
                 },
             )
             .await?;
-        Ok(())
-    }
-
-    /// A child thread's turn ended: settle its task (T3 semantics).
-    async fn settle_child_task(
-        &self,
-        thread: &ThreadRecord,
-        run_id: Option<&str>,
-        outcome: &TurnOutcome,
-        usage_armed: bool,
-        restart_pending: bool,
-    ) -> Result<()> {
-        let Some(task) = self.store.task_for_child(&thread.thread_id).await? else {
-            return Ok(());
-        };
-        if task.status.is_terminal() {
-            if outcome.status == TurnEndStatus::Completed {
-                self.redeliver_late_reply(&task, thread, run_id, outcome)
-                    .await?;
-            }
-            return Ok(());
-        }
-        let mut usage = task.usage.unwrap_or_default();
-        if let Some(u) = &outcome.usage {
-            usage.add(u);
-        }
-        let usage_patch = outcome.usage.map(|_| usage);
-        if task.cancel_requested {
-            let text = self.final_text(thread, outcome).await;
-            self.finalize(
-                &task,
-                TaskStatus::Cancelled,
-                non_empty(text),
-                task.error.clone(),
-            )
-            .await?;
-            return Ok(());
-        }
-        if usage_armed {
-            let moved = self
-                .store
-                .move_task(
-                    &task.id,
-                    &[],
-                    true,
-                    TaskStatus::Waiting,
-                    TaskPatch {
-                        error: Some(outcome.error.clone()),
-                        limit_reset_at: Some(outcome.usage_limit_resets_at),
-                        usage: usage_patch,
-                        ..TaskPatch::default()
-                    },
-                )
-                .await?;
-            if moved {
-                return Ok(());
-            }
-        }
-        // Restart continuation, or the user's Continue after a quit, will run
-        // the child again; the task stays live.
-        if restart_pending
-            || self.store.hold(&thread.thread_id).await? == Some(HoldReason::Interrupted)
-        {
-            return Ok(());
-        }
-        match outcome.status {
-            TurnEndStatus::Completed => {
-                let text = self.final_text(thread, outcome).await;
-                // A finished turn with live nested work is not a finished task.
-                if !self
-                    .store
-                    .tasks_for_parent(&thread.thread_id, true)
-                    .await?
-                    .is_empty()
-                {
-                    self.store
-                        .move_task(
-                            &task.id,
-                            &[],
-                            true,
-                            TaskStatus::WaitingChildren,
-                            TaskPatch {
-                                result: Some(Some(clip(&text, 60_000))),
-                                usage: usage_patch,
-                                ..TaskPatch::default()
-                            },
-                        )
-                        .await?;
-                    return Ok(());
-                }
-                if let Some(u) = usage_patch {
-                    self.store
-                        .move_task(
-                            &task.id,
-                            &[],
-                            true,
-                            task.status,
-                            TaskPatch {
-                                usage: Some(u),
-                                ..TaskPatch::default()
-                            },
-                        )
-                        .await?;
-                }
-                self.finalize(&task, TaskStatus::Completed, Some(text), None)
-                    .await?;
-            }
-            TurnEndStatus::Cancelled | TurnEndStatus::Interrupted => {
-                let text = self.final_text(thread, outcome).await;
-                self.finalize(
-                    &task,
-                    TaskStatus::Interrupted,
-                    non_empty(text),
-                    outcome.error.clone(),
-                )
-                .await?;
-            }
-            TurnEndStatus::Failed => {
-                let error = outcome
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "the child turn failed".into());
-                self.finalize(
-                    &task,
-                    TaskStatus::Failed,
-                    outcome.final_text.clone(),
-                    Some(error),
-                )
-                .await?;
-            }
-        }
         Ok(())
     }
 }
@@ -1413,14 +1282,16 @@ impl TurnEventSink for Engine {
                 .await?;
                 restart_pending = true;
             }
-            self.settle_child_task(
-                &thread,
-                run_id.as_deref(),
-                &outcome,
+            // A start may hold `dispatch` while it waits for this callback:
+            // a child's worktree settle that would wait on it runs later.
+            let child = crate::child_settle::ChildTurnEnd {
+                thread: &thread,
+                run_id: run_id.as_deref(),
+                outcome: &outcome,
                 usage_armed,
                 restart_pending,
-            )
-                .await?;
+            };
+            self.settle_child_task_in_turn_event(child).await?;
             if completed {
                 // A verified goal checks itself once the turn is done.
                 self.store.arm_goal_check(thread_id, at).await?;
@@ -1450,10 +1321,6 @@ impl TurnEventSink for Engine {
             other => log_step("turn finished", other.map(|_| ())),
         }
     }
-}
-
-fn non_empty(text: String) -> Option<String> {
-    (!text.trim().is_empty()).then_some(text)
 }
 
 pub(crate) fn lock_poisoned<T>(_: std::sync::PoisonError<T>) -> OrchestratorError {

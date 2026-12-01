@@ -207,11 +207,14 @@ the legacy `ironclaw_threads` thread records once (marker
   dispatch lock Stop also takes.
 - A start holds `dispatch` across the runtime's `start_turn`, and for
   IronClaw's loop that commits to the process journal, which waits for the
-  observers that call the turn event sink: `turn_started` never waits on
-  `dispatch` (it cancels a goal check under the goal-check gate). The one
-  remaining path is `turn_finished` settling a delegated child's own
-  worktree (`reserve_worktree`), which IronClaw's loop never has (it takes
-  no work dir).
+  observers that call the turn event sink: no turn event callback waits on
+  `dispatch`. `turn_started` cancels a goal check under the goal-check gate
+  only; `turn_finished` settles a delegated child's task inside
+  `worktree::in_turn_event`, where settling the child's own worktree
+  (`reserve_worktree`) takes `dispatch` only when it is free. When a start
+  holds it, the settle reserved and changed nothing, and the whole child
+  settle runs again from a task of its own (`child_settle`), which waits
+  for the start; the reservation is still taken under `dispatch`, once.
 - A task reaches a terminal state exactly once (conditional updates).
 - Stop and cancel write durable intent across the whole subtree before
   enforcing it.

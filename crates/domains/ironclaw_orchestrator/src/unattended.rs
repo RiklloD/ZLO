@@ -274,14 +274,8 @@ impl UnattendedRuns {
         })
     }
 
-    /// Before the engine asks a runtime for a turn on `thread`: whether
-    /// that turn is unattended — a schedule's, one an unattended run asked
-    /// for (`sent_unattended`: a subagent it delegated, a message it sent or
-    /// queued), or the engine's own follow-up of an unattended turn. An
-    /// unattended one is marked until the returned guard learns its run.
-    /// Any other turn lifts the thread's mark only once it has started
-    /// ([`Starting::started`]): a start the runtime refuses or folds into
-    /// the running turn leaves that turn's mark as it was.
+    /// [`Self::begin_declared`] declaring no reads.
+    #[cfg(test)]
     pub(crate) fn begin(
         self: &Arc<Self>,
         thread: &ThreadId,
@@ -291,8 +285,14 @@ impl UnattendedRuns {
         self.begin_declared(thread, origin, sent_unattended, no_reads())
     }
 
-    /// [`Self::begin`] for a schedule's turn carrying the reads its
-    /// schedule declared (kept only when the turn is unattended).
+    /// Before the engine asks a runtime for a turn on `thread`: whether
+    /// that turn is unattended — a schedule's, one an unattended run asked
+    /// for (`sent_unattended`: a subagent it delegated, a message it sent or
+    /// queued), or the engine's own follow-up of an unattended turn. An
+    /// unattended one is marked, with the reads its fire `declared`, until
+    /// the returned guard learns its run. Any other turn lifts the thread's
+    /// mark only once it has started ([`Starting::started`]): a start the
+    /// runtime refuses or folds into the running turn leaves that mark.
     pub(crate) fn begin_declared(
         self: &Arc<Self>,
         thread: &ThreadId,

@@ -562,8 +562,10 @@ impl Engine {
         {
             let message = error.to_string();
             // A worktree made before the failure holds no work yet.
-            if let Some(child) = &task.child_thread {
-                self.settle_worktree(child).await;
+            if let Some(child) = &task.child_thread
+                && let Err(error) = self.settle_worktree(child).await
+            {
+                tracing::debug!(%error, "worktree of a child that never started not settled");
             }
             self.store
                 .move_task(
