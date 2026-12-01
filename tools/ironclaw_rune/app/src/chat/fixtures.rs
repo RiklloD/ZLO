@@ -642,6 +642,7 @@ pub(crate) fn close_side_chat(s: &mut State) {
 
 /// A live turn whose finished work folds into one group above the agent's
 /// words, a command still running under them.
+#[cfg(test)]
 pub fn running_with_group(s: &mut State) {
     let mut rows = history();
     rows.truncate(6);
