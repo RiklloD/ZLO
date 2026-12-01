@@ -105,12 +105,12 @@ pub fn nearai_mcp_endpoint_from_base(
     if path.eq_ignore_ascii_case("/v1") {
         path = String::new();
     }
-    if path.is_empty() {
+    if path.is_empty() || path.eq_ignore_ascii_case("/mcp") {
         url.set_path("/mcp");
-    } else if !path.eq_ignore_ascii_case("/mcp") {
-        url.set_path(&format!("{path}/mcp"));
+    } else if path.to_ascii_lowercase().ends_with("/mcp") {
+        url.set_path(&path);
     } else {
-        url.set_path("/mcp");
+        url.set_path(&format!("{path}/mcp"));
     }
 
     Ok(NearAiMcpEndpoint {
@@ -145,4 +145,19 @@ fn is_documentation_v6(ip: std::net::Ipv6Addr) -> bool {
 
 pub fn durable_product_auth_storage_enabled() -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearai_mcp_endpoint_derivation_is_idempotent_for_prefixed_paths() {
+        let first = nearai_mcp_endpoint_from_base(Some("https://proxy.example.test/nearai/"))
+            .expect("first endpoint");
+        assert_eq!(first.url, "https://proxy.example.test/nearai/mcp");
+
+        let second = nearai_mcp_endpoint_from_base(Some(&first.url)).expect("second endpoint");
+        assert_eq!(second.url, first.url);
+    }
 }

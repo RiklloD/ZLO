@@ -42,7 +42,10 @@ impl ProductAuthExtensionCredentialSetup {
         existing_account: Option<CredentialAccountUpdateBinding>,
         secret: SecretString,
     ) -> Result<ironclaw_auth::CredentialAccountId, ProductSurfaceError> {
-        let label = CredentialAccountLabel::new(label).map_err(|_| invalid_auth_setup_request())?;
+        let label = CredentialAccountLabel::new(label).map_err(|error| {
+            tracing::debug!(%error, "invalid credential account label in manual token setup");
+            invalid_auth_setup_request()
+        })?;
         let expires_at =
             Utc::now() + ChronoDuration::seconds(EXTENSION_CREDENTIAL_SETUP_TTL_SECONDS);
         let mut setup = RebornManualTokenSetupRequest::new(

@@ -295,6 +295,43 @@ fn registered_runtime_modules(mod_rs_code: &str) -> Option<std::collections::BTr
     Some(registered)
 }
 
+/// Directory nesting depth of a file relative to `src/modules/`.
+/// `modules/alpha.rs` and `modules/alpha/mod.rs` are both depth 0 (their
+/// `super` is `crate::modules`); `modules/alpha/sub.rs` is depth 1
+/// (`super::super` is `crate::modules`).
+fn slice_module_depth(path: &str) -> usize {
+    let rest = path.strip_prefix("modules/").unwrap_or(path);
+    let slashes = rest.matches('/').count();
+    if rest.ends_with("/mod.rs") {
+        slashes.saturating_sub(1)
+    } else {
+        slashes
+    }
+}
+
+/// True when `stripped_code` (comments, strings, and `#[cfg(test)]` already
+/// removed) contains an `impl ... RuntimeModule for ...` header, including
+/// multi-line formatting.
+fn has_runtime_module_impl(stripped_code: &str) -> bool {
+    let flat = stripped_code
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    token_starts(&flat, "RuntimeModule")
+        .into_iter()
+        .any(|index| {
+            let after = &flat[index + "RuntimeModule".len()..];
+            if !after.starts_with(" for ") {
+                return false;
+            }
+            let stmt_start = flat[..index]
+                .rfind([';', '{', '}'])
+                .map_or(0, |pos| pos + 1);
+            let head = flat[stmt_start..index].trim_start();
+            head.starts_with("impl ") || head.starts_with("impl<")
+        })
+}
+
 /// Pure check for the five verticality invariants over composition's
 /// production files, given as `(path relative to src, raw source)`.
 fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
@@ -303,6 +340,7 @@ fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
         .iter()
         .filter_map(|(path, _)| runtime_module_slice(path).map(str::to_string))
         .collect();
+    let mut slice_loc: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
 
     for (path, source) in files {
         let lines = ratchet_support::production_code_lines(source);
@@ -311,25 +349,20 @@ fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
             .map(|(_, line)| line.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        let stripped = ratchet_support::strip_comments_and_strings(&code);
         let slice = runtime_module_slice(path);
 
-        // 1. `impl RuntimeModule for` only inside a vertical slice.
-        for (number, line) in &lines {
-            let implements = line.trim_start().starts_with("impl")
-                && token_starts(line, "RuntimeModule")
-                    .into_iter()
-                    .any(|index| line[index + "RuntimeModule".len()..].starts_with(" for "));
-            if implements && slice.is_none() {
-                violations.push(format!(
-                    "src/{path}:{number}: `impl RuntimeModule for` outside a vertical slice \
-                     file `src/modules/<slice>.rs`. {NEW_WIRING_GUIDANCE}"
-                ));
-            }
+        // 1. `impl RuntimeModule for` only inside a vertical slice (handles multi-line impls).
+        if slice.is_none() && has_runtime_module_impl(&stripped) {
+            violations.push(format!(
+                "src/{path}: `impl RuntimeModule for` outside a vertical slice \
+                 file `src/modules/<slice>.rs`. {NEW_WIRING_GUIDANCE}"
+            ));
         }
 
         // 2. The registry in `modules/mod.rs` matches the slice files.
         if path == "modules/mod.rs" {
-            match registered_runtime_modules(&code) {
+            match registered_runtime_modules(&stripped) {
                 None => violations
                     .push("src/modules/mod.rs: no `fn runtime_modules` registry found".to_string()),
                 Some(registered) => {
@@ -351,12 +384,10 @@ fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
 
         let Some(slice) = slice else { continue };
 
-        // 3. No slice imports a sibling slice.
-        let nested = path.matches('/').count() > 1;
-        let mut reached = names_after_prefix(&code, "crate::modules::");
-        if !nested {
-            reached.extend(names_after_prefix(&code, "super::"));
-        }
+        // 3. No slice imports a sibling slice (works for both flat and directory-backed slices).
+        let super_prefix = "super::".repeat(slice_module_depth(path) + 1);
+        let mut reached = names_after_prefix(&stripped, "crate::modules::");
+        reached.extend(names_after_prefix(&stripped, &super_prefix));
         for name in reached {
             if name != slice && slices.contains(&name) {
                 violations.push(format!(
@@ -367,13 +398,21 @@ fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
             }
         }
 
-        // 4. No bare `pub` item leaks out of a slice.
-        for (number, line) in &lines {
-            let bytes = line.as_bytes();
-            let leaks = token_starts(line, "pub").into_iter().any(|index| {
-                bytes
-                    .get(index + 3)
-                    .is_some_and(|next| next.is_ascii_whitespace())
+        // 4. No bare `pub` item leaks out of a slice (comments/strings stripped; handles EOL `pub`).
+        let stripped_lines: Vec<&str> = stripped.lines().collect();
+        for (idx, stripped_line) in stripped_lines.iter().enumerate() {
+            let number = lines.get(idx).map_or(idx + 1, |(n, _)| *n);
+            let leaks = token_starts(stripped_line, "pub").into_iter().any(|pos| {
+                let after = stripped_line[pos + 3..].trim_start();
+                if after.is_empty() {
+                    let next_non_empty = stripped_lines[idx + 1..]
+                        .iter()
+                        .map(|l| l.trim_start())
+                        .find(|l| !l.is_empty());
+                    next_non_empty.is_some_and(|next| !next.starts_with('('))
+                } else {
+                    !after.starts_with('(')
+                }
             });
             if leaks {
                 violations.push(format!(
@@ -383,12 +422,16 @@ fn runtime_module_violations(files: &[(String, String)]) -> Vec<String> {
             }
         }
 
-        // 5. Per-slice production-LOC ceiling.
-        let loc = ratchet_support::production_line_count(source);
+        // 5. Accumulate per-slice production LOC across all files belonging to `slice`.
+        *slice_loc.entry(slice).or_default() += ratchet_support::production_line_count(source);
+    }
+
+    for (slice, loc) in slice_loc {
         if loc > RUNTIME_MODULE_LOC_CEILING {
             violations.push(format!(
-                "src/{path}: {loc} production lines exceeds the {RUNTIME_MODULE_LOC_CEILING}-line \
-                 per-slice ceiling; move the logic into the owning crate's factory"
+                "src/modules/{slice}: {loc} production lines exceeds the \
+                 {RUNTIME_MODULE_LOC_CEILING}-line per-slice ceiling; move the logic into \
+                 the owning crate's factory"
             ));
         }
     }
@@ -502,11 +545,18 @@ fn reborn_composition_module_gates_catch_synthetic_violations() {
         "an unsorted allowlist must fail"
     );
 
-    // (b1) `impl RuntimeModule for` outside modules/.
+    // (b1) `impl RuntimeModule for` outside modules/ (single-line and multi-line).
     expect_violation(
         vec![file(
             "runtime/stage.rs",
             "struct Rogue;\nimpl RuntimeModule for Rogue {}\n",
+        )],
+        "outside a vertical slice",
+    );
+    expect_violation(
+        vec![file(
+            "runtime/stage.rs",
+            "struct Rogue;\nimpl\n    RuntimeModule\n    for Rogue {}\n",
         )],
         "outside a vertical slice",
     );
@@ -532,7 +582,7 @@ fn reborn_composition_module_gates_catch_synthetic_violations() {
         "does not register",
     );
 
-    // (b3) cross-module imports, single and grouped, and via crate::modules.
+    // (b3) cross-module imports: flat, grouped, crate::modules, and directory-backed slices.
     expect_violation(
         vec![file(
             "modules/alpha.rs",
@@ -554,8 +604,22 @@ fn reborn_composition_module_gates_catch_synthetic_violations() {
         )],
         "reaches sibling slice `beta`",
     );
+    expect_violation(
+        vec![file(
+            "modules/alpha/mod.rs",
+            &format!("{ALPHA}use super::beta::BetaModule;\n"),
+        )],
+        "reaches sibling slice `beta`",
+    );
+    expect_violation(
+        vec![file(
+            "modules/alpha/sub.rs",
+            "use super::super::beta::BetaModule;\n",
+        )],
+        "reaches sibling slice `beta`",
+    );
 
-    // (b4) a bare `pub fn` leak.
+    // (b4) a bare `pub fn` leak (including EOL `pub`), but not `"pub key"` in a string literal.
     expect_violation(
         vec![file(
             "modules/alpha.rs",
@@ -563,14 +627,37 @@ fn reborn_composition_module_gates_catch_synthetic_violations() {
         )],
         "bare `pub`",
     );
+    expect_violation(
+        vec![file(
+            "modules/alpha.rs",
+            &format!("{ALPHA}pub\nfn eol_leak() {{}}\n"),
+        )],
+        "bare `pub`",
+    );
+    assert!(
+        violations_with(vec![file(
+            "modules/alpha.rs",
+            &format!("{ALPHA}const MSG: &str = \"pub key\";\n"),
+        )])
+        .is_empty(),
+        "string literal containing `pub ` must not trigger bare-pub check"
+    );
 
-    // (b5) a slice over the per-module production-LOC ceiling.
+    // (b5) a slice over the per-module production-LOC ceiling (single file and split across files).
     let oversized = format!(
         "{ALPHA}{}",
         "fn filler() {}\n".repeat(RUNTIME_MODULE_LOC_CEILING)
     );
     expect_violation(
         vec![file("modules/alpha.rs", &oversized)],
+        "per-slice ceiling",
+    );
+    let half = "fn filler() {}\n".repeat((RUNTIME_MODULE_LOC_CEILING / 2) + 10);
+    expect_violation(
+        vec![
+            file("modules/alpha/mod.rs", &half),
+            file("modules/alpha/part.rs", &half),
+        ],
         "per-slice ceiling",
     );
 }

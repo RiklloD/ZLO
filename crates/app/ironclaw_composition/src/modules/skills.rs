@@ -1,9 +1,9 @@
 //! The Skills vertical. Selector policy, the standalone context recipe and the
 //! execution-plan vocabulary live in `ironclaw_loop_host`; the CLI mirror in
-//! `ironclaw_assistant::orchestration`. Boot stage 2 lends them the runtime's
-//! mounts. This module is the slice's seat in the registry: at stage 4 it
-//! re-resolves the selector env switches and reports them as a readiness note,
-//! failing the build closed on a value the runtime refuses to guess at.
+//! `ironclaw_assistant::orchestration`. Boot stage 2 resolves the skill context
+//! source (and validates `IRONCLAW_REBORN_SKILL_*` env switches when backed by
+//! the filesystem); this module is the slice's seat in the registry and reports
+//! its readiness note without re-reading process env.
 
 use super::{ModuleContributions, RuntimeModule, RuntimeModuleContext};
 use crate::runtime::RebornRuntimeError;
@@ -22,11 +22,6 @@ impl RuntimeModule for SkillsModule {
         &self,
         _ctx: &RuntimeModuleContext<'_>,
     ) -> Result<ModuleContributions, RebornRuntimeError> {
-        ironclaw_loop_host::skill_selector_env().map_err(|error| {
-            RebornRuntimeError::InvalidArgument {
-                reason: error.to_string(),
-            }
-        })?;
         Ok(ModuleContributions {
             readiness_notes: vec![(SKILLS_MODULE_ID, true)],
             ..ModuleContributions::default()

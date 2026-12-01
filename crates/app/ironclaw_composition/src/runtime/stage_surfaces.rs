@@ -39,6 +39,21 @@ pub(super) async fn assemble_surfaces(
     let processes = &sub.parts.processes;
     let turn_coordinator = &turns.turn_coordinator;
 
+    // Collect and validate module contributions BEFORE spawning any background
+    // or reply-publication workers so a module error never leaves detached
+    // tasks running.
+    let contributions = modules.collect_contributions(&RuntimeModuleContext {
+        thread_scope,
+        actor_user_id,
+    })?;
+    // No consumer mounts module routes yet; dropping one would be a silent
+    // gap, so a module that contributes routes fails the build instead.
+    if !contributions.public_routes.is_empty() || !contributions.protected_routes.is_empty() {
+        return Err(RebornRuntimeError::InvalidArgument {
+            reason: "runtime module route contributions are not mounted by this build".to_string(),
+        });
+    }
+
     let failure_explanation_scope = TurnScope::new(
         thread_scope.tenant_id.clone(),
         Some(thread_scope.agent_id.clone()),
@@ -319,17 +334,6 @@ pub(super) async fn assemble_surfaces(
         None => None,
     };
 
-    let contributions = modules.collect_contributions(&RuntimeModuleContext {
-        thread_scope: &thread_scope,
-        actor_user_id: &actor_user_id,
-    })?;
-    // No consumer mounts module routes yet; dropping one would be a silent
-    // gap, so a module that contributes routes fails the build instead.
-    if !contributions.public_routes.is_empty() || !contributions.protected_routes.is_empty() {
-        return Err(RebornRuntimeError::InvalidArgument {
-            reason: "runtime module route contributions are not mounted by this build".to_string(),
-        });
-    }
     for (component, ready) in contributions.readiness_notes {
         tracing::debug!(component, ready, "runtime module readiness");
     }
