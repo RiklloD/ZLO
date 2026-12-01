@@ -42,7 +42,10 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   away. Unattended input (an unattended run's message, a schedule's
   queued fire) joins a running turn only when that turn is unattended with
   exactly the sender's declared computer-use reads
-  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn, and a
+  (`Engine::keeps_out_of_turn`); otherwise it waits as its own turn. An
+  unattended caller's `t3_queue promote how=restart` is refused
+  (`restart_refused`) unless both it and the item may join the running
+  turn; the person's own restart is not checked. A
   person's "send now" of a fire puts it at the head of the queue. A fire
   sent now on an idle thread starts as its own unattended turn with its
   reads (`deliver_queued`), and its steer row keeps them

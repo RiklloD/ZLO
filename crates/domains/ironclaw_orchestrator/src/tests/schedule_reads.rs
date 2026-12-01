@@ -585,3 +585,55 @@ async fn a_fire_restarting_a_turn_never_lends_its_reads_to_the_cancelled_run() {
     );
     assert!(runs.declared_reads(&a, Some("person-run")).is_empty());
 }
+
+/// `t3_queue promote how=restart` cancels the running turn. An unattended
+/// caller (a schedule's turn, its subagent) may not cancel a turn it could
+/// not join, nor put a fire carrying reads in its place: refused, with a
+/// reason the model sees, and nothing reaches the runtime. The person's own
+/// restart still goes through.
+#[tokio::test]
+async fn an_unattended_caller_never_restarts_a_turn_it_may_not_join() {
+    let h = harness().await;
+    let a = tid("reads-a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&a, Some("person-run"), now_ms())
+        .await
+        .unwrap();
+    let id = fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+    let mine = h
+        .engine
+        .store()
+        .queue_add(&a, "plain words", Author::Agent)
+        .await
+        .unwrap();
+    h.rt.script_steers(&[SteerOutcome::Restarted]);
+    for item in [&id, &mine] {
+        let refused = h
+            .engine
+            .call_tool(
+                "t3_queue",
+                &unattended_ctx(),
+                &json!({"action": "promote", "id": item.as_str(), "how": "restart"}),
+            )
+            .await;
+        assert_eq!(refused["error"], "restart_refused", "{refused}");
+        assert!(refused.to_string().contains("its own turn"), "{refused}");
+    }
+    assert!(h.rt.steered_on(&a).is_empty(), "the runtime was asked");
+    assert!(!h.engine.unattended_runs().run_unattended(&a, None));
+    let queue = h.engine.store().queue(&a, false).await.unwrap();
+    assert_eq!(queue.len(), 2, "both stay queued: {queue:?}");
+
+    let restarted = h
+        .engine
+        .call_tool(
+            "t3_queue",
+            &ctx("reads-a"),
+            &json!({"action": "promote", "id": id.as_str(), "how": "restart"}),
+        )
+        .await;
+    assert_eq!(restarted["delivery"], "restarted", "{restarted}");
+    assert_eq!(h.rt.steered_on(&a), vec!["[Scheduled: Chats]".to_string()]);
+}

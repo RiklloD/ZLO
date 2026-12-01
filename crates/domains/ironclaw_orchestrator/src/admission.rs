@@ -708,16 +708,28 @@ impl Engine {
 
     /// Deliver a queued item into the running turn (steer) or redirect it.
     /// A turn that cannot take input yet gets it as soon as it can (the
-    /// item waits as a deferred steer).
+    /// item waits as a deferred steer). The person's action.
     pub async fn queue_promote(
         &self,
         thread: &ThreadRecord,
         id: &QueueItemId,
         how: SteerHow,
     ) -> Result<Value> {
+        self.queue_promote_by(thread, id, how, &Sender::of(Author::User))
+            .await
+    }
+
+    /// [`Self::queue_promote`] asked by `by` (`t3_queue promote`).
+    pub(crate) async fn queue_promote_by(
+        &self,
+        thread: &ThreadRecord,
+        id: &QueueItemId,
+        how: SteerHow,
+        by: &Sender,
+    ) -> Result<Value> {
         let thread_id = &thread.thread_id;
         let _admission = self.admit(thread_id).await?;
-        self.promote_locked(thread_id, id, how).await
+        self.promote_locked(thread_id, id, how, by).await
     }
 
     /// Send now (t3code `queued-message.promote-to-steer` /
@@ -744,7 +756,11 @@ impl Engine {
             {
                 return self.send_next(thread_id, &item).await;
             }
-            match self.promote_locked(thread_id, id, SteerHow::Steer).await {
+            let person = Sender::of(Author::User);
+            match self
+                .promote_locked(thread_id, id, SteerHow::Steer, &person)
+                .await
+            {
                 // Too late to steer: it starts the next turn below.
                 Err(OrchestratorError::Request {
                     code: "turn_ended" | "no_active_run",
@@ -847,6 +863,7 @@ impl Engine {
         thread_id: &ThreadId,
         id: &QueueItemId,
         how: SteerHow,
+        by: &Sender,
     ) -> Result<Value> {
         self.recover_first(thread_id).await;
         let item = self.pending_item(thread_id, id).await?;
@@ -865,6 +882,19 @@ impl Engine {
             return Err(OrchestratorError::request(
                 "compacting",
                 "The thread is compacting its context; the message stays queued and runs after it.",
+            ));
+        }
+        // A restart cancels the running turn: unattended, nobody may cancel
+        // a turn they could not join, nor put a fire's reads in its place.
+        if how == SteerHow::Restart
+            && by.unattended
+            && (self.keeps_out_of_turn(&current, by)
+                || self.keeps_out_of_turn(&current, &Sender::of_item(&item)))
+        {
+            return Err(OrchestratorError::request(
+                "restart_refused",
+                "A run nobody started by hand can't restart this turn (a person's, or one \
+                 reading the screen otherwise); the message stays queued and runs as its own turn.",
             ));
         }
         let claim = new_claim();

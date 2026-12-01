@@ -9,6 +9,7 @@ use ironclaw_host_api::ids::ThreadId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::admission::Sender;
 use crate::delegation::{DelegateRequest, Target};
 use crate::engine::{CallContext, Engine, Result};
 use crate::error::OrchestratorError;
@@ -407,7 +408,19 @@ impl Engine {
                             Some("restart") => SteerHow::Restart,
                             _ => SteerHow::Steer,
                         };
-                        self.queue_promote(&thread, &item()?, how).await
+                        // An unattended caller restarts only a turn it may join.
+                        let by = if self.caller_unattended(ctx) {
+                            Sender {
+                                author: Author::Agent,
+                                unattended: true,
+                                declared_reads: self
+                                    .unattended
+                                    .declared_reads(&ctx.thread_id, ctx.run_id.as_deref()),
+                            }
+                        } else {
+                            Sender::of(Author::Agent)
+                        };
+                        self.queue_promote_by(&thread, &item()?, how, &by).await
                     }
                     other => Err(OrchestratorError::invalid(format!(
                         "unknown action {other}"
