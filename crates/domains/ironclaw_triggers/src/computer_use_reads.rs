@@ -68,9 +68,13 @@ impl TriggerRecord {
 }
 
 /// Whether reads stored on `stored` survive an upsert of `incoming`: only when
-/// the prompt and the schedule are unchanged.
+/// the prompt, the schedule, the delivery target and the execution spec (its
+/// allowed capabilities) are unchanged. A save never brings its own reads.
 pub(crate) fn reads_survive_rewrite(stored: &TriggerRecord, incoming: &TriggerRecord) -> bool {
-    stored.prompt == incoming.prompt && stored.schedule == incoming.schedule
+    stored.prompt == incoming.prompt
+        && stored.schedule == incoming.schedule
+        && stored.delivery_target == incoming.delivery_target
+        && stored.execution_spec == incoming.execution_spec
 }
 
 pub(crate) fn validate_reads(reads: &[CapabilityId]) -> Result<(), TriggerError> {

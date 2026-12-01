@@ -52,11 +52,14 @@ impl TriggerRepository for InMemoryTriggerRepository {
         let mut record = record;
         let mut state = self.lock_state()?;
         let key = TriggerRepositoryKey::new(&record.tenant_id, record.trigger_id);
-        if let Some(stored) = state.records.get(&key)
-            && !crate::computer_use_reads::reads_survive_rewrite(stored, &record)
-        {
-            record.computer_use_reads.clear();
-        }
+        // Only the person's setter writes reads: a save keeps the stored
+        // ones while nothing they vouched for changed, else drops them.
+        record.computer_use_reads = match state.records.get(&key) {
+            Some(stored) if crate::computer_use_reads::reads_survive_rewrite(stored, &record) => {
+                stored.computer_use_reads.clone()
+            }
+            _ => Vec::new(),
+        };
         state.records.insert(key, record);
         Ok(())
     }

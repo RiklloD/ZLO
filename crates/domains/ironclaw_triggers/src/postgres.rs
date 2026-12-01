@@ -121,8 +121,7 @@ impl TriggerRepository for PostgresTriggerRepository {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|error| invalid_record("execution_spec_json", error.to_string()))?;
-        let computer_use_reads_json =
-            crate::computer_use_reads::encode_reads_column(&record.computer_use_reads)?;
+        let computer_use_reads_json: Option<String> = None; // only the person's setter writes reads
 
         let sql = r#"
                 INSERT INTO trigger_records (
@@ -143,8 +142,8 @@ impl TriggerRepository for PostgresTriggerRepository {
                          AND trigger_records.schedule_expression = EXCLUDED.schedule_expression
                          AND trigger_records.schedule_timezone = EXCLUDED.schedule_timezone
                          AND trigger_records.schedule_kind = EXCLUDED.schedule_kind
-                         AND trigger_records.schedule_at IS NOT DISTINCT FROM EXCLUDED.schedule_at
-                        THEN EXCLUDED.computer_use_reads_json ELSE NULL END,
+                         AND trigger_records.schedule_at IS NOT DISTINCT FROM EXCLUDED.schedule_at AND trigger_records.delivery_target IS NOT DISTINCT FROM EXCLUDED.delivery_target AND trigger_records.execution_spec_json IS NOT DISTINCT FROM EXCLUDED.execution_spec_json
+                        THEN trigger_records.computer_use_reads_json ELSE NULL END,
                     creator_user_id = EXCLUDED.creator_user_id,
                     agent_id = EXCLUDED.agent_id,
                     project_id = EXCLUDED.project_id,

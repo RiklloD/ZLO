@@ -1296,16 +1296,37 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
         vec![read.clone()]
     );
 
-    // Same prompt and schedule: the reads ride along.
+    // Same prompt and schedule: the stored reads ride along.
     let mut same = stored.clone();
     same.name = "renamed by upsert".to_string();
-    repo.upsert_trigger(same).await.expect("same upsert");
+    repo.upsert_trigger(same.clone())
+        .await
+        .expect("same upsert");
     let kept = repo
         .get_trigger(tenant_id.clone(), trigger_id)
         .await
         .expect("get")
         .expect("row");
     assert_eq!(kept.computer_use_reads, vec![read.clone()]);
+
+    // Only the setter writes reads: a stale copy saved after the person
+    // switched them off never brings them back.
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, Vec::new())
+        .await
+        .expect("switch off");
+    repo.upsert_trigger(same).await.expect("stale upsert");
+    let stale = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(
+        stale.computer_use_reads.is_empty(),
+        "a save never sets reads"
+    );
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
+        .await
+        .expect("switch on again");
 
     // A new prompt clears them even when the incoming record carries them.
     let mut new_prompt = kept.clone();
@@ -1347,9 +1368,6 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     );
 
     // The legacy migration rewrites the prompt: it clears them too.
-    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
-        .await
-        .expect("set before migration");
     let mut legacy = repo
         .get_trigger(tenant_id.clone(), trigger_id)
         .await
@@ -1361,6 +1379,15 @@ async fn assert_screen_reads_are_scoped_and_cleared_by_rewrites(repo: &impl Trig
     repo.upsert_trigger(legacy.clone())
         .await
         .expect("legacy upsert");
+    repo.set_scoped_trigger_computer_use_reads(owner.clone(), trigger_id, vec![read.clone()])
+        .await
+        .expect("set before migration");
+    let legacy = repo
+        .get_trigger(tenant_id.clone(), trigger_id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(legacy.computer_use_reads, vec![read.clone()]);
     assert!(
         repo.migrate_legacy_delivery_target(&legacy, "migrated prompt".to_string())
             .await

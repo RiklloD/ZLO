@@ -1765,8 +1765,7 @@ async fn write_record(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|error| invalid_record("execution_spec_json", error.to_string()))?;
-    let computer_use_reads_json =
-        crate::computer_use_reads::encode_reads_column(&record.computer_use_reads)?;
+    let computer_use_reads_json: Option<String> = None; // only the person's setter writes reads
     conn.execute(
         &format!(
             "INSERT INTO {TRIGGER_TABLE} (
@@ -1782,8 +1781,8 @@ async fn write_record(
                      AND {TRIGGER_TABLE}.schedule_expression = excluded.schedule_expression
                      AND {TRIGGER_TABLE}.schedule_timezone = excluded.schedule_timezone
                      AND {TRIGGER_TABLE}.schedule_kind = excluded.schedule_kind
-                     AND {TRIGGER_TABLE}.schedule_at IS excluded.schedule_at
-                    THEN excluded.computer_use_reads_json ELSE NULL END,
+                     AND {TRIGGER_TABLE}.schedule_at IS excluded.schedule_at AND {TRIGGER_TABLE}.delivery_target IS excluded.delivery_target AND {TRIGGER_TABLE}.execution_spec_json IS excluded.execution_spec_json
+                    THEN {TRIGGER_TABLE}.computer_use_reads_json ELSE NULL END,
                 creator_user_id = excluded.creator_user_id,
                 agent_id = excluded.agent_id,
                 project_id = excluded.project_id,
