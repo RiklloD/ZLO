@@ -50,12 +50,12 @@ mod visual;
 
 #[cfg(test)]
 mod burst_tests;
-#[cfg(test)]
-mod stream_link_tests;
 pub mod fixtures;
 #[cfg(test)]
 mod motion_tests;
 mod stream_inbox;
+#[cfg(test)]
+mod stream_link_tests;
 #[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
