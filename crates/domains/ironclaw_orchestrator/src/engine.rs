@@ -124,6 +124,8 @@ pub struct Engine {
     pub(crate) worktree_host: OnceLock<crate::worktree::WorktreeHost>,
     /// Worktree owners a lifecycle step holds; turn admission skips them.
     pub(crate) worktree_ops: StdMutex<std::collections::HashSet<ThreadId>>,
+    /// Children whose owed settles are being paid (`crate::child_settle`).
+    pub(crate) child_settle_drains: StdMutex<std::collections::HashSet<ThreadId>>,
     /// Checkouts a merge is writing into; turn admission skips their folders.
     pub(crate) reserved_dirs: StdMutex<std::collections::HashSet<std::path::PathBuf>>,
     /// One merge at a time per target checkout.
@@ -224,6 +226,7 @@ impl Engine {
             me: me.clone(),
             worktree_host: OnceLock::new(),
             worktree_ops: StdMutex::new(std::collections::HashSet::new()),
+            child_settle_drains: StdMutex::new(std::collections::HashSet::new()),
             reserved_dirs: StdMutex::new(std::collections::HashSet::new()),
             checkout_locks: StdMutex::new(HashMap::new()),
             extra_turn_listeners: StdMutex::new(Vec::new()),
@@ -435,6 +438,7 @@ impl Engine {
         log_step("steer recovery", self.recover_all_stranded().await);
         log_step("deferred steers", self.deliver_all_deferred_steers().await);
         log_step("queues", self.drain_queues().await);
+        log_step("child settles", self.pay_owed_child_settles().await);
         log_step("results", self.deliver_results().await);
         log_step("transfers", self.deliver_transfers_now().await);
         log_step("usage limits", self.fire_usage_limits().await);
@@ -897,6 +901,20 @@ impl Engine {
         result: Option<String>,
         error: Option<String>,
     ) -> Result<bool> {
+        self.finalize_with_usage(task, status, result, error, None)
+            .await
+    }
+
+    /// [`Self::finalize`], writing the task's total `usage` in the same
+    /// terminal update.
+    pub(crate) async fn finalize_with_usage(
+        &self,
+        task: &TaskRecord,
+        status: TaskStatus,
+        result: Option<String>,
+        error: Option<String>,
+        usage: Option<TurnUsage>,
+    ) -> Result<bool> {
         let waited = self
             .waiters
             .lock()
@@ -926,6 +944,7 @@ impl Engine {
             error: Some(error.map(|e| clip(&e, 4_000))),
             finished_at: Some(now_ms()),
             delivery: Some(delivery),
+            usage,
             ..TaskPatch::default()
         };
         if !self

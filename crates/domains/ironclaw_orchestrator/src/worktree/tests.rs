@@ -19,6 +19,8 @@ use crate::model::*;
 use crate::runtime::*;
 use crate::store::Store;
 
+mod child_settle;
+
 /// Runs commands with `sh -c` like the host process port does. A command
 /// containing one of `fail` cannot run (injected faults).
 #[derive(Default)]
@@ -60,7 +62,7 @@ struct DirRuntime {
     /// turn finished from inside `start_turn`, before answering (like
     /// IronClaw's loop, whose start waits for the observers that call the
     /// turn event sink).
-    finish_inside_start: Mutex<Option<(std::sync::Weak<Engine>, ThreadId)>>,
+    finish_inside_start: Mutex<Option<(std::sync::Weak<Engine>, ThreadId, TurnOutcome)>>,
 }
 
 #[async_trait]
@@ -99,20 +101,15 @@ impl TurnRuntime for DirRuntime {
         let reenter = {
             let mut slot = self.finish_inside_start.lock().unwrap();
             match &*slot {
-                Some((_, child)) if *child != t.thread_id => slot.take(),
+                Some((_, child, _)) if *child != t.thread_id => slot.take(),
                 _ => None,
             }
         };
-        if let Some((engine, child)) = reenter {
+        if let Some((engine, child, outcome)) = reenter {
             let engine = engine.upgrade().unwrap();
             let run = engine.store().thread(&child).await.unwrap().unwrap();
             engine
-                .turn_finished(
-                    &child,
-                    run.active_run_id,
-                    TurnOutcome::completed(Some("done".into())),
-                    now_ms(),
-                )
+                .turn_finished(&child, run.active_run_id, outcome, now_ms())
                 .await;
         }
         Ok(TurnAdmission::Started {
@@ -904,48 +901,6 @@ async fn lifecycle_steps_exclude_turns_and_each_other() {
     // A running thread cannot be merged or removed under it.
     let refused = r.thread_tool(json!({"action": "remove_worktree"})).await;
     assert_eq!(refused["error"], "thread_busy", "{refused}");
-}
-
-/// A start holds `dispatch` across the runtime's `start_turn`, which may
-/// wait for the observers that call the turn event sink. A delegated
-/// child's turn finishing from there must not wait on `dispatch` to settle
-/// its worktree: the settle is deferred until the start lets go, and still
-/// reserves the worktree exactly once.
-#[tokio::test]
-async fn a_child_finishing_inside_another_start_settles_its_worktree_later() {
-    let r = repo(true).await;
-    let view = r.delegate("look only").await;
-    let child = child_of(&view);
-    let binding = r.engine.store().worktree(&child).await.unwrap().unwrap();
-    *r.rt.finish_inside_start.lock().unwrap() = Some((Arc::downgrade(&r.engine), child.clone()));
-
-    let parent = ThreadId::new("parent").unwrap();
-    let started = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        r.engine
-            .deliver(&parent, "go on".into(), TurnOrigin::UserPrompt, false),
-    )
-    .await
-    .expect("the turn event sink waited on dispatch inside a start (deadlock)");
-    assert!(started.unwrap(), "the parent's turn started");
-    assert!(r.rt.finish_inside_start.lock().unwrap().is_none());
-
-    let id = view["taskId"].as_str().unwrap().to_string();
-    for _ in 0..500 {
-        if r.task(&id).await.status == TaskStatus::Completed {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
-    let task = r.task(&id).await;
-    assert_eq!(task.status, TaskStatus::Completed);
-    assert!(task.result.unwrap().contains("no changes"));
-    let after = r.engine.store().worktree(&child).await.unwrap().unwrap();
-    assert_eq!(after.state, WorktreeState::Removed);
-    assert!(!binding.path.exists());
-    // The settle gave its reservation back.
-    let op = r.engine.reserve_worktree(&child).await;
-    assert!(op.is_ok(), "{:?}", op.err());
 }
 
 /// Finding 8: a thread in a worktree cannot switch to a runtime that

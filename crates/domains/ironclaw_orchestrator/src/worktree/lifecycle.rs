@@ -63,6 +63,8 @@ async fn canonical(path: &Path) -> PathBuf {
 tokio::task_local! {
     /// Set while a turn event sink callback runs ([`in_turn_event`]).
     static IN_TURN_EVENT: ();
+    /// Set while an owed child settle is paid ([`in_owed_settle`]).
+    static IN_OWED_SETTLE: ();
 }
 
 /// Why a reservation asked from a turn event callback did not wait.
@@ -75,8 +77,17 @@ pub(crate) async fn in_turn_event<F: std::future::Future>(step: F) -> F::Output 
     IN_TURN_EVENT.scope((), step).await
 }
 
+/// Run `step` as the payment of an owed child settle
+/// (`crate::child_settle`): when the owner itself runs again, its
+/// reservation fails with [`SETTLE_DEFERRED`] instead of settling around
+/// that turn, and the settle stays owed until the turn ends.
+pub(crate) async fn in_owed_settle<F: std::future::Future>(step: F) -> F::Output {
+    IN_OWED_SETTLE.scope((), step).await
+}
+
 /// A reservation refused because it would have waited inside a turn event
-/// callback ([`in_turn_event`]): nothing was reserved or changed.
+/// callback ([`in_turn_event`]), or settled around its owner's running turn
+/// ([`in_owed_settle`]): nothing was reserved or changed.
 pub(crate) fn is_deferred(error: &OrchestratorError) -> bool {
     error.code() == SETTLE_DEFERRED
 }
@@ -197,6 +208,12 @@ impl Engine {
         }
         for id in &threads {
             if self.store.thread(id).await?.is_some_and(|t| t.is_running()) {
+                if id == owner && IN_OWED_SETTLE.try_with(|()| ()).is_ok() {
+                    return Err(OrchestratorError::request(
+                        SETTLE_DEFERRED,
+                        "The thread runs again; its settle waits for that turn to end.",
+                    ));
+                }
                 return Err(busy(&format!(
                     "Thread {id} is running in this worktree; wait for it to finish (or cancel it)."
                 )));

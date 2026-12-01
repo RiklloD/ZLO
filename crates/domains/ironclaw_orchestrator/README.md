@@ -195,8 +195,8 @@ route, turn state), `orch_tasks`, `orch_queue`, `orch_holds`,
 `archived_at`; last use and thread count derive from `orch_threads`),
 `orch_settings`, `orch_meta`, `orch_schedules`, `orch_inbox`, `orch_goals`,
 `orch_cli_approvals`, `orch_session_imports` (imported terminal sessions: caller, source, native session id → thread, file watermark), `orch_session_import_state` (per-user import settings and last run), `orch_worktrees` (append-only; a thread's newest row is
-its binding), `orch_worktree_hook_approvals`, `orch_worktree_shares`
-(`Store::upgrade_worktree_schema` brings older databases up in place; the
+its binding), `orch_worktree_hook_approvals`, `orch_worktree_shares`, `orch_child_settles`
+(owed child settles, see Invariants; `Store::upgrade_worktree_schema` brings older databases up in place; the
 path-keyed `orch_worktree_hook_trust` of an earlier build is left unread). First open imports
 the legacy `ironclaw_threads` thread records once (marker
 `legacy_threads_imported_v1`).
@@ -211,10 +211,22 @@ the legacy `ironclaw_threads` thread records once (marker
   `dispatch`. `turn_started` cancels a goal check under the goal-check gate
   only; `turn_finished` settles a delegated child's task inside
   `worktree::in_turn_event`, where settling the child's own worktree
-  (`reserve_worktree`) takes `dispatch` only when it is free. When a start
-  holds it, the settle reserved and changed nothing, and the whole child
-  settle runs again from a task of its own (`child_settle`), which waits
-  for the start; the reservation is still taken under `dispatch`, once.
+  (`reserve_worktree`) takes `dispatch` only when it is free. `finalize`
+  settles the worktree before its one terminal write (which also carries
+  the turn's usage), so when a start holds the lock nothing was written:
+  the settle is owed in `orch_child_settles` with the turn's outcome and
+  paid from a task of its own (which waits for the start), by the tick, or
+  by the next engine after a quit or crash. A child that owes a settle owes
+  its later turn ends behind it, and a child running again keeps them owed
+  until that turn ends (`worktree::in_owed_settle`), so its turns settle in
+  order and never around a running turn. Paid rows are marked, never
+  deleted. Still open: a store failure between paying a settle and marking
+  it paid pays it once more on the retry (the terminal write is
+  conditional and a same-run late reply is not redelivered, but a usage-limit
+  or waiting-for-children move can count its usage twice), and a Stop between
+  the deferral and the payment ends the task cancelled, not completed (the
+  finished turn's text is its result, or a late reply when the tick's
+  cancel enforcement finalized it first).
 - A task reaches a terminal state exactly once (conditional updates).
 - Stop and cancel write durable intent across the whole subtree before
   enforcing it.

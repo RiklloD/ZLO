@@ -53,7 +53,7 @@ use crate::error::OrchestratorError;
 use crate::model::{Millis, TaskId};
 
 pub(crate) use config::WorktreeConfig;
-pub(crate) use lifecycle::{in_turn_event, is_deferred};
+pub(crate) use lifecycle::{in_owed_settle, in_turn_event, is_deferred};
 pub(crate) use ops::{WorktreePlan, runtime_refused};
 pub(crate) use store::WORKTREES_SCHEMA;
 
