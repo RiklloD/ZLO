@@ -159,6 +159,38 @@ pub(crate) fn read_current(zlo_home: &Path) -> Option<Option<String>> {
     Paths::new(zlo_home).read_current()
 }
 
+/// The plugin's folder under `zlo_home` for a small state file kept beside
+/// the engines, created private and checked as an install checks it (no
+/// link, this user's, nobody else can write it). An error is a sentence the
+/// person can read.
+pub(crate) fn state_folder(zlo_home: &Path) -> Result<PathBuf, &'static str> {
+    let paths = Paths::new(zlo_home);
+    paths.ensure_tree()?;
+    Ok(paths.plugin())
+}
+
+/// Open a state file in the plugin's folder for reading: `Ok(None)` when
+/// neither it nor the folder exists yet; an error when a folder on the way
+/// is not safe or the file cannot be opened (a link is refused).
+pub(crate) fn open_state_file(
+    zlo_home: &Path,
+    name: &str,
+) -> Result<Option<std::fs::File>, &'static str> {
+    let paths = Paths::new(zlo_home);
+    if std::fs::symlink_metadata(paths.plugin()).is_err() {
+        return Ok(None);
+    }
+    paths.check_home()?;
+    for dir in [paths.home.join("plugins"), paths.plugin()] {
+        safe_dir(&dir)?;
+    }
+    match open_no_follow_io(&paths.plugin().join(name)) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(traced(&error, "state file unreadable", say::STORAGE)),
+    }
+}
+
 /// `dir` lies inside the plugin's managed folder under `zlo_home`, by what
 /// it resolves to or by where its own name sits (a link in the managed
 /// folder pointing elsewhere is reached through that folder), compared

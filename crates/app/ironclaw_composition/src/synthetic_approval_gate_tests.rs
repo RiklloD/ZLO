@@ -228,6 +228,28 @@ async fn gate(
     approval: SyntheticApproval,
     run: LoopRunContext,
 ) -> Gate {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let capability = SyntheticCapability::new(
+        SyntheticCapabilityDescriptor::new(
+            CAPABILITY,
+            TOOL,
+            "A gated test capability",
+            json!({"type": "object"}),
+            SyntheticCapabilityEffect::Mutating(approval),
+        )
+        .unwrap(),
+        Arc::new(Counting(Arc::clone(&runs))),
+    );
+    gate_over(settings, vec![capability], runs, run).await
+}
+
+/// The gate over `capabilities` (whatever they are), counting into `runs`.
+async fn gate_over(
+    settings: Arc<dyn ApprovalSettingsProvider>,
+    capabilities: Vec<SyntheticCapability>,
+    runs: Arc<AtomicUsize>,
+    run: LoopRunContext,
+) -> Gate {
     let replay = Arc::new(ScopedFilesystem::with_fixed_view(
         Arc::new(InMemoryBackend::new()),
         MountView::new(vec![MountGrant::new(
@@ -244,20 +266,9 @@ async fn gate(
         replay_payload_store: Arc::new(ReplayPayloadStore::new(replay)),
         gate_record_store: Arc::new(in_memory_backed_gate_record_store()),
     };
-    let runs = Arc::new(AtomicUsize::new(0));
     let port = wrap_synthetic_capabilities(
         Arc::new(EmptyLoopCapabilityPort),
-        vec![SyntheticCapability::new(
-            SyntheticCapabilityDescriptor::new(
-                CAPABILITY,
-                TOOL,
-                "A gated test capability",
-                json!({"type": "object"}),
-                SyntheticCapabilityEffect::Mutating(approval),
-            )
-            .unwrap(),
-            Arc::new(Counting(Arc::clone(&runs))),
-        )],
+        capabilities,
         run.clone(),
         user(),
         Arc::new(Input),
@@ -283,6 +294,10 @@ async fn gate(
 
 impl Gate {
     async fn call(&self) -> (Resolution, LoopRequest) {
+        self.call_tool(TOOL).await
+    }
+
+    async fn call_tool(&self, tool: &str) -> (Resolution, LoopRequest) {
         let activity_id = CapabilityActivityId::new();
         let candidate = self
             .port
@@ -292,7 +307,7 @@ impl Gate {
                     provider_model_id: "test-model".to_string(),
                     turn_id: Some("provider-turn".to_string()),
                     id: format!("call-{}", ApprovalRequestId::new()),
-                    name: ProviderToolName::new(TOOL).unwrap(),
+                    name: ProviderToolName::new(tool).unwrap(),
                     arguments: json!({"app": "Calculator"}),
                     response_reasoning: None,
                     response_text: None,
@@ -571,3 +586,6 @@ async fn an_unreadable_override_store_refuses_fresh_and_approved_calls() {
     );
     assert_eq!(gate.runs(), 0);
 }
+
+#[path = "computer_use_gate_tests.rs"]
+mod computer_use_gate;

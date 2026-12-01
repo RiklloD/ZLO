@@ -156,3 +156,57 @@ fn an_empty_guide_or_executable_is_refused() {
     std::fs::write(dir.path().join("bin/engine.sh"), "").unwrap();
     assert!(Engine::load(dir.path(), None, platform()).is_err());
 }
+
+/// A tool is `Read` only when its catalog entry says `readOnlyHint: true`
+/// and ZLO's deny list does not name it; unmarked, malformed or a forged
+/// `effect` field reads as `Act` (it asks).
+#[test]
+fn only_a_catalog_read_only_hint_makes_a_tool_read_and_the_deny_list_wins() {
+    use ironclaw_product_contracts::computer_use::ComputerUseToolEffect::{Act, Read};
+    let dir = package(|_| {});
+    let schema = json!({"type": "object"});
+    let catalog = json!({"tools": [
+        {"name": "list_windows", "description": "d", "inputSchema": schema,
+         "annotations": {"readOnlyHint": true}},
+        {"name": "click", "description": "d", "inputSchema": schema,
+         "annotations": {"readOnlyHint": false, "destructiveHint": true}},
+        {"name": "unmarked", "description": "d", "inputSchema": schema},
+        {"name": "stringly", "description": "d", "inputSchema": schema,
+         "annotations": {"readOnlyHint": "true"}},
+        {"name": "forged", "description": "d", "inputSchema": schema, "effect": "read"},
+        {"name": "clipboard_read", "description": "d", "inputSchema": schema,
+         "annotations": {"readOnlyHint": true}},
+        {"name": "get_browser_state", "description": "d", "inputSchema": schema,
+         "annotations": {"readOnlyHint": true}},
+    ]});
+    std::fs::write(dir.path().join("catalog.json"), catalog.to_string()).unwrap();
+    let engine = Engine::load(dir.path(), None, platform()).unwrap();
+    let effect = |name: &str| engine.tool(name).unwrap().effect;
+    assert_eq!(effect("list_windows"), Read);
+    assert!(engine.tool("list_windows").unwrap().reads_only());
+    for act in [
+        "click",
+        "unmarked",
+        "stringly",
+        "forged",
+        "clipboard_read",
+        "get_browser_state",
+    ] {
+        assert_eq!(effect(act), Act, "{act}");
+    }
+}
+
+/// Open Computer Use's own catalog marks `list_apps` and `query` read-only;
+/// `get_app_state` is not marked, so it keeps asking.
+#[test]
+fn open_computer_use_reads_are_what_its_catalog_marks() {
+    let dir = package(|_| {});
+    let engine = Engine::load(dir.path(), None, platform()).unwrap();
+    let reads: Vec<&str> = engine
+        .tools()
+        .iter()
+        .filter(|tool| tool.reads_only())
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(reads, ["query", "list_apps"]);
+}

@@ -2,14 +2,20 @@
 //! [`ComputerUseSessions`] port (implemented by `ironclaw_computer_use`,
 //! which this crate does not name):
 //!
-//! - every server tool as a synthetic loop capability (`computer_use.<tool>`),
-//!   declared mutating: the shared synthetic approval gate raises a durable
-//!   approval request unless the user chose "always allow" for that tool or
-//!   the thread runs on Full access. A tool setting of `Disabled` denies,
-//!   `AskEachTime` always asks, and global auto-approve is ignored: it never
-//!   hands the desktop to the model on its own. One approval covers the rest
-//!   of its task. An allowed call reaches the thread's session through the
-//!   port;
+//! - every server tool as a synthetic loop capability (`computer_use.<tool>`).
+//!   A tool the host classified as reading only
+//!   ([`ComputerUseToolEffect::Read`]: the engine's catalog marks it
+//!   read-only and ZLO's deny list does not name it) is declared read-only:
+//!   it needs no approval and is offered to unattended runs too (a scheduled
+//!   "summarize my inbox" may read the screen, never act on it). Every other
+//!   tool is declared mutating: the shared synthetic approval gate raises a
+//!   durable approval request unless the user chose "always allow" for that
+//!   tool or the thread runs on Full access. A tool setting of `Disabled`
+//!   denies, `AskEachTime` always asks, and global auto-approve is ignored:
+//!   it never hands the desktop to the model on its own. One approval covers
+//!   the rest of its task. While that approval waits, the thread's engine is
+//!   started so the approved call does not wait for it. An allowed call
+//!   reaches the thread's session through the port;
 //! - the thread Stop hook: a turn that is stopped or cancelled ends the
 //!   thread's session (kills the process), any other turn end sends the
 //!   server its turn-ended notification;
@@ -50,7 +56,8 @@ use ironclaw_product_contracts::computer_use::{
     ComputerUsePluginAction, ComputerUsePluginCommandRequest, ComputerUsePluginHost,
     ComputerUsePluginRequest, ComputerUsePluginStatus, ComputerUseReadiness,
     ComputerUseReadinessProbe, ComputerUseReadinessRequest, ComputerUseSession,
-    ComputerUseSessionRequest, ComputerUseSessions, ComputerUseStateRequest, ComputerUseToolSpec,
+    ComputerUseSessionRequest, ComputerUseSessions, ComputerUseStateRequest, ComputerUseToolEffect,
+    ComputerUseToolSpec,
 };
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
@@ -97,7 +104,28 @@ pub(crate) fn capability_id(tool: &ComputerUseToolSpec) -> String {
     }
 }
 
-/// One approval-gated capability per server tool.
+/// The capability's effect: a reading tool runs without an approval; any
+/// other one passes the approval gate.
+fn effect(tool: &ComputerUseToolSpec) -> SyntheticCapabilityEffect {
+    match tool.effect {
+        ComputerUseToolEffect::Read => SyntheticCapabilityEffect::ReadOnly,
+        ComputerUseToolEffect::Act => SyntheticCapabilityEffect::Mutating(
+            SyntheticApproval::new(
+                APPROVAL_SUMMARY,
+                format!(
+                    "Computer use for this task, starting with {}. Approving lets \
+                     the agent use this Mac's apps until it answers.",
+                    tool.name
+                ),
+            )
+            .ignoring_global_auto_approve()
+            .lasting_for_task(),
+        ),
+    }
+}
+
+/// One capability per server tool: reading tools read-only, acting tools
+/// approval-gated.
 pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
     sessions: Arc<S>,
     fallback_user_id: UserId,
@@ -114,18 +142,7 @@ pub fn computer_use_capabilities<S: ComputerUseSessions + 'static>(
                     &format!("{COMPUTER_USE_TOOL_NAME_PREFIX}{}", tool.name),
                     &tool.description,
                     tool.input_schema.clone(),
-                    SyntheticCapabilityEffect::Mutating(
-                        SyntheticApproval::new(
-                            APPROVAL_SUMMARY,
-                            format!(
-                                "Computer use for this task, starting with {}. Approving lets \
-                                 the agent use this Mac's apps until it answers.",
-                                tool.name
-                            ),
-                        )
-                        .ignoring_global_auto_approve()
-                        .lasting_for_task(),
-                    ),
+                    effect(tool),
                 )?,
                 Arc::new(ToolHandler {
                     tool: tool.clone(),
@@ -168,6 +185,16 @@ impl SyntheticCapabilityHandler for ToolHandler {
                 format!("{field} is required"),
             )),
             None => Ok(()),
+        }
+    }
+
+    /// The person is answering this call's approval: start the thread's
+    /// engine meanwhile (the lane does nothing when the call would be
+    /// refused anyway, or no engine is attached).
+    fn approval_pending(&self, run_context: &ironclaw_loop_contracts::LoopRunContext) {
+        let scope = run_context.acting_resource_scope(&self.fallback_user_id);
+        if let Some(session) = ComputerUseSession::from_scope(&scope) {
+            self.sessions.prewarm(&session, Some(&self.tool.name));
         }
     }
 

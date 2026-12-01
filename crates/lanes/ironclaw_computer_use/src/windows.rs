@@ -33,12 +33,27 @@ pub(crate) fn find_window(pid: i64, title: Option<&str>) -> Option<WindowInfo> {
     candidates.into_iter().next()
 }
 
+/// Window `window_id`'s bounds (x, y, width, height in top-left screen
+/// points), while it is on screen.
+pub(crate) fn window_bounds(window_id: u32) -> Option<(f64, f64, f64, f64)> {
+    list_windows()
+        .into_iter()
+        .find(|window| window.window_id == window_id)?
+        .bounds
+        .filter(|(_, _, width, height)| *width > 0.0 && *height > 0.0)
+}
+
 #[cfg(target_os = "macos")]
-pub(crate) use mac::{list_windows, main_display_height};
+pub(crate) use mac::{list_windows, main_display_bounds, main_display_height};
 
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn list_windows() -> Vec<WindowInfo> {
     Vec::new()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn main_display_bounds() -> Option<(f64, f64, f64, f64)> {
+    None
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -223,5 +238,17 @@ mod mac {
         // SAFETY: plain value-returning CoreGraphics calls.
         let height = unsafe { CGDisplayBounds(CGMainDisplayID()).size.height };
         (height > 0.0).then_some(height)
+    }
+
+    /// The main display (x, y, width, height in top-left screen points).
+    pub(crate) fn main_display_bounds() -> Option<(f64, f64, f64, f64)> {
+        // SAFETY: plain value-returning CoreGraphics calls.
+        let rect = unsafe { CGDisplayBounds(CGMainDisplayID()) };
+        (rect.size.width > 0.0 && rect.size.height > 0.0).then_some((
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ))
     }
 }

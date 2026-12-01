@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use ironclaw_host_api::ids::{TenantId, ThreadId};
 use ironclaw_product_contracts::computer_use::{
     ComputerUseEngineBinding, ComputerUseSession, ComputerUseToolSpec,
 };
@@ -27,12 +26,17 @@ use crate::error::ComputerUseError;
 use crate::frame::{Frame, split_content};
 use crate::leftovers::Leftovers;
 use crate::live::{Desk, Live, QUIET, WindowTarget, describe, desk, now_ms};
-use crate::outcome::{ComputerUseOutcome, RefusalCode};
+use crate::outcome::{ComputerUseOutcome, RefusalCode, StopSource};
 use crate::private_dir::{CURSOR_DIR, PrivateDir, PrivateDirRemover, current_uid};
+use crate::read_only::ReadOnlyThreads;
 use crate::stdio::StdioServer;
 use crate::stops::StopKey;
 use crate::target::TargetState;
 use crate::windows::find_window;
+
+mod agent_cursor;
+mod control;
+mod warm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,6 +66,8 @@ pub struct SessionStatus {
     pub app: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// The person set this thread to read-only: acting tools are refused.
+    pub read_only: bool,
 }
 
 impl SessionStatus {
@@ -79,6 +85,7 @@ impl SessionStatus {
             frame_seq: None,
             app: None,
             window: None,
+            read_only: false,
         }
     }
 }
@@ -101,6 +108,9 @@ struct Flags {
     last_state: Option<String>,
     /// The engine's guide went out with an earlier result of this session.
     guided: bool,
+    /// What the newest screenshot of a generic-dialect engine shows (screen
+    /// points), so its cursor can be drawn on it.
+    view_region: Option<agent_cursor::Region>,
 }
 
 /// Said instead of a `get_app_state` tree identical to the previous one.
@@ -186,6 +196,7 @@ impl Session {
             frame_seq: flags.frame.as_ref().map(|frame| frame.seq),
             app: non_empty(&flags.target.bundle),
             window: non_empty(&flags.target.title),
+            read_only: false,
         }
     }
 
@@ -316,6 +327,8 @@ pub struct ComputerUse {
     cursor_dir: Option<Arc<PrivateDir>>,
     /// Cursor files whose delete failed, retried by sweeps (fd-relative).
     cursor_leftovers: Arc<Leftovers>,
+    /// Threads the person set to read-only (kept under the ZLO home).
+    read_only: ReadOnlyThreads,
 }
 
 impl ComputerUse {
@@ -378,6 +391,7 @@ impl ComputerUse {
         source: EngineSource,
     ) -> Self {
         let live = Arc::new(Live::new(config.live_preview));
+        let read_only = ReadOnlyThreads::load(config.zlo_home.as_deref());
         let capture = Arc::new(Capture::new(config.zlo_home.as_deref()));
         let cursor_dir = config.zlo_home.as_deref().and_then(|zlo_home| {
             PrivateDir::open(zlo_home, &CURSOR_DIR, current_uid())
@@ -435,6 +449,7 @@ impl ComputerUse {
             capture,
             cursor_dir,
             cursor_leftovers,
+            read_only,
         }
     }
 
@@ -615,12 +630,47 @@ impl ComputerUse {
     /// A Stop holds `key` (its own, or its whole thread's) and was made
     /// less than the hold time ago.
     fn stopped(&self, key: &ComputerUseSession) -> bool {
+        self.stop_holding(key).is_some()
+    }
+
+    /// Which Stop holds `key`, if one does: its own viewer's Stop first,
+    /// else its thread's.
+    fn stop_holding(&self, key: &ComputerUseSession) -> Option<StopSource> {
         let mut stops = self.stops();
         let hold = self.config.stop_hold;
         stops.retain(|_, at| at.elapsed() < hold);
         StopKey::holding(key)
             .iter()
-            .any(|stop| stops.contains_key(stop))
+            .find(|stop| stops.contains_key(stop))
+            .map(|stop| match stop {
+                StopKey::Session(_) => StopSource::Viewer,
+                StopKey::Thread(..) => StopSource::Thread,
+            })
+    }
+
+    /// The model-visible refusal for a call `key` makes while a Stop holds
+    /// it.
+    fn stop_refusal(&self, key: &ComputerUseSession) -> Option<RefusalCode> {
+        self.stop_holding(key).map(|by| RefusalCode::Cancelled {
+            by,
+            hold_secs: self.config.stop_hold.as_secs().max(1),
+        })
+    }
+
+    /// The person set `key`'s thread to read-only.
+    pub fn read_only(&self, key: &ComputerUseSession) -> bool {
+        self.read_only.is_on(key)
+    }
+
+    /// Turn `key`'s read-only mode on or off (kept across restarts). An
+    /// error is a sentence the person can read; nothing changed.
+    pub fn set_read_only(
+        &self,
+        key: &ComputerUseSession,
+        on: bool,
+    ) -> Result<SessionStatus, &'static str> {
+        self.read_only.set(key, on)?;
+        Ok(self.status(key))
     }
 
     /// Record a Stop before any session is looked up, so one made between
@@ -798,6 +848,10 @@ impl ComputerUse {
             return ComputerUseOutcome::Refused(RefusalCode::UnknownTool);
         };
         crate::args::coerce(&spec.input_schema, &mut arguments);
+        let acts = !spec.reads_only();
+        if !acts {
+            crate::args::drop_file_outputs(&mut arguments);
+        }
         // Planned against the engine this thread used before the switch (an
         // approval granted then, element indexes it read): never run it on
         // the new one.
@@ -809,6 +863,13 @@ impl ComputerUse {
             Err(code) => return ComputerUseOutcome::Refused(code),
         };
         let ocu = engine.speaks_open_computer_use();
+        // What a generic engine's screenshot of this call will show, for
+        // drawing its cursor on it (only while the live view is on).
+        let region = (!ocu && self.live.enabled())
+            .then(|| agent_cursor::picture_region(tool, &arguments))
+            .flatten();
+        let probe_cursor =
+            !ocu && acts && self.live.enabled() && agent_cursor::offers_cursor(&engine);
         // Subscribe before checking, so a Stop between the two is still seen.
         let mut stop = session.stop.subscribe();
         if let Some(code) = self.refusal(key, &session, tool) {
@@ -871,13 +932,29 @@ impl ComputerUse {
         };
         let stopped = self.stopped(key);
         let retired = session.retired();
-        let (server, result) = match result {
+        let (mut server, result) = match result {
             Ok((server, result)) => (Some(server), result),
             Err(error) => {
                 tracing::debug!(%error, "computer-use call ended without a reply");
                 (None, Err(error))
             }
         };
+        // After a generic engine acted: where its cursor is now (best
+        // effort, bounded; never changes the call's outcome). A Stop while
+        // it asks ends the process as it would the call's.
+        let mut cursor_at = None;
+        let succeeded = matches!(&result, Ok(reply) if reply.get("isError").and_then(Value::as_bool) != Some(true));
+        if probe_cursor
+            && succeeded
+            && !retired
+            && let Some(running) = server.as_mut()
+        {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => server = None,
+                at = agent_cursor::probe(running) => cursor_at = at,
+            }
+        }
         session.flags().process_running = server.is_some();
         *slot = server;
         drop(slot);
@@ -918,6 +995,22 @@ impl ComputerUse {
             },
             Err(_) => ComputerUseOutcome::Refused(RefusalCode::Unavailable),
         };
+        if !ocu
+            && let ComputerUseOutcome::Completed {
+                frame_seq: Some(_), ..
+            } = &outcome
+        {
+            session.flags().view_region = region;
+        }
+        let view_region = session.flags().view_region;
+        if let (Some(at), Some(region)) = (cursor_at, view_region)
+            && let Some(at) = agent_cursor::fraction(region, at)
+        {
+            let window_id = crate::live::agent_view_window(session.id);
+            let kind = agent_cursor::pointer_kind(tool);
+            self.live
+                .pointer(key, session.id, kind, (at, None), (0, window_id));
+        }
         if let Some(watch) = watch {
             watch.finish().await;
         }
@@ -947,10 +1040,19 @@ impl ComputerUse {
         tool: &str,
     ) -> Option<RefusalCode> {
         let quiet = session.engine.speaks_open_computer_use() && QUIET.contains(&tool);
-        if !quiet && self.stopped(key) {
-            return Some(RefusalCode::Cancelled);
+        if !quiet && let Some(code) = self.stop_refusal(key) {
+            return Some(code);
         }
-        self.taken_over(key).then_some(RefusalCode::HumanHasControl)
+        if self.taken_over(key) {
+            return Some(RefusalCode::HumanHasControl);
+        }
+        // A tool the engine does not mark read-only (or one ZLO still asks
+        // about) acts: refused on a read-only thread.
+        let reads = session
+            .engine
+            .tool(tool)
+            .is_some_and(ComputerUseToolSpec::reads_only);
+        (!reads && self.read_only(key)).then_some(RefusalCode::ReadOnly)
     }
 
     /// A model that cannot see images gets no `get_app_state` screenshot
@@ -1098,7 +1200,9 @@ impl ComputerUse {
         let text = if text.is_empty() && !is_error {
             "OK".to_string()
         } else if !ocu {
-            text
+            // One control exposed as a chain of identical nested rows
+            // (Outlook's search field) is shown once.
+            crate::fold::fold_nested_rows(&text)
         } else if tool == "get_app_state" && !is_error {
             match flags.last_state.replace(text.clone()) {
                 Some(previous) if previous == text => STATE_UNCHANGED.to_string(),
@@ -1156,141 +1260,6 @@ impl ComputerUse {
         }
     }
 
-    /// Stop: abort the call in flight, kill the process, refuse new actions
-    /// for the hold time (the thread's, whatever engine runs it). Take over is
-    /// cleared; the user ended the session.
-    pub async fn stop(&self, key: &ComputerUseSession) -> SessionStatus {
-        self.live.hand_back(&desk(key));
-        let session = {
-            let sessions = self.sessions();
-            // The caller's own session only: one person's Stop never holds
-            // another user's session of the thread.
-            self.record_stop(StopKey::Session(key.clone()));
-            sessions.get(key).cloned()
-        };
-        match session {
-            Some(session) => self.stop_session(key, &session).await,
-            None => self.status(key),
-        }
-    }
-
-    /// The thread's Stop fired: end its session, whoever's run it was.
-    pub async fn stop_thread(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
-        let stopped: Vec<(ComputerUseSession, Arc<Session>)> = {
-            let sessions = self.sessions();
-            // The thread's own Stop (its run journal, or a cancel its owner
-            // had accepted): the whole thread holds.
-            self.record_stop(StopKey::Thread(tenant_id.clone(), thread_id.clone()));
-            sessions
-                .iter()
-                .filter(|(key, _)| &key.tenant_id == tenant_id && &key.thread_id == thread_id)
-                .map(|(key, session)| (key.clone(), Arc::clone(session)))
-                .collect()
-        };
-        for (key, session) in stopped {
-            self.stop_session(&key, &session).await;
-        }
-    }
-
-    fn matching(
-        &self,
-        tenant_id: &TenantId,
-        thread_id: &ThreadId,
-    ) -> Vec<(ComputerUseSession, Arc<Session>)> {
-        self.sessions()
-            .iter()
-            .filter(|(key, _)| &key.tenant_id == tenant_id && &key.thread_id == thread_id)
-            .map(|(key, session)| (key.clone(), Arc::clone(session)))
-            .collect()
-    }
-
-    /// The process side of Stop (the hold is already recorded).
-    async fn stop_session(&self, key: &ComputerUseSession, session: &Session) -> SessionStatus {
-        session.stop.send_modify(|epoch| *epoch += 1);
-        // A call in flight owns the process and kills it itself.
-        if let Ok(mut slot) = session.server.try_lock()
-            && let Some(server) = slot.take()
-        {
-            server.shutdown().await;
-            session.flags().process_running = false;
-        }
-        session.status(self.stopped(key), self.taken_over(key))
-    }
-
-    /// A turn on the thread ended: Open Computer Use's
-    /// `notifications/turn-ended` (the engine puts its cursor away). Skipped
-    /// while a call is running, and for engines that do not speak it.
-    pub async fn turn_ended(&self, tenant_id: &TenantId, thread_id: &ThreadId) {
-        for (_, session) in self.matching(tenant_id, thread_id) {
-            if !session.engine.speaks_open_computer_use() {
-                continue;
-            }
-            // Subscribed before taking the process: a Stop made while this
-            // holds it (and so could not end it) is seen once it lets go.
-            let stop = session.stop.subscribe();
-            let mut held = false;
-            if let Ok(mut slot) = session.server.try_lock()
-                && let Some(server) = slot.as_mut()
-                && server.alive()
-            {
-                held = true;
-                let sent = tokio::time::timeout(
-                    TURN_ENDED_TIMEOUT,
-                    server.notify("notifications/turn-ended"),
-                )
-                .await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    tracing::debug!(?sent, "computer-use turn-ended notification failed");
-                    if let Some(server) = slot.take() {
-                        server.shutdown().await;
-                    }
-                    session.flags().process_running = false;
-                }
-            }
-            // Checked after the process went back: a Stop before this point
-            // is seen here, one after it finds the process free.
-            let stop_unseen = stop.has_changed().unwrap_or(true); // silent-ok: the session's sender only goes with the session
-            if held && stop_unseen {
-                if let Some(server) = session.server.lock().await.take() {
-                    server.shutdown().await;
-                }
-                session.flags().process_running = false;
-            }
-        }
-    }
-
-    /// The user takes the desktop: every session of theirs is refused until
-    /// hand back. `viewer` names the viewer holding it (released if that
-    /// viewer stops polling).
-    pub fn take_over_as(&self, key: &ComputerUseSession, viewer: &str) -> SessionStatus {
-        self.live.take_over(&desk(key), viewer);
-        self.status(key)
-    }
-
-    /// [`Self::take_over_as`] from a caller that names no viewer. `None`
-    /// is kept for the port's busy answer; a take over always fits.
-    pub fn take_over(&self, key: &ComputerUseSession) -> Option<SessionStatus> {
-        Some(self.take_over_as(key, "route"))
-    }
-
-    pub fn hand_back(&self, key: &ComputerUseSession) -> SessionStatus {
-        self.live.hand_back(&desk(key));
-        self.status(key)
-    }
-
-    pub fn status(&self, key: &ComputerUseSession) -> SessionStatus {
-        let taken_over = self.taken_over(key);
-        let stopped = self.stopped(key);
-        match self.existing(key) {
-            Some(session) => session.status(stopped, taken_over),
-            None if stopped => SessionStatus {
-                state: SessionState::Stopped,
-                ..SessionStatus::none(taken_over)
-            },
-            None => SessionStatus::none(taken_over),
-        }
-    }
-
     /// Tie frame `seq` to the tool result that reported it.
     pub fn bind_result_frame(&self, key: &ComputerUseSession, seq: u64, result_ref: &str) {
         let Some(session) = self.existing(key) else {
@@ -1336,11 +1305,16 @@ impl ComputerUse {
             stops.retain(|_, at| at.elapsed() < hold);
             stops.keys().cloned().collect()
         };
-        let mut state = self.live.snapshot(desk, viewer, |key| {
-            StopKey::holding(key)
-                .iter()
-                .any(|stop| stopped.contains(stop))
-        });
+        let mut state = self.live.snapshot(
+            desk,
+            viewer,
+            |key| {
+                StopKey::holding(key)
+                    .iter()
+                    .any(|stop| stopped.contains(stop))
+            },
+            |key| self.read_only(key),
+        );
         // No engine attached (a fresh install, or after removal): nothing
         // to watch, whatever the preview setting says.
         if self.attached().is_none() {

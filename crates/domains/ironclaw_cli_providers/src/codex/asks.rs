@@ -40,6 +40,25 @@ pub(super) fn computer_use_call(params: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A computer-use ask from ZLO's route that the thread's owner must answer:
+/// any but one for a tool the bridge's own catalog says only reads (this
+/// run's engine build, read-only, not on ZLO's deny list), which is accepted
+/// like the route's other tools. Only the tool's name comes from Codex;
+/// whether it reads is the bridge's call.
+pub(super) fn owner_must_approve(turn: &super::Turn, params: &Value) -> bool {
+    let Some(tool) = computer_use_call(params) else {
+        return false;
+    };
+    let grant = crate::bridge::SessionGrant {
+        thread_id: turn.thread_id.clone(),
+        run_id: turn.run_id.clone(),
+    };
+    !turn
+        .bridge
+        .as_ref()
+        .is_some_and(|bridge| bridge.call_needs_no_approval(&grant, &tool))
+}
+
 /// Characters an approval's subject is cut to.
 const SUBJECT_CHARS: usize = 400;
 /// Characters each argument's value is cut to, so one long value never

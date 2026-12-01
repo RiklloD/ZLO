@@ -176,8 +176,29 @@ impl ComputerUseSessions for ComputerUse {
                 self.take_over_as(session, viewer.unwrap_or("route"))
             }
             ComputerUseControlAction::HandBack => self.hand_back(session),
+            // The caller's own session only (the route keys it by the
+            // caller), whether or not an engine is attached: the setting is
+            // the thread's, and outlives engine switches.
+            ComputerUseControlAction::ReadOnlyOn | ComputerUseControlAction::ReadOnlyOff => {
+                let on = action == ComputerUseControlAction::ReadOnlyOn;
+                match self.set_read_only(session, on) {
+                    Ok(status) => status,
+                    Err(error) => {
+                        return json!({
+                            "ok": false,
+                            "enabled": enabled,
+                            "error": error,
+                            "session": self.status(session),
+                        });
+                    }
+                }
+            }
         };
         json!({"ok": true, "enabled": enabled, "session": status})
+    }
+
+    fn prewarm(&self, session: &ComputerUseSession, tool: Option<&str>) {
+        ComputerUse::prewarm(self, session, tool);
     }
 
     async fn thread_stopped(&self, tenant_id: &TenantId, thread_id: &ThreadId) {

@@ -454,10 +454,20 @@ impl BridgedTurn {
             // gates the plugin tool and its input); asking here too would
             // show the person the same call twice. Only the route's own
             // server can match: Claude runs with `--strict-mcp-config`.
+            // A tool the route says needs no approval (computer use's
+            // read-only tools, decided from the bridge's own catalog for
+            // this run) runs like the CLI's own reads.
             t if t
                 .strip_prefix(&format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME))
                 .is_some_and(|name| {
                     crate::bridge_tools::is_self_gated(crate::bridge::MCP_SERVER_NAME, name)
+                        || self.bridge.call_needs_no_approval(
+                            &crate::bridge::SessionGrant {
+                                thread_id: self.thread.clone(),
+                                run_id: self.run_id.clone(),
+                            },
+                            name,
+                        )
                 }) =>
             {
                 self.input
@@ -731,6 +741,87 @@ mod tests {
             snap.gates.is_empty() && snap.tools.is_empty(),
             "no gate, no raw tool row"
         );
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "test teardown; the child may already have exited"
+        )]
+        let _ = child.kill().await;
+    }
+
+    /// The route's computer-use provider: `list_windows` only reads (its
+    /// own catalog says so), `click` acts.
+    struct ReadingTools;
+
+    #[async_trait::async_trait]
+    impl crate::bridge_tools::BridgeToolProvider for ReadingTools {
+        fn tools(&self) -> Vec<Value> {
+            vec![
+                json!({"name": "computer_use_list_windows", "description": "d", "inputSchema": {}}),
+                json!({"name": "computer_use_click", "description": "d", "inputSchema": {}}),
+            ]
+        }
+        fn handles(&self, name: &str) -> bool {
+            name.starts_with("computer_use_")
+        }
+        fn needs_no_approval(&self, grant: &crate::bridge::SessionGrant, name: &str) -> bool {
+            grant.run_id == "run-c" && name == "computer_use_list_windows"
+        }
+        async fn call(
+            &self,
+            _: &ironclaw_orchestrator::model::ThreadRecord,
+            _: &str,
+            _: &Value,
+        ) -> Value {
+            Value::Null
+        }
+    }
+
+    /// A read-only computer-use tool on ZLO's route runs without a gate;
+    /// an acting one waits on the owner's approval.
+    #[tokio::test]
+    async fn a_reading_computer_use_tool_is_allowed_and_an_acting_one_asks() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        bridge.add_tool_provider(Arc::new(ReadingTools));
+        let (mut turn, mut out, mut child) = turn_over_cat(&bridge);
+        let route = format!("mcp__{}__", crate::bridge::MCP_SERVER_NAME);
+        turn.on_line(&hook(
+            "h-read",
+            &format!("{route}computer_use_list_windows"),
+            json!({}),
+        ))
+        .await;
+        let frame = next_frame(&mut out).await;
+        assert_eq!(frame["response"]["request_id"], "h-read");
+        assert_eq!(
+            frame["response"]["response"]["hookSpecificOutput"]["permissionDecision"],
+            "allow"
+        );
+        assert!(
+            bridge
+                .snapshot(&turn.thread)
+                .is_none_or(|snap| snap.gates.is_empty()),
+            "no gate for a read"
+        );
+
+        turn.on_line(&hook(
+            "h-act",
+            &format!("{route}computer_use_click"),
+            json!({"x": 1}),
+        ))
+        .await;
+        let gated = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                if bridge
+                    .snapshot(&turn.thread)
+                    .is_some_and(|snap| !snap.gates.is_empty())
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        assert!(gated.is_ok(), "the click waits on the owner's gate");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "test teardown; the child may already have exited"

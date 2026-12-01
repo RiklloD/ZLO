@@ -15,11 +15,13 @@
 //! | Module | Owns |
 //! |---|---|
 //! | `config` | Env flags, timeouts, bounds, where the engine comes from |
-//! | `engine` | One engine package: its manifest, tools, guidance, how to start it |
+//! | `engine` | One engine package: its manifest, tools (each read or act), guidance, how to start it |
 //! | `descriptor` | The engines on offer (`engines/*.json`): release and pinned package per platform |
 //! | `plugin` | Install, switch and remove an engine under `ZLO_HOME` (download injected), attached at once |
 //! | `stdio` | One engine process: spawn, MCP handshake, bounded JSON-RPC lines, kill on drop |
-//! | `session` | Sessions keyed by `ComputerUseSession` (tenant, user, thread), the attached engine, Stop, take over, idle reap, outcomes, the guide on a session's first result |
+//! | `session` | Sessions keyed by `ComputerUseSession` (tenant, user, thread), the attached engine, Stop, take over, idle reap, outcomes, the guide on a session's first result; `session::warm` (warm start), `session::control` (Stop, take over, status), `session::agent_cursor` (a generic engine's cursor) |
+//! | `read_only` | Threads set to read-only, kept under `ZLO_HOME` |
+//! | `fold` | Repeated nested rows of a generic engine's tree, folded |
 //! | `frame` | Result parsing: text and the screenshot frame |
 //! | `target` | What a session learnt about its window (Open Computer Use results): app, pid, window id, element labels, screenshot size |
 //! | `windows` | CoreGraphics window list (macOS): an app's CGWindowID and bounds |
@@ -42,12 +44,14 @@ mod cursor;
 mod descriptor;
 mod engine;
 mod error;
+mod fold;
 mod frame;
 mod leftovers;
 mod live;
 mod outcome;
 mod plugin;
 mod private_dir;
+mod read_only;
 mod readiness;
 mod session;
 mod stdio;
@@ -67,7 +71,7 @@ pub use descriptor::{EngineAsset, EngineDescriptor, engine_descriptor, engine_de
 pub use engine::{Engine, EngineError, EngineId, EnginePlatform};
 pub use error::ComputerUseError;
 pub use frame::Frame;
-pub use outcome::{ComputerUseOutcome, RefusalCode};
+pub use outcome::{ComputerUseOutcome, RefusalCode, StopSource};
 pub use plugin::{EngineDownloader, HostComputerUsePlugin, MAX_ENGINE_DOWNLOAD_BYTES};
 pub use readiness::{HostComputerUseReadiness, HostPermissionPreflight, PermissionPreflight};
 pub use session::{ComputerUse, SessionState, SessionStatus};

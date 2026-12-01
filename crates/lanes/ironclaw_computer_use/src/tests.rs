@@ -16,7 +16,9 @@ use ironclaw_product_contracts::computer_use::{
 
 use crate::engine::{Engine, EnginePlatform};
 use crate::test_package::{GUIDE, write_package};
-use crate::{ComputerUse, ComputerUseConfig, ComputerUseOutcome, RefusalCode, SessionState};
+use crate::{
+    ComputerUse, ComputerUseConfig, ComputerUseOutcome, RefusalCode, SessionState, StopSource,
+};
 
 /// Logs every line it reads to `$1`, and its environment to `$1.env`. `press_key` never answers, `set_value`
 /// answers with a JSON-RPC error, every other call with a tree header and a
@@ -265,7 +267,10 @@ async fn stop_aborts_the_call_in_flight_kills_the_process_and_holds() {
     assert!(!cu.status(&alice).process_running, "process killed");
     assert_eq!(
         click(&cu, &alice).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled),
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Viewer,
+            hold_secs: 1
+        }),
         "new actions are refused during the hold"
     );
 
@@ -764,7 +769,10 @@ async fn a_switched_engine_retires_old_sessions_and_refuses_once() {
     );
     assert_eq!(
         click(&host, &alice).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled),
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Viewer,
+            hold_secs: 15
+        }),
         "the Stop hold survived the switch"
     );
     install_on_disk(
@@ -989,7 +997,10 @@ async fn the_stop_hold_exception_is_open_computer_use_only() {
     cu.stop(&alice).await;
     assert_eq!(
         cu.call(&alice, "list_apps", json!({}), 4096).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Viewer,
+            hold_secs: 60
+        })
     );
 }
 
@@ -1180,11 +1191,17 @@ async fn a_thread_stop_with_no_session_still_holds() {
     ComputerUseSessions::thread_stopped(cu.as_ref(), &alice.tenant_id, &alice.thread_id).await;
     assert_eq!(
         click(cu, &alice).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Thread,
+            hold_secs: 1
+        })
     );
     assert_eq!(
         click(cu, &key("bob")).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled),
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Thread,
+            hold_secs: 1
+        }),
         "the thread's own Stop holds everyone on it"
     );
 }
@@ -1199,7 +1216,10 @@ async fn a_persons_stop_holds_only_their_own_session() {
     cu.stop(&alice).await;
     assert_eq!(
         click(cu, &alice).await,
-        ComputerUseOutcome::Refused(RefusalCode::Cancelled)
+        ComputerUseOutcome::Refused(RefusalCode::Cancelled {
+            by: StopSource::Viewer,
+            hold_secs: 1
+        })
     );
     assert!(matches!(
         click(cu, &bob).await,
@@ -1223,7 +1243,7 @@ fn a_retired_sessions_late_view_writes_land_nowhere() {
         size: None,
     };
     let apps = |live: &Live| {
-        live.snapshot(&desk(&alice), None, |_| false)["sessions"]
+        live.snapshot(&desk(&alice), None, |_| false, |_| false)["sessions"]
             .as_array()
             .unwrap()
             .iter()
@@ -1268,3 +1288,6 @@ fn a_backend_serving_many_people_never_attaches_an_engine() {
     let desktop = ComputerUse::for_host(Some(home.path().to_path_buf()), true).unwrap();
     assert_eq!(desktop.attached().unwrap().id().as_str(), "first");
 }
+
+#[path = "read_act_tests.rs"]
+mod read_act;

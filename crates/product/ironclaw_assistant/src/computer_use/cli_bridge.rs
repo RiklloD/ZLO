@@ -7,9 +7,15 @@
 //! same per-thread session the API-model agent uses, so the live view, Stop
 //! and take over work the same way.
 //!
-//! Approval is the bridge's: every call already waits on the CLI's
-//! PreToolUse gate for the thread's owner (or its "Full access" profile)
-//! before it reaches this provider, exactly like the CLI's own tools.
+//! Approval is the bridge's: an acting call waits on the CLI's PreToolUse
+//! gate (Claude) or elicitation (Codex) for the thread's owner (or its "Full
+//! access" profile) before it reaches this provider, exactly like the CLI's
+//! own tools. A tool this provider's own catalog snapshot for the session
+//! marks read-only ([`BridgeToolProvider::needs_no_approval`]) runs without
+//! asking; the CLI only ever names the tool.
+//!
+//! A thread that used computer use before gets its engine started when a
+//! new run of it lists tools, so its first call does not wait for it.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,6 +69,31 @@ fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
         .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Threads whose CLI runs called computer use, at most this many (the
+/// oldest forgotten first): a later run of one warms its engine.
+const USED_THREADS: usize = 1024;
+
+/// Each thread that called computer use from a CLI run, and the session it
+/// used, oldest first.
+type UsedThreads = std::collections::VecDeque<ComputerUseSession>;
+
+fn used_threads() -> std::sync::MutexGuard<'static, UsedThreads> {
+    static USED: std::sync::OnceLock<std::sync::Mutex<UsedThreads>> = std::sync::OnceLock::new();
+    USED.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Remember that `session`'s thread used computer use.
+fn remember_use(session: &ComputerUseSession) {
+    let mut used = used_threads();
+    used.retain(|known| known != session);
+    if used.len() >= USED_THREADS {
+        used.pop_front();
+    }
+    used.push_back(session.clone());
 }
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
@@ -161,11 +192,33 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             (None, None) => false,
         };
         drop(listed);
-        if shown {
-            tool_entries(&snapshot)
-        } else {
-            Vec::new()
+        if !shown {
+            return Vec::new();
         }
+        // A thread that used computer use before: start its engine now.
+        let used = used_threads()
+            .iter()
+            .find(|session| session.thread_id == grant.thread_id)
+            .cloned();
+        if let Some(session) = used {
+            self.sessions.prewarm(&session, None);
+        }
+        tool_entries(&snapshot)
+    }
+
+    /// Read-only by the catalog of the engine build this session was bound
+    /// to when it listed tools (and still attached): never by anything the
+    /// CLI sends besides the tool's name.
+    fn needs_no_approval(&self, grant: &SessionGrant, name: &str) -> bool {
+        let Some(tool) = name.strip_prefix(COMPUTER_USE_TOOL_NAME_PREFIX) else {
+            return false;
+        };
+        let Some((Some(bound), _)) = listed_engines().get(grant).cloned() else {
+            return false;
+        };
+        self.sessions.tools().iter().any(|spec| {
+            spec.name == tool && spec.binding().as_ref() == Some(&bound) && spec.reads_only()
+        })
     }
 
     fn tools(&self) -> Vec<Value> {
@@ -210,6 +263,9 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         }
         let scope = thread_scope(thread);
         let session = ComputerUseSession::from_scope(&scope);
+        if let Some(session) = &session {
+            remember_use(session);
+        }
         let mut output = self
             .sessions
             .call_tool(scope, Some(&engine), &tool, arguments.clone())
@@ -251,7 +307,8 @@ mod tests {
     use ironclaw_orchestrator::engine::Engine;
     use ironclaw_orchestrator::model::{RuntimeId, ThreadScope};
     use ironclaw_product_contracts::computer_use::{
-        ComputerUseControlAction, ComputerUseFrameRequest, ComputerUseImage, ComputerUseToolSpec,
+        ComputerUseControlAction, ComputerUseFrameRequest, ComputerUseImage, ComputerUseToolEffect,
+        ComputerUseToolSpec,
     };
 
     use super::*;
@@ -267,6 +324,7 @@ mod tests {
         tools: Mutex<Vec<ComputerUseToolSpec>>,
         calls: Mutex<Vec<RecordedCall>>,
         bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
+        warmed: Mutex<Vec<ComputerUseSession>>,
     }
 
     #[async_trait]
@@ -340,6 +398,9 @@ mod tests {
         ) -> Value {
             Value::Null
         }
+        fn prewarm(&self, session: &ComputerUseSession, _tool: Option<&str>) {
+            self.warmed.lock().unwrap().push(session.clone());
+        }
         async fn thread_stopped(&self, _: &TenantId, _: &ThreadId) {}
         async fn turn_ended(&self, _: &TenantId, _: &ThreadId) {}
     }
@@ -351,6 +412,11 @@ mod tests {
             input_schema: json!({"type": "object", "properties": {"app": {"type": "string"}}}),
             engine: Some("eng-a".into()),
             generation: Some("g1".into()),
+            effect: if name == "get_app_state" {
+                ComputerUseToolEffect::Read
+            } else {
+                ComputerUseToolEffect::Act
+            },
         }
     }
 
@@ -627,5 +693,62 @@ mod tests {
             sessions.calls.lock().unwrap()[7].1.as_deref(),
             Some("eng-a@g1")
         );
+    }
+
+    /// Whether a CLI call may skip the approval is this provider's call, from
+    /// the catalog of the engine build the session was bound to: a reading
+    /// tool of that build yes, an acting one, an unbound session, a name
+    /// that is not ours, or a build no longer attached, no. A later run of a
+    /// thread that used computer use warms its engine when it lists tools.
+    #[tokio::test]
+    async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
+        let sessions = Arc::new(RecordingSessions {
+            tools: Mutex::new(vec![spec("get_app_state"), spec("click")]),
+            ..RecordingSessions::default()
+        });
+        let tools = ComputerUseBridgeTools {
+            sessions: Arc::clone(&sessions),
+        };
+        let thread_id = ThreadId::new("cli-cu-reads").unwrap();
+        let grant = |run: &str| SessionGrant {
+            thread_id: thread_id.clone(),
+            run_id: run.into(),
+        };
+        let read = "computer_use_get_app_state";
+        assert!(!tools.needs_no_approval(&grant("r1"), read), "never listed");
+        assert!(!tools.tools_for(&grant("r1")).is_empty());
+        assert!(tools.needs_no_approval(&grant("r1"), read));
+        assert!(!tools.needs_no_approval(&grant("r1"), "computer_use_click"));
+        assert!(!tools.needs_no_approval(&grant("r1"), "get_app_state"));
+        assert!(
+            sessions.warmed.lock().unwrap().is_empty(),
+            "a thread that never used computer use is not warmed"
+        );
+
+        let record = ThreadRecord::new(
+            thread_id.clone(),
+            ThreadScope {
+                tenant_id: TenantId::new("t").unwrap(),
+                user_id: UserId::new("u").unwrap(),
+                agent_id: None,
+                project_id: None,
+            },
+            RuntimeId::new("claude-cli-2").unwrap(),
+        );
+        tools
+            .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
+            .await;
+        assert!(!tools.tools_for(&grant("r2")).is_empty());
+        let warmed = sessions.warmed.lock().unwrap().clone();
+        assert_eq!(warmed.len(), 1, "the next run warms the engine");
+        assert_eq!(warmed[0].thread_id, thread_id);
+        assert_eq!(warmed[0].user_id.as_str(), "u");
+
+        // Another build attached: run r1 is bound to the old one, so its
+        // reads ask again (the lane would refuse them anyway).
+        for tool in sessions.tools.lock().unwrap().iter_mut() {
+            tool.generation = Some("g2".into());
+        }
+        assert!(!tools.needs_no_approval(&grant("r1"), read));
     }
 }

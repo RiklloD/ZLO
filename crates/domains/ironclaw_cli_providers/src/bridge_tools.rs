@@ -47,6 +47,14 @@ pub trait BridgeToolProvider: Send + Sync {
         self.tools()
     }
     fn handles(&self, name: &str) -> bool;
+    /// A call of `name` from the CLI session of `grant` needs no approval:
+    /// the provider decides from its own state (never from anything the CLI
+    /// sends besides the name), and only for a tool that cannot change
+    /// anything (computer use's read-only tools). Every other call goes
+    /// through the CLI's approval gate.
+    fn needs_no_approval(&self, _grant: &SessionGrant, _name: &str) -> bool {
+        false
+    }
     /// The tool result `{content, isError}` for a call as `thread`.
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value;
     /// [`Self::call`] with the run the session token was minted for — the
@@ -162,6 +170,16 @@ impl CliBridge {
             !same_kind && tool_names(existing.as_ref()).is_disjoint(&names)
         });
         providers.push(provider);
+    }
+
+    /// Whether a call of the route's tool `name` (the MCP tool name, without
+    /// the CLI's server prefix) from the CLI session of `grant` may run
+    /// without asking: the provider that handles it says so.
+    pub(crate) fn call_needs_no_approval(&self, grant: &SessionGrant, name: &str) -> bool {
+        self.tool_providers()
+            .iter()
+            .find(|provider| provider.handles(name))
+            .is_some_and(|provider| provider.needs_no_approval(grant, name))
     }
 
     pub(crate) fn tool_providers(&self) -> Vec<Arc<dyn BridgeToolProvider>> {

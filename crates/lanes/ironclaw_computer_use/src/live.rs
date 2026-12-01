@@ -648,12 +648,14 @@ impl Live {
     }
 
     /// Every session of `desk`, newest first, for the viewer.
-    /// `stopping(key)` reports the session layer's Stop hold.
+    /// `stopping(key)` reports the session layer's Stop hold, `read_only(key)`
+    /// the person's read-only setting for the thread.
     pub(crate) fn snapshot(
         &self,
         desk: &Desk,
         viewer: Option<&str>,
         stopping: impl Fn(&ComputerUseSession) -> bool,
+        read_only: impl Fn(&ComputerUseSession) -> bool,
     ) -> Value {
         if let Some(viewer) = viewer {
             self.seen_viewer(viewer);
@@ -719,6 +721,7 @@ impl Live {
                     "last_failure": session.last_failure,
                     "human_has_control": held,
                     "stopping": stopping(key),
+                    "read_only": read_only(key),
                     "watchable": self.enabled && session.watchable(),
                 });
                 (session.last_activity, item)

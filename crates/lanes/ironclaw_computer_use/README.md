@@ -14,8 +14,10 @@ the backend runs. No UI.
   route needs a thread's session state, frame or controls.
 - **Don't use this when:** you are deciding whether an action may run. That
   is the approval gate in `ironclaw_assistant::computer_use`, which raises an
-  approval request (once per task) and reaches this crate only through the
-  `ironclaw_product_contracts::computer_use::ComputerUseSessions` port.
+  approval request (once per task) for acting tools and reaches this crate
+  only through the `ironclaw_product_contracts::computer_use::ComputerUseSessions`
+  port. This crate only classifies each tool (read or act, below) and
+  refuses what a thread's state forbids.
 
 ## How it runs
 
@@ -29,9 +31,13 @@ the backend runs. No UI.
 | Process | Spawned on first use per (tenant, user, thread) in the package folder, as leader of its own process group (Unix), with a scrubbed environment (`HOME`, `USER`, `PATH`, `TMPDIR`, locale; Linux display and session-bus variables; Windows profile variables) plus the package's own variables and this session's (`session_env`: cursor file, screenshot switch). The whole group is killed on drop, so a helper the engine started dies with it. |
 | Protocol | MCP `initialize` / `notifications/initialized`, then `tools/call`. Lines are bounded (32 MiB) before buffering. A JSON-RPC error keeps the process; a timeout, exit, oversize line or Stop kills it and the next call restarts it. |
 | Tools | The package's catalog, offered without starting the process. A tool outside it is refused. Not core under tool disclosure: with many tools they are deferred like any group (namespace `computer_use`), and the pointer says to search for them. |
+| Read or act | Each tool's `ComputerUseToolEffect`, decided when the engine loads (`engine.rs`): `Read` only when its catalog entry has MCP `annotations.readOnlyHint: true` (a JSON `true`) and it is not on ZLO's deny list; anything unmarked, malformed or denied is `Act`. Never read from a catalog field or a wire document. The deny list (`READS_NEEDING_APPROVAL`) is `clipboard_read` (the clipboard holds passwords, one-time codes and tokens from other apps, none of it on screen) and `get_browser_state` (a tab's DOM carries form values, password fields included, hidden inputs and off-screen content). A `Read` call never carries a file for the engine to write: `screenshot_out_file` and any `*_out_file` argument are dropped (the screenshot still comes back inline). In-app, a `Read` tool is a read-only synthetic capability (no approval) and an `Act` tool keeps the once-per-task approval; over the CLI bridge a `Read` tool runs without the CLI's prompt (Claude's PreToolUse hook, Codex's elicitation), decided from the catalog of the engine build that CLI run was bound to. Stop, take over and an engine switch refuse `Read` tools exactly as before. |
+| Unattended runs | A run nobody can approve (a scheduled automation) is offered the `Read` tools only: it may read the screen ("summarize my inbox every morning"), never act on it. Acting tools stay dropped from such runs (`SyntheticCapability::admitted_by`). Pinned by `computer_use_gate_tests.rs` in composition. |
+| Read-only threads | `ComputerUseControlAction::ReadOnlyOn` / `ReadOnlyOff` on the control route. While on, every `Act` tool of that thread is refused with `read_only` (the model is told to answer from what it can read and say which action it would have taken); `Read` tools run. Kept per session (tenant, user, thread), so only the thread's own user sets it (the route keys it by the caller), in `<ZLO_HOME>/plugins/computer-use/read-only.json` (atomic private write, at most 4096 threads, survives restarts and engine switches). A file that exists but cannot be read fails closed: every thread reads as read-only until a change writes a fresh file. Shown as `readOnly` in the session view and `read_only` in the viewer state; Rune's computer-use card has a Read only toggle. |
+| Warm start | `prewarm(session, tool)` starts a session's engine in the background so the call to come skips the start-up (~1 s). In-app: when the approval gate parks an acting computer-use call. CLI: when a run of a thread that called computer use from a CLI before lists tools. Bounded by the session limit; nothing without an engine, or when that call would be refused (Stop, take over, an acting tool on a read-only thread, an unknown tool). A call made meanwhile waits for the start and uses that process. |
 | Guide | The package's guide goes out once per session, ahead of the first result, so a thread that never uses computer use pays nothing for it. The system prompt carries only the package's one-line pointer (composition, via `ironclaw_assistant::computer_use::ComputerUsePointer`), and the CLI bridge sends the same pointer as its MCP `instructions`. |
-| Dialect | `open_computer_use`: state headers and element lines feed the live view, an unchanged re-read is answered with a note, `include_screenshot:false` is added for a model that cannot see images (when the schema takes it), and turn end sends `notifications/turn-ended`. `generic`: results pass as they are; screenshots still become frames. |
-| Stop | Aborts the call in flight, kills the process, refuses new actions for 15 s. Fired by the user (route) or by the thread's Stop (process-journal observer in `ironclaw_assistant`). |
+| Dialect | `open_computer_use`: state headers and element lines feed the live view, an unchanged re-read is answered with a note, `include_screenshot:false` is added for a model that cannot see images (when the schema takes it), and turn end sends `notifications/turn-ended`. `generic`: results pass as they are, except a chain of three or more directly nested rows identical apart from indentation and `[N]` (Outlook's search field is 25 of them), which keeps its outermost and innermost rows (the innermost keeps its `[N]`) with one line saying how many were folded (`fold.rs`); screenshots still become frames. After an acting call, a generic engine offering `get_agent_cursor_state` (read-only) is asked once (800 ms bound, best effort) where its cursor is; `structuredContent.position` (screen points) becomes the viewer's pointer on the session's picture, mapped through what that picture shows (the window its `window_id` names, or the main display for `get_desktop_state`). |
+| Stop | Aborts the call in flight, kills the process, refuses new actions for the hold (15 s by default, `stop_hold`). Fired by the user (route) or by the thread's Stop (process-journal observer in `ironclaw_assistant`). The refusal keeps the code `cancelled` and says which Stop it was (the viewer's Stop button, or the thread's run being stopped), how long actions are held, and to retry after it or answer. |
 | Take over | Per desktop (tenant, user), as in Hermes: every session of that user answers `human_has_control` until hand back. A running action finishes. A viewer that stops polling for 30 s loses its hold. |
 | Frames | The latest screenshot from the server's own results, per session, with the target app and window, plus the newest 3 tied to the tool result each came with. |
 | Live view | Per session: the windows used (CGWindowList on macOS), the action label, status, the pointer (coordinate targets, and the native cursor followed from the session's observation file), typing. Window pictures come from `screencapture -l` while a viewer asks (one shared producer per window, stopped 1 s after the last read), else the agent's own screenshot; none while a person holds the desktop, and one taken across a takeover is dropped. |
@@ -46,6 +52,31 @@ the backend runs. No UI.
   from the host's attachment, never from the request.
 - `ironclaw_product_contracts::computer_use::ComputerUseSessions` — the port
   product calls; its tool calls go through the `McpClient` seam.
+
+## Follow-ups
+
+- **Upstream issue draft for trycua/cua (not filed):**
+
+  > **Title:** `get_window_state` markdown tree repeats one control as a
+  > chain of identical nested rows (Outlook search field ×25)
+  >
+  > On macOS, Microsoft Outlook's search field comes back from
+  > `get_window_state` (`tree_format: "markdown"`) as 25 rows, each the only
+  > child of the one before, identical apart from indentation and index:
+  > `- [N] AXTextField = "Search" (Search) [id=Search Bar actions=[confirm]]`.
+  > They use 25 of the default 250-element budget and a few KB of model
+  > context for one field, and push later controls past `max_elements`.
+  >
+  > Suggestion: when walking the AX tree, collapse a chain of nested
+  > elements with the same role, label, value, identifier and actions into
+  > the innermost one (keeping its token), optionally noting how many were
+  > skipped, or count such a chain once against `max_elements`. ZLO folds
+  > the chain client-side for now (keeping the outermost and innermost rows).
+  >
+  > Repro: Outlook for Mac (new Outlook), main window, `get_window_state`
+  > with defaults; look for `id=Search Bar`.
+- A warm start for an approval that is later
+  denied leaves an idle process until the idle reaper ends it (15 min).
 
 ## Tests
 

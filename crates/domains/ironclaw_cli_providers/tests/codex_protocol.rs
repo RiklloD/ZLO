@@ -694,3 +694,81 @@ async fn a_computer_use_call_on_the_route_waits_for_the_owners_approval() {
         .unwrap_or_else(|| panic!("cu-1 answered: {log}"));
     assert!(answer.contains(r#""action":"accept""#), "{answer}");
 }
+
+/// A computer-use tool the route's provider says only reads (its own
+/// catalog, for this run): asked about by name, answered from the bridge.
+#[derive(Default)]
+struct ReadingProvider {
+    asked: Mutex<Vec<(ironclaw_cli_providers::bridge::SessionGrant, String)>>,
+}
+
+#[async_trait]
+impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for ReadingProvider {
+    fn tools(&self) -> Vec<serde_json::Value> {
+        vec![
+            serde_json::json!({"name": "computer_use_list_windows", "description": "d", "inputSchema": {}}),
+            serde_json::json!({"name": "computer_use_click", "description": "d", "inputSchema": {}}),
+        ]
+    }
+    fn handles(&self, name: &str) -> bool {
+        name.starts_with("computer_use_")
+    }
+    fn needs_no_approval(
+        &self,
+        grant: &ironclaw_cli_providers::bridge::SessionGrant,
+        name: &str,
+    ) -> bool {
+        self.asked
+            .lock()
+            .unwrap()
+            .push((grant.clone(), name.to_string()));
+        name == "computer_use_list_windows"
+    }
+    async fn call(&self, _: &ThreadRecord, _: &str, _: &serde_json::Value) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+}
+
+/// A computer-use call the bridge's provider says only reads is accepted
+/// like the route's other tools: no gate, no question. The provider is asked
+/// with this turn's grant; an acting tool still waits for the owner (above).
+#[tokio::test]
+async fn a_reading_computer_use_call_on_the_route_runs_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/mcp".into());
+    let provider = Arc::new(ReadingProvider::default());
+    bridge.add_tool_provider(provider.clone());
+    let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+    let body = CODEX_COMPUTER_USE
+        .replace("computer_use_click", "computer_use_list_windows")
+        .replace(
+            "__LOG__",
+            &dir.path().join("codex.log").display().to_string(),
+        );
+    std::fs::write(dir.path().join("codex"), body).unwrap();
+    let thread = thread(&rt).await;
+    let mut rx = bridge.subscribe();
+    rt.start_turn(&thread, input()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), events_until_end(&mut rx))
+        .await
+        .unwrap_or_else(|_| panic!("the read was not answered: {}", log(dir.path())));
+
+    let log = log(dir.path());
+    let answer = log
+        .lines()
+        .find(|l| l.contains(r#""id":"cu-1""#) && !l.contains("method"))
+        .unwrap_or_else(|| panic!("cu-1 answered: {log}"));
+    assert!(answer.contains(r#""action":"accept""#), "{answer}");
+    assert!(
+        bridge
+            .snapshot(&thread.thread_id)
+            .is_none_or(|s| s.gates.is_empty()),
+        "no approval gate for a read"
+    );
+    let asked = provider.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0.thread_id, thread.thread_id);
+    assert_eq!(asked[0].1, "computer_use_list_windows");
+}
