@@ -451,6 +451,12 @@ pub struct QueueItem {
     /// for every other item, and for rows from before the column.
     #[serde(skip)]
     pub declared_reads: Vec<String>,
+    /// The person sent it now while a turn it may not join ran: it starts
+    /// as its own turn once that turn ends, past a hold the person put on
+    /// the queue (a Stop takes that back). Rows from before the column
+    /// read `false`.
+    #[serde(skip)]
+    pub send_next: bool,
 }
 
 impl QueueItem {

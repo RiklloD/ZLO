@@ -173,6 +173,8 @@ pub(crate) struct Settle {
     pub(crate) claim_run: Option<String>,
     /// Move it ahead of every pending item.
     pub(crate) front: bool,
+    /// Set (or clear) [`QueueItem::send_next`]; `None` keeps it.
+    pub(crate) send_next: Option<bool>,
 }
 
 impl Settle {
@@ -183,6 +185,7 @@ impl Settle {
             steer_run: None,
             claim_run: None,
             front: false,
+            send_next: None,
         }
     }
 }
@@ -190,7 +193,7 @@ impl Settle {
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
      COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
-     COALESCE(unattended, 0), declared_reads";
+     COALESCE(unattended, 0), declared_reads, COALESCE(send_next, 0)";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -214,6 +217,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         prepared_for: c.otext()?,
         unattended: c.int()? != 0,
         declared_reads: crate::schedule_reads::decode(c.otext()?)?,
+        send_next: c.int()? != 0,
     })
 }
 
@@ -318,6 +322,7 @@ impl Store {
             ("prepared_for", "TEXT"),
             ("unattended", "INTEGER NOT NULL DEFAULT 0"),
             ("declared_reads", "TEXT"),
+            ("send_next", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
@@ -442,6 +447,7 @@ impl Store {
                 &format!(
                     "UPDATE orch_queue SET status = ?3, kind = ?4, steer_run = ?5, \
                      claim_run = COALESCE(?6, claim_run), position = {position}, updated_at = ?7, \
+                     send_next = COALESCE(?8, send_next), \
                      sent_at = CASE WHEN ?3 = 'sent' THEN ?7 ELSE sent_at END, \
                      claim = CASE WHEN ?3 = 'sending' THEN claim ELSE NULL END \
                      WHERE id = ?1 AND status = 'sending' AND claim = ?2"
@@ -454,6 +460,7 @@ impl Store {
                     opt(settle.steer_run.clone()),
                     opt(settle.claim_run.clone()),
                     now.into(),
+                    opt(settle.send_next.map(i64::from)),
                 ],
             )
             .await?;
@@ -1146,6 +1153,13 @@ impl Engine {
                     .await?;
             }
         }
+        // A fire the person sent next waits in the held queue like the rest.
+        self.store
+            .exec(
+                "UPDATE orch_queue SET send_next = 0 WHERE thread_id = ?1 AND send_next = 1",
+                vec![s(thread.as_str())],
+            )
+            .await?;
         Ok(())
     }
 }

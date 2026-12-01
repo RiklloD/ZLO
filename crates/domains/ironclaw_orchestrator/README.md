@@ -46,7 +46,10 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   unattended caller's `t3_queue promote how=restart` is refused
   (`restart_refused`) unless both it and the item may join the running
   turn; the person's own restart is not checked. A
-  person's "send now" of a fire puts it at the head of the queue. A fire
+  person's "send now" of a fire puts it at the head of the queue, and it
+  starts once that turn ends even past a hold the person put on the queue
+  (`orch_queue.send_next`; every other item stays held, a Stop takes it
+  back). A fire
   sent now on an idle thread starts as its own unattended turn with its
   reads (`deliver_queued`), and its steer row keeps them
   (`orch_steers.declared_reads`). Delegated results and context handoffs steer a busy parent only

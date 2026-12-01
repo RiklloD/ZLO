@@ -637,3 +637,61 @@ async fn an_unattended_caller_never_restarts_a_turn_it_may_not_join() {
     assert_eq!(restarted["delivery"], "restarted", "{restarted}");
     assert_eq!(h.rt.steered_on(&a), vec!["[Scheduled: Chats]".to_string()]);
 }
+
+/// "Send now" of a fire into a person's turn on a held queue: the person
+/// asked for it, so it runs as its own turn, with its reads, once that turn
+/// ends; every other item stays held. A Stop after it takes that back.
+#[tokio::test]
+async fn a_fire_sent_next_runs_past_a_hold_until_a_stop() {
+    let h = harness().await;
+    for (name, stop) in [("reads-a", false), ("reads-b", true)] {
+        let a = tid(name);
+        h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+        h.engine
+            .store()
+            .set_turn_running(&a, Some("person-run"), now_ms())
+            .await
+            .unwrap();
+        h.engine.queue_hold(&a, true).await.unwrap();
+        h.engine
+            .store()
+            .queue_add(&a, "later", Author::User)
+            .await
+            .unwrap();
+        let id = fire(&h, &a, "[Scheduled: Chats]", &[READ]).await;
+        let sent = h
+            .engine
+            .queue_send_now(&record(&h, &a).await, &id)
+            .await
+            .unwrap();
+        assert_eq!(sent["delivery"], "next_turn", "{sent}");
+        if stop {
+            h.engine.on_user_stop(&a).await.unwrap();
+        }
+        finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+        *h.rt.next_run.lock().unwrap() = Some(format!("fire-{name}"));
+        h.engine.tick().await;
+        let queue = h.engine.store().queue(&a, false).await.unwrap();
+        if stop {
+            assert!(h.rt.starts_on(&a).is_empty(), "a Stop takes it back");
+            assert_eq!(queue.len(), 2, "{queue:?}");
+            continue;
+        }
+        assert_eq!(h.rt.starts_on(&a), vec!["[Scheduled: Chats]".to_string()]);
+        assert_eq!(
+            &*h.engine
+                .unattended_runs()
+                .declared_reads(&a, Some("fire-reads-a")),
+            [READ.to_string()]
+        );
+        assert_eq!(queue.len(), 1, "{queue:?}");
+        assert_eq!(queue[0].text, "later");
+        assert!(
+            h.engine.store().hold(&a).await.unwrap().is_some(),
+            "still held"
+        );
+        finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+        h.engine.tick().await;
+        assert_eq!(h.rt.starts_on(&a).len(), 1, "the held item waits");
+    }
+}

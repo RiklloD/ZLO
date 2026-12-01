@@ -830,7 +830,8 @@ impl Engine {
 
     /// "Send now" of a fire that may not join the running turn: claimed and
     /// moved ahead of every pending item, so it starts as its own turn once
-    /// that one ends (a held queue stays held).
+    /// that one ends, past a hold the person put on the queue (every other
+    /// item stays held; a Stop takes it back, `steers_on_stop`).
     async fn send_next(&self, thread_id: &ThreadId, item: &QueueItem) -> Result<Value> {
         let claim = new_claim();
         if self
@@ -846,6 +847,7 @@ impl Engine {
         }
         let settle = Settle {
             front: true,
+            send_next: Some(true),
             ..Settle::to(QueueStatus::Pending)
         };
         self.settle_delivery(&item.id, &claim, &settle).await;
@@ -1105,7 +1107,10 @@ impl Engine {
 
     async fn drain_locked(&self, thread_id: &ThreadId) -> Result<bool> {
         self.recover_first(thread_id).await;
-        if self.store.hold(thread_id).await?.is_some() {
+        let hold = self.store.hold(thread_id).await?;
+        // Only an item the person sent next passes their hold (or a Stop
+        // before it); a quit's or a cancel's hold stops it too.
+        if hold.is_some() && !matches!(hold, Some(HoldReason::User | HoldReason::Stopped)) {
             return Ok(false);
         }
         match self.store.thread(thread_id).await? {
@@ -1121,11 +1126,16 @@ impl Engine {
         let Some(head) = queue.into_iter().find(|q| q.status == QueueStatus::Pending) else {
             return Ok(false);
         };
+        if hold.is_some() && !head.send_next {
+            return Ok(false);
+        }
         let claim = new_claim();
         let Some(claimed) = self.store.queue_claim_item(&head.id, &claim).await? else {
             return Ok(false);
         };
-        let delivered = self.deliver_queued(thread_id, &claimed, true).await;
+        let delivered = self
+            .deliver_queued(thread_id, &claimed, hold.is_none())
+            .await;
         let started = matches!(delivered, Ok(true));
         let mut settle = Settle::to(if started {
             QueueStatus::Sent
