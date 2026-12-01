@@ -42,9 +42,10 @@ async fn a_settle_whose_write_landed_is_never_paid_twice() {
         .await;
     tokio::time::sleep(Duration::from_millis(80)).await;
     rename(&r, "transfers_away", "orch_transfers").await;
-    let task = r.wait_status(&id, TaskStatus::Completed).await;
+    r.wait_status(&id, TaskStatus::Completed).await;
+    // Room for a duplicate retry to land.
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let task = r.task(&task.id.as_str().to_string()).await;
+    let task = r.task(&id).await;
     assert_eq!(task.status, TaskStatus::Completed, "{task:?}");
     assert_eq!(task.usage, Some(USAGE), "counted once");
     let result = task.result.unwrap_or_default();
