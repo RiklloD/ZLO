@@ -5,10 +5,10 @@
 //! refused outright rather than stored to be silently dropped.
 //!
 //! One check for every way a declaration is made: a trigger's
-//! `allowed_capability_ids` (composition's trigger preflight, reached by the
-//! model's `builtin.trigger_create`), and an orchestrator schedule's
-//! `computer_use_reads` (the Automations page and `t3_schedule`, through
-//! [`ComputerUseReadCheck`]). The same check runs again when such a run
+//! `allowed_capability_ids` or `computer_use_reads` (composition's trigger
+//! preflight; the model's `builtin.trigger_create` refuses screen reads
+//! before it), and an orchestrator schedule's `computer_use_reads` (set only
+//! by the person on the Automations page, through [`ComputerUseReadCheck`]). The same check runs again when such a run
 //! starts, so an engine switched or removed since makes it fail clearly
 //! instead of running blind: ids never carry over to another engine, whose
 //! tool of the same name may act, and whose approvals and settings differ.

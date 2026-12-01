@@ -2659,6 +2659,14 @@ async fn structured_trigger_empty_allowlist_reaches_the_fired_run_and_exposes_no
         matches!(missing_skill, RuntimeCapabilityOutcome::Failed(_)),
         "creation preflight must reject an unavailable skill before persistence: {missing_skill:?}"
     );
+    // The skill source's own error never reaches the model; the preflight's
+    // fixed sentence does.
+    let told = format!("{missing_skill:?}");
+    assert!(
+        told.contains("a required skill is not installed or not available")
+            && !told.contains("missing-trigger-skill"),
+        "a skill failure reaches the model as a fixed summary: {told}"
+    );
     assert!(
         repo.list_triggers(tenant_id.clone())
             .await

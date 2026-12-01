@@ -882,6 +882,7 @@ where
     let unattended_denied = parts.config.unattended_denied_capability_ids.clone();
     let unbound_denied = UNBOUND_DENIED_CAPABILITY_IDS
         .iter()
+        .chain(ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS)
         .map(|id| CapabilityId::new(*id))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| DefaultPlannedRuntimeBuildError::RunProfile(error.to_string()))?;
@@ -1040,27 +1041,17 @@ where
 /// the
 /// [`crate::planned_driver_factory::SCHEDULED_TRIGGER_CAPABILITY_SURFACE_PROFILE_ID`]
 /// only.
-const SCHEDULED_TRIGGER_DENIED_CAPABILITY_IDS: &[&str] = &[
-    ironclaw_host_runtime::TRIGGER_CREATE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_REMOVE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_PAUSE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RESUME_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RUN_CAPABILITY_ID,
-];
+const SCHEDULED_TRIGGER_DENIED_CAPABILITY_IDS: &[&str] =
+    ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS;
 
 /// Unbound runs execute a prepared context with no conversation and no
 /// interactive principal: spawning subagents from one is denied outright
 /// (the spawn tree is a conversation-lane feature), and trigger mutators
 /// stay denied for the same reason a fire's are — a background run minting
 /// more background work is the runaway class this lane must not open.
-const UNBOUND_DENIED_CAPABILITY_IDS: &[&str] = &[
-    ironclaw_loop_host::DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_CREATE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_REMOVE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_PAUSE_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RESUME_CAPABILITY_ID,
-    ironclaw_host_runtime::TRIGGER_RUN_CAPABILITY_ID,
-];
+/// (Plus [`ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS`].)
+const UNBOUND_DENIED_CAPABILITY_IDS: &[&str] =
+    &[ironclaw_loop_host::DEFAULT_SPAWN_SUBAGENT_CAPABILITY_ID];
 
 /// Runner-private per-run factory that preserves the canonical wrapper order
 /// while passing one resolved policy directly to every consumer that needs

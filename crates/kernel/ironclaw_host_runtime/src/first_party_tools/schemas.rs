@@ -961,7 +961,7 @@ pub(crate) fn resolve_builtin_input_schema_ref(reference: &str) -> Option<Value>
                                     "computer_use_reads": {
                                         "type": "array", "maxItems": 32,
                                         "items": { "type": "string" },
-                                        "description": "Only when the person asked for an automation that looks at their screen: the screen-reading computer-use tools it may use, as capability ids computer_use.<engine>.<tool> of the engine attached now (reading tools only; nothing can click or type in a run nobody watches). Omit otherwise."
+                                        "description": "Leave this out. Only the person can let an automation read the screen; a value here is refused. When they want one that looks at their screen, create it without this and ask them to turn on \"Allow reading the screen\" for it on the Automations page."
                                     },
                                     "result_delivery": {
                                         "type": "string",

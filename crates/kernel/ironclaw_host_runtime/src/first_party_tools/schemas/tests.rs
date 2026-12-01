@@ -150,6 +150,15 @@ fn trigger_create_requires_structured_execution_contract() {
             .is_none(),
         "the model must not predict a future run's capability surface"
     );
+    // Kept in the schema so the handler's refusal, which tells the model to
+    // ask the person, is what it reads (not a bare "unexpected field").
+    assert!(
+        schema["properties"]["execution_contract"]["properties"]["policy"]["properties"]
+            ["computer_use_reads"]["description"]
+            .as_str()
+            .is_some_and(|description| description.starts_with("Leave this out. Only the person")),
+        "only the person turns on screen reading for an automation"
+    );
     assert!(
         schema["properties"]["execution_contract"]["properties"]["policy"]["properties"]
             ["result_delivery"]["description"]

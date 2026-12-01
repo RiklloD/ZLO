@@ -1202,19 +1202,21 @@ async fn an_engine_installed_while_running_reaches_the_next_run() -> HarnessResu
     Ok(())
 }
 
-/// The model creates an automation through `builtin.trigger_create` (the
-/// production capability path and its preflight): declaring an acting
-/// computer-use tool is refused with a reason the model reads, declaring the
-/// attached engine's reading tool is accepted. Fired through the poller on
-/// the production `scheduled_trigger` path, the run is offered that reading
-/// tool and never the acting one, though auto-approve is on.
+/// Only the person turns on screen reading for an automation: a chat asking
+/// for one that reads the screen gets `builtin.trigger_create`'s refusal
+/// (the production capability path), which tells the model to ask the person
+/// to turn on "Allow reading the screen", and nothing is stored. A trigger
+/// whose stored policy declares a reading tool (no product path writes one
+/// today; the record is written past the tool) fires through the poller on
+/// the production `scheduled_trigger` path and is offered exactly that
+/// tool, never the acting one, though auto-approve is on.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> HarnessResult<()> {
-    let create = |tool: &str| {
+    let fixture = Fixture::new([
         RebornScriptedReply::tool_call(
             "builtin.trigger_create",
             json!({
-                "name": format!("screen-{tool}"),
+                "name": "screen-reader",
                 "execution_contract": {
                     "version": 1,
                     "goal": "Summarize my chat list.",
@@ -1223,17 +1225,13 @@ async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> H
                     "no_result_text": "Nothing new.",
                     "policy": {
                         "result_delivery": "deliver",
-                        "computer_use_reads": [format!("computer_use.itest-engine.{tool}")],
+                        "computer_use_reads": ["computer_use.itest-engine.list_windows"],
                     },
                 },
                 "schedule": {"kind": "once", "at": "2999-06-01T00:00:00", "timezone": "UTC"},
             }),
-        )
-    };
-    let fixture = Fixture::new([
-        create("click"),
-        create("list_windows"),
-        RebornScriptedReply::text("Set up."),
+        ),
+        RebornScriptedReply::text("Please turn it on."),
         RebornScriptedReply::text("Nothing new."),
     ])
     .await?;
@@ -1244,46 +1242,42 @@ async fn a_scheduled_trigger_gets_only_the_computer_use_reads_it_declares() -> H
         .submit_chat(&runtime, "every morning summarize my chat list")
         .await?;
     wait_for_status(&coordinator, scope, run_id, TurnStatus::Completed).await?;
-    let after_act = format!("{:?}", fixture.scripted_llm.captured_requests().get(1));
-
-    // Only the reading declaration was stored.
+    let refusal = format!("{:?}", fixture.scripted_llm.captured_requests().get(1));
     let stored = runtime
         .trigger_repository()
         .list_triggers(fixture.tenant_id.clone())
         .await?;
-    let names: Vec<&str> = stored.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, vec!["screen-list_windows"], "{after_act}");
-    let mut trigger = stored.into_iter().next().ok_or("one trigger")?;
-    let reads = trigger
-        .execution_spec
-        .as_ref()
-        .map(|spec| spec.policy.computer_use_reads.clone())
-        .unwrap_or_default();
-    assert_eq!(
-        reads.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
-        vec!["computer_use.itest-engine.list_windows"]
-    );
 
-    // Make it due now and let the poller fire it.
-    let due = Utc::now() - chrono::Duration::seconds(120);
-    trigger.schedule = TriggerSchedule::once(due, "UTC")?;
-    trigger.next_run_at = due;
-    fire_trigger_record(&fixture, &runtime, trigger).await?;
+    let spec = TriggerExecutionSpec {
+        version: 1,
+        goal: "Check for anything new.".to_string(),
+        success_criteria: vec!["Report what changed.".to_string()],
+        output_instructions: "One line.".to_string(),
+        no_result_text: "Nothing new.".to_string(),
+        policy: ironclaw_host_api::execution_policy::TurnExecutionPolicy {
+            computer_use_reads: vec![ironclaw_host_api::ids::CapabilityId::new(
+                "computer_use.itest-engine.list_windows",
+            )?],
+            ..Default::default()
+        },
+    };
+    fire_trigger(&fixture, &runtime, Some(spec)).await?;
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while fixture.scripted_llm.captured_tool_definitions().len() < 4 {
+    while fixture.scripted_llm.captured_tool_definitions().len() < 3 {
         if std::time::Instant::now() > deadline {
             return Err("the trigger never fired".into());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let attended = fixture.tools_at(0)?;
-    let tools = fixture.tools_at(3)?;
+    let tools = fixture.tools_at(2)?;
     runtime.shutdown().await?;
 
     assert!(
-        after_act.contains("acts on the screen"),
-        "the refusal reaches the model with its reason: {after_act}"
+        refusal.contains("computer_use_reads") && refusal.contains("Allow reading the screen"),
+        "the refusal reaches the model and says to ask the person: {refusal}"
     );
+    assert!(stored.is_empty(), "nothing is stored: {stored:?}");
     assert!(
         attended.contains("computer_use_click"),
         "control: the person's chat is offered the acting tool; got {attended:?}"
@@ -1410,6 +1404,17 @@ async fn an_orchestrator_schedule_turn_on_an_in_app_thread_gets_no_computer_use(
     assert!(
         attended.contains("computer_use_list_windows"),
         "control: the person's chat run is offered the reading tool; got {attended:?}"
+    );
+    // Defence in depth: a schedule's turn never changes the trigger fleet.
+    let offers_trigger_create =
+        |tools: &BTreeSet<String>| tools.iter().any(|name| name.ends_with("trigger_create"));
+    assert!(
+        offers_trigger_create(&attended),
+        "control: the person's chat run is offered trigger_create; got {attended:?}"
+    );
+    assert!(
+        !offers_trigger_create(&scheduled) && !offers_trigger_create(&reading),
+        "a schedule's turn is not offered trigger_create; got {scheduled:?} / {reading:?}"
     );
     assert!(
         !scheduled

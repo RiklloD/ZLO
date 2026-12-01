@@ -103,8 +103,10 @@ impl TriggerExecutionPolicyPreflight for StructuredTriggerExecutionPreflight {
         })?;
         let thread_id = match scope.thread_id.clone() {
             Some(thread_id) => thread_id,
-            None => ThreadId::new("structured-trigger-preflight")
-                .map_err(|error| invalid_reference(error.to_string()))?,
+            None => ThreadId::new("structured-trigger-preflight").map_err(|error| {
+                tracing::debug!(%error, "trigger preflight thread id");
+                invalid_reference(REQUIRED_SKILLS_UNAVAILABLE.to_string())
+            })?,
         };
         let turn_scope = TurnScope::new_with_owner(
             scope.tenant_id.clone(),
@@ -134,12 +136,23 @@ impl TriggerExecutionPolicyPreflight for StructuredTriggerExecutionPreflight {
             .iter()
             .map(|skill| skill.as_str().to_string())
             .collect::<Vec<_>>();
+        // The skill source's error can carry internal detail (paths, store
+        // errors); the model gets a fixed sentence, the detail stays in logs.
         skills
             .validate_required_skills(&run_context, &required)
             .await
-            .map_err(|error| invalid_reference(error.to_string()))
+            .map_err(|error| {
+                tracing::debug!(%error, "trigger preflight: required skills rejected");
+                invalid_reference(REQUIRED_SKILLS_UNAVAILABLE.to_string())
+            })
     }
 }
+
+/// Every reason this preflight returns reaches the model verbatim
+/// (`trigger_management::trigger_record_error`), so each is a sentence
+/// written here; a skill failure says only this.
+const REQUIRED_SKILLS_UNAVAILABLE: &str = "a required skill is not installed or not available \
+     to this automation's runs; list only skills the person has installed";
 
 fn invalid_reference(reason: String) -> TriggerError {
     TriggerError::InvalidRecord {

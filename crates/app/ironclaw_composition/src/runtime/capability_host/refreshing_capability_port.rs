@@ -207,6 +207,62 @@ impl RefreshingCapabilityPort {
             .snapshot()
             .await
             .map_err(host_api_agent_loop_error)?;
+        // Synthetics bypass the host catalog's approval narrowing; a run that
+        // cannot ask loses the ones declared mutating here, and one nobody
+        // started by hand those that would run unasked in the person's
+        // presence. An orchestrator schedule's turn on this loop (and what it
+        // delegates or sends) reached us as an ordinary submit, so the engine
+        // says, with the reads that schedule declared.
+        let scheduled_reads = self.orchestrator.as_ref().and_then(|engine| {
+            let runs = engine.unattended_runs();
+            let run = self.run_context.run_id.to_string();
+            let thread = &self.run_context.thread_id;
+            runs.run_unattended(thread, Some(&run))
+                .then(|| runs.declared_reads(thread, Some(&run)))
+        });
+        let admission_policy = match scheduled_reads {
+            Some(declared) => std::borrow::Cow::Owned(
+                self.surface_policy.as_ref().clone().unattended(
+                    declared
+                        .iter()
+                        .filter_map(|id| ironclaw_host_api::ids::CapabilityId::new(id).ok()),
+                ),
+            ),
+            None => std::borrow::Cow::Borrowed(self.surface_policy.as_ref()),
+        };
+        // A run nobody started by hand never changes the trigger fleet: the
+        // runner denies it to trigger fires and unbound runs by profile, and
+        // here to every other unattended run, an orchestrator schedule's turn
+        // on this loop (and what it delegates or sends) included.
+        let admission_policy = if admission_policy.is_unattended() {
+            let denied = ironclaw_host_runtime::TRIGGER_MUTATION_CAPABILITY_IDS
+                .iter()
+                .map(|id| ironclaw_host_api::ids::CapabilityId::new(*id))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(host_api_agent_loop_error)?;
+            std::borrow::Cow::Owned(admission_policy.into_owned().deny_capability_ids(denied))
+        } else {
+            admission_policy
+        };
+        // A declared screen read that the engine attached now no longer
+        // offers (switched, removed, or the tool now acts) fails the run
+        // clearly instead of running it blind or on another engine's tool.
+        if let (Some(declared), Some(computer_use)) =
+            (&admission_policy.unattended_declared, &self.computer_use)
+        {
+            ironclaw_assistant::computer_use::unattended::check_unattended_reads(
+                &ironclaw_product_contracts::computer_use::ComputerUseSessions::tools(
+                    computer_use.as_ref(),
+                ),
+                declared.iter().map(|id| id.as_str()),
+            )
+            .map_err(|reason| {
+                AgentLoopHostError::new(
+                    ironclaw_loop_contracts::AgentLoopHostErrorKind::PolicyDenied,
+                    format!("This automation's screen reading cannot run: {reason}"),
+                )
+            })?;
+        }
         let mut visible_request = visible_capability_request(
             &self.run_context,
             &self.fallback_user_id,
@@ -216,7 +272,7 @@ impl RefreshingCapabilityPort {
                 memory_mounts: &self.memory_mounts,
                 system_extensions_lifecycle_mounts: &self.system_extensions_lifecycle_mounts,
                 policy: &self.policy,
-                surface_policy: &self.surface_policy,
+                surface_policy: &admission_policy,
                 extension_surface: &extension_surface,
             },
         )?;
@@ -375,48 +431,6 @@ impl RefreshingCapabilityPort {
                 factory.with_capability_execution_mount(capability_id.clone(), mounts.clone());
         }
         let port = factory.for_run_context(self.run_context.clone());
-        // Synthetics bypass the host catalog's approval narrowing; a run that
-        // cannot ask loses the ones declared mutating here, and one nobody
-        // started by hand those that would run unasked in the person's
-        // presence. An orchestrator schedule's turn on this loop (and what it
-        // delegates or sends) reached us as an ordinary submit, so the engine
-        // says, with the reads that schedule declared.
-        let scheduled_reads = self.orchestrator.as_ref().and_then(|engine| {
-            let runs = engine.unattended_runs();
-            let run = self.run_context.run_id.to_string();
-            let thread = &self.run_context.thread_id;
-            runs.run_unattended(thread, Some(&run))
-                .then(|| runs.declared_reads(thread, Some(&run)))
-        });
-        let admission_policy = match scheduled_reads {
-            Some(declared) => std::borrow::Cow::Owned(
-                self.surface_policy.as_ref().clone().unattended(
-                    declared
-                        .iter()
-                        .filter_map(|id| ironclaw_host_api::ids::CapabilityId::new(id).ok()),
-                ),
-            ),
-            None => std::borrow::Cow::Borrowed(self.surface_policy.as_ref()),
-        };
-        // A declared screen read that the engine attached now no longer
-        // offers (switched, removed, or the tool now acts) fails the run
-        // clearly instead of running it blind or on another engine's tool.
-        if let (Some(declared), Some(computer_use)) =
-            (&admission_policy.unattended_declared, &self.computer_use)
-        {
-            ironclaw_assistant::computer_use::unattended::check_unattended_reads(
-                &ironclaw_product_contracts::computer_use::ComputerUseSessions::tools(
-                    computer_use.as_ref(),
-                ),
-                declared.iter().map(|id| id.as_str()),
-            )
-            .map_err(|reason| {
-                AgentLoopHostError::new(
-                    ironclaw_loop_contracts::AgentLoopHostErrorKind::PolicyDenied,
-                    format!("This automation's screen reading cannot run: {reason}"),
-                )
-            })?;
-        }
         let mut synthetic_capabilities = match &self.skill_activation_source {
             Some(skill_activation_source) => {
                 vec![skill_activation_capability(Arc::clone(
