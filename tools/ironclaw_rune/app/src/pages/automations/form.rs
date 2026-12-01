@@ -70,6 +70,10 @@ pub struct Form {
     /// "Allow reading the screen (computer use)": the runs may use the
     /// attached engine's reading tools. Off unless the person turns it on.
     read_screen: bool,
+    /// The person switched the opt-in in this form. Only then does a save
+    /// send reads: an untouched one keeps the stored declaration as it is,
+    /// and never re-points it at another engine.
+    read_screen_touched: bool,
     preview: Option<Result<SchedulePreview, String>>,
     /// Drops a preview answer older than the latest edit.
     preview_gen: Generation,
@@ -148,6 +152,7 @@ impl Form {
             signed: e.is_none_or(|s| s.signature.as_ref().is_some_and(|sig| sig.has_secret)),
             enabled: e.is_none_or(|s| s.enabled),
             read_screen: e.is_some_and(|s| !s.computer_use_reads.is_empty()),
+            read_screen_touched: false,
             preview: None,
             preview_gen: Generation::default(),
             errors: Errors::default(),
@@ -179,16 +184,39 @@ impl Form {
         }
     }
 
-    /// The reads to declare, given what the attached engine offers: its
-    /// reading tools when the person turned the opt-in on; `[]` to clear a
-    /// stored list; `None` to leave it as it is (or send nothing at all, so
-    /// an older backend without the field still takes the save).
-    fn computer_use_reads(&self, offer: Option<&ComputerUseReads>) -> Option<Vec<String>> {
-        let stored = self
-            .editing
+    fn stored_reads(&self) -> &[String] {
+        self.editing
             .as_ref()
             .map(|s| s.computer_use_reads.as_slice())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    /// The engine a stored declaration names when it is not the one
+    /// attached now: the runs cannot read until the person switches the
+    /// opt-in off and on again, which declares the attached engine's tools.
+    pub(crate) fn stale_engine(&self, offer: Option<&ComputerUseReads>) -> Option<String> {
+        if !self.read_screen || self.read_screen_touched {
+            return None;
+        }
+        let engine = self
+            .stored_reads()
+            .first()?
+            .strip_prefix("computer_use.")?
+            .split_once('.')?
+            .0;
+        (offer.map(|o| o.engine.as_str()) != Some(engine)).then(|| engine.to_string())
+    }
+
+    /// The reads to declare, given what the attached engine offers: its
+    /// reading tools when the person turned the opt-in on in this form; `[]`
+    /// when they turned a stored list off; `None` to leave what is stored
+    /// (or send nothing at all, so an older backend without the field still
+    /// takes the save).
+    fn computer_use_reads(&self, offer: Option<&ComputerUseReads>) -> Option<Vec<String>> {
+        if !self.read_screen_touched {
+            return None;
+        }
+        let stored = self.stored_reads();
         match (self.read_screen, offer) {
             (true, Some(offer)) => Some(offer.reads.clone()),
             // No engine now: keep what is stored (its next run says why it
@@ -360,6 +388,10 @@ fn save_form(s: &mut State) {
     };
     if let Some(Err(message)) = &form.preview {
         form.errors.save = Some(message.clone());
+        return;
+    }
+    if spec.is_webhook() && form.read_screen {
+        form.errors.save = Some(WEBHOOK_NO_SCREEN.into());
         return;
     }
     let write = form.write(spec, s.pages.automations.computer_use.as_ref());
@@ -763,24 +795,40 @@ pub fn render_form(
     )
 }
 
+/// Why a webhook automation's switch is off, and its save refused while on.
+const WEBHOOK_NO_SCREEN: &str = "A webhook automation cannot read the screen: its prompt carries \
+     text from outside (the request that starts it). Turn off Allow reading the screen, or use a \
+     timed schedule.";
+
 /// "Allow reading the screen (computer use)": an explicit opt-in that
 /// declares the attached engine's reading tools for the runs. Off with no
-/// engine attached (it can still be turned off), pointing to Plugins.
+/// engine attached or on a webhook automation (it can still be turned off),
+/// pointing to Plugins.
 fn screen_row(s: &State, k: &Kit, form: &Form) -> El {
     let muted = s.palette.text_muted;
     let offer = s.pages.automations.computer_use.as_ref();
     let on = form.read_screen;
+    let webhook = form.kind == Kind::Webhook;
     let toggle = switch(
         k,
         on,
-        offer.is_none() && !on,
+        (offer.is_none() || webhook) && !on,
         "Allow reading the screen (computer use)",
         move |s: &mut State| {
             if let Some(form) = s.pages.automations.form.as_mut() {
                 form.read_screen = !on;
+                form.read_screen_touched = true;
             }
         },
     );
+    let note = if webhook {
+        WEBHOOK_NO_SCREEN.to_string()
+    } else {
+        match form.stale_engine(offer) {
+            Some(stored) => stale_note(&stored, offer.map(|o| o.engine.as_str())),
+            None => screen_note(offer.map(|o| o.engine.as_str()), on),
+        }
+    };
     let mut text = col()
         .gap(2.)
         .grow(1.0)
@@ -791,11 +839,7 @@ fn screen_row(s: &State, k: &Kit, form: &Form) -> El {
             400.,
             s.palette.text,
         ))
-        .child(para(
-            screen_note(offer.map(|o| o.engine.as_str()), on),
-            SM,
-            muted,
-        ));
+        .child(para(note, SM, muted));
     if offer.is_none() {
         text = text.child(
             button_xs("Open Plugins", Btn::Ghost)
@@ -809,6 +853,18 @@ fn screen_row(s: &State, k: &Kit, form: &Form) -> El {
         .items_start()
         .child(col().key("screen-toggle").child(toggle))
         .child(text)
+}
+
+/// A stored declaration for an engine that is not attached now.
+pub(crate) fn stale_note(stored: &str, attached: Option<&str>) -> String {
+    let now = attached.map_or_else(
+        || "no computer-use engine is attached now".to_string(),
+        |engine| format!("{engine} is attached now"),
+    );
+    format!(
+        "Turned on for {stored}, but {now}, so runs cannot read the screen. Switch this off and \
+         on again to let them use the attached engine's reading tools."
+    )
 }
 
 /// What the screen opt-in says: what runs may do, and that nothing clicks.
