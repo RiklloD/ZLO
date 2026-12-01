@@ -7,6 +7,8 @@
 use super::*;
 use serde_json::Value;
 
+#[path = "unattended_follow_ups.rs"]
+mod follow_ups;
 #[path = "unattended_queue.rs"]
 mod queue;
 

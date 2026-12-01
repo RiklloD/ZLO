@@ -988,8 +988,10 @@ impl Engine {
     /// every thread beneath it (the cancel marks and stops them all). A
     /// running turn there that is not surely unattended
     /// (`UnattendedRuns::run_surely_unattended`: it may be the person's),
-    /// or a hold the person put (a hold, a Stop) or a quit left, refuses
-    /// it. Called under `dispatch`.
+    /// a hold the person put (a hold, a Stop), or a quit's hold
+    /// (`Interrupted`) over a thread that is not surely an unattended run's
+    /// (`Engine::thread_surely_unattended`: the quit may have cut the
+    /// person's turn) refuses it. Called under `dispatch`.
     async fn refuse_unattended_cancel(&self, child: &ThreadId) -> Result<()> {
         let mut stack = vec![child.clone()];
         let mut seen = HashSet::new();
@@ -997,7 +999,8 @@ impl Engine {
             if !seen.insert(key.clone()) {
                 continue;
             }
-            if let Some(record) = self.store.thread(&key).await?
+            let record = self.store.thread(&key).await?;
+            if let Some(record) = &record
                 && record.is_running()
                 && !self
                     .unattended
@@ -1009,10 +1012,15 @@ impl Engine {
                      run nobody started by hand can't cancel it. Wait for the task instead.",
                 ));
             }
-            if matches!(
-                self.store.hold(&key).await?,
-                Some(HoldReason::User | HoldReason::Stopped | HoldReason::Interrupted)
-            ) {
+            let persons = match self.store.hold(&key).await? {
+                Some(HoldReason::User | HoldReason::Stopped) => true,
+                Some(HoldReason::Interrupted) => match &record {
+                    Some(record) => !self.thread_surely_unattended(record).await?,
+                    None => true,
+                },
+                _ => false,
+            };
+            if persons {
                 return Err(OrchestratorError::request(
                     "cancel_refused",
                     "A person (or a quit) holds this task's thread or one beneath it; a run \

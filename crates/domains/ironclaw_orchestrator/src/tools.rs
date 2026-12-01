@@ -363,6 +363,7 @@ impl Engine {
                     }
                     "merge_worktree" => {
                         let thread = self.owned_thread(&thread_id, &ctx.scope).await?;
+                        self.refuse_unattended_worktree(ctx, &thread).await?;
                         let strategy = MergeStrategy::parse(a.strategy.as_deref())?;
                         let on_conflict = OnConflict::parse(a.on_conflict.as_deref())?;
                         self.merge_worktree(&thread, strategy, on_conflict, Some(&ctx.thread_id))
@@ -370,6 +371,7 @@ impl Engine {
                     }
                     "remove_worktree" => {
                         let thread = self.owned_thread(&thread_id, &ctx.scope).await?;
+                        self.refuse_unattended_worktree(ctx, &thread).await?;
                         self.remove_worktree(&thread).await
                     }
                     _ => Err(OrchestratorError::invalid(

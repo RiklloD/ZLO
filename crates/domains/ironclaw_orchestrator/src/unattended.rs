@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 use ironclaw_host_api::ids::ThreadId;
 
 use crate::engine::{Engine, Result};
+use crate::model::ThreadRecord;
 use crate::runtime::TurnOrigin;
 use crate::store::{Cols, Store, opt, s};
 
@@ -117,8 +118,9 @@ enum Mark {
     /// still waiting for its run, or the stored row could not be read.
     /// Every run counts as unattended (fail closed for what a run may do),
     /// none gets declared reads, nothing binds to it, and no unattended
-    /// caller may touch a run here (it may be the person's). A person's
-    /// started turn lifts it.
+    /// caller may touch a run here (it may be the person's). The engine's
+    /// own follow-ups (auto-continue, a delegated result, a handoff) keep
+    /// it unbound; a person's started turn lifts it.
     Unbound,
 }
 
@@ -275,6 +277,21 @@ impl UnattendedRuns {
         self.with(|marks| matches!(marks.get(thread), Some(Mark::Run(marked, _)) if marked == run))
     }
 
+    /// Whether `run`, `thread`'s last run (ended, or cut by a quit), was
+    /// surely an unattended one: the mark names it, running or ended. A
+    /// person's started turn lifts the mark, and an unbound, starting or
+    /// absent mark, or an unnamed run, answers no (fail closed toward the
+    /// person).
+    pub(crate) fn last_run_surely_unattended(&self, thread: &ThreadId, run: Option<&str>) -> bool {
+        let Some(run) = run else { return false };
+        self.with(|marks| {
+            matches!(
+                marks.get(thread),
+                Some(Mark::Run(marked, _) | Mark::Ended(marked)) if marked == run
+            )
+        })
+    }
+
     /// The computer-use reads `run` of `thread` may use with nobody present:
     /// what its schedule declared, when it is that schedule's unattended
     /// turn; empty for any other run. Matched like [`Self::run_unattended`],
@@ -311,7 +328,10 @@ impl UnattendedRuns {
     /// for (`sent_unattended`: a subagent it delegated, a message it sent or
     /// queued), or the engine's own follow-up of an unattended turn. An
     /// unattended one is marked, with the reads its fire `declared`, until
-    /// the returned guard learns its run. Any other turn lifts the thread's
+    /// the returned guard learns its run. An engine follow-up under an
+    /// [`Mark::Unbound`] mark keeps it unbound (unattended for what it may
+    /// do, never surely unattended: it may continue the person's turn).
+    /// Any other turn lifts the thread's
     /// mark only once it has started ([`Starting::started`]): a start the
     /// runtime refuses or folds into the running turn leaves that mark.
     pub(crate) fn begin_declared(
@@ -321,10 +341,15 @@ impl UnattendedRuns {
         sent_unattended: bool,
         declared: DeclaredReads,
     ) -> Starting {
-        let (unattended, previous) = self.update(thread, |marks| {
-            let unattended = sent_unattended
-                || origin == TurnOrigin::Schedule
-                || (marks.contains_key(thread) && origin.is_engine_scaffolding());
+        let (unattended, keep, previous) = self.update(thread, |marks| {
+            let asked = sent_unattended || origin == TurnOrigin::Schedule;
+            let follow_up = origin.is_engine_scaffolding() && marks.contains_key(thread);
+            // The engine's follow-up under an unbound mark: which run was
+            // unattended cannot be told, so the follow-up is unattended for
+            // what it may do and never bindable (it may continue the
+            // person's turn): the mark stays `Unbound`.
+            let keep = !asked && follow_up && matches!(marks.get(thread), Some(Mark::Unbound));
+            let unattended = !keep && (asked || follow_up);
             let previous = if unattended {
                 marks.insert(
                     thread.clone(),
@@ -336,12 +361,13 @@ impl UnattendedRuns {
             } else {
                 None
             };
-            (unattended, previous)
+            (unattended, keep, previous)
         });
         Starting {
             runs: Arc::clone(self),
             thread: thread.clone(),
             unattended,
+            keep,
             declared,
             previous,
             settled: false,
@@ -387,6 +413,9 @@ pub(crate) struct Starting {
     runs: Arc<UnattendedRuns>,
     thread: ThreadId,
     unattended: bool,
+    /// An engine follow-up under an unbound mark: the start leaves the
+    /// mark as it is, whatever happens to it.
+    keep: bool,
     declared: DeclaredReads,
     /// The thread's mark before an unattended start replaced it.
     previous: Option<Mark>,
@@ -399,6 +428,9 @@ impl Starting {
     /// runtime reports it: [`UnattendedRuns::bind_starting`]).
     pub(crate) fn started(mut self, run: Option<&str>) {
         self.settled = true;
+        if self.keep {
+            return;
+        }
         self.runs
             .update(&self.thread, |marks| match (self.unattended, run) {
                 (true, Some(run)) => {
@@ -444,7 +476,7 @@ impl Starting {
     /// (`Run`) is left: the cancelled run's mark ends with it.
     pub(crate) fn restarted(mut self) {
         self.settled = true;
-        if !self.unattended {
+        if !self.unattended && !self.keep {
             self.runs.update(&self.thread, |marks| {
                 if marks.get(&self.thread).is_some_and(Mark::is_starting) {
                     marks.insert(self.thread.clone(), Mark::Unbound);
@@ -524,6 +556,20 @@ impl Store {
         Ok(rows.into_iter().flatten().collect())
     }
 
+    /// `thread`'s last logged run (`orch_turns`, newest end first); `None`
+    /// when it never ended a turn or the run was unnamed.
+    async fn last_turn_run(&self, thread: &ThreadId) -> Result<Option<String>> {
+        Ok(self
+            .row(
+                "SELECT run_id FROM orch_turns WHERE thread_id = ?1 \
+                 ORDER BY ended_at DESC, rowid DESC LIMIT 1",
+                vec![s(thread.as_str())],
+                |r| Cols::new(r).otext(),
+            )
+            .await?
+            .flatten())
+    }
+
     /// Write one thread's mark unless a newer write is already there.
     async fn put_unattended_mark(&self, write: &MarkWrite) -> Result<()> {
         let (mark, run, declared) = Mark::to_row(write.mark.as_ref());
@@ -593,6 +639,45 @@ impl Engine {
             }
             (_, None) => own_error.map_or(Ok(()), Err),
         }
+    }
+
+    /// Whether `thread` is surely an unattended run's, for "may an
+    /// unattended caller act on it as its own": its running turn is surely
+    /// unattended, or, idle, its last run was. A start still being reserved
+    /// (it may be the person's), a person's run, and every ambiguous mark
+    /// answer no.
+    pub(crate) async fn thread_surely_unattended(&self, thread: &ThreadRecord) -> Result<bool> {
+        let id = &thread.thread_id;
+        if thread.is_running() {
+            let run = thread.active_run_id.as_deref();
+            return Ok(self.unattended.run_surely_unattended(id, run));
+        }
+        if self.acks.holds_running(id) {
+            return Ok(false);
+        }
+        let last = self.store.last_turn_run(id).await?;
+        Ok(self
+            .unattended
+            .last_run_surely_unattended(id, last.as_deref()))
+    }
+
+    /// `t3_thread merge_worktree` / `remove_worktree` asked by `ctx`: an
+    /// unattended caller never changes the worktree of a thread that is not
+    /// surely an unattended run's ([`Self::thread_surely_unattended`]): a
+    /// person's thread, or a turn that may be the person's.
+    pub(crate) async fn refuse_unattended_worktree(
+        &self,
+        ctx: &crate::engine::CallContext,
+        thread: &ThreadRecord,
+    ) -> Result<()> {
+        if self.caller_unattended(ctx) && !self.thread_surely_unattended(thread).await? {
+            return Err(crate::error::OrchestratorError::request(
+                "worktree_refused",
+                "This thread may be a person's (or its turn may be); a run nobody started by \
+                 hand can't merge or remove its worktree. Leave it for the person.",
+            ));
+        }
+        Ok(())
     }
 
     /// [`Self::save_unattended`] where the turn already runs: a failed
