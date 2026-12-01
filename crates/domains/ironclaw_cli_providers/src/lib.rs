@@ -19,12 +19,12 @@ mod desktop_cli;
 
 pub mod antigravity;
 pub mod codex;
+mod decision_ledger;
 mod hook_approval;
 pub mod interaction;
 mod journal;
 pub mod muse;
 pub mod permissions;
-mod refusal_ledger;
 mod rpc;
 pub mod session_import;
 pub mod skill_listing;

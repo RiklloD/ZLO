@@ -88,7 +88,7 @@ pub enum BridgeCallApproval {
     /// the person disabled). A driver whose CLI cannot carry a reason in its
     /// approval reply (Codex) lets the call through so the model reads the
     /// refusal as the tool's result, and holds the refusal for that call
-    /// (`CliBridge::hold_refusal`): the route answers the call with it,
+    /// (`CliBridge::hold_decision`): the route answers the call with it,
     /// whatever the state is by then, never calling the provider.
     Refuse(String),
 }
@@ -123,18 +123,18 @@ pub(crate) async fn handle_with_tools(
         .flatten();
     if let Some(provider) = handler {
         let id = message.get("id").cloned()?;
-        // A refusal the driver accepted at the ask is binding: this call is
-        // answered with it, and the provider is never reached.
-        if let Some(reason) = bridge.refusals.take(grant, name) {
+        let arguments = crate::decision_ledger::call_arguments(message["params"].get("arguments"));
+        // What the driver's ask decided for this very call is binding: a
+        // refusal (or, in a session that asks before each call, no decision
+        // at all) answers it, and the provider is never reached.
+        if let Some(crate::decision_ledger::HeldDecision::Refused(reason)) =
+            bridge.decisions.take(grant, name, &arguments)
+        {
             let refused = json!({"content": [{"type": "text", "text": reason}], "isError": true});
             return Some(json!({"jsonrpc": "2.0", "id": id, "result": refused}));
         }
         let result = match engine.store().thread(&grant.thread_id).await {
             Ok(Some(thread)) => {
-                let arguments = match message["params"].get("arguments") {
-                    Some(Value::Null) | None => json!({}),
-                    Some(args) => args.clone(),
-                };
                 json!({"jsonrpc": "2.0", "id": id, "result": provider.call_in_run(&thread, &grant.run_id, name, &arguments).await})
             }
             Ok(None) => json!({"jsonrpc": "2.0", "id": id,
@@ -261,12 +261,24 @@ impl CliBridge {
         }
     }
 
-    /// A driver accepted a call of the route's tool `name` that the bridge
-    /// refused at the ask (Codex, whose reply cannot carry the reason): the
-    /// next such call from `grant`'s session is answered with `reason`
-    /// (see `refusal_ledger`).
-    pub(crate) fn hold_refusal(&self, grant: &SessionGrant, name: &str, reason: String) {
-        self.refusals.hold(grant, name, reason);
+    /// A driver accepted the CLI's ask about a call of the route's tool
+    /// `name` with `arguments` (Codex, whose reply cannot carry a reason)
+    /// and decided it so: that call, when it reaches the route, is answered
+    /// by this decision (see `decision_ledger`).
+    pub(crate) fn hold_decision(
+        &self,
+        grant: &SessionGrant,
+        name: &str,
+        arguments: Value,
+        decision: crate::decision_ledger::HeldDecision,
+    ) {
+        self.decisions.hold(grant, name, arguments, decision);
+    }
+
+    /// `grant`'s CLI asks before each call of the route (Codex): a
+    /// computer-use call of it that no ask decided is refused.
+    pub(crate) fn asks_each_call(&self, grant: &SessionGrant) {
+        self.decisions.asks_each_call(grant);
     }
 
     pub(crate) fn tool_providers(&self) -> Vec<Arc<dyn BridgeToolProvider>> {

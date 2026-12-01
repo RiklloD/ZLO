@@ -65,6 +65,39 @@ pub async fn decide(
         .0
 }
 
+/// The bridge's own decision, its deny reason kept (an approval timeout, no
+/// live turn), plus the [`Receipt`]; no bridge denies.
+pub(crate) async fn decide_tool_receipted(
+    bridge: Option<&CliBridge>,
+    thread: &ThreadId,
+    run_id: &str,
+    request: &PermissionRequest,
+    claim: CallClaim,
+) -> (ToolDecision, Receipt) {
+    let Some(bridge) = bridge else {
+        tracing::debug!(
+            runtime = %request.runtime,
+            tool = %request.tool,
+            "cli agent permission request denied (no approval bridge)"
+        );
+        return (
+            ToolDecision::Deny("No approval bridge for this call.".into()),
+            Receipt::none(),
+        );
+    };
+    let input = request.subject.clone().map_or(Value::Null, Value::String);
+    bridge
+        .decide_call_receipted(
+            thread,
+            run_id,
+            &request.tool,
+            &input,
+            request.reason.clone(),
+            claim,
+        )
+        .await
+}
+
 /// [`decide`], plus the [`Receipt`] the driver reports on once its reply
 /// reached the agent (a steer that declined the call waits on it).
 pub async fn decide_receipted(
@@ -74,25 +107,7 @@ pub async fn decide_receipted(
     request: &PermissionRequest,
     claim: CallClaim,
 ) -> (PermissionDecision, Receipt) {
-    let Some(bridge) = bridge else {
-        tracing::debug!(
-            runtime = %request.runtime,
-            tool = %request.tool,
-            "cli agent permission request denied (no approval bridge)"
-        );
-        return (PermissionDecision::DENY, Receipt::none());
-    };
-    let input = request.subject.clone().map_or(Value::Null, Value::String);
-    let (decision, receipt) = bridge
-        .decide_call_receipted(
-            thread,
-            run_id,
-            &request.tool,
-            &input,
-            request.reason.clone(),
-            claim,
-        )
-        .await;
+    let (decision, receipt) = decide_tool_receipted(bridge, thread, run_id, request, claim).await;
     let decision = match decision {
         ToolDecision::Allow => PermissionDecision::AllowOnce,
         ToolDecision::Deny(_) => PermissionDecision::DENY,

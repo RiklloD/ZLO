@@ -220,7 +220,7 @@ impl CliSkills {
             shown.insert(thread.clone(), Arc::new(shown_skills));
         }
         let (Some(source), Some(document)) = (&self.source, self.usage.document().await) else {
-            return ListedProfile::unchanged(profile);
+            return ListedProfile::without_engine_skills(profile);
         };
         if document.catalog(source) != catalog.as_slice() {
             self.usage
@@ -305,6 +305,20 @@ impl ListedProfile {
             requested: None,
         }
     }
+
+    /// Unmanaged, but a computer use engine's skill is still left out of
+    /// the index (`desktop_cli`: using it is refused).
+    fn without_engine_skills(mut profile: TurnProfile) -> Self {
+        if let Some(skills) = profile.skills.as_mut()
+            && skills
+                .entries
+                .iter()
+                .any(|entry| crate::desktop_cli::skill_is_engine(&entry.name))
+        {
+            skills.index = render_index(skills, &BTreeMap::new());
+        }
+        Self::unchanged(profile)
+    }
 }
 
 /// The context note for `requested`: each skill in full, with its path.
@@ -325,7 +339,9 @@ fn requested_note(skills: &ProfileSkills, requested: &BTreeSet<SkillUsageName>) 
 
 /// The index lines per listing: `- name: description (path)` for a full
 /// skill, `- name (path)` for a name-only one, nothing for an off one. A
-/// skill the listing has no entry for stays full.
+/// skill the listing has no entry for stays full, but a computer use
+/// engine's skill (`cua-driver`) is never listed: using it is refused
+/// (`desktop_cli`).
 pub(crate) fn render_index(
     skills: &ProfileSkills,
     decided: &BTreeMap<SkillUsageName, SkillListingState>,
@@ -333,6 +349,7 @@ pub(crate) fn render_index(
     skills
         .entries
         .iter()
+        .filter(|entry| !crate::desktop_cli::skill_is_engine(&entry.name))
         .filter_map(|entry| {
             let listed = usage_name(&entry.name)
                 .and_then(|n| decided.get(&n).map(|s| s.listing))
@@ -650,6 +667,7 @@ mod tests {
                 entry("hot", "Used a lot"),
                 entry("cold", "Rarely used"),
                 entry("gone", "Pinned off"),
+                entry("cua-driver", "Drive the desktop"),
             ],
         }
     }
@@ -664,11 +682,32 @@ mod tests {
             (usage_name("hot").unwrap(), state(SkillListing::Full)),
             (usage_name("cold").unwrap(), state(SkillListing::NameOnly)),
             (usage_name("gone").unwrap(), state(SkillListing::Off)),
+            (usage_name("cua-driver").unwrap(), state(SkillListing::Full)),
         ]);
         assert_eq!(
             render_index(&skills(), &decided),
             "- hot: Used a lot (/p/skills/hot/SKILL.md)\n- cold (/p/skills/cold/SKILL.md)"
         );
+    }
+
+    /// A computer use engine's skill is left out of the index a runtime
+    /// sends even when listing is not managed (using it is refused).
+    #[tokio::test]
+    async fn an_unmanaged_index_still_leaves_out_engine_skills() {
+        let cli = CliSkills::new(CliSkillUsage::default(), "codex");
+        let profile = TurnProfile {
+            skills: Some(ProfileSkills {
+                index: "- hot: Used a lot\n- cua-driver: Drive the desktop".into(),
+                ..skills()
+            }),
+            ..TurnProfile::default()
+        };
+        let listed = cli
+            .listed_profile(&ThreadId::new("t").unwrap(), Some(&profile), "hi")
+            .await;
+        let index = listed.profile.unwrap().skills.unwrap().index;
+        assert!(index.contains("- hot: Used a lot"), "{index}");
+        assert!(!index.contains("cua-driver"), "{index}");
     }
 
     fn watch() -> SkillReadWatch {

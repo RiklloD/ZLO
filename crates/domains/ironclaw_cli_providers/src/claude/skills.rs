@@ -16,8 +16,10 @@
 //!   CLIs use for them.
 //! - **Policy:** `ironclaw_skills::usage::listing`. On top of it the
 //!   profile's plugin skills stay on unless pinned otherwise, a skill the
-//!   turn's text asks for (`$name`, `/name`) is on whatever its pin, and the
-//!   artifact skills are off while the artifact tools are.
+//!   turn's text asks for (`$name`, `/name`) is on whatever its pin, the
+//!   artifact skills are off while the artifact tools are, and a computer
+//!   use engine's skill (`cua-driver`, `<plugin>:cua-driver`) is always off:
+//!   using it is refused (`desktop_cli`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -112,6 +114,19 @@ impl SkillNames {
             Some(plugin) if self.profile.contains(name.as_str()) => format!("{plugin}:{name}"),
             _ => name.to_string(),
         }
+    }
+
+    /// The CLI's names for the profile's skills that are a computer use
+    /// engine's (`<plugin>:cua-driver`), known without the usage store.
+    fn engine_skills(&self) -> Vec<String> {
+        let Some(plugin) = &self.plugin else {
+            return Vec::new();
+        };
+        self.profile
+            .iter()
+            .filter(|name| crate::desktop_cli::skill_is_engine(name))
+            .map(|name| format!("{plugin}:{name}"))
+            .collect()
     }
 
     fn is_plugin(&self, name: &SkillUsageName) -> bool {
@@ -325,7 +340,24 @@ pub(crate) async fn launch_settings(
             for (name, state) in decide(&document, &catalog, &own, Some(&account), &requested) {
                 overrides.insert(names.native(&name), Listed::from(state.listing));
             }
+            // An engine's skill another plugin serves (`<plugin>:cua-driver`).
+            for name in &catalog {
+                let native = names.native(name);
+                if crate::desktop_cli::skill_is_engine(&native) {
+                    overrides.insert(native, Listed::Off);
+                }
+            }
         }
+    }
+    // A computer use engine's own skill (a global `cua-driver`) is never
+    // listed, even when asked for: loading it is refused (`desktop_cli`),
+    // the desktop is driven only through ZLO's route.
+    for skill in crate::desktop_cli::engine_skills() {
+        overrides.insert((*skill).to_string(), Listed::Off);
+    }
+    // The profile's own, with or without the usage store.
+    for skill in names.engine_skills() {
+        overrides.insert(skill, Listed::Off);
     }
     if !artifacts {
         for skill in ARTIFACT_SKILLS {
@@ -402,6 +434,25 @@ mod tests {
         assert_eq!(observation.used, vec![bare("deploy")]);
         assert_eq!(names.native(&bare("deploy")), "ironclaw:deploy");
         assert_eq!(names.native(&bare("a")), "a");
+    }
+
+    /// A profile skill named after an engine is off under the plugin's name
+    /// even when no usage document is there to list the catalog.
+    #[test]
+    fn a_profile_engine_skill_is_off_without_the_usage_store() {
+        let names = SkillNames::new(
+            Some("ironclaw".into()),
+            ["cua-driver".to_string(), "deploy".to_string()],
+        );
+        assert_eq!(
+            names.engine_skills(),
+            vec!["ironclaw:cua-driver".to_string()]
+        );
+        assert!(
+            SkillNames::new(None, ["cua-driver".to_string()])
+                .engine_skills()
+                .is_empty()
+        );
     }
 
     #[test]
