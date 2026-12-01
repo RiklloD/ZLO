@@ -53,13 +53,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS orch_schedules_request ON orch_schedules(threa
 "#;
 
 /// Columns added after the table first shipped, with their definitions.
-const ADDED_COLUMNS: [(&str, &str); 6] = [
+const ADDED_COLUMNS: [(&str, &str); 7] = [
     ("new_thread", "INTEGER NOT NULL DEFAULT 0"),
     ("webhook_token", "TEXT"),
     ("signature", "TEXT"),
     ("last_run_thread_id", "TEXT"),
     ("last_delivery_at", "INTEGER"),
     ("last_delivery_status", "TEXT"),
+    ("computer_use_reads", "TEXT"),
 ];
 
 /// Bring an existing `orch_schedules` up to the current columns.
@@ -142,11 +143,15 @@ pub struct ScheduleRecord {
     /// arrived, and how it was answered (`crate::schedule_webhooks`).
     pub last_delivery_at: Option<Millis>,
     pub last_delivery_status: Option<String>,
+    /// The computer-use reading tools its runs may use with nobody present
+    /// (`crate::schedule_reads`); empty: none.
+    pub computer_use_reads: Vec<String>,
 }
 
 const COLS: &str = "id, tenant_id, user_id, thread_id, title, prompt, spec, enabled, next_run_at, \
                     last_run_at, run_count, last_error, created_at, new_thread, webhook_token, \
-                    signature, last_run_thread_id, last_delivery_at, last_delivery_status";
+                    signature, last_run_thread_id, last_delivery_at, last_delivery_status, \
+                    computer_use_reads";
 
 fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
     let mut c = Cols::new(row);
@@ -173,6 +178,7 @@ fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
         last_run_thread_id: c.otext()?.map(ThreadId::new).transpose()?,
         last_delivery_at: c.oint()?,
         last_delivery_status: c.otext()?,
+        computer_use_reads: crate::schedule_reads::decode(c.otext()?)?,
     })
 }
 
@@ -194,6 +200,9 @@ pub(crate) struct ScheduleArgs {
     #[serde(deserialize_with = "present")]
     signature: Option<Option<Value>>,
     client_request_id: Option<String>,
+    /// Computer-use reading tools the runs may use (`computer_use.<engine>.<tool>`).
+    /// Absent keeps the stored list on update; `[]` clears it.
+    computer_use_reads: Option<Vec<String>>,
 }
 
 /// Keeps a JSON `null` apart from an absent key (`Some(None)` vs `None`).
@@ -231,6 +240,19 @@ impl Engine {
         // A signing secret from `t3_request_secret` arrives as a one-use ref.
         if let Some(Some(signature)) = a.signature.as_mut() {
             self.resolve_signature_secret_ref(signature).await?;
+        }
+        // A run nobody started cannot grant a schedule screen reads: that
+        // would let one unattended run widen what later ones may see.
+        if authority == ScheduleAuthority::Model
+            && a.computer_use_reads
+                .as_ref()
+                .is_some_and(|ids| !ids.is_empty())
+            && self.caller_unattended(ctx)
+        {
+            return Err(OrchestratorError::request(
+                "computer_use_reads_unattended",
+                "A scheduled or automated run cannot give a schedule screen reads. Ask the person to add them on the Automations page.",
+            ));
         }
         match a.action.as_str() {
             "list" => self.schedule_list(ctx).await,
@@ -297,6 +319,7 @@ impl Engine {
             "lastDelivery": r.last_delivery_status.as_ref().map(|status| {
                 json!({"status": status, "at": r.last_delivery_at})
             }),
+            "computerUseReads": r.computer_use_reads,
         });
         if is_webhook(&r.spec) {
             if reveal_url {
@@ -363,6 +386,9 @@ impl Engine {
             &spec,
             a.signature.clone().flatten().as_ref(),
         )?;
+        let reads =
+            crate::schedule_reads::normalize(a.computer_use_reads.as_deref().unwrap_or(&[]))?;
+        self.check_declared_reads(&reads)?;
         let enabled = a.enabled.unwrap_or(true);
         let request = a
             .client_request_id
@@ -396,8 +422,8 @@ impl Engine {
             .exec(
                 "INSERT INTO orch_schedules (id, tenant_id, user_id, thread_id, title, prompt, spec, \
                  enabled, next_run_at, client_request_id, created_at, updated_at, new_thread, \
-                 webhook_token, signature) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13)",
+                 webhook_token, signature, computer_use_reads) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?14, ?8, ?9, ?10, ?10, ?11, ?12, ?13, ?15)",
                 vec![
                     s(id.as_str()),
                     s(ctx.scope.tenant_id.as_str()),
@@ -413,6 +439,7 @@ impl Engine {
                     token.map_or(Sql::Null, s),
                     opt_json(signature.as_ref())?,
                     i64::from(enabled).into(),
+                    crate::schedule_reads::encode(&reads)?,
                 ],
             )
             .await?;
@@ -452,6 +479,16 @@ impl Engine {
             (true, None) => Some(crate::schedule_webhooks::new_token()),
             (false, _) => None,
         };
+        // A list given is checked against the engine attached now; the
+        // stored one is kept as it is (the fire checks it again).
+        let reads = match a.computer_use_reads.as_deref() {
+            Some(raw) => {
+                let reads = crate::schedule_reads::normalize(raw)?;
+                self.check_declared_reads(&reads)?;
+                reads
+            }
+            None => r.computer_use_reads.clone(),
+        };
         let new_thread = a.bind_to_current_thread.map_or(r.new_thread, |bind| !bind);
         let enabled = a.enabled.unwrap_or(r.enabled);
         let title = a
@@ -471,7 +508,7 @@ impl Engine {
             .exec(
                 "UPDATE orch_schedules SET title = ?2, prompt = ?3, spec = ?4, enabled = ?5, \
                  next_run_at = ?6, updated_at = ?7, new_thread = ?8, webhook_token = ?9, \
-                 signature = ?10 WHERE id = ?1",
+                 signature = ?10, computer_use_reads = ?11 WHERE id = ?1",
                 vec![
                     s(r.id.as_str()),
                     s(&title),
@@ -483,6 +520,7 @@ impl Engine {
                     i64::from(new_thread).into(),
                     token.map_or(Sql::Null, s),
                     opt_json(signature.as_ref())?,
+                    crate::schedule_reads::encode(&reads)?,
                 ],
             )
             .await?;
@@ -516,6 +554,9 @@ impl Engine {
         now: Millis,
     ) -> Result<(QueueItemId, ThreadId)> {
         let text = format!("[Scheduled: {}]\n\n{}", r.title, prompt);
+        // Its declared reads must still be reading tools of the engine
+        // attached now: otherwise nothing is posted and the schedule says why.
+        self.check_declared_reads(&r.computer_use_reads)?;
         let target = if r.new_thread {
             self.schedule_run_thread(r, now).await?
         } else {
@@ -523,7 +564,7 @@ impl Engine {
         };
         let id = self
             .store
-            .queue_add(&target, &text, Author::Schedule)
+            .queue_add_scheduled(&target, &text, &r.computer_use_reads)
             .await?;
         self.store
             .exec(
@@ -658,7 +699,11 @@ impl Engine {
             }
             views.push(view);
         }
-        Ok(json!({"ok": true, "schedules": views}))
+        // What the editor's "read the screen" opt-in would declare now.
+        let computer_use = self
+            .read_offer()
+            .map(|offer| json!({"engine": offer.engine, "reads": offer.reads}));
+        Ok(json!({"ok": true, "schedules": views, "computerUse": computer_use}))
     }
 
     /// Validate a schedule (and optionally its prompt) without storing

@@ -28,13 +28,20 @@ use ironclaw_host_api::ids::ThreadId;
 
 use crate::runtime::TurnOrigin;
 
+/// The computer-use reads a schedule's turn declared
+/// (`crate::schedule_reads`); empty for every other unattended turn.
+pub type DeclaredReads = Arc<[String]>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mark {
     /// An unattended turn is being started; its run is not known yet. A
     /// restart names the run it cancels, which the new turn never is.
-    Starting { superseded: Option<String> },
+    Starting {
+        superseded: Option<String>,
+        declared: DeclaredReads,
+    },
     /// This run of the thread was started unattended.
-    Run(String),
+    Run(String, DeclaredReads),
     /// The thread's last unattended run ended: no run counts any more, but
     /// the engine's own follow-ups of it (a delegated result, a handoff,
     /// auto-continue) still start unattended.
@@ -70,7 +77,20 @@ impl UnattendedRuns {
         self.with(|marks| match marks.get(thread) {
             None | Some(Mark::Ended(_)) => false,
             Some(Mark::Starting { .. }) => true,
-            Some(Mark::Run(marked)) => run.is_none_or(|run| run == marked),
+            Some(Mark::Run(marked, _)) => run.is_none_or(|run| run == marked),
+        })
+    }
+
+    /// The computer-use reads `run` of `thread` may use with nobody present:
+    /// what its schedule declared, when it is that schedule's unattended
+    /// turn; empty for any other run. Matched like [`Self::run_unattended`].
+    pub fn declared_reads(&self, thread: &ThreadId, run: Option<&str>) -> DeclaredReads {
+        self.with(|marks| match marks.get(thread) {
+            Some(Mark::Starting { declared, .. }) => Arc::clone(declared),
+            Some(Mark::Run(marked, declared)) if run.is_none_or(|run| run == marked) => {
+                Arc::clone(declared)
+            }
+            _ => Arc::from([]),
         })
     }
 
@@ -88,12 +108,30 @@ impl UnattendedRuns {
         origin: TurnOrigin,
         sent_unattended: bool,
     ) -> Starting {
+        self.begin_declared(thread, origin, sent_unattended, Arc::from([]))
+    }
+
+    /// [`Self::begin`] for a schedule's turn carrying the reads its
+    /// schedule declared (kept only when the turn is unattended).
+    pub(crate) fn begin_declared(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        origin: TurnOrigin,
+        sent_unattended: bool,
+        declared: DeclaredReads,
+    ) -> Starting {
         let (unattended, previous) = self.with(|marks| {
             let unattended = sent_unattended
                 || origin == TurnOrigin::Schedule
                 || (marks.contains_key(thread) && origin.is_engine_scaffolding());
             let previous = if unattended {
-                marks.insert(thread.clone(), Mark::Starting { superseded: None })
+                marks.insert(
+                    thread.clone(),
+                    Mark::Starting {
+                        superseded: None,
+                        declared: Arc::clone(&declared),
+                    },
+                )
             } else {
                 None
             };
@@ -103,6 +141,7 @@ impl UnattendedRuns {
             runs: Arc::clone(self),
             thread: thread.clone(),
             unattended,
+            declared,
             previous,
             settled: false,
         }
@@ -114,10 +153,14 @@ impl UnattendedRuns {
     /// that restart cancelled.
     pub(crate) fn bind_starting(&self, thread: &ThreadId, run: &str) {
         self.with(|marks| {
-            if let Some(Mark::Starting { superseded }) = marks.get(thread)
+            if let Some(Mark::Starting {
+                superseded,
+                declared,
+            }) = marks.get(thread)
                 && superseded.as_deref() != Some(run)
             {
-                marks.insert(thread.clone(), Mark::Run(run.to_string()));
+                let declared = Arc::clone(declared);
+                marks.insert(thread.clone(), Mark::Run(run.to_string(), declared));
             }
         });
     }
@@ -127,7 +170,7 @@ impl UnattendedRuns {
     pub(crate) fn finished(&self, thread: &ThreadId, run: Option<&str>) {
         let Some(run) = run else { return };
         self.with(|marks| {
-            if marks.get(thread) == Some(&Mark::Run(run.to_string())) {
+            if matches!(marks.get(thread), Some(Mark::Run(marked, _)) if marked == run) {
                 marks.insert(thread.clone(), Mark::Ended(run.to_string()));
             }
         });
@@ -143,6 +186,7 @@ pub(crate) struct Starting {
     runs: Arc<UnattendedRuns>,
     thread: ThreadId,
     unattended: bool,
+    declared: DeclaredReads,
     /// The thread's mark before an unattended start replaced it.
     previous: Option<Mark>,
     settled: bool,
@@ -156,7 +200,8 @@ impl Starting {
         self.settled = true;
         self.runs.with(|marks| match (self.unattended, run) {
             (true, Some(run)) => {
-                marks.insert(self.thread.clone(), Mark::Run(run.to_string()));
+                let declared = Arc::clone(&self.declared);
+                marks.insert(self.thread.clone(), Mark::Run(run.to_string(), declared));
             }
             (true, None) => {}
             (false, _) => {
@@ -175,6 +220,7 @@ impl Starting {
                         self.thread.clone(),
                         Mark::Starting {
                             superseded: run.map(str::to_string),
+                            declared: Arc::clone(&self.declared),
                         },
                     );
                 }

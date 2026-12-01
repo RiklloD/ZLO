@@ -137,7 +137,7 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_schedule",
-        description: "T3 orchestrator scheduled prompts that run even when no turn is active. action=create with prompt and schedule as an OBJECT: {type:'interval', everyMs:3600000} (at least 60000) or {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5], timezone:'Europe/Zurich'} (0=Sunday; timezone defaults to the backend's local zone) or {type:'cron', expression:'0 9 * * MON-FRI', timezone:'Europe/Zurich'} (5-field cron; write weekdays as names, numbers count 1=Sunday) or {type:'webhook'} (runs per request to the returned loopback webhookUrl; prompt placeholders {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}; optional signature {header, encoding:'hex'|'base64', prefix, secret} for HMAC-SHA256, or generate:true instead of secret to have the backend make one the user reveals on the Automations page). Runs post into THIS thread by default as a queued message (bind_to_current_thread=true; it waits while the thread is busy or stopped); false starts a fresh thread per run. Report nextRunAt. Also: list, update (id + fields; enabled=false pauses; create also takes enabled; an existing webhook signature can only be changed by the user on the Automations page), delete (id), run_now (id).",
+        description: "T3 orchestrator scheduled prompts that run even when no turn is active. action=create with prompt and schedule as an OBJECT: {type:'interval', everyMs:3600000} (at least 60000) or {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5], timezone:'Europe/Zurich'} (0=Sunday; timezone defaults to the backend's local zone) or {type:'cron', expression:'0 9 * * MON-FRI', timezone:'Europe/Zurich'} (5-field cron; write weekdays as names, numbers count 1=Sunday) or {type:'webhook'} (runs per request to the returned loopback webhookUrl; prompt placeholders {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}; optional signature {header, encoding:'hex'|'base64', prefix, secret} for HMAC-SHA256, or generate:true instead of secret to have the backend make one the user reveals on the Automations page). Runs post into THIS thread by default as a queued message (bind_to_current_thread=true; it waits while the thread is busy or stopped); false starts a fresh thread per run. Report nextRunAt. Also: list, update (id + fields; enabled=false pauses; create also takes enabled; an existing webhook signature can only be changed by the user on the Automations page), delete (id), run_now (id). Runs happen with nobody watching, so they get no computer use unless computer_use_reads lists the screen-reading tools they may use, as capability ids computer_use.<engine>.<tool> of the engine attached now (reading tools only: nothing can click or type in a scheduled run; [] clears; only the person can grant this, so ask before adding it).",
         schema: || {
             with_environment(json!({
                 "type": "object",
@@ -150,7 +150,8 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "bind_to_current_thread": {"type": "boolean"},
                     "enabled": {"type": "boolean"},
                     "signature": {"type": ["object", "null"]},
-                    "client_request_id": {"type": "string"}
+                    "client_request_id": {"type": "string"},
+                    "computer_use_reads": {"type": "array", "items": {"type": "string"}}
                 },
                 "required": ["action"]
             }))

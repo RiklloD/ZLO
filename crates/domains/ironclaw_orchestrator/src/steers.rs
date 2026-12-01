@@ -185,7 +185,7 @@ impl Settle {
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
      COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
-     COALESCE(unattended, 0)";
+     COALESCE(unattended, 0), declared_reads";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
     let mut c = Cols::new(row);
@@ -208,6 +208,7 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         prepared: c.otext()?,
         prepared_for: c.otext()?,
         unattended: c.int()? != 0,
+        declared_reads: crate::schedule_reads::decode(c.otext()?)?,
     })
 }
 
@@ -307,6 +308,7 @@ impl Store {
             ("prepared", "TEXT"),
             ("prepared_for", "TEXT"),
             ("unattended", "INTEGER NOT NULL DEFAULT 0"),
+            ("declared_reads", "TEXT"),
         ] {
             self.add_column_once("orch_queue", name, definition).await?;
         }
