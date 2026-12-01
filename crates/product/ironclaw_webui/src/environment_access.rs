@@ -334,6 +334,9 @@ async fn get_descriptor(State(state): State<Arc<RouteState>>) -> Response {
         self_update: (state.self_update)(),
         addresses: (state.addresses)(),
         peer_links: state.peer_links,
+        // This build's peer route marks what an unattended caller starts,
+        // and an unmarked call, as unattended (`peer_routes::peer_tool`).
+        peer_unattended_mark: state.peer_links,
     })
     .into_response()
 }

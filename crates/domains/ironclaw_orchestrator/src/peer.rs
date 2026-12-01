@@ -446,7 +446,7 @@ impl Engine {
             mode_limit: self.caller_mode(&ctx.thread_id).await,
             caller_key: caller_key(&ctx.thread_id),
             origin_label,
-            unattended: self.caller_unattended(ctx),
+            unattended: Some(self.caller_unattended(ctx)),
         })
     }
 
@@ -756,7 +756,7 @@ impl Engine {
             mode_limit: self.caller_mode(&caller).await,
             caller_key: caller_key(&caller),
             origin_label,
-            unattended: self.remote_unattended(record).await,
+            unattended: Some(self.remote_unattended(record).await),
         };
         let answer = peers
             .call_tool(&record.environment_id, "t3_delegate", request)
@@ -909,7 +909,7 @@ impl Engine {
                 mode_limit,
                 caller_key: caller_key(&caller),
                 origin_label: String::new(),
-                unattended: record.unattended,
+                unattended: Some(record.unattended),
             }
         };
         if record.cancel_pending {

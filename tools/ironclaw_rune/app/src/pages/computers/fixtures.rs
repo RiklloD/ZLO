@@ -43,6 +43,7 @@ fn descriptor(id: &str, label: &str, tailnet: Option<&str>) -> EnvironmentDescri
         self_update: false,
         addresses: Vec::new(),
         peer_links: false,
+        peer_unattended_mark: false,
     }
 }
 

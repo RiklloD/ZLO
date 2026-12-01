@@ -62,12 +62,27 @@ pub struct PeerToolRequest {
     pub caller_key: String,
     /// The linking environment's display name, shown as "From <label>".
     pub origin_label: String,
-    /// The calling run was started with nobody present (a schedule, a
-    /// trigger fire, an automation, or what one of those started), so what
-    /// the call starts here runs unattended too. Absent from older peers,
-    /// which read as attended; older receivers ignore it.
-    #[serde(default)]
-    pub unattended: bool,
+    /// Whether the calling run was started with nobody present (a
+    /// schedule, a trigger fire, an automation, or what one of those
+    /// started), so what the call starts here runs unattended too. Every
+    /// current sender states it; a peer that predates the field sends
+    /// nothing, and that reads as unattended ([`Self::reads_unattended`]):
+    /// the receiver cannot tell its person from its automation, so it fails
+    /// closed. Never serialized as `null` (an older receiver reads a bare
+    /// `bool`). A sender calls a receiver only when its descriptor says it
+    /// reads the mark ([`crate::environment_access::EnvironmentDescriptor::peer_unattended_mark`])
+    /// or the call is attended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<bool>,
+}
+
+impl PeerToolRequest {
+    /// What the receiving side marks the call as: unattended unless the
+    /// sender said it was attended (an older peer that states nothing
+    /// counts as unattended).
+    pub fn reads_unattended(&self) -> bool {
+        self.unattended.unwrap_or(true)
+    }
 }
 
 /// Who is calling a peer tool, as the receiving transport established it.
@@ -80,8 +95,8 @@ pub struct PeerCaller {
     /// `min(link access, the agent's mode limit)`.
     pub access: PeerLinkAccess,
     pub caller_key: String,
-    /// The calling run on the other side was unattended
-    /// ([`PeerToolRequest::unattended`]).
+    /// The calling run on the other side was unattended, or did not say
+    /// ([`PeerToolRequest::reads_unattended`]).
     pub unattended: bool,
 }
 

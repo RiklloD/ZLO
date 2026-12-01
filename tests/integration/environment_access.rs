@@ -256,10 +256,11 @@ async fn descriptor_is_public_and_carries_no_secrets() {
         .collect();
     assert_eq!(body["addresses"], json!(["http://100.101.102.103:3774"]));
     assert_eq!(body["peer_links"], json!(true));
+    assert_eq!(body["peer_unattended_mark"], json!(true));
     assert_eq!(
         keys.len(),
-        10,
-        "only the ten contract fields are public: {keys:?}"
+        11,
+        "only the eleven contract fields are public: {keys:?}"
     );
     assert!(!body.to_string().contains(MASTER));
 

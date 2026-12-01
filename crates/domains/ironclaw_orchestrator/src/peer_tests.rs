@@ -77,7 +77,8 @@ impl PeerLinkService for Loopback {
             .lock()
             .unwrap()
             .push((tool.to_string(), request.clone()));
-        // Over the wire, as an older or newer peer would read it.
+        // Over the wire, read the way `peer_routes` reads it (an unmarked
+        // call counts as unattended).
         let wire: PeerToolRequest =
             serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
         let caller = PeerCaller {
@@ -85,7 +86,7 @@ impl PeerLinkService for Loopback {
             label: "laptop".into(),
             access: PeerLinkAccess::Full.min(wire.mode_limit),
             caller_key: wire.caller_key.clone(),
-            unattended: wire.unattended,
+            unattended: wire.reads_unattended(),
         };
         Ok(self.receiver.call_peer_tool(caller, tool, wire.input).await)
     }
@@ -136,13 +137,21 @@ async fn an_unattended_runs_delegate_runs_unattended_on_the_linked_computer() {
     };
     delegate_there(&here, &fire).await;
     let sent = link.sent.lock().unwrap().last().unwrap().1.clone();
-    assert!(sent.unattended, "the mark travels with the call");
+    assert_eq!(
+        sent.unattended,
+        Some(true),
+        "the mark travels with the call"
+    );
     let child = last_started(&there);
     assert!(runs.run_unattended(&child, None), "unattended there");
 
     // A person's run delegating the same way starts an attended child.
     delegate_there(&here, &ctx("peer-person")).await;
-    assert!(!link.sent.lock().unwrap().last().unwrap().1.unattended);
+    assert_eq!(
+        link.sent.lock().unwrap().last().unwrap().1.unattended,
+        Some(false),
+        "a person's call says so explicitly"
+    );
     let child = last_started(&there);
     assert!(!runs.run_unattended(&child, None));
 }
@@ -181,7 +190,7 @@ async fn a_retried_launch_of_an_unattended_delegate_stays_unattended() {
         .map(|(_, r)| r.clone())
         .collect();
     assert_eq!(launches.len(), 1, "launched from the tick");
-    assert!(launches[0].unattended);
+    assert_eq!(launches[0].unattended, Some(true));
     assert!(
         there
             .engine
@@ -190,10 +199,11 @@ async fn a_retried_launch_of_an_unattended_delegate_stays_unattended() {
     );
 }
 
-/// An older peer sends no mark: its calls read as attended (the field is
-/// optional both ways).
+/// An older peer sends no mark: its calls read as unattended (fail
+/// closed), and a current sender never omits it, so its attended calls are
+/// never mistaken for that.
 #[test]
-fn an_older_peers_request_reads_as_attended() {
+fn an_older_peers_request_reads_as_unattended() {
     let old = json!({
         "input": {"task": "x"},
         "mode_limit": "operate",
@@ -201,5 +211,18 @@ fn an_older_peers_request_reads_as_attended() {
         "origin_label": "old laptop",
     });
     let request: PeerToolRequest = serde_json::from_value(old).unwrap();
-    assert!(!request.unattended);
+    assert_eq!(request.unattended, None);
+    assert!(request.reads_unattended());
+
+    let attended = PeerToolRequest {
+        unattended: Some(false),
+        ..request
+    };
+    let wire = serde_json::to_value(&attended).unwrap();
+    assert_eq!(wire["unattended"], json!(false));
+    assert!(
+        !serde_json::from_value::<PeerToolRequest>(wire)
+            .unwrap()
+            .reads_unattended()
+    );
 }

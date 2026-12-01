@@ -36,6 +36,8 @@ mod oidc;
 mod operator_observability;
 mod outside_mcp;
 mod peer_client;
+#[cfg(test)]
+mod peer_link_tests;
 mod peer_routes;
 mod product_auth;
 // Self-update ("update all machines"): the operator routes over the

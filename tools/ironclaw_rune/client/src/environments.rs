@@ -610,6 +610,7 @@ mod tests {
             self_update: false,
             addresses: Vec::new(),
             peer_links: false,
+            peer_unattended_mark: false,
         }
     }
 

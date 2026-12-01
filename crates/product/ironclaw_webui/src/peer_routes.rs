@@ -159,8 +159,10 @@ async fn peer_tool(
         // The agent's own mode only ever narrows the link's access.
         access: link_access.min(request.mode_limit),
         caller_key: request.caller_key.chars().take(64).collect(),
-        // What the call starts here runs unattended when the calling run did.
-        unattended: request.unattended,
+        // What the call starts here runs unattended when the calling run
+        // did, or when the sender did not say (a peer that predates the
+        // mark): fail closed.
+        unattended: request.reads_unattended(),
     };
     Json(tools.call_peer_tool(caller, &tool, request.input).await).into_response()
 }
