@@ -207,6 +207,12 @@ pub const SCENES: &[Scene] = &[
     ("hooks", crate::pages::hooks::fixture_hooks),
     ("keys", crate::pages::keys::fixture_keys),
     ("inbox", ws::fixture_inbox),
+    ("inbox-custom-snooze", |s| {
+        ws::fixture_inbox_custom_snooze(s, false)
+    }),
+    ("inbox-custom-snooze-duration", |s| {
+        ws::fixture_inbox_custom_snooze(s, true)
+    }),
     ("inbox-long", ws::fixture_inbox_long),
     ("inbox-short", ws::fixture_inbox_short),
     ("inbox-short-large-type", |s| {

@@ -308,6 +308,21 @@ pub fn fixture_inbox(s: &mut State) {
         .drafts_fixture("Sketch the onboarding flow", Some("work"));
 }
 
+/// The inbox with T3's "Custom snooze" dialog open on the first card:
+/// date mode with its calendar out, or duration mode with an error.
+pub fn fixture_inbox_custom_snooze(s: &mut State, duration: bool) {
+    fixture_shell(s);
+    let id = super::inbox::RowId::focused(s, "t-plain");
+    super::inbox::custom_snooze::open(s, id);
+    let cs = &mut s.workspace.inbox.custom_snooze;
+    if duration {
+        cs.mode = super::inbox::custom_snooze::Mode::Duration;
+        cs.error = Some("Enter a positive duration.");
+    } else {
+        cs.calendar_open = true;
+    }
+}
+
 /// A long history: 20 inbox cards, 30 snoozed and 950 settled threads,
 /// every settled one shown (Show more pressed until the end).
 pub fn fixture_inbox_long(s: &mut State) {

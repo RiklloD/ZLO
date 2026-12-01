@@ -311,10 +311,21 @@ pub(super) fn snooze_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let Some(id) = s.workspace.inbox.snooze_menu.clone() else {
         return;
     };
+    let p = &s.palette;
+    // Dark liquid glass: a deep translucent tint over a strong blur, so the
+    // sidebar shows through as a soft smear.
+    let fill = if p.light {
+        Color::WHITE.alpha(0.62)
+    } else {
+        Color::BLACK.mix(p.bg, 0.35).alpha(0.66)
+    };
     let mut menu = rune_kit::Menu::new(snooze_key(&id))
         .open(true)
         .placement(rune_kit::Placement::BottomEnd)
-        .min_width(180.)
+        .min_width(200.)
+        .padding(5.)
+        .backdrop_blur(28.)
+        .surface_fill(fill)
         .on_close(|s: &mut State| s.workspace.inbox.snooze_menu = None);
     for (label, until) in snooze_presets() {
         let id = id.clone();
@@ -324,6 +335,14 @@ pub(super) fn snooze_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
             }),
         );
     }
+    let custom_id = id.clone();
+    menu = menu
+        .separator()
+        .item(
+            rune_kit::MenuItem::new("Custom…").on_select(move |s: &mut State| {
+                crate::workspace::inbox::custom_snooze::open(s, custom_id.clone())
+            }),
+        );
     // The trigger it returns is a stand-in; the card's button anchors it.
     let _ = menu.build(k, layer);
 }
