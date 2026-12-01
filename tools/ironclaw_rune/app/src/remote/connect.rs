@@ -735,6 +735,9 @@ pub(crate) fn adopt(s: &mut State, computer: Computer, descriptor: Option<Enviro
 /// Per-computer state the new computer must not see.
 pub(crate) fn reset_for_switch(s: &mut State) {
     s.chat = None;
+    // New stream slots on the new computer, with no outage carried over
+    // from the old one (thread ids can repeat across computers).
+    s.stream_lanes = Default::default();
     s.pages = Default::default();
     // An installer of this Mac's agents stops: its rescan would reach the
     // other computer.

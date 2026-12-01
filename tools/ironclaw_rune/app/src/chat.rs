@@ -551,6 +551,15 @@ pub fn resubscribe(s: &mut State, id: &str) {
     open_stream(s, id);
 }
 
+/// The panes' stream `connection_id`s (main, side).
+#[cfg(test)]
+pub(crate) fn lane_ids(s: &State) -> (String, String) {
+    (
+        s.stream_lanes.main.connection_id().to_string(),
+        s.stream_lanes.side.connection_id().to_string(),
+    )
+}
+
 /// Each open chat's subscription generation (main, then its side chat).
 #[cfg(test)]
 pub(crate) fn stream_gens(s: &State) -> Vec<u64> {

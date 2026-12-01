@@ -49,6 +49,9 @@ use crate::wire::{StreamErrorFrame, StreamFrame};
 pub(crate) const BACKOFF_STEPS: [u64; 6] = [1, 2, 4, 8, 16, 30];
 const STABLE_AFTER: Duration = Duration::from_secs(15);
 const ACTIVITY_TIMEOUT: Duration = Duration::from_secs(45);
+/// Once a stream has carried frames, this long without one (three missed
+/// 15 s keep_alives) is a stalled stream, even if comments still flow.
+const FRAME_SILENCE: Duration = Duration::from_secs(45);
 const CHANNEL_DEPTH: usize = 256;
 const LISTENER_PROBE: Duration = Duration::from_secs(1);
 /// How long an outage lasts, uninterrupted, before it is reported.
@@ -108,6 +111,11 @@ impl StreamLane {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The `connection_id` every subscription in this lane sends.
+    pub fn connection_id(&self) -> &str {
+        &self.inner.connection_id
     }
 
     /// Take the lane for a new subscription.
@@ -587,10 +595,12 @@ where
     let events = with_activity_timeout(body, ACTIVITY_TIMEOUT).eventsource();
     futures::pin_mut!(events);
 
-    // Since when the stream has carried frames (the gateway sends a typed
-    // keep_alive at least every 15 s, so a healthy stream always does).
-    // Comment keep-alives prove nothing: a failing stream sends them too.
+    // Since when the stream has carried frames it could read, and its last
+    // one. The gateway sends a typed keep_alive at least every 15 s on all
+    // its paths, so a healthy stream always does; comment keep-alives prove
+    // nothing (a stalled or failing stream sends them too).
     let mut proven_at: Option<Instant> = None;
+    let mut last_frame_at = connected_at;
     let mut clean_end = false;
     loop {
         let next = match proven_at {
@@ -599,17 +609,28 @@ where
                 Some(next) => next,
                 None => return Ended::Stop(None),
             },
-            // Proven: a minute of it ends the outage.
-            Some(at) if outage.running() => {
+            // Proven: frames must keep coming, and a minute of them ends
+            // the outage.
+            Some(at) => {
+                let silent_at = last_frame_at + FRAME_SILENCE;
+                let settle_at = outage.running().then_some(at + OUTAGE_GRACE);
                 tokio::select! {
                     next = events.next() => next,
-                    _ = tokio::time::sleep_until(at + OUTAGE_GRACE) => {
+                    _ = tokio::time::sleep_until(silent_at) => {
+                        tracing::debug!("event stream carried no frame in time");
+                        break;
+                    }
+                    _ = async {
+                        match settle_at {
+                            Some(t) => tokio::time::sleep_until(t).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
                         outage.clear();
                         continue;
                     }
                 }
             }
-            Some(_) => events.next().await,
         };
         let event = match next {
             Some(Ok(event)) => event,
@@ -640,25 +661,25 @@ where
             return Ended::Stop(Some(reason));
         }
 
-        // A frame: live updates flow, so the band goes. The clock keeps
-        // running until the stream has held a minute, so a stream that
-        // then fails brings the band straight back.
-        if proven_at.is_none() {
-            proven_at = Some(Instant::now());
-            outage.set_reported(false);
-            if tx
-                .send(StreamMessage::Status(StreamStatus::Live))
-                .await
-                .is_err()
-            {
-                return Ended::Stop(None);
-            }
-        }
-
         let message = match serde_json::from_str::<StreamFrame>(&event.data) {
             Ok(frame) => {
                 if !event.id.is_empty() {
                     *last_event_id = Some(event.id.clone());
+                }
+                last_frame_at = Instant::now();
+                // A frame it can read: live updates flow, so the band
+                // goes. The clock keeps running until a minute of frames,
+                // so a stream that then fails brings the band straight back.
+                if proven_at.is_none() {
+                    proven_at = Some(last_frame_at);
+                    outage.set_reported(false);
+                    if tx
+                        .send(StreamMessage::Status(StreamStatus::Live))
+                        .await
+                        .is_err()
+                    {
+                        return Ended::Stop(None);
+                    }
                 }
                 StreamMessage::Frame(Box::new(frame))
             }
@@ -673,15 +694,16 @@ where
     }
 
     let open = connected_at.elapsed();
-    if clean_end && open >= STABLE_AFTER && (proven_at.is_some() || open >= OUTAGE_GRACE) {
-        // The gateway's lifetime cap on a working stream (or on an older
-        // gateway's frame-less idle stream): resume at once.
+    if clean_end && open >= OUTAGE_GRACE {
+        // The gateway's five-minute lifetime cap (its streams are never
+        // closed sooner on purpose): resume at once.
         outage.clear();
         return Ended::Resume;
     }
-    // Anything else backs off: a stream that closed quickly (even after a
-    // frame, so a replayed frame and an instant close is never a hot loop),
-    // failed, or never showed life.
+    // Anything else backs off with the clock still running: a stream that
+    // closed early (even after frames, so a replayed frame and a quick
+    // close is never a hot loop or a reset clock), failed, went quiet, or
+    // never showed life.
     Ended::Retry {
         stable: proven_at.is_some() && open >= STABLE_AFTER,
         retry_after: None,
@@ -1196,6 +1218,66 @@ mod tests {
         let body = futures::stream::iter([Ok::<_, std::io::Error>(KEEP_ALIVE)]);
         let ended = pump(body, &mut None, &mut outage, &tx).await;
         assert!(matches!(ended, Ended::Retry { stable: false, .. }));
+    }
+
+    /// One frame and then only comment keep-alives (the projection stalled
+    /// behind a live connection): 45 s without a frame ends the stream, and
+    /// the outage clock never stopped.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_that_stops_carrying_frames_is_dead() {
+        use super::{Ended, FRAME_SILENCE, pump};
+        let start = tokio::time::Instant::now();
+        let mut outage = reported_outage(start);
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let mut chunks = vec![KEEP_ALIVE];
+        chunks.extend(std::iter::repeat_n(COMMENT, 30));
+        let ended = pump(every_10s(chunks, false), &mut None, &mut outage, &tx).await;
+        assert!(matches!(ended, Ended::Retry { .. }));
+        assert_eq!(start.elapsed(), Duration::from_secs(10) + FRAME_SILENCE);
+        assert!(outage.mark.since.is_some(), "the outage still runs");
+    }
+
+    /// A frame the client cannot read proves nothing: the band stays.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_frame_does_not_lift_the_band() {
+        use super::{Ended, pump};
+        let start = tokio::time::Instant::now();
+        let mut outage = reported_outage(start);
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let seen = record(rx, start);
+        let garbage: &'static [u8] = b"event: x\ndata: not json\n\n";
+        let ended = pump(
+            every_10s(vec![garbage; 2], true),
+            &mut None,
+            &mut outage,
+            &tx,
+        )
+        .await;
+        drop(tx);
+        assert!(matches!(ended, Ended::Retry { stable: false, .. }));
+        assert!(outage.reported());
+        assert!(!seen.await.expect("join").iter().any(|(_, m)| is_live(m)));
+    }
+
+    /// Only the gateway's five-minute cap resumes at once and ends the
+    /// outage; an earlier clean close, even after frames, backs off with
+    /// the clock still running (so a gateway that closes every 20 s cannot
+    /// keep resetting it).
+    #[tokio::test(start_paused = true)]
+    async fn an_early_clean_close_keeps_the_clock() {
+        use super::{Ended, pump};
+        let start = tokio::time::Instant::now();
+        let mut outage = reported_outage(start);
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let ended = pump(
+            every_10s(vec![KEEP_ALIVE; 2], false),
+            &mut None,
+            &mut outage,
+            &tx,
+        )
+        .await;
+        assert!(matches!(ended, Ended::Retry { stable: true, .. }));
+        assert!(outage.mark.since.is_some());
     }
 
     /// The outage lives in the lane for its thread: resubscribing the same
