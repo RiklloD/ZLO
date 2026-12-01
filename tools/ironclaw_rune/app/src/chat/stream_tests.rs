@@ -243,6 +243,15 @@ fn a_send_climbs_once_and_the_ack_moves_nothing() {
     let (list, _) = rt.presented("transcript:t1").expect("list drawn");
     let (row, _) = rt.presented(&key).expect("prompt drawn");
     eprintln!("list top {:.1}, prompt top {:.1}", list[1], row[1]);
+    // Not acked yet, it already wears its sent look: no faded "waiting"
+    // pill, so a send never feels like it is waiting on anything.
+    let (_, pill) = rt
+        .presented(&format!("pending:{first}-pill"))
+        .expect("the pill is drawn");
+    assert!(
+        pill >= 0.999,
+        "the unacked prompt is drawn faded ({pill:.2}), not in its sent style"
+    );
     assert!(
         row[1] - list[1] < 60.,
         "the sent prompt climbs to the top of the list: list {:.1}, prompt {:.1}",

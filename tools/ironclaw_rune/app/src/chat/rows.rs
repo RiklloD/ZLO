@@ -169,9 +169,9 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
         Row::User {
             key,
             text: words,
-            pending,
             attachments,
             steer,
+            ..
         } => {
             let parts = placed_parts(words);
             let placed: HashSet<usize> = parts
@@ -202,13 +202,7 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                 out = out.child(steer_marker(s, key, mark.waiting));
             }
             if !words.is_empty() {
-                out = out.child(flow::user_pill(
-                    s,
-                    key,
-                    body,
-                    *pending,
-                    super::content_width(s),
-                ));
+                out = out.child(flow::user_pill(s, key, body, super::content_width(s)));
             }
             let mut files = row().flex_wrap().justify_end().gap(4.);
             for (ix, chip) in attachments

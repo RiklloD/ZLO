@@ -1192,8 +1192,10 @@ fn output_tail(s: &State, output: &CliBody, running: bool) -> El {
 }
 
 /// The person's message: Zeron's pill, right-aligned, at most 80 % of the
-/// column, a faint wash rather than a colored bubble.
-pub fn user_pill(s: &State, key: &str, body: El, pending: bool, column: f32) -> El {
+/// column, a faint wash rather than a colored bubble. It wears this look from
+/// the moment it is sent: an unacked or queued message is never drawn faded,
+/// so a send never reads as waiting on anything.
+pub fn user_pill(s: &State, key: &str, body: El, column: f32) -> El {
     let p = &s.palette;
     // The composer's own surface and rim, so a sent message reads as the
     // card it was typed in: opaque, one step off the canvas. A light theme
@@ -1216,7 +1218,6 @@ pub fn user_pill(s: &State, key: &str, body: El, pending: bool, column: f32) -> 
             .radius(crate::design::COMPOSER_RADIUS)
             .px(16.)
             .py(10.)
-            .opacity(if pending { 0.65 } else { 1. })
             .transition(rise(6.))
             .child(body.shrink()),
     )
