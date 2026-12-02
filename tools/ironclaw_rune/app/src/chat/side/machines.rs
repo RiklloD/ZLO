@@ -121,7 +121,11 @@ fn engine_mark(s: &State, r: &InboxRow, size: f32) -> El {
         .engines
         .first()
         .map(|e| {
-            [e.provider.as_deref(), Some(e.runtime_id.as_str())]
+            [
+                e.provider.as_deref(),
+                Some(e.runtime_id.as_str()),
+                e.model.as_deref(),
+            ]
                 .into_iter()
                 .flatten()
                 .filter(|id| !id.is_empty())
