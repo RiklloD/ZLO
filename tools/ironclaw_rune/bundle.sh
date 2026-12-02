@@ -29,12 +29,16 @@
 # ~/Applications/ZLO.app (`zlo update` passes the bundle it updates, so a
 # moved app is rebuilt where it is).
 #
-# The backend is built from this repo (cargo build --release -p ironclaw
-# --bin zlo: the package keeps its IronClaw name, the binary is `zlo`)
-# unless ZLO_BACKEND=/path/to/zlo names a binary to copy (for example
+# The backend is built from this repo (cargo build --release --locked
+# -p ironclaw --bin zlo: the package keeps its IronClaw name, the binary is
+# `zlo`) unless ZLO_BACKEND=/path/to/zlo names a binary to copy (for example
 # ~/Applications/ZLO.app/Contents/MacOS/zlo-backend). It is built without the
 # web SPA (SKIP_FRONTEND_BUILD=1): the window is the Rune app, and skipping
 # the SPA keeps Node and pnpm out of the build.
+#
+# Both builds follow CARGO_TARGET_DIR when it is set (made absolute from where
+# the script was started); ZLO.app itself is always written to
+# tools/ironclaw_rune/target/, where `zlo update` looks for it.
 #
 #   sh tools/ironclaw_rune/bundle.sh              build, install, reopen if it was open
 #   sh tools/ironclaw_rune/bundle.sh --no-install build only (tools/ironclaw_rune/target/ZLO.app)
@@ -77,24 +81,45 @@ case "$dest" in
 esac
 engine_name="computer-use-engine"
 
+# The app is its own workspace; both follow CARGO_TARGET_DIR when it is set.
+# Cargo reads a relative one from each build's own folder, so it is made
+# absolute here (from where the script was started) and passed to both
+# builds explicitly.
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  mkdir -p "$CARGO_TARGET_DIR"
+  shared_target=$(cd "$CARGO_TARGET_DIR" && pwd)
+  app_target=$shared_target
+  backend_target=$shared_target
+else
+  app_target="$here/target"
+  backend_target="$repo/target"
+fi
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+
 if [ -z "$light" ]; then
   backend="${ZLO_BACKEND:-}"
   if [ -z "$backend" ]; then
-    (cd "$repo" && SKIP_FRONTEND_BUILD=1 cargo build --release -p ironclaw --bin zlo)
-    backend="$repo/target/release/zlo"
+    (cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" cargo build --release --locked -p ironclaw --bin zlo)
+    backend="$backend_target/release/zlo"
   fi
   [ -f "$backend" ] || { echo "no backend binary at $backend" >&2; exit 1; }
+  # Staged at once: the app's binary is also named zlo, and under a shared
+  # CARGO_TARGET_DIR its build would overwrite this one. (Staging also keeps
+  # a ZLO_BACKEND inside the old $app alive past the rm -rf below.)
+  cp "$backend" "$stage/zlo-backend"
 fi
+(cd "$here" && CARGO_TARGET_DIR="$app_target" cargo build --release --locked -p ironclaw_rune)
 cd "$here"
-cargo build --release -p ironclaw_rune
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "target/release/$EXE" "$app/Contents/MacOS/$EXE"
+cp "$app_target/release/$EXE" "$app/Contents/MacOS/$EXE"
 if [ -z "$light" ]; then
-  mkdir -p "$app/Contents/Helpers"
-  cp "$backend" "$app/Contents/MacOS/zlo-backend"
+  cp "$stage/zlo-backend" "$app/Contents/MacOS/zlo-backend"
 fi
 
 # Engine: only a local build is bundled; otherwise the Computer Use plugin
@@ -107,11 +132,12 @@ fi
 if [ -z "$light" ] && [ -n "${ZLO_ENGINE_PACKAGE:-}" ]; then
   [ -f "$ZLO_ENGINE_PACKAGE/zlo-engine.json" ] || {
     echo "ZLO_ENGINE_PACKAGE has no zlo-engine.json" >&2; exit 2; }
+  mkdir -p "$app/Contents/Helpers"
   cp -R "$ZLO_ENGINE_PACKAGE" "$app/Contents/Helpers/$engine_name"
 fi
 
 # Icon: every size macOS asks for, scaled from the 1024 px app icon.
-iconset=$(mktemp -d)/AppIcon.iconset
+iconset="$stage/AppIcon.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
   sips -z $size $size "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
@@ -119,7 +145,6 @@ for size in 16 32 128 256 512; do
   sips -z $double $double "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-rm -rf "$(dirname "$iconset")"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

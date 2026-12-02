@@ -19,9 +19,14 @@
 # `is_light_bundle`). Computer use is macOS-only and is not installed.
 #
 # Needs: Rust (rustup), a C toolchain and pkg-config, and the window-system
-# headers Rune links against. On Debian/Ubuntu:
-#   sudo apt install build-essential pkg-config libssl-dev libwayland-dev \
-#     libxkbcommon-dev libx11-dev libdbus-1-dev libfontconfig1-dev
+# headers Rune links against (checked up front with pkg-config: openssl,
+# wayland-client, xkbcommon, x11, dbus-1, fontconfig).
+#   Debian/Ubuntu: sudo apt install build-essential pkg-config libssl-dev \
+#     libwayland-dev libxkbcommon-dev libx11-dev libdbus-1-dev libfontconfig1-dev
+#   Fedora:        sudo dnf install gcc pkgconf-pkg-config openssl-devel \
+#     wayland-devel libxkbcommon-devel libX11-devel dbus-devel fontconfig-devel
+#   Arch:          sudo pacman -S base-devel pkgconf openssl wayland \
+#     libxkbcommon libx11 dbus fontconfig
 # Optional at run time: xdg-utils (open files and links), libnotify-bin
 # (notifications), a terminal emulator.
 set -eu
@@ -38,6 +43,46 @@ case "$(uname -s)" in
   Linux) ;;
   *) echo "install-linux.sh is for Linux; on macOS use bundle.sh" >&2; exit 2 ;;
 esac
+
+# The native libraries, checked before any build so a missing one fails in
+# seconds with the package to install, not deep inside cargo. One line each:
+# pkg-config module, Debian/Ubuntu package, Fedora package, Arch package.
+native_libs='openssl libssl-dev openssl-devel openssl
+wayland-client libwayland-dev wayland-devel wayland
+xkbcommon libxkbcommon-dev libxkbcommon-devel libxkbcommon
+x11 libx11-dev libX11-devel libx11
+dbus-1 libdbus-1-dev dbus-devel dbus
+fontconfig libfontconfig1-dev fontconfig-devel fontconfig'
+missing_mods='' apt_pkgs='' dnf_pkgs='' pacman_pkgs=''
+have_pkg_config=
+command -v pkg-config >/dev/null 2>&1 && have_pkg_config=1
+while read -r mod deb rpm arch; do
+  if [ -z "$have_pkg_config" ] || ! pkg-config --exists "$mod"; then
+    missing_mods="$missing_mods $mod"
+    apt_pkgs="$apt_pkgs $deb"
+    dnf_pkgs="$dnf_pkgs $rpm"
+    pacman_pkgs="$pacman_pkgs $arch"
+  fi
+done <<LIBS
+$native_libs
+LIBS
+if [ -z "$have_pkg_config" ] || [ -n "$missing_mods" ]; then
+  {
+    if [ -z "$have_pkg_config" ]; then
+      echo "pkg-config is not installed, so the native libraries cannot be found."
+      apt_pkgs=" pkg-config$apt_pkgs"
+      dnf_pkgs=" pkgconf-pkg-config$dnf_pkgs"
+      pacman_pkgs=" pkgconf$pacman_pkgs"
+    else
+      echo "Missing native libraries (pkg-config modules):$missing_mods"
+    fi
+    echo "Install them, then run this script again:"
+    echo "  Debian/Ubuntu: sudo apt install$apt_pkgs"
+    echo "  Fedora:        sudo dnf install$dnf_pkgs"
+    echo "  Arch:          sudo pacman -S$pacman_pkgs"
+  } >&2
+  exit 1
+fi
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
