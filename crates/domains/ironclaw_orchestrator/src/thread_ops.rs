@@ -743,7 +743,8 @@ impl Engine {
         // A child knows its parent from the store, not from whichever chat
         // the app happened to open first.
         let delegated_from = match self.store.task_for_child(thread).await? {
-            Some(task) => Some(self.task_view(&task, None).await?),
+            // Read by the child: its result wakes the parent, not this thread.
+            Some(task) => Some(self.task_view(&task, None, None).await?),
             None => None,
         };
         Ok(json!({

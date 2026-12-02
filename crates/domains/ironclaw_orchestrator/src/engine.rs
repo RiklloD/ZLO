@@ -90,7 +90,7 @@ pub struct Engine {
     /// the cancel a turn start makes, without the turn start waiting on
     /// `dispatch`.
     pub(crate) goal_check_gate: Mutex<()>,
-    waiters: StdMutex<HashMap<TaskId, Arc<Notify>>>,
+    waiters: StdMutex<HashMap<TaskId, TaskWaiter>>,
     pub(crate) enforced: StdMutex<HashMap<TaskId, Millis>>,
     /// Threads whose automatic wake failed lately (t3code's back-off).
     pub(crate) wake_backoff: crate::wake_backoff::WakeBackoff,
@@ -926,15 +926,11 @@ impl Engine {
         usage: Option<TurnUsage>,
         settle_key: Option<String>,
     ) -> Result<bool> {
-        let waited = self
-            .waiters
-            .lock()
-            .map_err(lock_poisoned)?
-            .contains_key(&task.id);
-        // A waited task is answered inline; its card would be a duplicate.
-        let delivery = if waited {
-            Delivery::Read
-        } else if matches!(task.delivery, Delivery::None | Delivery::Pending) {
+        // Always due for delivery: a `mode=wait` caller that takes the
+        // result inline acknowledges it (`ack`), and the tick holds the card
+        // back while it waits (`deliver_results`). A waiter that leaves
+        // without it (timeout, error, dropped call) leaves the card due.
+        let delivery = if matches!(task.delivery, Delivery::None | Delivery::Pending) {
             Delivery::Pending
         } else {
             task.delivery
@@ -1000,8 +996,8 @@ impl Engine {
         if let Ok(mut map) = self.enforced.lock() {
             map.remove(&task.id);
         }
-        if let Some(notify) = self.waiters.lock().map_err(lock_poisoned)?.get(&task.id) {
-            notify.notify_waiters();
+        if let Some(w) = self.waiters.lock().map_err(lock_poisoned)?.get(&task.id) {
+            w.notify.notify_waiters();
         }
         Ok(true)
     }
@@ -1018,18 +1014,28 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn register_waiter(&self, id: &TaskId) -> Result<Arc<Notify>> {
+    /// Register a `mode=wait` caller on `id`; it stays registered until the
+    /// returned guard drops, however the call ends.
+    pub(crate) fn register_waiter(&self, id: &TaskId) -> Result<(WaiterGuard<'_>, Arc<Notify>)> {
         let mut map = self.waiters.lock().map_err(lock_poisoned)?;
-        Ok(Arc::clone(
-            map.entry(id.clone())
-                .or_insert_with(|| Arc::new(Notify::new())),
+        let waiter = map.entry(id.clone()).or_insert_with(|| TaskWaiter {
+            notify: Arc::new(Notify::new()),
+            count: 0,
+        });
+        waiter.count += 1;
+        let notify = Arc::clone(&waiter.notify);
+        Ok((
+            WaiterGuard {
+                engine: self,
+                id: id.clone(),
+            },
+            notify,
         ))
     }
 
-    pub(crate) fn drop_waiter(&self, id: &TaskId) {
-        if let Ok(mut map) = self.waiters.lock() {
-            map.remove(id);
-        }
+    /// A `mode=wait` caller is waiting on `id` right now.
+    pub(crate) fn has_waiter(&self, id: &TaskId) -> bool {
+        self.waiters.lock().is_ok_and(|map| map.contains_key(id))
     }
 
     pub(crate) async fn final_text(&self, thread: &ThreadRecord, outcome: &TurnOutcome) -> String {
@@ -1393,6 +1399,31 @@ fn log_step(step: &str, result: Result<()>) {
 
 pub(crate) fn clip_title(raw: &str) -> String {
     clip(raw.lines().next().unwrap_or("").trim(), 80)
+}
+
+/// The `t3_delegate mode=wait` calls waiting on one task.
+struct TaskWaiter {
+    notify: Arc<Notify>,
+    count: usize,
+}
+
+/// One registered waiter; dropping it unregisters (`Engine::register_waiter`).
+pub(crate) struct WaiterGuard<'a> {
+    engine: &'a Engine,
+    id: TaskId,
+}
+
+impl Drop for WaiterGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut map) = self.engine.waiters.lock()
+            && let Some(w) = map.get_mut(&self.id)
+        {
+            w.count = w.count.saturating_sub(1);
+            if w.count == 0 {
+                map.remove(&self.id);
+            }
+        }
+    }
 }
 
 pub(crate) fn json_ok(mut value: Value) -> Value {

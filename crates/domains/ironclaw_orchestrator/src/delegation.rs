@@ -348,9 +348,9 @@ impl Engine {
         };
         let context = context.map(|c| format!("{c}\n\n")).unwrap_or_default();
         let delegate_more = if task.depth < max_depth {
-            "You may delegate further with t3_delegate if it genuinely helps; never with a built-in subagent tool.\n"
+            "Do the work yourself. Start no subagents unless your task says to, and then only with t3_delegate.\n"
         } else {
-            ""
+            "Do the work yourself: you cannot start subagents.\n"
         };
         format!(
             "You are a delegated child agent (T3 orchestrator task {id}, role: {role}) working for a parent agent \
@@ -797,14 +797,17 @@ impl Engine {
         timeout_s: f64,
     ) -> Result<Value> {
         if !wait {
-            return self.task_view(&task, None).await;
+            return self.task_view(&task, None, Some(&task.parent_thread)).await;
         }
         if task.status.is_terminal() {
-            self.ack(&task.id).await?;
-            let current = self.require_task(&task.id).await?;
-            return self.task_view(&current, Some(false)).await;
+            let view = self
+                .task_view(&task, Some(false), Some(&task.parent_thread))
+                .await?;
+            return self.answered(&task, view).await;
         }
-        let notify = self.register_waiter(&task.id)?;
+        // Held to the end: the tick keeps the result card back while this
+        // call can still answer inline (`deliver_results`).
+        let (_registration, notify) = self.register_waiter(&task.id)?;
         let notified = notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -812,28 +815,40 @@ impl Engine {
         let done = if self.require_task(&task.id).await?.status.is_terminal() {
             true
         } else {
-            tokio::time::timeout(Duration::from_secs_f64(timeout_s), notified)
+            tokio::time::timeout(Duration::from_secs_f64(timeout_s), notified.as_mut())
                 .await
                 .is_ok()
         };
-        self.drop_waiter(&task.id);
-        let mut current = self.require_task(&task.id).await?;
-        if current.status.is_terminal() {
-            self.ack(&task.id).await?;
-            current = self.require_task(&task.id).await?;
-        }
-        self.task_view(&current, Some(!done)).await
-    }
-
-    /// Reading a terminal result acknowledges its automatic delivery.
-    pub(crate) async fn ack(&self, id: &TaskId) -> Result<()> {
-        self.store
-            .set_delivery(id, Delivery::Pending, Delivery::Read, now_ms())
+        let current = self.require_task(&task.id).await?;
+        let view = self
+            .task_view(&current, Some(!done), Some(&current.parent_thread))
             .await?;
-        Ok(())
+        self.answered(&current, view).await
     }
 
-    pub async fn task_view(&self, t: &TaskRecord, wait_timed_out: Option<bool>) -> Result<Value> {
+    /// The parent's answer `view` carries `task`'s finished result: only
+    /// now, with the answer built, does it stand in for the result card
+    /// (Pending → Read). Anything that fails first leaves the card due.
+    async fn answered(&self, task: &TaskRecord, mut view: Value) -> Result<Value> {
+        if task.status.is_terminal()
+            && self
+                .store
+                .set_delivery(&task.id, Delivery::Pending, Delivery::Read, now_ms())
+                .await?
+        {
+            view["delivery"] = json!(Delivery::Read.as_str());
+        }
+        Ok(view)
+    }
+
+    /// `viewer` is the thread reading the view: only the result's recipient
+    /// gets `next` ([`Self::next_step`]).
+    pub async fn task_view(
+        &self,
+        t: &TaskRecord,
+        wait_timed_out: Option<bool>,
+        viewer: Option<&ThreadId>,
+    ) -> Result<Value> {
         let end = t.finished_at.unwrap_or_else(now_ms);
         let duration = t.started_at.map_or(0.0, |s| (end - s) as f64 / 1000.0);
         let pending_children = match &t.child_thread {
@@ -871,6 +886,9 @@ impl Engine {
         if let Some(timed_out) = wait_timed_out {
             view["waitTimedOut"] = json!(timed_out);
         }
+        if let Some(next) = self.next_step(t, viewer).await? {
+            view["next"] = json!(next);
+        }
         if let Some(child) = &t.child_thread
             && let Some(b) = self.store.worktree(child).await?
         {
@@ -880,6 +898,34 @@ impl Engine {
             });
         }
         Ok(view)
+    }
+
+    /// What the reader of a task view should do now, said at the moment the
+    /// model decides (t3code's `next`): the prompt alone is too far back.
+    /// Only the thread the result is delivered to is told to end its turn;
+    /// a finished task needs no step.
+    async fn next_step(
+        &self,
+        t: &TaskRecord,
+        viewer: Option<&ThreadId>,
+    ) -> Result<Option<&'static str>> {
+        let recipient = viewer == Some(&t.parent_thread) && t.delivery != Delivery::Skipped;
+        if t.status.is_terminal() || !recipient {
+            return Ok(None);
+        }
+        if t.cancel_requested {
+            return Ok(Some(PENDING_CANCEL_NEXT));
+        }
+        if t.status == TaskStatus::Waiting {
+            return Ok(Some(
+                if self.store.settings().await?.resume_on_usage_limit {
+                    PARKED_TASK_NEXT
+                } else {
+                    STUCK_TASK_NEXT
+                },
+            ));
+        }
+        Ok(Some(RUNNING_TASK_NEXT))
     }
 
     /// What a running child is doing right now, read from its transcript:
@@ -945,17 +991,19 @@ impl Engine {
 
     pub async fn task_status(&self, ctx: &CallContext, id: &TaskId) -> Result<Value> {
         let task = self.visible_task(id, &ctx.thread_id).await?;
-        if task.status.is_terminal() {
-            self.ack(id).await?;
+        let view = self.task_view(&task, None, Some(&ctx.thread_id)).await?;
+        // Only the parent's read stands in for its result card: an ancestor
+        // looking in must not take the result from the child it belongs to.
+        if task.parent_thread == ctx.thread_id {
+            return self.answered(&task, view).await;
         }
-        let current = self.require_task(id).await?;
-        self.task_view(&current, None).await
+        Ok(view)
     }
 
     pub async fn task_list(&self, thread: &ThreadId) -> Result<Value> {
         let mut views = Vec::new();
         for t in self.store.tasks_for_parent(thread, false).await? {
-            views.push(self.task_view(&t, None).await?);
+            views.push(self.task_view(&t, None, Some(thread)).await?);
         }
         Ok(json!({"threadId": thread.as_str(), "tasks": views}))
     }
@@ -980,7 +1028,9 @@ impl Engine {
             self.stop_descendants(child).await?;
         }
         let current = self.require_task(id).await?;
-        self.task_view(&current, None).await.map(json_ok)
+        self.task_view(&current, None, Some(&ctx.thread_id))
+            .await
+            .map(json_ok)
     }
 
     /// An unattended caller's `t3_task cancel` never cuts a person's turn
@@ -1180,6 +1230,28 @@ pub(crate) fn brief_paths(text: &str) -> Vec<std::path::PathBuf> {
 
 /// How much of a child's newest words its progress carries.
 const LATEST_OUTPUT_CHARS: usize = 400;
+
+/// `next` on a task that is still running.
+const RUNNING_TASK_NEXT: &str = "Completion wakes this thread with the result. \
+Do not wait on it or poll it (no t3_task status, sleep or watcher). Continue \
+other work, and end your turn when none is left.";
+
+/// `next` on a task asked to stop that has not stopped yet.
+const PENDING_CANCEL_NEXT: &str = "Cancel requested, not confirmed: the child \
+may still be working (another machine can refuse). Its end wakes this thread. \
+Start nothing that edits the same files until then; end your turn when no \
+other work is left.";
+
+/// `next` on a task parked on a usage limit that resumes by itself.
+const PARKED_TASK_NEXT: &str = "The child is parked on a usage limit and \
+resumes by itself after limitResetAt; its result then wakes this thread. Do \
+not poll. Tell the person about the delay if it matters, continue other \
+work, and end your turn when none is left.";
+
+/// `next` on a task parked on a usage limit with automatic resume off.
+const STUCK_TASK_NEXT: &str = "The child is parked on a usage limit and will \
+not resume by itself (automatic resume is off). Tell the person, or cancel \
+it with t3_task and delegate to another provider.";
 
 impl crate::store::Store {
     /// A task's launching run (`parent_run_id`), added to older databases.

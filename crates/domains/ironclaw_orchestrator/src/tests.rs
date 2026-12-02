@@ -543,6 +543,13 @@ async fn delegation_limits_and_result_delivery() {
         first["taskId"], again["taskId"],
         "client_request_id is idempotent"
     );
+    // A running task tells the parent what to do now (t3code's `next`):
+    // its completion wakes the thread, so end the turn instead of polling.
+    let next = first["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("wakes this thread") && next.contains("end your turn"),
+        "a running task carries its next step: {first}"
+    );
     let err = h
         .engine
         .delegate(
@@ -585,6 +592,19 @@ async fn delegation_limits_and_result_delivery() {
     let card = h.rt.starts_on(&tid("p"));
     assert_eq!(card.len(), 1);
     assert!(card[0].contains("done!"));
+    let finished = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "status", "task_id": first["taskId"]}),
+        )
+        .await;
+    assert_eq!(finished["workState"], "result_available");
+    assert!(
+        finished.get("next").is_none(),
+        "a finished task has no next step: {finished}"
+    );
 }
 
 /// The two kinds of delegation: a subagent on this task gets the parent's
@@ -700,6 +720,259 @@ async fn a_reply_after_cancel_or_a_follow_up_still_reaches_the_parent() {
     h.engine.tick().await;
     let cards = h.rt.starts_on(&tid("p"));
     assert!(cards.last().is_some_and(|c| c.contains("second pass")));
+}
+
+/// `next` promises a wake only to the thread the result goes to: not to
+/// the child reading its own task, not to a grandparent, and not on a peer
+/// task whose result is read over the link.
+#[tokio::test]
+async fn only_the_result_recipient_is_told_to_end_its_turn() {
+    let h = harness().await;
+    let (child_task, child) = delegate_from(&h, "p", "outer").await;
+    let (grand_task, grand) = delegate_from(&h, child.as_str(), "inner").await;
+    let status = |id: &TaskId| json!({"action": "status", "task_id": id.as_str()});
+
+    let own = h
+        .engine
+        .call_tool("t3_task", &ctx(child.as_str()), &status(&grand_task))
+        .await;
+    assert!(own["next"].is_string(), "the parent is told: {own}");
+    let above = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&grand_task))
+        .await;
+    assert_eq!(above["status"], "running", "{above}");
+    assert!(
+        above.get("next").is_none(),
+        "a grandparent gets no wake: {above}"
+    );
+    finish(
+        &h.engine,
+        &grand,
+        TurnOutcome::completed(Some("inner done".into())),
+    )
+    .await;
+    let seen = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&grand_task))
+        .await;
+    assert_eq!(seen["summary"], "inner done", "{seen}");
+    assert_eq!(
+        delivery_of(&h, &grand_task).await,
+        Delivery::Pending,
+        "a grandparent's look leaves the result due to its own parent"
+    );
+
+    let lineage = h
+        .engine
+        .call_tool(
+            "t3_thread",
+            &ctx(child.as_str()),
+            &json!({"action": "lineage"}),
+        )
+        .await;
+    let from = &lineage["delegatedFrom"];
+    assert_eq!(from["taskId"], child_task.as_str(), "{lineage}");
+    assert!(
+        from.get("next").is_none(),
+        "the child's own task wakes the parent, not it: {lineage}"
+    );
+
+    h.engine
+        .store()
+        .set_delivery(&child_task, Delivery::None, Delivery::Skipped, now_ms())
+        .await
+        .unwrap();
+    let skipped = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&child_task))
+        .await;
+    assert!(
+        skipped.get("next").is_none(),
+        "no delivery, no wake: {skipped}"
+    );
+}
+
+/// `mode=wait` and the result card never both deliver a result and never
+/// both miss it: an inline answer takes the card back, a wait that times
+/// out or whose call is dropped leaves the card due.
+#[tokio::test]
+async fn a_wait_answers_inline_or_leaves_the_result_card_due() {
+    let h = harness().await;
+    let record = |id: TaskId| {
+        let store = h.engine.store();
+        async move { store.task(&id).await.unwrap().unwrap() }
+    };
+
+    // Answered inline: no card.
+    let (id, child) = delegate_from(&h, "p", "quick").await;
+    let wait = h.engine.maybe_wait(record(id.clone()).await, true, 30.0);
+    let finisher = async {
+        while !h.engine.has_waiter(&id) {
+            tokio::task::yield_now().await;
+        }
+        finish(
+            &h.engine,
+            &child,
+            TurnOutcome::completed(Some("inline".into())),
+        )
+        .await;
+    };
+    let (view, ()) = tokio::join!(wait, finisher);
+    let view = view.unwrap();
+    assert_eq!(view["summary"], "inline", "{view}");
+    h.engine.tick().await;
+    assert!(
+        h.rt.starts_on(&tid("p")).is_empty(),
+        "no card after an inline answer"
+    );
+
+    // Timed out first: the result comes as a card.
+    let (id, child) = delegate_from(&h, "p", "slow").await;
+    let view = h
+        .engine
+        .maybe_wait(record(id.clone()).await, true, 0.02)
+        .await
+        .unwrap();
+    assert_eq!(view["waitTimedOut"], true, "{view}");
+    assert!(view["next"].is_string(), "{view}");
+    assert!(!h.engine.has_waiter(&id), "a timed-out wait unregisters");
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("late".into())),
+    )
+    .await;
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("late")),
+        "{cards:?}"
+    );
+    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
+
+    // While a wait is registered the tick holds the card back for it.
+    let (id, child) = delegate_from(&h, "p", "held").await;
+    let registration = h.engine.register_waiter(&id).unwrap();
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("held".into())),
+    )
+    .await;
+    let before = h.rt.starts_on(&tid("p")).len();
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&tid("p")).len(),
+        before,
+        "held for the waiter"
+    );
+    drop(registration);
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("held")),
+        "{cards:?}"
+    );
+    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
+
+    // The tool call itself dropped mid-wait: the card still comes.
+    let (id, child) = delegate_from(&h, "p", "dropped").await;
+    let wait = h.engine.maybe_wait(record(id.clone()).await, true, 30.0);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), wait)
+            .await
+            .is_err(),
+        "the call is cut off while waiting"
+    );
+    assert!(!h.engine.has_waiter(&id), "a dropped wait unregisters");
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("orphan".into())),
+    )
+    .await;
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("orphan")),
+        "{cards:?}"
+    );
+}
+
+/// A reply that cannot be built leaves the result due: the read is only
+/// acknowledged once the answer carrying it exists.
+#[tokio::test]
+async fn a_failed_answer_leaves_the_result_due() {
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "p", "done soon").await;
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("kept".into())),
+    )
+    .await;
+    // A worktree row that cannot be read makes the view fail.
+    h.engine
+        .store()
+        .exec(
+            "INSERT INTO orch_worktrees (thread_id, path, branch, base_commit, repo_root, \
+             source_dir, state, created_at, updated_at) VALUES (?1, '/x', '', '', '/x', '/x', 'bogus', 0, 0)",
+            vec![child.as_str().into()],
+        )
+        .await
+        .unwrap();
+    let record = h.engine.store().task(&id).await.unwrap().unwrap();
+    assert!(h.engine.maybe_wait(record, true, 1.0).await.is_err());
+    assert_eq!(
+        delivery_of(&h, &id).await,
+        Delivery::Pending,
+        "a failed wait"
+    );
+    let status = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "status", "task_id": id.as_str()}),
+        )
+        .await;
+    assert_eq!(status["ok"], false, "{status}");
+    assert_eq!(
+        delivery_of(&h, &id).await,
+        Delivery::Pending,
+        "a failed status read"
+    );
+}
+
+/// A cancel that is not confirmed yet says so instead of reading as done.
+#[tokio::test]
+async fn a_pending_cancel_says_the_child_may_still_be_working() {
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "p", "edit files").await;
+    h.engine
+        .store()
+        .set_turn_running(&child, Some("cr"), now_ms())
+        .await
+        .unwrap();
+    let cancelled = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "cancel", "task_id": id.as_str()}),
+        )
+        .await;
+    if cancelled["status"] == "cancelled" {
+        assert!(cancelled.get("next").is_none(), "{cancelled}");
+        return;
+    }
+    assert_eq!(cancelled["cancelRequested"], true, "{cancelled}");
+    let next = cancelled["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("not confirmed") && next.contains("still be working"),
+        "a pending cancel is not a stop: {cancelled}"
+    );
 }
 
 pub(crate) async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, ThreadId) {
@@ -1033,6 +1306,29 @@ async fn usage_limit_parks_task_and_resumes_after_reset() {
     finish(&h.engine, &child, limited).await;
     let id = task["taskId"].as_str().unwrap();
     assert_eq!(task_status(&h.engine, id).await, TaskStatus::Waiting);
+    let status = json!({"action": "status", "task_id": id});
+    let parked = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = parked["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("usage limit") && next.contains("resumes by itself"),
+        "a parked task says it resumes on its own: {parked}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": false}))
+        .await
+        .unwrap();
+    let stuck = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = stuck["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("will not resume by itself") && !next.contains("wakes this thread"),
+        "with resume off nothing will wake the parent: {stuck}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": true}))
+        .await
+        .unwrap();
     h.engine.tick().await;
     assert_eq!(
         h.rt.starts_on(&child).len(),

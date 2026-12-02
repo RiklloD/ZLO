@@ -246,8 +246,9 @@ impl Engine {
     pub(crate) async fn deliver_results(&self) -> Result<()> {
         let mut by_parent: Vec<(ThreadId, Vec<TaskRecord>)> = Vec::new();
         for task in self.store.pending_deliveries().await? {
-            // Delivered already, its acknowledgement still being written.
-            if self.acks.holds_task(&task.id) {
+            // Delivered already, its acknowledgement still being written; or
+            // a `mode=wait` call may still take it inline.
+            if self.acks.holds_task(&task.id) || self.has_waiter(&task.id) {
                 continue;
             }
             match by_parent.iter_mut().find(|(p, _)| *p == task.parent_thread) {
