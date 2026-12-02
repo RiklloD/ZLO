@@ -100,6 +100,9 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(over) = crate::design::look::wallpaper_layer(s, "window") {
         root = root.child(over);
     }
+    if let Some(paper) = crate::design::look::paper_layer(s) {
+        root = root.child(paper);
+    }
     command::view(s, &k, &mut layer);
     if s.workspace.quick_fixture {
         layer.push(

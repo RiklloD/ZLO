@@ -15,12 +15,14 @@ pub mod look;
 pub mod motion;
 pub mod paint;
 pub mod panels;
+pub mod paper;
 pub mod prefs;
 pub mod styles;
 pub mod themes;
 pub mod wallpaper;
 
 use rune::Color;
+use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{Kit, PaletteSeed};
 
 // Layout numbers. Colors are paint; these drive layout and never depend on it.
@@ -68,6 +70,8 @@ pub const FAMILIES: (&str, &str) = (FONT_SANS, FONT_MONO);
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub light: bool,
+    /// A theme for a dark room (`ThemeSeed::night`).
+    pub night: bool,
     /// Main content panel, the deepest plane.
     pub bg: Color,
     /// Shell and sidebar, one step up from `bg`.
@@ -104,6 +108,7 @@ impl Palette {
         let line = if light { Color::BLACK } else { Color::WHITE };
         Self {
             light,
+            night: t.night(),
             bg: rgb(t.bg),
             surface: rgb(t.shell),
             surface_raised: rgb(t.raised),
@@ -196,6 +201,15 @@ pub fn kit(p: &Palette) -> Kit {
     if contrast(p.text, p.accent) < 3. {
         c.knob_on = p.on_accent();
     }
+    // A night theme's layers (code blocks, wells) are its own warm card
+    // steps; rune-kit would tint them with the text's chroma and lift the
+    // darkest to its floor.
+    if p.night {
+        c.layer_01 = p.surface_card;
+        c.layer_02 = p.surface_raised;
+        c.layer_03 = lift(p.surface_raised, 0.03);
+        c.layer_04 = lift(p.surface_raised, 0.06);
+    }
     k.radius.sm = CONTROL_RADIUS;
     // rune-kit's components (buttons, inputs, menus, selects) follow
     // Appearance → UI font size with the app's own text; code stays put.
@@ -216,6 +230,41 @@ pub fn kit(p: &Palette) -> Kit {
         *style = styles::scaled(*style);
     }
     k
+}
+
+/// Syntax colours for a night theme: rune-kit's token kinds kept apart by
+/// hue, but every hue warm (clay, apricot, amber, khaki, sage) at one soft
+/// lightness and low chroma, so code reads like the prose around it. `None`
+/// for other themes, which keep rune-kit's own.
+pub fn syntax_colors(p: &Palette) -> Option<Vec<(Syntax, Color)>> {
+    if !p.night {
+        return None;
+    }
+    let l = p.text.to_oklab()[0] - 0.07;
+    let paint = |h: f32| rune::oklch(l, 0.065, h);
+    Some(vec![
+        (Syntax::Keyword, paint(32.)),
+        (Syntax::String, paint(118.)),
+        (Syntax::Number, paint(72.)),
+        (Syntax::Type, paint(95.)),
+        (Syntax::Function, paint(55.)),
+        (Syntax::Property, paint(42.)),
+        (Syntax::Heading, paint(32.)),
+        (Syntax::Link, paint(72.)),
+        (Syntax::Regex, paint(105.)),
+        (Syntax::Attribute, paint(62.)),
+        (Syntax::Inserted, p.success),
+        (Syntax::Deleted, p.danger),
+    ])
+}
+
+/// rune-kit's syntax theme with the palette's night colours over it.
+pub fn syntax_theme(p: &Palette, k: &Kit) -> SyntaxTheme {
+    let mut theme = SyntaxTheme::from_kit(k);
+    for (kind, c) in syntax_colors(p).into_iter().flatten() {
+        theme = theme.with(kind, c);
+    }
+    theme
 }
 
 /// `0xRRGGBB` as a Rune colour.

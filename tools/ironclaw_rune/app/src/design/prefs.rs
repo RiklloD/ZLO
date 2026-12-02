@@ -75,6 +75,9 @@ pub struct Prefs {
     /// A folder moves on to its next picture every this many minutes;
     /// 0 waits for a new chat.
     pub wallpaper_interval: u32,
+    /// The paper texture over the window (`design::paper`): "auto" on
+    /// night themes, "on" or "off".
+    pub paper: String,
     /// macOS blurs the desktop through the sidebar and panels.
     pub translucent: bool,
     pub status_bar_hidden: bool,
@@ -152,6 +155,7 @@ impl Default for Prefs {
             wallpaper_opacity: 0.2,
             wallpaper_fit: "cover".into(),
             wallpaper_interval: 0,
+            paper: "auto".into(),
             translucent: false,
             status_bar_hidden: false,
             recent_models: Vec::new(),
