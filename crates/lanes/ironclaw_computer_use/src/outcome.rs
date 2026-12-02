@@ -41,6 +41,9 @@ pub enum RefusalCode {
     EngineChanged,
     /// The engine was switched while this action ran (`engine_changed`).
     EngineChangedInFlight,
+    /// The caller repeated the exact same acting tool and arguments right
+    /// after an unverified or timed-out outcome without reading state first.
+    UnverifiedRetry,
 }
 
 impl RefusalCode {
@@ -56,6 +59,7 @@ impl RefusalCode {
             Self::Busy => "busy",
             Self::NotInstalled => "not_installed",
             Self::EngineChanged | Self::EngineChangedInFlight => "engine_changed",
+            Self::UnverifiedRetry => "unverified_retry",
         }
     }
 
@@ -98,6 +102,9 @@ impl RefusalCode {
             Self::EngineChangedInFlight => {
                 "The computer-use engine was switched while this action ran: whether it took effect is unknown. Read the app's state again with the computer_use tools you are offered now before doing anything else."
             }
+            Self::UnverifiedRetry => {
+                "The previous call to this tool with the exact same arguments had an unverified outcome. Read the window state first (e.g. get_window_state, get_app_state or verify_state) to check whether it already took effect before retrying, so you do not click, type, or send twice."
+            }
         };
         fixed.to_string()
     }
@@ -110,7 +117,8 @@ impl RefusalCode {
             | Self::HumanHasControl
             | Self::ReadOnly
             | Self::Busy
-            | Self::EngineChanged => "refused",
+            | Self::EngineChanged
+            | Self::UnverifiedRetry => "refused",
             Self::Unavailable | Self::UnknownTool | Self::NotInstalled => "failed",
         }
     }

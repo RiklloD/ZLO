@@ -497,3 +497,238 @@ async fn a_generic_engine_folds_nested_rows_and_reports_its_cursor_after_acting(
     pointer_at((30.0, 40.0), "double_click", 2);
     cu.shutdown().await;
 }
+
+/// Fake generic engine that emits structured `effect` verdicts (`confirmed`,
+/// `unverifiable`, `suspected_noop`) and echoes `get_window_state` args so
+/// effect guidance, the unverified-retry guard, trace logging and
+/// `include_screenshot` suppression are exercised through `ComputerUse::call`.
+fn effect_engine(root: &std::path::Path, log: &std::path::Path) -> Engine {
+    let dir = root.join("effect-engine");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("server.sh");
+    let body = format!(
+        r#"#!/bin/sh
+LOG={log:?}
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-03-26","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"effect-test","version":"1"}}}}}}\n' "$id"
+      ;;
+    *'"method":"notifications/'*) ;;
+    *'"method":"tools/call"'*)
+      printf '%s\n' "$line" >> "$LOG"
+      case "$line" in
+        *'"name":"get_window_state"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"state ok"}}]}}}}\n' "$id"
+          ;;
+        *'"name":"scroll"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"Scrolled"}}],"structuredContent":{{"effect":"unverifiable","route":"synthetic_events","delivery":{{"mode":"background"}}}}}}}}\n' "$id"
+          ;;
+        *'"element_token":"s1:noop"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"Sent click"}}],"structuredContent":{{"effect":"suspected_noop","route":"accessibility","delivery":{{"mode":"background"}},"escalation":{{"target":"pixel","reason":"suspected_noop"}},"next_call":{{"tool":"click","arguments":{{"x":120,"y":80}}}}}}}}}}\n' "$id"
+          ;;
+        *'"element_token":"s1:unver"'*)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"Sent, effect not verified"}}],"structuredContent":{{"effect":"unverifiable","route":"accessibility","delivery":{{"mode":"background"}},"escalation":{{"target":"pixel","reason":"effect_unconfirmed"}}}}}}}}\n' "$id"
+          ;;
+        *)
+          printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":[{{"type":"text","text":"Clicked"}}],"structuredContent":{{"effect":"confirmed","route":"accessibility","delivery":{{"mode":"background"}}}}}}}}\n' "$id"
+          ;;
+      esac
+      ;;
+  esac
+done
+"#,
+        log = log.display()
+    );
+    std::fs::write(&script, body).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let catalog = serde_json::json!({
+        "tools": [
+            {
+                "name": "get_window_state",
+                "description": "Read window state",
+                "annotations": { "readOnlyHint": true },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "include_screenshot": { "type": "boolean" }
+                    }
+                }
+            },
+            {
+                "name": "click",
+                "description": "Click a target",
+                "annotations": { "readOnlyHint": false },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "element_token": { "type": "string" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" }
+                    }
+                }
+            },
+            {
+                "name": "scroll",
+                "description": "Scroll a window",
+                "annotations": { "readOnlyHint": false },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "direction": { "type": "string" }
+                    }
+                }
+            }
+        ]
+    });
+    std::fs::write(dir.join("catalog.json"), catalog.to_string()).unwrap();
+    std::fs::write(dir.join("guidance.md"), "Effect test guide.").unwrap();
+    let manifest = serde_json::json!({
+        "schema": "zlo.computer_use_engine.v1",
+        "engine": "cua-driver",
+        "name": "Effect Test",
+        "version": "1.0.0",
+        "platform": EnginePlatform::current().unwrap(),
+        "launch": { "executable": "server.sh", "args": [], "env": {} },
+        "catalog": "catalog.json",
+        "guidance": "guidance.md",
+        "pointer": "Use computer_use.",
+        "result_dialect": "generic"
+    });
+    std::fs::write(dir.join("zlo-engine.json"), manifest.to_string()).unwrap();
+    Engine::load(&dir, None, EnginePlatform::current().unwrap()).unwrap()
+}
+
+/// Structured verdicts append concrete next-step guidance for non-confirmed
+/// calls, stay quiet for confirmed ones, log `effect` in the trace, arm the
+/// unverified-retry guard against blind retries without an intervening read,
+/// exempt repeatable navigation (`scroll`), and suppress screenshots for
+/// non-vision reads on generic engines.
+#[tokio::test]
+async fn structured_effect_guidance_unverified_retry_guard_and_non_vision_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("effect.log");
+    let trace = dir.path().join("trace.jsonl");
+    let config = ComputerUseConfig {
+        call_timeout: Duration::from_secs(5),
+        live_preview: false,
+        trace_path: Some(trace.clone()),
+        zlo_home: Some(dir.path().to_path_buf()),
+        ..ComputerUseConfig::default()
+    };
+    let cu = ComputerUse::from_engine(config, effect_engine(dir.path(), &log));
+    let alice = key("alice");
+
+    // Non-vision read on a generic engine gets `include_screenshot: false`.
+    assert!(completed(
+        &cu.call(&alice, "get_window_state", json!({}), 4096).await
+    ));
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains(r#""include_screenshot":false"#),
+        "generic engine read should default include_screenshot:false for non-vision models: {logged}"
+    );
+
+    // 1. Confirmed click stays clean (no guidance suffix) and can be repeated.
+    let confirmed_args = json!({"x": 10, "y": 20});
+    let text = match cu.call(&alice, "click", confirmed_args.clone(), 4096).await {
+        ComputerUseOutcome::Completed { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(text, "Clicked");
+    assert!(completed(
+        &cu.call(&alice, "click", confirmed_args, 4096).await
+    ));
+
+    // 2. suspected_noop appends concrete next_call with computer_use_ prefix.
+    let noop_text = match cu
+        .call(&alice, "click", json!({"element_token": "s1:noop"}), 4096)
+        .await
+    {
+        ComputerUseOutcome::Completed { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        noop_text.contains("[effect: suspected_noop; route=accessibility; mode=background]"),
+        "{noop_text}"
+    );
+    assert!(
+        noop_text.contains("computer_use_click("),
+        "next_call should use ZLO prefix: {noop_text}"
+    );
+
+    // 3. unverifiable appends observe-first guidance AND blocks blind identical retry.
+    let unver_args = json!({"element_token": "s1:unver"});
+    let unver_text = match cu.call(&alice, "click", unver_args.clone(), 4096).await {
+        ComputerUseOutcome::Completed { text, .. } => text,
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        unver_text.contains("[effect: unverifiable; route=accessibility; mode=background]"),
+        "{unver_text}"
+    );
+    assert!(unver_text.contains("observe first"), "{unver_text}");
+
+    let calls_before_retry = std::fs::read_to_string(&log).unwrap().lines().count();
+    let refused = cu.call(&alice, "click", unver_args.clone(), 4096).await;
+    assert_eq!(
+        refused,
+        ComputerUseOutcome::Refused(RefusalCode::UnverifiedRetry)
+    );
+    assert_eq!(refused.to_json()["code"], "unverified_retry");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap().lines().count(),
+        calls_before_retry,
+        "blind retry must not reach the engine"
+    );
+
+    // Reading state clears the guard so retrying afterwards succeeds.
+    assert!(completed(
+        &cu.call(&alice, "get_window_state", json!({}), 4096).await
+    ));
+    assert!(completed(
+        &cu.call(&alice, "click", unver_args.clone(), 4096).await
+    ));
+
+    // Escalating with different args (pixel click) is allowed without reading.
+    assert!(completed(
+        &cu.call(&alice, "click", json!({"x": 120, "y": 80}), 4096)
+            .await
+    ));
+
+    // Repeatable navigation (`scroll`) is never blocked on repeated unverifiable calls.
+    assert!(completed(
+        &cu.call(&alice, "scroll", json!({"direction": "down"}), 4096)
+            .await
+    ));
+    assert!(completed(
+        &cu.call(&alice, "scroll", json!({"direction": "down"}), 4096)
+            .await
+    ));
+
+    // Trace JSONL records `effect` and `unverified_retry`.
+    let trace_text = std::fs::read_to_string(&trace).unwrap();
+    assert!(
+        trace_text.contains(r#""effect":"confirmed""#),
+        "{trace_text}"
+    );
+    assert!(
+        trace_text.contains(r#""effect":"suspected_noop""#),
+        "{trace_text}"
+    );
+    assert!(
+        trace_text.contains(r#""effect":"unverifiable""#),
+        "{trace_text}"
+    );
+    assert!(
+        trace_text.contains(r#""code":"unverified_retry""#),
+        "{trace_text}"
+    );
+
+    cu.shutdown().await;
+}

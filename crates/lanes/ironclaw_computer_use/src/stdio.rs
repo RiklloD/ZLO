@@ -40,6 +40,10 @@ impl StdioServer {
         config: &ComputerUseConfig,
         session_env: &[(String, String)],
     ) -> Result<Self, ComputerUseError> {
+        #[cfg(target_os = "linux")]
+        if engine.speaks_open_computer_use() {
+            enable_linux_accessibility().await;
+        }
         let mut command = Command::new(&engine.executable);
         command
             .args(&engine.args)
@@ -243,4 +247,30 @@ impl Drop for StdioServer {
         #[cfg(unix)]
         self.kill_group();
     }
+}
+
+/// Upstream Open Computer Use needs desktop accessibility enabled on Linux
+/// (Cua Driver turns it on itself). Enable GNOME's toolkit accessibility flag
+/// once per process, best effort and bounded so non-GNOME desktops or missing
+/// `gsettings` never fail startup.
+#[cfg(target_os = "linux")]
+async fn enable_linux_accessibility() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ATTEMPTED: AtomicBool = AtomicBool::new(false);
+    if ATTEMPTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut cmd = Command::new("gsettings");
+    cmd.args([
+        "set",
+        "org.gnome.desktop.interface",
+        "toolkit-accessibility",
+        "true",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    let _ = tokio::time::timeout(Duration::from_secs(2), cmd.status()).await;
 }

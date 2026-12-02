@@ -111,6 +111,10 @@ struct Flags {
     /// What the newest screenshot of a generic-dialect engine shows (screen
     /// points), so its cursor can be drawn on it.
     view_region: Option<agent_cursor::Region>,
+    /// The last non-repeatable acting call whose outcome was unverified or
+    /// timed out: repeating the exact same tool and arguments without an
+    /// intervening read is refused (`unverified_retry`).
+    last_unverified: Option<(String, Value)>,
 }
 
 /// Said instead of a `get_app_state` tree identical to the previous one.
@@ -809,7 +813,7 @@ impl ComputerUse {
         images: bool,
     ) -> ComputerUseOutcome {
         let started = Instant::now();
-        let outcome = self
+        let (outcome, effect) = self
             .run_call(key, engine, tool, arguments, max_text_bytes, images)
             .await;
         if let Some(path) = &self.config.trace_path {
@@ -827,6 +831,7 @@ impl ComputerUse {
                 ok,
                 started.elapsed(),
                 outcome.code(),
+                effect,
             )
             .await;
         }
@@ -841,21 +846,24 @@ impl ComputerUse {
         mut arguments: Value,
         max_text_bytes: usize,
         images: bool,
-    ) -> ComputerUseOutcome {
+    ) -> (ComputerUseOutcome, Option<&'static str>) {
         if let Some(object) = arguments.as_object_mut() {
             object.retain(|_, value| !value.is_null());
         }
         self.refresh_from_disk();
         let Some(engine) = self.attached() else {
-            return ComputerUseOutcome::Refused(RefusalCode::NotInstalled);
+            return (ComputerUseOutcome::Refused(RefusalCode::NotInstalled), None);
         };
         // Approved (or offered) for another engine, or another build of it:
         // never run it on this one.
         if expected.is_some_and(|expected| !engine.answers_to(expected)) {
-            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
+            return (
+                ComputerUseOutcome::Refused(RefusalCode::EngineChanged),
+                None,
+            );
         }
         let Some(spec) = engine.tool(tool) else {
-            return ComputerUseOutcome::Refused(RefusalCode::UnknownTool);
+            return (ComputerUseOutcome::Refused(RefusalCode::UnknownTool), None);
         };
         crate::args::coerce(&spec.input_schema, &mut arguments);
         let acts = !spec.reads_only();
@@ -866,11 +874,14 @@ impl ComputerUse {
         // approval granted then, element indexes it read): never run it on
         // the new one.
         if self.switched().remove(key) {
-            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
+            return (
+                ComputerUseOutcome::Refused(RefusalCode::EngineChanged),
+                None,
+            );
         }
         let session = match self.session(key, &engine) {
             Ok(session) => session,
-            Err(code) => return ComputerUseOutcome::Refused(code),
+            Err(code) => return (ComputerUseOutcome::Refused(code), None),
         };
         let ocu = engine.speaks_open_computer_use();
         // What a generic engine's screenshot of this call will show, for
@@ -889,17 +900,36 @@ impl ComputerUse {
         // Subscribe before checking, so a Stop between the two is still seen.
         let mut stop = session.stop.subscribe();
         if let Some(code) = self.refusal(key, &session, tool) {
-            return ComputerUseOutcome::Refused(code);
+            return (ComputerUseOutcome::Refused(code), None);
         }
         self.live.release_abandoned_takeovers();
         let mut slot = session.server.lock().await;
         // Retired while this call waited (its engine was replaced): never
         // start or reach that engine again.
         if session.retired.load(std::sync::atomic::Ordering::SeqCst) {
-            return ComputerUseOutcome::Refused(RefusalCode::EngineChanged);
+            return (
+                ComputerUseOutcome::Refused(RefusalCode::EngineChanged),
+                None,
+            );
         }
         if let Some(code) = self.refusal(key, &session, tool) {
-            return ComputerUseOutcome::Refused(code);
+            return (ComputerUseOutcome::Refused(code), None);
+        }
+        // Clicked-is-not-committed guard: never blindly repeat the exact same
+        // non-repeatable acting call right after an unverified or timed-out
+        // outcome without an intervening read.
+        if acts
+            && !crate::effect::is_repeatable_navigation(tool, &arguments)
+            && session
+                .flags()
+                .last_unverified
+                .as_ref()
+                .is_some_and(|(prev_tool, prev_args)| prev_tool == tool && prev_args == &arguments)
+        {
+            return (
+                ComputerUseOutcome::Refused(RefusalCode::UnverifiedRetry),
+                None,
+            );
         }
         let target = session.flags().target.clone();
         let watching = self.live.enabled() && !(ocu && QUIET.contains(&tool));
@@ -930,12 +960,8 @@ impl ComputerUse {
         session.flags().current_tool = Some(tool.to_string());
         let running = RunningMark(&session);
         let reused = slot.take();
-        let arguments = if ocu {
-            self.prepare_args(spec, arguments, images)
-        } else {
-            arguments
-        };
-        let params = json!({"name": tool, "arguments": arguments});
+        let call_arguments = self.prepare_args(spec, arguments.clone(), images);
+        let params = json!({"name": tool, "arguments": call_arguments});
         let env = session.server_env(images);
         let result = tokio::select! {
             biased;
@@ -985,10 +1011,10 @@ impl ComputerUse {
             session.flags().process_running = false;
         }
         drop(running);
-        let outcome = match result {
+        let (outcome, effect) = match result {
             Ok(result) => {
-                let outcome = self.absorb(key, &session, tool, &result, max_text_bytes);
-                match outcome {
+                let (outcome, verdict) = self.absorb(key, &session, tool, &result, max_text_bytes);
+                let outcome = match outcome {
                     ComputerUseOutcome::Completed {
                         text,
                         is_error,
@@ -999,18 +1025,51 @@ impl ComputerUse {
                         frame_seq,
                     },
                     refused => refused,
-                }
+                };
+                (outcome, verdict)
             }
-            Err(_) if retired => ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight),
-            Err(_) if stopped => ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
-            Err(ComputerUseError::Timeout) => ComputerUseOutcome::Refused(RefusalCode::Timeout),
-            Err(ComputerUseError::Server { message }) => ComputerUseOutcome::Completed {
-                text: message,
-                is_error: true,
-                frame_seq: None,
-            },
-            Err(_) => ComputerUseOutcome::Refused(RefusalCode::Unavailable),
+            Err(_) if retired => (
+                ComputerUseOutcome::Refused(RefusalCode::EngineChangedInFlight),
+                None,
+            ),
+            Err(_) if stopped => (
+                ComputerUseOutcome::Refused(RefusalCode::CancelledInFlight),
+                None,
+            ),
+            Err(ComputerUseError::Timeout) => {
+                (ComputerUseOutcome::Refused(RefusalCode::Timeout), None)
+            }
+            Err(ComputerUseError::Server { message }) => (
+                ComputerUseOutcome::Completed {
+                    text: message,
+                    is_error: true,
+                    frame_seq: None,
+                },
+                None,
+            ),
+            Err(_) => (ComputerUseOutcome::Refused(RefusalCode::Unavailable), None),
         };
+        // Update the unverified-retry guard: any read clears it; an
+        // unverified or timed-out non-repeatable act arms it; any other
+        // completed act clears it.
+        if !acts {
+            if matches!(
+                outcome,
+                ComputerUseOutcome::Completed {
+                    is_error: false,
+                    ..
+                }
+            ) {
+                session.flags().last_unverified = None;
+            }
+        } else if !crate::effect::is_repeatable_navigation(tool, &arguments)
+            && (effect == Some(crate::effect::ActionEffect::Unverifiable)
+                || matches!(outcome, ComputerUseOutcome::Refused(RefusalCode::Timeout)))
+        {
+            session.flags().last_unverified = Some((tool.to_string(), arguments));
+        } else {
+            session.flags().last_unverified = None;
+        }
         if !ocu
             && let ComputerUseOutcome::Completed {
                 frame_seq: Some(_), ..
@@ -1050,7 +1109,7 @@ impl ComputerUse {
             self.live
                 .activity_end(key, session.id, tool, &label, (status, ok, outcome.code()));
         }
-        outcome
+        (outcome, effect.map(crate::effect::ActionEffect::as_str))
     }
 
     fn refusal(
@@ -1075,10 +1134,11 @@ impl ComputerUse {
         (!reads && self.read_only(key)).then_some(RefusalCode::ReadOnly)
     }
 
-    /// A model that cannot see images gets no `get_app_state` screenshot
-    /// unless it asks: capture and encoding are the slowest part of a state
-    /// read. Only when the engine's own schema takes `include_screenshot`, and
-    /// kept while the live view is on, which uses it as its fallback picture.
+    /// A model that cannot see images gets no state-read screenshot unless it
+    /// asks: capture and encoding are the slowest part of a read. Applies to
+    /// any tool whose schema takes `include_screenshot` (OCU's `get_app_state`,
+    /// Cua Driver's `get_window_state` and `get_browser_state`), and is kept
+    /// while the live view is on, which uses it as its fallback picture.
     fn prepare_args(
         &self,
         spec: &ComputerUseToolSpec,
@@ -1089,8 +1149,7 @@ impl ComputerUse {
             .input_schema
             .pointer("/properties/include_screenshot")
             .is_some();
-        if spec.name == "get_app_state"
-            && takes_switch
+        if takes_switch
             && !images
             && !self.live.enabled()
             && let Some(object) = arguments.as_object_mut()
@@ -1135,7 +1194,7 @@ impl ComputerUse {
         tool: &str,
         result: &Value,
         max_text_bytes: usize,
-    ) -> ComputerUseOutcome {
+    ) -> (ComputerUseOutcome, Option<crate::effect::ActionEffect>) {
         let is_error = result
             .get("isError")
             .and_then(Value::as_bool)
@@ -1157,6 +1216,9 @@ impl ComputerUse {
             .filter(|(is_png, _)| *is_png)
             .map(|(_, bytes)| bytes.clone());
         let ocu = session.engine.speaks_open_computer_use();
+        let verdict = (!ocu)
+            .then(|| crate::effect::parse_verdict(result))
+            .flatten();
         let mut flags = session.flags();
         flags.last_activity_ms = Some(now_ms());
         if ocu
@@ -1235,11 +1297,35 @@ impl ComputerUse {
             }
             text
         };
-        ComputerUseOutcome::Completed {
-            text: bounded(text, max_text_bytes),
-            is_error,
-            frame_seq,
-        }
+        let guidance = verdict
+            .as_ref()
+            .and_then(|v| crate::effect::format_guidance(v, &text));
+        let text = match guidance {
+            Some(note) => {
+                // Keep the guidance suffix intact even when a large tree is
+                // truncated to `max_text_bytes`.
+                let reserve = note.len().saturating_add(2);
+                if max_text_bytes > reserve {
+                    let body = bounded(text, max_text_bytes - reserve);
+                    if body.is_empty() {
+                        note
+                    } else {
+                        format!("{body}\n\n{note}")
+                    }
+                } else {
+                    bounded(format!("{text}\n\n{note}"), max_text_bytes)
+                }
+            }
+            None => bounded(text, max_text_bytes),
+        };
+        (
+            ComputerUseOutcome::Completed {
+                text,
+                is_error,
+                frame_seq,
+            },
+            verdict.map(|v| v.effect),
+        )
     }
 
     /// Which on-screen window the state belongs to; tell the viewer.

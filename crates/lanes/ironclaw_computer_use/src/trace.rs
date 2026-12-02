@@ -16,6 +16,7 @@ pub(crate) async fn record(
     ok: bool,
     took: Duration,
     code: Option<&str>,
+    effect: Option<&str>,
 ) {
     let mut entry = json!({
         "ts": crate::live::now_ms(),
@@ -26,6 +27,9 @@ pub(crate) async fn record(
     });
     if let Some(code) = code {
         entry["code"] = json!(code);
+    }
+    if let Some(effect) = effect {
+        entry["effect"] = json!(effect);
     }
     if let Err(error) = append(path, entry.to_string()).await {
         tracing::debug!(%error, "computer-use trace write failed");

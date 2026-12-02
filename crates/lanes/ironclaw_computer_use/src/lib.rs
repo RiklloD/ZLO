@@ -23,6 +23,7 @@
 //! | `session` | Sessions keyed by `ComputerUseSession` (tenant, user, thread), the attached engine, Stop, take over, idle reap, outcomes, the guide on a session's first result; `session::warm` (warm start), `session::control` (Stop, take over, status), `session::agent_cursor` (a generic engine's cursor) |
 //! | `read_only` | Threads set to read-only, kept under `ZLO_HOME` |
 //! | `fold` | Repeated nested rows of a generic engine's tree, folded |
+//! | `effect` | Structured action-effect verdicts (`structuredContent.effect`, `escalation`, `next_call`), next-step guidance and repeatable-navigation check |
 //! | `frame` | Result parsing: text and the screenshot frame |
 //! | `target` | What a session learnt about its window (Open Computer Use results): app, pid, window id, element labels, screenshot size |
 //! | `windows` | CoreGraphics window list (macOS): an app's CGWindowID and bounds |
@@ -43,6 +44,7 @@ mod client;
 mod config;
 mod cursor;
 mod descriptor;
+mod effect;
 mod engine;
 mod error;
 mod fold;
