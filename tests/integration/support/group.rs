@@ -1375,7 +1375,11 @@ impl RebornIntegrationGroupBuilder {
                 base.canonical_binding.tenant_id.clone(),
                 base.canonical_actor_user()?,
             );
-            (Some(accountant), Some(governor), Some(account))
+            (
+                Some(accountant as Arc<dyn ironclaw_loop_contracts::LoopModelBudgetAccountant>),
+                Some(governor),
+                Some(account),
+            )
         } else {
             (None, None, None)
         };

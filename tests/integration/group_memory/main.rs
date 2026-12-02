@@ -18,6 +18,7 @@ mod support;
 
 mod scenario_always_on_memory_recall_libsql;
 mod scenario_disabled_binding_offers_no_memory_tools;
+mod scenario_embedding_budget_degrades_memory_libsql;
 mod scenario_lifecycle_gates_host_memory_calls;
 mod scenario_memory_curation_below_threshold_never_fires;
 mod scenario_memory_curation_rewrites_standing_document;
@@ -147,6 +148,15 @@ async fn memory_group_e2e() {
     report.record(
         "semantic_memory_search_libsql",
         scenario_semantic_memory_search_libsql::run().await,
+    );
+
+    // Scenario 13: memory's embedding calls are charged to the caller's
+    // usage budget, a cached query embedding is charged once, and an
+    // exhausted budget degrades writes and searches visibly instead of
+    // failing. Own group: the budgeted embedder is a construction input.
+    report.record(
+        "embedding_budget_degrades_memory_libsql",
+        scenario_embedding_budget_degrades_memory_libsql::run().await,
     );
 
     report.assert_all_passed();

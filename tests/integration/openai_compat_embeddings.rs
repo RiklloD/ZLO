@@ -9,6 +9,12 @@
 //! guard `/v1/chat/completions` guard this route. Asserted at the seam: the
 //! wire response, and exactly which batches reached the provider.
 //!
+//! `budgeted_embeddings_are_charged_and_refused_with_429_when_exhausted`
+//! mounts the route a built runtime serves (`build_openai_compat_route_mount`)
+//! so the deployment's provider chain — usage budget bound to the runtime's
+//! model-call accountant, metering, the real HTTP provider — is the one
+//! under test: asserted at the wire, the governor ledger, and the stub.
+//!
 //! The last test drives native memory through the PRODUCTION embedding chain
 //! instead (`[embeddings]` section → real `OpenAiCompatibleEmbeddings` over
 //! the production network egress → bound operator key store → native memory),
@@ -84,12 +90,15 @@ impl ProductSurface for RejectingSurface {
 
 fn app(provider: Arc<ConceptEmbeddings>) -> Router {
     let port = ironclaw_composition::openai_compat_embeddings_port(provider);
-    let mount = ProtectedRouteMount::new(
+    webui_app(ProtectedRouteMount::new(
         openai_compat_router_with_state(
             OpenAiCompatRouterState::not_wired().with_embeddings_service(port),
         ),
         openai_compat_routes(),
-    );
+    ))
+}
+
+fn webui_app(mount: ProtectedRouteMount) -> Router {
     let config = WebuiServeConfig::new(
         TenantId::new("tenant-emb").expect("tenant"),
         Arc::new(OneToken),
@@ -539,12 +548,14 @@ async fn production_embedding_chain_sends_the_bound_key_and_degrades_on_failure(
         model: "text-embedding-3-small".to_string(),
         dimension: Some(2),
         base_url: Some(server.base_url.clone()),
+        price_per_1k_tokens_usd: None,
     };
     let service = ironclaw_composition::test_support::semantic_native_memory_for_test(
         &section,
         Arc::new(OperatorKeys::default()),
         SecretString::from(KEY),
         Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
+        None,
     )
     .await
     .expect("the production chain builds");
@@ -608,6 +619,7 @@ async fn reembed_backfill_makes_a_text_only_document_vector_searchable() {
         model: "text-embedding-3-small".to_string(),
         dimension: Some(2),
         base_url: Some(server.base_url.clone()),
+        price_per_1k_tokens_usd: None,
     };
     let filesystem: Arc<dyn ironclaw_filesystem::RootFilesystem> =
         Arc::new(ironclaw_filesystem::InMemoryBackend::new());
@@ -618,6 +630,7 @@ async fn reembed_backfill_makes_a_text_only_document_vector_searchable() {
         Arc::clone(&keys),
         SecretString::from(KEY),
         Arc::clone(&filesystem),
+        None,
     )
     .await
     .expect("the production chain builds");
@@ -699,6 +712,7 @@ async fn embeddings_runtime(
         model: "test-embedder".to_string(),
         dimension: Some(2),
         base_url: Some(server.base_url.clone()),
+        price_per_1k_tokens_usd: None,
     };
     let services =
         ironclaw_composition::local_filesystem_build_input("reembed-owner", storage.to_path_buf())
@@ -790,5 +804,116 @@ async fn an_opted_in_runtime_backfills_in_the_background() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert!(!server.requests().is_empty());
+    runtime.shutdown().await.expect("shutdown");
+}
+
+/// The usage budget on the runtime's own `[embeddings]` chain: the embedding
+/// budget is bound where the runtime builds its model-call accountant, so a
+/// `/v1/embeddings` call through the runtime's real route is reserved, sent,
+/// then settled on the caller's user and project accounts (estimate-priced:
+/// the stub reports no usage). Once the next call cannot fit, the route
+/// answers 429 (`rate_limit_error`) without contacting the provider, and
+/// the refused reservation leaves nothing behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn budgeted_embeddings_are_charged_and_refused_with_429_when_exhausted() {
+    use ironclaw_resources::ResourceAccount;
+    use rust_decimal::Decimal;
+
+    let storage = tempfile::tempdir().expect("tempdir");
+    let server = StubEmbeddingServer::start().await;
+    let section = ironclaw_config::EmbeddingsSection {
+        provider: "ollama".to_string(),
+        model: "test-embedder".to_string(),
+        dimension: Some(2),
+        base_url: Some(server.base_url.clone()),
+        // $0.001 per token.
+        price_per_1k_tokens_usd: Some(1.0),
+    };
+    let services =
+        ironclaw_composition::local_filesystem_build_input("budget-owner", storage.path().into())
+            .with_runtime_policy(
+                ironclaw_composition::standalone_runtime_policy().expect("standalone policy"),
+            )
+            .with_embeddings_section(&section, None)
+            .expect("[embeddings] resolves");
+    let mut input = ironclaw_composition::RebornRuntimeInput::from_build_input(services)
+        .with_model_cost_table_override(Arc::new(ironclaw_loop_host::ZeroCostTable));
+    input.budget_defaults = Some(ironclaw_config::BudgetDefaults {
+        user_daily_usd: 0.01,
+        project_daily_usd: 0.01,
+        ..ironclaw_config::BudgetDefaults::compiled_defaults()
+    });
+    let (runtime, governor) =
+        ironclaw_composition::test_support::build_runtime_with_resource_governor_for_test(input)
+            .await
+            .expect("runtime builds");
+    let mount = ironclaw_composition::build_openai_compat_route_mount(
+        &runtime,
+        TenantId::new("tenant-emb").expect("tenant"),
+        AgentId::new("agent-emb").expect("agent"),
+        Some(ProjectId::new("project-emb").expect("project")),
+    )
+    .await
+    .expect("route mount");
+    let app = webui_app(mount);
+    let tenant = TenantId::new("tenant-emb").expect("tenant");
+    let user = UserId::new("user-emb").expect("user");
+    let accounts = [
+        ResourceAccount::user(tenant.clone(), user.clone()),
+        ResourceAccount::project(
+            tenant,
+            user,
+            ProjectId::new("project-emb").expect("project"),
+        ),
+    ];
+
+    // 14 chars -> 4 estimated tokens -> $0.004, inside the $0.01 cap.
+    let (status, response) = post(
+        &app,
+        "/v1/embeddings",
+        Some(TOKEN),
+        body(json!({"model": "test-embedder", "input": "my car is teal"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+    assert_eq!(server.requests().len(), 1);
+    for account in &accounts {
+        let spent = governor.usage_for(account).expect("usage");
+        assert_eq!(
+            (spent.usd, spent.input_tokens, spent.output_tokens),
+            (Decimal::new(4, 3), 4, 0),
+            "charged on {account:?}"
+        );
+    }
+
+    // 200 chars -> 50 tokens -> $0.05: cannot fit, refused before the wire.
+    let (status, response) = post(
+        &app,
+        "/v1/embeddings",
+        Some(TOKEN),
+        body(json!({"model": "test-embedder", "input": "car ".repeat(50)})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{response}");
+    assert_eq!(response["error"]["type"], "rate_limit_error", "{response}");
+    assert_eq!(server.requests().len(), 1, "the provider was not called");
+    for account in &accounts {
+        let spent = governor.usage_for(account).expect("usage");
+        assert_eq!(
+            spent.usd,
+            Decimal::new(4, 3),
+            "nothing more charged on {account:?}"
+        );
+        let reserved = governor
+            .account_snapshot(account)
+            .expect("snapshot")
+            .map(|snapshot| snapshot.ledger.reserved.usd)
+            .unwrap_or_default();
+        assert_eq!(
+            reserved,
+            Decimal::ZERO,
+            "the refused reservation holds nothing on {account:?}"
+        );
+    }
     runtime.shutdown().await.expect("shutdown");
 }
