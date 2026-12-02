@@ -900,7 +900,7 @@ fn thinking_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag, tx: &mut rune::
 }
 
 /// A provider's logo; `brand` (the vendor behind a runtime row) wins, then
-/// the provider, then the runtime. Falls back to a letter tile.
+/// the provider, then the runtime. No logo draws an empty slot.
 pub fn provider_mark(
     s: &State,
     brand: Option<&str>,

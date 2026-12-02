@@ -1,6 +1,9 @@
 //! Provider logos: which bundled icon (`assets/providers/`, t3code's and
-//! lobe-icons' sets, MIT) and tint stand for a provider, runtime or LLM backend
-//! id. Unknown ids get a lettered tile, so a new provider never renders blank.
+//! lobe-icons' sets, MIT) and tint stand for a provider, runtime, LLM backend
+//! or model id. Model ids resolve by family (`gpt-*` is OpenAI), so a row on a
+//! runtime without a logo of its own (the native `ironclaw` runtime) still
+//! shows its vendor. An id with no logo draws an empty slot, never a
+//! placeholder glyph.
 //!
 //! Rune rasterizes SVGs through `rune::ImageCache` (resvg on
 //! its worker) at the size they draw at; a monochrome logo is recoloured by
@@ -16,7 +19,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use rune::{Color, El, Image, ImageCache, SurfaceFit, el, text};
+use rune::{Color, El, Image, ImageCache, SurfaceFit, el};
 
 use crate::state::State;
 
@@ -164,6 +167,45 @@ fn logo_for(key: &str) -> Option<Logo> {
     } else if key.contains("codex") || key.contains("openai") {
         Some(mono("openai.svg"))
     } else {
+        model_family(&key)
+    }
+}
+
+/// A model id's vendor (`gpt-6.2-sol`, `openai/o3`, `gemini-3-pro`,
+/// `meta-llama/llama-4`), for rows whose provider and runtime have no logo.
+fn model_family(key: &str) -> Option<Logo> {
+    // `vendor/model` ids: the model part names the family.
+    let model = key.rsplit('/').next().unwrap_or(key);
+    let o_series = ["o1", "o3", "o4"].iter().any(|o| {
+        model
+            .strip_prefix(o)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['-', '.', '_']))
+    });
+    if model.contains("gpt") || o_series {
+        Some(mono("openai.svg"))
+    } else if model.contains("gemini") || model.contains("gemma") {
+        Some(tinted("gemini.svg", 0x3186FF))
+    } else if model.contains("grok") {
+        Some(mono("grok.svg"))
+    } else if model.contains("llama") {
+        Some(tinted("meta.svg", 0x0081FB))
+    } else if model.contains("deepseek") {
+        Some(tinted("deepseek.svg", 0x4D6BFE))
+    } else if model.contains("qwen") || model.contains("qwq") {
+        Some(tinted("qwen.svg", 0x615CED))
+    } else if model.contains("kimi") {
+        Some(mono("kimi.svg"))
+    } else if model.contains("glm") {
+        Some(mono("zai.svg"))
+    } else if model.contains("mistral")
+        || model.contains("codestral")
+        || model.contains("devstral")
+        || model.contains("magistral")
+    {
+        Some(tinted("mistral.svg", 0xFA520F))
+    } else if model.contains("minimax") {
+        Some(tinted("minimax.svg", 0xF23F5D))
+    } else {
         None
     }
 }
@@ -226,8 +268,8 @@ fn recolor(bytes: &[u8], hex: &str) -> Arc<[u8]> {
     }
 }
 
-/// The logo for the first id that has one, else a lettered tile from the
-/// first id.
+/// The logo for the first id that has one, else an empty slot of the same
+/// size (keeps columns aligned; no placeholder glyph).
 pub fn provider_logo(s: &State, ids: &[&str], size: f32) -> El {
     let p = &s.palette;
     let found = ids.iter().find_map(|id| logo_for(id));
@@ -240,7 +282,7 @@ pub fn provider_logo(s: &State, ids: &[&str], size: f32) -> El {
             .size(size, size)
             .a11y_hidden()
             .pixels_fit(image.pixels(), SurfaceFit::Fit),
-        _ => letter_tile(s, ids.first().copied().unwrap_or("?"), size),
+        _ => el().size(size, size).a11y_hidden(),
     }
 }
 
@@ -258,27 +300,6 @@ pub fn preload(s: &State, ids: &[&str], size: f32) {
     }
 }
 
-/// A lettered tile for a provider without a logo, in the accent.
-fn letter_tile(s: &State, id: &str, size: f32) -> El {
-    let p = &s.palette;
-    let tone = p.accent;
-    let letter = id
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "?".into());
-    el().size(size, size)
-        .radius(size / 2.)
-        .border(1., tone.alpha(0.5))
-        .fill(tone.alpha(0.12))
-        .center()
-        .child(
-            text(letter)
-                .font(rune::tok::TextStyle::new((size * 0.55).round(), 500.))
-                .color(tone),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,6 +313,21 @@ mod tests {
         assert!(logo_for("nearai").is_none());
         // "pi" is exact only: it must not catch every id containing "pi".
         assert!(logo_for("api_gateway").is_none());
+        // The native runtime has no logo; its model names the vendor.
+        assert!(logo_for("ironclaw").is_none());
+        for (model, file) in [
+            ("gpt-6.2-sol", "openai.svg"),
+            ("openai/o3", "openai.svg"),
+            ("o4-mini", "openai.svg"),
+            ("gemini-3-pro", "gemini.svg"),
+            ("meta-llama/llama-4-maverick", "meta.svg"),
+            ("qwen3-coder", "qwen.svg"),
+            ("glm-4.6", "zai.svg"),
+            ("devstral-medium", "mistral.svg"),
+        ] {
+            assert_eq!(logo_for(model).map(|l| l.file), Some(file), "{model}");
+        }
+        assert!(logo_for("solo-model").is_none(), "o-series needs a boundary");
     }
 
     #[test]

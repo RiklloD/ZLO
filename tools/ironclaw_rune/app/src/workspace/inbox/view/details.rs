@@ -142,7 +142,11 @@ pub(super) fn engine_ids(row: &InboxRow) -> Vec<&str> {
     row.engines
         .first()
         .map(|e| {
-            [e.provider.as_deref(), Some(e.runtime_id.as_str())]
+            [
+                e.provider.as_deref(),
+                Some(e.runtime_id.as_str()),
+                e.model.as_deref(),
+            ]
                 .into_iter()
                 .flatten()
                 .filter(|id| !id.is_empty())
