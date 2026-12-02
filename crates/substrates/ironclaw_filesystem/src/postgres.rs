@@ -16,7 +16,9 @@ use crate::db::{
     not_found, page_offset_to_i64, record_version_from_i64, record_version_to_i64, seq_no_from_i64,
     sql_index_name, system_time_from_unix_seconds, virtual_path_prefixes,
 };
-use crate::vector::{cosine_similarity, decode_embedding_blob};
+use crate::vector::rank_scored;
+
+mod vector_ann;
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, Capability, CasExpectation, DirEntry, Entry, FileStat,
     FileType, FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName,
@@ -79,6 +81,13 @@ pub struct PostgresRootFilesystem {
     pool: deadpool_postgres::Pool,
     index_ddl_lock: tokio::sync::Mutex<()>,
     projection_specs: StdMutex<HashMap<(String, IndexName), IndexSpec>>,
+    /// Whether pgvector is usable (probed once; see `vector_ann`).
+    pgvector_support: std::sync::OnceLock<bool>,
+    /// Resolved ANN side tables keyed by (prefix, key, dim) → spec name.
+    ann_targets: StdMutex<HashMap<vector_ann::AnnTargetKey, IndexName>>,
+    /// Vector indexes whose ANN build failed in this process; they stay on
+    /// the brute-force scan instead of retrying DDL on every declaration.
+    ann_build_failed: StdMutex<HashSet<(String, IndexName)>>,
 }
 const POSTGRES_MIGRATION_CONNECT_MAX_WAIT_ENV: &str =
     "IRONCLAW_FILESYSTEM_POSTGRES_MIGRATION_CONNECT_MAX_WAIT_SECS";
@@ -119,6 +128,9 @@ impl PostgresRootFilesystem {
             pool,
             index_ddl_lock: tokio::sync::Mutex::new(()),
             projection_specs: StdMutex::new(HashMap::new()),
+            pgvector_support: std::sync::OnceLock::new(),
+            ann_targets: StdMutex::new(HashMap::new()),
+            ann_build_failed: StdMutex::new(HashSet::new()),
         }
     }
 
@@ -378,9 +390,15 @@ impl RootFilesystem for PostgresRootFilesystem {
                 reason: crate::IndexConflictReason::EmptyKeys,
             });
         }
-        let shared_projection = matches!(spec.kind, IndexKind::Exact | IndexKind::Prefix);
+        // Ordered projections share physical indexes; vector declarations
+        // are re-issued on every memory search. Both are cached once
+        // declared so a repeat declaration costs no backend I/O.
+        let cached_declaration = matches!(
+            spec.kind,
+            IndexKind::Exact | IndexKind::Prefix | IndexKind::Vector { .. }
+        );
         let projection_key = (path.as_str().to_string(), spec.name.clone());
-        if shared_projection {
+        if cached_declaration {
             let cache = self
                 .projection_specs
                 .lock()
@@ -390,7 +408,7 @@ impl RootFilesystem for PostgresRootFilesystem {
             }
         }
         let _ddl_guard = self.index_ddl_lock.lock().await;
-        if shared_projection {
+        if cached_declaration {
             let cache = self
                 .projection_specs
                 .lock()
@@ -503,14 +521,13 @@ impl RootFilesystem for PostgresRootFilesystem {
                     });
                 }
                 // Vector storage = IndexValue::Bytes in the indexed JSON
-                // projection. No per-row table or DDL is required; queries
-                // brute-force cosine over the candidate set. pgvector
-                // support could be layered in later via a dialect probe
-                // (`SELECT * FROM pg_extension WHERE extname='vector'`)
-                // without changing this trait surface.
+                // projection. When pgvector is available an HNSW side index
+                // proposes candidates for exact re-scoring (`vector_ann`);
+                // otherwise queries brute-force cosine over the prefix.
+                self.ensure_vector_ann(path, spec, *dim).await?;
             }
         }
-        if shared_projection {
+        if cached_declaration {
             self.projection_specs
                 .lock()
                 .map_err(|_| projection_cache_error(path))?
@@ -1357,9 +1374,12 @@ impl PostgresRootFilesystem {
         rows.iter().map(record_row_to_versioned_entry).collect()
     }
 
-    /// Brute-force cosine ranker over candidate rows in this prefix whose
+    /// Exact cosine ranker over candidate rows in this prefix whose
     /// indexed projection has an `IndexValue::Bytes` value at `key`. Used
-    /// when the caller's filter is a top-level `VectorNearest`.
+    /// when the caller's filter is a top-level `VectorNearest`. Candidates
+    /// come from the pgvector HNSW side index when one serves this
+    /// prefix/key/dim, and from a full prefix scan otherwise; scoring is
+    /// identical either way.
     ///
     /// Two-phase to bound memory on large prefixes (review feedback on
     /// the unified-FS rework): first SELECT `(path, indexed, version)`
@@ -1373,6 +1393,9 @@ impl PostgresRootFilesystem {
         embedding: &[f32],
         limit: u32,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
+        if let Some(ranked) = self.ann_ranked(path, key, embedding, limit).await? {
+            return self.materialize_ranked(ranked).await;
+        }
         let client = self.client().await?;
         let (prefix_lower, prefix_upper) = descendant_path_range(path);
         let rows = client
@@ -1385,43 +1408,12 @@ impl PostgresRootFilesystem {
             .await
             .map_err(|error| db_error(path.clone(), FilesystemOperation::Query, error))?;
         let mut ranked: Vec<(VirtualPath, RecordVersion, f32)> = Vec::new();
-        for row in rows {
-            let row_path: String = row.get("path");
-            let row_path = VirtualPath::new(row_path)?;
-            let indexed_value: serde_json::Value = row.get("indexed");
-            let version_raw: i64 = row.get("version");
-            let indexed: BTreeMap<IndexKey, IndexValue> = if indexed_value.is_null() {
-                BTreeMap::new()
-            } else {
-                serde_json::from_value(indexed_value).map_err(|_| {
-                    FilesystemError::DeserializeIndexed {
-                        path: row_path.clone(),
-                        operation: FilesystemOperation::Query,
-                    }
-                })?
-            };
-            let Some(IndexValue::Bytes(bytes)) = indexed.get(key) else {
-                continue;
-            };
-            let Some(vec) = decode_embedding_blob(bytes) else {
-                continue;
-            };
-            let Some(score) = cosine_similarity(embedding, &vec) else {
-                continue;
-            };
-            let version = record_version_from_i64(&row_path, version_raw)?;
-            ranked.push((row_path, version, score));
+        for row in &rows {
+            if let Some(scored) = vector_ann::score_indexed_row(row, key, embedding)? {
+                ranked.push(scored);
+            }
         }
-        // Sort by descending cosine score, then ascending path for a stable
-        // tie-breaker so equal-score rows truncate deterministically across
-        // runs and across backends. The in-memory reference uses the same
-        // tie-breaker; this keeps cross-backend behavior aligned.
-        ranked.sort_by(|a, b| {
-            b.2.partial_cmp(&a.2)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.0.as_str().cmp(b.0.as_str()))
-        });
-        ranked.truncate(limit as usize);
+        rank_scored(&mut ranked, limit);
         // Release the client so each `get()` below claims its own
         // pooled connection rather than serializing through one.
         drop(client);
