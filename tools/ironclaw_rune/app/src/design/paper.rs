@@ -1,14 +1,13 @@
-//! Paper texture, after HyperOS's paper reading mode and TCL's NXTPAPER:
-//! a fine grain, faint fibres and a soft mottle laid over the whole window,
-//! so a flat panel reads like matte paper instead of glowing glass.
+//! Paper texture, after HyperOS's paper reading mode: an even film grain
+//! over the whole window, so a flat panel reads matte rather than glowing.
+//! The grain is only that, fine specks a pixel or two across, lighter and
+//! darker in equal measure, with no pattern, fibres or blotches to find:
+//! the eye sees texture, not a picture.
 //!
 //! One seamless tile is painted once per brightness on first use (pure
 //! code, a few milliseconds) and Rune repeats it across the window
 //! (`El::pixels_tile`). Nothing animates and nothing runs while idle.
-//!
-//! The tile is straight-alpha RGBA: warm light flecks and warm dark ones,
-//! each at a few percent, so it adds texture without moving the palette's
-//! contrast. Appearance → Paper texture: "auto" shows it on night themes
+//! Appearance → Paper texture: "auto" shows it on night themes
 //! (`ThemeSeed::night`), "on" on every theme, "off" never.
 
 use std::cell::OnceCell;
@@ -66,83 +65,29 @@ pub fn layer(s: &State) -> Option<El> {
     )
 }
 
-/// A seamless `size`×`size` paper tile, straight-alpha RGBA.
+/// A seamless `size`×`size` grain tile (`size` even), straight-alpha RGBA.
 pub fn tile(size: u32, light: bool) -> Vec<u8> {
     let n = size as usize;
-    let mut v = vec![0f32; n * n];
-    // Grain: every texel its own speck.
-    for y in 0..size {
-        for x in 0..size {
-            v[y as usize * n + x as usize] = (hash(x, y, 1) * 2. - 1.) * 0.45;
-        }
-    }
-    // Mottle: soft, wide clouds of slightly denser and thinner paper.
-    for y in 0..size {
-        for x in 0..size {
-            let (u, w) = (x as f32 / size as f32, y as f32 / size as f32);
-            let m = periodic_noise(u, w, 4, 2) * 0.65 + periodic_noise(u, w, 9, 3) * 0.35;
-            v[y as usize * n + x as usize] += (m * 2. - 1.) * 0.35;
-        }
-    }
-    // Fibres: short strokes at any angle, wrapped at the edges so the tile
-    // stays seamless; most are dark, a few catch the light.
-    let fibres = size * size / 900;
-    for i in 0..fibres {
-        let x0 = hash(i, 0, 11) * size as f32;
-        let y0 = hash(i, 0, 12) * size as f32;
-        let angle = hash(i, 0, 13) * std::f32::consts::TAU;
-        let len = 5. + hash(i, 0, 14) * 16.;
-        let sign = if hash(i, 0, 15) < 0.7 { -1. } else { 1. };
-        let strength = 0.35 + hash(i, 0, 16) * 0.4;
-        let (dx, dy) = (angle.cos(), angle.sin());
-        // A gentle curl along the stroke.
-        let curl = (hash(i, 0, 17) - 0.5) * 0.08;
-        let steps = (len * 2.) as u32;
-        for t in 0..steps {
-            let t = t as f32 / 2.;
-            let bend = curl * t * t;
-            let px = x0 + dx * t - dy * bend;
-            let py = y0 + dy * t + dx * bend;
-            let ix = (px.floor() as i64).rem_euclid(size as i64) as usize;
-            let iy = (py.floor() as i64).rem_euclid(size as i64) as usize;
-            // Thinner toward both ends.
-            let taper = 1. - ((t / len) * 2. - 1.).abs().powi(2);
-            v[iy * n + ix] += sign * strength * taper;
-        }
-    }
-    // Warm specks: on dark paper the light ones carry the grain, on light
-    // paper the dark ones do.
-    let (lift, shade) = if light { (0.05, 0.085) } else { (0.075, 0.06) };
+    // Near-Gaussian specks (the sum of four uniforms), mostly one texel
+    // each with a little two-texel clumping, as film grain has. The clumps
+    // sit on a 2×2 grid that divides the tile, so it stays seamless.
+    let speck = |x: u32, y: u32, seed: u32| {
+        (hash(x, y, seed) + hash(x, y, seed + 1) + hash(x, y, seed + 2) + hash(x, y, seed + 3) - 2.)
+            * 1.73
+    };
+    // Grain shows more on dark paper; keep it a whisper on light.
+    let strength = if light { 0.03 } else { 0.042 };
     let mut out = Vec::with_capacity(n * n * 4);
-    for value in v {
-        let value = value.clamp(-1., 1.);
-        let (rgb, alpha) = if value >= 0. {
-            ([255, 244, 224], value * lift)
-        } else {
-            ([28, 18, 8], -value * shade)
-        };
-        out.extend_from_slice(&rgb);
-        out.push((alpha * 255.).round() as u8);
+    for y in 0..size {
+        for x in 0..size {
+            let v = speck(x, y, 1) * 0.8 + speck(x / 2, y / 2, 9) * 0.45;
+            let alpha = (v.abs() * strength).min(0.11);
+            let rgb = if v >= 0. { [255, 246, 230] } else { [12, 8, 4] };
+            out.extend_from_slice(&rgb);
+            out.push((alpha * 255.).round() as u8);
+        }
     }
     out
-}
-
-/// Value noise in 0..1 over the unit square, `period` cells to a side and
-/// wrapping at its edges.
-fn periodic_noise(u: f32, w: f32, period: u32, seed: u32) -> f32 {
-    let (x, y) = (u * period as f32, w * period as f32);
-    let (fx, fy) = (x.floor(), y.floor());
-    let (tx, ty) = (x - fx, y - fy);
-    let (sx, sy) = (tx * tx * (3. - 2. * tx), ty * ty * (3. - 2. * ty));
-    let (ix, iy) = (fx as u32 % period, fy as u32 % period);
-    let (jx, jy) = ((ix + 1) % period, (iy + 1) % period);
-    let a = hash(ix, iy, seed);
-    let b = hash(jx, iy, seed);
-    let c = hash(ix, jy, seed);
-    let d = hash(jx, jy, seed);
-    let top = a + (b - a) * sx;
-    let bottom = c + (d - c) * sx;
-    top + (bottom - top) * sy
 }
 
 fn hash(x: u32, y: u32, seed: u32) -> f32 {
@@ -170,33 +115,42 @@ mod tests {
         assert!(!enabled(&prefs, true));
     }
 
-    /// Faint enough to keep text crisp, present everywhere, and seamless:
-    /// opposite edges continue each other as closely as neighbouring
-    /// columns inside the tile do.
+    /// Faint enough to keep text crisp, present everywhere, light and dark
+    /// in balance (it adds texture, not tone) and even: no block of the tile
+    /// is busier or brighter than another, so there is no pattern to see.
     #[test]
-    fn the_tile_is_faint_textured_and_seamless() {
+    fn the_grain_is_faint_balanced_and_even() {
         for light in [false, true] {
-            let size = 128u32;
+            let size = 256u32;
             let px = tile(size, light);
             assert_eq!(px.len(), (size * size * 4) as usize);
-            let max = (0..size * size)
-                .map(|i| px[(i * 4 + 3) as usize])
-                .max()
-                .unwrap_or(0);
-            assert!(max <= 26, "a speck reaches alpha {max}");
-            let textured = (0..size * size)
-                .filter(|&i| px[(i * 4 + 3) as usize] > 0)
-                .count();
-            assert!(
-                textured * 2 > (size * size) as usize,
-                "the grain covers the tile"
-            );
-            // The mottle, the slow part, must not jump at the seam.
-            let mottle = |u: f32, w: f32| periodic_noise(u, w, 4, 2);
-            for y in 0..size {
-                let w = y as f32 / size as f32;
-                let seam = (mottle(0., w) - mottle(1., w)).abs();
-                assert!(seam < 1e-4, "mottle seam at row {y}");
+            let at = |x: u32, y: u32| {
+                let i = ((y * size + x) * 4) as usize;
+                let a = px[i + 3] as f32 / 255.;
+                if px[i] > 128 { a } else { -a }
+            };
+            let all: Vec<f32> = (0..size)
+                .flat_map(|y| (0..size).map(move |x| (x, y)))
+                .map(|(x, y)| at(x, y))
+                .collect();
+            let max = all.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(max <= 0.111, "a speck reaches {max}");
+            let covered = all.iter().filter(|v| v.abs() > 0.).count();
+            assert!(covered * 10 > all.len() * 9, "the grain covers the tile");
+            let mean: f32 = all.iter().sum::<f32>() / all.len() as f32;
+            assert!(mean.abs() < 0.002, "the grain shifts the tone by {mean}");
+            // 32×32 blocks: each one's net tone stays near zero.
+            for by in 0..size / 32 {
+                for bx in 0..size / 32 {
+                    let mut sum = 0.;
+                    for y in 0..32 {
+                        for x in 0..32 {
+                            sum += at(bx * 32 + x, by * 32 + y);
+                        }
+                    }
+                    let block = sum / 1024.;
+                    assert!(block.abs() < 0.006, "block {bx},{by} at {block}");
+                }
             }
         }
     }

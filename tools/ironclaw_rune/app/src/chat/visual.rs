@@ -91,7 +91,7 @@ fn segments(text: &str, streaming: bool) -> Rc<Vec<Segment>> {
 pub(crate) fn markdown_style(s: &State, k: &Kit) -> MarkdownStyle {
     MarkdownStyle::from_kit(k)
         .syntax_theme(crate::design::syntax_theme(&s.palette, k))
-        .body_font(flow::type_at(s, 14., 22., 400.))
+        .body_font(flow::reading_type(s, 14., 22.))
 }
 
 /// The streamed words' fade-in, in seconds. While only word fades run, Rune
