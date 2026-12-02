@@ -113,6 +113,10 @@ mod tests {
             Some("cua-driver".to_string())
         );
         assert_eq!(stale_engine(&reads, None), Some("cua-driver".to_string()));
-        assert_eq!(stale_engine(&[], None), None, "nothing declared, nothing stale");
+        assert_eq!(
+            stale_engine(&[], None),
+            None,
+            "nothing declared, nothing stale"
+        );
     }
 }

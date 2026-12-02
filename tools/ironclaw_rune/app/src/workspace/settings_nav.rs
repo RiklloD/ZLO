@@ -266,6 +266,8 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Folders on this Mac",
                     "Folder access",
                     "Add a folder",
+                    "Allow all my files",
+                    "Full Disk Access",
                 ],
             },
             NavPage {

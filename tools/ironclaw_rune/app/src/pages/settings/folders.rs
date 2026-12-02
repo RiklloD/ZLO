@@ -16,6 +16,10 @@ use crate::folder_access;
 use crate::pages::common::{Btn, button_xs, group_header, rows_card, setting_row};
 use crate::state::State;
 
+/// System Settings → Privacy & Security → Full Disk Access.
+const FULL_DISK_ACCESS: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+
 pub fn view(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let mut rows: Vec<El> = folder_access::list()
@@ -49,6 +53,27 @@ pub fn view(s: &State, k: &Kit) -> El {
         ),
         add,
     ));
+    // The other choice: everything. Only macOS can switch that on, so this
+    // opens its Full Disk Access list, where ZLO is one switch.
+    if cfg!(target_os = "macos") {
+        let all = button_xs("Allow all my files…", Btn::Outline)
+            .on_press(|s: &mut State| {
+                if let Err(e) = crate::system::open(FULL_DISK_ACCESS) {
+                    s.pages.settings.error = Some(format!("Could not open System Settings: {e}"));
+                }
+            })
+            .build(k)
+            .key("folder-allow-all");
+        rows.push(setting_row(
+            p,
+            "Or allow everything",
+            Some(
+                "Opens System Settings → Full Disk Access: turn on ZLO there and it and its \
+                 agents can use all your files, no folder by folder.",
+            ),
+            all,
+        ));
+    }
     rune::col()
         .w_full()
         .child(group_header(
