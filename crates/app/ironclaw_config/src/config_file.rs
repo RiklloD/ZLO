@@ -152,9 +152,15 @@ pub struct RebornConfigFile {
 ///
 /// Memory: documents written before this section was added, or whose
 /// embedding failed, are not backfilled — they stay full-text only until
-/// their next write re-embeds them. Embedding calls are not yet counted
-/// against budgets.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+/// their next write re-embeds them.
+///
+/// Budgets: every embedding call is charged to the caller's usage budget (the
+/// same accounts chat spend uses), priced at `price_per_1k_tokens_usd` when
+/// set, else the model catalog's price (`text-embedding-3-small/large`,
+/// `text-embedding-ada-002`), else zero USD (tokens still counted). With the
+/// budget exhausted, memory still stores the document text-only and searches
+/// full text.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmbeddingsSection {
     /// Registry provider id or alias (`openai`, `ollama`, `openrouter`, …).
@@ -167,6 +173,9 @@ pub struct EmbeddingsSection {
     /// OpenAI-compatible API root override (no credentials, no query).
     #[serde(default)]
     pub base_url: Option<String>,
+    /// USD per 1000 input tokens, overriding the model catalog's price.
+    #[serde(default)]
+    pub price_per_1k_tokens_usd: Option<f64>,
 }
 
 /// `[memory]` config section (issue #3537).
@@ -1276,6 +1285,15 @@ impl RebornConfigFile {
                     path: path_str(),
                     field: "embeddings.dimension".to_string(),
                     reason: "must be positive; omit it to infer from the model".to_string(),
+                });
+            }
+            if let Some(price) = embeddings.price_per_1k_tokens_usd
+                && !(price.is_finite() && price >= 0.0)
+            {
+                return Err(RebornConfigFileError::InvalidField {
+                    path: path_str(),
+                    field: "embeddings.price_per_1k_tokens_usd".to_string(),
+                    reason: "must be a finite, non-negative USD amount".to_string(),
                 });
             }
         }
@@ -2681,7 +2699,20 @@ model = "text-embedding-3-small"
         let section = cfg.embeddings.expect("section present");
         assert_eq!(section.provider, "openai");
         assert_eq!(section.dimension, None);
+        assert_eq!(section.price_per_1k_tokens_usd, None);
+        let priced = parse(
+            "[embeddings]\nprovider = \"ollama\"\nmodel = \"m\"\ndimension = 8\nprice_per_1k_tokens_usd = 0.0001\n",
+        )
+        .expect("a price override parses");
+        assert_eq!(
+            priced
+                .embeddings
+                .and_then(|section| section.price_per_1k_tokens_usd),
+            Some(0.0001)
+        );
         for bad in [
+            "[embeddings]\nprovider = \"openai\"\nmodel = \"m\"\nprice_per_1k_tokens_usd = -1.0\n",
+            "[embeddings]\nprovider = \"openai\"\nmodel = \"m\"\nprice_per_1k_tokens_usd = nan\n",
             "[embeddings]\nprovider = \"  \"\nmodel = \"m\"\n",
             "[embeddings]\nprovider = \"openai\"\nmodel = \"m\"\ndimension = 0\n",
             "[embeddings]\nprovider = \"openai\"\nmodel = \"m\"\nbase_url = \"https://h/?key=sk-proj-1234567890abcdef12345678\"\n",

@@ -11,7 +11,6 @@
 use std::sync::Arc;
 
 use ironclaw_config::BudgetDefaults;
-use ironclaw_loop_contracts::LoopModelBudgetAccountant;
 use ironclaw_loop_host::{BudgetSeedingPolicy, GovernorBackedAccountant, ModelCostTable};
 use ironclaw_resources::{BudgetEventSink, BudgetPeriod, BudgetThresholds, ResourceGovernor};
 use rust_decimal::Decimal;
@@ -44,7 +43,7 @@ use rust_decimal::Decimal;
 /// composers should call it with the persistent governor + filesystem
 /// gate store + LLM-policy-derived cost table + the same event sink
 /// wired into the governor, then thread the returned
-/// `Arc<dyn LoopModelBudgetAccountant>` into the
+/// accountant (as `Arc<dyn LoopModelBudgetAccountant>`) into the
 /// `RebornLoopDriverHostFactory::with_model_budget_accountant` builder.
 ///
 /// The accountant uses the supplied `event_sink` to emit
@@ -57,7 +56,7 @@ pub fn build_default_budget_accountant(
     gate_store: Arc<dyn ironclaw_resources::BudgetGateStorePort>,
     event_sink: Arc<dyn BudgetEventSink>,
     defaults: &BudgetDefaults,
-) -> Arc<dyn LoopModelBudgetAccountant> {
+) -> Arc<GovernorBackedAccountant> {
     let user_daily_usd = Decimal::from_f64_retain(defaults.user_daily_usd).unwrap_or_default();
     let project_daily_usd =
         Decimal::from_f64_retain(defaults.project_daily_usd).unwrap_or_default();
@@ -87,6 +86,7 @@ mod tests {
         ids::{InvocationId, TenantId, UserId},
         resource::{ResourceEstimate, ResourceScope},
     };
+    use ironclaw_loop_contracts::LoopModelBudgetAccountant;
     use ironclaw_loop_host::ZeroCostTable;
     use ironclaw_resources::test_support::in_memory_backed_budget_gate_store;
     use ironclaw_resources::{InMemoryBudgetEventSink, InMemoryResourceGovernor, ResourceAccount};

@@ -848,3 +848,57 @@ fn memory_reembed_progress_folds_into_a_counter_and_a_backlog_gauge() {
         "the gauge holds the latest sample"
     );
 }
+
+#[tokio::test]
+async fn embedding_calls_count_in_the_llm_families_with_an_embedding_token_kind() {
+    use ironclaw_llm::embeddings::{EmbeddingProvider, EmbeddingRequest};
+    use ironclaw_llm::testing::embeddings::ConceptEmbeddings;
+
+    let metrics = Arc::new(OperatorMetrics::new());
+    let ok = MetricsEmbeddingProvider::new(
+        Arc::new(ConceptEmbeddings::new(4).with_model("text-embedding-3-small")),
+        "openai",
+        Arc::clone(&metrics),
+    );
+    let failing = MetricsEmbeddingProvider::new(
+        Arc::new(
+            ConceptEmbeddings::new(4)
+                .with_model("text-embedding-3-small")
+                .failing(),
+        ),
+        "openai",
+        Arc::clone(&metrics),
+    );
+    let request = || EmbeddingRequest::new(scope(), vec!["my teal car".to_string()]);
+    ok.embed(request()).await.expect("embedded");
+    ok.embed(request()).await.expect("embedded");
+    assert!(failing.embed(request()).await.is_err());
+
+    let rendered = metrics.render_prometheus();
+    let series = |family: &str, rest: &str| {
+        line_value(
+            &rendered,
+            &format!("{family}{{provider=\"openai\",model=\"text-embedding-3-small\",{rest}}}"),
+        )
+    };
+    assert_eq!(
+        series("ironclaw_llm_tokens_total", "kind=\"embedding\"").as_deref(),
+        Some("6"),
+        "two calls of three reported tokens:\n{rendered}"
+    );
+    assert_eq!(
+        series("ironclaw_llm_requests_total", "outcome=\"success\"").as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        series("ironclaw_llm_errors_total", "kind=\"transport\"").as_deref(),
+        Some("1")
+    );
+    for kind in ["input", "output"] {
+        assert!(
+            series("ironclaw_llm_tokens_total", &format!("kind=\"{kind}\"")).is_none(),
+            "embedding tokens are not chat input/output:\n{rendered}"
+        );
+    }
+    assert!(!rendered.contains(SECRET_USER) && !rendered.contains(SECRET_THREAD));
+}

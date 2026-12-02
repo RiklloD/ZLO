@@ -55,8 +55,9 @@ pub(super) async fn build_production_shaped(
         )?;
         // `[embeddings]` configured: native memory search becomes hybrid.
         match embeddings.as_ref() {
-            Some(embeddings) => resolved
-                .with_native_embedder(crate::embeddings::memory_embedder(embeddings.provider())?),
+            Some(embeddings) => resolved.with_native_embedder(crate::embeddings::memory_embedder(
+                embeddings.assembly.provider(),
+            )?),
             None => resolved,
         }
     };
@@ -446,7 +447,7 @@ pub(super) struct RebornProductionBuildContext {
     pub(super) resolved_memory: crate::ResolvedMemoryProvider,
     /// The configured embedding provider (`[embeddings]`); its key store is
     /// bound once the secret store exists.
-    pub(super) embeddings: Option<ironclaw_operator::embeddings::EmbeddingAssembly>,
+    pub(super) embeddings: Option<crate::embeddings::DeploymentEmbeddings>,
     pub(super) scheduler_wake_wiring: ironclaw_turn_runner::runtime::SchedulerWakeWiring,
     pub(super) account_setup_descriptors: Vec<ExtensionAccountSetupDescriptor>,
     pub(super) nearai_mcp_bootstrap_config:

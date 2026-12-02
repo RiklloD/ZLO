@@ -414,13 +414,17 @@ async fn model_gateway_and_budget(
             // governor does, so `BudgetEvent::GateOpened` lands on the same
             // downstream projection as the governor's `Warned` / `Denied`.
             let parts = &sub.parts;
-            Some(crate::build_default_budget_accountant(
+            let accountant = crate::build_default_budget_accountant(
                 Arc::clone(&parts.resource_governor),
                 cost_table,
                 Arc::clone(&parts.budget_gate_store),
                 Arc::clone(&parts.broadcast_budget_event_sink) as _,
                 &defaults,
-            ))
+            );
+            if let Some(embeddings) = &sub.services.embeddings {
+                embeddings.budget.bind(accountant.embedding_budget());
+            }
+            Some(accountant as Arc<dyn ironclaw_loop_contracts::LoopModelBudgetAccountant>)
         }
     };
     Ok((

@@ -80,9 +80,11 @@ pub fn memory_embedder_for_test(
 
 /// The production `[embeddings]` → native-memory chain, for the integration
 /// tier: `RebornHostBindings::with_embeddings_section` (registry resolution +
-/// the real `OpenAiCompatibleEmbeddings` over the production network egress)
+/// the real `OpenAiCompatibleEmbeddings` over the production network egress,
+/// metered and budgeted)
 /// → the operator key stored through `LlmKeyStore` into `operator_secrets`
-/// → `EmbeddingAssembly::bind_key_store` → `memory_embedder` →
+/// → `bind_key_store` (and `bind_budget` when `budget` is set, as the
+/// runtime's kernel stage does) → `memory_embedder` →
 /// `ResolvedMemoryProvider::with_native_embedder` → the resolver's native
 /// service over `filesystem` (what host-managed recall uses). Nothing is
 /// substituted: the only test input is where the HTTP endpoint and secret
@@ -94,8 +96,10 @@ pub async fn semantic_native_memory_for_test(
     >,
     api_key: secrecy::SecretString,
     filesystem: std::sync::Arc<dyn ironclaw_filesystem::RootFilesystem>,
+    budget: Option<ironclaw_loop_host::EmbeddingBudget>,
 ) -> Result<std::sync::Arc<dyn ironclaw_memory::MemoryService>, crate::RebornBuildError> {
-    let resolved = production_native_memory_chain(section, operator_secrets, api_key).await?;
+    let resolved =
+        production_native_memory_chain(section, operator_secrets, api_key, budget).await?;
     resolved
         .resolver
         .resolve_provider(filesystem, None)
@@ -131,7 +135,7 @@ pub async fn memory_reembed_job_for_test(
     api_key: secrecy::SecretString,
     filesystem: std::sync::Arc<dyn ironclaw_filesystem::RootFilesystem>,
 ) -> Result<ironclaw_memory_native::MemoryReembedJob, crate::RebornBuildError> {
-    let resolved = production_native_memory_chain(section, operator_secrets, api_key).await?;
+    let resolved = production_native_memory_chain(section, operator_secrets, api_key, None).await?;
     let embedder = resolved.resolver.native_embedder().ok_or_else(|| {
         crate::RebornBuildError::InvalidConfig {
             reason: "the native binding has no embedder".to_string(),
@@ -148,6 +152,7 @@ async fn production_native_memory_chain(
         dyn ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore,
     >,
     api_key: secrecy::SecretString,
+    budget: Option<ironclaw_loop_host::EmbeddingBudget>,
 ) -> Result<crate::memory_provider_factory::ResolvedMemoryProvider, crate::RebornBuildError> {
     let invalid = |reason: String| crate::RebornBuildError::InvalidConfig { reason };
     let bindings =
@@ -160,12 +165,17 @@ async fn production_native_memory_chain(
     keys.put(&section.provider, api_key)
         .await
         .map_err(|error| invalid(format!("seed operator key: {error}")))?;
-    assembly.bind_key_store(keys);
+    assembly.assembly.bind_key_store(keys);
+    if let Some(budget) = budget {
+        assembly.budget.bind(budget);
+    }
     let resolved = crate::resolve_memory_provider(
         None,
         &crate::MemoryProviderDeps::for_third_party(crate::Mem0ConnectionConfig::default()),
     )?
-    .with_native_embedder(crate::embeddings::memory_embedder(assembly.provider())?);
+    .with_native_embedder(crate::embeddings::memory_embedder(
+        assembly.assembly.provider(),
+    )?);
     Ok(resolved)
 }
 

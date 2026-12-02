@@ -19,7 +19,8 @@
 //!   [`EmbeddingProvider::dimension`] finite floats) before returning it.
 //!
 //! A wrapper around `dyn EmbeddingProvider` must delegate **every** trait
-//! method, including `dimension`, `limits` and `fingerprint` — a wrapper that
+//! method, including `dimension`, `limits`, `fingerprint` and
+//! `estimate_input_tokens` — a wrapper that
 //! forgets them silently changes the vector dimension, the request bounds, or
 //! the vector-space identity of the provider it wraps.
 
@@ -66,6 +67,14 @@ pub enum EmbeddingError {
     Transport { reason: String },
     #[error("embedding provider returned an invalid response: {reason}")]
     InvalidResponse { reason: String },
+    /// The caller's usage budget has no room for this call; nothing was sent
+    /// to the provider. Callers degrade (store text-only, search full text).
+    #[error("embedding skipped: usage budget exhausted")]
+    BudgetExhausted,
+    /// The usage budget could not be consulted (storage fault); nothing was
+    /// sent, the call fails closed.
+    #[error("embedding skipped: usage budget unavailable: {reason}")]
+    BudgetUnavailable { reason: String },
 }
 
 impl EmbeddingError {
@@ -74,7 +83,9 @@ impl EmbeddingError {
     /// configuration, request and response-shape failures are permanent.
     pub fn is_transient(&self) -> bool {
         match self {
-            Self::RateLimited { .. } | Self::Transport { .. } => true,
+            Self::RateLimited { .. } | Self::Transport { .. } | Self::BudgetUnavailable { .. } => {
+                true
+            }
             Self::Http { status } => *status >= 500,
             _ => false,
         }
@@ -137,6 +148,15 @@ pub struct EmbeddingRequest {
 impl EmbeddingRequest {
     pub fn new(scope: ResourceScope, inputs: Vec<String>) -> Self {
         Self { scope, inputs }
+    }
+
+    /// Conservative input-token bound for budget reservation when the
+    /// provider has no tokenizer: `ceil(chars / 4)` per input, at least one.
+    pub fn estimated_input_tokens(&self) -> u64 {
+        self.inputs
+            .iter()
+            .map(|input| (input.chars().count() as u64).div_ceil(4).max(1))
+            .sum()
     }
 
     /// Reject an empty batch, an oversized batch, an empty input, or an input
@@ -247,6 +267,13 @@ pub trait EmbeddingProvider: Send + Sync {
     /// stored under one fingerprint must never be ranked against a query
     /// embedded under another (two 1536-dim models are different spaces).
     fn fingerprint(&self) -> String;
+
+    /// Input tokens `request` is expected to cost, for budget reservation
+    /// before the call. Providers with a tokenizer override this; the default
+    /// is [`EmbeddingRequest::estimated_input_tokens`].
+    fn estimate_input_tokens(&self, request: &EmbeddingRequest) -> u64 {
+        request.estimated_input_tokens()
+    }
 
     /// Embed a validated batch. Implementations call
     /// [`EmbeddingRequest::validate`] before I/O and
@@ -517,6 +544,21 @@ mod tests {
             assert!(!permanent.is_transient(), "{permanent}");
             assert_eq!(permanent.retry_after(), None);
         }
+    }
+
+    #[test]
+    fn token_estimate_is_a_ceiling_of_chars_over_four_per_input() {
+        let scope = ResourceScope::local_default(
+            ironclaw_host_api::ids::UserId::new("u").unwrap(),
+            ironclaw_host_api::ids::InvocationId::new(),
+        )
+        .unwrap();
+        // 9 chars -> 3, "é" (1 char, 2 bytes) -> 1, 4 chars -> 1.
+        let request = EmbeddingRequest::new(
+            scope,
+            vec!["123456789".to_string(), "é".to_string(), "four".to_string()],
+        );
+        assert_eq!(request.estimated_input_tokens(), 5);
     }
 
     #[test]

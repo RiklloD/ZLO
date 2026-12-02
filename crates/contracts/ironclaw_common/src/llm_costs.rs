@@ -44,6 +44,10 @@ pub fn model_cost(model_id: &str) -> Option<(Decimal, Decimal)> {
         "o3-mini-2025-01-31" => Some((dec!(0.0000011), dec!(0.0000044))),
         "o1-2024-12-17" => Some((dec!(0.000015), dec!(0.00006))),
         "o1-mini" | "o1-mini-2024-09-12" => Some((dec!(0.000003), dec!(0.000012))),
+        // OpenAI — embeddings (input only; an embedding call has no output)
+        "text-embedding-3-small" => Some((dec!(0.00000002), Decimal::ZERO)),
+        "text-embedding-3-large" => Some((dec!(0.00000013), Decimal::ZERO)),
+        "text-embedding-ada-002" => Some((dec!(0.0000001), Decimal::ZERO)),
 
         // Anthropic
         "claude-opus-4-0" | "claude-3-opus-20240229" | "claude-3-opus-latest" => {
@@ -272,6 +276,22 @@ fn is_local_model(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn known_embedding_models_are_priced_input_only() {
+        use rust_decimal_macros::dec;
+        for (model, per_token) in [
+            ("text-embedding-3-small", dec!(0.00000002)),
+            ("text-embedding-3-large", dec!(0.00000013)),
+            ("text-embedding-ada-002", dec!(0.0000001)),
+        ] {
+            assert_eq!(
+                super::model_cost(model),
+                Some((per_token, rust_decimal::Decimal::ZERO)),
+                "{model}"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

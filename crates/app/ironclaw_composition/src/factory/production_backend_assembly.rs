@@ -405,9 +405,8 @@ pub(super) async fn build_backend_production(
     // The embedding provider reads its API key per call from the operator
     // secret store; bind that store now that it exists.
     if let Some(embeddings) = &embeddings {
-        embeddings.bind_key_store(ironclaw_operator::LlmKeyStore::new(
-            crate::RuntimeOperatorSecretValueStore::shared(Arc::clone(&secret_store)),
-        ));
+        let secrets = crate::RuntimeOperatorSecretValueStore::shared(Arc::clone(&secret_store));
+        (embeddings.assembly).bind_key_store(ironclaw_operator::LlmKeyStore::new(secrets));
     }
     let skill_management_filesystem: Arc<dyn RootFilesystem> = stores.filesystem.clone();
     let skill_management = Arc::new(ScopedSkillManagementPort::new_with_mount_resolver(
@@ -1531,7 +1530,7 @@ pub(super) async fn build_backend_production(
         memory_lifecycle: resolved_memory.lifecycle.clone(),
         memory_guidance: resolved_memory.guidance.clone(),
         memory_scheduled_pass_prompts: resolved_memory.scheduled_pass_prompts.clone(),
-        embedding_provider: embeddings.as_ref().map(|assembly| assembly.provider()),
+        embeddings: embeddings.clone(),
         workspace_mounts: runtime_workspace_mounts,
         standalone_storage_root,
         default_system_prompt_path,

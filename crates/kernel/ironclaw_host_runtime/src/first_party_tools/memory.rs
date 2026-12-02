@@ -320,6 +320,7 @@ async fn serve_native_tool(
                          to create a new document safely."
                             .to_string(),
                     ),
+                    degraded: None,
                 }));
             }
             let response = service

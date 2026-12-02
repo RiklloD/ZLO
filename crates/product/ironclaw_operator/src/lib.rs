@@ -19,8 +19,8 @@ pub use llm_admin::{
     resolve_reborn_runtime_llm,
 };
 pub use metrics::{
-    MetricsApprovalRequestStore, MetricsDurableEventLog, MetricsLlmProvider, OperatorMetrics,
-    TurnRunMetrics, TurnRunOutcome, operator_metrics,
+    MetricsApprovalRequestStore, MetricsDurableEventLog, MetricsEmbeddingProvider,
+    MetricsLlmProvider, OperatorMetrics, TurnRunMetrics, TurnRunOutcome, operator_metrics,
 };
 pub use operator_logs::{OperatorLogLayer, capture_tracing_log, operator_log_buffer};
 pub use operator_service_lifecycle::OperatorServiceLifecycle;

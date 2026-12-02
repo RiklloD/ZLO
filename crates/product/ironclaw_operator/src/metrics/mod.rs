@@ -34,7 +34,9 @@
 //!   at the outermost position of the provider chain, labelled from the
 //!   request's own route evidence after the call (see that type). A response
 //!   the host replayed from its response cache counts as a hit, not as tokens:
-//!   no provider billed it.
+//!   no provider billed it. Embedding calls ([`MetricsEmbeddingProvider`])
+//!   count in the same request/error families, their tokens under
+//!   `kind="embedding"`.
 //!
 //! Label cardinality is bounded by construction: no label carries a tenant,
 //! user, thread, run, or invocation id, every label value is reduced to a
@@ -54,6 +56,7 @@
 //! their own [`OperatorMetrics::new`] instance.
 
 mod decorators;
+mod embeddings;
 mod llm;
 mod turn_runs;
 
@@ -66,6 +69,7 @@ use ironclaw_event_log::{RuntimeEvent, RuntimeEventKind};
 use ironclaw_product_contracts::operator_service::OperatorMetricsService;
 
 pub use decorators::{MetricsApprovalRequestStore, MetricsDurableEventLog};
+pub use embeddings::MetricsEmbeddingProvider;
 pub use llm::MetricsLlmProvider;
 pub use turn_runs::TurnRunMetrics;
 
@@ -150,6 +154,10 @@ pub(crate) struct LlmRequestLabels<'a> {
 pub(crate) enum LlmResponseRecord {
     Provider(LlmTokenUsage),
     ResponseCacheHit,
+    /// An embedding call's input tokens, counted under `kind="embedding"`.
+    Embedding {
+        input_tokens: u64,
+    },
 }
 
 /// Token counts one successful provider response reported.
@@ -358,6 +366,17 @@ impl OperatorMetrics {
                     MAX_LLM_SERIES,
                 );
             }
+            Ok(LlmResponseRecord::Embedding { input_tokens }) if input_tokens > 0 => {
+                state.llm_tokens.increment(
+                    &mut state.overflow,
+                    "llm_tokens",
+                    vec![provider, model, "embedding".into()],
+                    OPEN_OPEN_CLOSED,
+                    input_tokens,
+                    MAX_LLM_SERIES * 4,
+                );
+            }
+            Ok(LlmResponseRecord::Embedding { .. }) => {}
             Ok(LlmResponseRecord::Provider(usage)) => {
                 for (kind, count) in [
                     ("input", usage.input),
@@ -454,7 +473,7 @@ impl OperatorMetrics {
             render_counter(
                 out,
                 "ironclaw_llm_tokens_total",
-                "Tokens reported by LLM providers, by provider, model and token kind.",
+                "Tokens reported by LLM providers, by provider, model and token kind (input, output, cache_read, cache_write, embedding).",
                 &["provider", "model", "kind"],
                 &state.llm_tokens,
             )?;

@@ -32,6 +32,7 @@ mod computer_use_images;
 mod context_window_cache;
 mod driver_host_port_adapters;
 mod durable_input_queue;
+mod embedding_budget;
 mod external_tool_capability;
 mod filesystem_skill_bundle_source;
 pub mod identity_context;
@@ -110,6 +111,9 @@ pub use driver_host_port_adapters::{
     turn_error_to_host_error,
 };
 pub use durable_input_queue::FilesystemHostInputQueue;
+pub use embedding_budget::{
+    BudgetedEmbeddingProvider, EmbeddingBudget, EmbeddingBudgetSlot, embedding_usd_per_token,
+};
 pub use external_tool_capability::wrap_external_tools;
 pub use filesystem_skill_bundle_source::{FilesystemSkillBundleRoot, FilesystemSkillBundleSource};
 pub use identity_context::{
