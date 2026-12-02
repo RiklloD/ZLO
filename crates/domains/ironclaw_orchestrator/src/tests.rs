@@ -50,6 +50,12 @@ pub(crate) struct FakeRuntime {
     pub(crate) unknown: Mutex<Vec<ThreadId>>,
     /// Turn starts refused because the thread was unknown.
     pub(crate) refused: Mutex<u32>,
+    /// Threads born on another runtime that this one has never seen: their
+    /// history and turns fail until [`TurnRuntime::adopt_thread`] (as
+    /// IronClaw's loop has no conversation under a CLI thread's id).
+    pub(crate) strangers: Mutex<Vec<ThreadId>>,
+    /// Every thread [`TurnRuntime::adopt_thread`] was called for.
+    pub(crate) adopted: Mutex<Vec<ThreadId>>,
 }
 
 impl FakeRuntime {
@@ -143,7 +149,9 @@ impl TurnRuntime for FakeRuntime {
             self.entered.notify_one();
             gate.acquire().await.unwrap().forget();
         }
-        if self.unknown.lock().unwrap().contains(&t.thread_id) {
+        if self.unknown.lock().unwrap().contains(&t.thread_id)
+            || self.strangers.lock().unwrap().contains(&t.thread_id)
+        {
             *self.refused.lock().unwrap() += 1;
             return Err(RuntimeError::ThreadNotFound);
         }
@@ -199,6 +207,11 @@ impl TurnRuntime for FakeRuntime {
     fn steer_interrupts_tools(&self) -> bool {
         !self.gentle
     }
+    async fn adopt_thread(&self, t: &ThreadRecord) -> Result<(), RuntimeError> {
+        self.strangers.lock().unwrap().retain(|s| s != &t.thread_id);
+        self.adopted.lock().unwrap().push(t.thread_id.clone());
+        Ok(())
+    }
     async fn cancel(&self, t: &ThreadRecord, _reason: &str) -> Result<(), RuntimeError> {
         self.cancelled.lock().unwrap().push(t.thread_id.clone());
         Ok(())
@@ -231,6 +244,9 @@ impl TurnRuntime for FakeRuntime {
         _limit: usize,
     ) -> Result<Vec<HistoryMessage>, RuntimeError> {
         *self.history_reads.lock().unwrap() += 1;
+        if self.strangers.lock().unwrap().contains(&t.thread_id) {
+            return Err(RuntimeError::ThreadNotFound);
+        }
         Ok(self
             .history
             .lock()
@@ -2105,6 +2121,74 @@ async fn route_switch_rebinds_or_switches_in_place_with_handoff() {
     let thread = store.thread(&b).await.unwrap().unwrap();
     h.engine.set_route(&thread, &back).await.unwrap();
     assert_eq!(h.engine.segments(&b).await.unwrap().len(), 3);
+}
+
+/// A thread born on a CLI runtime (a delegated child, or a main thread
+/// started on a CLI) has no conversation in IronClaw's loop under its id.
+/// Switching it to an API model (the loop) adopts the thread there first,
+/// with history or without; before, the loop's history read answered
+/// `thread_not_found` and the picker showed "Not found (HTTP 404)".
+#[tokio::test]
+async fn route_switch_onto_the_loop_adopts_a_cli_born_thread() {
+    let h = harness().await;
+    let cli = Arc::new(FakeRuntime {
+        name: Some("cli"),
+        ..Default::default()
+    });
+    h.engine.register_runtime(cli.clone());
+    let store = h.engine.store();
+    let cli_id = RuntimeId::new("cli").unwrap();
+    let to_loop = crate::delegation::Target {
+        model: Some("default".into()),
+        ..Default::default()
+    };
+
+    // With history: switched in place, the CLI's turns handed over.
+    let c = tid("c");
+    h.engine
+        .ensure_thread(&c, &scope(), Some(&cli_id))
+        .await
+        .unwrap();
+    h.engine.on_user_prompt(&c).await.unwrap();
+    cli.history.lock().unwrap().insert(
+        c.clone(),
+        vec![
+            msg(HistoryRole::User, "write the proposal"),
+            msg(HistoryRole::Assistant, "done"),
+        ],
+    );
+    h.rt.strangers.lock().unwrap().push(c.clone());
+    let thread = store.thread(&c).await.unwrap().unwrap();
+    let r = h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(r["moved"], "switched", "{r}");
+    assert_eq!(*h.rt.adopted.lock().unwrap(), vec![c.clone()]);
+    let thread = store.thread(&c).await.unwrap().unwrap();
+    assert_eq!(thread.runtime_id.as_str(), "fake");
+    let context = h
+        .engine
+        .take_next_message_context(&c)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(context.contains("write the proposal") && context.contains("done"));
+
+    // Unused: rebound onto the loop, adopted the same way.
+    let d = tid("d");
+    h.engine
+        .ensure_thread(&d, &scope(), Some(&cli_id))
+        .await
+        .unwrap();
+    h.rt.strangers.lock().unwrap().push(d.clone());
+    let thread = store.thread(&d).await.unwrap().unwrap();
+    let r = h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(r["moved"], "rebound", "{r}");
+    assert!(h.rt.adopted.lock().unwrap().contains(&d));
+
+    // Moves within a runtime adopt nothing.
+    let thread = store.thread(&d).await.unwrap().unwrap();
+    h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(h.rt.adopted.lock().unwrap().len(), 2);
+    assert!(cli.adopted.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

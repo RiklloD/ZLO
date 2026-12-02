@@ -531,6 +531,14 @@ pub trait TurnRuntime: Send + Sync {
 
     async fn create_thread(&self, request: CreateThread) -> Result<CreatedThread, RuntimeError>;
 
+    /// Make `thread` (born on another runtime, so with an id this one never
+    /// minted) known here before a route switch moves it in. Idempotent. The
+    /// default does nothing: runtimes keyed by native session need no record
+    /// under the thread's id.
+    async fn adopt_thread(&self, _thread: &ThreadRecord) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Start a turn on `thread`. Must not start a second concurrent turn.
     async fn start_turn(
         &self,

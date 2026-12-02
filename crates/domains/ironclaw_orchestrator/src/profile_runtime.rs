@@ -179,6 +179,8 @@ impl Engine {
             return Ok(true);
         }
         let runtime = self.runtime(&runtime_id)?;
+        // As in `switch_route`: the target may not know this thread's id.
+        runtime.adopt_thread(&thread).await?;
         let created = runtime
             .create_thread(CreateThread {
                 scope: thread.scope.clone(),
@@ -407,6 +409,13 @@ impl Engine {
             if !runtime.supports_work_dir() {
                 return Err(crate::worktree::runtime_refused(runtime.as_ref()));
             }
+        }
+        // A thread born on another runtime (a CLI's thread, a delegated
+        // child) may be unknown to the target under its id: IronClaw's loop
+        // has no conversation for it, so its history read and first turn
+        // would answer `thread_not_found`. Make it known before moving in.
+        if runtime_id != thread.runtime_id {
+            self.runtime(&runtime_id)?.adopt_thread(thread).await?;
         }
         let id = &thread.thread_id;
         let done =
