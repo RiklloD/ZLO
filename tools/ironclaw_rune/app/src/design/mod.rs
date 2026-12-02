@@ -190,6 +190,12 @@ pub fn kit(p: &Palette) -> Kit {
     c.icon_contrast = p.bg;
     c.submit_fg = p.bg;
     c.submit_icon = p.bg;
+    // A checked switch is an accent track under a text-coloured knob; where
+    // the theme's accent is its text colour (the monochrome themes) the
+    // knob takes the ink that reads on the accent instead.
+    if contrast(p.text, p.accent) < 3. {
+        c.knob_on = p.on_accent();
+    }
     k.radius.sm = CONTROL_RADIUS;
     // rune-kit's components (buttons, inputs, menus, selects) follow
     // Appearance → UI font size with the app's own text; code stays put.
@@ -229,10 +235,17 @@ pub fn scale_lightness(c: Color, k: f32) -> Color {
     Color::from_oklab([l * k, a, b, alpha])
 }
 
-/// Dark ink on bright fills, white on dark ones.
+/// WCAG contrast ratio of two opaque colours.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Dark ink or white on a fill, whichever reads better on it.
 pub fn on_fill(fill: Color) -> Color {
-    if fill.luminance() > 0.4 {
-        rgb(0x0f0f10)
+    let ink = rgb(0x0f0f10);
+    if contrast(fill, ink) >= contrast(fill, Color::WHITE) {
+        ink
     } else {
         Color::WHITE
     }

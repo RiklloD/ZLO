@@ -65,15 +65,15 @@ seeds! {
     // Cedar Smoke: #1E1A17 #3A312A #685B50 #A09487 #CFC6BA.
     "cedar-smoke" "Cedar Smoke" 0x1e1a17 0x1e1a17 0x312a24 0x26211c 0xcfc6ba 0xa09487 0x746b61 0xcfc6ba 0xd9826f 0xd6b06c 0xa3b78c;
     // Moon Haze: #3A404E #A19D98 #E2D8C7 #747883 #232836; cream on night.
-    "moon-haze" "Moon Haze" 0x232836 0x232836 0x343a48 0x2a2f3e 0xe2d8c7 0xa19d98 0x6c717c 0xe2d8c7 0xe38c8c 0xe2bf8a 0xa3c4a4;
+    "moon-haze" "Moon Haze" 0x232836 0x232836 0x343a48 0x2a2f3e 0xe2d8c7 0xa19d98 0x747984 0xe2d8c7 0xe38c8c 0xe2bf8a 0xa3c4a4;
     // Lantern Dusk: #28344F #65637A #C1AC9A #BDA6A3 #8E939E; the lantern's
     // beige is the accent, the grey stop lifted is the muted line.
-    "lantern-dusk" "Lantern Dusk" 0x28344f 0x28344f 0x3f465f 0x323b56 0xe6ddd6 0xa4a8b3 0x79808e 0xc1ac9a 0xeb8e8b 0xe6bd7e 0xa2c6a8;
+    "lantern-dusk" "Lantern Dusk" 0x28344f 0x28344f 0x3f465f 0x323b56 0xe6ddd6 0xa4a8b3 0x7f8694 0xc1ac9a 0xeb8e8b 0xe6bd7e 0xa2c6a8;
     // Tottori Dunes: #1A2B4A #476285 #B2B4AF #CCA371 #A9733F; sand on sea.
-    "tottori-dunes" "Tottori Dunes" 0x1a2b4a 0x1a2b4a 0x293e5e 0x203353 0xd8d9d6 0xb2b4af 0x68788c 0xcca371 0xec8576 0xe8bf5e 0x94c79f;
+    "tottori-dunes" "Tottori Dunes" 0x1a2b4a 0x1a2b4a 0x293e5e 0x203353 0xd8d9d6 0xb2b4af 0x6e7e92 0xcca371 0xec8576 0xe8bf5e 0x94c79f;
     // Autumn Ridge: #24160F #5D2E1C #A45631 #D38D5C #EAC08C; copper accent,
     // the gold stop is the warning.
-    "autumn-ridge" "Autumn Ridge" 0x24160f 0x24160f 0x392519 0x2d1d14 0xf6e3cc 0xb39169 0x806448 0xd38d5c 0xef7e6c 0xeac08c 0xafc58b;
+    "autumn-ridge" "Autumn Ridge" 0x24160f 0x24160f 0x392519 0x2d1d14 0xf6e3cc 0xb39169 0x82664a 0xd38d5c 0xef7e6c 0xeac08c 0xafc58b;
     // Red Horizon: #0C0B0C #7A2621 #D7585E #EEB0BD #C2C6CD; silver text,
     // the red kept for the accent alone.
     "red-horizon" "Red Horizon" 0x0c0b0c 0x0c0b0c 0x1e1a1a 0x141112 0xc2c6cd 0x92959a 0x626467 0xd7585e 0xff7f63 0xf2c36d 0x8fd1a1;
@@ -88,13 +88,13 @@ seeds! {
     // and the ink is the darkest stop, as IronClaw Light's paper.
     //
     // Moss Light: #DFE3D3 #A6B79C #5D765D #223225 #090D0A; moss accent.
-    "moss-light" "Moss Light" 0xf0f2eb 0xdfe3d3 0xd0d7c4 0xf9f9f6 0x090d0a 0x586458 0x778c76 0x5d765d 0xb0473b 0x946610 0x3d7840;
+    "moss-light" "Moss Light" 0xf0f2eb 0xdfe3d3 0xd0d7c4 0xf9f9f6 0x090d0a 0x586458 0x70856f 0x5d765d 0xa94135 0x885a00 0x357038;
     // Fuji Morning: #F4EAE2 #ECC8B8 #C0B7BE #7989A7 #3E5079; peach chips,
     // indigo accent, its wash lands on the lilac stop.
-    "fuji-morning" "Fuji Morning" 0xfaf6f2 0xf4eae2 0xf0dace 0xfdfbf9 0x1f293e 0x536488 0x818fac 0x3e5079 0xb8473f 0x9a6512 0x3d7a55;
+    "fuji-morning" "Fuji Morning" 0xfaf6f2 0xf4eae2 0xf0dace 0xfdfbf9 0x1f293e 0x536488 0x7987a3 0x3e5079 0xb5443d 0x945f05 0x397652;
     // Snow Country: #D6DADF #C7CDD4 #9BA2AC #59606B #252A32; monochrome,
     // the ink is the accent.
-    "snow-country" "Snow Country" 0xeceef1 0xd6dadf 0xc7cdd4 0xf7f8f9 0x252a32 0x59606b 0x7f848e 0x252a32 0xbb3b31 0x946410 0x2f7649;
+    "snow-country" "Snow Country" 0xeceef1 0xd6dadf 0xc7cdd4 0xf7f8f9 0x252a32 0x585f6a 0x767b84 0x252a32 0xb03027 0x845500 0x236b3f;
 }
 
 impl ThemeSeed {
@@ -179,16 +179,31 @@ mod tests {
                     if light { "light" } else { "dark" }
                 );
                 assert!(contrast(t.bg, t.text) >= 9., "{id}: body text");
-                assert!(contrast(t.card, t.text) >= 7., "{id}: text on cards");
-                assert!(contrast(t.bg, t.muted) >= 4.5, "{id}: muted text");
-                assert!(contrast(t.bg, t.faint) >= 3., "{id}: faint text");
                 assert!(contrast(t.bg, t.accent) >= 3., "{id}: accent");
-                for status in [t.danger, t.warning, t.success] {
-                    assert!(
-                        contrast(t.bg, status) >= 4.4,
-                        "{id}: status colour {status:06x}"
-                    );
+                // Every surface text sits on: the panel, the sidebar, cards.
+                for (surface, name) in [(t.bg, "panel"), (t.shell, "sidebar"), (t.card, "card")] {
+                    assert!(contrast(surface, t.text) >= 7., "{id}: text on {name}");
+                    assert!(contrast(surface, t.muted) >= 4.5, "{id}: muted on {name}");
+                    assert!(contrast(surface, t.faint) >= 3., "{id}: faint on {name}");
+                    for status in [t.danger, t.warning, t.success] {
+                        assert!(
+                            contrast(surface, status) >= 4.5,
+                            "{id}: status {status:06x} on {name}"
+                        );
+                    }
                 }
+                // Labels on accent fills (unread count) and the checked
+                // switch's knob over its accent track (`design::kit`).
+                let p = super::super::Palette::from_seed(t);
+                assert!(
+                    super::super::contrast(p.accent, p.on_accent()) >= 4.5,
+                    "{id}: label on accent"
+                );
+                let kit = super::super::kit(&p);
+                assert!(
+                    super::super::contrast(kit.c.bg_accent, kit.c.knob_on) >= 3.,
+                    "{id}: checked switch knob"
+                );
             }
         }
     }
