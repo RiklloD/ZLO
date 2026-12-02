@@ -800,11 +800,10 @@ impl Engine {
             return self.task_view(&task, None, Some(&task.parent_thread)).await;
         }
         if task.status.is_terminal() {
-            self.ack(&task.id).await?;
-            let current = self.require_task(&task.id).await?;
-            return self
-                .task_view(&current, Some(false), Some(&current.parent_thread))
-                .await;
+            let view = self
+                .task_view(&task, Some(false), Some(&task.parent_thread))
+                .await?;
+            return self.answered(&task, view).await;
         }
         // Held to the end: the tick keeps the result card back while this
         // call can still answer inline (`deliver_results`).
@@ -820,21 +819,26 @@ impl Engine {
                 .await
                 .is_ok()
         };
-        let mut current = self.require_task(&task.id).await?;
-        if current.status.is_terminal() {
-            self.ack(&task.id).await?;
-            current = self.require_task(&task.id).await?;
-        }
-        self.task_view(&current, Some(!done), Some(&current.parent_thread))
-            .await
+        let current = self.require_task(&task.id).await?;
+        let view = self
+            .task_view(&current, Some(!done), Some(&current.parent_thread))
+            .await?;
+        self.answered(&current, view).await
     }
 
-    /// Reading a terminal result acknowledges its automatic delivery.
-    pub(crate) async fn ack(&self, id: &TaskId) -> Result<()> {
-        self.store
-            .set_delivery(id, Delivery::Pending, Delivery::Read, now_ms())
-            .await?;
-        Ok(())
+    /// The parent's answer `view` carries `task`'s finished result: only
+    /// now, with the answer built, does it stand in for the result card
+    /// (Pending → Read). Anything that fails first leaves the card due.
+    async fn answered(&self, task: &TaskRecord, mut view: Value) -> Result<Value> {
+        if task.status.is_terminal()
+            && self
+                .store
+                .set_delivery(&task.id, Delivery::Pending, Delivery::Read, now_ms())
+                .await?
+        {
+            view["delivery"] = json!(Delivery::Read.as_str());
+        }
+        Ok(view)
     }
 
     /// `viewer` is the thread reading the view: only the result's recipient
@@ -987,13 +991,13 @@ impl Engine {
 
     pub async fn task_status(&self, ctx: &CallContext, id: &TaskId) -> Result<Value> {
         let task = self.visible_task(id, &ctx.thread_id).await?;
+        let view = self.task_view(&task, None, Some(&ctx.thread_id)).await?;
         // Only the parent's read stands in for its result card: an ancestor
         // looking in must not take the result from the child it belongs to.
-        if task.status.is_terminal() && task.parent_thread == ctx.thread_id {
-            self.ack(id).await?;
+        if task.parent_thread == ctx.thread_id {
+            return self.answered(&task, view).await;
         }
-        let current = self.require_task(id).await?;
-        self.task_view(&current, None, Some(&ctx.thread_id)).await
+        Ok(view)
     }
 
     pub async fn task_list(&self, thread: &ThreadId) -> Result<Value> {

@@ -371,9 +371,11 @@ the legacy `ironclaw_threads` thread records once (marker
 - A finished task's result is always written due for delivery; a
   `mode=wait` call that answers it inline acknowledges it, and the tick holds
   the card back only while a wait is registered (`WaiterGuard`, released
-  however the call ends). So a result goes inline or as a card, never
-  neither. Only the parent's `t3_task status` read acknowledges it; an
-  ancestor looking in leaves it due to the child it belongs to.
+  however the call ends), and an answer acknowledges only once it is built.
+  So a result goes inline or as a card, never neither; a tick that loaded
+  the row just before an inline answer can rarely send both. Only the
+  parent's `t3_task status` read acknowledges it; an ancestor looking in
+  leaves it due to the child it belongs to.
 
 ## Open items
 

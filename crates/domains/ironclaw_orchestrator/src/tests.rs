@@ -900,6 +900,51 @@ async fn a_wait_answers_inline_or_leaves_the_result_card_due() {
     );
 }
 
+/// A reply that cannot be built leaves the result due: the read is only
+/// acknowledged once the answer carrying it exists.
+#[tokio::test]
+async fn a_failed_answer_leaves_the_result_due() {
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "p", "done soon").await;
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("kept".into())),
+    )
+    .await;
+    // A worktree row that cannot be read makes the view fail.
+    h.engine
+        .store()
+        .exec(
+            "INSERT INTO orch_worktrees (thread_id, path, branch, base_commit, repo_root, \
+             source_dir, state, created_at, updated_at) VALUES (?1, '/x', '', '', '/x', '/x', 'bogus', 0, 0)",
+            vec![child.as_str().into()],
+        )
+        .await
+        .unwrap();
+    let record = h.engine.store().task(&id).await.unwrap().unwrap();
+    assert!(h.engine.maybe_wait(record, true, 1.0).await.is_err());
+    assert_eq!(
+        delivery_of(&h, &id).await,
+        Delivery::Pending,
+        "a failed wait"
+    );
+    let status = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "status", "task_id": id.as_str()}),
+        )
+        .await;
+    assert_eq!(status["ok"], false, "{status}");
+    assert_eq!(
+        delivery_of(&h, &id).await,
+        Delivery::Pending,
+        "a failed status read"
+    );
+}
+
 /// A cancel that is not confirmed yet says so instead of reading as done.
 #[tokio::test]
 async fn a_pending_cancel_says_the_child_may_still_be_working() {
