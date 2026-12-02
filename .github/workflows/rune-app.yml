@@ -1,0 +1,113 @@
+# ZLO Rune desktop app (tools/ironclaw_rune): clippy + tests on Linux and
+# macOS. The app is its own Cargo workspace (Rune never enters the main
+# IronClaw build), so no other workflow compiles it; this one is its only CI.
+#
+# `paths:` covers everything that build reads: the app workspace itself, the
+# four crates/ path dependencies its Cargo.lock records with no source
+# (ironclaw_product_contracts, ironclaw_host_api, ironclaw_extension_contracts,
+# ironclaw_config), the root Cargo.toml those crates inherit `workspace = true`
+# keys from, the root .cargo/config.toml cargo picks up from the app directory,
+# and the CI plumbing below. Add a path here when the app gains a crates/ dep.
+name: Rune App
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "tools/ironclaw_rune/**"
+      - "crates/contracts/ironclaw_product_contracts/**"
+      - "crates/contracts/ironclaw_host_api/**"
+      - "crates/contracts/ironclaw_extension_contracts/**"
+      - "crates/app/ironclaw_config/**"
+      - "Cargo.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/rune-app.yml"
+      - ".github/actions/setup-rust/**"
+      - "scripts/ci/install-ci-apt-packages.sh"
+  push:
+    branches: [main]
+    paths:
+      - "tools/ironclaw_rune/**"
+      - "crates/contracts/ironclaw_product_contracts/**"
+      - "crates/contracts/ironclaw_host_api/**"
+      - "crates/contracts/ironclaw_extension_contracts/**"
+      - "crates/app/ironclaw_config/**"
+      - "Cargo.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/rune-app.yml"
+      - ".github/actions/setup-rust/**"
+      - "scripts/ci/install-ci-apt-packages.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rune-app-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (clippy + tests)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+
+      - name: Install system libraries
+        # The same set linux-check.sh bakes into its Docker image.
+        run: >-
+          scripts/ci/install-ci-apt-packages.sh
+          pkg-config libwayland-dev libxkbcommon-dev libx11-dev
+          libdbus-1-dev libssl-dev libfontconfig1-dev mesa-vulkan-drivers
+
+      # Defaults to the root rust-toolchain.toml pin, which
+      # tools/ironclaw_rune/rust-toolchain.toml follows on purpose.
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: "tools/ironclaw_rune -> target"
+          shared-key: rune-app
+          # Saved from pushes to main only; pull requests restore (see
+          # .github/workflows/README.md, "Build caches").
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Clippy and tests
+        run: sh tools/ironclaw_rune/linux-check.sh
+
+  macos:
+    name: macOS (clippy + tests)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          workspaces: "tools/ironclaw_rune -> target"
+          shared-key: rune-app
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+
+      - name: Clippy
+        working-directory: tools/ironclaw_rune
+        run: cargo clippy --locked -p ironclaw_rune -p zlo_client --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: tools/ironclaw_rune
+        run: cargo test --locked -p ironclaw_rune -p zlo_client
