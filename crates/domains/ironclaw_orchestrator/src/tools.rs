@@ -83,7 +83,7 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_task",
-        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: stops the child and everything it started, e.g. a task you replace.",
+        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse).",
         schema: || {
             with_environment(json!({
                 "type": "object",

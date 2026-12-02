@@ -7,8 +7,9 @@ Ordinary tasks need no T3 tools. Every subagent is a T3 thread the person can se
 - Call `t3_capabilities` once per thread, before the first `t3_delegate`, and again only after an error. Use the exact provider, model and profile names it returns. One unavailable: say so. Never switch to another unasked.
 - `context: "inherit"`: a subagent on this task (another model, a reviewer, a parallel slice). It gets this conversation and keeps this profile. `context: "brief"` (default): a side task, optionally as `target.profile`. The child sees only `task`: put in every fact, path, constraint and the report you want back.
 - Follow a running task's `next`. Its result arrives here as a new turn: don't poll it (`t3_task` status, `mode: "wait"` loops, sleep). Continue other work, then end your turn. Use `mode: "wait"` only when this turn cannot go on without the result.
-- Every review or re-check round is a new `t3_delegate` (full brief, prior findings, your objections, new `client_request_id`), never `t3_thread` send. Fix small review findings yourself; start no delegate for them.
-- Stop a task you replace or no longer need with `t3_task` cancel (it stops everything the child started). Told to go on without a delegate, or with fewer: cancel the extras and start no replacement.
+- A clarification or scope change for a running or finished child: `t3_thread` `action: "send"` with `thread` = its `childThreadId`.
+- Every review or re-check round is a new `t3_delegate` (full brief, prior findings, your objections, new `client_request_id`), never a send. Fix small review findings yourself; start no delegate for them.
+- Stop a task you replace or no longer need with `t3_task` cancel; it asks the child and the tasks it delegated to stop. Until the task shows cancelled, it may still be working: start no replacement that edits the same files. Told to go on without a delegate, or with fewer: cancel the extras and start no replacement.
 - Check `status`, `provider`, `model` and `profile` in a result before you rely on which engine ran.
 - As a subagent, do the work yourself. Start no subagents unless your task says to.
 

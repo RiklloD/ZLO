@@ -722,6 +722,115 @@ async fn a_reply_after_cancel_or_a_follow_up_still_reaches_the_parent() {
     assert!(cards.last().is_some_and(|c| c.contains("second pass")));
 }
 
+/// `next` promises a wake only to the thread the result goes to: not to
+/// the child reading its own task, not to a grandparent, and not on a peer
+/// task whose result is read over the link.
+#[tokio::test]
+async fn only_the_result_recipient_is_told_to_end_its_turn() {
+    let h = harness().await;
+    let (child_task, child) = delegate_from(&h, "p", "outer").await;
+    let (grand_task, _grand) = delegate_from(&h, child.as_str(), "inner").await;
+    let status = |id: &TaskId| json!({"action": "status", "task_id": id.as_str()});
+
+    let own = h
+        .engine
+        .call_tool("t3_task", &ctx(child.as_str()), &status(&grand_task))
+        .await;
+    assert!(own["next"].is_string(), "the parent is told: {own}");
+    let above = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&grand_task))
+        .await;
+    assert_eq!(above["status"], "running", "{above}");
+    assert!(
+        above.get("next").is_none(),
+        "a grandparent gets no wake: {above}"
+    );
+
+    let lineage = h
+        .engine
+        .call_tool(
+            "t3_thread",
+            &ctx(child.as_str()),
+            &json!({"action": "lineage"}),
+        )
+        .await;
+    let from = &lineage["delegatedFrom"];
+    assert_eq!(from["taskId"], child_task.as_str(), "{lineage}");
+    assert!(
+        from.get("next").is_none(),
+        "the child's own task wakes the parent, not it: {lineage}"
+    );
+
+    h.engine
+        .store()
+        .set_delivery(&child_task, Delivery::None, Delivery::Skipped, now_ms())
+        .await
+        .unwrap();
+    let skipped = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&child_task))
+        .await;
+    assert!(
+        skipped.get("next").is_none(),
+        "no delivery, no wake: {skipped}"
+    );
+}
+
+/// A wait that times out while its finalizer is mid-write (a worktree
+/// settling) still gets the result inline: the finalizer already chose to
+/// send no card, so returning "running" would lose the result.
+#[tokio::test]
+async fn a_wait_claimed_by_its_finalizer_outlasts_its_timeout() {
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "p", "slow").await;
+    let record = h.engine.store().task(&id).await.unwrap().unwrap();
+    let wait = h.engine.maybe_wait(record, true, 0.05);
+    let finalizer = async {
+        // The finalizer claims the waiter, then is slow to write.
+        while !h.engine.claim_waiter(&id).unwrap() {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        finish(&h.engine, &child, TurnOutcome::completed(Some("late".into()))).await;
+    };
+    let (view, ()) = tokio::join!(wait, finalizer);
+    let view = view.unwrap();
+    assert_eq!(view["status"], "completed", "{view}");
+    assert_eq!(view["summary"], "late", "{view}");
+    assert!(view.get("next").is_none(), "{view}");
+}
+
+/// A cancel that is not confirmed yet says so instead of reading as done.
+#[tokio::test]
+async fn a_pending_cancel_says_the_child_may_still_be_working() {
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "p", "edit files").await;
+    h.engine
+        .store()
+        .set_turn_running(&child, Some("cr"), now_ms())
+        .await
+        .unwrap();
+    let cancelled = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "cancel", "task_id": id.as_str()}),
+        )
+        .await;
+    if cancelled["status"] == "cancelled" {
+        assert!(cancelled.get("next").is_none(), "{cancelled}");
+        return;
+    }
+    assert_eq!(cancelled["cancelRequested"], true, "{cancelled}");
+    let next = cancelled["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("not confirmed") && next.contains("still be working"),
+        "a pending cancel is not a stop: {cancelled}"
+    );
+}
+
 pub(crate) async fn delegate_from(h: &Harness, parent: &str, task: &str) -> (TaskId, ThreadId) {
     let task = h
         .engine
@@ -1053,6 +1162,29 @@ async fn usage_limit_parks_task_and_resumes_after_reset() {
     finish(&h.engine, &child, limited).await;
     let id = task["taskId"].as_str().unwrap();
     assert_eq!(task_status(&h.engine, id).await, TaskStatus::Waiting);
+    let status = json!({"action": "status", "task_id": id});
+    let parked = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = parked["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("usage limit") && next.contains("resumes by itself"),
+        "a parked task says it resumes on its own: {parked}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": false}))
+        .await
+        .unwrap();
+    let stuck = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = stuck["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("will not resume by itself") && !next.contains("wakes this thread"),
+        "with resume off nothing will wake the parent: {stuck}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": true}))
+        .await
+        .unwrap();
     h.engine.tick().await;
     assert_eq!(
         h.rt.starts_on(&child).len(),

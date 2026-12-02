@@ -90,7 +90,7 @@ pub struct Engine {
     /// the cancel a turn start makes, without the turn start waiting on
     /// `dispatch`.
     pub(crate) goal_check_gate: Mutex<()>,
-    waiters: StdMutex<HashMap<TaskId, Arc<Notify>>>,
+    waiters: StdMutex<HashMap<TaskId, TaskWaiter>>,
     pub(crate) enforced: StdMutex<HashMap<TaskId, Millis>>,
     /// Threads whose automatic wake failed lately (t3code's back-off).
     pub(crate) wake_backoff: crate::wake_backoff::WakeBackoff,
@@ -926,65 +926,70 @@ impl Engine {
         usage: Option<TurnUsage>,
         settle_key: Option<String>,
     ) -> Result<bool> {
-        let waited = self
-            .waiters
-            .lock()
-            .map_err(lock_poisoned)?
-            .contains_key(&task.id);
         // A waited task is answered inline; its card would be a duplicate.
-        let delivery = if waited {
-            Delivery::Read
-        } else if matches!(task.delivery, Delivery::None | Delivery::Pending) {
-            Delivery::Pending
-        } else {
-            task.delivery
-        };
-        // A child in its own worktree settles it first, so the parent's
-        // result says whether its branch is waiting to be merged.
-        let worktree_note = match &task.child_thread {
-            Some(child) if !task.status.is_terminal() => self.settle_worktree(child).await?,
-            _ => None,
-        };
-        let result = match (result, worktree_note) {
-            (Some(r), Some(note)) => Some(format!("{r}\n\n{note}")),
-            (None, Some(note)) if status == TaskStatus::Completed => Some(note),
-            (result, _) => result,
-        };
-        let patch = TaskPatch {
-            result: Some(result.map(|r| clip(&r, 60_000))),
-            error: Some(error.map(|e| clip(&e, 4_000))),
-            finished_at: Some(now_ms()),
-            delivery: Some(delivery),
-            usage,
-            settle_key,
-            ..TaskPatch::default()
-        };
-        let transfer = crate::transfers::insert_transfer_sql(&TransferRecord {
-            id: TransferId::generate(),
-            kind: TransferKind::SubagentResult,
-            source_thread: task
-                .child_thread
-                .clone()
-                .unwrap_or_else(|| task.parent_thread.clone()),
-            target_thread: Some(task.parent_thread.clone()),
-            source_point: None,
-            base_point: None,
-            strategy: TransferStrategy::ResultCard,
-            status: if delivery == Delivery::Pending {
-                TransferStatus::Pending
+        // Claiming the waiter keeps it waiting past its timeout until this
+        // write settles, so the result is never left with neither.
+        let waited = self.claim_waiter(&task.id)?;
+        let written: Result<bool> = async {
+            let delivery = if waited {
+                Delivery::Read
+            } else if matches!(task.delivery, Delivery::None | Delivery::Pending) {
+                Delivery::Pending
             } else {
-                TransferStatus::Consumed
-            },
-            delivery: TransferDelivery::Now,
-            handoff: None,
-            created_by: Author::System,
-            created_at: now_ms(),
-            consumed_at: None,
-            // Delivered as the parent's own follow-up: its mark decides.
-            unattended: false,
-        })?;
-        let terminal = crate::store::move_task_sql(&task.id, &[], false, status, patch)?;
-        if !self.store.tx_when(terminal, vec![transfer]).await? {
+                task.delivery
+            };
+            // A child in its own worktree settles it first, so the parent's
+            // result says whether its branch is waiting to be merged.
+            let worktree_note = match &task.child_thread {
+                Some(child) if !task.status.is_terminal() => self.settle_worktree(child).await?,
+                _ => None,
+            };
+            let result = match (result, worktree_note) {
+                (Some(r), Some(note)) => Some(format!("{r}\n\n{note}")),
+                (None, Some(note)) if status == TaskStatus::Completed => Some(note),
+                (result, _) => result,
+            };
+            let patch = TaskPatch {
+                result: Some(result.map(|r| clip(&r, 60_000))),
+                error: Some(error.map(|e| clip(&e, 4_000))),
+                finished_at: Some(now_ms()),
+                delivery: Some(delivery),
+                usage,
+                settle_key,
+                ..TaskPatch::default()
+            };
+            let transfer = crate::transfers::insert_transfer_sql(&TransferRecord {
+                id: TransferId::generate(),
+                kind: TransferKind::SubagentResult,
+                source_thread: task
+                    .child_thread
+                    .clone()
+                    .unwrap_or_else(|| task.parent_thread.clone()),
+                target_thread: Some(task.parent_thread.clone()),
+                source_point: None,
+                base_point: None,
+                strategy: TransferStrategy::ResultCard,
+                status: if delivery == Delivery::Pending {
+                    TransferStatus::Pending
+                } else {
+                    TransferStatus::Consumed
+                },
+                delivery: TransferDelivery::Now,
+                handoff: None,
+                created_by: Author::System,
+                created_at: now_ms(),
+                consumed_at: None,
+                // Delivered as the parent's own follow-up: its mark decides.
+                unattended: false,
+            })?;
+            let terminal = crate::store::move_task_sql(&task.id, &[], false, status, patch)?;
+            self.store.tx_when(terminal, vec![transfer]).await
+        }
+        .await;
+        if waited && !matches!(written, Ok(true)) {
+            self.unclaim_waiter(&task.id);
+        }
+        if !written? {
             return Ok(false);
         }
         if status == TaskStatus::Completed
@@ -1000,8 +1005,8 @@ impl Engine {
         if let Ok(mut map) = self.enforced.lock() {
             map.remove(&task.id);
         }
-        if let Some(notify) = self.waiters.lock().map_err(lock_poisoned)?.get(&task.id) {
-            notify.notify_waiters();
+        if let Some(w) = self.waiters.lock().map_err(lock_poisoned)?.get(&task.id) {
+            w.notify.notify_waiters();
         }
         Ok(true)
     }
@@ -1021,8 +1026,12 @@ impl Engine {
     pub(crate) fn register_waiter(&self, id: &TaskId) -> Result<Arc<Notify>> {
         let mut map = self.waiters.lock().map_err(lock_poisoned)?;
         Ok(Arc::clone(
-            map.entry(id.clone())
-                .or_insert_with(|| Arc::new(Notify::new())),
+            &map.entry(id.clone())
+                .or_insert_with(|| TaskWaiter {
+                    notify: Arc::new(Notify::new()),
+                    claimed: false,
+                })
+                .notify,
         ))
     }
 
@@ -1030,6 +1039,34 @@ impl Engine {
         if let Ok(mut map) = self.waiters.lock() {
             map.remove(id);
         }
+    }
+
+    /// A finalizer takes a live waiter's answer: `true` when one waits.
+    pub(crate) fn claim_waiter(&self, id: &TaskId) -> Result<bool> {
+        let mut map = self.waiters.lock().map_err(lock_poisoned)?;
+        Ok(map.get_mut(id).map(|w| w.claimed = true).is_some())
+    }
+
+    /// A claimed finalizer whose write did not land hands the answer back
+    /// and wakes the waiter, which then reads the row as it is.
+    fn unclaim_waiter(&self, id: &TaskId) {
+        if let Ok(mut map) = self.waiters.lock()
+            && let Some(w) = map.get_mut(id)
+        {
+            w.claimed = false;
+            w.notify.notify_waiters();
+        }
+    }
+
+    /// A waiter whose budget ran out leaves, unless a finalizer already
+    /// claimed its answer: then it stays (`true`) and waits for that write.
+    pub(crate) fn release_waiter(&self, id: &TaskId) -> Result<bool> {
+        let mut map = self.waiters.lock().map_err(lock_poisoned)?;
+        if map.get(id).is_some_and(|w| w.claimed) {
+            return Ok(true);
+        }
+        map.remove(id);
+        Ok(false)
     }
 
     pub(crate) async fn final_text(&self, thread: &ThreadRecord, outcome: &TurnOutcome) -> String {
@@ -1393,6 +1430,13 @@ fn log_step(step: &str, result: Result<()>) {
 
 pub(crate) fn clip_title(raw: &str) -> String {
     clip(raw.lines().next().unwrap_or("").trim(), 80)
+}
+
+/// A `t3_delegate mode=wait` call waiting on its task. `claimed`: a
+/// finalizer chose to answer it inline (no result card).
+struct TaskWaiter {
+    notify: Arc<Notify>,
+    claimed: bool,
 }
 
 pub(crate) fn json_ok(mut value: Value) -> Value {
