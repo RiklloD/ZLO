@@ -359,7 +359,7 @@ fn provider_card(p: &Palette, k: &Kit, provider: &ProviderUsage, now: i64) -> El
         title = title.child(el().px(6.0).radius(4.0).fill(p.accent_wash).child(styled(
             plan.clone(),
             xs(),
-            p.accent_strong,
+            p.text,
         )));
     }
     let mut top = row()
