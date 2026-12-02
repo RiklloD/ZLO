@@ -3,7 +3,7 @@
 //! runs included; a thread it does not list (older than its page) is fetched
 //! once, on demand.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rune::Tx;
 use zlo_client::inbox::InboxRow;
@@ -11,16 +11,37 @@ use zlo_client::inbox::InboxRow;
 use crate::jobs;
 use crate::state::State;
 
+/// Titles kept at most: past this the oldest learnt go first (the inbox's
+/// own rows are learnt again with each read; others are fetched again).
+const KNOWN_MAX: usize = 4096;
+
 #[derive(Default)]
 pub struct Titles {
     known: HashMap<String, String>,
+    /// `known`'s keys, oldest first, for the bound.
+    order: VecDeque<String>,
     pending: HashSet<String>,
 }
 
 impl Titles {
     /// Record a title known some other way (fixtures, a thread just created).
     pub fn remember(&mut self, thread_id: impl Into<String>, title: impl Into<String>) {
-        self.known.insert(thread_id.into(), title.into());
+        self.learn(thread_id.into(), title.into());
+    }
+
+    fn learn(&mut self, thread_id: String, title: String) {
+        match self.known.get_mut(&thread_id) {
+            Some(known) => *known = title,
+            None => {
+                self.order.push_back(thread_id.clone());
+                self.known.insert(thread_id, title);
+            }
+        }
+        while self.order.len() > KNOWN_MAX {
+            if let Some(old) = self.order.pop_front() {
+                self.known.remove(&old);
+            }
+        }
     }
 }
 
@@ -32,7 +53,7 @@ pub fn get(s: &State, thread_id: &str) -> Option<String> {
 pub fn set_rows(s: &mut State, rows: &[InboxRow]) {
     let titles = &mut s.workspace.titles;
     for row in rows {
-        titles.known.insert(
+        titles.learn(
             row.thread_id.clone(),
             crate::workspace::row_title(row).to_string(),
         );
@@ -80,7 +101,7 @@ fn fetch(
             titles.pending.remove(&thread_id);
             let title = match label {
                 Ok(label) => {
-                    titles.known.insert(thread_id, label.clone());
+                    titles.learn(thread_id, label.clone());
                     label
                 }
                 // silent-ok: the generic label stands in; the next view retries.
@@ -92,4 +113,24 @@ fn fetch(
             done(s, title, tx);
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_are_bounded_oldest_first() {
+        let mut t = Titles::default();
+        for i in 0..KNOWN_MAX + 10 {
+            t.remember(format!("t{i}"), "x");
+        }
+        assert_eq!(t.known.len(), KNOWN_MAX);
+        assert!(!t.known.contains_key("t0"), "the oldest went first");
+        assert!(t.known.contains_key(&format!("t{}", KNOWN_MAX + 9)));
+        // Learning a known title again updates it in place.
+        t.remember(format!("t{}", KNOWN_MAX + 9), "y");
+        assert_eq!(t.known.len(), KNOWN_MAX);
+        assert_eq!(t.order.len(), KNOWN_MAX);
+    }
 }

@@ -116,24 +116,27 @@ fn fetch_report(s: &mut State, force: bool, shown: bool) {
         return;
     }
     u.in_flight = true;
-    jobs::run(
+    jobs::run_if(
         s,
         "usage",
         |c| async move { c.usage_report().await },
         move |s, result, tx| {
-            if shown {
-                tx.animated();
-            }
             let u = &mut s.pages.usage;
             u.in_flight = false;
             u.fetched = Some(Instant::now());
-            match result {
-                Ok(report) => {
-                    u.report = Some(report);
-                    u.error = None;
-                }
-                Err(e) => u.error = Some(e.to_string()),
+            let (report, error) = match result {
+                Ok(report) => (Some(report), None),
+                Err(e) => (u.report.take(), Some(e.to_string())),
+            };
+            // The status bar's poll mostly reads the same report back:
+            // nothing the bar or page draws changed, so no view run.
+            let changed = u.report != report || u.error != error;
+            u.report = report;
+            u.error = error;
+            if changed && shown {
+                tx.animated();
             }
+            changed || shown
         },
     );
 }

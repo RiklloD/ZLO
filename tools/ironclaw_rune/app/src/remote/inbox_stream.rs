@@ -53,6 +53,9 @@ pub struct InboxStreams {
     open: HashMap<Who, InboxEventStream>,
     /// Connections whose backend has no such route: not asked again.
     unsupported: HashSet<Who>,
+    /// What [`sync`] last reconciled against, hashed: the connections it
+    /// follows and the sets it left. Unchanged, a frame's sync stops there.
+    synced: Option<u64>,
 }
 
 impl InboxStreams {
@@ -69,19 +72,51 @@ impl InboxStreams {
             .any(|who| matches!(who, Who::Peer { key: k, .. } if k == key))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_focused(&self) -> bool {
         self.open.keys().any(|who| matches!(who, Who::Focused(_)))
     }
 }
 
-/// Open the streams that should be open and close the rest. Cheap when
-/// nothing changed (a few comparisons); called before every frame.
+/// The computer in use has an inbox stream open: it re-reads the inbox and
+/// unread count on every change, so a poll beside it is redundant.
+pub(crate) fn focused_open(s: &State) -> bool {
+    s.remote.inbox_streams.has_focused()
+}
+
+/// What the streams follow, hashed without allocating: whether they listen,
+/// the focused connection and every ready peer's, and the sets as left.
+fn fingerprint(s: &State, listening: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    listening.hash(&mut h);
+    if listening {
+        (matches!(s.conn, Conn::Ready) && s.rt.backend.is_some()).hash(&mut h);
+        s.remote.tag.environment.hash(&mut h);
+        s.remote.tag.generation.0.hash(&mut h);
+        super::peers::hash_stream_targets(s, &mut h);
+    }
+    let streams = &s.remote.inbox_streams;
+    (streams.open.len(), streams.unsupported.len()).hash(&mut h);
+    h.finish()
+}
+
+/// Open the streams that should be open and close the rest. Called before
+/// every frame: when nothing it follows moved, it stops at one hash and
+/// allocates nothing.
 pub fn sync(s: &mut State) {
     if s.fixture {
         return;
     }
     let listening = s.workspace.window_active && !crate::design::look::saving(s);
+    let seen = fingerprint(s, listening);
+    if s.remote.inbox_streams.synced == Some(seen) {
+        return;
+    }
+    reconcile(s, listening);
+    s.remote.inbox_streams.synced = Some(fingerprint(s, listening));
+}
+
+fn reconcile(s: &mut State, listening: bool) {
     let mut wanted: Vec<(Who, Backend)> = Vec::new();
     if listening {
         if matches!(s.conn, Conn::Ready)

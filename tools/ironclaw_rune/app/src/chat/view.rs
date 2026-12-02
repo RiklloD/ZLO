@@ -29,16 +29,11 @@ pub(crate) fn prompt_anchor(chat: &ChatState) -> Option<String> {
     }
     chat.items
         .iter()
-        .rfind(|i| {
-            matches!(
-                i,
-                super::Item::Row(zlo_client::transcript::Row::User { .. })
-            )
-        })
+        .rfind(|i| matches!(i.row(), Some(zlo_client::transcript::Row::User { .. })))
         .map(|i| row_key(i.key()))
 }
 
-pub(crate) use transcript::{CLIMB, PROMPT_RISE_SPRING};
+pub(crate) use transcript::{Answer, CLIMB, PROMPT_RISE_SPRING};
 
 /// The transcript viewport of `thread`'s chat, for scroll requests.
 pub fn transcript_key(thread: &str) -> String {

@@ -1,12 +1,18 @@
 //! The SnapShot trigger: both Shift keys together, or a fallback key combo.
 //!
 //! Both-Shift is a modifier-only chord, which `RegisterEventHotKey` cannot
-//! express. An NSEvent global monitor or a CGEventTap would see it, but
-//! both need a privacy grant (Accessibility or Input Monitoring) just to
-//! watch keys. Asking the window server for the current modifier state
-//! needs none, so a small thread polls it while SnapShots are on: 10 times
-//! a second, 20 while a Shift key is down so the chord lands just as fast.
-//! One cheap call per tick, nothing at all while SnapShots are off.
+//! express. Asking the window server for the current modifier state needs
+//! no permission, so a small thread looks at it, and sleeps between looks
+//! until something wakes it (the push-to-talk key's [`ModifierWatch`]):
+//!
+//! - With Accessibility granted, a global flags-changed monitor wakes it on
+//!   any modifier change in any app: no timer at all while no key moves.
+//! - Without it, a local monitor (no permission) does the same while ZLO is
+//!   in front; in the back, where a SnapShot is mostly taken, a poll is the
+//!   only way to see the chord: 10 times a second there.
+//!
+//! While a Shift key is down it looks 20 times a second, so the chord lands
+//! just as fast. Nothing runs while SnapShots are off.
 //!
 //! The fallback combo now goes through Rune's global shortcuts
 //! (`AppHandle::register_shortcut`, Carbon `RegisterEventHotKey` underneath,
@@ -16,6 +22,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+use crate::voice::ModifierWatch;
 
 const POLL_IDLE: Duration = Duration::from_millis(100);
 const POLL_SHIFT: Duration = Duration::from_millis(50);
@@ -37,20 +45,26 @@ const RIGHT_SHIFT: u16 = 60;
 /// Live while SnapShots are on; dropping it stops the Shift watcher.
 pub(super) struct ShiftWatcher {
     stop: Arc<AtomicBool>,
+    watch: ModifierWatch,
 }
 
 impl Drop for ShiftWatcher {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Wake a resting thread so it sees the stop.
+        self.watch.wake();
     }
 }
 
 impl ShiftWatcher {
     /// Start the watcher; `pressed` runs (on its thread) each time both
-    /// Shift keys go down together.
+    /// Shift keys go down together. Call on the main thread (it installs
+    /// `NSEvent` monitors).
     pub(super) fn new(pressed: impl Fn() + Send + 'static) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
+        let watch = ModifierWatch::install();
+        let waiter = watch.waiter();
         std::thread::Builder::new()
             .name("snapshot-shift".into())
             .spawn(move || {
@@ -61,11 +75,14 @@ impl ShiftWatcher {
                         pressed();
                     }
                     held = both;
-                    std::thread::sleep(if any { POLL_SHIFT } else { POLL_IDLE });
+                    // A SnapShot is taken from other apps: in the back
+                    // without Accessibility the chord is polled for.
+                    let reach = waiter.reach(true);
+                    waiter.wait(reach.wait(any, POLL_SHIFT, POLL_IDLE));
                 }
             })
             .map_err(|e| format!("The Shift watcher did not start ({e})."))?;
-        Ok(Self { stop })
+        Ok(Self { stop, watch })
     }
 }
 

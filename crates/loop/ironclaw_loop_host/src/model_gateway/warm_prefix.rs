@@ -111,11 +111,14 @@ impl WarmPrefixCache {
         if self.max_entries == 0 {
             return;
         }
+        // Size the recording before taking the lock: it walks every message
+        // and tool schema, and concurrent readers should not wait on that.
+        let approximate_bytes = recording.approximate_bytes();
         let mut entries = self.lock();
         // A newer request for the thread always replaces the older one, even
         // when the newer one is too large to keep: an older prefix is stale.
         entries.retain(|existing| existing.thread_id != recording.thread_id);
-        if recording.approximate_bytes() > self.max_recording_bytes {
+        if approximate_bytes > self.max_recording_bytes {
             debug!(
                 max_recording_bytes = self.max_recording_bytes,
                 "warm prefix recording exceeds the cache byte cap; not kept"
@@ -173,6 +176,27 @@ pub(crate) struct WarmPrefixRecording {
     boundaries: Vec<WarmPrefixBoundary>,
 }
 
+/// Compact-serialized byte length of `value`, without building the string.
+fn serialized_json_len(value: &serde_json::Value) -> usize {
+    struct CountingWriter(usize);
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = CountingWriter(0);
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => writer.0,
+        // A `Value` always serializes; if it somehow cannot, treat it as too
+        // large to keep rather than under-counting the recording.
+        Err(_) => usize::MAX,
+    }
+}
+
 impl WarmPrefixRecording {
     fn approximate_bytes(&self) -> usize {
         let messages = self
@@ -188,7 +212,7 @@ impl WarmPrefixRecording {
                 tool.name
                     .len()
                     .saturating_add(tool.description.len())
-                    .saturating_add(tool.parameters.to_string().len())
+                    .saturating_add(serialized_json_len(&tool.parameters))
             })
             .fold(0_usize, usize::saturating_add);
         messages.saturating_add(tools)

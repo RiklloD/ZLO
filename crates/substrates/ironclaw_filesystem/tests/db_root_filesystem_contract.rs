@@ -1182,6 +1182,59 @@ async fn libsql_vector_index_round_trips_and_ranks_by_cosine() {
         Some(&IndexValue::Bytes(blob(&[1.0, 0.0, 0.0])))
     );
 }
+/// Spec resolution is memoized per queried path; a later, more specific
+/// declaration of the same index name must win on the next query.
+#[tokio::test]
+async fn libsql_ordered_query_sees_a_more_specific_declaration_after_resolving() {
+    let filesystem = libsql_root().await;
+    let ancestor = VirtualPath::new("/threads").unwrap();
+    let prefix = VirtualPath::new("/threads/index").unwrap();
+    let scope = IndexKey::new("scope").unwrap();
+    let activity = IndexKey::new("activity").unwrap();
+    let thread_id = IndexKey::new("thread_id").unwrap();
+    let name = IndexName::new("thread_activity").unwrap();
+    filesystem
+        .ensure_index(
+            &ancestor,
+            &IndexSpec::new(
+                name.clone(),
+                vec![activity.clone(), thread_id.clone()],
+                IndexKind::Exact,
+            ),
+        )
+        .await
+        .unwrap();
+    let page = ironclaw_filesystem::OrderedPage::new(
+        name.clone(),
+        activity.clone(),
+        thread_id.clone(),
+        SortDirection::Ascending,
+        10,
+    );
+    filesystem
+        .query_ordered(&prefix, &Filter::All, &page)
+        .await
+        .unwrap();
+
+    // The child declaration needs a `scope` equality prefix, which
+    // `Filter::All` cannot supply: resolving it must now be unsupported.
+    filesystem
+        .ensure_index(
+            &prefix,
+            &IndexSpec::new(name, vec![scope, activity, thread_id], IndexKind::Exact),
+        )
+        .await
+        .unwrap();
+    let error = filesystem
+        .query_ordered(&prefix, &Filter::All, &page)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, FilesystemError::Unsupported { .. }),
+        "{error:?}"
+    );
+}
+
 #[tokio::test]
 async fn libsql_ordered_query_uses_composite_index_and_keyset_cursor() {
     let filesystem = libsql_root().await;

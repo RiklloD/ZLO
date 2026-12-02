@@ -98,7 +98,7 @@ pub(super) fn reserve_height(chat: &ChatState) -> f32 {
     let turn: f32 = chat
         .items
         .iter()
-        .rposition(|i| matches!(i, Item::Row(Row::User { .. })))
+        .rposition(|i| matches!(i.row(), Some(Row::User { .. })))
         .map(|start| {
             chat.items[start..]
                 .iter()
@@ -118,7 +118,7 @@ struct Rows {
     items: Rc<Vec<Item>>,
     /// Which rows are a stopped turn's answer, the only replies with the
     /// copy and fork bar (see [`answers`]).
-    answers: Vec<Option<Answer>>,
+    answers: Rc<Vec<Option<Answer>>>,
     /// The newest prompt, while a send's reserve is in play.
     turn_start: Option<usize>,
     outputs: Arc<HashMap<String, CliBody>>,
@@ -148,73 +148,7 @@ impl Rows {
         let top = flow::top_gap(ix.checked_sub(1).map(|i| &items[i]), item);
         let last = ix + 1 == items.len();
         let body = match item {
-            Item::Row(
-                row_ @ Row::Assistant {
-                    key,
-                    text,
-                    streaming: false,
-                },
-            ) => {
-                let answer = self.answers.get(ix).copied().flatten();
-                let copied = chat.copied.as_ref().is_some_and(|(c, _)| c == key);
-                // A finished reply only changes with its text, its copy
-                // check, whether it is the answer and the look: keep its
-                // parsed Markdown.
-                let version = (text.as_str(), copied, answer, self.look);
-                memo(format!("{key}-group"), version, || {
-                    let body = rows::render_row(s, chat, row_, k);
-                    match answer {
-                        Some(a) => rows::with_actions(chat, key, text, false, a.fork, body, k),
-                        // Words between steps (or a turn still working):
-                        // no bar to copy or fork them. Same key, so the
-                        // reply keeps its element when it becomes the answer.
-                        None => col().key(format!("{key}-group")).w_full().child(body),
-                    }
-                })
-            }
-            Item::Row(
-                row_ @ Row::User {
-                    key,
-                    text,
-                    pending: false,
-                    ..
-                },
-            ) if !text.is_empty() => rows::with_actions(
-                chat,
-                key,
-                text,
-                true,
-                None,
-                rows::render_row(s, chat, row_, k),
-                k,
-            ),
-            // A subagent row changes only with its task: keep it built.
-            Item::Row(row_ @ Row::Subagent { task, preview, .. }) => memo(
-                format!("subagent-{}", task.task_id),
-                (
-                    super::super::orchestration::subagent_version(task, preview.as_deref()),
-                    self.look,
-                ),
-                || rows::render_row(s, chat, row_, k),
-            ),
-            // Commentary: subdued, never answer-weight. The bubble's own key,
-            // so text that turns into commentary keeps its element and
-            // neither re-parses nor fades in again.
-            // Commentary only changes with its text and the look: keep its
-            // parsed Markdown across the pacer's re-folds.
-            Item::Row(Row::Narration { key, text }) => memo(
-                format!("{key}-commentary"),
-                (text.as_str(), self.look),
-                || super::super::visual::commentary(s, id, key, text, k),
-            ),
-            Item::Row(Row::Question {
-                key,
-                run_id,
-                gate_ref,
-                form,
-                state,
-            }) => question_form::render_question(s, chat, key, run_id, gate_ref, form, *state, k),
-            Item::Row(row_) => rows::render_row(s, chat, row_, k),
+            Item::Row(row_) => self.row_body(s, chat, row_, ix),
             Item::Activity {
                 key,
                 rows: group,
@@ -336,7 +270,7 @@ impl Rows {
                     None => {}
                 }
             });
-        } else if let Item::Row(Row::User { key: user_key, .. }) = item {
+        } else if let Some(Row::User { key: user_key, .. }) = item.row() {
             // Prompt rows tell the outline where they are.
             let (thread, user_key) = (id.clone(), user_key.clone());
             line = line.on_layout_tx(move |s: &mut State, r, tx| {
@@ -345,11 +279,138 @@ impl Rows {
         }
         line
     }
+
+    /// A plain row's body. Finished rows are memoized on what they show, so
+    /// a re-fold or a scroll that remounts them does not rebuild them.
+    fn row_body(&self, s: &State, chat: &ChatState, row_: &Row, ix: usize) -> El {
+        let (k, id) = (&self.kit, &self.thread);
+        match row_ {
+            Row::Assistant {
+                key,
+                text,
+                streaming: false,
+            } => {
+                let answer = self.answers.get(ix).copied().flatten();
+                let copied = chat.copied.as_ref().is_some_and(|(c, _)| c == key);
+                // A finished reply only changes with its text, its copy
+                // check, whether it is the answer and the look: keep its
+                // parsed Markdown.
+                let version = (text.as_str(), copied, answer, self.look);
+                memo(format!("{key}-group"), version, || {
+                    let body = rows::render_row(s, chat, row_, k);
+                    match answer {
+                        Some(a) => rows::with_actions(chat, key, text, false, a.fork, body, k),
+                        // Words between steps (or a turn still working):
+                        // no bar to copy or fork them. Same key, so the
+                        // reply keeps its element when it becomes the answer.
+                        None => col().key(format!("{key}-group")).w_full().child(body),
+                    }
+                })
+            }
+            // A person's message changes only with its words, files, steer
+            // mark, copy check and the look: keep it built.
+            Row::User {
+                key, text, pending, ..
+            } => {
+                let version = user_version(chat, row_, self.look);
+                if !*pending && !text.is_empty() {
+                    memo(format!("{key}-group"), version, || {
+                        rows::with_actions(
+                            chat,
+                            key,
+                            text,
+                            true,
+                            None,
+                            rows::render_row(s, chat, row_, k),
+                            k,
+                        )
+                    })
+                } else {
+                    memo(format!("{key}-user"), version, || {
+                        rows::render_row(s, chat, row_, k)
+                    })
+                }
+            }
+            // A subagent row changes only with its task: keep it built.
+            Row::Subagent { task, preview, .. } => memo(
+                format!("subagent-{}", task.task_id),
+                (
+                    super::super::orchestration::subagent_version(task, preview.as_deref()),
+                    self.look,
+                ),
+                || rows::render_row(s, chat, row_, k),
+            ),
+            // Commentary: subdued, never answer-weight. The bubble's own key,
+            // so text that turns into commentary keeps its element and
+            // neither re-parses nor fades in again.
+            // Commentary only changes with its text and the look: keep its
+            // parsed Markdown across the pacer's re-folds.
+            Row::Narration { key, text } => memo(
+                format!("{key}-commentary"),
+                (text.as_str(), self.look),
+                || super::super::visual::commentary(s, id, key, text, k),
+            ),
+            Row::Question {
+                key,
+                run_id,
+                gate_ref,
+                form,
+                state,
+            } => question_form::render_question(s, chat, key, run_id, gate_ref, form, *state, k),
+            _ => rows::render_row(s, chat, row_, k),
+        }
+    }
+}
+
+/// What a person's message row shows, hashed for its memo: its words and
+/// files (and which are being fetched), its steer mark, its copy check and
+/// the look.
+fn user_version(chat: &ChatState, row_: &Row, look: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    look.hash(&mut h);
+    if let Row::User {
+        key,
+        text,
+        pending,
+        attachments,
+        steer,
+    } = row_
+    {
+        (key, text, pending).hash(&mut h);
+        for a in attachments {
+            (&a.message_id, &a.id, &a.filename, a.size, &a.local_path).hash(&mut h);
+            chat.downloading.contains(&a.id).hash(&mut h);
+        }
+        steer
+            .as_ref()
+            .map(|m| (m.waiting, m.continues, m.continued_ms))
+            .hash(&mut h);
+        chat.copied
+            .as_ref()
+            .is_some_and(|(c, _)| c == key)
+            .hash(&mut h);
+    }
+    h.finish()
+}
+
+/// `chat`'s answers ([`answers`]), worked out once per item list: the view
+/// runs far more often than the fold.
+fn answers_for(chat: &ChatState) -> Rc<Vec<Option<Answer>>> {
+    let mut cache = chat.answers.borrow_mut();
+    if let Some((items, answers)) = cache.as_ref()
+        && Rc::ptr_eq(items, &chat.items)
+    {
+        return Rc::clone(answers);
+    }
+    let answers = Rc::new(answers(&chat.items));
+    *cache = Some((Rc::clone(&chat.items), Rc::clone(&answers)));
+    answers
 }
 
 /// A stopped turn's answer: the reply that carries the copy and fork bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Answer {
+pub(crate) struct Answer {
     /// The run "fork from here" cuts after (1-based, counted by prompts and
     /// steers, as the backend counts its user messages); `None` on a reply
     /// borrowed from another thread.
@@ -378,8 +439,8 @@ pub(super) fn answers(items: &[Item]) -> Vec<Option<Answer>> {
             }
         };
     for (ix, item) in items.iter().enumerate() {
-        match item {
-            Item::Row(Row::User { key, steer, .. }) => {
+        match item.row() {
+            Some(Row::User { key, steer, .. }) => {
                 if steer.is_none() {
                     settle(&mut out, answer.take(), working, run);
                     working = false;
@@ -388,15 +449,15 @@ pub(super) fn answers(items: &[Item]) -> Vec<Option<Answer>> {
                     run += 1;
                 }
             }
-            Item::Row(Row::Assistant { key, .. }) => {
+            Some(Row::Assistant { key, .. }) => {
                 answer = Some((ix, key.starts_with(PREFIX_KEY)));
             }
             // The working line right under a prompt marks its turn live; at
             // the end of the list (the run's prompt not loaded yet) it leaves
             // the turn above settled, as the fold does.
-            Item::Working
-                if ix.checked_sub(1).is_some_and(|p| {
-                    matches!(items[p], Item::Row(Row::User { steer: None, .. }))
+            None if matches!(item, Item::Working)
+                && ix.checked_sub(1).is_some_and(|p| {
+                    matches!(items[p].row(), Some(Row::User { steer: None, .. }))
                 }) =>
             {
                 working = true;
@@ -418,9 +479,9 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
     let id = chat.thread_id.clone();
     let turn_start = items
         .iter()
-        .rposition(|i| matches!(i, Item::Row(Row::User { .. })))
+        .rposition(|i| matches!(i.row(), Some(Row::User { .. })))
         .filter(|_| chat.reserve.is_some());
-    let answers = answers(&items);
+    let answers = answers_for(chat);
     let reserve_h = reserve_height(chat);
     // While the reserve keeps room under it, the newest prompt is the turn's
     // anchor at the top of the list; once the answer fills the room the list
@@ -496,7 +557,7 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
 fn look(s: &State, column: f32) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{:?}", s.palette).hash(&mut h);
+    s.palette_rev.hash(&mut h);
     s.prefs.ui_font_size.to_bits().hash(&mut h);
     column.to_bits().hash(&mut h);
     h.finish()
@@ -509,33 +570,33 @@ mod tests {
     use super::*;
 
     fn user(key: &str, steer: bool) -> Item {
-        Item::Row(Row::User {
+        Item::Row(Rc::new(Row::User {
             key: key.into(),
             text: key.into(),
             pending: false,
             attachments: Vec::new(),
             steer: steer.then(SteerMark::default),
-        })
+        }))
     }
 
     fn reply(key: &str) -> Item {
-        Item::Row(Row::Assistant {
+        Item::Row(Rc::new(Row::Assistant {
             key: key.into(),
             text: key.into(),
             streaming: false,
-        })
+        }))
     }
 
     fn work(key: &str) -> Item {
         Item::Activity {
             key: key.into(),
-            rows: vec![Row::Tool {
+            rows: Rc::new(vec![Rc::new(Row::Tool {
                 key: key.into(),
                 title: "Ran ls".into(),
                 detail: None,
                 status: ToolStatus::Completed,
                 reason: None,
-            }],
+            })]),
             live: false,
         }
     }

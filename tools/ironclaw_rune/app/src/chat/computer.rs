@@ -66,7 +66,6 @@ use self::pointer::{Frac, Glide, Ripple, follow_pointer, trail_alpha};
 
 const POLL_ACTIVE: Duration = Duration::from_millis(700);
 const POLL_IDLE: Duration = Duration::from_secs(4);
-const POLL_BACKGROUND: Duration = Duration::from_secs(15);
 const POLL_OFF: Duration = Duration::from_secs(60);
 /// Refresh period of the cards behind the front one.
 const STILL_EVERY: Duration = Duration::from_secs(3);
@@ -213,12 +212,12 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
     };
     let viewer = cu.viewer.clone();
     let asked_at = Instant::now();
-    jobs::run(
+    jobs::run_if(
         s,
         "computer use",
         move |c| async move { c.computer_state(&viewer).await },
         move |s, result, _| {
-            let active = crate::workspace::window_active(s);
+            let before = same(s, &thread_id, generation).map(|cu| cu.shown());
             match result {
                 Ok(state) => apply(s, &thread_id, generation, state, asked_at),
                 // silent-ok: an older gateway has no live view route, and a
@@ -234,20 +233,34 @@ fn poll_state(s: &mut State, thread_id: String, generation: Generation) {
                 }
             }
             let Some(cu) = same(s, &thread_id, generation) else {
-                return;
+                return false;
             };
+            // An unchanged answer (no session, the usual case) redraws
+            // nothing.
+            let changed = before.as_ref() != Some(&cu.shown());
             let delay = if !cu.enabled {
                 POLL_OFF
-            } else if !active {
-                POLL_BACKGROUND
             } else if cu.session.as_ref().is_some_and(|s| !s.ended) || cu.mine {
                 POLL_ACTIVE
             } else {
                 POLL_IDLE
             };
-            jobs::after(s, delay, move |s, _| poll_state(s, thread_id, generation));
+            schedule_poll(s, thread_id, generation, delay);
+            changed
         },
     );
+}
+
+/// The next state read in `delay`. While the window rests (in the back, or
+/// idle) the loop waits with no timer and reads as soon as it is in use
+/// again; nobody watches the live view meanwhile.
+fn schedule_poll(s: &State, thread_id: String, generation: Generation, delay: Duration) {
+    jobs::after_if(s, delay, move |s, _| {
+        if same(s, &thread_id, generation).is_some() {
+            jobs::when_awake(s, move |s| poll_state(s, thread_id, generation));
+        }
+        false
+    });
 }
 
 /// `asked_at`: when the poll that answered `state` was sent.
@@ -319,9 +332,41 @@ impl ComputerState {
         apps
     }
 
+    /// What a state poll can change that the chat draws, to tell an
+    /// unchanged answer from a new one.
+    fn shown(&self) -> Shown {
+        Shown {
+            enabled: self.enabled,
+            attached: self.attached,
+            read_only: self.read_only,
+            read_only_locked: self.read_only_locked,
+            missing: self.missing.clone(),
+            session: self.session.clone(),
+            mine: self.mine,
+            hidden: self.hidden,
+            remote: self.remote.is_some(),
+            cards: self.cards.len(),
+        }
+    }
+
     fn paused(&self) -> bool {
         self.mine || self.session.as_ref().is_some_and(|s| s.human_has_control)
     }
+}
+
+/// [`ComputerState::shown`].
+#[derive(PartialEq)]
+struct Shown {
+    enabled: bool,
+    attached: bool,
+    read_only: bool,
+    read_only_locked: bool,
+    missing: Vec<permissions::Permission>,
+    session: Option<ComputerSession>,
+    mine: bool,
+    hidden: bool,
+    remote: bool,
+    cards: usize,
 }
 
 /// The agent is (or just was) driving apps in `id`'s conversation.

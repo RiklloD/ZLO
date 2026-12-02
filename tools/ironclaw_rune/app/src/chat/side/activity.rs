@@ -45,9 +45,10 @@ struct Turn<'a> {
     steps: Vec<&'a Row>,
 }
 
-fn turns(rows: &[Row]) -> Vec<Turn<'_>> {
+fn turns(rows: &[std::rc::Rc<Row>]) -> Vec<Turn<'_>> {
     let mut out: Vec<Turn> = Vec::new();
     for row in rows {
+        let row: &Row = row;
         match row {
             Row::User { key, text, .. } => out.push(Turn {
                 key,
@@ -149,7 +150,11 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let rows = bridge::rows(s);
     let running = bridge::running(s);
-    let waiting: Vec<&Row> = rows.iter().filter(|r| is_open_gate(r)).collect();
+    let waiting: Vec<&Row> = rows
+        .iter()
+        .map(|r| &**r)
+        .filter(|r| is_open_gate(r))
+        .collect();
     let turns = turns(rows);
     let mut list = col().w_full();
 
@@ -462,6 +467,10 @@ fn step_row(s: &State, row_: &Row) -> El {
 mod tests {
     use super::*;
 
+    fn shared(rows: &[Row]) -> Vec<std::rc::Rc<Row>> {
+        rows.iter().cloned().map(std::rc::Rc::new).collect()
+    }
+
     fn user(t: &str) -> Row {
         Row::User {
             key: t.into(),
@@ -492,6 +501,7 @@ mod tests {
             user("c"),
             tool("t2"),
         ];
+        let rows = shared(&rows);
         let t = turns(&rows);
         assert_eq!(t.len(), 3);
         assert_eq!(t[0].prompt, "c");
@@ -513,6 +523,7 @@ mod tests {
             preview: Some("Reading flow.rs".into()),
         };
         let rows = [user("p"), tool("t1"), subagent];
+        let rows = shared(&rows);
         let t = turns(&rows);
         assert_eq!(t.len(), 1);
         assert_eq!(

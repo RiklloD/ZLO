@@ -41,19 +41,39 @@ pub struct ProjectionLiveUpdateRequest {
     pub target: ProjectionTarget,
 }
 
+/// Most scopes (threads) whose replay tail is kept in memory. The replay
+/// buffer is a reconnect cache over the durable projection, so evicting the
+/// least recently published scope only makes a late reconnect fall back to
+/// the durable read; without the bound every thread ever streamed stayed
+/// resident for the life of the process.
+const DEFAULT_MAX_REPLAY_SCOPES: usize = 256;
+
 pub struct InMemoryProjectionUpdateSource {
     capacity: usize,
+    max_replay_scopes: usize,
     senders: Mutex<HashMap<ScopeAdmissionKey, broadcast::Sender<Arc<ProductProjectionEnvelope>>>>,
-    replay: Mutex<HashMap<ScopeAdmissionKey, InMemoryProjectionReplayBuffer>>,
+    replay: Mutex<ReplayScopes>,
 }
 
 impl InMemoryProjectionUpdateSource {
     pub fn new(capacity: usize) -> Self {
+        Self::with_max_replay_scopes(capacity, DEFAULT_MAX_REPLAY_SCOPES)
+    }
+
+    /// [`Self::new`] keeping at most `max_replay_scopes` scopes' replay tails
+    /// (least recently published evicted first).
+    pub fn with_max_replay_scopes(capacity: usize, max_replay_scopes: usize) -> Self {
         Self {
             capacity: capacity.max(1),
+            max_replay_scopes: max_replay_scopes.max(1),
             senders: Mutex::new(HashMap::new()),
-            replay: Mutex::new(HashMap::new()),
+            replay: Mutex::new(ReplayScopes::default()),
         }
+    }
+
+    /// Scopes whose replay tail is currently held.
+    pub fn replay_scope_count(&self) -> usize {
+        self.replay.lock().buffers.len()
     }
 
     pub fn publish(
@@ -69,14 +89,15 @@ impl InMemoryProjectionUpdateSource {
     ) -> Result<usize, ProjectionStreamError> {
         let key = live_update_key_for_envelope(envelope.as_ref())?;
         self.remember(&key, Arc::clone(&envelope))?;
-        let sender = {
-            let mut senders = self.senders.lock();
-            prune_inactive_senders(&mut senders);
-            senders
-                .get(&key)
-                .cloned()
-                .ok_or(ProjectionStreamError::Source)?
-        };
+        // Only this key's sender is looked at: a full-map prune on every
+        // publish made each event O(open scopes) under the lock. Inactive
+        // senders are dropped here (send failure) and on subscribe.
+        let sender = self
+            .senders
+            .lock()
+            .get(&key)
+            .cloned()
+            .ok_or(ProjectionStreamError::Source)?;
         match sender.send(envelope) {
             Ok(count) => Ok(count),
             Err(_) => {
@@ -91,11 +112,9 @@ impl InMemoryProjectionUpdateSource {
         key: &ScopeAdmissionKey,
         envelope: Arc<ProductProjectionEnvelope>,
     ) -> Result<(), ProjectionStreamError> {
-        let mut replay = self.replay.lock();
-        let buffer = replay
-            .entry(key.clone())
-            .or_insert_with(|| InMemoryProjectionReplayBuffer::new(self.capacity));
-        buffer.push(envelope);
+        self.replay
+            .lock()
+            .push(key, envelope, self.capacity, self.max_replay_scopes);
         Ok(())
     }
 
@@ -134,16 +153,59 @@ impl ProjectionUpdateSource for InMemoryProjectionUpdateSource {
     ) -> Result<Vec<Arc<ProductProjectionEnvelope>>, ProjectionStreamError> {
         let key = scope_key(&request.scope, &request.target);
         let replay = self.replay.lock();
-        let Some(buffer) = replay.get(&key) else {
+        let Some(buffer) = replay.buffers.get(&key) else {
             return Ok(Vec::new());
         };
         buffer.replay_after(after, limit)
     }
 }
 
+/// Per-scope replay tails, bounded by scope count with LRU-by-publish
+/// eviction.
+#[derive(Default)]
+struct ReplayScopes {
+    buffers: HashMap<ScopeAdmissionKey, InMemoryProjectionReplayBuffer>,
+    /// Monotonic publish counter; each buffer remembers its last value.
+    clock: u64,
+}
+
+impl ReplayScopes {
+    fn push(
+        &mut self,
+        key: &ScopeAdmissionKey,
+        envelope: Arc<ProductProjectionEnvelope>,
+        capacity: usize,
+        max_scopes: usize,
+    ) {
+        self.clock = self.clock.wrapping_add(1);
+        let clock = self.clock;
+        if !self.buffers.contains_key(key) {
+            // Eviction scans only when a new scope arrives at the bound.
+            while self.buffers.len() >= max_scopes {
+                let Some(oldest) = self
+                    .buffers
+                    .iter()
+                    .min_by_key(|(_, buffer)| buffer.last_published)
+                    .map(|(key, _)| key.clone())
+                else {
+                    break;
+                };
+                self.buffers.remove(&oldest);
+            }
+        }
+        let buffer = self
+            .buffers
+            .entry(key.clone())
+            .or_insert_with(|| InMemoryProjectionReplayBuffer::new(capacity));
+        buffer.last_published = clock;
+        buffer.push(envelope);
+    }
+}
+
 struct InMemoryProjectionReplayBuffer {
     capacity: usize,
     entries: VecDeque<Arc<ProductProjectionEnvelope>>,
+    last_published: u64,
 }
 
 impl InMemoryProjectionReplayBuffer {
@@ -151,6 +213,7 @@ impl InMemoryProjectionReplayBuffer {
         Self {
             capacity,
             entries: VecDeque::new(),
+            last_published: 0,
         }
     }
 

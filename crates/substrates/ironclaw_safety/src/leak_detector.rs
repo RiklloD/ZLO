@@ -41,8 +41,9 @@
 use std::ops::Range;
 use std::sync::LazyLock;
 
-use aho_corasick::AhoCorasick;
 use regex::Regex;
+
+use crate::leak_prefilter::LeakPrefilter;
 
 const MAX_BARE_JWT_CANDIDATE_LEN: usize = 64 * 1024;
 
@@ -185,9 +186,8 @@ impl LeakScanResult {
 #[derive(Clone)]
 pub struct LeakDetector {
     patterns: Vec<RegisteredLeakPattern>,
-    /// For fast prefix matching of known patterns
-    prefix_matcher: Option<AhoCorasick>,
-    known_prefixes: Vec<(String, usize)>, // (prefix, pattern_index)
+    /// Literal-prefix pre-filter selecting which patterns can match.
+    prefilter: LeakPrefilter,
 }
 
 impl LeakDetector {
@@ -220,30 +220,14 @@ impl LeakDetector {
                 preview_policy,
             })
             .collect();
-        // Build prefix matcher for patterns that start with a known prefix
-        let mut prefixes = Vec::new();
-        for (idx, registered) in patterns.iter().enumerate() {
-            if let Some(prefix) = extract_literal_prefix(registered.pattern.regex.as_str())
-                && prefix.len() >= 3
-            {
-                prefixes.push((prefix, idx));
-            }
-        }
-
-        let prefix_matcher = if !prefixes.is_empty() {
-            let prefix_strings: Vec<&str> = prefixes.iter().map(|(s, _)| s.as_str()).collect();
-            AhoCorasick::builder()
-                .ascii_case_insensitive(false)
-                .build(&prefix_strings)
-                .ok()
-        } else {
-            None
-        };
-
+        let prefilter = LeakPrefilter::new(
+            patterns
+                .iter()
+                .map(|registered| registered.pattern.regex.as_str()),
+        );
         Self {
             patterns,
-            prefix_matcher,
-            known_prefixes: prefixes,
+            prefilter,
         }
     }
 
@@ -253,34 +237,7 @@ impl LeakDetector {
         let mut should_block = false;
         let mut redact_ranges = Vec::new();
 
-        // Use prefix matcher for quick elimination
-        let candidate_indices: Vec<usize> = if let Some(ref matcher) = self.prefix_matcher {
-            let mut indices = Vec::new();
-            for mat in matcher.find_iter(content) {
-                let found_prefix = &self.known_prefixes[mat.pattern().as_usize()].0;
-                // Add all patterns whose prefix overlaps with the found prefix.
-                // This handles two cases:
-                // 1. A short prefix shadows a longer one (e.g. "sk-" shadows "sk-ant-api")
-                // 2. Duplicate prefixes mapping to different patterns (e.g. "-----BEGIN" for PEM and SSH)
-                for (other_prefix, other_idx) in &self.known_prefixes {
-                    if (other_prefix.starts_with(found_prefix.as_str())
-                        || found_prefix.starts_with(other_prefix.as_str()))
-                        && !indices.contains(other_idx)
-                    {
-                        indices.push(*other_idx);
-                    }
-                }
-            }
-            // Also include patterns without prefixes
-            for (idx, _) in self.patterns.iter().enumerate() {
-                if !self.known_prefixes.iter().any(|(_, i)| *i == idx) && !indices.contains(&idx) {
-                    indices.push(idx);
-                }
-            }
-            indices
-        } else {
-            (0..self.patterns.len()).collect()
-        };
+        let candidate_indices = self.prefilter.candidates(content, self.patterns.len());
 
         // Check candidate patterns
         for idx in candidate_indices {
@@ -514,28 +471,6 @@ fn apply_redactions(content: &str, ranges: &[Range<usize>]) -> String {
     }
 
     result
-}
-
-/// Extract a literal prefix from a regex pattern (if one exists).
-fn extract_literal_prefix(pattern: &str) -> Option<String> {
-    let mut prefix = String::new();
-
-    for ch in pattern.chars() {
-        match ch {
-            // These start special regex constructs
-            '[' | '(' | '.' | '*' | '+' | '?' | '{' | '|' | '^' | '$' => break,
-            // Escape sequence
-            '\\' => break,
-            // Regular character
-            _ => prefix.push(ch),
-        }
-    }
-
-    if prefix.len() >= 3 {
-        Some(prefix)
-    } else {
-        None
-    }
 }
 
 fn has_json_web_token_header(candidate: &str) -> bool {
@@ -850,6 +785,7 @@ mod tests {
         LeakAction, LeakDetectionError, LeakDetector, LeakMatch, LeakPattern, LeakPreviewPolicy,
         LeakRedactionError, LeakScanResult, LeakSeverity, MAX_BARE_JWT_CANDIDATE_LEN,
     };
+    use crate::leak_prefilter::extract_literal_prefix;
     use regex::Regex;
 
     #[test]
@@ -958,10 +894,13 @@ mod tests {
                 .expect("default private-key pattern should exist");
 
             assert!(
-                detector
-                    .known_prefixes
-                    .iter()
-                    .any(|(prefix, index)| prefix == "-----BEGIN" && *index == pattern_index),
+                extract_literal_prefix(detector.patterns[pattern_index].pattern.regex.as_str())
+                    .as_deref()
+                    == Some("-----BEGIN")
+                    && !detector
+                        .prefilter
+                        .candidates("no key material here", detector.patterns.len())
+                        .contains(&pattern_index),
                 "{pattern_name} should be eliminated before regex matching when the input has no private-key sentinel"
             );
         }

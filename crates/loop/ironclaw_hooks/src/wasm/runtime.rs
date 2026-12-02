@@ -1,6 +1,5 @@
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -199,10 +198,10 @@ pub struct WasmHookRuntime {
     engine: Engine,
     resolver: Arc<dyn WasmHookModuleResolver>,
     modules: Mutex<LruCache<blake3::Hash, Arc<Module>>>,
-    /// Held for its `Drop` impl: signals the background epoch ticker to
+    /// Activated per execution; its `Drop` impl signals the background epoch ticker to
     /// stop and joins the thread so the engine clone the ticker carried is
     /// released alongside this runtime.
-    _epoch_ticker: EpochTickerHandle,
+    epoch_ticker: EpochTickerHandle,
 }
 
 impl WasmHookRuntime {
@@ -219,7 +218,7 @@ impl WasmHookRuntime {
             engine,
             resolver,
             modules: Mutex::new(LruCache::new(MODULE_CACHE_CAPACITY)),
-            _epoch_ticker: epoch_ticker,
+            epoch_ticker,
         })
     }
 
@@ -277,7 +276,12 @@ impl WasmHookRuntime {
         // small (one extra `Linker::instantiate`); module-compile output is
         // already cached above.
         let point = wasm_point_for_kind(request.kind)?;
-        validate_module_abi(&self.engine, &module, &limits, point, request.export)?;
+        {
+            // Instantiation may run a guest start function; keep the epoch
+            // ticker running so the wall-clock deadline still applies.
+            let _epoch_activity = self.epoch_ticker.activate();
+            validate_module_abi(&self.engine, &module, &limits, point, request.export)?;
+        }
         Ok(PreparedWasmHook {
             module,
             module_digest: digest,
@@ -348,6 +352,8 @@ impl WasmHookRuntime {
         ctx_blob: Vec<u8>,
     ) -> Result<WasmHookOutput, WasmHookFailure> {
         let started = Instant::now();
+        // The epoch ticker only advances while an execution is in flight.
+        let _epoch_activity = self.epoch_ticker.activate();
         let mut store = Store::new(
             &self.engine,
             HookStoreData::new(
@@ -543,16 +549,76 @@ enum GateWasmDecision {
 /// engine clone it carries is dropped when the runtime itself is dropped.
 /// HIGH #2 on PR #3634: prior to this, the ticker ran an unkillable
 /// infinite loop and leaked an `Engine` clone on every runtime drop.
+///
+/// The ticker only runs while at least one [`EpochActivityGuard`] is alive;
+/// with no hook executing it parks on a condvar with zero wakeups instead of
+/// ticking at 100 Hz forever.
 struct EpochTickerHandle {
-    shutdown: Arc<AtomicBool>,
+    shared: Arc<TickerShared>,
     join: Option<JoinHandle<()>>,
+}
+
+#[derive(Debug, Default)]
+struct TickerState {
+    active: usize,
+    shutdown: bool,
+    ticks: u64,
+}
+
+#[derive(Debug, Default)]
+struct TickerShared {
+    state: Mutex<TickerState>,
+    wake: Condvar,
+}
+
+impl TickerShared {
+    fn lock(&self) -> MutexGuard<'_, TickerState> {
+        // Counters and a flag only; a panic while holding the lock cannot
+        // leave the state torn, so recover from poison.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// RAII marker for one in-flight hook execution.
+struct EpochActivityGuard {
+    shared: Arc<TickerShared>,
+}
+
+impl Drop for EpochActivityGuard {
+    fn drop(&mut self) {
+        let mut state = self.shared.lock();
+        state.active = state.active.saturating_sub(1);
+    }
+}
+
+impl EpochTickerHandle {
+    fn activate(&self) -> EpochActivityGuard {
+        let was_idle = {
+            let mut state = self.shared.lock();
+            state.active += 1;
+            state.active == 1
+        };
+        if was_idle {
+            self.shared.wake.notify_all();
+        }
+        EpochActivityGuard {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    #[cfg(test)]
+    fn ticks(&self) -> u64 {
+        self.shared.lock().ticks
+    }
 }
 
 impl Drop for EpochTickerHandle {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        // The ticker sleeps for at most `EPOCH_TICK_INTERVAL` before
-        // re-checking the flag, so the join completes promptly.
+        self.shared.lock().shutdown = true;
+        self.shared.wake.notify_all();
+        // A running ticker sleeps for at most `EPOCH_TICK_INTERVAL` before
+        // re-checking the flag, and a parked one is woken above, so the join
+        // completes promptly.
         if let Some(handle) = self.join.take() {
             // A panic on the ticker thread surfaces here. We deliberately do
             // not propagate it so a single stuck runtime drop can't poison the
@@ -568,19 +634,32 @@ impl Drop for EpochTickerHandle {
 }
 
 fn spawn_epoch_ticker(engine: Engine) -> Result<EpochTickerHandle, WasmHookRuntimeError> {
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_ticker = Arc::clone(&shutdown);
+    let shared = Arc::new(TickerShared::default());
+    let thread_shared = Arc::clone(&shared);
     let join = std::thread::Builder::new()
         .name("reborn-hook-wasm-epoch-ticker".into())
         .spawn(move || {
-            while !shutdown_ticker.load(Ordering::Acquire) {
+            loop {
+                {
+                    let mut state = thread_shared.lock();
+                    while state.active == 0 && !state.shutdown {
+                        state = thread_shared
+                            .wake
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    if state.shutdown {
+                        break;
+                    }
+                }
                 std::thread::sleep(EPOCH_TICK_INTERVAL);
                 engine.increment_epoch();
+                thread_shared.lock().ticks += 1;
             }
         })
         .map_err(|error| WasmHookRuntimeError::Engine(error.to_string()))?;
     Ok(EpochTickerHandle {
-        shutdown,
+        shared,
         join: Some(join),
     })
 }
@@ -1091,5 +1170,62 @@ fn note_category_for_code(code: i32) -> Option<NoteCategory> {
         2 => Some(NoteCategory::HookSlow),
         3 => Some(NoteCategory::HookProtocolViolation),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EPOCH_TICK_INTERVAL, spawn_epoch_ticker};
+    use wasmtime::{Config, Engine};
+
+    fn ticker_engine() -> Engine {
+        let mut config = Config::new();
+        config.epoch_interruption(true);
+        Engine::new(&config).expect("engine should construct")
+    }
+
+    /// Idle hook runtimes must not wake every 10 ms; the ticker parks until
+    /// an execution begins and parks again once it ends.
+    #[test]
+    fn epoch_ticker_parks_while_idle_and_ticks_while_active() {
+        let engine = ticker_engine();
+        let ticker = spawn_epoch_ticker(engine.clone()).expect("ticker should spawn");
+        std::thread::sleep(EPOCH_TICK_INTERVAL * 10);
+        assert_eq!(ticker.ticks(), 0, "idle ticker must stay parked");
+
+        let guard = ticker.activate();
+        let mut ticked = false;
+        for _ in 0..100 {
+            std::thread::sleep(EPOCH_TICK_INTERVAL);
+            if ticker.ticks() > 0 {
+                ticked = true;
+                break;
+            }
+        }
+        assert!(ticked, "active ticker must advance the epoch");
+        drop(guard);
+
+        std::thread::sleep(EPOCH_TICK_INTERVAL * 3);
+        let parked_at = ticker.ticks();
+        std::thread::sleep(EPOCH_TICK_INTERVAL * 10);
+        assert_eq!(
+            ticker.ticks(),
+            parked_at,
+            "ticker must park after the last guard drops"
+        );
+    }
+
+    /// Dropping a parked ticker must wake and join its thread, releasing the
+    /// engine clone it carried.
+    #[test]
+    fn dropping_parked_ticker_joins_and_releases_engine() {
+        let engine = ticker_engine();
+        let weak = engine.weak();
+        let ticker = spawn_epoch_ticker(engine).expect("ticker should spawn");
+        drop(ticker);
+        assert!(
+            weak.upgrade().is_none(),
+            "joined ticker must release the engine"
+        );
     }
 }

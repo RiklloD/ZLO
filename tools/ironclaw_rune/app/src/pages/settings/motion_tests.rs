@@ -54,7 +54,7 @@ fn the_accent_ring_glides_to_a_picked_swatch() {
     rt.update(|s, tx| {
         motion::color_morph(tx);
         s.prefs.accent = "green".into();
-        s.palette = crate::design::resolve(&s.prefs, s.system_dark);
+        s.set_palette(crate::design::resolve(&s.prefs, s.system_dark));
     });
     rt.frame(DT);
     rt.frame(DT);
@@ -94,7 +94,7 @@ fn the_scheme_edge_sits_on_the_picked_card_and_glides() {
     rt.update(|s, tx| {
         motion::color_morph(tx);
         s.prefs.scheme = "light".into();
-        s.palette = crate::design::resolve(&s.prefs, s.system_dark);
+        s.set_palette(crate::design::resolve(&s.prefs, s.system_dark));
     });
     rt.frame(DT);
     rt.frame(DT);

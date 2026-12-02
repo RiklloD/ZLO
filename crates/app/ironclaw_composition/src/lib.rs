@@ -16,7 +16,7 @@
 //! import `TurnCoordinator`, `SessionThreadService`, `HostManagedModel
 //! Gateway`, etc.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 mod admin_secrets;
 /// Where each agent runtime keeps its state and sign-in, for `zlo triage`.
@@ -438,7 +438,7 @@ use ironclaw_event_store::RebornEventStoreConfig;
 use ironclaw_event_store::RebornEventStoreError;
 use ironclaw_filesystem::LibSqlRootFilesystem;
 use ironclaw_filesystem::PostgresRootFilesystem;
-use ironclaw_filesystem::{RootFilesystem, ScopedFilesystem};
+use ironclaw_filesystem::{RootFilesystem, ScopedFilesystem, TenantUserMountViewCache};
 use ironclaw_host_api::runtime_policy::ProcessBackendKind;
 use ironclaw_host_api::{
     mount::{MountGrant, MountPermissions, MountView},
@@ -517,8 +517,7 @@ const SYSTEM_SUBROOTS: [&str; 3] = ["/system/settings", "/system/extensions", "/
 
 /// Per-invocation [`MountView`] used as the production resolver.
 ///
-/// Every call rebuilds the alias→VirtualPath table for the caller's
-/// scope so consumer-store records land under
+/// Built once per (tenant, user) and cached; consumer-store records land under
 /// `/tenants/<tenant>/users/<user>/<alias>` virtual paths — cross-tenant
 /// isolation is structural rather than a convention. `/tenant-shared`
 /// resolves to `/tenants/<tenant>/shared`; `/system/{settings,
@@ -533,10 +532,13 @@ const SYSTEM_SUBROOTS: [&str; 3] = ["/system/settings", "/system/extensions", "/
 pub fn invocation_mount_view(
     scope: &ResourceScope,
 ) -> Result<MountView, ironclaw_host_api::error::HostApiError> {
-    invocation_mount_view_for_segments(
-        resource_scope_path_segment(scope.tenant_id.as_str()),
-        resource_scope_path_segment(scope.user_id.as_str()),
-    )
+    static VIEWS: LazyLock<TenantUserMountViewCache> = LazyLock::new(Default::default);
+    VIEWS.get_or_build(scope, |tenant, user| {
+        invocation_mount_view_for_segments(
+            resource_scope_path_segment(tenant),
+            resource_scope_path_segment(user),
+        )
+    })
 }
 
 pub(crate) fn resource_scope_path_segment(value: &str) -> &str {

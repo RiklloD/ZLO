@@ -34,7 +34,7 @@ fn base(s: &mut State, preview: Preview) {
 
 fn scheme(s: &mut State, light: bool) {
     s.prefs.scheme = if light { "light" } else { "dark" }.into();
-    s.palette = super::resolve(&s.prefs, !light);
+    s.set_palette(super::resolve(&s.prefs, !light));
 }
 
 fn wallpaper(s: &mut State, name: &str, effect: &str, opacity: f32, light: bool) {

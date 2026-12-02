@@ -26,6 +26,7 @@ mod in_memory;
 mod index;
 mod libsql;
 mod local;
+mod mount_view_cache;
 mod postgres;
 #[cfg(feature = "test-support")]
 mod postgres_isolation;
@@ -51,6 +52,7 @@ pub use index::{
 };
 pub use libsql::LibSqlRootFilesystem;
 pub use local::DiskFilesystem;
+pub use mount_view_cache::TenantUserMountViewCache;
 pub use postgres::{PostgresConnectionPool, PostgresRootFilesystem};
 #[cfg(feature = "test-support")]
 pub use postgres_isolation::{

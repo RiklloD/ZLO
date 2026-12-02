@@ -173,8 +173,10 @@ fn main() {
         ..AppSpec::new("ZLO", (1280.0, 820.0), placeholder_init, view)
     };
     // Translucency is fixed when Rune creates the window, so the pref is
-    // read here, at launch (`design::styles`).
-    let translucent = !headless && design::prefs::Prefs::load().translucent;
+    // read here, at launch (`design::styles`). The same read seeds the
+    // state: preferences come off disk once per launch.
+    let prefs = design::prefs::Prefs::load();
+    let translucent = !headless && prefs.translucent;
     if !headless {
         design::styles::set_window_translucent(translucent);
     }
@@ -222,7 +224,7 @@ fn main() {
     let (app, quick) = workspace::quick::install(app);
     let handle = app.handle();
     let app = app.init(move || {
-        let mut s = State::new(jobs::Rt::new(handle));
+        let mut s = State::with_prefs(jobs::Rt::new(handle), prefs);
         // The launch intro plays once, here; reconnects never replay it.
         if !rune::is_headless() {
             s.intro = workspace::intro::Intro::launch();

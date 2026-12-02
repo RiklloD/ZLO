@@ -340,17 +340,25 @@ pub fn save_registry(s: &mut State) -> Result<(), String> {
     if s.fixture {
         return Ok(());
     }
-    #[cfg(test)]
-    let Some(path) = s.remote.registry_path.clone() else {
-        return Ok(());
-    };
-    #[cfg(not(test))]
-    let path = registry_path().ok_or("No settings folder on this Mac.")?;
     let bytes = s.remote.registry.to_json().map_err(|e| e.to_string())?;
-    crate::persist::atomic_write(&path, &bytes).map_err(|e| {
-        tracing::warn!(error = %e, "computers list not saved");
-        format!("ZLO could not save its list of computers: {e}")
-    })?;
+    // Tests write their own temp registry at once, to read it back.
+    #[cfg(test)]
+    {
+        let Some(path) = s.remote.registry_path.clone() else {
+            return Ok(());
+        };
+        crate::persist::atomic_write(&path, &bytes).map_err(|e| {
+            tracing::warn!(error = %e, "computers list not saved");
+            format!("ZLO could not save its list of computers: {e}")
+        })?;
+    }
+    // The app's ordered writer saves it off the UI thread (a temp file
+    // renamed over the old one, retried if it fails; quit flushes it).
+    #[cfg(not(test))]
+    {
+        let path = registry_path().ok_or("No settings folder on this Mac.")?;
+        crate::persist::global().write(path, bytes);
+    }
     // A registry written by hand is the new truth.
     s.remote.registry_error = None;
     Ok(())

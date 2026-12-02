@@ -1,6 +1,9 @@
 //! Sanitizer for detecting and neutralizing prompt injection attempts.
 
-use std::ops::Range;
+use std::{
+    ops::Range,
+    sync::{Arc, LazyLock},
+};
 
 use aho_corasick::AhoCorasick;
 use regex::Regex;
@@ -32,13 +35,16 @@ pub struct InjectionWarning {
 }
 
 /// Sanitizer for external data.
+///
+/// Cloning is cheap: the compiled matcher and pattern tables are shared.
+#[derive(Clone)]
 pub struct Sanitizer {
     /// Fast pattern matcher for known injection patterns.
     pattern_matcher: AhoCorasick,
     /// Patterns with their metadata.
-    patterns: Vec<PatternInfo>,
+    patterns: Arc<[PatternInfo]>,
     /// Regex patterns for more complex detection.
-    regex_patterns: Vec<RegexPattern>,
+    regex_patterns: Arc<[RegexPattern]>,
 }
 
 struct PatternInfo {
@@ -56,7 +62,15 @@ struct RegexPattern {
 
 impl Sanitizer {
     /// Create a new sanitizer with default patterns.
+    ///
+    /// The default pattern set is compiled once per process; each call hands
+    /// out a cheap copy that shares the compiled matcher and regexes.
     pub fn new() -> Self {
+        static DEFAULT: LazyLock<Sanitizer> = LazyLock::new(Sanitizer::compile_default);
+        DEFAULT.clone()
+    }
+
+    fn compile_default() -> Self {
         let patterns = vec![
             // Direct instruction injection
             PatternInfo {
@@ -192,40 +206,14 @@ impl Sanitizer {
 
         Self {
             pattern_matcher,
-            patterns,
-            regex_patterns,
+            patterns: patterns.into(),
+            regex_patterns: regex_patterns.into(),
         }
     }
 
     /// Sanitize content by detecting and escaping potential injection attempts.
     pub fn sanitize(&self, content: &str) -> SanitizedOutput {
-        let mut warnings = Vec::new();
-
-        // Detect patterns using Aho-Corasick
-        for mat in self.pattern_matcher.find_iter(content) {
-            let pattern_info = &self.patterns[mat.pattern().as_usize()];
-            warnings.push(InjectionWarning {
-                pattern: pattern_info.pattern.clone(),
-                severity: pattern_info.severity,
-                location: mat.start()..mat.end(),
-                description: pattern_info.description.clone(),
-            });
-        }
-
-        // Detect regex patterns
-        for pattern in &self.regex_patterns {
-            for mat in pattern.regex.find_iter(content) {
-                warnings.push(InjectionWarning {
-                    pattern: pattern.name.clone(),
-                    severity: pattern.severity,
-                    location: mat.start()..mat.end(),
-                    description: pattern.description.clone(),
-                });
-            }
-        }
-
-        // Sort warnings by severity (critical first)
-        warnings.sort_by_key(|b| std::cmp::Reverse(b.severity));
+        let warnings = self.detect(content);
 
         // Determine if we need to modify content
         let has_critical = warnings.iter().any(|w| w.severity == Severity::Critical);
@@ -244,9 +232,36 @@ impl Sanitizer {
         }
     }
 
-    /// Detect injection attempts without modifying content.
+    /// Detect injection attempts without modifying, copying, or escaping content.
     pub fn detect(&self, content: &str) -> Vec<InjectionWarning> {
-        self.sanitize(content).warnings
+        let mut warnings = Vec::new();
+
+        // Detect patterns using Aho-Corasick
+        for mat in self.pattern_matcher.find_iter(content) {
+            let pattern_info = &self.patterns[mat.pattern().as_usize()];
+            warnings.push(InjectionWarning {
+                pattern: pattern_info.pattern.clone(),
+                severity: pattern_info.severity,
+                location: mat.start()..mat.end(),
+                description: pattern_info.description.clone(),
+            });
+        }
+
+        // Detect regex patterns
+        for pattern in self.regex_patterns.iter() {
+            for mat in pattern.regex.find_iter(content) {
+                warnings.push(InjectionWarning {
+                    pattern: pattern.name.clone(),
+                    severity: pattern.severity,
+                    location: mat.start()..mat.end(),
+                    description: pattern.description.clone(),
+                });
+            }
+        }
+
+        // Sort warnings by severity (critical first)
+        warnings.sort_by_key(|b| std::cmp::Reverse(b.severity));
+        warnings
     }
 
     /// Escape content to neutralize potential injections.

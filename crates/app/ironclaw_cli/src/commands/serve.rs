@@ -476,16 +476,19 @@ impl ServeCommand {
         }
         seed_default_config_file_if_missing(&context.boot_config().home().config_file_path())
             .map_err(anyhow::Error::from)?;
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            // The agent loop executes a deep async dispatch chain (turn runner ->
-            // planned driver -> canonical executor -> capability stage -> host
-            // dispatch -> first-party tool); a single poll of one capability
-            // dispatch consumes ~1.9 MB of stack in debug builds, which overflows
-            // the default 2 MB worker thread. Match the 8 MB stack the codebase
-            // already uses for deep work (see ironclaw_cli traces tests and
-            // src/cli stack_size sites).
-            .thread_stack_size(8 * 1024 * 1024)
+        let mut rt_builder = tokio::runtime::Builder::new_multi_thread();
+        rt_builder.enable_all();
+        // The agent loop executes a deep async dispatch chain (turn runner ->
+        // planned driver -> canonical executor -> capability stage -> host
+        // dispatch -> first-party tool); a single poll of one capability
+        // dispatch consumes ~1.9 MB of stack in debug builds, which overflows
+        // the default 2 MB worker thread. Debug builds match the 8 MB stack
+        // the codebase already uses for deep work (see ironclaw_cli traces
+        // tests and src/cli stack_size sites); optimized builds keep tokio's
+        // default, so release workers do not each reserve 8 MB.
+        #[cfg(debug_assertions)]
+        rt_builder.thread_stack_size(8 * 1024 * 1024);
+        let rt = rt_builder
             .build()
             .context("failed to build tokio runtime for `serve`")?;
 

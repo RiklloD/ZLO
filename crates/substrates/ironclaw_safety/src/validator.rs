@@ -167,14 +167,16 @@ impl Validator {
         }
 
         // Check forbidden patterns
-        let lower_input = input.to_lowercase();
-        for pattern in &self.forbidden_patterns {
-            if lower_input.contains(pattern) {
-                result = result.merge(ValidationResult::error(ValidationError {
-                    field: field.to_string(),
-                    message: format!("Input contains forbidden pattern: {}", pattern),
-                    code: ValidationErrorCode::ForbiddenContent,
-                }));
+        if !self.forbidden_patterns.is_empty() {
+            let lower_input = input.to_lowercase();
+            for pattern in &self.forbidden_patterns {
+                if lower_input.contains(pattern) {
+                    result = result.merge(ValidationResult::error(ValidationError {
+                        field: field.to_string(),
+                        message: format!("Input contains forbidden pattern: {}", pattern),
+                        code: ValidationErrorCode::ForbiddenContent,
+                    }));
+                }
             }
         }
 
@@ -257,21 +259,25 @@ fn has_excessive_repetition(s: &str) -> bool {
         return false;
     }
 
-    let chars: Vec<char> = s.chars().collect();
-    let mut max_repeat = 1;
-    let mut current_repeat = 1;
-
-    for i in 1..chars.len() {
-        if chars[i] == chars[i - 1] {
+    // More than 20 repeated characters is suspicious. Stream the characters
+    // and stop at the first run that crosses the threshold.
+    let mut chars = s.chars();
+    let Some(mut previous) = chars.next() else {
+        return false;
+    };
+    let mut current_repeat = 1usize;
+    for character in chars {
+        if character == previous {
             current_repeat += 1;
-            max_repeat = max_repeat.max(current_repeat);
+            if current_repeat > 20 {
+                return true;
+            }
         } else {
+            previous = character;
             current_repeat = 1;
         }
     }
-
-    // More than 20 repeated characters is suspicious
-    max_repeat > 20
+    false
 }
 
 #[cfg(test)]

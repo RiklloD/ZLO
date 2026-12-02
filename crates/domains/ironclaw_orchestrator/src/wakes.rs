@@ -60,6 +60,11 @@ impl AckLedger {
         }
     }
 
+    /// Whether any write is still owed (the tick keeps its busy pace).
+    pub(crate) fn owes_any(&self) -> bool {
+        self.owed.lock().is_ok_and(|owed| !owed.is_empty())
+    }
+
     /// Every owed entry, still held while it is retried.
     fn snapshot(&self) -> Vec<(u64, Ack)> {
         self.owed

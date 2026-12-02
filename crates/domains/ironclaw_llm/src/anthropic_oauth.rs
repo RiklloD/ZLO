@@ -320,7 +320,15 @@ impl AnthropicProvider {
             return None;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
-        refresh_claude_oauth_token().map(SecretString::from)
+        // The refresh spawns `security` and reads the credentials file
+        // synchronously; keep both off the async worker threads.
+        match tokio::task::spawn_blocking(refresh_claude_oauth_token).await {
+            Ok(token) => token.map(SecretString::from),
+            Err(error) => {
+                tracing::debug!(%error, "claude oauth token refresh task did not complete");
+                None
+            }
+        }
     }
 
     fn http_error(&self, status: u16, body: &str, retry_after: Option<Duration>) -> LlmError {

@@ -29,12 +29,31 @@ use crate::error::ClientError;
 pub const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn http() -> Result<reqwest::Client, ClientError> {
+fn build_http() -> Result<reqwest::Client, ClientError> {
     Ok(reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .user_agent(concat!("zlo/", env!("CARGO_PKG_VERSION")))
         .redirect(crate::api::same_origin_redirects())
         .build()?)
+}
+
+/// One HTTP client for every public call (descriptor probes, pairing), so
+/// discovery reuses its connection pool and TLS sessions instead of building
+/// a client (and a fresh TLS config) per call. A build failure is remembered.
+///
+/// Unit tests build one per call: each `#[tokio::test]` has its own runtime,
+/// and a pooled connection must not outlive the runtime that opened it.
+#[cfg(not(test))]
+fn http() -> Result<reqwest::Client, ClientError> {
+    static HTTP: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
+    HTTP.get_or_init(|| build_http().map_err(|e| e.to_string()))
+        .clone()
+        .map_err(ClientError::Config)
+}
+
+#[cfg(test)]
+fn http() -> Result<reqwest::Client, ClientError> {
+    build_http()
 }
 
 fn origin(url: &str) -> Result<String, ClientError> {

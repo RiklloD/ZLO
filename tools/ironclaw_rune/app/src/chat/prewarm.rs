@@ -19,9 +19,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use rune::{Cx, El, Tx, el};
-use zlo_client::transcript::Row;
 
-use super::{ChatState, outline, question_form};
+use super::{ChatState, question_form};
 use crate::state::State;
 
 /// How long the pointer rests on a row before its thread warms.
@@ -197,7 +196,7 @@ fn warm(s: &mut State, id: &str, tx: &mut Tx) {
 /// `refresh_rows` + `sync_items` fold them for a chat at rest (no pacer, no
 /// reserve: the open's own load folds it again with both).
 fn fold(c: &mut ChatState) {
-    let rows: Rc<Vec<Row>> = Rc::new(c.transcript.rows());
+    let rows = Rc::new(super::intern_rows(&c.rows, c.transcript.rows()));
     let live = c.running_run().is_some();
     let stopping = c.transcript.is_stopping();
     c.spans = Rc::new(c.transcript.turn_spans());
@@ -213,7 +212,7 @@ fn fold(c: &mut ChatState) {
             prompt_shown: c.transcript.shows_running_prompt(),
         },
     ));
-    c.outline.set(outline::prompts(&c.items));
+    c.outline.sync(&c.items);
     c.rows = rows;
     c.rows_gen += 1;
     question_form::sync_drafts(c);

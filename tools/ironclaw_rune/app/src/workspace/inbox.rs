@@ -39,7 +39,7 @@ pub(super) use labels::{branch_tail, short_age, wake_label};
 pub use merged::RowId;
 pub(in crate::workspace) use merged::{delete_row, mark_row, open_row, settle_row};
 pub(super) use row_menu::{open_row_menu, settle_blocker, snooze_presets};
-pub(super) use shelves::{jump_target, shelves};
+pub(super) use shelves::{jump_target, shelf_slots, shelves};
 
 /// Poll period while a row is working.
 const POLL: Duration = Duration::from_secs(5);
@@ -105,6 +105,9 @@ pub struct Inbox {
     /// land before the backend marks the run; without this the card read
     /// "now" and nothing polled until the run ended.
     pub(crate) sent: BTreeMap<String, Sent>,
+    /// The sidebar's shelves as the last view read them
+    /// (`shelves::shelf_slots`).
+    pub(super) shelf_cache: shelves::ShelfCache,
 }
 
 /// A prompt sent from this window, waiting for the backend to list its run.
@@ -176,6 +179,7 @@ impl Inbox {
             cmd_held: false,
             shelf_gap: view::list::ShelfGap::default(),
             sent: BTreeMap::new(),
+            shelf_cache: Default::default(),
         }
     }
 
@@ -562,18 +566,26 @@ pub fn refresh(s: &mut State) {
                     // A newer read is due: a shown read waits for it, the newest.
                     let again = std::mem::take(&mut s.workspace.inbox.stale);
                     let shown = !again && std::mem::take(&mut s.workspace.inbox.shown);
-                    match result {
+                    let changed = match result {
                         Ok(mut list) => {
                             hold_profiles(s, &mut list, epoch);
-                            refreshed(s, list, shown, tx)
+                            if unchanged(s, &list, shown) {
+                                false
+                            } else {
+                                refreshed(s, list, shown, tx);
+                                true
+                            }
                         }
                         // silent-ok: the list keeps its last state; the next event retries.
-                        Err(e) => tracing::debug!(error = %e, "inbox refresh failed"),
-                    }
+                        Err(e) => {
+                            tracing::debug!(error = %e, "inbox refresh failed");
+                            false
+                        }
+                    };
                     if again {
                         refresh(s);
                     }
-                    true
+                    changed
                 }
             }
         },
@@ -601,6 +613,13 @@ fn hold_profiles(s: &State, list: &mut InboxListResponse, epoch: u64) {
         list.profiles = held.profiles.clone();
         list.last_used_profile_id = held.last_used_profile_id.clone();
     }
+}
+
+/// A background read that says what the sidebar already shows: applying
+/// it would only re-run the view. A read the person caused, or one that
+/// may release a sent prompt's claim on its card, is always applied.
+fn unchanged(s: &State, list: &InboxListResponse, shown: bool) -> bool {
+    !shown && s.workspace.inbox.sent.is_empty() && s.workspace.inbox.list == *list
 }
 
 /// An inbox read answered; `shown` when the person caused it.
@@ -1212,6 +1231,39 @@ mod tests {
         crate::workspace::run_ended(&mut s, "a".into(), false);
         let inbox = &s.workspace.inbox;
         assert_eq!(inbox.shown_status(inbox.row("a").expect("row")), None);
+    }
+
+    /// A background read that says what the sidebar already shows lands
+    /// without a view run (it used to re-run the view on every poll).
+    #[test]
+    fn an_unchanged_inbox_read_redraws_nothing() {
+        use crate::jobs::harness::Pump;
+        use crate::test_gateway::{Answer, Gateway};
+
+        let list = InboxListResponse {
+            rows: vec![row("a", InboxState::Pinned, None)],
+            ..Default::default()
+        };
+        let gateway = Gateway::start(vec![Answer::ok(
+            serde_json::to_string(&list).expect("json"),
+        )]);
+        let mut s = crate::chat::fixtures::test_state();
+        s.rt.backend = Some(gateway.backend());
+        let mut pump = Pump::install(&mut s);
+
+        refresh(&mut s);
+        assert!(pump.until(&mut s, Duration::from_secs(10), |s| {
+            !s.workspace.inbox.loading
+        }));
+        assert_eq!(pump.redrew, 1, "the first read changes the list");
+        assert!(s.workspace.inbox.row("a").is_some());
+
+        refresh(&mut s);
+        assert!(pump.until(&mut s, Duration::from_secs(10), |s| {
+            !s.workspace.inbox.loading
+        }));
+        assert_eq!(pump.ran, 2);
+        assert_eq!(pump.redrew, 1, "the same answer again: no view run");
     }
 
     /// A pin answered after a profile was archived here carries the

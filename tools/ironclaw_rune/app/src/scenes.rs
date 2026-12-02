@@ -473,7 +473,7 @@ pub const SCENES: &[Scene] = &[
 fn launch(s: &mut State, t: f64) {
     s.fixture = true;
     s.prefs = Default::default();
-    s.palette = crate::design::resolve(&s.prefs, true);
+    s.set_palette(crate::design::resolve(&s.prefs, true));
     s.conn = Conn::Connecting;
     s.intro = crate::workspace::intro::Intro::frozen(t, None, false);
 }
@@ -483,7 +483,7 @@ fn launch(s: &mut State, t: f64) {
 fn launch_reveal(s: &mut State, t: f64) {
     ws::fixture_shell(s);
     s.prefs = Default::default();
-    s.palette = crate::design::resolve(&s.prefs, true);
+    s.set_palette(crate::design::resolve(&s.prefs, true));
     s.intro =
         crate::workspace::intro::Intro::frozen(t, Some(crate::workspace::intro::ASSEMBLE), false);
 }
@@ -493,7 +493,7 @@ fn page_with(s: &mut State, page: Page, fill: fn(&mut State)) {
     shell(s);
     // Default preferences, not the user's file: scenes look the same anywhere.
     s.prefs = Default::default();
-    s.palette = crate::design::resolve(&s.prefs, true);
+    s.set_palette(crate::design::resolve(&s.prefs, true));
     s.page = page;
     fill(s);
 }
@@ -625,5 +625,5 @@ pub fn chat(s: &mut State) {
 /// The light scheme on IronClaw's light theme, for the light renders.
 fn light_theme(s: &mut State) {
     s.prefs.scheme = "light".into();
-    s.palette = crate::design::resolve(&s.prefs, false);
+    s.set_palette(crate::design::resolve(&s.prefs, false));
 }

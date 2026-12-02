@@ -81,6 +81,9 @@ pub struct PostgresRootFilesystem {
     pool: deadpool_postgres::Pool,
     index_ddl_lock: tokio::sync::Mutex<()>,
     projection_specs: StdMutex<HashMap<(String, IndexName), IndexSpec>>,
+    /// Memo of `query_ordered` spec resolution; see
+    /// [`crate::index::OrderedSpecResolutionCache`].
+    ordered_spec_resolution: crate::index::OrderedSpecResolutionCache,
     /// Whether pgvector is usable (probed once; see `vector_ann`).
     pgvector_support: std::sync::OnceLock<bool>,
     /// Resolved ANN side tables keyed by (prefix, key, dim) → spec name.
@@ -128,6 +131,7 @@ impl PostgresRootFilesystem {
             pool,
             index_ddl_lock: tokio::sync::Mutex::new(()),
             projection_specs: StdMutex::new(HashMap::new()),
+            ordered_spec_resolution: crate::index::OrderedSpecResolutionCache::new(),
             pgvector_support: std::sync::OnceLock::new(),
             ann_targets: StdMutex::new(HashMap::new()),
             ann_build_failed: StdMutex::new(HashSet::new()),
@@ -533,6 +537,8 @@ impl RootFilesystem for PostgresRootFilesystem {
                 .map_err(|_| projection_cache_error(path))?
                 .insert(projection_key, spec.clone());
         }
+        // A new declaration can change which prefix wins resolution.
+        self.ordered_spec_resolution.invalidate();
         Ok(())
     }
 
@@ -611,57 +617,13 @@ impl RootFilesystem for PostgresRootFilesystem {
         page: &crate::OrderedPage,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
         let client = self.client().await?;
-        // Resolve the spec against `path` and every ancestor prefix, most
-        // specific first, so a caller may declare the index once on a higher
-        // prefix and query a child path. `/shared` keeps its existing
-        // precedence over every path-derived candidate. Binding the candidates
-        // as one array keeps this a single prepared statement regardless of
-        // path depth, and the lookup stays keyed rather than a catalog scan.
-        let mut candidate_prefixes: Vec<String> = crate::index::ancestor_prefixes(path.as_str())
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        candidate_prefixes.push("/shared".to_string());
-        let spec_row = cached_query_opt(
-            &client,
-            "SELECT keys, kind FROM root_filesystem_index_specs \
-             WHERE prefix = ANY($1) AND name = $2 \
-             ORDER BY CASE WHEN prefix = '/shared' THEN 0 ELSE 1 END, length(prefix) DESC \
-             LIMIT 1",
-            &[&candidate_prefixes, &page.index.as_str()],
-        )
-        .await
-        .map_err(|error| db_error(path.clone(), FilesystemOperation::Query, error))?;
-        let spec = if let Some(row) = spec_row {
-            let keys_json: serde_json::Value = row.get("keys");
-            let keys = serde_json::from_value::<Vec<String>>(keys_json)
-                .map_err(|_| FilesystemError::DeserializeIndexed {
-                    path: path.clone(),
-                    operation: FilesystemOperation::Query,
-                })?
-                .into_iter()
-                .map(IndexKey::new)
-                .collect::<Result<Vec<_>, _>>()?;
-            let kind: String = row.get("kind");
-            let kind = match kind.as_str() {
-                "exact" => IndexKind::Exact,
-                "prefix" => IndexKind::Prefix,
-                _ => {
-                    return Err(FilesystemError::Unsupported {
-                        path: path.clone(),
-                        operation: FilesystemOperation::Query,
-                    });
-                }
-            };
-            Some(IndexSpec::new(page.index.clone(), keys, kind))
-        } else {
-            None
-        };
-        let Some(spec) = spec else {
-            return Err(FilesystemError::Unsupported {
-                path: path.clone(),
-                operation: FilesystemOperation::Query,
-            });
+        let spec = match self.ordered_spec_resolution.get(path.as_str(), &page.index) {
+            Some(spec) => spec,
+            None => {
+                let spec = resolve_postgres_ordered_spec(&client, path, page).await?;
+                self.ordered_spec_resolution.insert(path.as_str(), &spec);
+                spec
+            }
         };
         let Some(prefix_values) = crate::index::ordered_query_prefix_values(&spec, filter, page)
         else {
@@ -1430,17 +1392,39 @@ impl PostgresRootFilesystem {
         &self,
         ranked: Vec<(VirtualPath, RecordVersion, f32)>,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        let mut out = Vec::with_capacity(ranked.len());
-        for (row_path, _version, _score) in ranked {
-            let Some(versioned) = self.get(&row_path).await? else {
-                // Concurrent delete between the ranking SELECT and
-                // the body fetch — skip rather than error so the
-                // search doesn't blow up on a race.
-                continue;
-            };
-            out.push(versioned);
+        // One read per batch instead of one per ranked path. A path deleted
+        // between the ranking SELECT and this fetch is simply absent and is
+        // skipped, so a search does not fail on that race.
+        let Some((first_path, _, _)) = ranked.first() else {
+            return Ok(Vec::new());
+        };
+        let first_path = first_path.clone();
+        let client = self.client().await?;
+        let mut fetched = HashMap::with_capacity(ranked.len());
+        for chunk in ranked.chunks(crate::index::MATERIALIZE_BATCH_SIZE) {
+            let paths = chunk
+                .iter()
+                .map(|(path, _, _)| path.as_str().to_string())
+                .collect::<Vec<_>>();
+            let rows = cached_query(
+                &client,
+                r#"
+                SELECT path, contents, is_dir, content_type, kind, indexed, version
+                FROM root_filesystem_entries
+                WHERE path = ANY($1)
+                "#,
+                &[&paths],
+            )
+            .await
+            .map_err(|error| db_error(first_path.clone(), FilesystemOperation::ReadFile, error))?;
+            for row in rows {
+                let row_path = VirtualPath::new(row.get::<_, String>("path"))?;
+                if let Some(versioned) = versioned_entry_from_postgres_row(&row_path, &row)? {
+                    fetched.insert(row_path.as_str().to_string(), versioned);
+                }
+            }
         }
-        Ok(out)
+        Ok(crate::index::order_ranked_entries(&ranked, fetched))
     }
 }
 struct PostgresStorageTxn {
@@ -1977,6 +1961,67 @@ async fn diagnose_put_failure(
         found,
     })
 }
+/// Resolve the ordered-index spec for `path` from the catalog.
+async fn resolve_postgres_ordered_spec(
+    client: &deadpool_postgres::Object,
+    path: &VirtualPath,
+    page: &crate::OrderedPage,
+) -> Result<IndexSpec, FilesystemError> {
+    // Resolve the spec against `path` and every ancestor prefix, most
+    // specific first, so a caller may declare the index once on a higher
+    // prefix and query a child path. `/shared` keeps its existing
+    // precedence over every path-derived candidate. Binding the candidates
+    // as one array keeps this a single prepared statement regardless of
+    // path depth, and the lookup stays keyed rather than a catalog scan.
+    let mut candidate_prefixes: Vec<String> = crate::index::ancestor_prefixes(path.as_str())
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    candidate_prefixes.push("/shared".to_string());
+    let spec_row = cached_query_opt(
+        client,
+        "SELECT keys, kind FROM root_filesystem_index_specs \
+         WHERE prefix = ANY($1) AND name = $2 \
+         ORDER BY CASE WHEN prefix = '/shared' THEN 0 ELSE 1 END, length(prefix) DESC \
+         LIMIT 1",
+        &[&candidate_prefixes, &page.index.as_str()],
+    )
+    .await
+    .map_err(|error| db_error(path.clone(), FilesystemOperation::Query, error))?;
+    let spec = if let Some(row) = spec_row {
+        let keys_json: serde_json::Value = row.get("keys");
+        let keys = serde_json::from_value::<Vec<String>>(keys_json)
+            .map_err(|_| FilesystemError::DeserializeIndexed {
+                path: path.clone(),
+                operation: FilesystemOperation::Query,
+            })?
+            .into_iter()
+            .map(IndexKey::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let kind: String = row.get("kind");
+        let kind = match kind.as_str() {
+            "exact" => IndexKind::Exact,
+            "prefix" => IndexKind::Prefix,
+            _ => {
+                return Err(FilesystemError::Unsupported {
+                    path: path.clone(),
+                    operation: FilesystemOperation::Query,
+                });
+            }
+        };
+        Some(IndexSpec::new(page.index.clone(), keys, kind))
+    } else {
+        None
+    };
+    let Some(spec) = spec else {
+        return Err(FilesystemError::Unsupported {
+            path: path.clone(),
+            operation: FilesystemOperation::Query,
+        });
+    };
+    Ok(spec)
+}
+
 async fn postgres_get_with_client(
     client: &deadpool_postgres::Object,
     path: &VirtualPath,
@@ -1995,6 +2040,15 @@ async fn postgres_get_with_client(
     let Some(row) = row else {
         return Ok(None);
     };
+    versioned_entry_from_postgres_row(path, &row)
+}
+
+/// Decode an entry row (`contents, is_dir, content_type, kind, indexed,
+/// version`); a directory row reads as absent.
+fn versioned_entry_from_postgres_row(
+    path: &VirtualPath,
+    row: &tokio_postgres::Row,
+) -> Result<Option<VersionedEntry>, FilesystemError> {
     let is_dir: bool = row.get("is_dir");
     if is_dir {
         return Ok(None);

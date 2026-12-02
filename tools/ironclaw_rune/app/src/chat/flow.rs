@@ -10,7 +10,9 @@
 //! a steer under "Continued for …"). Sizes are at a 16 px base that the
 //! font-size setting scales ([`ui`]).
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rune::{El, Icon, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Kit, RollingText};
@@ -67,13 +69,14 @@ pub fn rise(y: f32) -> Transition {
 
 #[derive(Clone, PartialEq)]
 pub enum Item {
-    Row(Row),
+    /// Shared with `ChatState::rows`: a fold clones the pointer, not the row.
+    Row(Rc<Row>),
     /// Consecutive activity rows, keyed by the first one: one line, a tool
     /// call's own or the group's summary, that opens to the steps
     /// (t3code's work row and tool-group toggle).
     Activity {
         key: String,
-        rows: Vec<Row>,
+        rows: Rc<Vec<Rc<Row>>>,
         /// The live turn's trailing group: its line follows the newest step.
         live: bool,
     },
@@ -99,6 +102,36 @@ pub enum Item {
 }
 
 impl Item {
+    /// The row this item draws, when it is a plain row.
+    pub fn row(&self) -> Option<&Row> {
+        match self {
+            Item::Row(row) => Some(row),
+            _ => None,
+        }
+    }
+
+    /// Whether two items draw the same thing, comparing rows by pointer:
+    /// after the fold, an unchanged row is the very `Rc` it was before, so
+    /// telling a new item list from the last one costs no text compares.
+    pub fn same(&self, other: &Item) -> bool {
+        match (self, other) {
+            (Item::Row(a), Item::Row(b)) => Rc::ptr_eq(a, b),
+            (
+                Item::Activity { key, rows, live },
+                Item::Activity {
+                    key: k2,
+                    rows: r2,
+                    live: l2,
+                },
+            ) => {
+                key == k2
+                    && live == l2
+                    && (Rc::ptr_eq(rows, r2) || super::pace::same_rows(rows, r2))
+            }
+            (a, b) => a == b,
+        }
+    }
+
     pub fn key(&self) -> &str {
         match self {
             Item::Row(row) => row.key(),
@@ -134,7 +167,31 @@ fn is_activity(row: &Row) -> bool {
 
 /// A person's message that starts a turn (a steer joins the turn it steers).
 fn is_prompt(item: &Item) -> bool {
-    matches!(item, Item::Row(Row::User { steer: None, .. }))
+    matches!(item.row(), Some(Row::User { steer: None, .. }))
+}
+
+/// Whether two item lists draw the same, rows compared by pointer
+/// ([`Item::same`]).
+pub fn same_items(a: &[Item], b: &[Item]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.same(y))
+}
+
+/// A row the fold can share: an `Rc` it clones, or (in tests and fixtures)
+/// a plain row it wraps once.
+pub trait FoldRow: Borrow<Row> {
+    fn shared(&self) -> Rc<Row>;
+}
+
+impl FoldRow for Rc<Row> {
+    fn shared(&self) -> Rc<Row> {
+        Rc::clone(self)
+    }
+}
+
+impl FoldRow for Row {
+    fn shared(&self) -> Rc<Row> {
+        Rc::new(self.clone())
+    }
 }
 
 /// What a fold reads besides the rows.
@@ -157,8 +214,8 @@ pub struct Folding<'a> {
 /// under the prompt and its trailing group follows the newest step. A
 /// settled turn folds everything before its answer under "Worked for …",
 /// shut unless the reader opened it.
-pub fn fold(
-    rows: &[Row],
+pub fn fold<R: FoldRow>(
+    rows: &[R],
     live: bool,
     stopping: bool,
     tail: bool,
@@ -169,18 +226,21 @@ pub fn fold(
     let rows = commentary::collapse(rows);
     let mut grouped: Vec<Item> = Vec::with_capacity(rows.len() + 2);
     for row in rows {
-        if is_activity(row) {
+        let plain: &Row = (*row).borrow();
+        if is_activity(plain) {
+            // Still building: the group's `Rc` is unshared, so this pushes
+            // in place.
             if let Some(Item::Activity { rows, .. }) = grouped.last_mut() {
-                rows.push(row.clone());
+                Rc::make_mut(rows).push(row.shared());
                 continue;
             }
             grouped.push(Item::Activity {
-                key: format!("act-{}", row.key()),
-                rows: vec![row.clone()],
+                key: format!("act-{}", plain.key()),
+                rows: Rc::new(vec![row.shared()]),
                 live: false,
             });
         } else {
-            grouped.push(Item::Row(row.clone()));
+            grouped.push(Item::Row(row.shared()));
         }
     }
     if live && let Some(Item::Activity { live, .. }) = grouped.last_mut() {
@@ -252,7 +312,7 @@ fn fold_turn(
 ) {
     if body
         .iter()
-        .any(|i| matches!(i, Item::Row(Row::RunNotice { .. })))
+        .any(|i| matches!(i.row(), Some(Row::RunNotice { .. })))
     {
         out.extend_from_slice(body);
         return;
@@ -261,10 +321,10 @@ fn fold_turn(
     // run ended on a call) keeps its last words in view as the answer.
     let answer = body
         .iter()
-        .rposition(|i| matches!(i, Item::Row(Row::Assistant { .. })))
+        .rposition(|i| matches!(i.row(), Some(Row::Assistant { .. })))
         .or_else(|| {
             body.iter()
-                .rposition(|i| matches!(i, Item::Row(Row::Narration { .. })))
+                .rposition(|i| matches!(i.row(), Some(Row::Narration { .. })))
         });
     let hides = |ix: usize, item: &Item| {
         let after = answer.is_some_and(|a| ix > a);
@@ -275,7 +335,7 @@ fn fold_turn(
                 !after
                     || rows.iter().all(|r| {
                         !matches!(
-                            r,
+                            **r,
                             Row::Tool {
                                 status: ToolStatus::Running | ToolStatus::Failed,
                                 ..
@@ -283,8 +343,9 @@ fn fold_turn(
                         )
                     })
             }
-            Item::Row(Row::Narration { .. }) => Some(ix) != answer && !after,
-            Item::Row(Row::Assistant { .. }) => Some(ix) != answer && !after,
+            Item::Row(row) if matches!(**row, Row::Narration { .. } | Row::Assistant { .. }) => {
+                Some(ix) != answer && !after
+            }
             _ => false,
         }
     };
@@ -296,8 +357,8 @@ fn fold_turn(
     );
     let mut fold_key = format!("fold-{prompt_key}");
     for ix in 0..=body.len() {
-        let steer = body.get(ix).and_then(|item| match item {
-            Item::Row(Row::User {
+        let steer = body.get(ix).and_then(|item| match item.row() {
+            Some(Row::User {
                 key,
                 steer: Some(mark),
                 ..
@@ -321,10 +382,10 @@ fn fold_turn(
             // Not past a delegated result: what follows it is the next turn's.
             let handed_back = segment
                 .clone()
-                .find(|&i| matches!(body[i], Item::Row(Row::Delegated { .. })));
+                .find(|&i| matches!(body[i].row(), Some(Row::Delegated { .. })));
             let hoisted = |i: usize| {
                 !open
-                    && matches!(body[i], Item::Row(Row::Subagent { .. }))
+                    && matches!(body[i].row(), Some(Row::Subagent { .. }))
                     && handed_back.is_none_or(|d| i < d)
             };
             out.extend(
@@ -383,7 +444,7 @@ pub fn top_gap(prev: Option<&Item>, item: &Item) -> f32 {
     match (prev, item) {
         (None, _) => SPACE_LG,
         (_, Item::Reserve) => 0.,
-        (_, Item::Row(Row::User { .. })) => SPACE_LG + SPACE_SM,
+        (_, Item::Row(row)) if matches!(**row, Row::User { .. }) => SPACE_LG + SPACE_SM,
         (_, Item::Pending { .. }) => SPACE_SM,
         (_, Item::Tail) => SPACE_LG,
         // The working line and a turn's fold sit close under the prompt;
@@ -472,27 +533,63 @@ fn join_clauses(parts: &[String]) -> String {
     }
 }
 
+/// One pass over a group's rows: what its summary line and icon read.
+struct Tally {
+    counts: [usize; 6],
+    first: [usize; 6],
+    thoughts: usize,
+    others: usize,
+    /// The one kind of tool call in the group: `None` before any call,
+    /// `Some(None)` once two kinds mixed.
+    kind: Option<Option<ToolKind>>,
+    /// Every row is a thought.
+    all_thinking: bool,
+}
+
+fn tally<R: Borrow<Row>>(rows: &[R]) -> Tally {
+    let mut t = Tally {
+        counts: [0; 6],
+        first: [usize::MAX; 6],
+        thoughts: 0,
+        others: 0,
+        kind: None,
+        all_thinking: true,
+    };
+    for (ix, row) in rows.iter().enumerate() {
+        let row = row.borrow();
+        t.all_thinking &= matches!(row, Row::Thinking { .. });
+        match row {
+            Row::Thinking { .. } => t.thoughts += 1,
+            Row::Tool { title, .. } => {
+                let kind = tool_kind(title);
+                t.kind = match t.kind {
+                    None => Some(Some(kind)),
+                    Some(Some(k)) if k == kind => Some(Some(k)),
+                    _ => Some(None),
+                };
+                let kind = kind as usize;
+                t.counts[kind] += 1;
+                t.first[kind] = t.first[kind].min(ix);
+            }
+            // A run's restated status is not a step.
+            Row::WorkSummary { .. } => {}
+            _ => t.others += 1,
+        }
+    }
+    t
+}
+
 /// A group's one line, t3code's tool-group summary: the two leading kinds
 /// of work (commands and edits first), then a count of the rest — "Ran 3
 /// commands and edited 2 files", "Read 4 files, searched 2 times and
 /// performed 1 other action". Thoughts alone read "Thought".
-pub(crate) fn summary(rows: &[Row]) -> String {
-    let mut counts = [0usize; 6];
-    let mut first = [usize::MAX; 6];
-    let (mut thoughts, mut others) = (0, 0);
-    for (ix, row) in rows.iter().enumerate() {
-        match row {
-            Row::Thinking { .. } => thoughts += 1,
-            Row::Tool { title, .. } => {
-                let kind = tool_kind(title) as usize;
-                counts[kind] += 1;
-                first[kind] = first[kind].min(ix);
-            }
-            // A run's restated status is not a step.
-            Row::WorkSummary { .. } => {}
-            _ => others += 1,
-        }
-    }
+#[cfg(test)]
+pub(crate) fn summary<R: Borrow<Row>>(rows: &[R]) -> String {
+    summary_of(&tally(rows))
+}
+
+fn summary_of(t: &Tally) -> String {
+    let (counts, first, thoughts, others) = (&t.counts, &t.first, t.thoughts, t.others);
     if counts.iter().all(|n| *n == 0) && others == 0 {
         return match thoughts {
             0 => String::new(),
@@ -562,16 +659,18 @@ fn lower_first(line: &str) -> String {
 }
 
 /// A group's icon: its kind of work when there is one kind, else a mix.
-fn group_icon(rows: &[Row]) -> &'static Icon {
-    let mut kinds = rows.iter().filter_map(|r| match r {
-        Row::Tool { title, .. } => Some(tool_kind(title)),
-        _ => None,
-    });
-    match kinds.next() {
-        None if rows.iter().all(|r| matches!(r, Row::Thinking { .. })) => &icons::BOT,
-        Some(kind) if kinds.all(|k| k == kind) => kind_icon(kind),
+fn icon_of(t: &Tally) -> &'static Icon {
+    match t.kind {
+        None if t.all_thinking => &icons::BOT,
+        Some(Some(kind)) => kind_icon(kind),
         _ => &icons::ACTIVITY,
     }
+}
+
+/// A settled group's icon and summary line, from one pass over its rows.
+fn group_line<R: Borrow<Row>>(rows: &[R]) -> (&'static Icon, String) {
+    let t = tally(rows);
+    (icon_of(&t), summary_of(&t))
 }
 
 fn kind_icon(kind: ToolKind) -> &'static Icon {
@@ -633,7 +732,7 @@ pub(crate) fn thought_tail(text: &str) -> String {
 /// The tail thought of a live group, as Zeron draws it: a "Thinking" label,
 /// its newest words previewed under the group (see [`thought_tail`]). The
 /// whole thought shows once it ends, folded under "Thought".
-fn live_thought() -> Leaf {
+fn live_thought_leaf() -> Leaf {
     Leaf {
         icon: &icons::BOT,
         label: "Thinking".into(),
@@ -892,71 +991,97 @@ fn present_tense(verb: &str) -> String {
     .to_string()
 }
 
+/// Whether `row` is a step of a group's tree ([`leaf`] draws it), without
+/// building its line.
+fn has_leaf(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::Thinking { .. }
+            | Row::Tool { .. }
+            | Row::Plan { .. }
+            | Row::Skills { .. }
+            | Row::Question {
+                state: QuestionState::Closed(_),
+                ..
+            }
+            | Row::Gate {
+                state: GateState::Closed(_),
+                ..
+            }
+    )
+}
+
+/// One step's line: its leaf, its streamed output and whether it shows
+/// opened. `live_thought`: the step is the thought being written, which
+/// reads "Thinking" until it ends.
+fn line_of(
+    row: &Row,
+    live_thought: bool,
+    toggles: &HashMap<String, bool>,
+    outputs: &HashMap<String, CliBody>,
+) -> Option<timeline::Line> {
+    let mut leaf = leaf(row)?;
+    let row_key = row.key();
+    let open_key = format!("leaf:{row_key}");
+    // The thought being written reads "Thinking"; its words show once
+    // it ends, under "Thought".
+    if live_thought && matches!(row, Row::Thinking { .. }) {
+        leaf = live_thought_leaf();
+    }
+    if matches!(row, Row::Tool { .. }) {
+        leaf.output = outputs
+            .get(row_key)
+            .filter(|o| !o.body.trim().is_empty())
+            .cloned();
+    }
+    let opened = toggles.get(&open_key).copied();
+    // A running command shows its output until closed; a finished one
+    // folds it away until opened.
+    let expanded = match (&leaf.output, opened) {
+        (Some(_), Some(on)) => on,
+        (Some(_), None) => leaf.running,
+        (None, on) => leaf.body.is_some() && on.unwrap_or(false),
+    };
+    Some(timeline::Line {
+        key: row_key.to_string(),
+        leaf,
+        expanded,
+        open_key,
+    })
+}
+
 /// An activity group, t3code's work row: a settled single step is its own
 /// line; otherwise one line (the newest step while live, the summary after)
 /// that opens to every step.
+///
+/// Only what shows is worked out: a shut group reads its icon and summary
+/// in one pass (and a settled one is memoized on them), and an open group
+/// long enough to window its tree builds each step's line only when the
+/// window mounts it.
 #[allow(clippy::too_many_arguments)]
 pub fn render_activity(
     s: &State,
     thread: &str,
     key: &str,
-    rows: &[Row],
+    rows: &Rc<Vec<Rc<Row>>>,
     live: bool,
     open: bool,
     toggles: &HashMap<String, bool>,
-    outputs: &HashMap<String, CliBody>,
+    outputs: &std::sync::Arc<HashMap<String, CliBody>>,
     k: &Kit,
 ) -> El {
     let p = &s.palette;
-    let parts: Vec<(&Row, Leaf)> = rows
-        .iter()
-        .filter_map(|r| leaf(r).map(|l| (r, l)))
-        .collect();
-    let count = parts.len();
-    let mut lines = Vec::with_capacity(count);
-    // The thought being written, previewed subdued under the group.
-    let thinking = match rows.last() {
-        Some(Row::Thinking { text, .. }) if live && !text.trim().is_empty() => {
-            Some(thought_tail(text))
-        }
-        _ => None,
-    };
-    for (ix, (row, mut leaf)) in parts.into_iter().enumerate() {
-        let row_key = row.key();
-        let open_key = format!("leaf:{row_key}");
-        // The thought being written reads "Thinking"; its words show once
-        // it ends, under "Thought".
-        if live && ix + 1 == count && matches!(row, Row::Thinking { .. }) {
-            leaf = live_thought();
-        }
-        if matches!(row, Row::Tool { .. }) {
-            leaf.output = outputs
-                .get(row_key)
-                .filter(|o| !o.body.trim().is_empty())
-                .cloned();
-        }
-        let opened = toggles.get(&open_key).copied();
-        // A running command shows its output until closed; a finished one
-        // folds it away until opened.
-        let expanded = match (&leaf.output, opened) {
-            (Some(_), Some(on)) => on,
-            (Some(_), None) => leaf.running,
-            (None, on) => leaf.body.is_some() && on.unwrap_or(false),
-        };
-        lines.push(timeline::Line {
-            key: row_key.to_string(),
-            leaf,
-            expanded,
-            open_key,
-        });
-    }
-    let group = col().key(format!("{key}-group")).w_full();
+    let mut steps = rows.iter().filter(|r| has_leaf(r));
+    let count = steps.clone().count();
+    let group = || col().key(format!("{key}-group")).w_full();
     // One settled step: the step is the line (t3code's single tool row).
     if !live
-        && lines.len() == 1
-        && let Some(line) = lines.pop()
+        && count == 1
+        && let Some(line) = steps
+            .next()
+            .and_then(|r| line_of(r, false, toggles, outputs))
     {
-        return group.children(tree_row(
+        return group().children(tree_row(
             s,
             thread,
             &line.key,
@@ -965,9 +1090,14 @@ pub fn render_activity(
             line.open_key,
         ));
     }
-    let newest = lines.last().map(|l| &l.leaf);
+    // The newest step heads a live group.
+    let newest = live
+        .then(|| rows.iter().rev().find(|r| has_leaf(r)))
+        .flatten()
+        .and_then(|r| line_of(r, true, toggles, outputs));
     let (icon, label, busy) = match newest {
-        Some(leaf) if live => {
+        Some(line) => {
+            let leaf = line.leaf;
             let verb = if leaf.running {
                 present_tense(&leaf.label)
             } else {
@@ -980,10 +1110,72 @@ pub fn render_activity(
             };
             (leaf.icon, line, true)
         }
-        _ => (group_icon(rows), summary(rows), false),
+        None => {
+            let (icon, label) = group_line(rows);
+            (icon, label, false)
+        }
     };
+    let build = || {
+        let header = activity_header(s, thread, key, icon, label.clone(), busy, k);
+        let mut group = group().child(header);
+        if open {
+            let tree = col()
+                .key(format!("{key}-tree"))
+                .w_full()
+                .pl(ICON_COLUMN / 2.)
+                .transition(rise(4.));
+            let steps = timeline::Steps {
+                rows: Rc::new(rows.iter().filter(|r| has_leaf(r)).cloned().collect()),
+                live,
+                outputs: std::sync::Arc::clone(outputs),
+            };
+            group = group.child(timeline::tree(s, thread, tree, steps, toggles));
+        }
+        // The thought being written, previewed subdued under the group.
+        // Plain text, not Markdown: it changes every tick while live.
+        match rows.last().map(|r| &**r) {
+            Some(Row::Thinking { text: words, .. }) if live && !words.trim().is_empty() => group
+                .child(
+                    text(thought_tail(words))
+                        .key(format!("{key}-thought"))
+                        .font(type_at(s, LABEL_SIZE, 19., 400.))
+                        .color(p.text_muted)
+                        // The newest words stay; older ones elide at the head.
+                        .max_lines(3)
+                        .elide_head()
+                        .pl(ICON_COLUMN + TEXT_GAP)
+                        .w_full(),
+                ),
+            _ => group,
+        }
+    };
+    if live || open {
+        return build();
+    }
+    // A settled, shut group draws only its header: it changes with its
+    // line, icon and the look, nothing else.
+    let version = (
+        label.as_str(),
+        icon as *const Icon as usize,
+        s.palette_rev,
+        s.prefs.ui_font_size.to_bits(),
+    );
+    rune::memo(format!("{key}-group"), version, build)
+}
+
+/// A group's header line: its icon and its summary (or, while live, its
+/// newest step), which opens and shuts the group.
+fn activity_header(
+    s: &State,
+    thread: &str,
+    key: &str,
+    icon: &'static Icon,
+    label: String,
+    busy: bool,
+    k: &Kit,
+) -> El {
     // A failed step is red on its own line; the group's line stays quiet.
-    let tint = p.text_muted;
+    let tint = s.palette.text_muted;
     let font = type_at(s, LABEL_SIZE, LABEL_LINE, 400.);
     let title = if busy {
         // The live line breathes while the run works (t3code's shimmer).
@@ -999,7 +1191,7 @@ pub fn render_activity(
     let toggle_key = key.to_string();
     let head_key = format!("{key}-head");
     let thread_id = thread.to_string();
-    let header = row()
+    row()
         .key(head_key.clone())
         .role("button")
         .label(label)
@@ -1023,31 +1215,7 @@ pub fn render_activity(
             c.toggles.insert(toggle_key.clone(), !now);
             super::fold_now(c, tx);
             tx.keep_on_screen(head_key.clone());
-        });
-    let mut group = group.child(header);
-    if open {
-        let tree = col()
-            .key(format!("{key}-tree"))
-            .w_full()
-            .pl(ICON_COLUMN / 2.)
-            .transition(rise(4.));
-        group = group.child(timeline::tree(s, thread, tree, lines));
-    }
-    match thinking {
-        // Plain text, not Markdown: it changes every tick while live.
-        Some(words) => group.child(
-            text(words)
-                .key(format!("{key}-thought"))
-                .font(type_at(s, LABEL_SIZE, 19., 400.))
-                .color(p.text_muted)
-                // The newest words stay; older ones elide at the head.
-                .max_lines(3)
-                .elide_head()
-                .pl(ICON_COLUMN + TEXT_GAP)
-                .w_full(),
-        ),
-        None => group,
-    }
+        })
 }
 
 /// One step: its icon, verb and subject on one line, then its opened text

@@ -39,21 +39,25 @@ pub(super) fn refresh_telemetry(s: &mut State) {
         return;
     };
     let asked = id.clone();
-    jobs::run(
+    jobs::run_if(
         s,
         "telemetry",
         move |c| async move { c.thread_telemetry(&id).await },
         move |s, result, _| {
             // The user switched threads while this was in flight.
             if active_id(s) != Some(asked.as_str()) {
-                return;
+                return false;
             }
             // silent-ok: the bar shows "—" for anything unknown.
             let telemetry = result.ok().flatten();
-            if s.workspace.telemetry != telemetry {
-                s.workspace.telemetry = telemetry;
-                context::telemetry_changed(s);
+            // An unchanged reply (the common case every STATUS_POLL) leaves
+            // the view alone: no rebuild, no redraw.
+            if s.workspace.telemetry == telemetry {
+                return false;
             }
+            s.workspace.telemetry = telemetry;
+            context::telemetry_changed(s);
+            true
         },
     );
 }

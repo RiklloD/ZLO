@@ -688,17 +688,21 @@ struct BudgetSinks {
     broadcast_budget_event_sink: Arc<ironclaw_resources::BroadcastBudgetEventSink>,
 }
 
+/// Production: broadcast sink only; the unbounded in-memory sink is test-only.
 fn build_budget_sinks() -> BudgetSinks {
-    let in_memory_budget_event_sink = Arc::new(ironclaw_resources::InMemoryBudgetEventSink::new());
+    use ironclaw_resources::BudgetEventSink as Sink;
     let broadcast_budget_event_sink =
         Arc::new(ironclaw_resources::BroadcastBudgetEventSink::default());
-    let budget_event_sink: Arc<dyn ironclaw_resources::BudgetEventSink> =
+    #[cfg(any(test, feature = "test-support"))]
+    let in_memory_budget_event_sink = Arc::new(ironclaw_resources::InMemoryBudgetEventSink::new());
+    #[cfg(any(test, feature = "test-support"))]
+    let budget_event_sink: Arc<dyn Sink> =
         Arc::new(ironclaw_resources::CompositeBudgetEventSink::new(vec![
-            Arc::clone(&in_memory_budget_event_sink)
-                as Arc<dyn ironclaw_resources::BudgetEventSink>,
-            Arc::clone(&broadcast_budget_event_sink)
-                as Arc<dyn ironclaw_resources::BudgetEventSink>,
+            Arc::clone(&in_memory_budget_event_sink) as Arc<dyn Sink>,
+            Arc::clone(&broadcast_budget_event_sink) as Arc<dyn Sink>,
         ]));
+    #[cfg(not(any(test, feature = "test-support")))]
+    let budget_event_sink = Arc::clone(&broadcast_budget_event_sink) as Arc<dyn Sink>;
     BudgetSinks {
         budget_event_sink,
         #[cfg(any(test, feature = "test-support"))]

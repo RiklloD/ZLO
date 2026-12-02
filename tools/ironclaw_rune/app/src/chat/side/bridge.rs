@@ -21,7 +21,7 @@ fn open_id(s: &State) -> Option<String> {
 }
 
 /// The open chat's transcript rows, oldest first.
-pub fn rows(s: &State) -> &[Row] {
+pub fn rows(s: &State) -> &[std::rc::Rc<Row>] {
     open(s).map_or(&[], |c| c.rows.as_slice())
 }
 

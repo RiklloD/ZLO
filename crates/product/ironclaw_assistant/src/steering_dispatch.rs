@@ -94,6 +94,8 @@ pub struct NativeSteerDispatch {
     store: Arc<dyn SteerHandoffStore>,
     reply_targets: Option<Arc<dyn SuccessorReplyTargets>>,
     approvals: Option<Arc<dyn ApprovalInteractionService>>,
+    /// Wakes a parked sweeper: an inline retry gave up with a handoff left.
+    sweep_wake: tokio::sync::Notify,
     this: Weak<NativeSteerDispatch>,
 }
 
@@ -116,6 +118,7 @@ impl NativeSteerDispatch {
             store,
             reply_targets,
             approvals,
+            sweep_wake: tokio::sync::Notify::new(),
             this: this.clone(),
         })
     }
@@ -128,13 +131,21 @@ impl NativeSteerDispatch {
     /// One pass over every open handoff (startup, then periodically): the
     /// durable retry of a handoff whose notification or retries ran out.
     pub async fn sweep(&self) {
+        self.sweep_pass().await;
+    }
+
+    /// [`Self::sweep`]; `true` while a handoff is (or may be) still open.
+    async fn sweep_pass(&self) -> bool {
         let pending = match self.store.pending().await {
             Ok(pending) => pending,
             Err(error) => {
                 tracing::debug!(%error, "steer handoff sweep could not list handoffs");
-                return;
+                return true;
             }
         };
+        if pending.is_empty() {
+            return false;
+        }
         let mut threads: Vec<(ThreadScope, ThreadId)> = Vec::new();
         for handoff in pending {
             if !threads.iter().any(|(_, id)| id == &handoff.thread_id) {
@@ -144,16 +155,25 @@ impl NativeSteerDispatch {
         for (scope, thread_id) in threads {
             self.dispatch_thread(&scope, &thread_id).await;
         }
+        self.store
+            .pending()
+            .await
+            .map(|pending| !pending.is_empty())
+            .unwrap_or(true) // silent-ok: an unreadable list keeps the periodic retry
     }
 
-    /// Run [`Self::sweep`] now and then every `every`, for the life of the
-    /// returned task.
+    /// Run [`Self::sweep`] now, then every `every` while a handoff stays
+    /// open. With none open the sweeper parks (no timer) until an inline
+    /// retry gives up and leaves one, so an idle host pays no wakeups.
     pub fn spawn_sweeper(self: &Arc<Self>, every: Duration) -> tokio::task::JoinHandle<()> {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             loop {
-                this.sweep().await;
-                tokio::time::sleep(every).await;
+                if this.sweep_pass().await {
+                    tokio::time::sleep(every).await;
+                } else {
+                    this.sweep_wake.notified().await;
+                }
             }
         })
     }
@@ -251,6 +271,7 @@ impl NativeSteerDispatch {
                 pause = (pause * 2).min(RETRY_MAX_PAUSE);
             }
             tracing::debug!(%thread_id, "steer handoff still waiting; the sweep retries it");
+            this.sweep_wake.notify_one();
         });
     }
 

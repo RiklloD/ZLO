@@ -238,6 +238,10 @@ where
     filesystem: Arc<ScopedFilesystem<F>>,
     known_thread_index_rows: Arc<Mutex<HashSet<String>>>,
     ready_thread_index_scopes: Mutex<HashSet<String>>,
+    /// Scopes whose transcript-index migration marker has been observed,
+    /// keyed by `tenant:scope-axes`. The marker is durable and never removed,
+    /// so a hit skips the per-read marker lookup. Bounded; a miss re-reads.
+    migrated_transcript_scopes: Mutex<HashSet<String>>,
     /// Mounts whose `/threads`-root index specs are already declared, keyed by
     /// `tenant:user` — the pair the alias resolves through. Keeps thread create
     /// off the index-DDL path after a mount's first thread.
@@ -272,6 +276,7 @@ where
             filesystem,
             known_thread_index_rows: Arc::new(Mutex::new(HashSet::new())),
             ready_thread_index_scopes: Mutex::new(HashSet::new()),
+            migrated_transcript_scopes: Mutex::new(HashSet::new()),
             ready_index_mounts: Mutex::new(HashSet::new()),
             thread_index_declaration_lock: tokio::sync::Mutex::new(()),
             thread_index_touch_state: Arc::new(thread_index::ThreadIndexTouchState::default()),

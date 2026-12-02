@@ -46,6 +46,9 @@ const MAX_DEPTH: usize = 12;
 const MAX_FETCH: usize = 8;
 /// Steps the Back trail remembers.
 const MAX_TRAIL: usize = 32;
+/// Parents whose tasks are kept: past this, parents outside the open
+/// thread's family are dropped (read again if the person goes back).
+const MAX_TASK_PARENTS: usize = 64;
 /// How the backend titles a delegated child before it has a real title.
 const CHILD_PROMPT_TITLE: &str = "You are a delegated child agent";
 
@@ -72,6 +75,7 @@ impl AgentsNav {
     /// there, and a read in flight will never land (`jobs::run` drops it).
     /// The refresh loop runs on; it stops by itself once the tab hides.
     pub(crate) fn reset_for_switch(&mut self) {
+        crate::chat::orchestration::forget_delegations();
         let polling = self.polling;
         *self = Self {
             polling,
@@ -248,7 +252,11 @@ fn family(s: &State) -> Vec<Member<'_>> {
 /// (working, total) subagents in the open thread's family, for the tab's
 /// pill, badge and status line.
 pub(super) fn summary(s: &State) -> (usize, usize) {
-    let fam = family(s);
+    summary_of(s, &family(s))
+}
+
+/// [`summary`] over a family already worked out.
+fn summary_of(s: &State, fam: &[Member<'_>]) -> (usize, usize) {
     let subs = fam.iter().filter(|m| m.depth > 0);
     let live = subs.clone().filter(|m| is_live(s, m.row, m.task)).count();
     (live, subs.count())
@@ -454,6 +462,20 @@ pub(crate) fn refresh(s: &mut State) {
                     }
                 }
             }
+            if s.workspace.agents.tasks.len() > MAX_TASK_PARENTS {
+                let family: HashSet<String> =
+                    family(s).into_iter().filter_map(|m| m.thread).collect();
+                let tasks = &mut s.workspace.agents.tasks;
+                tasks.retain(|parent, _| family.contains(parent));
+                // Still too many (one huge family): keep an arbitrary bound.
+                while tasks.len() > MAX_TASK_PARENTS {
+                    let Some(k) = tasks.keys().next().cloned() else {
+                        break;
+                    };
+                    tasks.remove(&k);
+                }
+            }
+            let nav = &mut s.workspace.agents;
             if std::mem::take(&mut nav.stale) {
                 refresh(s);
             }
@@ -750,7 +772,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             None,
         ));
     } else {
-        let (live, total) = summary(s);
+        let (live, total) = summary_of(s, &fam);
         let mut members = fam.iter();
         if let Some(root) = members.next() {
             list = list.child(card(s, k, root, open));

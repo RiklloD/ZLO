@@ -11,9 +11,10 @@ use chrono::Utc;
 use rune::{El, GrowthSpec, ScrollSpec, col, el};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 
-use super::super::merged::{self, Entry, RowId};
+use super::super::merged::{self, RowId};
+use super::super::shelves::Slot;
 use super::super::subagents::Tree;
-use super::super::{SETTLED_PAGE, shelves};
+use super::super::{SETTLED_PAGE, shelf_slots};
 use super::rows::{RowMeta, card, slim};
 use super::{fold, new_draft_card};
 use crate::design;
@@ -119,7 +120,7 @@ enum Line {
 /// What every row builder shares, made once per view.
 struct Ctx {
     lines: Vec<Line>,
-    tree: Tree,
+    tree: Rc<Tree>,
     active: Option<RowId>,
     multi: bool,
     now: i64,
@@ -235,7 +236,7 @@ impl Ctx {
 pub(super) fn list(s: &State, k: &Kit) -> El {
     let inbox = &s.workspace.inbox;
     let query = inbox.query();
-    let sh = shelves(s);
+    let sh = shelf_slots(s);
     let any_rows = !inbox.list.rows.is_empty() || merged::has_peer_rows(s);
     let mut lines = Vec::new();
     // Message text is searched too; say so while older chats are indexed.
@@ -247,7 +248,7 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
         lines.push(Line::Draft);
         lines.push(Line::DraftRule);
     }
-    let card_line = |entry: &Entry<'_>| Line::Card {
+    let card_line = |entry: &Slot| Line::Card {
         computer_ix: entry.computer_ix,
         row_ix: entry.row_ix,
         id: entry.id.clone(),
@@ -330,7 +331,7 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
     });
     let ctx = Rc::new(Ctx {
         lines,
-        tree: sh.tree,
+        tree: Rc::clone(&sh.tree),
         active: merged::active_row(s),
         multi: merged::multi_connected(s),
         now: Utc::now().timestamp_millis(),

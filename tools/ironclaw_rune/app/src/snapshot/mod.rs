@@ -93,11 +93,20 @@ struct Chip {
     icon: Option<rune::Pixels>,
 }
 
+/// SnapShot chips kept at most. A chip only serves a picture still staged
+/// in some composer; far more than any composer holds at once.
+const CHIPS_MAX: usize = 24;
+
 /// The `State::snapshot` slot: preferences, the armed trigger and chips.
 #[derive(Default)]
 pub struct SnapshotState {
     pub prefs: SnapshotPrefs,
+    /// Staged pictures' app, title and icon (an RGBA buffer each), by file
+    /// name. Bounded ([`CHIPS_MAX`]): sent or removed pictures never look
+    /// theirs up again, so the oldest go first.
     chips: HashMap<String, Chip>,
+    /// `chips`' keys, oldest first.
+    chip_order: std::collections::VecDeque<String>,
     busy: bool,
     /// Why the fallback combo is not armed, for Settings.
     warning: Option<String>,
@@ -342,6 +351,19 @@ impl Snapshot {
     }
 }
 
+impl SnapshotState {
+    fn remember_chip(&mut self, name: String, chip: Chip) {
+        if self.chips.insert(name.clone(), chip).is_none() {
+            self.chip_order.push_back(name);
+        }
+        while self.chip_order.len() > CHIPS_MAX {
+            if let Some(old) = self.chip_order.pop_front() {
+                self.chips.remove(&old);
+            }
+        }
+    }
+}
+
 /// Stage `snap` as one picture and its text part, within the limits.
 /// Both or neither: a picture without its text would read as a plain image.
 /// Callers pass their own staged list, e.g.
@@ -370,7 +392,7 @@ pub fn stage_into(
         return Err(e);
     }
     staged.push(text);
-    state.chips.insert(
+    state.remember_chip(
         image_name,
         Chip {
             app: snap.app,
@@ -475,5 +497,29 @@ mod tests {
         assert!(is_companion(&text, &staged));
         assert!(!is_companion(&other, &staged));
         assert!(!is_companion(&image, &staged));
+    }
+
+    fn chip() -> Chip {
+        Chip {
+            app: "App".into(),
+            title: String::new(),
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn chips_are_bounded_oldest_first() {
+        let mut state = SnapshotState::default();
+        for i in 0..CHIPS_MAX + 5 {
+            state.remember_chip(format!("p{i}{IMAGE_SUFFIX}"), chip());
+        }
+        assert_eq!(state.chips.len(), CHIPS_MAX);
+        assert_eq!(state.chip_order.len(), CHIPS_MAX);
+        assert!(!state.chips.contains_key(&format!("p0{IMAGE_SUFFIX}")));
+        assert!(
+            state
+                .chips
+                .contains_key(&format!("p{}{IMAGE_SUFFIX}", CHIPS_MAX + 4))
+        );
     }
 }

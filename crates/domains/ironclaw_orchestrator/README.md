@@ -17,7 +17,9 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
 ## Public surface
 
 - `engine::Engine` — `open(store, default_runtime)`, `register_runtime`,
-  `start(period)` (2 s tick), `tick`, `prepare_for_shutdown`, the product
+  `start(period)` (2 s tick while busy; idle it sleeps to the next durable
+  deadline, at most 30 s, and any store write wakes it — `tick_pacing`),
+  `tick`, `prepare_for_shutdown`, the product
   hooks `on_user_prompt` / `on_user_stop` / `ensure_thread` /
   `take_next_message_context`, and the operations behind the tools and
   routes (`delegate`, `task_status`, `task_list`, `cancel_task`, `queue_*`,

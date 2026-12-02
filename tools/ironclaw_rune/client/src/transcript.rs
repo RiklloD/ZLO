@@ -923,11 +923,13 @@ impl Transcript {
         self.cli.review.as_ref()
     }
 
-    pub fn apply(&mut self, event: &StreamEvent) -> Applied {
+    /// Apply one stream event. The event is taken by value so streamed
+    /// text (the bulk of a frame) moves into the transcript, not copied.
+    pub fn apply(&mut self, event: StreamEvent) -> Applied {
         let mut out = Applied::default();
         match event {
             StreamEvent::ProjectionSnapshot { state } | StreamEvent::ProjectionUpdate { state } => {
-                for item in &state.items {
+                for item in state.items {
                     self.apply_item(item, &mut out);
                 }
             }
@@ -942,11 +944,11 @@ impl Transcript {
                 out.changed = true;
             }
             StreamEvent::CapabilityActivity { activity } => {
-                self.upsert_activity(activity);
+                self.upsert_activity(&activity);
                 out.changed = true;
             }
             StreamEvent::CapabilityDisplayPreview { preview } => {
-                self.upsert_preview(preview);
+                self.upsert_preview(&preview);
                 out.changed = true;
             }
             StreamEvent::Gate { prompt } => {
@@ -955,10 +957,10 @@ impl Transcript {
                     format!("gate:{}", prompt.gate_ref),
                     Some(run),
                     Live::Gate {
-                        gate_ref: prompt.gate_ref.clone(),
+                        gate_ref: prompt.gate_ref,
                         kind: ProductGateKind::Approval,
-                        headline: prompt.headline.clone(),
-                        body: Some(prompt.body.clone()).filter(|b| !b.trim().is_empty()),
+                        headline: prompt.headline,
+                        body: Some(prompt.body).filter(|b| !b.trim().is_empty()),
                         allow_always: prompt.allow_always,
                         reason: None,
                     },
@@ -976,7 +978,7 @@ impl Transcript {
                     key,
                     Some(run.clone()),
                     Live::Text {
-                        body: reply.text.clone(),
+                        body: reply.text,
                         narration: false,
                     },
                 );
@@ -1000,7 +1002,7 @@ impl Transcript {
         out
     }
 
-    fn apply_item(&mut self, item: &ProductProjectionItem, out: &mut Applied) {
+    fn apply_item(&mut self, item: ProductProjectionItem, out: &mut Applied) {
         out.changed = true;
         match item {
             ProductProjectionItem::Text {
@@ -1020,37 +1022,22 @@ impl Transcript {
                     Some(run)
                         if !narration
                             && !id.starts_with("text:")
-                            && !self.live.contains_key(id) =>
+                            && !self.live.contains_key(&id) =>
                     {
-                        self.streamed_reply(run, body).unwrap_or_else(|| id.clone())
+                        self.streamed_reply(run, &body).unwrap_or(id)
                     }
-                    _ => id.clone(),
+                    _ => id,
                 };
-                self.upsert(
-                    key,
-                    run,
-                    Live::Text {
-                        body: body.clone(),
-                        narration: *narration,
-                    },
-                );
+                self.upsert(key, run, Live::Text { body, narration });
             }
             ProductProjectionItem::Thinking { id, run_id, body } => {
-                self.upsert(
-                    id.clone(),
-                    run_id.map(|r| r.to_string()),
-                    Live::Thinking(body.clone()),
-                );
+                self.upsert(id, run_id.map(|r| r.to_string()), Live::Thinking(body));
             }
-            ProductProjectionItem::CapabilityActivity(activity) => self.upsert_activity(activity),
+            ProductProjectionItem::CapabilityActivity(activity) => self.upsert_activity(&activity),
             ProductProjectionItem::WorkSummary {
                 id, run_id, body, ..
             } => {
-                self.upsert(
-                    id.clone(),
-                    Some(run_id.to_string()),
-                    Live::WorkSummary(body.clone()),
-                );
+                self.upsert(id, Some(run_id.to_string()), Live::WorkSummary(body));
             }
             ProductProjectionItem::CliDetail {
                 run_id,
@@ -1060,20 +1047,25 @@ impl Transcript {
                 truncated,
                 ..
             } => {
-                let detail = CliBody {
+                let detail = |body| CliBody {
                     run: run_id.map(|r| r.to_string()),
-                    body: body.clone(),
-                    truncated: *truncated,
+                    body,
+                    truncated,
                 };
                 match kind {
                     CliDetailKind::ToolOutput => {
                         if let Some(invocation) = invocation_id {
-                            self.note_delegate_result(format!("tool:{invocation}"), "", Some(body));
-                            self.cli.put_output(format!("tool:{invocation}"), detail);
+                            self.note_delegate_result(
+                                format!("tool:{invocation}"),
+                                "",
+                                Some(&body),
+                            );
+                            self.cli
+                                .put_output(format!("tool:{invocation}"), detail(body));
                         }
                     }
-                    CliDetailKind::TurnDiff => self.cli.set_report(|c| &mut c.diff, detail),
-                    CliDetailKind::Review => self.cli.set_report(|c| &mut c.review, detail),
+                    CliDetailKind::TurnDiff => self.cli.set_report(|c| &mut c.diff, detail(body)),
+                    CliDetailKind::Review => self.cli.set_report(|c| &mut c.review, detail(body)),
                 }
             }
             ProductProjectionItem::SkillActivation {
@@ -1082,11 +1074,7 @@ impl Transcript {
                 skill_names,
                 ..
             } => {
-                self.upsert(
-                    id.clone(),
-                    Some(run_id.to_string()),
-                    Live::Skills(skill_names.clone()),
-                );
+                self.upsert(id, Some(run_id.to_string()), Live::Skills(skill_names));
             }
             ProductProjectionItem::Gate {
                 run_id,
@@ -1102,21 +1090,17 @@ impl Transcript {
                     format!("gate:{gate_ref}"),
                     Some(run_id.to_string()),
                     Live::Gate {
-                        gate_ref: gate_ref.clone(),
-                        kind: *gate_kind,
-                        headline: headline.clone(),
-                        body: body.clone(),
-                        allow_always: *allow_always,
+                        gate_ref,
+                        kind: gate_kind,
+                        headline,
+                        body,
+                        allow_always,
                         reason: reason.as_deref().and_then(reason::bounded),
                     },
                 );
             }
             ProductProjectionItem::Plan { id, run_id, plan } => {
-                self.upsert(
-                    id.clone(),
-                    run_id.map(|r| r.to_string()),
-                    Live::Plan(plan.clone()),
-                );
+                self.upsert(id, run_id.map(|r| r.to_string()), Live::Plan(plan));
             }
             ProductProjectionItem::Question {
                 run_id,
@@ -1134,9 +1118,9 @@ impl Transcript {
                     key,
                     Some(run_id.to_string()),
                     Live::Question {
-                        gate_ref: gate_ref.clone(),
-                        form: form.clone(),
-                        closed: *closed || was_closed,
+                        gate_ref,
+                        form,
+                        closed: closed || was_closed,
                     },
                 );
             }
@@ -1150,7 +1134,8 @@ impl Transcript {
                 let run = run_id.to_string();
                 self.note_run(&run);
                 self.tick += 1;
-                let failure = failure_summary.clone().or_else(|| {
+                let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
+                let failure = failure_summary.or_else(|| {
                     failure_category
                         .as_ref()
                         .map(|f| f.category().replace('_', " "))
@@ -1158,14 +1143,14 @@ impl Transcript {
                 self.runs.insert(
                     run.clone(),
                     RunStatus {
-                        status: status.clone(),
+                        status,
                         tick: self.tick,
                         failure,
                         retryable: retryable.unwrap_or(false),
                     },
                 );
-                if is_terminal(status) {
-                    self.settle(&run, RunEnd::from_status(status), out);
+                if let Some(end) = end {
+                    self.settle(&run, end, out);
                 }
             }
         }
@@ -2094,7 +2079,7 @@ mod tests {
             }))
         };
         for n in 0..(CLI_OUTPUTS_MAX + 6) {
-            t.apply(&output(n, format!("line {n}\n")));
+            t.apply(output(n, format!("line {n}\n")));
         }
         let first = t.tool_outputs();
         assert_eq!(first.len(), CLI_OUTPUTS_MAX);
@@ -2105,7 +2090,7 @@ mod tests {
         )));
         assert!(std::sync::Arc::ptr_eq(&first, &t.tool_outputs()));
         // One oversized tail keeps its newest bytes.
-        t.apply(&output(
+        t.apply(output(
             1000,
             format!("{}tail-end", "x".repeat(3 * CLI_OUTPUT_MAX_BYTES)),
         ));
@@ -2124,7 +2109,7 @@ mod tests {
     fn cli_detail_frames_feed_tool_output_turn_diff_and_review() {
         let inv = "6f1c1c0e-0000-4000-8000-0000000000aa";
         let mut t = Transcript::default();
-        let applied = t.apply(&frame(serde_json::json!({
+        let applied = t.apply(frame(serde_json::json!({
             "cursor": "c9", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "capability_activity": { "invocation_id": inv, "turn_run_id": RUN,
@@ -2149,7 +2134,7 @@ mod tests {
         let diff = t.cli_turn_diff().unwrap();
         assert!(diff.truncated && diff.run.as_deref() == Some(RUN));
         assert!(t.cli_review().is_none());
-        t.apply(&frame(serde_json::json!({
+        t.apply(frame(serde_json::json!({
             "cursor": "c10", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "cli_detail": { "id": format!("review:{RUN}"), "run_id": RUN,
@@ -2167,9 +2152,9 @@ mod tests {
                     "kind": "review", "body": "No issues found." } }
             ]}
         }));
-        t.apply(&again);
+        t.apply(again);
         assert_eq!(t.cli_report_rev(), rev);
-        t.apply(&frame(serde_json::json!({
+        t.apply(frame(serde_json::json!({
             "cursor": "c12", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "cli_detail": { "id": format!("diff:{RUN}"), "run_id": RUN,
@@ -2225,12 +2210,12 @@ mod tests {
                 "updated_at": "2026-11-22T21:00:00Z" } }]))
         };
         let mut t = Transcript::default();
-        t.apply(&status("running"));
-        t.apply(&tool(1, "ls", "completed"));
-        t.apply(&seg(0, "First, the decision record."));
-        t.apply(&tool(2, "cat roadmap.md", "completed"));
-        t.apply(&seg(1, "Now the engine contract."));
-        t.apply(&tool(3, "bun test", "running"));
+        t.apply(status("running"));
+        t.apply(tool(1, "ls", "completed"));
+        t.apply(seg(0, "First, the decision record."));
+        t.apply(tool(2, "cat roadmap.md", "completed"));
+        t.apply(seg(1, "Now the engine contract."));
+        t.apply(tool(3, "bun test", "running"));
         t.set_timeline(page(serde_json::json!([
             { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
               "turn_run_id": RUN, "content": "build it" },
@@ -2297,7 +2282,7 @@ mod tests {
               "turn_run_id": "6f1c1c0e-0000-4000-8000-0000000000ff", "content": "earlier" },
         ])));
         assert!(t.shows_running_prompt(), "nothing runs");
-        t.apply(&status("running"));
+        t.apply(status("running"));
         assert!(!t.shows_running_prompt(), "the run's prompt is not loaded");
         t.set_timeline(page(serde_json::json!([
             { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
@@ -2331,10 +2316,10 @@ mod tests {
         );
         assert!(!spans.contains_key("msg:m3"), "a steer is not a turn");
         // A live frame seen late does not stretch a turn with stored times.
-        t.apply(&items(serde_json::json!([{ "text": {
+        t.apply(items(serde_json::json!([{ "text": {
             "id": format!("text:{RUN}:cli:t1:9"), "run_id": RUN,
             "body": "Done.", "narration": false } }])));
-        t.apply(&status("completed"));
+        t.apply(status("completed"));
         assert_eq!(t.turn_spans().get("msg:m1"), Some(&1_872_000));
         // While a run is live, its turn has no length yet.
         let mut live = Transcript::default();
@@ -2344,7 +2329,7 @@ mod tests {
             { "message_id": "m2", "sequence": 2, "kind": "assistant", "status": "finalized",
               "turn_run_id": RUN, "content": "Working on it.", "created_at": "2026-11-22T21:10:00Z" },
         ])));
-        live.apply(&status("running"));
+        live.apply(status("running"));
         assert!(live.turn_spans().is_empty());
     }
 
@@ -2368,13 +2353,13 @@ mod tests {
     #[test]
     fn plan_updates_draw_a_line_each_and_the_newest_is_the_plan() {
         let mut t = Transcript::default();
-        t.apply(&status("running"));
-        t.apply(&items(serde_json::json!([plan_item(
+        t.apply(status("running"));
+        t.apply(items(serde_json::json!([plan_item(
             "plan:1",
             "2026-11-03T10:00:00Z",
             &["in_progress", "pending"]
         )])));
-        t.apply(&items(serde_json::json!([plan_item(
+        t.apply(items(serde_json::json!([plan_item(
             "plan:2",
             "2026-11-03T10:05:00Z",
             &["completed", "in_progress"]
@@ -2443,15 +2428,15 @@ mod tests {
     #[test]
     fn closing_one_question_leaves_the_others_and_an_approval_open() {
         let mut t = Transcript::default();
-        t.apply(&status("running"));
-        t.apply(&items(serde_json::json!([
+        t.apply(status("running"));
+        t.apply(items(serde_json::json!([
             question_item("gate:question-a", false),
             question_item("gate:question-b", false),
             {"gate": {"run_id": RUN, "gate_kind": "approval", "gate_ref": "gate:cli-1",
                       "headline": "Allow Bash?"}}
         ])));
         t.mark_question_sending("gate:question-a", true);
-        t.apply(&items(serde_json::json!([question_item(
+        t.apply(items(serde_json::json!([question_item(
             "gate:question-a",
             true
         )])));
@@ -2475,8 +2460,8 @@ mod tests {
     #[test]
     fn a_question_is_a_form_until_answered_and_the_run_moves_on() {
         let mut t = Transcript::default();
-        t.apply(&status("running"));
-        t.apply(&items(serde_json::json!([{"question": {
+        t.apply(status("running"));
+        t.apply(items(serde_json::json!([{"question": {
             "run_id": RUN, "gate_ref": "gate:question-1",
             "form": {"fields": [{"id": "q", "label": "Go?", "required": true,
                 "kind": {"type": "choice", "options": [{"label": "Yes"}]}}]}
@@ -2493,18 +2478,18 @@ mod tests {
         assert_eq!(state(&t), Some(QuestionState::Open));
         t.mark_question_sending("gate:question-1", true);
         assert_eq!(state(&t), Some(QuestionState::Sending(true)));
-        t.apply(&status("running"));
+        t.apply(status("running"));
         assert_eq!(
             state(&t),
             Some(QuestionState::Sending(true)),
             "a run status names no form; only its own close does"
         );
-        t.apply(&items(serde_json::json!([question_item(
+        t.apply(items(serde_json::json!([question_item(
             "gate:question-1",
             true
         )])));
         assert_eq!(state(&t), Some(QuestionState::Closed(Some(true))));
-        t.apply(&status("completed"));
+        t.apply(status("completed"));
         assert_eq!(state(&t), Some(QuestionState::Closed(Some(true))));
     }
 
@@ -2568,11 +2553,11 @@ mod tests {
         let mut t = Transcript::default();
         let ms = |ts: i64| chrono::DateTime::from_timestamp_millis(ts).map(|d| d.to_rfc3339());
         let now = chrono::Utc::now().timestamp_millis();
-        t.apply(&text_update("Starting a long run.", false, 1));
-        t.apply(&tool("running"));
-        t.apply(&text_update("Starting a long run.", true, 1));
-        t.apply(&text_update("The profile folder holds one file.", false, 2));
-        t.apply(&text_update("The profile folder holds one file.", true, 2));
+        t.apply(text_update("Starting a long run.", false, 1));
+        t.apply(tool("running"));
+        t.apply(text_update("Starting a long run.", true, 1));
+        t.apply(text_update("The profile folder holds one file.", false, 2));
+        t.apply(text_update("The profile folder holds one file.", true, 2));
         let page = |extra: Vec<serde_json::Value>| {
             let mut messages = vec![
                 serde_json::json!({ "message_id": "m1", "sequence": 1, "kind": "user",
@@ -2597,7 +2582,7 @@ mod tests {
         t.set_timeline(page(vec![]));
         // After the steer: the model answers it while the run goes on.
         std::thread::sleep(std::time::Duration::from_millis(10));
-        t.apply(&text_update("Bananas.", false, 3));
+        t.apply(text_update("Bananas.", false, 3));
         let labels = |t: &Transcript| -> Vec<String> {
             t.rows()
                 .iter()
@@ -2627,7 +2612,7 @@ mod tests {
         };
         let before = keys(&t);
         // The stop lands, then the timeline stores the answer: nothing moves.
-        t.apply(&status("cancelled"));
+        t.apply(status("cancelled"));
         let stopped = keys(&t);
         assert_eq!(&stopped[..before.len()], &before[..]);
         assert_eq!(
@@ -2648,10 +2633,10 @@ mod tests {
     #[test]
     fn repeated_replies_keep_their_own_keys_and_no_final_copy() {
         let mut t = Transcript::default();
-        t.apply(&text_update("Done.", true, 1));
-        t.apply(&tool("completed"));
-        t.apply(&text_update("Done.", true, 2));
-        t.apply(&frame(serde_json::json!({
+        t.apply(text_update("Done.", true, 1));
+        t.apply(tool("completed"));
+        t.apply(text_update("Done.", true, 2));
+        t.apply(frame(serde_json::json!({
             "cursor": "c9", "type": "final_reply",
             "reply": { "turn_run_id": RUN, "text": "Done.",
                        "generated_at": "2026-10-28T00:00:00Z" }
@@ -2715,9 +2700,9 @@ mod tests {
     fn streaming_text_converges_into_durable_reply() {
         let mut t = Transcript::default();
         t.set_timeline(timeline(None));
-        t.apply(&status("running"));
-        t.apply(&text_update("Hel", false, 1));
-        t.apply(&text_update("Hello", false, 1));
+        t.apply(status("running"));
+        t.apply(text_update("Hel", false, 1));
+        t.apply(text_update("Hello", false, 1));
 
         let rows = t.rows();
         assert!(
@@ -2727,7 +2712,7 @@ mod tests {
 
         // The live gateway re-sends the reply as a finalized item keyed by
         // the durable message id; it must not show up as a second copy.
-        t.apply(&frame(serde_json::json!({
+        t.apply(frame(serde_json::json!({
             "cursor": "c3", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "text": { "id": "m2", "run_id": RUN, "body": "Hello", "finalized": true } }
@@ -2739,7 +2724,7 @@ mod tests {
             "reply copies must not render as narration"
         );
 
-        let applied = t.apply(&status("completed"));
+        let applied = t.apply(status("completed"));
         assert!(applied.reload_timeline);
         assert_eq!(t.active_run(), None);
 
@@ -2773,8 +2758,8 @@ mod tests {
     fn run_failing_before_output_still_shows_notice() {
         let mut t = Transcript::default();
         t.set_timeline(timeline(None));
-        t.apply(&status("running"));
-        t.apply(&frame(serde_json::json!({
+        t.apply(status("running"));
+        t.apply(frame(serde_json::json!({
             "cursor": "c4", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "run_status": { "run_id": RUN, "status": "failed",
@@ -2799,11 +2784,11 @@ mod tests {
         let mut t = Transcript::default();
         t.set_timeline(timeline(None));
         for s in ["queued", "running", "cancel_requested"] {
-            t.apply(&status(s));
+            t.apply(status(s));
         }
         assert_eq!(t.active_run(), Some(RUN));
         assert!(t.is_stopping());
-        t.apply(&status("cancelled"));
+        t.apply(status("cancelled"));
         assert_eq!(t.active_run(), None);
         assert!(!t.is_stopping());
     }
@@ -2813,22 +2798,22 @@ mod tests {
     fn stop_click_shows_stopping_before_the_server_confirms() {
         let mut t = Transcript::default();
         t.set_timeline(timeline(None));
-        t.apply(&status("running"));
+        t.apply(status("running"));
         assert!(!t.is_stopping());
         t.mark_stop_requested(RUN);
         assert!(t.is_stopping());
         t.clear_stop_requested();
         assert!(!t.is_stopping());
         t.mark_stop_requested(RUN);
-        t.apply(&status("cancelled"));
+        t.apply(status("cancelled"));
         assert!(!t.is_stopping());
     }
 
     #[test]
     fn earlier_model_calls_render_as_activity_not_bubbles() {
         let mut t = Transcript::default();
-        t.apply(&text_update("Let me check.", false, 1));
-        t.apply(&text_update("Done.", false, 2));
+        t.apply(text_update("Let me check.", false, 1));
+        t.apply(text_update("Done.", false, 2));
         let rows = t.rows();
         assert!(matches!(&rows[0], Row::Narration { text, .. } if text == "Let me check."));
         assert!(matches!(&rows[1], Row::Assistant { text, .. } if text == "Done."));
@@ -2853,15 +2838,15 @@ mod tests {
     #[test]
     fn streamed_text_keeps_its_place_and_key_around_tools() {
         let mut t = Transcript::default();
-        t.apply(&status("running"));
-        t.apply(&frame(serde_json::json!({
+        t.apply(status("running"));
+        t.apply(frame(serde_json::json!({
             "cursor": "c0", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "thinking": { "id": "th1", "run_id": RUN, "body": "Plan the listing." } }
             ]}
         })));
-        t.apply(&text_update("Let me look.", false, 0));
-        t.apply(&tool("running"));
+        t.apply(text_update("Let me look.", false, 0));
+        t.apply(tool("running"));
         let order = |t: &Transcript| {
             t.rows()
                 .iter()
@@ -2872,7 +2857,7 @@ mod tests {
         let text_key = format!("text:{RUN}:0");
         let want = vec!["th1".to_string(), text_key.clone(), tool_key.to_string()];
         assert_eq!(order(&t), want);
-        t.apply(&text_update("Let me look.", true, 0));
+        t.apply(text_update("Let me look.", true, 0));
         assert_eq!(order(&t), want);
         assert!(
             t.rows()
@@ -2881,8 +2866,8 @@ mod tests {
         );
 
         // A late running frame never reopens the finished call.
-        t.apply(&tool("completed"));
-        t.apply(&tool("running"));
+        t.apply(tool("completed"));
+        t.apply(tool("running"));
         assert!(t.rows().iter().any(|r| matches!(
             r,
             Row::Tool {
@@ -2895,30 +2880,30 @@ mod tests {
     #[test]
     fn run_end_is_reported_once() {
         let mut t = Transcript::default();
-        assert_eq!(t.apply(&status("running")).run_ended, None);
+        assert_eq!(t.apply(status("running")).run_ended, None);
         assert_eq!(
-            t.apply(&status("completed")).run_ended,
+            t.apply(status("completed")).run_ended,
             Some(RunEnd::Completed)
         );
-        assert_eq!(t.apply(&status("completed")).run_ended, None);
+        assert_eq!(t.apply(status("completed")).run_ended, None);
         let mut t = Transcript::default();
-        assert_eq!(t.apply(&status("failed")).run_ended, Some(RunEnd::Failed));
+        assert_eq!(t.apply(status("failed")).run_ended, Some(RunEnd::Failed));
     }
 
     #[test]
     fn the_settled_run_is_named() {
         let mut t = Transcript::default();
         assert_eq!(t.last_settled_run(), None);
-        t.apply(&status("running"));
+        t.apply(status("running"));
         assert_eq!(t.last_settled_run(), None, "running is not settled");
-        t.apply(&status("completed"));
+        t.apply(status("completed"));
         assert_eq!(t.last_settled_run(), Some(RUN));
     }
 
     #[test]
     fn gate_closes_when_run_moves_on() {
         let mut t = Transcript::default();
-        t.apply(&frame(serde_json::json!({
+        t.apply(frame(serde_json::json!({
             "cursor": "c3", "type": "projection_update",
             "state": { "thread_id": "t1", "items": [
                 { "gate": { "run_id": RUN, "gate_kind": "approval", "gate_ref": "g1",
@@ -2941,7 +2926,7 @@ mod tests {
                 ..
             } if d == approve
         ));
-        t.apply(&status("running"));
+        t.apply(status("running"));
         assert!(matches!(
             t.rows()[0],
             Row::Gate {

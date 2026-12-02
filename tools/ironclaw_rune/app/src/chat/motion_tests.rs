@@ -290,7 +290,7 @@ fn long_thought(s: &mut State) {
     let Some(c) = s.chat.as_mut() else { return };
     let mut rows = (*c.rows).clone();
     for r in rows.iter_mut() {
-        if let Row::Thinking { key, text } = r
+        if let Row::Thinking { key, text } = Rc::make_mut(r)
             && key == "think:1"
         {
             *text = "First the summary line, then the tree under it, then every row of the transcript in its place.".into();
@@ -310,18 +310,18 @@ fn many_prompts(s: &mut State) {
     let Some(c) = s.chat.as_mut() else { return };
     let mut rows = (*c.rows).clone();
     for i in 0..4 {
-        rows.push(Row::User {
+        rows.push(Rc::new(Row::User {
             key: format!("msg:p{i}"),
             text: format!("prompt number {i}"),
             pending: false,
             attachments: Vec::new(),
             steer: None,
-        });
-        rows.push(Row::Assistant {
+        }));
+        rows.push(Rc::new(Row::Assistant {
             key: format!("msg:a{i}"),
             text: format!("answer number {i}"),
             streaming: false,
-        });
+        }));
     }
     c.rows = Rc::new(rows);
     c.rows_gen += 1;

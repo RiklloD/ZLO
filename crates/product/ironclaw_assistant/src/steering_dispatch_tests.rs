@@ -456,6 +456,37 @@ async fn a_handoff_recorded_before_the_dispatcher_runs_is_delivered_by_the_sweep
     assert_eq!(f.row(unread).await.status, MessageStatus::Submitted);
 }
 
+/// An idle sweeper parks without a timer; an inline retry that gives up
+/// with a handoff still open wakes it, and it sweeps on its period until
+/// the handoff is delivered.
+#[tokio::test(start_paused = true)]
+async fn a_parked_sweeper_wakes_when_inline_retries_give_up() {
+    let f = Fixture::new().await;
+    let every = Duration::from_secs(30);
+    let sweeper = f.dispatch.spawn_sweeper(every);
+    // Nothing open: the startup sweep finds nothing and the sweeper parks.
+    tokio::time::sleep(every * 4).await;
+
+    let ended = f.start_run();
+    let unread = f.steer_into(ended, "held past the retries").await;
+    f.queue
+        .settle_unconsumed(ended, RunQueueEnding::Ended)
+        .await
+        .unwrap();
+    // The thread stays held through every inline retry (~1 minute).
+    f.dispatch
+        .notify(f.thread_scope.clone(), f.thread_id.clone());
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert_eq!(f.row(unread).await.status, MessageStatus::Queued);
+
+    // Released: the woken sweeper delivers it within one period.
+    f.coordinator.finish(ended, TurnStatus::Completed);
+    tokio::time::sleep(every + Duration::from_secs(1)).await;
+    assert_eq!(f.coordinator.submits().len(), 1);
+    assert_eq!(f.row(unread).await.status, MessageStatus::Submitted);
+    sweeper.abort();
+}
+
 /// Review P2-10: an entry queued by an older build carries no turn scope;
 /// its handoff derives the thread owner's scope instead of rejecting it.
 #[tokio::test]

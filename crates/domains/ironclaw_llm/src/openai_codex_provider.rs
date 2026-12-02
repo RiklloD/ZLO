@@ -412,16 +412,19 @@ impl OpenAiCodexProvider {
         body: serde_json::Value,
         sink: Option<Arc<dyn CompletionStreamSink>>,
     ) -> Result<ParsedResponse, LlmError> {
-        let mut stripped = body.clone();
-        if !strip_reasoning_items(&mut stripped) {
-            return self.send_request_with_sink(body, sink).await;
+        // Borrow the body for the first attempt; only a rejected replay pays
+        // for rewriting it, and that rewrite reuses the owned body in place.
+        if !has_reasoning_items(&body) {
+            return self.send_request_with_sink(&body, sink).await;
         }
-        match self.send_request_with_sink(body, sink.clone()).await {
+        match self.send_request_with_sink(&body, sink.clone()).await {
             Err(LlmError::RequestFailed { reason, .. })
                 if reason.contains("encrypted_content") || reason.contains("reasoning") =>
             {
                 tracing::debug!(%reason, "replayed codex reasoning rejected; retrying without it");
-                self.send_request_with_sink(stripped, sink).await
+                let mut stripped = body;
+                strip_reasoning_items(&mut stripped);
+                self.send_request_with_sink(&stripped, sink).await
             }
             other => other,
         }
@@ -430,7 +433,7 @@ impl OpenAiCodexProvider {
     /// Send a request and parse the SSE response stream.
     async fn send_request_with_sink(
         &self,
-        body: serde_json::Value,
+        body: &serde_json::Value,
         sink: Option<Arc<dyn CompletionStreamSink>>,
     ) -> Result<ParsedResponse, LlmError> {
         let url = format!("{}/responses", self.api_base_url);
@@ -446,7 +449,7 @@ impl OpenAiCodexProvider {
 
         let response = tokio::time::timeout(
             self.stream_idle_timeout,
-            self.client.post(&url).headers(headers).json(&body).send(),
+            self.client.post(&url).headers(headers).json(body).send(),
         )
         .await
         .map_err(|_| LlmError::RequestFailed {
@@ -985,6 +988,16 @@ fn reasoning_items_from_signature(signature: Option<&str>) -> Vec<serde_json::Va
 }
 
 /// Drop replayed reasoning items (recovery when the server rejects a blob).
+fn has_reasoning_items(body: &serde_json::Value) -> bool {
+    body.get("input")
+        .and_then(|v| v.as_array())
+        .is_some_and(|input| {
+            input
+                .iter()
+                .any(|item| item.get("type").and_then(|t| t.as_str()) == Some("reasoning"))
+        })
+}
+
 fn strip_reasoning_items(body: &mut serde_json::Value) -> bool {
     let Some(input) = body.get_mut("input").and_then(|v| v.as_array_mut()) else {
         return false;
@@ -1227,8 +1240,9 @@ fn ready_function_call(tracker: &mut FunctionCallTracker, event: &SseEvent) -> O
 }
 
 /// Consume the Responses API incrementally, publishing text deltas while
-/// retaining the established full-response parser as the authority for tool
-/// calls, usage, finish reasons, and terminal validation.
+/// folding every event once into the same accumulator the buffered-body
+/// parser uses, which stays the authority for tool calls, usage, finish
+/// reasons, and terminal validation.
 async fn parse_sse_stream<S>(
     stream: S,
     idle_timeout: Duration,
@@ -1239,7 +1253,7 @@ where
     S: Stream<Item = Result<bytes::Bytes, String>> + Unpin,
 {
     let mut stream = stream.eventsource();
-    let mut collected = String::new();
+    let mut folder = SseResponseFolder::new(provider);
     let mut function_calls = FunctionCallTracker::default();
 
     loop {
@@ -1260,57 +1274,50 @@ where
         if data.is_empty() {
             continue;
         }
-
-        collected.push_str("data: ");
-        collected.push_str(data);
-        collected.push_str("\n\n");
-
         if data == "[DONE]" {
-            return parse_sse_response_for(&collected, provider);
+            break;
         }
 
-        let parsed = serde_json::from_str::<SseEvent>(data).ok();
-        if let Some(delta) = parsed
-            .as_ref()
-            .filter(|event| event.event_type == "response.output_text.delta")
-            .and_then(|event| event.data.get("delta"))
-            .and_then(|delta| delta.as_str())
-            .filter(|delta| !delta.is_empty())
-            && let Some(sink) = sink.as_ref()
-        {
-            sink.text_delta(delta.to_string()).await;
-        }
-        if let Some(delta) = parsed
-            .as_ref()
-            .filter(|event| event.event_type == "response.reasoning_summary_text.delta")
-            .and_then(|event| event.data.get("delta"))
-            .and_then(|delta| delta.as_str())
-            .filter(|delta| !delta.is_empty())
-            && let Some(sink) = sink.as_ref()
-        {
-            sink.reasoning_delta(delta.to_string()).await;
-        }
-        // A closed function call is announced before `response.completed`
-        // so callers can overlap read-only tool I/O with generation; the
-        // full-body parse below stays the authority for the final response.
-        if let Some(event) = parsed.as_ref()
-            && let Some(sink) = sink.as_ref()
-            && let Some(call) = ready_function_call(&mut function_calls, event)
-        {
-            sink.tool_call_ready(call).await;
+        let parsed = match serde_json::from_str::<SseEvent>(data) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                tracing::trace!(data, %error, "Skipping unparseable SSE event");
+                continue;
+            }
+        };
+        if let Some(sink) = sink.as_ref() {
+            let delta = parsed
+                .data
+                .get("delta")
+                .and_then(|delta| delta.as_str())
+                .filter(|delta| !delta.is_empty());
+            match (parsed.event_type.as_str(), delta) {
+                ("response.output_text.delta", Some(delta)) => {
+                    sink.text_delta(delta.to_string()).await;
+                }
+                ("response.reasoning_summary_text.delta", Some(delta)) => {
+                    sink.reasoning_delta(delta.to_string()).await;
+                }
+                _ => {}
+            }
+            // A closed function call is announced before `response.completed`
+            // so callers can overlap read-only tool I/O with generation; the
+            // folder stays the authority for the final response.
+            if let Some(call) = ready_function_call(&mut function_calls, &parsed) {
+                sink.tool_call_ready(call).await;
+            }
         }
 
-        if parsed.as_ref().is_some_and(|event| {
-            matches!(
-                event.event_type.as_str(),
-                "response.completed" | "response.incomplete" | "response.failed" | "error"
-            )
-        }) {
-            return parse_sse_response_for(&collected, provider);
+        folder.apply(&parsed)?;
+        if matches!(
+            parsed.event_type.as_str(),
+            "response.completed" | "response.incomplete"
+        ) {
+            break;
         }
     }
 
-    parse_sse_response_for(&collected, provider)
+    folder.finish()
 }
 
 /// Parse a full SSE body as the Codex route (test shorthand).
@@ -1319,28 +1326,12 @@ fn parse_sse_response(body: &str) -> Result<ParsedResponse, LlmError> {
     parse_sse_response_for(body, "openai_codex")
 }
 
-/// Parse the full SSE response body into a `ParsedResponse`; errors name
-/// `provider`.
+/// Parse a buffered SSE response body into a `ParsedResponse`; errors name
+/// `provider`. Production streams fold through [`parse_sse_stream`]; this
+/// line-oriented reader feeds the same [`SseResponseFolder`] for fixtures.
+#[cfg(test)]
 fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, LlmError> {
-    let mut text_content = String::new();
-    let mut reasoning_summary = String::new();
-    let mut tool_calls: Vec<ToolCall> = Vec::new();
-    let mut reasoning_items: Vec<serde_json::Value> = Vec::new();
-    let mut input_tokens: u32 = 0;
-    let mut cached_input_tokens: u32 = 0;
-    let mut output_tokens: u32 = 0;
-    // The provider's own terminal word: `incomplete_details.reason`, else
-    // the response status, else a content refusal.
-    let mut reported_finish: Option<FinishReason> = None;
-    let mut saw_refusal = false;
-    let mut function_calls = FunctionCallTracker::default();
-    let mut response_status: Option<String> = None;
-    // Whether a terminal `response.completed` event was observed. A stream
-    // that ends without it (mid-stream disconnect) is truncated and must not
-    // be reported as a successful `Stop` — see the truncated-stream guard
-    // after the loop.
-    let mut saw_completed = false;
-
+    let mut folder = SseResponseFolder::new(provider);
     for line in body.lines() {
         let line = line.trim();
 
@@ -1371,23 +1362,73 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                 continue;
             }
         };
+        folder.apply(&event)?;
+    }
+    folder.finish()
+}
 
+/// Single-pass accumulator over Responses API SSE events. The streaming
+/// parser feeds each event as it arrives, so the body is never buffered and
+/// re-parsed; the buffered-body parser feeds the same events from text.
+struct SseResponseFolder<'p> {
+    provider: &'p str,
+    text_content: String,
+    reasoning_summary: String,
+    tool_calls: Vec<ToolCall>,
+    reasoning_items: Vec<serde_json::Value>,
+    input_tokens: u32,
+    cached_input_tokens: u32,
+    output_tokens: u32,
+    // The provider's own terminal word: `incomplete_details.reason`, else
+    // the response status, else a content refusal.
+    reported_finish: Option<FinishReason>,
+    saw_refusal: bool,
+    function_calls: FunctionCallTracker,
+    response_status: Option<String>,
+    // Whether a terminal `response.completed` event was observed. A stream
+    // that ends without it (mid-stream disconnect) is truncated and must not
+    // be reported as a successful `Stop` — see the truncated-stream guard
+    // in `finish`.
+    saw_completed: bool,
+}
+
+impl<'p> SseResponseFolder<'p> {
+    fn new(provider: &'p str) -> Self {
+        Self {
+            provider,
+            text_content: String::new(),
+            reasoning_summary: String::new(),
+            tool_calls: Vec::new(),
+            reasoning_items: Vec::new(),
+            input_tokens: 0,
+            cached_input_tokens: 0,
+            output_tokens: 0,
+            reported_finish: None,
+            saw_refusal: false,
+            function_calls: FunctionCallTracker::default(),
+            response_status: None,
+            saw_completed: false,
+        }
+    }
+
+    /// Fold one event; a terminal provider failure returns its typed error.
+    fn apply(&mut self, event: &SseEvent) -> Result<(), LlmError> {
         match event.event_type.as_str() {
             // Text output
             "response.output_text.delta" => {
                 if let Some(delta) = event.data.get("delta").and_then(|d| d.as_str()) {
-                    text_content.push_str(delta);
+                    self.text_content.push_str(delta);
                 }
             }
             event_type
                 if crate::responses_reasoning::apply_summary_event(
-                    &mut reasoning_summary,
+                    &mut self.reasoning_summary,
                     event_type,
                     &event.data,
                 ) => {}
 
             // Function-call lifecycle (added / argument deltas / done)
-            event_type if function_calls.observe(event_type, &event.data) => {}
+            event_type if self.function_calls.observe(event_type, &event.data) => {}
 
             // Output item done (finalize function call)
             "response.output_item.done" => {
@@ -1400,42 +1441,42 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                             .filter(|v| !v.is_empty())
                         {
                             // `id` is dropped: with store=false a replayed id 404s.
-                            reasoning_items.push(serde_json::json!({
-                                "type": "reasoning",
-                                "summary": item.get("summary").cloned().unwrap_or_else(|| serde_json::json!([])),
-                                "encrypted_content": encrypted,
-                            }));
+                            self.reasoning_items.push(serde_json::json!({
+                            "type": "reasoning",
+                            "summary": item.get("summary").cloned().unwrap_or_else(|| serde_json::json!([])),
+                            "encrypted_content": encrypted,
+                        }));
                         }
                     } else if item_type == "function_call" {
-                        tool_calls.push(function_calls.close(item).call);
+                        self.tool_calls.push(self.function_calls.close(item).call);
                     }
                 }
             }
 
             // A refusal content part: the model declined under policy.
             "response.refusal.delta" | "response.refusal.done" => {
-                saw_refusal = true;
+                self.saw_refusal = true;
             }
 
             // Terminal response: `response.completed`, or `response.incomplete`
             // when generation stopped early (`max_output_tokens`,
             // `content_filter`).
             "response.completed" | "response.incomplete" => {
-                saw_completed = true;
+                self.saw_completed = true;
                 if let Some(response) = event.data.get("response") {
                     // Extract usage
                     if let Some(usage) = response.get("usage") {
-                        input_tokens = usage
+                        self.input_tokens = usage
                             .get("input_tokens")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0) as u32;
-                        cached_input_tokens = crate::provider::responses_cached_tokens(usage);
-                        output_tokens = usage
+                        self.cached_input_tokens = crate::provider::responses_cached_tokens(usage);
+                        self.output_tokens = usage
                             .get("output_tokens")
                             .and_then(|v| v.as_u64())
                             .unwrap_or(0) as u32;
                     }
-                    reported_finish = response
+                    self.reported_finish = response
                         .get("incomplete_details")
                         .and_then(|details| details.get("reason"))
                         .and_then(|reason| reason.as_str())
@@ -1445,7 +1486,7 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                         });
                     // Extract status
                     if let Some(status) = response.get("status").and_then(|s| s.as_str()) {
-                        response_status = Some(status.to_string());
+                        self.response_status = Some(status.to_string());
                     }
                 }
             }
@@ -1471,7 +1512,7 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                     .is_some_and(is_usage_limit_code)
                 {
                     return Err(LlmError::QuotaExceeded {
-                        provider: provider.to_string(),
+                        provider: self.provider.to_string(),
                         reason: reason.to_string(),
                     });
                 }
@@ -1483,7 +1524,7 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                     return Err(LlmError::ContextLengthExceeded { used, limit });
                 }
                 return Err(LlmError::RequestFailed {
-                    provider: provider.to_string(),
+                    provider: self.provider.to_string(),
                     reason: format!("Response failed: {reason}"),
                 });
             }
@@ -1503,7 +1544,7 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                     .unwrap_or("Unknown error");
                 if is_usage_limit_code(code) {
                     return Err(LlmError::QuotaExceeded {
-                        provider: provider.to_string(),
+                        provider: self.provider.to_string(),
                         reason: message.to_string(),
                     });
                 }
@@ -1516,7 +1557,7 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                     return Err(LlmError::ContextLengthExceeded { used, limit });
                 }
                 return Err(LlmError::RequestFailed {
-                    provider: provider.to_string(),
+                    provider: self.provider.to_string(),
                     reason: format!("Error {code}: {message}"),
                 });
             }
@@ -1526,56 +1567,60 @@ fn parse_sse_response_for(body: &str, provider: &str) -> Result<ParsedResponse, 
                 // response.output_item.added for messages, etc.)
             }
         }
+        Ok(())
     }
 
-    // Finalize any remaining active function calls
-    tool_calls.extend(function_calls.into_remaining());
+    fn finish(mut self) -> Result<ParsedResponse, LlmError> {
+        // Finalize any remaining active function calls
+        self.tool_calls.extend(self.function_calls.into_remaining());
 
-    // Truncated-stream guard: the Responses API always emits a terminal
-    // `response.completed` (errors return early above). If the stream ended
-    // without one, the connection was dropped mid-response. Returning the
-    // partial content as a successful `Stop` would let a dropped connection
-    // masquerade as a normal completion, so surface a typed retryable stream
-    // interruption instead.
-    if !saw_completed {
-        let produced = if text_content.is_empty() && tool_calls.is_empty() {
-            "before any output"
-        } else {
-            "after partial output"
+        // Truncated-stream guard: the Responses API always emits a terminal
+        // `response.completed` (errors return early above). If the stream ended
+        // without one, the connection was dropped mid-response. Returning the
+        // partial content as a successful `Stop` would let a dropped connection
+        // masquerade as a normal completion, so surface a typed retryable stream
+        // interruption instead.
+        if !self.saw_completed {
+            let produced = if self.text_content.is_empty() && self.tool_calls.is_empty() {
+                "before any output"
+            } else {
+                "after partial output"
+            };
+            return Err(LlmError::StreamInterrupted {
+                provider: self.provider.to_string(),
+                reason: format!("stream ended {produced} before response.completed"),
+            });
+        }
+
+        attach_reasoning_items(&mut self.tool_calls, &self.reasoning_items);
+
+        // Map the provider's terminal word to a finish reason. A clean stop with
+        // tool calls refines to `ToolUse`; a truncated or filtered response keeps
+        // the provider's word even when it carried (partial) tool calls, so those
+        // calls are never executed (`resolve_finish_reason`).
+        let status_finish = match self.response_status.as_deref() {
+            Some("incomplete") => Some(FinishReason::Length),
+            Some("completed") | None => Some(FinishReason::Stop),
+            Some(_) => Some(FinishReason::Unknown),
         };
-        return Err(LlmError::StreamInterrupted {
-            provider: provider.to_string(),
-            reason: format!("stream ended {produced} before response.completed"),
-        });
+        let reported = if self.saw_refusal {
+            Some(FinishReason::ContentFilter)
+        } else {
+            self.reported_finish.or(status_finish)
+        };
+        let finish_reason =
+            crate::provider::resolve_finish_reason(reported, !self.tool_calls.is_empty());
+
+        Ok(ParsedResponse {
+            text_content: self.text_content,
+            reasoning: crate::responses_reasoning::finish_summary(self.reasoning_summary),
+            tool_calls: self.tool_calls,
+            input_tokens: self.input_tokens,
+            cached_input_tokens: self.cached_input_tokens,
+            output_tokens: self.output_tokens,
+            finish_reason,
+        })
     }
-
-    attach_reasoning_items(&mut tool_calls, &reasoning_items);
-
-    // Map the provider's terminal word to a finish reason. A clean stop with
-    // tool calls refines to `ToolUse`; a truncated or filtered response keeps
-    // the provider's word even when it carried (partial) tool calls, so those
-    // calls are never executed (`resolve_finish_reason`).
-    let status_finish = match response_status.as_deref() {
-        Some("incomplete") => Some(FinishReason::Length),
-        Some("completed") | None => Some(FinishReason::Stop),
-        Some(_) => Some(FinishReason::Unknown),
-    };
-    let reported = if saw_refusal {
-        Some(FinishReason::ContentFilter)
-    } else {
-        reported_finish.or(status_finish)
-    };
-    let finish_reason = crate::provider::resolve_finish_reason(reported, !tool_calls.is_empty());
-
-    Ok(ParsedResponse {
-        text_content,
-        reasoning: crate::responses_reasoning::finish_summary(reasoning_summary),
-        tool_calls,
-        input_tokens,
-        cached_input_tokens,
-        output_tokens,
-        finish_reason,
-    })
 }
 
 // ---------------------------------------------------------------------------

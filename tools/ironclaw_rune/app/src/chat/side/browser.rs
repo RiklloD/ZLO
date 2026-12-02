@@ -244,7 +244,7 @@ fn thread_links(s: &State) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for row in bridge::rows(s).iter().rev() {
-        let content = match row {
+        let content = match &**row {
             Row::Assistant { text, .. } | Row::User { text, .. } => text.as_str(),
             _ => continue,
         };

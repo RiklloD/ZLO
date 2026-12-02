@@ -71,11 +71,15 @@ fn load() -> Vec<Saved> {
         .unwrap_or_default()
 }
 
+/// Queue the list on the app's ordered writer: written off the UI thread
+/// (a temp file renamed over the old one, retried if it fails, flushed at
+/// quit). Only the next launch reads it; a running backend got its folders
+/// on stdin.
 fn save(list: &[Saved]) -> Result<(), String> {
     let file = file().ok_or("ZLO has no settings folder to save the list in")?;
     let bytes = serde_json::to_vec_pretty(list).map_err(|e| e.to_string())?;
-    crate::persist::atomic_write(&file, &bytes)
-        .map_err(|e| format!("could not save the folder list: {e}"))
+    crate::persist::global().write(file, bytes);
+    Ok(())
 }
 
 fn saved(list: &[Grant]) -> Vec<Saved> {

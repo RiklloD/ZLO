@@ -173,11 +173,8 @@ impl Client {
         enabled: bool,
     ) -> Result<RebornAutomationMutationResponse, ClientError> {
         let body = serde_json::json!({ "enabled": enabled });
-        self.post(
-            &format!("{V2}/automations/{}/screen-reads", seg(id)),
-            &body,
-        )
-        .await
+        self.post(&format!("{V2}/automations/{}/screen-reads", seg(id)), &body)
+            .await
     }
 
     // --- projects (behind the deployment's `reborn_projects` feature) ---

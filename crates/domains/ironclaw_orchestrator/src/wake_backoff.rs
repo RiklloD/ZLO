@@ -71,6 +71,16 @@ impl WakeBackoff {
             .unwrap_or(true) // silent-ok: a poisoned map only drops the back-off
     }
 
+    /// The earliest time a backed-off wake may run again, if any.
+    pub(crate) fn next_ready(&self) -> Option<Millis> {
+        self.failing
+            .lock()
+            .ok()? // silent-ok: a poisoned map only drops the back-off
+            .values()
+            .map(|(_, until)| *until)
+            .min()
+    }
+
     /// Record one wake attempt: `Ok(true)` delivered, `Ok(false)` deferred.
     pub(crate) fn settle(
         &self,

@@ -6,18 +6,37 @@ use ironclaw_event_log::EventCursor;
 use crate::ProjectionScope;
 use crate::runtime_projection::RuntimeProjectionState;
 
-const RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE: usize = 256;
+/// Checkpoints kept per scope. Each one is a full run-state fold, so 256 of
+/// them per scope (x 256 scopes) dominated resident memory; the newest few
+/// serve the head fold and recent page replays, and an older cursor folds
+/// forward from the nearest one kept (or the origin).
+const RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE: usize = 8;
 const RUNTIME_PROJECTION_CHECKPOINT_SCOPES: usize = 256;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeProjectionCheckpoint {
     pub(crate) cursor: EventCursor,
-    pub(crate) state: RuntimeProjectionState,
+    /// Shared with the cache: reads hand out a pointer instead of deep-cloning
+    /// the fold under the cache's global lock; a caller that folds further
+    /// copies on write (`state_mut`), outside the lock.
+    pub(crate) state: Arc<RuntimeProjectionState>,
+}
+
+impl RuntimeProjectionCheckpoint {
+    /// The state to fold into, copied first if the cache still shares it.
+    pub(crate) fn state_mut(&mut self) -> &mut RuntimeProjectionState {
+        Arc::make_mut(&mut self.state)
+    }
+
+    /// The folded state, copied only if the cache still shares it.
+    pub(crate) fn into_state(self) -> RuntimeProjectionState {
+        Arc::unwrap_or_clone(self.state)
+    }
 }
 
 #[derive(Default)]
 struct RuntimeProjectionCheckpointMap {
-    scopes: HashMap<ProjectionScope, BTreeMap<EventCursor, RuntimeProjectionState>>,
+    scopes: HashMap<ProjectionScope, BTreeMap<EventCursor, Arc<RuntimeProjectionState>>>,
     scope_write_order: VecDeque<ProjectionScope>,
 }
 
@@ -52,7 +71,7 @@ impl RuntimeProjectionCheckpointCache {
             .and_then(|scope_checkpoints| {
                 scope_checkpoints
                     .last_key_value()
-                    .map(|(cursor, state)| checkpoint(*cursor, state.clone()))
+                    .map(|(cursor, state)| checkpoint(*cursor, Arc::clone(state)))
             })
             .unwrap_or_else(origin_runtime_checkpoint)
     }
@@ -70,7 +89,7 @@ impl RuntimeProjectionCheckpointCache {
                 scope_checkpoints
                     .range(..=cursor)
                     .next_back()
-                    .map(|(cursor, state)| checkpoint(*cursor, state.clone()))
+                    .map(|(cursor, state)| checkpoint(*cursor, Arc::clone(state)))
             })
             .unwrap_or_else(origin_runtime_checkpoint)
     }
@@ -83,7 +102,7 @@ impl RuntimeProjectionCheckpointCache {
         checkpoints.touch_scope(scope);
         {
             let scope_checkpoints = checkpoints.scopes.entry(scope.clone()).or_default();
-            scope_checkpoints.insert(checkpoint.cursor, checkpoint.state.clone());
+            scope_checkpoints.insert(checkpoint.cursor, Arc::clone(&checkpoint.state));
             while scope_checkpoints.len() > RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE {
                 let Some(first) = scope_checkpoints.keys().next().copied() else {
                     break;
@@ -113,11 +132,14 @@ pub(crate) fn after_for_checkpoint(cursor: EventCursor) -> Option<EventCursor> {
 fn origin_runtime_checkpoint() -> RuntimeProjectionCheckpoint {
     checkpoint(
         EventCursor::origin(),
-        RuntimeProjectionState::without_capability_activity_output_limit(),
+        Arc::new(RuntimeProjectionState::without_capability_activity_output_limit()),
     )
 }
 
-fn checkpoint(cursor: EventCursor, state: RuntimeProjectionState) -> RuntimeProjectionCheckpoint {
+fn checkpoint(
+    cursor: EventCursor,
+    state: Arc<RuntimeProjectionState>,
+) -> RuntimeProjectionCheckpoint {
     RuntimeProjectionCheckpoint { cursor, state }
 }
 
@@ -142,7 +164,7 @@ mod tests {
     fn stored_checkpoint(cursor: u64) -> RuntimeProjectionCheckpoint {
         RuntimeProjectionCheckpoint {
             cursor: EventCursor::new(cursor),
-            state: RuntimeProjectionState::without_capability_activity_output_limit(),
+            state: Arc::new(RuntimeProjectionState::without_capability_activity_output_limit()),
         }
     }
 
@@ -155,7 +177,8 @@ mod tests {
             cache.store(&scope, &stored_checkpoint(cursor));
         }
 
-        assert_eq!(cache.latest(&scope).cursor, EventCursor::new(257));
+        let newest = RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE as u64 + 1;
+        assert_eq!(cache.latest(&scope).cursor, EventCursor::new(newest));
         assert_eq!(
             cache.at_or_before(&scope, EventCursor::new(1)).cursor,
             EventCursor::origin()
@@ -164,6 +187,21 @@ mod tests {
             cache.at_or_before(&scope, EventCursor::new(2)).cursor,
             EventCursor::new(2)
         );
+    }
+
+    #[test]
+    fn reads_share_the_stored_state_instead_of_deep_cloning_it() {
+        let cache = RuntimeProjectionCheckpointCache::default();
+        let scope = scope(0);
+        let stored = stored_checkpoint(3);
+        cache.store(&scope, &stored);
+        let read = cache.latest(&scope);
+        assert!(Arc::ptr_eq(&read.state, &stored.state));
+        // Folding further copies on write and leaves the cached state alone.
+        let mut folding = cache.at_or_before(&scope, EventCursor::new(3));
+        folding.state_mut();
+        assert!(!Arc::ptr_eq(&folding.state, &stored.state));
+        assert!(Arc::ptr_eq(&cache.latest(&scope).state, &stored.state));
     }
 
     #[test]

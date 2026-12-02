@@ -11,7 +11,7 @@ use crate::state::State;
 /// A light or dark scheme for a scene, from default preferences.
 pub fn scheme(s: &mut State, light: bool) {
     s.prefs.scheme = if light { "light" } else { "dark" }.into();
-    s.palette = crate::design::resolve(&s.prefs, !light);
+    s.set_palette(crate::design::resolve(&s.prefs, !light));
 }
 
 /// The Linear plugin's three slots.

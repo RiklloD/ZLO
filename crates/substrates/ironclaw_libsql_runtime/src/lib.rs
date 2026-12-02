@@ -38,13 +38,16 @@ const LIBSQL_WRITE_CONNECTION_PRAGMAS: &str = "\
     PRAGMA cache_size = -16000;\
     PRAGMA mmap_size = 268435456;\
     PRAGMA wal_autocheckpoint = 1000;";
+/// Read lanes keep a smaller page cache (4 MB vs the writer's 16 MB): there
+/// are several read connections, reads are mostly served from the shared
+/// mmap, and every pooled connection's cache counted toward resident memory.
+/// `synchronous` and `wal_autocheckpoint` only affect writes, so a
+/// `query_only` connection does not set them.
 const LIBSQL_READ_CONNECTION_PRAGMAS: &str = "\
     PRAGMA busy_timeout = 5000;\
-    PRAGMA synchronous = NORMAL;\
     PRAGMA temp_store = MEMORY;\
-    PRAGMA cache_size = -16000;\
+    PRAGMA cache_size = -4000;\
     PRAGMA mmap_size = 268435456;\
-    PRAGMA wal_autocheckpoint = 1000;\
     PRAGMA query_only = ON;";
 
 type LibSqlPool = Pool<LibSqlConnectionManager>;
@@ -649,6 +652,43 @@ mod tests {
             data_plane.split_journal_lane(),
             Err(LibSqlRuntimeError::JournalLaneAlreadySplit)
         ));
+    }
+
+    /// Read lanes keep a 4 MB page cache and leave the write-only PRAGMAs
+    /// alone; the single writer keeps 16 MB.
+    #[tokio::test]
+    async fn read_lanes_use_a_smaller_page_cache_than_the_writer() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let database = Arc::new(
+            libsql::Builder::new_local(directory.path().join("cache-size.db"))
+                .build()
+                .await
+                .expect("database"),
+        );
+        let runtime = LibSqlRuntime::new(database).expect("runtime");
+        async fn first_int(mut rows: libsql::Rows) -> i64 {
+            rows.next()
+                .await
+                .expect("cache_size row")
+                .expect("cache_size present")
+                .get(0)
+                .expect("cache_size value")
+        }
+        let writer = runtime.write().await.expect("writer");
+        let rows = writer
+            .query("PRAGMA cache_size", ())
+            .await
+            .expect("writer cache_size");
+        assert_eq!(first_int(rows).await, -16000);
+        drop(writer);
+        let reader = runtime.read().await.expect("reader");
+        let rows = reader
+            .query("PRAGMA cache_size", ())
+            .await
+            .expect("reader cache_size");
+        assert_eq!(first_int(rows).await, -4000);
+        assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("synchronous"));
+        assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("wal_autocheckpoint"));
     }
 
     #[tokio::test]

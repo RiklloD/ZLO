@@ -25,10 +25,18 @@ pub(crate) fn schedule(s: &State) {
         return;
     }
     let tag = s.remote.tag.clone();
-    jobs::after(s, EVERY, move |s, _| {
+    // The timer itself changes nothing the view reads; while the window
+    // rests the check waits (no Keychain read, no probes) until it is in
+    // use again.
+    jobs::after_if(s, EVERY, move |s, _| {
         if s.remote.tag == tag {
-            check(s);
+            jobs::when_awake(s, move |s| {
+                if s.remote.tag == tag {
+                    check(s);
+                }
+            });
         }
+        false
     });
 }
 
@@ -98,15 +106,18 @@ fn check(s: &mut State) {
                 }
             }
         }
-        handle.update(move |s, _| {
+        handle.update_if(move |s, _| {
             if s.remote.tag != tag {
-                return;
+                return false;
             }
             if better {
                 tracing::debug!("an earlier route answers again; moving back to it");
                 super::connect::refresh(s);
+                true
             } else {
+                // Still on the later route: nothing to show.
                 schedule(s);
+                false
             }
         });
     });

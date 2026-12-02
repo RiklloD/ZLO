@@ -142,9 +142,7 @@ impl BoundCapabilityAdapter for ToolAdapterCapabilityHandler {
             self.adapter.invoke(call, &ports).await.map_err(|error| {
                 tool_error_to_dispatch_error(&capability_id, self.runtime, error)
             })?;
-        let output_bytes = serde_json::to_vec(&result.output)
-            .map(|bytes| bytes.len() as u64)
-            .unwrap_or(result.output_bytes);
+        let output_bytes = serialized_json_len(&result.output).unwrap_or(result.output_bytes);
         let usage = ResourceUsage {
             output_bytes,
             ..ResourceUsage::default()
@@ -213,6 +211,24 @@ pub enum CapabilityRegistrationError {
     MissingCapabilityAdapter { extension_id: ExtensionId },
 }
 
+/// Compact-serialized byte length of `value`, counted without building the
+/// serialized buffer. `None` when the value cannot serialize.
+fn serialized_json_len(value: &serde_json::Value) -> Option<u64> {
+    struct CountingWriter(u64);
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len() as u64);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = CountingWriter(0);
+    serde_json::to_writer(&mut writer, value).ok()?; // silent-ok: caller falls back to the adapter-reported byte count, as before
+    Some(writer.0)
+}
+
 #[cfg(test)]
 mod tests {
     use async_trait::async_trait;
@@ -238,6 +254,18 @@ mod tests {
 
     use super::*;
     use crate::RuntimeAdapterResult;
+
+    #[test]
+    fn counted_output_bytes_match_the_serialized_length() {
+        for value in [
+            json!(null),
+            json!({"text": "héllo \"quoted\"", "items": [1, 2.5, true], "nested": {"a": []}}),
+            json!("x".repeat(10_000)),
+        ] {
+            let expected = serde_json::to_vec(&value).unwrap().len() as u64;
+            assert_eq!(serialized_json_len(&value), Some(expected));
+        }
+    }
 
     struct NoopHandler;
 

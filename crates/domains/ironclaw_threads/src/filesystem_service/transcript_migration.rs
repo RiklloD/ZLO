@@ -240,6 +240,15 @@ where
         &self,
         scope: &ThreadScope,
     ) -> Result<(), SessionThreadError> {
+        let scope_key = transcript_migration_cache_key(scope);
+        let already_migrated = self
+            .migrated_transcript_scopes
+            .lock()
+            .map(|migrated| migrated.contains(&scope_key))
+            .unwrap_or(false); // silent-ok: a poisoned memo only costs the durable marker read below
+        if already_migrated {
+            return Ok(());
+        }
         let marker = transcript_index_migration_marker_path(scope)?;
         if self
             .filesystem
@@ -247,6 +256,7 @@ where
             .await?
             .is_some()
         {
+            self.remember_transcript_scope_migrated(scope_key);
             return Ok(());
         }
         self.migrate_transcript_indexes_for_scope(scope).await?;
@@ -268,8 +278,27 @@ where
                 "transcript index migration marker was not durable after write".to_string(),
             ));
         }
+        self.remember_transcript_scope_migrated(scope_key);
         Ok(())
     }
+
+    fn remember_transcript_scope_migrated(&self, scope_key: String) {
+        if let Ok(mut migrated) = self.migrated_transcript_scopes.lock() {
+            migrated.insert(scope_key.clone());
+            super::thread_index::evict_entry_over_limit(
+                &mut migrated,
+                TRANSCRIPT_MIGRATION_SCOPE_CACHE_MAX_ENTRIES,
+                &scope_key,
+            );
+        }
+    }
+}
+
+/// Upper bound on memoized migrated scopes per service instance.
+const TRANSCRIPT_MIGRATION_SCOPE_CACHE_MAX_ENTRIES: usize = 1024;
+
+fn transcript_migration_cache_key(scope: &ThreadScope) -> String {
+    format!("{}:{}", scope.tenant_id.as_str(), scope_axes_string(scope))
 }
 
 fn transcript_index_migration_marker_path(
