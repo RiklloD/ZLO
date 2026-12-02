@@ -130,9 +130,11 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   `t3_environment_link` schemas and dispatch. Every `t3_*` tool but the last
   two takes `environment` (a linked machine's id or label; `t3_delegate` also
   `auto`) and then runs there. A task view of a task still running carries
-  `next` (as t3code's does): its completion wakes the thread, so the model
-  ends its turn instead of polling. `prompts/delegation.md` follows t3code's
-  orchestration block: short imperative rules, one per known failure.
+  `next` (as t3code's does) for the thread its result goes to: completion
+  wakes that thread, so the model ends its turn instead of polling (pending
+  cancels and usage-limit parks get their own step). `prompts/delegation.md`
+  follows t3code's orchestration block: short imperative rules, one per
+  known failure.
 - `peer` — several machines. Linking side: `Engine::set_peer_links`, tool
   forwarding, remote delegation (a local task without a child thread, an
   `orch_remote_tasks` row, and a follower on the tick that polls the remote
@@ -365,6 +367,22 @@ the legacy `ironclaw_threads` thread records once (marker
   changes; a thread without one runs as `default`. Delegated children inherit
   the parent's profile unless `target.profile` names another; forks keep it.
   Archiving a profile hides it from the list, its threads keep resolving it.
+
+- A finished task's result is always written due for delivery; a
+  `mode=wait` call that answers it inline acknowledges it, and the tick holds
+  the card back only while a wait is registered (`WaiterGuard`, released
+  however the call ends). So a result goes inline or as a card, never
+  neither. Only the parent's `t3_task status` read acknowledges it; an
+  ancestor looking in leaves it due to the child it belongs to.
+
+## Open items
+
+- A remote task's local copy ends `cancelled` once the far side accepts
+  the cancel, while its child may still be stopping there
+  (`peer::end_remote_cancel`); follow it to a confirmed stop instead.
+- The local copy of a remote task does not carry the far side's
+  usage-limit park (`Waiting`, reset time, resume setting), so its `next`
+  says it is running.
 
 ## Tests
 

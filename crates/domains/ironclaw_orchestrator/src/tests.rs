@@ -729,7 +729,7 @@ async fn a_reply_after_cancel_or_a_follow_up_still_reaches_the_parent() {
 async fn only_the_result_recipient_is_told_to_end_its_turn() {
     let h = harness().await;
     let (child_task, child) = delegate_from(&h, "p", "outer").await;
-    let (grand_task, _grand) = delegate_from(&h, child.as_str(), "inner").await;
+    let (grand_task, grand) = delegate_from(&h, child.as_str(), "inner").await;
     let status = |id: &TaskId| json!({"action": "status", "task_id": id.as_str()});
 
     let own = h
@@ -745,6 +745,22 @@ async fn only_the_result_recipient_is_told_to_end_its_turn() {
     assert!(
         above.get("next").is_none(),
         "a grandparent gets no wake: {above}"
+    );
+    finish(
+        &h.engine,
+        &grand,
+        TurnOutcome::completed(Some("inner done".into())),
+    )
+    .await;
+    let seen = h
+        .engine
+        .call_tool("t3_task", &ctx("p"), &status(&grand_task))
+        .await;
+    assert_eq!(seen["summary"], "inner done", "{seen}");
+    assert_eq!(
+        delivery_of(&h, &grand_task).await,
+        Delivery::Pending,
+        "a grandparent's look leaves the result due to its own parent"
     );
 
     let lineage = h
@@ -777,28 +793,111 @@ async fn only_the_result_recipient_is_told_to_end_its_turn() {
     );
 }
 
-/// A wait that times out while its finalizer is mid-write (a worktree
-/// settling) still gets the result inline: the finalizer already chose to
-/// send no card, so returning "running" would lose the result.
+/// `mode=wait` and the result card never both deliver a result and never
+/// both miss it: an inline answer takes the card back, a wait that times
+/// out or whose call is dropped leaves the card due.
 #[tokio::test]
-async fn a_wait_claimed_by_its_finalizer_outlasts_its_timeout() {
+async fn a_wait_answers_inline_or_leaves_the_result_card_due() {
     let h = harness().await;
-    let (id, child) = delegate_from(&h, "p", "slow").await;
-    let record = h.engine.store().task(&id).await.unwrap().unwrap();
-    let wait = h.engine.maybe_wait(record, true, 0.05);
-    let finalizer = async {
-        // The finalizer claims the waiter, then is slow to write.
-        while !h.engine.claim_waiter(&id).unwrap() {
+    let record = |id: TaskId| {
+        let store = h.engine.store();
+        async move { store.task(&id).await.unwrap().unwrap() }
+    };
+
+    // Answered inline: no card.
+    let (id, child) = delegate_from(&h, "p", "quick").await;
+    let wait = h.engine.maybe_wait(record(id.clone()).await, true, 30.0);
+    let finisher = async {
+        while !h.engine.has_waiter(&id) {
             tokio::task::yield_now().await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        finish(&h.engine, &child, TurnOutcome::completed(Some("late".into()))).await;
+        finish(
+            &h.engine,
+            &child,
+            TurnOutcome::completed(Some("inline".into())),
+        )
+        .await;
     };
-    let (view, ()) = tokio::join!(wait, finalizer);
+    let (view, ()) = tokio::join!(wait, finisher);
     let view = view.unwrap();
-    assert_eq!(view["status"], "completed", "{view}");
-    assert_eq!(view["summary"], "late", "{view}");
-    assert!(view.get("next").is_none(), "{view}");
+    assert_eq!(view["summary"], "inline", "{view}");
+    h.engine.tick().await;
+    assert!(
+        h.rt.starts_on(&tid("p")).is_empty(),
+        "no card after an inline answer"
+    );
+
+    // Timed out first: the result comes as a card.
+    let (id, child) = delegate_from(&h, "p", "slow").await;
+    let view = h
+        .engine
+        .maybe_wait(record(id.clone()).await, true, 0.02)
+        .await
+        .unwrap();
+    assert_eq!(view["waitTimedOut"], true, "{view}");
+    assert!(view["next"].is_string(), "{view}");
+    assert!(!h.engine.has_waiter(&id), "a timed-out wait unregisters");
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("late".into())),
+    )
+    .await;
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("late")),
+        "{cards:?}"
+    );
+    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
+
+    // While a wait is registered the tick holds the card back for it.
+    let (id, child) = delegate_from(&h, "p", "held").await;
+    let registration = h.engine.register_waiter(&id).unwrap();
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("held".into())),
+    )
+    .await;
+    let before = h.rt.starts_on(&tid("p")).len();
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&tid("p")).len(),
+        before,
+        "held for the waiter"
+    );
+    drop(registration);
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("held")),
+        "{cards:?}"
+    );
+    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
+
+    // The tool call itself dropped mid-wait: the card still comes.
+    let (id, child) = delegate_from(&h, "p", "dropped").await;
+    let wait = h.engine.maybe_wait(record(id.clone()).await, true, 30.0);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), wait)
+            .await
+            .is_err(),
+        "the call is cut off while waiting"
+    );
+    assert!(!h.engine.has_waiter(&id), "a dropped wait unregisters");
+    finish(
+        &h.engine,
+        &child,
+        TurnOutcome::completed(Some("orphan".into())),
+    )
+    .await;
+    h.engine.tick().await;
+    let cards = h.rt.starts_on(&tid("p"));
+    assert!(
+        cards.last().is_some_and(|c| c.contains("orphan")),
+        "{cards:?}"
+    );
 }
 
 /// A cancel that is not confirmed yet says so instead of reading as done.

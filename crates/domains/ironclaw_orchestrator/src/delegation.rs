@@ -806,7 +806,9 @@ impl Engine {
                 .task_view(&current, Some(false), Some(&current.parent_thread))
                 .await;
         }
-        let notify = self.register_waiter(&task.id)?;
+        // Held to the end: the tick keeps the result card back while this
+        // call can still answer inline (`deliver_results`).
+        let (_registration, notify) = self.register_waiter(&task.id)?;
         let notified = notify.notified();
         tokio::pin!(notified);
         notified.as_mut().enable();
@@ -818,12 +820,6 @@ impl Engine {
                 .await
                 .is_ok()
         };
-        // A finalizer that claimed this wait is writing the result now and
-        // gives it no card: take it inline rather than lose it.
-        if !done && self.release_waiter(&task.id)? {
-            notified.as_mut().await;
-        }
-        self.drop_waiter(&task.id);
         let mut current = self.require_task(&task.id).await?;
         if current.status.is_terminal() {
             self.ack(&task.id).await?;
@@ -991,7 +987,9 @@ impl Engine {
 
     pub async fn task_status(&self, ctx: &CallContext, id: &TaskId) -> Result<Value> {
         let task = self.visible_task(id, &ctx.thread_id).await?;
-        if task.status.is_terminal() {
+        // Only the parent's read stands in for its result card: an ancestor
+        // looking in must not take the result from the child it belongs to.
+        if task.status.is_terminal() && task.parent_thread == ctx.thread_id {
             self.ack(id).await?;
         }
         let current = self.require_task(id).await?;
