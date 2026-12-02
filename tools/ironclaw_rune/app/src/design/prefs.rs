@@ -183,6 +183,11 @@ impl Default for Prefs {
 impl Prefs {
     /// Prefs saved before the rename to ZLO move to the new folder once.
     fn file() -> Option<PathBuf> {
+        // Tests neither read nor write the person's own file: a saved
+        // sidebar width there once decided whether a layout test passed.
+        if cfg!(test) {
+            return None;
+        }
         let config = dirs::config_dir()?;
         let dir = config.join("ZLO");
         for old_name in ["Numoh", "IronClaw Desktop"] {

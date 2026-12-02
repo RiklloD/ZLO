@@ -773,10 +773,23 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         crate::chat::model_picker::draft_pill(s, cx, k, layer),
         actions,
     );
+    // A composer flying in from a chat's dock is its own entrance; with no
+    // dock to come from (or a wallpaper, which swaps it in place) it rises
+    // in last.
+    let flies_in = s.chat.is_some() && !crate::design::wallpaper::covers_composer(&s.prefs);
     // The card a dock flies back to (a new thread from a chat) lands on the
     // dock's spring too: a matched flight takes its destination's
-    // `motion` when its commit names none (`motion::COMPOSER_MATCH`).
-    let mut card = composer::dock_matched(s, card)
+    // `motion` when its commit names none (`motion::COMPOSER_MATCH`). A
+    // fresh card that rises in is not matched on its first frame: a dock
+    // dropped in the same commit (its thread archived or settled) is still
+    // on screen, and a flight from it would override the stagger. From the
+    // next frame on it carries the id, so a send still flies to the dock.
+    let card = if fresh && !flies_in {
+        card
+    } else {
+        composer::dock_matched(s, card)
+    };
+    let mut card = card
         .motion(crate::design::motion::DOCK)
         .max_w(HERO_WIDTH)
         .on_drawn_layout_tx(super::thread_drag::saw_draft)
@@ -784,10 +797,6 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
     if thread_over {
         card = card.border(1., p.accent);
     }
-    // A composer flying in from a chat's dock is its own entrance; with no
-    // dock to come from (or a wallpaper, which swaps it in place) it rises
-    // in last.
-    let flies_in = s.chat.is_some() && !crate::design::wallpaper::covers_composer(&s.prefs);
     // Under the card, where the thread will work (t3code's line).
     let mut place = place_bar(s, k, layer);
     if fresh && !flies_in {

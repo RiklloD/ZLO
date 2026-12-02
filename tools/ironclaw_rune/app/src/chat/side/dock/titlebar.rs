@@ -27,12 +27,13 @@ pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
     let (sw, ww) = dock_widths(s, viewport, chat);
     // The block spans both columns, and always has room for the toggles.
     let mut block = (ww + sw).max(CLUSTER);
-    // Expanded, the columns span the conversation's whole titlebar, but the
-    // toolbar's leading padding and its slots' gaps stay: the block fits what
-    // is left right of the (folded) breadcrumb, so the toggles stay inside.
-    if expanded(s).is_some()
-        && let (Some(band), Some(crumbs)) =
-            (cx.window_layout("toolbar"), cx.window_layout("breadcrumb"))
+    // Expanded, or in a window too narrow for both columns at their
+    // minimums, the columns span the conversation's whole titlebar, but the
+    // toolbar's leading padding and its slots' gaps stay: the block fits
+    // what is left right of the breadcrumb's start, so the toggles stay
+    // inside the window.
+    if let (Some(band), Some(crumbs)) =
+        (cx.window_layout("toolbar"), cx.window_layout("breadcrumb"))
     {
         // The thread's own buttons (screen share) sit left of the block.
         let thread = cx

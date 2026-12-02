@@ -131,11 +131,10 @@ fn the_connect_reply_animates_only_when_it_replaces_the_launch_screen() {
     assert!(!crate::workspace::asked_motion(&tx), "a refresh lands");
 }
 
+/// Archiving or settling the open thread drops its chat and opens a fresh
+/// draft in one commit: the dock that leaves must not fly the new card in
+/// over its stagger.
 #[test]
-#[cfg_attr(
-    not(target_os = "macos"),
-    ignore = "on Linux the hero composer lands with the greeting instead of after it (window chrome differs); cosmetic, open"
-)]
 fn the_hero_staggers_on_a_new_draft_only() {
     let mut rt = runtime(crate::workspace::fixtures::fixture_shell);
     rt.update(|s, tx| {
@@ -153,6 +152,23 @@ fn the_hero_staggers_on_a_new_draft_only() {
     frames(&mut rt, 60);
     assert!(!rt.state.workspace.draft.as_ref().is_some_and(|d| d.fresh));
     assert!(!crate::workspace::draft::entering(&rt.state));
+    // Once drawn, the card carries the dock's flight id again: handing off
+    // to a thread flies it down to the dock rather than swapping in place.
+    rt.update(|_, _| {});
+    frames(&mut rt, 1);
+    let hero = rect(&rt, "draft-composer");
+    rt.update(|s, tx| {
+        tx.animated();
+        crate::workspace::open_thread(s, "t-pin".into());
+    });
+    frames(&mut rt, 1);
+    let dock = rect(&rt, "composer:t-pin");
+    frames(&mut rt, 90);
+    let rest = rect(&rt, "composer:t-pin");
+    assert!(
+        dock[1] < rest[1] - 1. && dock[1] >= hero[1] - 1.,
+        "the dock flies from the hero card ({hero:?}) toward its rest ({rest:?}): {dock:?}"
+    );
 }
 
 #[test]

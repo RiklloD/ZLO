@@ -1,4 +1,4 @@
-//! Native macOS notifications for new inbox items.
+//! Native system notifications for new inbox items.
 //!
 //! The gateway inbox is the source: the workspace polls it, and each unread
 //! item this process has not seen yet becomes one system notification. Items
@@ -6,9 +6,11 @@
 //! never replays old alerts. macOS shows them only when the app runs from its
 //! `.app` bundle; elsewhere they are skipped with a log line why.
 //!
-//! Rune has no notification API, so `notify` posts through
-//! `UNUserNotificationCenter` itself (`alerts/macos.rs`); a click lands in
-//! [`crate::workspace::alert_clicked`] with the notification's tag.
+//! Rune has no notification API there, so `notify` posts through
+//! `UNUserNotificationCenter` on macOS (`alerts/macos.rs`) and libnotify's
+//! `notify-send` on Linux (`alerts/linux.rs`); on both, a click brings ZLO
+//! to the front and lands in [`crate::workspace::alert_clicked`] with the
+//! notification's tag.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,6 +18,9 @@ use zlo_client::notification_inbox::{
     ProductNotification, ProductNotificationAction, ProductNotificationKind,
 };
 
+// Built everywhere so its helpers' tests run on macOS too; only other
+// platforms post through it.
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -127,46 +132,20 @@ pub fn format_title(computer_label: Option<&str>, base: &str) -> String {
     }
 }
 
-/// Ask macOS for permission to notify, and route clicks back to the app.
-/// Called once at startup.
+/// Ask macOS for permission to notify, and route clicks back to the app
+/// (macOS and Linux). Called once at startup.
 pub fn install(handle: rune::AppHandle<crate::state::State>) {
     #[cfg(target_os = "macos")]
     macos::install(handle);
     #[cfg(not(target_os = "macos"))]
-    let _ = handle;
+    linux::install(handle);
 }
 
 fn notify(tag: &str, title: &str, body: &str) {
     #[cfg(target_os = "macos")]
     macos::post(tag, title, body);
     #[cfg(not(target_os = "macos"))]
-    post_with_notify_send(tag, title, body);
-}
-
-/// Linux desktops show notifications through libnotify's `notify-send`
-/// (Rune's notifications are macOS and Windows only). Posting only: a
-/// click raises nothing here. No `notify-send` on the login PATH: skipped.
-#[cfg(not(target_os = "macos"))]
-fn post_with_notify_send(tag: &str, title: &str, body: &str) {
-    let Some(program) = crate::system::find_on_path("notify-send", &crate::system::search_path())
-    else {
-        tracing::debug!(tag, "no notify-send; notification skipped");
-        return;
-    };
-    let spawned = std::process::Command::new(program)
-        .args(["--app-name=ZLO", "--"])
-        .arg(title)
-        .arg(body)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    match spawned {
-        Ok(mut child) => {
-            std::thread::spawn(move || child.wait());
-        }
-        Err(e) => tracing::debug!(error = %e, tag, "notification not posted"),
-    }
+    linux::post(tag, title, body);
 }
 
 /// The thread a notification opens.
