@@ -58,7 +58,7 @@ mod ratchet_support;
 // `reborn_crate_inventory.rs` (CHECKLIST WS10).
 use ratchet_support::{
     TypeDefOccurrence, collect_type_defs, crate_dir, crate_path, is_rust_identifier,
-    strip_comments_and_strings, workspace_root,
+    production_rust_files, strip_comments_and_strings, workspace_root,
 };
 
 const TYPE_KEYWORDS: &[&str] = &["trait ", "struct ", "enum "];
@@ -96,40 +96,30 @@ fn declared_names(root: &Path, crate_name: &str) -> BTreeSet<String> {
 /// string literals removed, so a name in prose or in an error message never
 /// counts as code.
 fn stripped_production_source(root: &Path, crate_name: &str) -> String {
-    fn walk(dir: &Path, out: &mut String) {
-        let entries = std::fs::read_dir(dir)
-            .unwrap_or_else(|err| panic!("failed to read {}: {err}", dir.display()));
-        for entry in entries {
-            let entry = entry.unwrap_or_else(|err| panic!("failed to read dir entry: {err}"));
-            let path = entry.path();
-            if path.is_dir() {
-                let name = path.file_name().and_then(|n| n.to_str());
-                if matches!(name, Some("target" | "tests" | "examples" | "benches")) {
-                    continue;
-                }
-                walk(&path, out);
-                continue;
-            }
-            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path)
-                .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
-            out.push_str(&strip_comments_and_strings(&source));
-            out.push('\n');
-        }
-    }
-
     // Inventory-resolved, not `crates/<name>/src`: the family move (PROPOSAL
     // §5) makes the flat join miss every crate at once, and this scan would
     // then assert against an empty tree (CHECKLIST WS10).
     let dir = crate_dir(root, crate_name).join("src");
-    let mut out = String::new();
-    walk(&dir, &mut out);
+    let out = stripped_production_source_under(&dir);
     assert!(
         !out.trim().is_empty(),
         "{crate_name}'s production source scanned empty — the walk is broken"
     );
+    out
+}
+
+/// Every production `.rs` file under `dir` (`production_rust_files`: test
+/// code is decided by `mod` declarations, not by file or directory name — gate
+/// audit 2026-08 §9.1 residual 4), comments and literals stripped,
+/// concatenated.
+fn stripped_production_source_under(dir: &Path) -> String {
+    let mut out = String::new();
+    for path in production_rust_files(dir) {
+        let source = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
+        out.push_str(&strip_comments_and_strings(&source));
+        out.push('\n');
+    }
     out
 }
 
@@ -444,5 +434,40 @@ fn the_declaration_walk_finds_declarations_not_mentions() {
         !conversations.contains("ThreadScope"),
         "ThreadScope is only *named* by ironclaw_conversations' dependencies, never declared \
          there — if the walk reports it, the walk is matching references"
+    );
+}
+
+/// Test code is decided by declarations, not by directory or file name (gate
+/// audit 2026-08 §9.1 residual 4): a shipped `src/tests/` module directory is
+/// production source this gate must read, and a production-named file
+/// reachable only through `#[cfg(test)]` is test code it must not.
+#[test]
+fn the_production_source_walk_classifies_test_code_by_declaration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let krate = temp.path().join("ironclaw_probe");
+    let src = krate.join("src");
+    std::fs::create_dir_all(src.join("tests")).expect("src/tests");
+    std::fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"ironclaw_probe\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod probe_tests;\npub mod tests;\n#[cfg(test)]\nmod helpers;\n",
+    )
+    .expect("lib.rs");
+    std::fs::write(src.join("probe_tests.rs"), "pub fn shipped_probe() {}\n").expect("probe");
+    std::fs::write(src.join("tests/mod.rs"), "pub fn shipped_tests_dir() {}\n").expect("tests");
+    std::fs::write(src.join("helpers.rs"), "pub fn gated_helper() {}\n").expect("helpers");
+
+    let source = stripped_production_source_under(&src);
+    assert!(
+        source.contains("fn shipped_probe") && source.contains("fn shipped_tests_dir"),
+        "ungated modules ship whatever their name or directory: {source}"
+    );
+    assert!(
+        !source.contains("fn gated_helper"),
+        "`helpers.rs` is reachable only through `#[cfg(test)]`; it is test code: {source}"
     );
 }

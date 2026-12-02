@@ -3,7 +3,7 @@
 mod ratchet_support;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -541,11 +541,7 @@ fn composition_crate_installs_installed_tier_only_through_registrar() {
     // `#[cfg(test)] mod tests { .. }` stripping below covers same-file test
     // modules.
     for (crate_src, sources) in &scanned {
-        let test_only = cfg_test_only_files(crate_src);
-        for (path, contents) in sources {
-            if is_under_tests_dir(path) || test_only.contains(path) {
-                continue;
-            }
+        for (path, contents) in registrar_gate_production_sources(crate_src, sources) {
             let production = production_tokens(contents);
             if aliases_hook_trust_class(&production) {
                 panic!(
@@ -752,12 +748,62 @@ fn has_module_decl(contents: &str, declaration: &str) -> bool {
         .any(|line| line.trim_start() == declaration)
 }
 
-/// Any source under a `tests/` directory: test-only by directory, so the
-/// production-only invariant scan skips it. (A `tests.rs` FILE is skipped only
-/// when `cfg_test_only_files` finds its declaration gated.)
-fn is_under_tests_dir(path: &Path) -> bool {
-    path.components()
-        .any(|component| component.as_os_str() == "tests")
+/// The sources of `crate_src` the registrar gate scans: everything but files
+/// reachable only through test-gated `mod` declarations. Neither a `tests.rs`
+/// name nor a `src/**/tests/` directory makes a file test code (gate audit
+/// 2026-08 §9.1 residual 4): a shipped `pub mod tests;` is scanned.
+fn registrar_gate_production_sources<'a>(
+    crate_src: &Path,
+    sources: &'a [(PathBuf, String)],
+) -> Vec<&'a (PathBuf, String)> {
+    let test_only = cfg_test_only_files(crate_src);
+    sources
+        .iter()
+        .filter(|(path, _)| !test_only.contains(path))
+        .collect()
+}
+
+/// Test code is decided by declarations, not by directory (gate audit 2026-08
+/// §9.1 residual 4): a shipped `src/tests/` module directory can hold a
+/// registrar bypass and is scanned; a `tests/` directory reachable only
+/// through `#[cfg(test)]` and a production-named file gated the same way are
+/// test code.
+#[test]
+fn registrar_gate_classifies_test_code_by_declaration_not_by_directory() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let src = temp.path().join("src");
+    std::fs::create_dir_all(src.join("tests")).expect("src/tests");
+    std::fs::create_dir_all(src.join("gated/tests")).expect("src/gated/tests");
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod probe_tests;\npub mod tests;\n#[cfg(test)]\nmod helpers;\n#[cfg(test)]\nmod gated;\n",
+    )
+    .expect("lib.rs");
+    std::fs::write(src.join("gated.rs"), "mod tests;\n").expect("gated.rs");
+    for file in [
+        "probe_tests.rs",
+        "tests/mod.rs",
+        "helpers.rs",
+        "gated/tests/mod.rs",
+    ] {
+        std::fs::write(src.join(file), "fn f() { insert_binding(b); }\n").expect("source");
+    }
+    let sources = rust_sources(&src);
+    let found: BTreeSet<String> = registrar_gate_production_sources(&src, &sources)
+        .into_iter()
+        .filter(|(_, contents)| contents.contains("insert_binding("))
+        .map(|(path, _)| {
+            path.strip_prefix(&src)
+                .expect("under src")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let expected: BTreeSet<String> = ["probe_tests.rs", "tests/mod.rs"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(found, expected);
 }
 
 /// Whether normalized production tokens hold a `type Alias = HookTrustClass;`
