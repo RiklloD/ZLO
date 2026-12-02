@@ -306,6 +306,10 @@ pub fn switch_context(
     )
 }
 
+/// Between pending context and the text it is prepended to
+/// (`{context}{HANDOFF_SEP}{typed}`, what [`strip_context`] takes apart).
+pub const HANDOFF_SEP: &str = "\n\n---\n\n";
+
 /// The user's own text of a message that had pending context prepended to
 /// it (`{context}\n\n---\n\n{typed}`); `None` when it carries none.
 pub fn strip_context(text: &str) -> Option<&str> {

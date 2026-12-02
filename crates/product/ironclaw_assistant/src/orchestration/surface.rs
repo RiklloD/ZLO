@@ -22,6 +22,7 @@ use ironclaw_cli_providers::session_import::SessionImporter;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::engine::{CallContext, Engine};
 use ironclaw_orchestrator::error::OrchestratorError;
+use ironclaw_orchestrator::handoff::HANDOFF_SEP;
 use ironclaw_orchestrator::model::{
     Author, QueueItemId, TaskId, ThreadRecord, ThreadScope, TransferDelivery,
 };
@@ -146,8 +147,6 @@ const MENTION_CLI_LIMIT: usize = 100_000;
 /// The most a queued message is prepared to: the native loop's cap, so it
 /// still goes out if the thread switches to IronClaw's loop while queued.
 const QUEUED_CAP: usize = MENTION_LOOP_LIMIT;
-/// Between a handoff context and the typed message.
-const HANDOFF_SEP: &str = "\n\n---\n\n";
 /// Messages of a mentioned thread read for its digest.
 const MENTION_THREAD_TIMELINE: u64 = 40;
 

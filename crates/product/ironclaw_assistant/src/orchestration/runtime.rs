@@ -347,7 +347,15 @@ impl TurnRuntime for AgentLoopRuntime {
             .invoke_on(
                 &self.bound(&thread.scope),
                 ProductCreateThreadRequest {
-                    client_action_id: Some(format!("adopt:{}", thread.thread_id)),
+                    // Fixed length: a thread id may already be at the
+                    // action id's byte limit, so it is hashed, not prefixed.
+                    client_action_id: Some(format!(
+                        "adopt:{}",
+                        uuid::Uuid::new_v5(
+                            &uuid::Uuid::NAMESPACE_OID,
+                            thread.thread_id.as_str().as_bytes()
+                        )
+                    )),
                     requested_thread_id: Some(thread.thread_id.as_str().to_string()),
                     project_id: thread
                         .scope

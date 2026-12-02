@@ -720,6 +720,20 @@ impl Engine {
             .map(|g| g.objective);
         let memory = memory.filter(|_| !maintenance);
         let asked = text.clone();
+        // A route switch left context for the next message (the previous
+        // runtime's conversation): a turn the engine starts itself (a queue
+        // drain, a delegated brief) is that message as much as a typed one,
+        // which the product surface handles before it gets here. Taken only
+        // now, once nothing above can refuse the start; a compaction turn
+        // leaves it for the next real one.
+        let text = if maintenance {
+            text
+        } else {
+            match self.take_next_message_context(thread_id).await? {
+                Some(context) => format!("{context}{}{text}", crate::handoff::HANDOFF_SEP),
+                None => text,
+            }
+        };
         let effort = self.store.thread_effort(thread_id).await?;
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.

@@ -1308,6 +1308,7 @@ async fn a_plain_new_thread_starts_on_the_default_profiles_route() {
 #[derive(Default)]
 struct KnowsCreatedThreads {
     created: std::sync::Mutex<Vec<String>>,
+    action_ids: std::sync::Mutex<Vec<String>>,
 }
 
 #[async_trait]
@@ -1324,6 +1325,9 @@ impl ProductSurface for KnowsCreatedThreads {
             return Err(ProductSurfaceError::not_found());
         };
         self.created.lock().unwrap().push(id.to_string());
+        if let Some(action) = request.input["client_action_id"].as_str() {
+            self.action_ids.lock().unwrap().push(action.to_string());
+        }
         Ok(ProductSurfaceInvokeResponse {
             output: json!({"thread": session_thread(id)}),
         })
@@ -1414,6 +1418,10 @@ async fn a_used_cli_thread_switches_onto_the_loop() {
     assert_eq!(out["ok"], true, "{out}");
     assert_eq!(out["moved"], "switched", "{out}");
     assert_eq!(*inner.created.lock().unwrap(), ["cli-born-thread"]);
+    // Hashed, so an id already at the limit still makes a valid action id.
+    let actions = inner.action_ids.lock().unwrap().clone();
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].starts_with("adopt:") && actions[0].len() == "adopt:".len() + 36);
     let moved = engine.store().thread(&thread).await.unwrap().unwrap();
     assert_eq!(moved.runtime_id.as_str(), "ironclaw");
 }

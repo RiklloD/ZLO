@@ -2164,13 +2164,25 @@ async fn route_switch_onto_the_loop_adopts_a_cli_born_thread() {
     assert_eq!(*h.rt.adopted.lock().unwrap(), vec![c.clone()]);
     let thread = store.thread(&c).await.unwrap().unwrap();
     assert_eq!(thread.runtime_id.as_str(), "fake");
-    let context = h
-        .engine
-        .take_next_message_context(&c)
+    // A queued message is the loop's first turn: it carries the CLI's
+    // conversation in front, as a typed one does, and only once.
+    h.engine
+        .queue_add(&c, "now in German", Author::User)
         .await
-        .unwrap()
         .unwrap();
-    assert!(context.contains("write the proposal") && context.contains("done"));
+    h.engine.tick().await;
+    let started = h.rt.starts_on(&c);
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(started[0].starts_with("Context handoff (provider switch)"));
+    assert!(started[0].contains("write the proposal") && started[0].contains("done"));
+    assert!(started[0].ends_with("\n\n---\n\nnow in German"));
+    assert!(
+        h.engine
+            .take_next_message_context(&c)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Unused: rebound onto the loop, adopted the same way.
     let d = tid("d");
@@ -2189,6 +2201,54 @@ async fn route_switch_onto_the_loop_adopts_a_cli_born_thread() {
     h.engine.set_route(&thread, &to_loop).await.unwrap();
     assert_eq!(h.rt.adopted.lock().unwrap().len(), 2);
     assert!(cli.adopted.lock().unwrap().is_empty());
+}
+
+/// A fresh CLI-born thread bound to a profile on IronClaw's loop is adopted
+/// there under its own id; no second, empty loop thread is made beside it.
+#[tokio::test]
+async fn profile_bind_onto_the_loop_adopts_without_a_second_thread() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    // The loop (`fake`) lists a provider of its own, as IronClaw's does.
+    let h = harness_with(FakeRuntime {
+        name: Some("fake"),
+        ..FakeRuntime::default()
+    })
+    .await;
+    let cli = Arc::new(FakeRuntime {
+        name: Some("cli"),
+        ..FakeRuntime::default()
+    });
+    h.engine.register_runtime(cli.clone());
+    let store = h.engine.store();
+    let api = parse_profile_slug("api").unwrap();
+    let settings = ProfileSettings {
+        display_name: "API".into(),
+        default_provider: Some("fake".into()),
+        default_model: Some("m1".into()),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&ProfileOwner::from(&scope()), &api, &settings)
+        .await
+        .unwrap();
+    let t = tid("born-on-cli");
+    h.engine
+        .ensure_thread(&t, &scope(), Some(&RuntimeId::new("cli").unwrap()))
+        .await
+        .unwrap();
+    h.rt.strangers.lock().unwrap().push(t.clone());
+    store.set_thread_profile(&t, &api).await.unwrap();
+    let profile = store.thread_profile(&t).await.unwrap().unwrap();
+
+    assert!(h.engine.bind_profile_runtime(&t, &profile).await.unwrap());
+    assert_eq!(*h.rt.adopted.lock().unwrap(), vec![t.clone()]);
+    assert_eq!(*h.rt.created.lock().unwrap(), 0, "no empty loop thread");
+    let bound = store.thread(&t).await.unwrap().unwrap();
+    assert_eq!(bound.runtime_id.as_str(), "fake");
+    assert_eq!(bound.model.as_deref(), Some("m1"));
+    assert_eq!(bound.native_session_id, None);
 }
 
 #[tokio::test]
