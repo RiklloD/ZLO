@@ -175,7 +175,8 @@ Embeddings API over the deployment's configured embedding model.
   host CORS allowlist, per-caller 60/min rate limit (the gateway keys buckets
   per route, so `/v1/embeddings` and `/api/v1/embeddings` each have their own
   60/min, separate from the chat routes'); a provider 429 maps to a plain
-  retryable 429 with no `retry-after`, like the chat routes; body capped at 2 MiB by
+  retryable 429 with no `retry-after`, like the chat routes, and the caller's
+  exhausted usage budget (the provider is never called) to a non-retryable 429; body capped at 2 MiB by
   the descriptor AND re-checked in the handler from the same
   `MAX_EMBEDDINGS_BODY_BYTES` constant.
 - Order: authenticate (`401`) → wired (`501`) → parse, validate and bound the

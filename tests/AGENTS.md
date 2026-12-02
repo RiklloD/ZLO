@@ -92,7 +92,7 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Extension lifecycle | 14 | 6 | ✓ | ✓ |
 | Channels (Slack/Telegram/webhook) | 5 | 3 | ✓ | ✓ |
 | Triggers / automations / routines | 10 | 2 | ✓ | ✓ |
-| Memory & workspace | 12 | 2 | — | ✓ |
+| Memory & workspace | 13 | 2 | — | ✓ |
 | Skills | 1 | 1 | — | ✓ |
 | Multi-user / scope isolation | 5 | 4 | 9 | ✓ |
 | Tools & tool dispatch | — | 11 | ✓ | ✓ |
@@ -103,7 +103,7 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Providers (Google/Slack/GitHub contracts) | — | — | ✓ | ✓ |
 | Coverage/meta gates | — | 2 | ✓ | ✓ |
 
-Totals: **65** group scenarios · **70** flat integration files (63 in
+Totals: **66** group scenarios · **70** flat integration files (63 in
 `tests/integration/`, 7 in `tests/integration/auth/` including the shared
 `auth/common.rs`; built as 4 suite
 binaries plus 5 standalone targets) · **39** top-level Rust bins ·
@@ -113,7 +113,7 @@ Python scenarios, so its exhaustive totals are intentionally broader.
 
 ---
 
-## 3. Group scenarios — `tests/integration/group_*/` (65)
+## 3. Group scenarios — `tests/integration/group_*/` (66)
 
 Multi-thread journeys over ONE shared runtime and ONE shared set of stores. These are
 the canonical "a user does X in one conversation and sees the effect in another" tests.
@@ -163,7 +163,7 @@ the canonical "a user does X in one conversation and sees the effect in another"
 | Have a stored-but-expired credential rejected, reconnect, and have the tool retry **with the new credential** | `scenario_expired_credential_resume.rs` |
 | Not resolve another person's approval prompt — each user answers their own | `scenario_multi_actor_gate_isolation.rs` |
 
-### 3.4 Memory — `group_memory/` (12)
+### 3.4 Memory — `group_memory/` (13)
 
 | The user can… | Evidence |
 |---|---|
@@ -179,6 +179,7 @@ the canonical "a user does X in one conversation and sees the effect in another"
 | Have their standing memory document tidied for them every so often — redundant entries merged, superseded facts resolved — by a background pass that runs with nobody present, as them and only them (#7276) | `scenario_memory_curation_rewrites_standing_document.rs` |
 | Not pay for that tidying on every single turn: below the configured interval no pass is submitted at all (#7276) | `scenario_memory_curation_below_threshold_never_fires.rs` |
 | On a deployment with an embedding provider configured, search memory by MEANING — a query sharing no word with the saved sentence still finds it, and a word-and-meaning match is reported as hybrid — while a deployment without one keeps exactly today's full-text results (a new scenario because the embedder is a group construction input every other memory scenario must not have) | `scenario_semantic_memory_search_libsql.rs` |
+| Keep using memory when their usage budget runs out: embedding calls are charged to their budget (a repeated query within the reuse window is not charged twice), and once nothing fits a write is still saved in full and found by keyword while searches run full text only — both reported as successes with a model-visible "usage budget exhausted" note, and nothing more is sent to the provider (a new scenario because the budgeted embedder is a group construction input) | `scenario_embedding_budget_degrades_memory_libsql.rs` |
 
 ### 3.5 Multi-user — `group_multiuser/` (5)
 
@@ -369,7 +370,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | The test harness's runtime wiring stays field-identical to production's | `wiring_parity.rs` |
 | An operator edits the default model in `config.toml` and the next turn uses it without a restart; an invalid file or a selection that does not resolve is rejected and the old model keeps serving; edits to listener/origin/identity settings — including one made while the server was booting — are reported restart-required and never applied; a Settings → Inference model change for the same provider keeps the hand-set `base_url`, and a Settings save the live swap refuses answers `409` and leaves `config.toml` and the serving model unchanged (drives `build_reborn_runtime` with a boot config, because the turn harness wires neither a boot config nor the live LLM reload handle) | `config_reload.rs` |
 | WebUI v2 routes work over the real services facade | `webui_v2_product_api.rs`, `webui_v2_router_smoke.rs` |
-| An OpenAI-compatible client gets embeddings from `/v1/embeddings` (and `/api/v1/embeddings`) in the OpenAI shape — float or base64 — only with a valid bearer, with a wrong model, token-id input, oversized batch/input or body refused before the provider is called, and the same per-route, per-caller 60/min rate limit as chat completions (each embeddings path its own bucket); and native memory recall works through the production `[embeddings]` chain (real provider + network egress + bound operator key store, against a loopback OpenAI-format stub), with the stored key in `authorization` and degradation to full text when the provider starts failing; and a document stored text-only while the provider was down becomes searchable by meaning after the re-embed backfill (production chain, a provider 500 retried, a second run calling nothing), while a runtime built the way a one-shot CLI command builds it (`zlo memory reembed --dry-run`) starts no background re-embed worker — no provider call, vector, or cursor after the dry run and a wait — and the same runtime opted in as `serve` is backfills on its own; a new bin because no existing suite mounts the OpenAI-compatible routes behind the real WebUI middleware | `openai_compat_embeddings.rs` |
+| An OpenAI-compatible client gets embeddings from `/v1/embeddings` (and `/api/v1/embeddings`) in the OpenAI shape — float or base64 — only with a valid bearer, with a wrong model, token-id input, oversized batch/input or body refused before the provider is called, and the same per-route, per-caller 60/min rate limit as chat completions (each embeddings path its own bucket); and native memory recall works through the production `[embeddings]` chain (real provider + network egress + bound operator key store, against a loopback OpenAI-format stub), with the stored key in `authorization` and degradation to full text when the provider starts failing; and a document stored text-only while the provider was down becomes searchable by meaning after the re-embed backfill (production chain, a provider 500 retried, a second run calling nothing), while a runtime built the way a one-shot CLI command builds it (`zlo memory reembed --dry-run`) starts no background re-embed worker — no provider call, vector, or cursor after the dry run and a wait — and the same runtime opted in as `serve` is backfills on its own; and a runtime's own `/v1/embeddings` route charges each call to the caller's user and project budget and answers `429` without calling the provider once the next call cannot fit; a new bin because no existing suite mounts the OpenAI-compatible routes behind the real WebUI middleware | `openai_compat_embeddings.rs` |
 | Enroll/refresh/remove a browser for web push over the real routes — advertised VAPID key, endpoint redacted to its push-service host, undeclared push hosts rejected, and the `web-app` catalog row selectable through the same notification-channels wire as every vendor channel | `webui_v2_product_api.rs::browser_channel_notification_setup_round_trip_through_production_facade` |
 | Identity resolution runs on the coverage lane | `identity_resolution_smoke.rs` |
 | Pair another device with a one-time code (any case, dashes optional; every bad code gets the same `invalid_code`), use its device token as the operator, revoke it and see it rejected even after a restart; pair in one click only as a tailnet owner and only through the identity listener — a new bin because no existing suite composes the WebUI routes over the identity crate's records | `environment_access.rs` |
