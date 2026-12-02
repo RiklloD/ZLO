@@ -59,6 +59,19 @@ pub fn type_at(s: &State, size: f32, line: f32, weight: f32) -> TextStyle {
     TextStyle::new(ui(s, size), weight).lh(ui(s, line))
 }
 
+/// Reading text (a reply's prose) at `size` on a `line` line. Night themes
+/// open it up: light text on a dark ground looks bolder and tighter than it
+/// is (irradiation), so it gets a little more leading and letter spacing,
+/// which keeps long reads from blurring together late at night.
+pub fn reading_type(s: &State, size: f32, line: f32) -> TextStyle {
+    let mut style = type_at(s, size, line, 400.);
+    if s.palette.night {
+        style = style.lh(ui(s, line + 2.5));
+        style.tracking += ui(s, size) * 0.012;
+    }
+    style
+}
+
 /// An entering row's motion: it rises `y` points while it fades in.
 pub fn rise(y: f32) -> Transition {
     let mut t = Transition::offset(0., y);
