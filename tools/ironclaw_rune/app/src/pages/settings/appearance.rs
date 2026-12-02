@@ -607,6 +607,18 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             },
         )
     });
+    let paper_select = select(
+        s,
+        k,
+        layer,
+        "paper-texture",
+        &prefs.paper,
+        opts(&[("auto", "Auto"), ("on", "On"), ("off", "Off")]),
+        |s, v, _| {
+            let v = v.to_string();
+            s.update_prefs(|p| p.paper = v);
+        },
+    );
     // Rune sets a window's transparency when it opens it, so turning this
     // on shows from the next launch (`design::styles`); off applies at once.
     let translucent_on = prefs.translucent;
@@ -655,12 +667,20 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 select,
             )
         }))
-        .chain([setting_row(
-            p,
-            "Translucent window",
-            Some(translucent_detail(prefs)),
-            translucent,
-        )]),
+        .chain([
+            setting_row(
+                p,
+                "Paper texture",
+                Some("A matte grain over the window, like paper. Auto shows it with Lamplight."),
+                paper_select,
+            ),
+            setting_row(
+                p,
+                "Translucent window",
+                Some(translucent_detail(prefs)),
+                translucent,
+            ),
+        ]),
     );
 
     let motion_select = select(

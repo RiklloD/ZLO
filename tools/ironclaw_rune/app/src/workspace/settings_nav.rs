@@ -80,6 +80,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Wallpaper opacity",
                     "Wallpaper size",
                     "Next picture",
+                    "Paper texture",
                     "Translucent window",
                     "Reduce motion",
                     "Interface size",

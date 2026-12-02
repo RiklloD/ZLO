@@ -79,14 +79,17 @@ seeds! {
     // Red Horizon: #0C0B0C #7A2621 #D7585E #EEB0BD #C2C6CD; silver text,
     // the red kept for the accent alone.
     "red-horizon" "Red Horizon" 0x0c0b0c 0x0c0b0c 0x1e1a1a 0x141112 0xc2c6cd 0x92959a 0x626467 0xd7585e 0xff7f63 0xf2c36d 0x8fd1a1;
-    // Lamplight: a late-night theme for a dark room. Every colour leans
-    // warm (blue is the lowest channel in each), the way amber light keeps
-    // the eye dark-adapted. The panel is a warm near-black rather than #000
-    // so bright strokes do not halo, and the text is dimmed parchment at
-    // about 11:1 instead of 19:1 white, enough to read, not to glare. The
-    // parchment stays low in chroma: rune-kit tints code blocks and other
-    // layers with the text's hue, and more would turn them orange.
-    "lamplight" "Lamplight" 0x110e0b 0x110e0b 0x261f18 0x1a1511 0xd4c8b4 0xa08c70 0x76664f 0xd99c55 0xe58a70 0xd8b25c 0xa9b67c;
+    // Lamplight: a late-night theme for a dark room, after e-ink and
+    // HyperOS's paper reading mode. Every colour leans warm (blue is the
+    // lowest channel in each), as amber light keeps the eye dark-adapted.
+    // The panel is a soft warm charcoal, not black: light text on black
+    // haloes, worst for astigmatic eyes, and a lit room's worth of black
+    // makes the pupil swing between panel and text. The text is dimmed
+    // parchment at about 9.5:1 (WCAG AAA is 7:1; ZLO's own is about 19:1)
+    // and the accent and status colours are low in chroma. Its syntax
+    // colours are warm too, and it lays the paper grain over the window
+    // unless Appearance turns that off (`ThemeSeed::night`).
+    "lamplight" "Lamplight" 0x191512 0x191512 0x2c2620 0x211c18 0xc9baa0 0x9a8b76 0x76695a 0xc99b66 0xd98f7a 0xcdae6e 0xa6b083;
     // Light.
     "zeron-light" "Zeron Light" 0xffffff 0xf3f3f5 0xededf0 0xffffff 0x303035 0x62626a 0x797981 0x5b43e8 0xdc2626 0xa16207 0x15803d;
     "catppuccin-latte" "Catppuccin Latte" 0xeff1f5 0xe6e9ef 0xdce0e8 0xf7f8fa 0x4c4f69 0x5c5f77 0x6c6f85 0x8839ef 0xd20f39 0xdf8e1d 0x40a02b;
@@ -108,6 +111,12 @@ seeds! {
 }
 
 impl ThemeSeed {
+    /// A theme made for a dark room: warm syntax colours and the paper
+    /// grain by default (Appearance → Paper texture → Auto).
+    pub fn night(&self) -> bool {
+        self.id == "lamplight"
+    }
+
     pub fn is_light(&self) -> bool {
         // Relative luminance of the background, coarse but enough to sort.
         let (r, g, b) = (self.bg >> 16 & 0xff, self.bg >> 8 & 0xff, self.bg & 0xff);
@@ -222,9 +231,12 @@ mod tests {
     fn lamplight_is_warm_and_soft() {
         let t = find_for("lamplight", false);
         assert_eq!(t.id, "lamplight");
-        // Readable but well short of white on black.
+        assert!(t.night());
+        // Comfortably readable, well short of white on black.
         let body = contrast(t.bg, t.text);
-        assert!((9. ..=13.).contains(&body), "body text at {body:.1}:1");
+        assert!((8. ..=10.5).contains(&body), "body text at {body:.1}:1");
+        // Not black: the panel sits a step above it.
+        assert!(contrast(t.bg, 0x000000) >= 1.15, "panel too close to black");
         for c in [
             t.bg, t.shell, t.raised, t.card, t.text, t.muted, t.faint, t.accent, t.danger,
             t.warning, t.success,
@@ -233,6 +245,7 @@ mod tests {
             assert!(b < r && b < g, "{c:06x} leans blue");
         }
         for (surface, name) in [(t.bg, "panel"), (t.card, "card")] {
+            assert!(contrast(surface, t.text) >= 7., "text on {name}");
             assert!(contrast(surface, t.muted) >= 4.5, "muted on {name}");
             assert!(contrast(surface, t.faint) >= 3., "faint on {name}");
             for status in [t.accent, t.danger, t.warning, t.success] {
@@ -241,6 +254,17 @@ mod tests {
         }
         let p = super::super::Palette::from_seed(t);
         assert!(super::super::contrast(p.accent, p.on_accent()) >= 4.5);
+        // Warm syntax: no token colour leans blue either.
+        let syntax = super::super::syntax_colors(&p).expect("night themes colour syntax");
+        for (kind, c) in syntax {
+            assert!(c.b <= c.r && c.b <= c.g, "{kind:?} leans blue");
+            assert!(
+                super::super::contrast(p.surface_card, c) >= 4.5,
+                "{kind:?} on card"
+            );
+        }
+        let plain = super::super::Palette::from_seed(find("ironclaw"));
+        assert!(super::super::syntax_colors(&plain).is_none());
     }
 
     #[test]

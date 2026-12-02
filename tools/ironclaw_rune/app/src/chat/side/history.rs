@@ -407,6 +407,7 @@ fn commit_view(s: &State, k: &Kit, detail: &Detail) -> El {
         (_, Some(e)) => ui::error_line(s, e.clone()),
         (Some(_), None) => DiffView::new(detail_diff, detail_diff_mut)
             .key("history-diff")
+            .syntax_theme(crate::design::syntax_theme(&s.palette, k))
             .build(s, k),
         (None, None) => ui::loading(k),
     };

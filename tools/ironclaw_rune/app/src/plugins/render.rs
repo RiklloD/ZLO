@@ -208,7 +208,11 @@ fn draw(cx: &Ctx, node: &Node, path: &str, in_row: bool) -> El {
         Node::List { items } => list(cx, path, items),
         Node::Markdown { source } => el().key(path.to_string()).w_full().child(
             Markdown::new(source.clone())
-                .style(MarkdownStyle::from_kit(cx.k).body_font(cx.density.body_with_leading()))
+                .style(
+                    MarkdownStyle::from_kit(cx.k)
+                        .syntax_theme(crate::design::syntax_theme(&cx.s.palette, cx.k))
+                        .body_font(cx.density.body_with_leading()),
+                )
                 .selectable(true)
                 .build(cx.k),
         ),

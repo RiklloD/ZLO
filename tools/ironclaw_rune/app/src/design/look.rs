@@ -23,6 +23,8 @@
 //!   as the LAST child of that area's container (it is pinned to the
 //!   container's edges, inert, and lies over the content at the chosen
 //!   opacity). Only the area `prefs.wallpaper_area` names gets one.
+//! - `paper_layer(s) -> Option<El>`: the paper texture, the window's last
+//!   child (over the wallpaper), when Appearance → Paper texture shows it.
 //! - `reshuffle(s)` when a new chat opens (a wallpaper folder moves on).
 //! - `saving(s) -> bool`: pollers skip their tick while the saver is engaged.
 //!
@@ -44,6 +46,7 @@ pub struct LookState {
     pub wallpaper: WallpaperState,
     pub battery: BatterySaver,
     pub logos: Logos,
+    pub paper: super::paper::PaperState,
     /// A headless fixture's preview in place of the workspace (`gallery`).
     pub preview: Option<super::gallery::Preview>,
 }
@@ -117,6 +120,11 @@ pub fn reshuffle(s: &mut State) {
 /// module docs for where it goes.
 pub fn wallpaper_layer(s: &State, area: &str) -> Option<El> {
     wallpaper::layer(s, area)
+}
+
+/// The paper texture over the window, when it shows (`design::paper`).
+pub fn paper_layer(s: &State) -> Option<El> {
+    super::paper::layer(s)
 }
 
 /// Paint the wallpaper at `size` points now (headless fixtures drop async

@@ -1060,6 +1060,7 @@ fn diff_view(s: &State, k: &Kit) -> El {
     let k3 = k.clone();
     DiffView::new(diff_of, diff_of_mut)
         .key("changes-diff")
+        .syntax_theme(crate::design::syntax_theme(&s.palette, k))
         .on_comment(|s: &mut State, range, _| start_draft(s, range))
         .annotation(move |s: &State, a: &Annotation| notes::annotation(s, &k2, a))
         .header_actions(move |s: &State, file| {
