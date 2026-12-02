@@ -142,8 +142,9 @@ http = "1"
 http-body-util = "0.1"
 jsonschema = { version = "0.61", default-features = false }
 libc = "0.2"
-# libSQL driver. Members add `remote` + `tls` when they open Turso/remote
-# databases (`Builder::new_remote`). `replication` (embedded replicas,
+# libSQL driver. Only the two crates that open Turso/remote databases
+# (`Builder::new_remote`) add `remote` + `tls`: `ironclaw_libsql_runtime` and
+# `ironclaw_event_store`. Everyone else takes plain `{ workspace = true }`. `replication` (embedded replicas,
 # `Builder::new_remote_replica`) is deliberately NOT enabled: nothing in the
 # workspace uses it, and it alone pulls tonic 0.11 → axum 0.6 / tower-http 0.4.
 # The remaining legacy transport (hyper 0.14 / http 0.2 / h2 0.3 /
@@ -318,7 +319,7 @@ hex = { workspace = true }
 url = { workspace = true }
 toml = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 # `test-support` exposes the witness-gated protocol-auth test seam and the
 # messaging conformance helpers used by the integration fixtures. Declared
 # explicitly because cfg(test) and sibling feature unification do not

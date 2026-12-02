@@ -38,7 +38,7 @@ ironclaw_threads = { path = "../../crates/domains/ironclaw_threads", version = "
 ironclaw_loop_contracts = { path = "../../crates/contracts/ironclaw_loop_contracts" }
 ironclaw_turns = { path = "../../crates/kernel/ironclaw_turns", version = "0.1.0" }
 ironclaw_processes = { path = "../../crates/kernel/ironclaw_processes", version = "0.1.0" }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 libc = { workspace = true }
 rust_decimal = { workspace = true, features = ["serde", "serde-with-str"] }
 rust_decimal_macros = { workspace = true }

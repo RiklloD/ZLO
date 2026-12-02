@@ -62,7 +62,7 @@ tokio-postgres = { workspace = true }
 testcontainers-modules = { workspace = true, features = ["postgres"] }
 # The Memory-page archive test runs on the libSQL filesystem backend as well
 # as the in-memory one (version-checked delete is backend behavior).
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 # `rt-multi-thread` is required by the race-safety test's
 # `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]` —
 # without it, the macro silently falls back to current-thread and

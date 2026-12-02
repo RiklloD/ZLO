@@ -134,7 +134,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 # embedded; Postgres leg needs a DB URL.
 deadpool-postgres = { workspace = true }
 tokio-postgres = { workspace = true }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 # Captures per-test tracing output so the command-palette parse/rejection
 # debug! logging (item 5 of the PR-2 review fix wave) can be asserted on
 # through the caller, not just trusted by inspection.

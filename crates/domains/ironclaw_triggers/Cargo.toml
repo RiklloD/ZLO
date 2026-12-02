@@ -27,7 +27,7 @@ ironclaw_libsql_runtime = { path = "../../substrates/ironclaw_libsql_runtime" }
 # into a `TrustedTriggerSubmitRequest`. `ironclaw_safety` is a same-layer,
 # I/O-free `substrates` leaf, so this is a peer edge, not a reach upward.
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 tokio-postgres = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

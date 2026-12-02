@@ -80,7 +80,7 @@ uuid = { workspace = true, features = ["v4"] }
 # (`location::bind_isolated_base_dir_for_tests`) so they never read or write
 # the developer's real `~/.ironclaw/trace_contributions`.
 ironclaw_trace_commons = { path = "../../domains/ironclaw_trace_commons", features = ["test-support"] }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 axum = { workspace = true, features = ["json"] }
 hex = { workspace = true }
 # Test-only since WS3: the skill-install bundle limits these tests exercise are

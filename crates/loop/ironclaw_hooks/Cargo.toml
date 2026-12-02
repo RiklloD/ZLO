@@ -41,7 +41,7 @@ async-trait = { workspace = true }
 blake3 = { workspace = true }
 chrono = { workspace = true, default-features = true, features = ["serde"] }
 deadpool-postgres = { workspace = true }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 tokio-postgres = { workspace = true, features = ["with-chrono-0_4"] }
 futures = { workspace = true }
 ironclaw_event_log = { path = "../../events/ironclaw_event_log" }

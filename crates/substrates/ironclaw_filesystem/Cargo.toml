@@ -31,7 +31,7 @@ ironclaw_host_api = { path = "../../contracts/ironclaw_host_api", version = "0.1
 ironclaw_libsql_runtime = { path = "../ironclaw_libsql_runtime", version = "0.1.0" }
 ironclaw_observability = { path = "../ironclaw_observability" }
 ironclaw_safety = { path = "../ironclaw_safety", version = "0.2.2" }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

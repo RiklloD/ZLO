@@ -20,7 +20,7 @@ ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contract
 # `ironclaw_triggers` (ADR 0003): orchestration rows are relational
 # (parent/child trees, ordered queues, conditional status transitions).
 ironclaw_libsql_runtime = { path = "../../substrates/ironclaw_libsql_runtime" }
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 # Webhook schedules: optional HMAC-SHA256 request signatures.

@@ -104,7 +104,7 @@ ironclaw_loop_contracts = { path = "../../contracts/ironclaw_loop_contracts", ve
 ironclaw_turns = { path = "../../kernel/ironclaw_turns" }
 # WebUI v2 route surface + static SPA bundle merged up into
 # `ironclaw_webui`; no longer a composition dependency.
-libsql = { workspace = true, features = ["remote", "tls"] }
+libsql = { workspace = true }
 axum = { workspace = true }
 tower = { workspace = true }
 rand = { workspace = true }
