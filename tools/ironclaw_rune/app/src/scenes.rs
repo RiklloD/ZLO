@@ -166,6 +166,11 @@ pub const SCENES: &[Scene] = &[
         crate::chat::fixtures::chat(s);
         light_theme(s);
     }),
+    ("chat-lamplight", |s| {
+        crate::chat::fixtures::chat(s);
+        s.prefs.theme = "lamplight".into();
+        s.set_palette(crate::design::resolve(&s.prefs, true));
+    }),
     ("draft-files", ws::fixture_draft_files),
     ("draft-mention", ws::fixture_draft_mention),
     ("draft-mention-profile", ws::fixture_draft_mention_profile),
