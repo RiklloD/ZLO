@@ -600,6 +600,95 @@ impl OrderedPage {
 /// extra key.
 pub(crate) const MAX_ORDERED_INDEX_KEYS: usize = 8;
 
+/// Process-local memo of ordered-index spec resolution, keyed by the queried
+/// path and index name.
+///
+/// `query_ordered` resolves a spec by walking `/shared` and every ancestor of
+/// the queried path in the catalog. The declaration cache alone cannot answer
+/// that walk (a cached ancestor says nothing about an uncached `/shared` or a
+/// more specific declaration), so this memo records the catalog's *resolved*
+/// answer instead. Catalog rows are immutable and never deleted, so a resolved
+/// answer only changes when a new declaration lands; backends call
+/// [`Self::invalidate`] on every local declaration. It is a cache: a miss
+/// re-reads the catalog, and it is bounded by [`Self::MAX_ENTRIES`].
+#[derive(Debug)]
+pub(crate) struct OrderedSpecResolutionCache {
+    entries: std::sync::Mutex<std::collections::HashMap<(String, IndexName), IndexSpec>>,
+}
+
+impl OrderedSpecResolutionCache {
+    pub(crate) const MAX_ENTRIES: usize = 1024;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn lock(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<(String, IndexName), IndexSpec>> {
+        // A poisoned memo is still a valid memo: entries are inserted whole.
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn get(&self, path: &str, name: &IndexName) -> Option<IndexSpec> {
+        self.lock().get(&(path.to_string(), name.clone())).cloned()
+    }
+
+    pub(crate) fn insert(&self, path: &str, spec: &IndexSpec) {
+        let mut entries = self.lock();
+        if entries.len() >= Self::MAX_ENTRIES {
+            entries.clear();
+        }
+        entries.insert((path.to_string(), spec.name.clone()), spec.clone());
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.lock().clear();
+    }
+}
+
+/// Re-emit batch-fetched entries in ranked order. Paths absent from `fetched`
+/// (deleted between ranking and fetch, or directories) are skipped; a path
+/// ranked more than once is emitted once per occurrence, matching the old
+/// per-path reads.
+pub(crate) fn order_ranked_entries(
+    ranked: &[(
+        ironclaw_host_api::path::VirtualPath,
+        crate::RecordVersion,
+        f32,
+    )],
+    mut fetched: std::collections::HashMap<String, crate::VersionedEntry>,
+) -> Vec<crate::VersionedEntry> {
+    let mut remaining: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (path, _, _) in ranked {
+        *remaining.entry(path.as_str()).or_insert(0) += 1;
+    }
+    let mut out = Vec::with_capacity(ranked.len());
+    for (path, _, _) in ranked {
+        let key = path.as_str();
+        let Some(count) = remaining.get_mut(key) else {
+            continue;
+        };
+        *count = count.saturating_sub(1);
+        let entry = if *count == 0 {
+            fetched.remove(key)
+        } else {
+            fetched.get(key).cloned()
+        };
+        if let Some(entry) = entry {
+            out.push(entry);
+        }
+    }
+    out
+}
+
+/// Maximum paths bound into one batched ranked-materialization read.
+pub(crate) const MATERIALIZE_BATCH_SIZE: usize = 256;
+
 /// All ancestor prefixes of `path`, **most specific first**, ending at `/`.
 ///
 /// Index-spec resolution walks this chain so a caller may declare an index on

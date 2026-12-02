@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::LazyLock};
+use std::{borrow::Cow, ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
@@ -189,7 +189,7 @@ fn redact_plain_text(value: &str) -> ModelInputRedaction {
         .len()
         .saturating_add(host_path_ranges.len())
         .saturating_add(detector_ranges.len());
-    let text = apply_redactions(&path_redacted, &detector_ranges, REDACTED_SECRET);
+    let text = apply_redactions(&path_redacted, &detector_ranges, REDACTED_SECRET).into_owned();
     ModelInputRedaction {
         text,
         redaction_count,
@@ -197,7 +197,9 @@ fn redact_plain_text(value: &str) -> ModelInputRedaction {
 }
 
 fn character_dump_contains_labeled_secret(value: &str, patterns: &[Regex]) -> bool {
-    let mut decoded = String::with_capacity(value.len());
+    // Allocated lazily: ordinary text never contains an offset-prefixed dump
+    // line, so the common path performs no heap allocation here.
+    let mut decoded: Option<String> = None;
     let mut dump_lines = 0usize;
     let mut decoded_tokens = 0usize;
 
@@ -210,6 +212,7 @@ fn character_dump_contains_labeled_secret(value: &str, patterns: &[Regex]) -> bo
             continue;
         }
         dump_lines = dump_lines.saturating_add(1);
+        let decoded = decoded.get_or_insert_with(|| String::with_capacity(value.len()));
         for token in tokens {
             let Some(character) = decode_character_dump_token(token) else {
                 continue;
@@ -219,6 +222,9 @@ fn character_dump_contains_labeled_secret(value: &str, patterns: &[Regex]) -> bo
         }
     }
 
+    let Some(decoded) = decoded else {
+        return false;
+    };
     dump_lines > 0 && decoded_tokens >= 8 && !labeled_secret_ranges(&decoded, patterns).is_empty()
 }
 
@@ -252,7 +258,11 @@ fn decode_character_dump_token(token: &str) -> Option<char> {
 // fields. Scan those fields after decoding so escaped labels such as
 // `\"password\": \"value\"` cannot bypass the ordinary label-aware pass.
 fn redact_model_input_text_at_depth(value: &str, encoded_depth: usize) -> ModelInputRedaction {
-    if encoded_depth >= MAX_JSON_REDACTION_DEPTH
+    // Only JSON containers and strings can carry nested text worth decoding;
+    // skip the parse attempt entirely for ordinary prose.
+    let may_be_json_text = may_be_json_text(value);
+    if may_be_json_text
+        && encoded_depth >= MAX_JSON_REDACTION_DEPTH
         && let Ok(json) = serde_json::from_str::<serde_json::Value>(value)
     {
         let requires_fail_closed_redaction = match json {
@@ -271,7 +281,8 @@ fn redact_model_input_text_at_depth(value: &str, encoded_depth: usize) -> ModelI
     }
     let mut json_redaction_count = 0usize;
     let mut json_redacted = None;
-    if encoded_depth < MAX_JSON_REDACTION_DEPTH
+    if may_be_json_text
+        && encoded_depth < MAX_JSON_REDACTION_DEPTH
         && let Ok(mut json) = serde_json::from_str::<serde_json::Value>(value)
     {
         json_redaction_count =
@@ -294,6 +305,13 @@ fn redact_model_input_text_at_depth(value: &str, encoded_depth: usize) -> ModelI
         text: plain.text,
         redaction_count: json_redaction_count.saturating_add(plain.redaction_count),
     }
+}
+
+fn may_be_json_text(value: &str) -> bool {
+    matches!(
+        value.trim_start().as_bytes().first(),
+        Some(b'{' | b'[' | b'"')
+    )
 }
 
 fn redact_json_string_values(value: &mut serde_json::Value, encoded_depth: usize) -> usize {
@@ -473,6 +491,10 @@ fn host_path_ranges(value: &str) -> Vec<Range<usize>> {
         "/var/",
         "/etc/",
     ];
+    // Every prefix starts with '/'; prose without a slash cannot match.
+    if !value.contains('/') {
+        return Vec::new();
+    }
     let lowercase = value.to_ascii_lowercase();
     let mut ranges = Vec::new();
     for prefix in PREFIXES {
@@ -504,9 +526,13 @@ fn host_path_ranges(value: &str) -> Vec<Range<usize>> {
     merge_ranges(ranges)
 }
 
-fn apply_redactions(value: &str, ranges: &[Range<usize>], replacement: &str) -> String {
+fn apply_redactions<'a>(
+    value: &'a str,
+    ranges: &[Range<usize>],
+    replacement: &str,
+) -> Cow<'a, str> {
     if ranges.is_empty() {
-        return value.to_string();
+        return Cow::Borrowed(value);
     }
     let mut redacted = String::with_capacity(value.len());
     let mut cursor = 0;
@@ -516,14 +542,19 @@ fn apply_redactions(value: &str, ranges: &[Range<usize>], replacement: &str) -> 
         cursor = range.end;
     }
     redacted.push_str(&value[cursor..]);
-    redacted
+    Cow::Owned(redacted)
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use super::{MAX_JSON_REDACTION_DEPTH, redact_model_input_text, redact_model_input_url};
+    use std::borrow::Cow;
+
+    use super::{
+        MAX_JSON_REDACTION_DEPTH, REDACTED_SECRET, apply_redactions, host_path_ranges,
+        may_be_json_text, redact_model_input_text, redact_model_input_url,
+    };
 
     #[test]
     fn redacts_labeled_values_without_dropping_surrounding_context() {
@@ -829,5 +860,24 @@ mod tests {
             started.elapsed().as_millis() < crate::REDOS_SCAN_BUDGET_MS,
             "model-input redaction exceeded the catastrophic-backtracking budget"
         );
+    }
+
+    #[test]
+    fn unmodified_text_borrows_and_json_scalars_skip_parsing() {
+        assert!(matches!(
+            apply_redactions("plain", &[], REDACTED_SECRET),
+            Cow::Borrowed("plain")
+        ));
+        assert!(host_path_ranges("no slashes here at all").is_empty());
+        assert!(!may_be_json_text("42"));
+        assert!(!may_be_json_text("true"));
+        assert!(may_be_json_text("  {\"a\":1}"));
+        assert!(may_be_json_text("[1]"));
+        assert!(may_be_json_text("\"quoted\""));
+
+        // Encoded JSON still reaches the nested label pass.
+        let redaction = redact_model_input_text(r#"  {"note":"password: letmein"}"#);
+        assert!(redaction.was_modified());
+        assert!(!redaction.text().contains("letmein"));
     }
 }

@@ -12,6 +12,7 @@ mod credential_detect;
 mod display_redaction;
 mod leak_detector;
 mod leak_pattern_class;
+mod leak_prefilter;
 mod model_input_redaction;
 mod policy;
 mod prompt_validation;

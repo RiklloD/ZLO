@@ -2,7 +2,8 @@
 //!
 //! This module owns the *sequence*: plan a request, run the
 //! `initialize` / `notifications/initialized` handshake, then `tools/call` or
-//! the `tools/list` paging loop — and the per-invocation session state that
+//! the `tools/list` paging loop — and the session state (pooled for
+//! `tools/call`, per-invocation for discovery and auth probes) that
 //! sequence depends on. It frames nothing itself (`jsonrpc` does), decides no
 //! tool-shape rule (`discovery` does), and sends nothing directly (`egress`
 //! does).
@@ -13,6 +14,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -54,6 +56,12 @@ use crate::jsonrpc::{
 const MAX_MCP_CONTENT_BLOCKS: usize = 1_024;
 const MAX_MCP_CONTENT_TYPE_BYTES: usize = 128;
 
+/// Upper bound on pooled (cross-invocation) `tools/call` sessions per client.
+/// The least recently used pooled session is evicted past this bound.
+const MAX_POOLED_MCP_SESSIONS: usize = 256;
+/// A pooled session idle longer than this is re-initialized instead of reused.
+const POOLED_MCP_SESSION_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Debug, Clone)]
 pub struct McpHostHttpClient<H, P> {
     http: H,
@@ -64,10 +72,10 @@ pub struct McpHostHttpClient<H, P> {
 #[derive(Debug)]
 struct McpHostHttpClientState {
     next_id: AtomicU64,
-    // `std::sync::Mutex` is appropriate here: the lock is held only for O(1)
-    // HashMap operations (never across an `.await`), and the key includes
-    // `invocation_id` so concurrent dispatches from different invocations act
-    // on disjoint map entries with no real contention.
+    // `std::sync::Mutex` is appropriate here: the lock is held only for short
+    // HashMap operations (never across an `.await`). Ephemeral keys include
+    // `invocation_id`; pooled `tools/call` keys omit it so one scope's calls
+    // reuse a handshake (see `McpHostHttpSessionKey::pooled`).
     sessions: Mutex<HashMap<McpHostHttpSessionKey, McpHostHttpSession>>,
 }
 
@@ -85,10 +93,11 @@ struct PlannedMcpJsonRpc {
     plan: McpHostHttpEgressPlan,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct McpHostHttpSession {
     session_id: Option<String>,
     protocol_version: String,
+    last_used: Instant,
 }
 
 impl McpHostHttpSessionCleanup {
@@ -113,12 +122,24 @@ struct McpHostHttpSessionKey {
     project_id: Option<String>,
     mission_id: Option<String>,
     thread_id: Option<String>,
-    invocation_id: String,
+    /// `Some` for an invocation-private session; `None` for a pooled one.
+    invocation_id: Option<String>,
     provider: String,
     url: String,
 }
 
 impl McpHostHttpSessionKey {
+    /// A session shared by every invocation in the same tenant, user, agent,
+    /// project, mission, and thread against the same provider endpoint.
+    /// Credentials are still injected per request by the host; only the MCP
+    /// handshake state (`Mcp-Session-Id`, protocol version) is reused.
+    fn pooled(scope: &ResourceScope, provider: &ExtensionId, url: &str) -> Self {
+        Self {
+            invocation_id: None,
+            ..Self::new(scope, provider, url)
+        }
+    }
+
     fn new(scope: &ResourceScope, provider: &ExtensionId, url: &str) -> Self {
         Self {
             tenant_id: scope.tenant_id.as_str().to_string(),
@@ -127,7 +148,7 @@ impl McpHostHttpSessionKey {
             project_id: scope.project_id.as_ref().map(|id| id.as_str().to_string()),
             mission_id: scope.mission_id.as_ref().map(|id| id.as_str().to_string()),
             thread_id: scope.thread_id.as_ref().map(|id| id.as_str().to_string()),
-            invocation_id: scope.invocation_id.to_string(),
+            invocation_id: Some(scope.invocation_id.to_string()),
             provider: provider.as_str().to_string(),
             url: url.to_string(),
         }
@@ -353,7 +374,42 @@ where
             McpClientError::client(request_denied(McpRequestDeniedCause::SessionStatePoisoned))
         })?;
         guard.insert(session_key.clone(), session);
+        if session_key.invocation_id.is_none() {
+            evict_pooled_sessions_over_limit(&mut guard, MAX_POOLED_MCP_SESSIONS);
+        }
         Ok(())
+    }
+
+    /// Whether a live pooled session exists for `session_key`; touches it.
+    /// An idle-expired session is dropped so the caller re-initializes.
+    fn reuse_pooled_session(
+        &self,
+        session_key: &McpHostHttpSessionKey,
+    ) -> Result<bool, McpClientError> {
+        let mut guard = self.state.sessions.lock().map_err(|_| {
+            McpClientError::client(request_denied(McpRequestDeniedCause::SessionStatePoisoned))
+        })?;
+        let now = Instant::now();
+        match guard.get_mut(session_key) {
+            Some(session)
+                if now.saturating_duration_since(session.last_used)
+                    <= POOLED_MCP_SESSION_IDLE_TTL =>
+            {
+                session.last_used = now;
+                Ok(true)
+            }
+            Some(_) => {
+                guard.remove(session_key);
+                Ok(false)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn forget_session(&self, session_key: &McpHostHttpSessionKey) {
+        if let Ok(mut guard) = self.state.sessions.lock() {
+            guard.remove(session_key);
+        }
     }
 
     fn update_session_id(
@@ -371,6 +427,37 @@ where
             session.session_id = Some(session_id);
         }
         Ok(())
+    }
+
+    fn plan_tool_call(
+        &self,
+        request: &McpClientRequest,
+        params: Value,
+    ) -> Result<PlannedMcpJsonRpc, McpClientError> {
+        let tool_call_id = self.next_request_id();
+        let plan = self.plan_json_rpc(
+            request,
+            Some(tool_call_id),
+            McpJsonRpcMethod::ToolsCall,
+            Some(params),
+        )?;
+        validate_tools_call_credential_injections(&plan.plan.credential_injections)
+            .map_err(McpClientError::client)?;
+        Ok(plan)
+    }
+
+    /// Handshake into the pool; a failed handshake never leaves a half-made
+    /// session behind for the next call to reuse.
+    async fn initialize_pooled_session(
+        &self,
+        request: &McpClientRequest,
+        session_key: &McpHostHttpSessionKey,
+    ) -> Result<ResourceUsage, McpClientError> {
+        let result = self.initialize_session(request, session_key).await;
+        if result.is_err() {
+            self.forget_session(session_key);
+        }
+        result
     }
 
     async fn initialize_session(
@@ -402,6 +489,7 @@ where
                 session_id: initialize.session_id,
                 protocol_version: protocol_version_from_initialize_response(&initialize.response)
                     .map_err(McpClientError::client)?,
+                last_used: Instant::now(),
             },
         )?;
 
@@ -450,9 +538,7 @@ where
         let url = request.url.as_deref().ok_or_else(|| {
             McpClientError::client(request_denied(McpRequestDeniedCause::MissingUrl))
         })?;
-        let session_key = McpHostHttpSessionKey::new(&request.scope, &request.provider, url);
-        let _session_cleanup =
-            McpHostHttpSessionCleanup::new(Arc::clone(&self.state), session_key.clone());
+        let session_key = McpHostHttpSessionKey::pooled(&request.scope, &request.provider, url);
 
         let tool_name = request
             .tool_name
@@ -462,22 +548,47 @@ where
             "name": tool_name,
             "arguments": request.input.clone(),
         });
-        let tool_call_id = self.next_request_id();
-        let tool_call_plan = self.plan_json_rpc(
-            &request,
-            Some(tool_call_id),
-            McpJsonRpcMethod::ToolsCall,
-            Some(tool_call_params),
-        )?;
-        validate_tools_call_credential_injections(&tool_call_plan.plan.credential_injections)
-            .map_err(McpClientError::client)?;
+        let tool_call_plan = self.plan_tool_call(&request, tool_call_params.clone())?;
 
-        let mut usage = self.initialize_session(&request, &session_key).await?;
+        // Reuse the scope's pooled handshake when it is still live; otherwise
+        // run `initialize` / `notifications/initialized` and pool the result.
+        let reused = self.reuse_pooled_session(&session_key)?;
+        let mut usage = if reused {
+            ResourceUsage::default()
+        } else {
+            self.initialize_pooled_session(&request, &session_key)
+                .await?
+        };
 
-        let call = self
+        let call = match self
             .send_planned_json_rpc(&request, &session_key, tool_call_plan)
             .await
-            .map_err(|error| mcp_client_error_with_prior_usage(error, usage.clone()))?;
+        {
+            Ok(call) => call,
+            // The server dropped a reused session (404 per the Streamable
+            // HTTP spec; some servers answer 400). Re-initialize once and
+            // retry transparently on a fresh handshake.
+            Err(error) if reused && is_stale_session_rejection(&error) => {
+                self.forget_session(&session_key);
+                accumulate_usage(&mut usage, mcp_client_error_usage(&error));
+                let retry_plan = self.plan_tool_call(&request, tool_call_params)?;
+                let init_usage = self
+                    .initialize_pooled_session(&request, &session_key)
+                    .await
+                    .map_err(|error| mcp_client_error_with_prior_usage(error, usage.clone()))?;
+                accumulate_usage(&mut usage, init_usage);
+                self.send_planned_json_rpc(&request, &session_key, retry_plan)
+                    .await
+                    .map_err(|error| {
+                        self.forget_session(&session_key);
+                        mcp_client_error_with_prior_usage(error, usage.clone())
+                    })?
+            }
+            Err(error) => {
+                self.forget_session(&session_key);
+                return Err(mcp_client_error_with_prior_usage(error, usage));
+            }
+        };
         accumulate_usage(&mut usage, call.usage);
         self.update_session_id(&session_key, call.session_id.clone())?;
         if let Some(error) = call.response.error {
@@ -674,6 +785,61 @@ where
             tools: discovered,
             usage,
         })
+    }
+}
+
+/// Drop the least recently used pooled sessions beyond `max_pooled`.
+/// Invocation-private sessions are never evicted here; their RAII cleanup
+/// removes them when the invocation ends.
+fn evict_pooled_sessions_over_limit(
+    sessions: &mut HashMap<McpHostHttpSessionKey, McpHostHttpSession>,
+    max_pooled: usize,
+) {
+    loop {
+        let mut pooled = 0usize;
+        let mut oldest: Option<(&McpHostHttpSessionKey, Instant)> = None;
+        for (key, session) in sessions.iter() {
+            if key.invocation_id.is_some() {
+                continue;
+            }
+            pooled += 1;
+            if oldest.is_none_or(|(_, last_used)| session.last_used < last_used) {
+                oldest = Some((key, session.last_used));
+            }
+        }
+        if pooled <= max_pooled {
+            return;
+        }
+        let Some((key, _)) = oldest else {
+            return;
+        };
+        let key = key.clone();
+        sessions.remove(&key);
+    }
+}
+
+/// Whether a `tools/call` failure means the server no longer knows the
+/// session (Streamable HTTP answers 404; some servers answer 400).
+fn is_stale_session_rejection(error: &McpClientError) -> bool {
+    let McpClientError::ProviderRejected { diagnostic, .. } = error else {
+        return false;
+    };
+    let Some(code) = diagnostic.code.as_ref() else {
+        return false;
+    };
+    [404, 400].into_iter().any(|status| {
+        code.as_str() == provider_error_code(McpProviderRejectionCause::HttpStatus(status)).as_str()
+    })
+}
+
+/// The resource usage an error already carries, if any.
+fn mcp_client_error_usage(error: &McpClientError) -> ResourceUsage {
+    match error {
+        McpClientError::AuthRequired { usage }
+        | McpClientError::AuthChallenge { usage, .. }
+        | McpClientError::ProviderRejected { usage, .. }
+        | McpClientError::InvalidToolResult { usage, .. } => usage.clone(),
+        _ => ResourceUsage::default(),
     }
 }
 

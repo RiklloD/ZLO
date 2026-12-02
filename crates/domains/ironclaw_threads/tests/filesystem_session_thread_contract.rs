@@ -3620,6 +3620,13 @@ async fn filesystem_transcript_migration_retries_writer_admission_contention() {
         .find(|path| path.as_str().contains("transcript-index-v2.complete"))
         .expect("seeding wrote the transcript migration marker");
     backend.delete(&marker).await.unwrap();
+    // A service memoizes migrated scopes, so model the pre-migration scope
+    // the way production meets it: a fresh service over the same storage.
+    let service = FilesystemSessionThreadService::new(scoped_threads_fs_at(
+        Arc::clone(&backend),
+        "tenant-migrate-admit",
+        "alice",
+    ));
 
     // The migration's first attempt to take the writer times out.
     backend.add_fault(
@@ -3679,6 +3686,13 @@ async fn filesystem_transcript_migration_retries_a_lost_cas_race() {
         .find(|path| path.as_str().contains("transcript-index-v2.complete"))
         .expect("seeding wrote the transcript migration marker");
     backend.delete(&marker).await.unwrap();
+    // A service memoizes migrated scopes, so model the pre-migration scope
+    // the way production meets it: a fresh service over the same storage.
+    let service = FilesystemSessionThreadService::new(scoped_threads_fs_at(
+        Arc::clone(&backend),
+        "tenant-migrate-race",
+        "alice",
+    ));
 
     // Lose the CAS race exactly once: the first migration-transaction write to
     // a message row fails the way a concurrent turn write makes it fail.
@@ -3705,6 +3719,50 @@ async fn filesystem_transcript_migration_retries_a_lost_cas_race() {
     assert_eq!(
         marker_writes, 2,
         "the retried migration completes and re-writes the one-time marker"
+    );
+}
+
+/// Once a service has seen a scope's durable migration marker, later
+/// transcript reads skip the marker lookup entirely instead of paying a
+/// backend read per call.
+#[tokio::test]
+async fn filesystem_transcript_reads_memoize_the_migration_marker() {
+    let backend = Arc::new(FaultInjecting::new(InMemoryBackend::new()));
+    let scoped = scoped_threads_fs_at(Arc::clone(&backend), "tenant-migrate-memo", "alice");
+    let service = FilesystemSessionThreadService::new(scoped);
+    let scope = scope("migrate-memo");
+    let thread_id = ThreadId::new("thread-migrate-memo").unwrap();
+    service
+        .ensure_thread(EnsureThreadRequest {
+            scope: scope.clone(),
+            thread_id: Some(thread_id.clone()),
+            created_by_actor_id: "actor-a".into(),
+            title: None,
+            metadata_json: None,
+        })
+        .await
+        .unwrap();
+    let request = ThreadHistoryRequest {
+        scope: scope.clone(),
+        thread_id: thread_id.clone(),
+    };
+    service.list_thread_history(request.clone()).await.unwrap();
+    let marker_reads = || {
+        backend
+            .recorded_paths(FilesystemOperation::ReadFile)
+            .into_iter()
+            .filter(|path| path.as_str().contains("transcript-index-v2.complete"))
+            .count()
+    };
+    let reads_before = marker_reads();
+    assert!(reads_before > 0, "the first read must consult the marker");
+    for _ in 0..3 {
+        service.list_thread_history(request.clone()).await.unwrap();
+    }
+    assert_eq!(
+        marker_reads(),
+        reads_before,
+        "a memoized scope must not re-read its migration marker"
     );
 }
 
@@ -3742,6 +3800,13 @@ async fn filesystem_transcript_migration_conflict_retries_are_bounded() {
         .find(|path| path.as_str().contains("transcript-index-v2.complete"))
         .expect("seeding wrote the transcript migration marker");
     backend.delete(&marker).await.unwrap();
+    // A service memoizes migrated scopes, so model the pre-migration scope
+    // the way production meets it: a fresh service over the same storage.
+    let service = FilesystemSessionThreadService::new(scoped_threads_fs_at(
+        Arc::clone(&backend),
+        "tenant-migrate-bound",
+        "alice",
+    ));
 
     let writes_before = backend.count(FilesystemOperation::WriteFile);
     backend.add_fault(

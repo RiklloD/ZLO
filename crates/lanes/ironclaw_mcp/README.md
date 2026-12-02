@@ -28,8 +28,9 @@ single import path and a module rename is never a breaking change. Highlights:
 - Runtime: `McpRuntime`, `McpExecutor`, `McpRuntimeConfig`; requests/results
   `McpInvocation`, `McpExecutionRequest`, `McpExecutionResult`; `McpError`.
 - Client seam: the `McpClient` trait with `McpClientRequest`/`McpClientOutput`
-  (Streamable-HTTP JSON-RPC: handshake, per-invocation session lifecycle, the
-  `tools/list` paging loop).
+  (Streamable-HTTP JSON-RPC: handshake, session lifecycle — `tools/call`
+  sessions pooled per scope/provider/url, discovery and auth probes
+  per-invocation — the `tools/list` paging loop).
 - Egress: the `McpHostHttp` port, `McpRuntimeHttpAdapter`, `McpHostHttpClient`,
   and the egress planner pair (`McpHostHttpEgressPlanner` /
   `StaticMcpHostHttpEgressPlanner`).

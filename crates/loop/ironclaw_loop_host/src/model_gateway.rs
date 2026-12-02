@@ -1911,22 +1911,15 @@ impl CompletionStreamSink for ProviderStreamSink {
         if delta.is_empty() || !self.inner.accepts_safe_text_updates() {
             return;
         }
-        // The answer started: whatever thinking is still buffered goes first.
-        let pending_reasoning = {
+        // One critical section: drain buffered reasoning and fold the delta
+        // into the accumulated text, then emit outside the lock.
+        let (pending_reasoning, pending_text) = {
             let mut guard = match self.state.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            guard.take_reasoning(true)
-        };
-        if let Some(reasoning) = pending_reasoning {
-            self.emit_reasoning(reasoning).await;
-        }
-        let pending_text = {
-            let mut guard = match self.state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            // The answer started: whatever thinking is still buffered goes first.
+            let pending_reasoning = guard.take_reasoning(true);
             let is_first_delta_after_replacement =
                 self.replace_on_next_delta.swap(false, Ordering::SeqCst);
             if is_first_delta_after_replacement {
@@ -1946,15 +1939,19 @@ impl CompletionStreamSink for ProviderStreamSink {
                 || guard.pending_deltas >= STREAM_COALESCE_MAX_DELTAS
                 || guard.pending_bytes >= STREAM_COALESCE_MAX_BYTES
                 || guard.last_emit.elapsed() >= STREAM_COALESCE_MAX_INTERVAL;
-            if should_emit {
+            let pending_text = if should_emit {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
                 guard.last_emit = Instant::now();
                 Some(guard.accumulated_text.clone())
             } else {
                 None
-            }
+            };
+            (pending_reasoning, pending_text)
         };
+        if let Some(reasoning) = pending_reasoning {
+            self.emit_reasoning(reasoning).await;
+        }
         if let Some(accumulated_text) = pending_text {
             let safe_text = sanitize_model_visible_text(accumulated_text);
             self.inner.safe_text_update(safe_text).await;

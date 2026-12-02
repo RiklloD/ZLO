@@ -34,6 +34,9 @@ pub struct LibSqlRootFilesystem {
     runtime: Arc<LibSqlRuntime>,
     index_ddl_lock: tokio::sync::Mutex<()>,
     projection_specs: StdMutex<HashMap<(String, IndexName), IndexSpec>>,
+    /// Memo of `query_ordered` spec resolution; see
+    /// [`crate::index::OrderedSpecResolutionCache`].
+    ordered_spec_resolution: crate::index::OrderedSpecResolutionCache,
     /// Whether this libSQL build exposes the native vector extension
     /// (probed once; see `vector_ann`).
     vector_support: std::sync::OnceLock<bool>,
@@ -75,6 +78,7 @@ impl LibSqlRootFilesystem {
             runtime,
             index_ddl_lock: tokio::sync::Mutex::new(()),
             projection_specs: StdMutex::new(HashMap::new()),
+            ordered_spec_resolution: crate::index::OrderedSpecResolutionCache::new(),
             vector_support: std::sync::OnceLock::new(),
             ann_targets: StdMutex::new(HashMap::new()),
             ann_build_failed: StdMutex::new(std::collections::HashSet::new()),
@@ -817,6 +821,8 @@ impl RootFilesystem for LibSqlRootFilesystem {
                 })?
                 .insert(projection_key, spec.clone());
         }
+        // A new declaration can change which prefix wins resolution.
+        self.ordered_spec_resolution.invalidate();
         Ok(())
     }
 
@@ -894,72 +900,13 @@ impl RootFilesystem for LibSqlRootFilesystem {
         page: &crate::OrderedPage,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
         let conn = self.read_connection().await?;
-        // Resolve the spec against `path` and every ancestor prefix, most
-        // specific first, so a caller may declare the index once on a higher
-        // prefix and query a child path. `/shared` keeps its existing
-        // precedence over every path-derived candidate. The candidate list is
-        // bounded by path depth, so this stays a keyed lookup, not a scan.
-        let candidate_prefixes = crate::index::ancestor_prefixes(path.as_str());
-        let mut spec_params: Vec<libsql::Value> = candidate_prefixes
-            .iter()
-            .map(|prefix| libsql::Value::Text((*prefix).to_string()))
-            .collect();
-        spec_params.push(libsql::Value::Text("/shared".to_string()));
-        let spec_placeholders: Vec<String> = (1..=spec_params.len())
-            .map(|position| format!("?{position}"))
-            .collect();
-        let name_placeholder = format!("?{}", spec_params.len() + 1);
-        spec_params.push(libsql::Value::Text(page.index.as_str().to_string()));
-        let spec_sql = format!(
-            "SELECT keys, kind FROM root_filesystem_index_specs \
-             WHERE prefix IN ({}) AND name = {name_placeholder} \
-             ORDER BY CASE WHEN prefix = '/shared' THEN 0 ELSE 1 END, LENGTH(prefix) DESC \
-             LIMIT 1",
-            spec_placeholders.join(", ")
-        );
-        let mut spec_rows = conn
-            .query(&spec_sql, spec_params)
-            .await
-            .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?;
-        let spec = if let Some(row) = spec_rows
-            .next()
-            .await
-            .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?
-        {
-            let keys_json: String = row.get(0).map_err(|error| {
-                libsql_db_error(path.clone(), FilesystemOperation::Query, error)
-            })?;
-            let kind: String = row.get(1).map_err(|error| {
-                libsql_db_error(path.clone(), FilesystemOperation::Query, error)
-            })?;
-            let keys = serde_json::from_str::<Vec<String>>(&keys_json)
-                .map_err(|_| FilesystemError::DeserializeIndexed {
-                    path: path.clone(),
-                    operation: FilesystemOperation::Query,
-                })?
-                .into_iter()
-                .map(IndexKey::new)
-                .collect::<Result<Vec<_>, _>>()?;
-            let kind = match kind.as_str() {
-                "exact" => IndexKind::Exact,
-                "prefix" => IndexKind::Prefix,
-                _ => {
-                    return Err(FilesystemError::Unsupported {
-                        path: path.clone(),
-                        operation: FilesystemOperation::Query,
-                    });
-                }
-            };
-            Some(IndexSpec::new(page.index.clone(), keys, kind))
-        } else {
-            None
-        };
-        drop(spec_rows);
-        let Some(spec) = spec else {
-            return Err(FilesystemError::Unsupported {
-                path: path.clone(),
-                operation: FilesystemOperation::Query,
-            });
+        let spec = match self.ordered_spec_resolution.get(path.as_str(), &page.index) {
+            Some(spec) => spec,
+            None => {
+                let spec = resolve_libsql_ordered_spec(&conn, path, page).await?;
+                self.ordered_spec_resolution.insert(path.as_str(), &spec);
+                spec
+            }
         };
         let Some(prefix_values) = crate::index::ordered_query_prefix_values(&spec, filter, page)
         else {
@@ -982,17 +929,18 @@ impl RootFilesystem for LibSqlRootFilesystem {
             libsql::Value::Text(page.index.as_str().to_string()),
             libsql::Value::Text(path.as_str().to_string()),
         ];
-        let prefix_pattern = format!("{}/%", path.as_str().trim_end_matches('/'));
-        params.push(libsql::Value::Text(escape_like_with_trailing_wildcard(
-            &prefix_pattern,
-        )));
+        // Range bounds let the subtree predicate seek the path index
+        // (matching the Postgres backend); `LIKE ... ESCAPE` cannot.
+        let (prefix_lower, prefix_upper) = descendant_path_range(path);
+        params.push(libsql::Value::Text(prefix_lower));
+        params.push(libsql::Value::Text(prefix_upper));
         let mut sql = String::from(
             "SELECT entry.path, entry.contents, entry.content_type, entry.kind, \
                     entry.indexed, entry.version \
              FROM root_filesystem_ordered_index_rows AS ordered \
              JOIN root_filesystem_entries AS entry ON entry.path = ordered.path \
              WHERE ordered.index_name = ?1 \
-               AND (ordered.path = ?2 OR ordered.path LIKE ?3 ESCAPE '!')",
+               AND (ordered.path = ?2 OR (ordered.path >= ?3 AND ordered.path < ?4))",
         );
         for (position, value) in prefix_values.iter().enumerate() {
             let value_index = bind_index_value(path, value, &mut params)?;
@@ -1801,6 +1749,15 @@ async fn get_libsql_inner(
     else {
         return Ok(None);
     };
+    versioned_entry_from_libsql_row(path, &row)
+}
+
+/// Decode a `contents, is_dir, content_type, kind, indexed, version` row;
+/// a directory row reads as absent.
+fn versioned_entry_from_libsql_row(
+    path: &VirtualPath,
+    row: &libsql::Row,
+) -> Result<Option<VersionedEntry>, FilesystemError> {
     let is_dir: i64 = row
         .get(1)
         .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::ReadFile, error))?;
@@ -1875,22 +1832,100 @@ async fn delete_libsql_inner(
     Ok(())
 }
 
+/// Resolve the ordered-index spec for `path` from the catalog.
+async fn resolve_libsql_ordered_spec(
+    conn: &LibSqlReadConnectionLease,
+    path: &VirtualPath,
+    page: &crate::OrderedPage,
+) -> Result<IndexSpec, FilesystemError> {
+    // safety: one read-only catalog lookup; the adjacent append is a single
+    // INSERT ... RETURNING, so neither function has a multi-statement invariant.
+    // Resolve the spec against `path` and every ancestor prefix, most
+    // specific first, so a caller may declare the index once on a higher
+    // prefix and query a child path. `/shared` keeps its existing
+    // precedence over every path-derived candidate. The candidate list is
+    // bounded by path depth, so this stays a keyed lookup, not a scan.
+    let candidate_prefixes = crate::index::ancestor_prefixes(path.as_str());
+    let mut spec_params: Vec<libsql::Value> = candidate_prefixes
+        .iter()
+        .map(|prefix| libsql::Value::Text((*prefix).to_string()))
+        .collect();
+    spec_params.push(libsql::Value::Text("/shared".to_string()));
+    let spec_placeholders: Vec<String> = (1..=spec_params.len())
+        .map(|position| format!("?{position}"))
+        .collect();
+    let name_placeholder = format!("?{}", spec_params.len() + 1);
+    spec_params.push(libsql::Value::Text(page.index.as_str().to_string()));
+    let spec_sql = format!(
+        "SELECT keys, kind FROM root_filesystem_index_specs \
+         WHERE prefix IN ({}) AND name = {name_placeholder} \
+         ORDER BY CASE WHEN prefix = '/shared' THEN 0 ELSE 1 END, LENGTH(prefix) DESC \
+         LIMIT 1",
+        spec_placeholders.join(", ")
+    );
+    let mut spec_rows = conn
+        .query(&spec_sql, spec_params)
+        .await
+        .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?;
+    let spec = if let Some(row) = spec_rows
+        .next()
+        .await
+        .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?
+    {
+        let keys_json: String = row
+            .get(0)
+            .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?;
+        let kind: String = row
+            .get(1)
+            .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?;
+        let keys = serde_json::from_str::<Vec<String>>(&keys_json)
+            .map_err(|_| FilesystemError::DeserializeIndexed {
+                path: path.clone(),
+                operation: FilesystemOperation::Query,
+            })?
+            .into_iter()
+            .map(IndexKey::new)
+            .collect::<Result<Vec<_>, _>>()?;
+        let kind = match kind.as_str() {
+            "exact" => IndexKind::Exact,
+            "prefix" => IndexKind::Prefix,
+            _ => {
+                return Err(FilesystemError::Unsupported {
+                    path: path.clone(),
+                    operation: FilesystemOperation::Query,
+                });
+            }
+        };
+        Some(IndexSpec::new(page.index.clone(), keys, kind))
+    } else {
+        None
+    };
+    drop(spec_rows);
+    let Some(spec) = spec else {
+        return Err(FilesystemError::Unsupported {
+            path: path.clone(),
+            operation: FilesystemOperation::Query,
+        });
+    };
+    Ok(spec)
+}
+
 async fn append_libsql_inner(
     conn: &libsql::Connection,
     path: &VirtualPath,
     payload: Vec<u8>,
 ) -> Result<SeqNo, FilesystemError> {
-    conn.execute(
-        r#"
-        INSERT INTO root_filesystem_events (path, payload, created_at)
-        VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-        "#,
-        libsql::params![path.as_str(), libsql::Value::Blob(payload)],
-    )
-    .await
-    .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Append, error))?;
+    // `RETURNING seq` hands back the assigned rowid in the same round-trip
+    // as the insert (no follow-up `last_insert_rowid()` query).
     let mut rows = conn
-        .query("SELECT last_insert_rowid()", ())
+        .query(
+            r#"
+            INSERT INTO root_filesystem_events (path, payload, created_at)
+            VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+            RETURNING seq
+            "#,
+            libsql::params![path.as_str(), libsql::Value::Blob(payload)],
+        )
         .await
         .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Append, error))?;
     let row = rows
@@ -1900,7 +1935,7 @@ async fn append_libsql_inner(
         .ok_or_else(|| FilesystemError::Backend {
             path: path.clone(),
             operation: FilesystemOperation::Append,
-            reason: "last_insert_rowid returned no row after insert".to_string(),
+            reason: "event insert returned no sequence row".to_string(),
         })?;
     let seq: i64 = row
         .get(0)
@@ -1983,6 +2018,18 @@ async fn reserve_sequence_range_libsql_inner(
     seq_no_from_i64(path, seq, FilesystemOperation::ReserveSeq)
 }
 
+/// CAS put for the libSQL backend.
+///
+/// The directory invariant — never write a file over an explicit directory or
+/// a path that has children (an implicit directory) — is folded into the one
+/// write statement: every arm guards with a `NOT EXISTS` descendant seek over
+/// the half-open `[prefix/, prefix0)` range, and an explicit directory at
+/// `path` is rejected by `ON CONFLICT ... WHERE is_dir = 0` / `is_dir = 0`.
+/// The happy path is a single statement; only a 0-row outcome pays for the
+/// diagnostic reads (`diagnose_put_failure_libsql`) that pick the error the
+/// old pre-checks would have produced. Callers run this inside a
+/// `BEGIN IMMEDIATE` write transaction, so the guard and the write see one
+/// serialized snapshot (mirrors `postgres_put_with_client`).
 async fn put_libsql_inner(
     conn: &libsql::Connection,
     path: &VirtualPath,
@@ -1992,19 +2039,7 @@ async fn put_libsql_inner(
     indexed_json: String,
     cas: CasExpectation,
 ) -> Result<RecordVersion, FilesystemError> {
-    // Reject writes that would clobber a directory or a path that has
-    // children (mirrors `write_file` semantics so legacy and new ops stay
-    // consistent). Run these checks inside the write transaction so concurrent
-    // writers queue at BEGIN IMMEDIATE instead of racing read-then-write
-    // upgrades through independent connections.
-    if matches!(
-        exact_entry_libsql(conn, path).await?,
-        Some((_, FileType::Directory, _))
-    ) || has_child_entry_libsql(conn, path).await?
-    {
-        return Err(directory_write_error(path.clone()));
-    }
-
+    let (child_lower, child_upper) = descendant_path_range(path);
     match cas {
         CasExpectation::Absent => {
             let mut rows = conn
@@ -2012,9 +2047,14 @@ async fn put_libsql_inner(
                     r#"
                     INSERT INTO root_filesystem_entries
                         (path, contents, is_dir, content_type, kind, indexed, version, updated_at)
-                    VALUES (?1, ?2, 0, ?3, ?4, ?5,
-                            (SELECT COALESCE(MAX(version), 0) + 1 FROM root_filesystem_version_floors WHERE path = ?1),
-                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                    SELECT ?1, ?2, 0, ?3, ?4, ?5,
+                           (SELECT COALESCE(MAX(version), 0) + 1 FROM root_filesystem_version_floors WHERE path = ?1),
+                           strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM root_filesystem_entries
+                        WHERE path >= ?6 AND path < ?7
+                        LIMIT 1
+                    )
                     ON CONFLICT (path) DO NOTHING
                     RETURNING version
                     "#,
@@ -2024,6 +2064,8 @@ async fn put_libsql_inner(
                         content_type_str,
                         kind_str,
                         indexed_json,
+                        child_lower,
+                        child_upper,
                     ],
                 )
                 .await
@@ -2035,12 +2077,7 @@ async fn put_libsql_inner(
             })?;
             let Some(row) = inserted else {
                 drop(rows);
-                let found = current_version_libsql(conn, path).await?;
-                return Err(FilesystemError::VersionMismatch {
-                    path: path.clone(),
-                    expected: None,
-                    found,
-                });
+                return Err(diagnose_put_failure_libsql(conn, path, None).await?);
             };
             let version_raw: i64 = row.get(0).map_err(|error| {
                 libsql_db_error(path.clone(), FilesystemOperation::WriteFile, error)
@@ -2060,6 +2097,11 @@ async fn put_libsql_inner(
                         version = version + 1,
                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                     WHERE path = ?5 AND is_dir = 0 AND version = ?6
+                      AND NOT EXISTS (
+                          SELECT 1 FROM root_filesystem_entries AS child
+                          WHERE child.path >= ?7 AND child.path < ?8
+                          LIMIT 1
+                      )
                     "#,
                     libsql::params![
                         libsql::Value::Blob(body),
@@ -2068,6 +2110,8 @@ async fn put_libsql_inner(
                         indexed_json,
                         path.as_str(),
                         expected_raw,
+                        child_lower,
+                        child_upper,
                     ],
                 )
                 .await
@@ -2075,12 +2119,7 @@ async fn put_libsql_inner(
                     libsql_db_error(path.clone(), FilesystemOperation::WriteFile, error)
                 })?;
             if rows == 0 {
-                let found = current_version_libsql(conn, path).await?;
-                return Err(FilesystemError::VersionMismatch {
-                    path: path.clone(),
-                    expected: Some(expected),
-                    found,
-                });
+                return Err(diagnose_put_failure_libsql(conn, path, Some(expected)).await?);
             }
             Ok(expected.next())
         }
@@ -2090,9 +2129,14 @@ async fn put_libsql_inner(
                     r#"
                     INSERT INTO root_filesystem_entries
                         (path, contents, is_dir, content_type, kind, indexed, version, updated_at)
-                    VALUES (?1, ?2, 0, ?3, ?4, ?5,
-                            (SELECT COALESCE(MAX(version), 0) + 1 FROM root_filesystem_version_floors WHERE path = ?1),
-                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                    SELECT ?1, ?2, 0, ?3, ?4, ?5,
+                           (SELECT COALESCE(MAX(version), 0) + 1 FROM root_filesystem_version_floors WHERE path = ?1),
+                           strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM root_filesystem_entries
+                        WHERE path >= ?6 AND path < ?7
+                        LIMIT 1
+                    )
                     ON CONFLICT (path) DO UPDATE SET
                         contents = excluded.contents,
                         content_type = excluded.content_type,
@@ -2109,12 +2153,16 @@ async fn put_libsql_inner(
                         content_type_str,
                         kind_str,
                         indexed_json,
+                        child_lower,
+                        child_upper,
                     ],
                 )
                 .await
                 .map_err(|error| {
                     libsql_db_error(path.clone(), FilesystemOperation::WriteFile, error)
                 })?;
+            // Without a CAS expectation, a 0-row outcome is always a
+            // directory conflict (explicit directory or implicit children).
             let row = rows
                 .next()
                 .await
@@ -2129,6 +2177,30 @@ async fn put_libsql_inner(
         }
     }
 }
+
+/// Pick the error for a CAS put that wrote 0 rows: a directory conflict takes
+/// precedence (as the old pre-checks did), otherwise a version mismatch. The
+/// `Ok` value is the diagnosed error; `Err` is a backend failure while reading.
+async fn diagnose_put_failure_libsql(
+    conn: &libsql::Connection,
+    path: &VirtualPath,
+    expected: Option<RecordVersion>,
+) -> Result<FilesystemError, FilesystemError> {
+    if matches!(
+        exact_entry_libsql(conn, path).await?,
+        Some((_, FileType::Directory, _))
+    ) || has_child_entry_libsql(conn, path).await?
+    {
+        return Ok(directory_write_error(path.clone()));
+    }
+    let found = current_version_libsql(conn, path).await?;
+    Ok(FilesystemError::VersionMismatch {
+        path: path.clone(),
+        expected,
+        found,
+    })
+}
+
 async fn create_dir_all_libsql_inner(
     conn: &libsql::Connection,
     path: &VirtualPath,
@@ -2674,17 +2746,40 @@ impl LibSqlRootFilesystem {
         &self,
         ranked: Vec<(VirtualPath, RecordVersion, f32)>,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        let mut out = Vec::with_capacity(ranked.len());
-        for (row_path, _version, _score) in ranked {
-            let Some(versioned) = self.get(&row_path).await? else {
-                // Concurrent delete between the ranking SELECT and
-                // the body fetch — skip rather than error so the
-                // search doesn't blow up on a race.
-                continue;
-            };
-            out.push(versioned);
+        // One read per batch instead of one per ranked path. A path deleted
+        // between the ranking SELECT and this fetch is simply absent and is
+        // skipped, so a search does not fail on that race.
+        let Some((first_path, _, _)) = ranked.first() else {
+            return Ok(Vec::new());
+        };
+        let first_path = first_path.clone();
+        let read_error =
+            |error| libsql_db_error(first_path.clone(), FilesystemOperation::ReadFile, error);
+        let conn = self.read_connection().await?;
+        let mut fetched = HashMap::with_capacity(ranked.len());
+        for chunk in ranked.chunks(crate::index::MATERIALIZE_BATCH_SIZE) {
+            let placeholders = (1..=chunk.len())
+                .map(|position| format!("?{position}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let params = chunk
+                .iter()
+                .map(|(path, _, _)| libsql::Value::Text(path.as_str().to_string()))
+                .collect::<Vec<_>>();
+            let sql = format!(
+                "SELECT contents, is_dir, content_type, kind, indexed, version, path \
+                 FROM root_filesystem_entries WHERE path IN ({placeholders})"
+            );
+            let mut rows = conn.query(&sql, params).await.map_err(read_error)?;
+            while let Some(row) = rows.next().await.map_err(read_error)? {
+                let row_path: String = row.get(6).map_err(read_error)?;
+                let row_path = VirtualPath::new(row_path)?;
+                if let Some(versioned) = versioned_entry_from_libsql_row(&row_path, &row)? {
+                    fetched.insert(row_path.as_str().to_string(), versioned);
+                }
+            }
         }
-        Ok(out)
+        Ok(crate::index::order_ranked_entries(&ranked, fetched))
     }
 }
 fn build_entry(
@@ -3439,6 +3534,7 @@ mod tests {
             IndexKind::Exact,
         );
         fs.ensure_index(&prefix, &spec).await.unwrap();
+        let (prefix_lower, prefix_upper) = descendant_path_range(&prefix);
         let expected_index = "idx_root_filesystem_ordered_values_v1";
         let conn = fs.read_connection().await.unwrap();
         let mut rows = conn
@@ -3449,14 +3545,15 @@ mod tests {
                  JOIN root_filesystem_entries AS entry ON entry.path = ordered.path \
                  WHERE ordered.index_name = ?1 \
                    AND ordered.k0 = ?2 \
-                   AND (ordered.path = ?3 OR ordered.path LIKE ?4 ESCAPE '!') \
+                   AND (ordered.path = ?3 OR (ordered.path >= ?4 AND ordered.path < ?5)) \
                  ORDER BY ordered.k1 ASC, ordered.k2 ASC \
-                 LIMIT ?5",
+                 LIMIT ?6",
                 libsql::params![
                     spec.name.as_str(),
                     "scope-a",
                     prefix.as_str(),
-                    "/threads/index/%",
+                    prefix_lower,
+                    prefix_upper,
                     201_i64
                 ],
             )
@@ -3667,6 +3764,28 @@ mod tests {
         // The missing row is dropped silently; the present row survives.
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].path, present);
+    }
+
+    /// The batched phase-2 read must keep the ranking order (not the
+    /// backend's row order), keep duplicate rankings, and span batches.
+    #[tokio::test]
+    async fn materialize_ranked_preserves_rank_order_across_batches() {
+        let (fs, _dir) = fresh_backend().await;
+        let kind = RecordKind::new("chunk").unwrap();
+        let count = crate::index::MATERIALIZE_BATCH_SIZE + 3;
+        let mut ranked = Vec::new();
+        for index in (0..count).rev() {
+            let path = VirtualPath::new(format!("/memory/rank-{index:04}")).unwrap();
+            let entry = Entry::record(kind.clone(), &serde_json::json!({ "i": index })).unwrap();
+            fs.put(&path, entry, CasExpectation::Absent).await.unwrap();
+            ranked.push((path, RecordVersion::from_backend(1), index as f32));
+        }
+        ranked.push((ranked[0].0.clone(), RecordVersion::from_backend(1), 0.0));
+        let expected: Vec<VirtualPath> = ranked.iter().map(|(path, _, _)| path.clone()).collect();
+
+        let out = fs.materialize_ranked(ranked).await.unwrap();
+        let actual: Vec<VirtualPath> = out.into_iter().map(|entry| entry.path).collect();
+        assert_eq!(actual, expected);
     }
 
     /// Companion to the test above: materialize_ranked must surface

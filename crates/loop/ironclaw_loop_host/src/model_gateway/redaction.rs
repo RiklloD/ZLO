@@ -111,10 +111,20 @@ fn redact_json_value(value: &mut serde_json::Value, context: JsonRedactionContex
     }
 }
 
+/// Redacts one JSON object and returns the original→redacted key mapping. The
+/// mapping is empty when no key changed; a key absent from it maps to itself.
 fn redact_json_object(
     values: &mut serde_json::Map<String, serde_json::Value>,
     context: JsonRedactionContext,
 ) -> (usize, HashMap<String, String>) {
+    // Almost every object has only ordinary keys. Redact its values in place
+    // without rebuilding the map or allocating key bookkeeping.
+    if values
+        .keys()
+        .all(|key| redact_model_input_text(key).redaction_count() == 0)
+    {
+        return (redact_json_object_in_place(values, context), HashMap::new());
+    }
     let original = std::mem::take(values);
     let mut entries = original
         .into_iter()
@@ -188,29 +198,77 @@ fn redact_json_object(
     (redaction_count, key_mapping)
 }
 
+/// Same visit as the general path, for an object none of whose keys change.
+fn redact_json_object_in_place(
+    values: &mut serde_json::Map<String, serde_json::Value>,
+    context: JsonRedactionContext,
+) -> usize {
+    let mut redaction_count = 0usize;
+    let mut property_key_mapping = None;
+    if context == JsonRedactionContext::Schema
+        && let Some(properties) = values.get_mut("properties")
+    {
+        let (count, mapping) = match properties {
+            serde_json::Value::Object(properties) => {
+                redact_json_object(properties, JsonRedactionContext::Schema)
+            }
+            _ => (redact_json_schema(properties), HashMap::new()),
+        };
+        redaction_count = redaction_count.saturating_add(count);
+        property_key_mapping = Some(mapping);
+    }
+    for (key, value) in values.iter_mut() {
+        if context == JsonRedactionContext::Schema && key == "properties" {
+            continue;
+        }
+        let count = if context == JsonRedactionContext::Schema && key == "required" {
+            match property_key_mapping.as_ref() {
+                Some(mapping) => redact_json_property_references(value, mapping),
+                None => redact_json_schema(value),
+            }
+        } else if is_sensitive_json_key(key) {
+            redact_sensitive_json_value(value, context)
+        } else {
+            redact_json_value(value, context)
+        };
+        redaction_count = redaction_count.saturating_add(count);
+    }
+    redaction_count
+}
+
 fn is_sensitive_json_key(key: &str) -> bool {
-    let normalized = key
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect::<String>();
+    // Longest sensitive name below is "authorization" (13 bytes); anything
+    // that normalizes longer cannot match, so a fixed stack buffer suffices.
+    const MAX_SENSITIVE_KEY_LEN: usize = 13;
+    let mut buffer = [0u8; MAX_SENSITIVE_KEY_LEN];
+    let mut len = 0usize;
+    for byte in key.bytes().filter(u8::is_ascii_alphanumeric) {
+        let Some(slot) = buffer.get_mut(len) else {
+            return false;
+        };
+        *slot = byte.to_ascii_lowercase();
+        len += 1;
+    }
+    let Some(normalized) = buffer.get(..len) else {
+        return false;
+    };
     matches!(
-        normalized.as_str(),
-        "password"
-            | "passwd"
-            | "authorization"
-            | "accesstoken"
-            | "refreshtoken"
-            | "token"
-            | "apikey"
-            | "apisecret"
-            | "clientsecret"
-            | "secret"
-            | "secretkey"
-            | "secrettoken"
-            | "sharedsecret"
-            | "credential"
-            | "privatekey"
+        normalized,
+        b"password"
+            | b"passwd"
+            | b"authorization"
+            | b"accesstoken"
+            | b"refreshtoken"
+            | b"token"
+            | b"apikey"
+            | b"apisecret"
+            | b"clientsecret"
+            | b"secret"
+            | b"secretkey"
+            | b"secrettoken"
+            | b"sharedsecret"
+            | b"credential"
+            | b"privatekey"
     )
 }
 
@@ -331,7 +389,52 @@ fn redact_string(value: &mut String) -> usize {
 mod tests {
     use ironclaw_llm::{ChatMessage, CompletionRequest, ContentPart, ImageUrl};
 
-    use super::{redact_completion_request, redact_json_schema, redact_json_string_values};
+    use super::{
+        is_sensitive_json_key, redact_completion_request, redact_json_schema,
+        redact_json_string_values,
+    };
+
+    #[test]
+    fn sensitive_key_normalization_is_bounded_and_case_insensitive() {
+        assert!(is_sensitive_json_key("Authorization"));
+        assert!(is_sensitive_json_key("API_Key"));
+        assert!(is_sensitive_json_key("Shared-Secret"));
+        assert!(!is_sensitive_json_key("authorization_header_value"));
+        assert!(!is_sensitive_json_key("tokenizer"));
+        assert!(!is_sensitive_json_key(""));
+    }
+
+    #[test]
+    fn ordinary_keys_keep_order_and_still_redact_nested_values() {
+        let mut schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "zeta": {"type": "string"},
+                "api_key": {"type": "string", "default": "hunter2"},
+                "alpha": {"type": "string", "description": "password: letmein"}
+            },
+            "required": ["zeta", "api_key", "alpha"]
+        });
+        let count = redact_json_schema(&mut schema);
+        assert_eq!(count, 2);
+        let keys: Vec<&String> = schema["properties"]
+            .as_object()
+            .map(|properties| properties.keys().collect())
+            .unwrap_or_default();
+        let mut sorted = keys.clone();
+        sorted.sort();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(sorted, ["alpha", "api_key", "zeta"]);
+        assert_eq!(
+            schema["properties"]["api_key"]["default"],
+            "[REDACTED_SECRET]"
+        );
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["zeta", "api_key", "alpha"])
+        );
+        assert!(!schema.to_string().contains("letmein"));
+    }
 
     #[test]
     fn sensitive_json_keys_redact_arguments_and_schema_defaults() {

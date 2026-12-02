@@ -114,6 +114,15 @@ auth probe for hosted-MCP registration. It performs `initialize` plus
 `tools/list`; extension catalog discovery and admission remain lifecycle
 preparation work rather than part of registration.
 
+`tools/call` reuses one MCP handshake per scope (tenant, user, agent, project,
+mission, thread), provider, and URL across invocations: the pooled entry holds
+only the `Mcp-Session-Id` and negotiated protocol version, never credentials,
+which the host still injects per request. Pooled sessions are bounded (least
+recently used evicted past 256), expire after five idle minutes, are dropped on
+any failed call, and a reused session the server rejects with HTTP 404 or 400
+is re-initialized and the call retried once. Discovery and the auth probe keep
+invocation-private sessions discarded on return.
+
 For a successful `tools/call`, the concrete client projects the MCP
 `CallToolResult` before it leaves the protocol lane. The projection remains
 open JSON rather than a host-wide content DTO:

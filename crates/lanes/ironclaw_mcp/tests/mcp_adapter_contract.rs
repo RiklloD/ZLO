@@ -1055,26 +1055,30 @@ async fn concrete_mcp_http_client_scopes_session_ids_per_invocation() {
 }
 
 #[tokio::test]
-async fn concrete_mcp_http_client_clears_session_ids_between_calls() {
+async fn concrete_mcp_http_client_pools_one_handshake_per_scope() {
     let egress = ScopedSessionRuntimeEgress::new();
     let client = McpHostHttpClient::new(
         McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
         StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
     );
-    let scope = sample_scope();
 
-    for query in ["first", "second"] {
+    // Two invocations for user1 (distinct invocation ids) and one for user2.
+    for scope in [
+        sample_scope_for_user("user1"),
+        sample_scope_for_user("user1"),
+        sample_scope_for_user("user2"),
+    ] {
         client
             .call_tool(McpClientRequest {
                 provider: ExtensionId::new("github-mcp").unwrap(),
                 capability_id: CapabilityId::new("github-mcp.search").unwrap(),
                 tool_name: None,
-                scope: scope.clone(),
+                scope,
                 transport: "http".to_string(),
                 command: None,
                 args: vec![],
                 url: Some("https://mcp.example.test/mcp".to_string()),
-                input: json!({"query": query}),
+                input: json!({"query": "q"}),
                 max_output_bytes: 4096,
             })
             .await
@@ -1082,17 +1086,98 @@ async fn concrete_mcp_http_client_clears_session_ids_between_calls() {
     }
 
     let requests = egress.requests();
-    let initialize_requests = requests
-        .iter()
-        .filter(|request| json_rpc_method(&request.body) == "initialize")
-        .collect::<Vec<_>>();
-    assert_eq!(initialize_requests.len(), 2);
-    assert!(initialize_requests.iter().all(|request| {
-        !request
+    let session_header = |request: &RuntimeHttpEgressRequest| {
+        request
             .headers
             .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("Mcp-Session-Id"))
-    }));
+            .find(|(name, _)| name.eq_ignore_ascii_case("Mcp-Session-Id"))
+            .map(|(_, value)| value.clone())
+    };
+    let initialize_users = requests
+        .iter()
+        .filter(|request| json_rpc_method(&request.body) == "initialize")
+        .map(|request| request.scope.user_id.as_str().to_string())
+        .collect::<Vec<_>>();
+    // The second user1 invocation reuses the pooled handshake; user2 never
+    // sees user1's session.
+    assert_eq!(initialize_users, vec!["user1", "user2"]);
+    assert!(
+        requests
+            .iter()
+            .filter(|request| json_rpc_method(&request.body) == "initialize")
+            .all(|request| session_header(request).is_none())
+    );
+    let tool_call_sessions = requests
+        .iter()
+        .filter(|request| json_rpc_method(&request.body) == "tools/call")
+        .map(|request| {
+            (
+                request.scope.user_id.as_str().to_string(),
+                session_header(request),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        tool_call_sessions,
+        vec![
+            ("user1".to_string(), Some("session-user1".to_string())),
+            ("user1".to_string(), Some("session-user1".to_string())),
+            ("user2".to_string(), Some("session-user2".to_string())),
+        ]
+    );
+}
+
+/// A pooled session the server has dropped (HTTP 404) is re-initialized and
+/// the call retried transparently on the fresh handshake.
+#[tokio::test]
+async fn concrete_mcp_http_client_reinitializes_a_stale_pooled_session() {
+    let egress = ExpiringSessionRuntimeEgress::new();
+    let client = McpHostHttpClient::new(
+        McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
+        StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
+    );
+    let call = |scope| McpClientRequest {
+        provider: ExtensionId::new("github-mcp").unwrap(),
+        capability_id: CapabilityId::new("github-mcp.search").unwrap(),
+        tool_name: None,
+        scope,
+        transport: "http".to_string(),
+        command: None,
+        args: vec![],
+        url: Some("https://mcp.example.test/mcp".to_string()),
+        input: json!({"query": "q"}),
+        max_output_bytes: 4096,
+    };
+
+    client.call_tool(call(sample_scope())).await.unwrap();
+    egress.expire_sessions();
+    client.call_tool(call(sample_scope())).await.unwrap();
+
+    let requests = egress.requests();
+    let methods = requests
+        .iter()
+        .map(|request| json_rpc_method(&request.body))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        methods,
+        vec![
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+            "tools/call",
+            "initialize",
+            "notifications/initialized",
+            "tools/call",
+        ]
+    );
+    let last_call_session = requests.last().and_then(|request| {
+        request
+            .headers
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("Mcp-Session-Id"))
+            .map(|(_, value)| value.clone())
+    });
+    assert_eq!(last_call_session.as_deref(), Some("session-2"));
 }
 
 #[tokio::test]
@@ -2880,6 +2965,98 @@ impl RuntimeHttpEgress for ScopedSessionRuntimeEgress {
                 vec![],
                 request.body.len() as u64,
             )),
+            other => panic!("unexpected MCP JSON-RPC method {other}"),
+        }
+    }
+}
+
+/// Numbers each handshake's session and answers 404 to `tools/call` on any
+/// session minted before the last `expire_sessions`.
+#[derive(Debug, Clone)]
+struct ExpiringSessionRuntimeEgress {
+    requests: Arc<Mutex<Vec<RuntimeHttpEgressRequest>>>,
+    state: Arc<Mutex<(u32, u32)>>, // (sessions minted, first live session)
+}
+
+impl ExpiringSessionRuntimeEgress {
+    fn new() -> Self {
+        Self {
+            requests: Arc::new(Mutex::new(Vec::new())),
+            state: Arc::new(Mutex::new((0, 1))),
+        }
+    }
+
+    fn requests(&self) -> Vec<RuntimeHttpEgressRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn expire_sessions(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.1 = state.0 + 1;
+    }
+}
+
+#[async_trait::async_trait]
+impl RuntimeHttpEgress for ExpiringSessionRuntimeEgress {
+    async fn execute(
+        &self,
+        request: RuntimeHttpEgressRequest,
+    ) -> Result<RuntimeHttpEgressResponse, RuntimeHttpEgressError> {
+        let method = json_rpc_method(&request.body);
+        self.requests.lock().unwrap().push(request.clone());
+        match method.as_str() {
+            "initialize" => {
+                let minted = {
+                    let mut state = self.state.lock().unwrap();
+                    state.0 += 1;
+                    state.0
+                };
+                Ok(runtime_json_response(
+                    Some(json_rpc_id(&request.body).unwrap()),
+                    json!({
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {"tools": {"listChanged": false}},
+                        "serverInfo": {"name": "mock-mcp", "version": "1.0.0"}
+                    }),
+                    vec![("Mcp-Session-Id".to_string(), format!("session-{minted}"))],
+                    request.body.len() as u64,
+                ))
+            }
+            "notifications/initialized" => Ok(RuntimeHttpEgressResponse {
+                status: 202,
+                headers: vec![],
+                body: vec![],
+                saved_body: None,
+                request_bytes: request.body.len() as u64,
+                response_bytes: 0,
+                redaction_applied: false,
+            }),
+            "tools/call" => {
+                let first_live = self.state.lock().unwrap().1;
+                let session = request
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("Mcp-Session-Id"))
+                    .and_then(|(_, value)| value.strip_prefix("session-"))
+                    .and_then(|number| number.parse::<u32>().ok());
+                if session.is_none_or(|number| number < first_live) {
+                    return Ok(RuntimeHttpEgressResponse {
+                        status: 404,
+                        headers: vec![],
+                        body: vec![],
+                        saved_body: None,
+                        request_bytes: request.body.len() as u64,
+                        response_bytes: 0,
+                        redaction_applied: false,
+                    });
+                }
+                Ok(runtime_json_response(
+                    json_rpc_id(&request.body),
+                    json!({"content":[{"type":"text","text":"ok"}],"isError":false}),
+                    vec![],
+                    request.body.len() as u64,
+                ))
+            }
             other => panic!("unexpected MCP JSON-RPC method {other}"),
         }
     }

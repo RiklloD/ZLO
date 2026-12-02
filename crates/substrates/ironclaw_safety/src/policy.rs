@@ -1,6 +1,9 @@
 //! Safety policy rules.
 
-use std::cmp::Ordering;
+use std::{
+    cmp::Ordering,
+    sync::{Arc, LazyLock},
+};
 
 use regex::Regex;
 
@@ -92,19 +95,25 @@ pub enum PolicyAction {
 }
 
 /// Safety policy containing rules.
+///
+/// Cloning is cheap: the compiled rule table is shared until a clone adds a
+/// rule (copy-on-write).
+#[derive(Clone)]
 pub struct Policy {
-    rules: Vec<PolicyRule>,
+    rules: Arc<Vec<PolicyRule>>,
 }
 
 impl Policy {
     /// Create an empty policy.
     pub fn new() -> Self {
-        Self { rules: vec![] }
+        Self {
+            rules: Arc::new(Vec::new()),
+        }
     }
 
     /// Add a rule to the policy.
     pub fn add_rule(&mut self, rule: PolicyRule) {
-        self.rules.push(rule);
+        Arc::make_mut(&mut self.rules).push(rule);
     }
 
     /// Check content against all rules.
@@ -117,9 +126,9 @@ impl Policy {
 
     /// Check if any blocking rules are violated.
     pub fn is_blocked(&self, content: &str) -> bool {
-        self.check(content)
+        self.rules
             .iter()
-            .any(|rule| rule.action == PolicyAction::Block)
+            .any(|rule| rule.action == PolicyAction::Block && rule.matches(content))
     }
 
     /// Get all rules.
@@ -129,7 +138,16 @@ impl Policy {
 }
 
 impl Default for Policy {
+    /// The default rule set is compiled once per process; each call hands out
+    /// a cheap copy that shares the compiled regexes.
     fn default() -> Self {
+        static DEFAULT: LazyLock<Policy> = LazyLock::new(Policy::compile_default);
+        DEFAULT.clone()
+    }
+}
+
+impl Policy {
+    fn compile_default() -> Self {
         let mut policy = Self::new();
 
         // All regex patterns below are hardcoded literals validated by tests.

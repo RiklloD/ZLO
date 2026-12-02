@@ -26,7 +26,7 @@
 //! |---|---|---|
 //! | `contract` | The vocabulary a caller names: config, invocation/request/output DTOs, the [`McpClient`] and [`McpExecutor`] traits, and the [`McpError`]/[`McpClientError`] taxonomy | Protocol framing, transport, or resource accounting |
 //! | `runtime` | Resource-governed execution: reserve → call → reconcile/release, descriptor admission, and the manifest credential context an auth failure reports | JSON-RPC, HTTP, or catalog parsing |
-//! | `client` | The Streamable-HTTP [`McpClient`] implementation: handshake, per-invocation session lifecycle, the `tools/list` paging loop | The wire codec (that is `jsonrpc`) or catalog admission rules (that is `discovery`) |
+//! | `client` | The Streamable-HTTP [`McpClient`] implementation: handshake, session lifecycle (pooled `tools/call` sessions, per-invocation discovery/probe sessions), the `tools/list` paging loop | The wire codec (that is `jsonrpc`) or catalog admission rules (that is `discovery`) |
 //! | `jsonrpc` | The JSON-RPC 2.0 codec and MCP response hygiene: encode, plain-JSON and SSE framing, id matching, session-id and protocol-version validation, auth-challenge extraction, per-method credential routing | Session *state* (that is `client`) or tool-shape rules (that is `discovery`) |
 //! | `discovery` | `tools/list` catalog admission: the host ceilings, per-tool classification, input-schema bounds, description bounding, annotations, tool-name grammar | Anything that sends or receives a request |
 //! | `egress` | The host-mediated HTTP seam: the [`McpHostHttp`] port, its runtime-egress adapter, and the host-owned egress plan/planner | A URL, header, or body decision that is protocol content |
