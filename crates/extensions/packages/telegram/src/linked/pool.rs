@@ -234,7 +234,6 @@ impl SessionPool {
         // never have built a live entry, and failing here keeps the error
         // ahead of any custody read.
         let api_id = self.inner.api_id.ok_or(SessionPoolError::NotConfigured)?;
-        self.ensure_sweeper();
 
         match self.inner.lookup(grant)? {
             Lookup::Live(existing) => return Ok(existing),
@@ -284,6 +283,9 @@ impl SessionPool {
             entries.insert(grant.clone(), Arc::clone(&candidate));
             evicted
         };
+        // After the insert: a sweeper that just found the pool empty and
+        // exited is restarted for this entry.
+        self.ensure_sweeper();
 
         if let Some(evicted) = evicted {
             retire(evicted).await;
@@ -304,30 +306,40 @@ impl SessionPool {
         }
     }
 
-    /// Start the idle sweeper the first time the pool is actually used.
+    /// Start the idle sweeper when the pool holds a session.
     ///
-    /// Lazily, so a pool nobody touches costs no task; and holding only a
-    /// [`Weak`], so the task cannot keep the pool alive past its owner.
+    /// Lazily, so a pool nobody touches costs no task; holding only a
+    /// [`Weak`], so the task cannot keep the pool alive past its owner; and
+    /// exiting once the pool is empty, so an idle pool costs no timer. The
+    /// exit check runs under the sweeper slot's lock and `acquire` calls this
+    /// after inserting, so a new entry never lands without a sweeper.
     fn ensure_sweeper(&self) {
         let Ok(mut sweeper) = self.inner.sweeper.lock() else {
             return;
         };
-        if sweeper.is_some() {
+        if sweeper.as_ref().is_some_and(|handle| !handle.is_finished()) {
             return;
         }
         let weak = Arc::downgrade(&self.inner);
         *sweeper = Some(tokio::spawn(async move {
             let mut ticker = tokio::time::interval(SESSION_IDLE_SWEEP_INTERVAL);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // The first tick fires at once; the pool was just filled.
+            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
                 let idle = inner.take_idle_entries();
+                let stop = inner.release_sweeper_if_empty();
                 drop(inner);
                 for entry in idle {
                     debug!("evicting an idle telegram session");
                     retire(entry).await;
+                }
+                if stop {
+                    return;
                 }
             }
         }));
@@ -364,6 +376,21 @@ impl SessionPoolInner {
                 .entry(account.clone())
                 .or_insert_with(|| Arc::new(AtomicU64::new(0))),
         ))
+    }
+
+    /// Clear the sweeper slot when no session is pooled; `true` when the
+    /// sweeper should exit. Holds the slot lock across the emptiness check so
+    /// `ensure_sweeper` (called after every insert) cannot miss the exit.
+    fn release_sweeper_if_empty(&self) -> bool {
+        let Ok(mut sweeper) = self.sweeper.lock() else {
+            return false;
+        };
+        let empty = self.entries.lock().is_ok_and(|entries| entries.is_empty());
+        if empty {
+            // Dropping our own handle detaches; the task returns right after.
+            sweeper.take();
+        }
+        empty
     }
 
     fn take_idle_entries(&self) -> Vec<Arc<PooledSession>> {
@@ -587,6 +614,30 @@ mod tests {
             pool.inner.lock_entries(),
             Err(SessionPoolError::Poisoned)
         ));
+    }
+
+    /// An empty pool's sweeper exits instead of ticking forever, and the
+    /// next `ensure_sweeper` (every acquire's insert) starts a fresh one.
+    #[tokio::test]
+    async fn the_sweeper_exits_on_an_empty_pool_and_restarts_on_demand() {
+        let pool = SessionPool::new(Arc::new(UntouchableFactory), Some(1));
+        pool.ensure_sweeper();
+        assert!(pool.inner.sweeper.lock().unwrap().is_some());
+        // What the sweeper checks after each pass.
+        assert!(
+            pool.inner.release_sweeper_if_empty(),
+            "an empty pool must not keep a sweeper timer"
+        );
+        assert!(pool.inner.sweeper.lock().unwrap().is_none());
+        pool.ensure_sweeper();
+        let running = pool
+            .inner
+            .sweeper
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|handle| !handle.is_finished());
+        assert!(running, "ensure_sweeper restarts the exited sweeper");
     }
 
     #[tokio::test]

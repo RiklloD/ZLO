@@ -830,7 +830,7 @@ impl ReplayEventProjectionService {
                         )),
                     });
                 }
-                checkpoint.state.apply(entry);
+                checkpoint.state_mut().apply(entry);
             }
             if replay.next_cursor == checkpoint.cursor {
                 // The durable log made no progress — stream exhausted.
@@ -840,7 +840,7 @@ impl ReplayEventProjectionService {
             self.runtime_checkpoints.store(scope, &checkpoint);
         }
         Ok(checkpoint
-            .state
+            .into_state()
             .with_output_limit(capability_activity_output_limit))
     }
 
@@ -899,8 +899,9 @@ impl ReplayEventProjectionService {
 
             for entry in &replay.entries {
                 if entry.cursor > until {
-                    checkpoint.state.retain_invocations(touched);
-                    return Ok(checkpoint.state);
+                    let mut state = checkpoint.into_state();
+                    state.retain_invocations(touched);
+                    return Ok(state);
                 }
                 scanned = scanned.saturating_add(1);
                 if scanned > STATE_REPLAY_MAX_EVENTS {
@@ -912,7 +913,7 @@ impl ReplayEventProjectionService {
                         )),
                     });
                 }
-                checkpoint.state.apply(entry);
+                checkpoint.state_mut().apply(entry);
                 checkpoint.cursor = entry.cursor;
             }
 
@@ -928,8 +929,9 @@ impl ReplayEventProjectionService {
                 break;
             }
         }
-        checkpoint.state.retain_invocations(touched);
-        Ok(checkpoint.state)
+        let mut state = checkpoint.into_state();
+        state.retain_invocations(touched);
+        Ok(state)
     }
 }
 

@@ -76,7 +76,7 @@ use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures::stream::Stream;
@@ -1436,9 +1436,11 @@ pub async fn stream_events(
         .map(str::to_string)
         .or(query.after_cursor);
     let stream = build_sse_stream(services, caller, thread_id, initial_cursor, slot);
-    let mut response = Sse::new(stream)
-        .keep_alive(KeepAlive::new().interval(SSE_KEEPALIVE_INTERVAL))
-        .into_response();
+    // No Axum comment keep-alive: `build_sse_stream` already emits a typed
+    // `keep_alive` frame every `SSE_KEEPALIVE_INTERVAL` while idle (on both
+    // the subscription and the drain path), which keeps proxies open too. A
+    // second timer per tab only doubled the idle wakeups.
+    let mut response = Sse::new(stream).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("no-cache, no-transform"),

@@ -69,6 +69,7 @@ mod store_tests;
 pub mod telemetry;
 mod thread_ops;
 pub mod thread_plugins;
+pub(crate) mod tick_pacing;
 pub mod tools;
 pub mod transfers;
 pub mod turn_memory;

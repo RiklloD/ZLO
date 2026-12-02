@@ -405,8 +405,18 @@ pub trait ExternalToolCatalog: Send + Sync {
     async fn clear(&self, run_id: TurnRunId) -> Result<(), ExternalToolCatalogError>;
 }
 
-#[derive(Default)]
+/// Runs whose catalog state is kept at once. Normally `clear` drops a run at
+/// its terminal state; this bound (with [`RUN_ENTRY_IDLE_TTL`]) keeps a run
+/// that never reached `clear` (a crash, an abandoned client) from staying
+/// resident for the life of the process.
+const MAX_TRACKED_RUNS: usize = 1024;
+/// A run's catalog state untouched this long is dropped when a new run is
+/// tracked. Generous: a parked external-tool call may wait on its client.
+const RUN_ENTRY_IDLE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
 struct RunEntry {
+    /// Last write to this run's state (LRU / TTL eviction).
+    last_touched: std::time::Instant,
     specs: Vec<ExternalToolSpec>,
     /// Client-submitted outputs keyed by provider `call_id`.
     outputs: HashMap<String, serde_json::Value>,
@@ -416,6 +426,41 @@ struct RunEntry {
     /// order, deduplicated by `call_id`. Surfaced to the Responses API as the
     /// pending `function_call` items of a `BlockedExternalTool` run.
     pending_calls: Vec<PendingExternalCall>,
+}
+
+impl RunEntry {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            last_touched: now,
+            specs: Vec::new(),
+            outputs: HashMap::new(),
+            call_ids_by_input_ref: HashMap::new(),
+            pending_calls: Vec::new(),
+        }
+    }
+}
+
+/// The run's entry for a write, created if missing. A new entry first
+/// evicts runs idle past [`RUN_ENTRY_IDLE_TTL`], then the least recently
+/// touched while [`MAX_TRACKED_RUNS`] are held.
+fn touch_run(runs: &mut HashMap<TurnRunId, RunEntry>, run_id: TurnRunId) -> &mut RunEntry {
+    let now = std::time::Instant::now();
+    if !runs.contains_key(&run_id) {
+        runs.retain(|_, entry| now.duration_since(entry.last_touched) < RUN_ENTRY_IDLE_TTL);
+        while runs.len() >= MAX_TRACKED_RUNS {
+            let Some(oldest) = runs
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_touched)
+                .map(|(id, _)| *id)
+            else {
+                break;
+            };
+            runs.remove(&oldest);
+        }
+    }
+    let entry = runs.entry(run_id).or_insert_with(|| RunEntry::new(now));
+    entry.last_touched = now;
+    entry
 }
 
 /// In-memory [`ExternalToolCatalog`] for standalone / single-process Reborn.
@@ -464,7 +509,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
             runs.remove(&run_id);
             return Ok(());
         }
-        let entry = runs.entry(run_id).or_default();
+        let entry = touch_run(&mut runs, run_id);
         entry.specs = specs;
         Ok(())
     }
@@ -493,8 +538,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
             .runs
             .lock()
             .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        runs.entry(run_id)
-            .or_default()
+        touch_run(&mut runs, run_id)
             .call_ids_by_input_ref
             .insert(input_ref, call_id);
         Ok(())
@@ -524,7 +568,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
             .runs
             .lock()
             .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let entry = runs.entry(run_id).or_default();
+        let entry = touch_run(&mut runs, run_id);
         entry.outputs.insert(call_id, output);
         Ok(())
     }
@@ -539,7 +583,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
             .runs
             .lock()
             .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let entry = runs.entry(run_id).or_default();
+        let entry = touch_run(&mut runs, run_id);
         if !entry
             .pending_calls
             .iter()
@@ -615,7 +659,7 @@ impl ExternalToolCatalog for InMemoryExternalToolCatalog {
             .runs
             .lock()
             .map_err(|_| ExternalToolCatalogError::Unavailable)?;
-        let pending = &mut runs.entry(run_id).or_default().pending_calls;
+        let pending = &mut touch_run(&mut runs, run_id).pending_calls;
         // Replace in place on re-record (same call id re-dispatched) so order is
         // stable; otherwise append.
         if let Some(existing) = pending
@@ -674,6 +718,48 @@ mod tests {
 
     fn spec(name: &str) -> ExternalToolSpec {
         ExternalToolSpec::new(name, "desc", serde_json::json!({"type": "object"})).expect("spec")
+    }
+
+    /// Runs that never reach `clear` must not accumulate without bound:
+    /// the least recently touched run is evicted once the bound is reached,
+    /// and a run idle past the TTL is dropped when a new one arrives.
+    #[tokio::test]
+    async fn abandoned_runs_are_evicted_by_lru_and_idle_ttl() {
+        let catalog = InMemoryExternalToolCatalog::new();
+        let first = TurnRunId::new();
+        catalog
+            .register(first, vec![spec("tool")])
+            .await
+            .expect("register");
+        for _ in 0..MAX_TRACKED_RUNS {
+            catalog
+                .register(TurnRunId::new(), vec![spec("tool")])
+                .await
+                .expect("register");
+        }
+        assert_eq!(catalog.runs.lock().unwrap().len(), MAX_TRACKED_RUNS);
+        assert!(
+            catalog.specs(first).await.unwrap().is_empty(),
+            "the least recently touched run is evicted"
+        );
+
+        let stale = TurnRunId::new();
+        catalog
+            .register(stale, vec![spec("tool")])
+            .await
+            .expect("register");
+        if let Some(earlier) = std::time::Instant::now().checked_sub(RUN_ENTRY_IDLE_TTL) {
+            for entry in catalog.runs.lock().unwrap().values_mut() {
+                entry.last_touched = earlier;
+            }
+            let fresh = TurnRunId::new();
+            catalog
+                .register(fresh, vec![spec("tool")])
+                .await
+                .expect("register");
+            assert_eq!(catalog.runs.lock().unwrap().len(), 1, "idle runs dropped");
+            assert_eq!(catalog.specs(fresh).await.unwrap().len(), 1);
+        }
     }
 
     #[test]

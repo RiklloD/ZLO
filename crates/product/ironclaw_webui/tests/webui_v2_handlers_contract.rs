@@ -8273,6 +8273,12 @@ async fn stream_events_emits_application_keep_alive_while_subscription_is_idle()
     let text = String::from_utf8_lossy(&bytes);
     assert!(text.contains("event: keep_alive"), "{text}");
     assert!(text.contains(r#"data: {"type":"keep_alive"}"#), "{text}");
+    // One keep-alive timer per stream: the typed frame replaces Axum's
+    // comment keep-alive, which only doubled each idle tab's wakeups.
+    assert!(
+        !text.lines().any(|line| line.starts_with(':')),
+        "no comment keep-alive alongside the typed frame: {text}"
+    );
 }
 
 /// The drain-only path (no product subscription) is idle too: it must send

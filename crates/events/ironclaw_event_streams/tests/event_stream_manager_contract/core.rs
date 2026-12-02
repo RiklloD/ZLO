@@ -384,3 +384,60 @@ async fn fetch_snapshot_maps_projection_snapshot_errors() {
         assert_same_error_kind(actual, expected);
     }
 }
+
+/// The in-memory replay tails are a reconnect cache: they stay bounded by
+/// scope count, evicting the least recently published scope, instead of
+/// keeping every thread ever streamed for the life of the process.
+#[tokio::test]
+async fn in_memory_replay_tails_are_bounded_by_scope_count() {
+    let source = InMemoryProjectionUpdateSource::with_max_replay_scopes(8, 2);
+    let publish = |thread: &str| {
+        let scope = projection_scope(thread);
+        // No subscriber: the send reports `Source`, the tail is still kept.
+        let published = source.publish(ProductProjectionEnvelope::ThreadUpdates(replay(
+            &scope, 11, 11,
+        )));
+        assert!(published.is_err(), "no subscriber is listening");
+    };
+    publish("thread-a");
+    publish("thread-b");
+    publish("thread-a"); // a is now newer than b
+    publish("thread-c");
+    assert_eq!(source.replay_scope_count(), 2);
+
+    let tail = |thread: &str| {
+        let scope = projection_scope(thread);
+        ProjectionLiveUpdateRequest {
+            actor: actor("user-a"),
+            target: ProjectionTarget::Thread {
+                thread_id: scope.read_scope.thread_id.clone().unwrap(),
+            },
+            scope,
+            view: ProjectionViewClass::ProductThread,
+        }
+    };
+    assert!(
+        source
+            .replay_after(tail("thread-b"), None, 16)
+            .await
+            .unwrap()
+            .is_empty(),
+        "the least recently published scope is evicted"
+    );
+    assert_eq!(
+        source
+            .replay_after(tail("thread-a"), None, 16)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        source
+            .replay_after(tail("thread-c"), None, 16)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}

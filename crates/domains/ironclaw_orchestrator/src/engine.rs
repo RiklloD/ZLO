@@ -413,45 +413,44 @@ impl Engine {
             return;
         }
         let weak: Weak<Self> = Arc::downgrade(self);
-        handle.spawn(async move {
-            let mut interval = tokio::time::interval(period);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                interval.tick().await;
-                let Some(engine) = weak.upgrade() else { break };
-                if engine.shutting_down.load(Ordering::SeqCst) {
-                    break;
-                }
-                engine.tick().await;
-            }
-        });
+        // Busy: every `period`. Idle: until the next deadline or write
+        // (`crate::tick_pacing`).
+        handle.spawn(Self::run_tick_loop(weak, period));
     }
 
     /// One pass of periodic work. Each step is independent: one failing step
     /// does not starve the others.
     pub async fn tick(&self) {
+        self.tick_pass().await;
+    }
+
+    /// [`Self::tick`], telling whether any step failed.
+    pub(crate) async fn tick_pass(&self) -> bool {
+        let mut failed = false;
         if !self.booted.swap(true, Ordering::SeqCst)
             && let Err(error) = self.boot().await
         {
             tracing::warn!(%error, "orchestrator boot recovery failed");
+            failed = true;
         }
-        log_step("acks", self.retry_acks().await);
+        failed |= !log_step("acks", self.retry_acks().await);
         // Marks a refused or folded start put back, and writes that failed.
-        log_step("unattended marks", self.save_unattended().await);
-        log_step("cancels", self.process_cancels().await);
-        log_step("schedules", self.fire_schedules().await);
-        log_step("restarts", self.fire_restarts().await);
-        log_step("steer recovery", self.recover_all_stranded().await);
-        log_step("deferred steers", self.deliver_all_deferred_steers().await);
-        log_step("queues", self.drain_queues().await);
-        log_step("child settles", self.pay_owed_child_settles().await);
-        log_step("lost child settles", self.sweep_lost_child_settles().await);
-        log_step("results", self.deliver_results().await);
-        log_step("transfers", self.deliver_transfers_now().await);
-        log_step("usage limits", self.fire_usage_limits().await);
-        log_step("goal checks", self.run_goal_checks().await);
-        log_step("remote tasks", self.follow_remote_tasks().await);
-        log_step("agent requests", self.expire_agent_requests().await);
+        failed |= !log_step("unattended marks", self.save_unattended().await);
+        failed |= !log_step("cancels", self.process_cancels().await);
+        failed |= !log_step("schedules", self.fire_schedules().await);
+        failed |= !log_step("restarts", self.fire_restarts().await);
+        failed |= !log_step("steer recovery", self.recover_all_stranded().await);
+        failed |= !log_step("deferred steers", self.deliver_all_deferred_steers().await);
+        failed |= !log_step("queues", self.drain_queues().await);
+        failed |= !log_step("child settles", self.pay_owed_child_settles().await);
+        failed |= !log_step("lost child settles", self.sweep_lost_child_settles().await);
+        failed |= !log_step("results", self.deliver_results().await);
+        failed |= !log_step("transfers", self.deliver_transfers_now().await);
+        failed |= !log_step("usage limits", self.fire_usage_limits().await);
+        failed |= !log_step("goal checks", self.run_goal_checks().await);
+        failed |= !log_step("remote tasks", self.follow_remote_tasks().await);
+        failed |= !log_step("agent requests", self.expire_agent_requests().await);
+        failed
     }
 
     /// Clean quit: hold every thread this instance is running as
@@ -1382,7 +1381,9 @@ impl TurnEventSink for Engine {
                     listener.turn_completed(&thread);
                 }
             }
-            other => log_step("turn finished", other.map(|_| ())),
+            other => {
+                log_step("turn finished", other.map(|_| ()));
+            }
         }
     }
 }
@@ -1391,9 +1392,14 @@ pub(crate) fn lock_poisoned<T>(_: std::sync::PoisonError<T>) -> OrchestratorErro
     OrchestratorError::Store("engine lock poisoned".into())
 }
 
-fn log_step(step: &str, result: Result<()>) {
-    if let Err(error) = result {
-        tracing::warn!(step, %error, "orchestrator step failed");
+/// Log a failed step; `true` when it succeeded.
+fn log_step(step: &str, result: Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(step, %error, "orchestrator step failed");
+            false
+        }
     }
 }
 

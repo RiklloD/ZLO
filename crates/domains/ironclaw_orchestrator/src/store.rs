@@ -349,18 +349,31 @@ pub struct LiveWork {
 #[derive(Clone)]
 pub struct Store {
     pub(crate) db: Arc<LibSqlRuntime>,
+    /// Write generation + wake signal for the engine's tick pacing
+    /// (`crate::tick_pacing`). Shared by every clone of this store.
+    pub(crate) activity: Arc<crate::tick_pacing::StoreActivity>,
+    /// Settings read once and kept until this store writes them.
+    settings_cache: Arc<crate::tick_pacing::SettingsCache>,
 }
 
 impl Store {
     pub fn new(db: Arc<LibSqlRuntime>) -> Self {
-        Self { db }
+        Self {
+            db,
+            activity: Arc::default(),
+            settings_cache: Arc::default(),
+        }
     }
 
     // ── plumbing ────────────────────────────────────────────────────────
 
     pub(crate) async fn exec(&self, sql: &str, params: Vec<Value>) -> Result<u64> {
         let conn = self.db.write().await?;
-        Ok(conn.execute(sql, params).await?)
+        let changed = conn.execute(sql, params).await?;
+        if changed > 0 {
+            self.activity.note_write();
+        }
+        Ok(changed)
     }
 
     pub(crate) async fn rows<T>(
@@ -399,6 +412,7 @@ impl Store {
             }
         }
         tx.commit().await?;
+        self.activity.note_write();
         Ok(())
     }
 
@@ -458,6 +472,16 @@ impl Store {
     // ── settings ────────────────────────────────────────────────────────
 
     pub async fn settings(&self) -> Result<Settings> {
+        let (generation, cached) = self.settings_cache.get();
+        if let Some(settings) = cached {
+            return Ok(settings);
+        }
+        let settings = self.settings_uncached().await?;
+        self.settings_cache.fill(generation, &settings);
+        Ok(settings)
+    }
+
+    async fn settings_uncached(&self) -> Result<Settings> {
         let raw = self
             .row(
                 "SELECT value FROM orch_settings WHERE key = 'settings'",
@@ -489,11 +513,17 @@ impl Store {
         }
         let settings: Settings = serde_json::from_value(current)
             .map_err(|e| OrchestratorError::invalid(format!("invalid setting value: {e}")))?;
-        self.exec(
-            "INSERT OR REPLACE INTO orch_settings (key, value) VALUES ('settings', ?1)",
-            vec![s(serde_json::to_string(&settings)?)],
-        )
-        .await?;
+        // Invalidate first: a read racing this write never re-caches the
+        // value from before it.
+        self.settings_cache.invalidate();
+        let written = self
+            .exec(
+                "INSERT OR REPLACE INTO orch_settings (key, value) VALUES ('settings', ?1)",
+                vec![s(serde_json::to_string(&settings)?)],
+            )
+            .await;
+        self.settings_cache.invalidate();
+        written?;
         Ok(settings)
     }
 
@@ -903,6 +933,7 @@ impl Store {
             }
         }
         tx.commit().await?;
+        self.activity.note_write();
         Ok(true)
     }
 

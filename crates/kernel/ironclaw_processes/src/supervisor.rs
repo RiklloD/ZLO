@@ -19,11 +19,9 @@ use crate::{
     ProcessTransitionPort, ProcessWorkerId, RecoverExpiredProcessLeasesRequest,
 };
 
+use crate::supervisor_pacing::{idle_poll_delay, idle_recovery_delay, rearm_poll};
+
 const MAX_CLAIMS_PER_DRAIN_BATCH: usize = 128;
-/// Ceiling for the idle poll backoff; a slower configured poll keeps its own.
-const IDLE_POLL_CEILING: Duration = Duration::from_secs(2);
-/// The idle poll never grows past this multiple of the configured poll.
-const IDLE_POLL_MAX_FACTOR: u32 = 16;
 
 #[derive(Debug, Clone)]
 pub struct ProcessSupervisorConfig {
@@ -442,8 +440,12 @@ async fn run_supervisor_loop(
     // was queued before it without waiting a poll.
     let poll_sleep = sleep(Duration::ZERO);
     tokio::pin!(poll_sleep);
-    let mut recovery_tick = interval(context.config.lease_recovery_interval());
-    recovery_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Sweeps once at startup (expired leases a previous instance left), then
+    // at the configured interval while processes run here and at the slower
+    // `idle_recovery_delay` while none do.
+    let recovery_base = context.config.lease_recovery_interval();
+    let recovery_sleep = sleep(Duration::ZERO);
+    tokio::pin!(recovery_sleep);
     let mut claim_retry_pending = false;
 
     loop {
@@ -490,29 +492,16 @@ async fn run_supervisor_loop(
                     Err(error) => debug!(%error, "process executor supervisor task failed"),
                 }
             }
-            _ = recovery_tick.tick() => {
+            () = &mut recovery_sleep => {
                 recover_expired_leases(&context).await;
+                let next = if active.is_empty() {
+                    idle_recovery_delay(recovery_base)
+                } else {
+                    recovery_base
+                };
+                recovery_sleep.as_mut().reset(tokio::time::Instant::now() + next);
             }
         }
-    }
-}
-
-/// Next idle poll after `idle_polls` empty ones in a row: the configured
-/// interval doubled per empty poll, capped at the smaller of 16x the
-/// interval and `IDLE_POLL_CEILING` (never below the interval itself).
-fn idle_poll_delay(base: Duration, idle_polls: u32) -> Duration {
-    let cap = base
-        .saturating_mul(IDLE_POLL_MAX_FACTOR)
-        .min(IDLE_POLL_CEILING.max(base));
-    base.saturating_mul(1u32 << idle_polls.min(IDLE_POLL_MAX_FACTOR.ilog2()))
-        .min(cap)
-}
-
-/// Bring the next poll forward to `base` from now, never push it back.
-fn rearm_poll(poll: std::pin::Pin<&mut tokio::time::Sleep>, base: Duration) {
-    let soon = tokio::time::Instant::now() + base;
-    if poll.deadline() > soon {
-        poll.reset(soon);
     }
 }
 
@@ -926,24 +915,6 @@ mod tests {
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     };
-
-    #[test]
-    fn idle_poll_backs_off_to_its_cap_and_never_below_the_interval() {
-        let ms = Duration::from_millis;
-        // The turn runner's 200 ms poll doubles up to the 2 s ceiling.
-        let steps: Vec<_> = (0..6).map(|n| idle_poll_delay(ms(200), n)).collect();
-        assert_eq!(
-            steps,
-            [ms(200), ms(400), ms(800), ms(1600), ms(2000), ms(2000)]
-        );
-        // A slower configured poll keeps its own pace.
-        assert_eq!(
-            idle_poll_delay(Duration::from_secs(5), 9),
-            Duration::from_secs(5)
-        );
-        // Tight test polls stay tight: at most 16x.
-        assert_eq!(idle_poll_delay(ms(1), u32::MAX), ms(16));
-    }
 
     use super::*;
     use crate::{

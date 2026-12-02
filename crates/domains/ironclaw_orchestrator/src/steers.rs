@@ -424,6 +424,9 @@ impl Store {
         // (a WAL error) surfaces here, before anything is delivered, not
         // after a claim that never committed.
         while rows.next().await?.is_some() {}
+        if claimed.is_some() {
+            self.activity.note_write();
+        }
         Ok(claimed)
     }
 
@@ -655,6 +658,7 @@ impl Store {
         match outcome {
             Ok(done) => {
                 tx.commit().await?;
+                self.activity.note_write();
                 Ok(done)
             }
             Err(error) => {

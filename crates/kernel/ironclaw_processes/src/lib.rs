@@ -30,6 +30,7 @@ mod journal_store;
 mod result_store;
 mod services;
 mod supervisor;
+mod supervisor_pacing;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod types;

@@ -15,7 +15,7 @@ use crate::types::{
     WitToolRequest,
 };
 use crate::wasm_sandbox_core::{
-    EPOCH_TICK_INTERVAL, SandboxError, SandboxLimits, component_engine,
+    EPOCH_TICK_INTERVAL, EpochTicker, SandboxError, SandboxLimits, component_engine,
 };
 
 /// Shared leak-detector registry (well-known vendor API-token shapes,
@@ -68,15 +68,22 @@ fn scrub_guest_error_opt(error: Option<String>) -> Option<String> {
 #[derive(Clone)]
 pub struct WitToolRuntime {
     engine: Engine,
+    /// Epoch ticker for `engine`; parked at 0 Hz unless an execution holds
+    /// an activity guard.
+    ticker: EpochTicker,
     config: WitToolRuntimeConfig,
 }
 
 impl WitToolRuntime {
     pub fn new(config: WitToolRuntimeConfig) -> Result<Self, WasmError> {
-        let engine = component_engine("reborn-wasm-epoch-ticker").map_err(
+        let (engine, ticker) = component_engine("reborn-wasm-epoch-ticker").map_err(
             |SandboxError::EngineCreationFailed(reason)| WasmError::EngineCreationFailed(reason),
         )?;
-        Ok(Self { engine, config })
+        Ok(Self {
+            engine,
+            ticker,
+            config,
+        })
     }
 
     pub fn config(&self) -> &WitToolRuntimeConfig {
@@ -109,6 +116,8 @@ impl WitToolRuntime {
         request: WitToolRequest,
     ) -> Result<WitToolExecution, WasmError> {
         let started = Instant::now();
+        // Keep the epoch ticker running for the whole guest execution.
+        let _epoch_activity = self.ticker.activate();
         let (mut store, instance) =
             self.instantiate(&prepared.component, host, &prepared.limits)?;
         let tool = instance.near_agent_tool();
@@ -171,6 +180,7 @@ impl WitToolRuntime {
         component: &wasmtime::component::Component,
         limits: &SandboxLimits,
     ) -> Result<(String, serde_json::Value), WasmError> {
+        let _epoch_activity = self.ticker.activate();
         let (mut store, instance) = self.instantiate(component, WitToolHost::deny_all(), limits)?;
         let tool = instance.near_agent_tool();
         let description = tool
