@@ -121,6 +121,8 @@ struct Rows {
     answers: Rc<Vec<Option<Answer>>>,
     /// The newest prompt, while a send's reserve is in play.
     turn_start: Option<usize>,
+    /// That prompt is a steer of the running turn.
+    start_steer: bool,
     outputs: Arc<HashMap<String, CliBody>>,
     reserve_h: f32,
     /// The newest prompt's row key while the reserve keeps room under it.
@@ -230,11 +232,18 @@ impl Rows {
         // Rows of the newest turn report their height to size the reserve.
         if turn_start.is_some_and(|s| ix >= s) && !matches!(item, Item::Reserve) {
             let (thread, key, anchor) = (id.clone(), key.clone(), self.anchor.clone());
+            let (start, steer) = (turn_start == Some(ix), self.start_steer);
+            let prompt = turn_start.map(|ix| row_key(items[ix].key()));
             line = line.on_layout_tx(move |s: &mut State, r, tx| {
                 let h = r[3];
                 let Some(c) = chat_for(s, &thread) else {
                     return;
                 };
+                if start {
+                    // Where the prompt sits in the list's content, for a
+                    // steer's climb (below).
+                    c.prompt_at = Some(r[1] - c.outline.viewport[0] + c.scroll_watch.offset.get());
+                }
                 let old = c.turn_heights.insert(key.clone(), h);
                 if old.is_some_and(|o| (o - h).abs() <= 0.5) {
                     tx.live_only();
@@ -246,21 +255,58 @@ impl Rows {
                 // answer fills the room the list follows its end instead.
                 match anchor.as_ref().filter(|_| reserve_height(c) > 0.) {
                     // The send's climb is under way: holding the prompt
-                    // where it was first drawn would cancel it, so follow
-                    // the end, which the resized reserve keeps at the
-                    // prompt. No input caused this layout commit, so Rune
-                    // would land it at once: the resized reserve and the
-                    // glide to the end would cut the climb short in one
+                    // where it was first drawn would cancel it, so let the
+                    // send's glide carry on to the end, which the resized
+                    // reserve keeps at the prompt. No input caused this
+                    // layout commit, so Rune would land it at once: the
+                    // resized reserve would cut the climb short in one
                     // frame. It is still the person's send playing out.
+                    // No new `scroll_to_bottom`: the glide already follows
+                    // the end, and when two rows mount together (the
+                    // working line and the pending row as the run starts)
+                    // each would ask, and Rune lands the second request of
+                    // a frame at once: the list jumped to the end.
                     Some(_) if c.climbing() => {
                         tx.animated();
                         // The reserve's resize keeps the send's curve.
                         tx.motion(PROMPT_RISE_SPRING);
-                        tx.scroll_to_bottom(transcript_key(&thread));
                     }
                     Some(anchor) => {
                         tx.keep_on_screen(anchor.clone());
                         c.held_prompt = true;
+                    }
+                    // A steer joins the running turn above the reply that
+                    // is still streaming: once that reply is taller than
+                    // the list there is no room to keep, and the end is the
+                    // reply's, which the list would follow with the steer
+                    // pushed above the top. Glide the steer to the top if
+                    // it is already above it, then hold it there while the
+                    // reply grows below (until the reader goes back to the
+                    // end, see `on_far_from_bottom`).
+                    None if steer && c.climbing() => {
+                        c.climb_until = None;
+                        c.steer_hold = true;
+                        match c.prompt_at {
+                            Some(at) if at < c.scroll_watch.offset.get() => {
+                                tx.animated();
+                                tx.scroll_to_with(
+                                    transcript_key(&thread),
+                                    0.,
+                                    at,
+                                    PROMPT_RISE_SPRING,
+                                );
+                            }
+                            _ => {
+                                if let Some(prompt) = &prompt {
+                                    tx.keep_on_screen(prompt.clone());
+                                }
+                            }
+                        }
+                    }
+                    None if steer && c.steer_hold => {
+                        if let Some(prompt) = &prompt {
+                            tx.keep_on_screen(prompt.clone());
+                        }
                     }
                     // The answer outgrew the room: back to following the end
                     // (holding the prompt took the list off it).
@@ -481,6 +527,8 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
         .iter()
         .rposition(|i| matches!(i.row(), Some(Row::User { .. })))
         .filter(|_| chat.reserve.is_some());
+    let start_steer = turn_start
+        .is_some_and(|ix| matches!(items[ix].row(), Some(Row::User { steer: Some(_), .. })));
     let answers = answers_for(chat);
     let reserve_h = reserve_height(chat);
     // While the reserve keeps room under it, the newest prompt is the turn's
@@ -496,6 +544,7 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
         items,
         answers,
         turn_start,
+        start_steer,
         outputs: chat.transcript.tool_outputs(),
         reserve_h,
         anchor,
@@ -520,6 +569,7 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
             move |s: &State, ix| rows.build(s, ix),
         );
     let (layout_id, far_id) = (id.clone(), id.clone());
+    let watch = chat.scroll_watch.clone();
     col()
         .key(transcript_key(&id))
         .w_full()
@@ -540,14 +590,36 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
             c.list_height = h;
             c.outline.viewport = [y, w, h];
         })
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            watch.offset.set(pos.offset[1]);
+            match pos.source {
+                // The reader's own scroll is the only thing that takes a
+                // send's climb off the end (see `ScrollWatch::reader`).
+                rune::ScrollSource::Direct => watch.reader.set(true),
+                rune::ScrollSource::Momentum => {
+                    let now = std::time::Instant::now();
+                    let first = watch.momentum.get().map_or(now, |(f, _)| f);
+                    watch.momentum.set(Some((first, now)));
+                }
+                _ => {}
+            }
+        })
         .on_far_from_bottom(160., move |s: &mut State, far| {
             if let Some(c) = chat_for(s, &far_id) {
-                // Scrolled away (the wheel, a reveal): the send's climb
-                // stops chasing the end.
-                if far {
+                // Rune reports only crossings, so the flag always follows.
+                c.far_from_bottom = far;
+                // Back at the end: a held steer lets the list follow again.
+                if !far {
+                    c.steer_hold = false;
+                }
+                // On its way to the end the send's glide passes through
+                // "far": the new prompt and its room can be taller than the
+                // viewport. That is the climb itself, not the reader
+                // leaving; landing reports "near" again.
+                if far && !c.climbing() {
+                    // Scrolled away (the wheel, a reveal): the climb is over.
                     c.climb_until = None;
                 }
-                c.far_from_bottom = far;
             }
         })
         .child(stack)
