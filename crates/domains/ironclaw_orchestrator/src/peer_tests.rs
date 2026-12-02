@@ -219,7 +219,16 @@ async fn a_remote_cancel_carries_the_cancellers_mark() {
     for (by_unattended, sent_unattended) in [(true, true), (false, false)] {
         let (here, _there, link) = linked().await;
         let view = delegate_there(&here, &ctx("peer-cancel")).await;
-        assert!(!link.sent.lock().unwrap().last().unwrap().1.reads_unattended());
+        assert!(
+            !link
+                .sent
+                .lock()
+                .unwrap()
+                .last()
+                .unwrap()
+                .1
+                .reads_unattended()
+        );
         let id = crate::model::TaskId::new(view["taskId"].as_str().unwrap()).unwrap();
         let canceller = CallContext {
             unattended: by_unattended,

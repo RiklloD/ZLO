@@ -179,22 +179,35 @@ impl Engine {
             return Ok(true);
         }
         let runtime = self.runtime(&runtime_id)?;
-        let created = runtime
-            .create_thread(CreateThread {
-                scope: thread.scope.clone(),
-                title: thread.title.clone(),
-                provider: provider.clone(),
-                model: model.clone(),
-                idempotency_key: format!("profile-bind:{thread_id}"),
-            })
-            .await?;
+        // As in `switch_route`: the target may not know this thread's id.
+        runtime.adopt_thread(&thread).await?;
+        // IronClaw's loop keys turns by the thread's own id (adopted just
+        // now); a new thread there would only be an empty one beside it.
+        let (provider, model, session) = if runtime_id == self.default_runtime {
+            (provider, model, None)
+        } else {
+            let created = runtime
+                .create_thread(CreateThread {
+                    scope: thread.scope.clone(),
+                    title: thread.title.clone(),
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    idempotency_key: format!("profile-bind:{thread_id}"),
+                })
+                .await?;
+            (
+                created.provider.or(provider),
+                created.model.or(model),
+                created.native_session_id,
+            )
+        };
         self.store
             .set_thread_runtime(
                 thread_id,
                 &runtime_id,
-                created.provider.as_deref().or(provider.as_deref()),
-                created.model.as_deref().or(model.as_deref()),
-                created.native_session_id.as_deref(),
+                provider.as_deref(),
+                model.as_deref(),
+                session.as_deref(),
             )
             .await?;
         Ok(true)
@@ -407,6 +420,13 @@ impl Engine {
             if !runtime.supports_work_dir() {
                 return Err(crate::worktree::runtime_refused(runtime.as_ref()));
             }
+        }
+        // A thread born on another runtime (a CLI's thread, a delegated
+        // child) may be unknown to the target under its id: IronClaw's loop
+        // has no conversation for it, so its history read and first turn
+        // would answer `thread_not_found`. Make it known before moving in.
+        if runtime_id != thread.runtime_id {
+            self.runtime(&runtime_id)?.adopt_thread(thread).await?;
         }
         let id = &thread.thread_id;
         let done =

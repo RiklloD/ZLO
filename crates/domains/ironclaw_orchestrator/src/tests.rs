@@ -50,6 +50,12 @@ pub(crate) struct FakeRuntime {
     pub(crate) unknown: Mutex<Vec<ThreadId>>,
     /// Turn starts refused because the thread was unknown.
     pub(crate) refused: Mutex<u32>,
+    /// Threads born on another runtime that this one has never seen: their
+    /// history and turns fail until [`TurnRuntime::adopt_thread`] (as
+    /// IronClaw's loop has no conversation under a CLI thread's id).
+    pub(crate) strangers: Mutex<Vec<ThreadId>>,
+    /// Every thread [`TurnRuntime::adopt_thread`] was called for.
+    pub(crate) adopted: Mutex<Vec<ThreadId>>,
 }
 
 impl FakeRuntime {
@@ -143,7 +149,9 @@ impl TurnRuntime for FakeRuntime {
             self.entered.notify_one();
             gate.acquire().await.unwrap().forget();
         }
-        if self.unknown.lock().unwrap().contains(&t.thread_id) {
+        if self.unknown.lock().unwrap().contains(&t.thread_id)
+            || self.strangers.lock().unwrap().contains(&t.thread_id)
+        {
             *self.refused.lock().unwrap() += 1;
             return Err(RuntimeError::ThreadNotFound);
         }
@@ -199,6 +207,11 @@ impl TurnRuntime for FakeRuntime {
     fn steer_interrupts_tools(&self) -> bool {
         !self.gentle
     }
+    async fn adopt_thread(&self, t: &ThreadRecord) -> Result<(), RuntimeError> {
+        self.strangers.lock().unwrap().retain(|s| s != &t.thread_id);
+        self.adopted.lock().unwrap().push(t.thread_id.clone());
+        Ok(())
+    }
     async fn cancel(&self, t: &ThreadRecord, _reason: &str) -> Result<(), RuntimeError> {
         self.cancelled.lock().unwrap().push(t.thread_id.clone());
         Ok(())
@@ -231,6 +244,9 @@ impl TurnRuntime for FakeRuntime {
         _limit: usize,
     ) -> Result<Vec<HistoryMessage>, RuntimeError> {
         *self.history_reads.lock().unwrap() += 1;
+        if self.strangers.lock().unwrap().contains(&t.thread_id) {
+            return Err(RuntimeError::ThreadNotFound);
+        }
         Ok(self
             .history
             .lock()
@@ -2105,6 +2121,134 @@ async fn route_switch_rebinds_or_switches_in_place_with_handoff() {
     let thread = store.thread(&b).await.unwrap().unwrap();
     h.engine.set_route(&thread, &back).await.unwrap();
     assert_eq!(h.engine.segments(&b).await.unwrap().len(), 3);
+}
+
+/// A thread born on a CLI runtime (a delegated child, or a main thread
+/// started on a CLI) has no conversation in IronClaw's loop under its id.
+/// Switching it to an API model (the loop) adopts the thread there first,
+/// with history or without; before, the loop's history read answered
+/// `thread_not_found` and the picker showed "Not found (HTTP 404)".
+#[tokio::test]
+async fn route_switch_onto_the_loop_adopts_a_cli_born_thread() {
+    let h = harness().await;
+    let cli = Arc::new(FakeRuntime {
+        name: Some("cli"),
+        ..Default::default()
+    });
+    h.engine.register_runtime(cli.clone());
+    let store = h.engine.store();
+    let cli_id = RuntimeId::new("cli").unwrap();
+    let to_loop = crate::delegation::Target {
+        model: Some("default".into()),
+        ..Default::default()
+    };
+
+    // With history: switched in place, the CLI's turns handed over.
+    let c = tid("c");
+    h.engine
+        .ensure_thread(&c, &scope(), Some(&cli_id))
+        .await
+        .unwrap();
+    h.engine.on_user_prompt(&c).await.unwrap();
+    cli.history.lock().unwrap().insert(
+        c.clone(),
+        vec![
+            msg(HistoryRole::User, "write the proposal"),
+            msg(HistoryRole::Assistant, "done"),
+        ],
+    );
+    h.rt.strangers.lock().unwrap().push(c.clone());
+    let thread = store.thread(&c).await.unwrap().unwrap();
+    let r = h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(r["moved"], "switched", "{r}");
+    assert_eq!(*h.rt.adopted.lock().unwrap(), vec![c.clone()]);
+    let thread = store.thread(&c).await.unwrap().unwrap();
+    assert_eq!(thread.runtime_id.as_str(), "fake");
+    // A queued message is the loop's first turn: it carries the CLI's
+    // conversation in front, as a typed one does, and only once.
+    h.engine
+        .queue_add(&c, "now in German", Author::User)
+        .await
+        .unwrap();
+    h.engine.tick().await;
+    let started = h.rt.starts_on(&c);
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(started[0].starts_with("Context handoff (provider switch)"));
+    assert!(started[0].contains("write the proposal") && started[0].contains("done"));
+    assert!(started[0].ends_with("\n\n---\n\nnow in German"));
+    assert!(
+        h.engine
+            .take_next_message_context(&c)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Unused: rebound onto the loop, adopted the same way.
+    let d = tid("d");
+    h.engine
+        .ensure_thread(&d, &scope(), Some(&cli_id))
+        .await
+        .unwrap();
+    h.rt.strangers.lock().unwrap().push(d.clone());
+    let thread = store.thread(&d).await.unwrap().unwrap();
+    let r = h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(r["moved"], "rebound", "{r}");
+    assert!(h.rt.adopted.lock().unwrap().contains(&d));
+
+    // Moves within a runtime adopt nothing.
+    let thread = store.thread(&d).await.unwrap().unwrap();
+    h.engine.set_route(&thread, &to_loop).await.unwrap();
+    assert_eq!(h.rt.adopted.lock().unwrap().len(), 2);
+    assert!(cli.adopted.lock().unwrap().is_empty());
+}
+
+/// A fresh CLI-born thread bound to a profile on IronClaw's loop is adopted
+/// there under its own id; no second, empty loop thread is made beside it.
+#[tokio::test]
+async fn profile_bind_onto_the_loop_adopts_without_a_second_thread() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    // The loop (`fake`) lists a provider of its own, as IronClaw's does.
+    let h = harness_with(FakeRuntime {
+        name: Some("fake"),
+        ..FakeRuntime::default()
+    })
+    .await;
+    let cli = Arc::new(FakeRuntime {
+        name: Some("cli"),
+        ..FakeRuntime::default()
+    });
+    h.engine.register_runtime(cli.clone());
+    let store = h.engine.store();
+    let api = parse_profile_slug("api").unwrap();
+    let settings = ProfileSettings {
+        display_name: "API".into(),
+        default_provider: Some("fake".into()),
+        default_model: Some("m1".into()),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&ProfileOwner::from(&scope()), &api, &settings)
+        .await
+        .unwrap();
+    let t = tid("born-on-cli");
+    h.engine
+        .ensure_thread(&t, &scope(), Some(&RuntimeId::new("cli").unwrap()))
+        .await
+        .unwrap();
+    h.rt.strangers.lock().unwrap().push(t.clone());
+    store.set_thread_profile(&t, &api).await.unwrap();
+    let profile = store.thread_profile(&t).await.unwrap().unwrap();
+
+    assert!(h.engine.bind_profile_runtime(&t, &profile).await.unwrap());
+    assert_eq!(*h.rt.adopted.lock().unwrap(), vec![t.clone()]);
+    assert_eq!(*h.rt.created.lock().unwrap(), 0, "no empty loop thread");
+    let bound = store.thread(&t).await.unwrap().unwrap();
+    assert_eq!(bound.runtime_id.as_str(), "fake");
+    assert_eq!(bound.model.as_deref(), Some("m1"));
+    assert_eq!(bound.native_session_id, None);
 }
 
 #[tokio::test]

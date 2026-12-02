@@ -1301,3 +1301,127 @@ async fn a_plain_new_thread_starts_on_the_default_profiles_route() {
         .expect("thread");
     assert_eq!(kept.model.as_deref(), Some("claude-sonnet-5-5"));
 }
+
+/// IronClaw's own surface as it is for a thread born on a CLI: no
+/// conversation under that id until one is created with it, so the
+/// timeline (and a submit) answers 404 before then.
+#[derive(Default)]
+struct KnowsCreatedThreads {
+    created: std::sync::Mutex<Vec<String>>,
+    action_ids: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ProductSurface for KnowsCreatedThreads {
+    async fn invoke(
+        &self,
+        _: ProductSurfaceCaller,
+        request: ProductSurfaceInvokeRequest,
+    ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
+        if request.operation_id.as_str() != crate::reborn_services::CREATE_THREAD_COMMAND_ID {
+            return Err(ProductSurfaceError::not_found());
+        }
+        let Some(id) = request.input["requested_thread_id"].as_str() else {
+            return Err(ProductSurfaceError::not_found());
+        };
+        self.created.lock().unwrap().push(id.to_string());
+        if let Some(action) = request.input["client_action_id"].as_str() {
+            self.action_ids.lock().unwrap().push(action.to_string());
+        }
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({"thread": session_thread(id)}),
+        })
+    }
+    async fn query(
+        &self,
+        _: ProductSurfaceCaller,
+        request: ProductSurfaceQueryRequest,
+    ) -> Result<ProductSurfaceQueryPage, ProductSurfaceError> {
+        let id = request.input["thread_id"].as_str().unwrap_or_default();
+        if request.view_id != crate::reborn_services::TIMELINE_VIEW.id
+            || !self.created.lock().unwrap().iter().any(|c| c == id)
+        {
+            return Err(ProductSurfaceError::not_found());
+        }
+        let page = json!({"thread": session_thread(id), "messages": [], "summary_artifacts": []});
+        Ok(serde_json::from_value(json!({"items": [page]})).unwrap())
+    }
+    async fn stream_events(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceStreamRequest,
+    ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+/// The IronClaw thread record [`KnowsCreatedThreads`] answers with.
+fn session_thread(id: &str) -> serde_json::Value {
+    json!({
+        "scope": {"tenant_id": "t", "agent_id": "a", "owner_user_id": "owner"},
+        "thread_id": id, "created_by_actor_id": "owner",
+        "title": null, "metadata_json": null,
+    })
+}
+
+/// Regression (live, 2026-12-02): switching a used Claude CLI or
+/// Antigravity thread (a delegated child or a main thread) to an API model
+/// — IronClaw's loop — answered "Not found (HTTP 404)": the loop had no
+/// conversation under the CLI thread's id. The switch now creates it there
+/// under that same id, and the thread moves onto the loop.
+#[tokio::test]
+async fn a_used_cli_thread_switches_onto_the_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let inner = Arc::new(KnowsCreatedThreads::default());
+    engine.register_runtime(Arc::new(
+        super::runtime::AgentLoopRuntime::new(inner.clone(), None, None).unwrap(),
+    ));
+    engine.register_runtime(Arc::new(SignedInCli));
+    let owner = caller("owner");
+    let thread = ThreadId::new("cli-born-thread").unwrap();
+    engine
+        .store()
+        .ensure_thread(&ThreadRecord::new(
+            thread.clone(),
+            scope_of(&owner),
+            RuntimeId::new("claude-cli").unwrap(),
+        ))
+        .await
+        .unwrap();
+    engine.on_user_prompt(&thread).await.unwrap();
+    let surface = OrchestratedProductSurface::new(inner.clone(), engine.clone(), None);
+
+    let out = surface
+        .invoke(
+            owner,
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(
+                    ironclaw_product_contracts::orchestration::ORCHESTRATOR_ROUTE_COMMAND_ID,
+                )
+                .unwrap(),
+                input: json!({"thread_id": "cli-born-thread", "model": "default"}),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .expect("the switch is not a 404")
+        .output;
+
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["moved"], "switched", "{out}");
+    assert_eq!(*inner.created.lock().unwrap(), ["cli-born-thread"]);
+    // Hashed, so an id already at the limit still makes a valid action id.
+    let actions = inner.action_ids.lock().unwrap().clone();
+    assert_eq!(actions.len(), 1);
+    assert!(actions[0].starts_with("adopt:") && actions[0].len() == "adopt:".len() + 36);
+    let moved = engine.store().thread(&thread).await.unwrap().unwrap();
+    assert_eq!(moved.runtime_id.as_str(), "ironclaw");
+}

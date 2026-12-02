@@ -340,6 +340,36 @@ impl TurnRuntime for AgentLoopRuntime {
         })
     }
 
+    /// A thread born on a CLI runtime has no conversation here under its id:
+    /// create it under that same id (idempotent — an existing one is kept).
+    async fn adopt_thread(&self, thread: &ThreadRecord) -> Result<(), RuntimeError> {
+        CREATE_THREAD_COMMAND
+            .invoke_on(
+                &self.bound(&thread.scope),
+                ProductCreateThreadRequest {
+                    // Fixed length: a thread id may already be at the
+                    // action id's byte limit, so it is hashed, not prefixed.
+                    client_action_id: Some(format!(
+                        "adopt:{}",
+                        uuid::Uuid::new_v5(
+                            &uuid::Uuid::NAMESPACE_OID,
+                            thread.thread_id.as_str().as_bytes()
+                        )
+                    )),
+                    requested_thread_id: Some(thread.thread_id.as_str().to_string()),
+                    project_id: thread
+                        .scope
+                        .project_id
+                        .as_ref()
+                        .map(|p| p.as_str().to_string()),
+                },
+                ActivityId::new(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(surface_error)
+    }
+
     async fn start_turn(
         &self,
         thread: &ThreadRecord,
