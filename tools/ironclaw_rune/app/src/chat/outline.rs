@@ -8,6 +8,7 @@
 //! where it lies ([`saw`]) and the view re-runs only when the lit tick moves.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rune::{El, Tx, col, el, row, text};
 use zlo_client::transcript::{self, Row};
@@ -50,6 +51,10 @@ pub(crate) struct Prompt {
 #[derive(Default)]
 pub(crate) struct OutlineState {
     prompts: Vec<Prompt>,
+    /// The rows `prompts` was read from: each prompt's user row and the
+    /// reply under it, so a fold that moved neither (a streaming token
+    /// past the reply's first line) costs a pointer compare per prompt.
+    sources: Vec<(Rc<Row>, Option<Rc<Row>>)>,
     pub(super) hovered: Option<usize>,
     /// The prompt at the top of the viewport.
     active: Option<usize>,
@@ -60,6 +65,51 @@ pub(crate) struct OutlineState {
 }
 
 impl OutlineState {
+    /// Follow a new item list: prompts are worked out again only for the
+    /// user rows (and the replies under them) that changed.
+    pub(crate) fn sync(&mut self, items: &[Item]) {
+        let sources = prompt_sources(items);
+        let same = sources.len() == self.sources.len()
+            && sources.iter().zip(&self.sources).all(|((u, r), (ou, or))| {
+                Rc::ptr_eq(u, ou)
+                    && match (r, or) {
+                        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            });
+        if same {
+            return;
+        }
+        let users_same = sources.len() == self.sources.len()
+            && sources
+                .iter()
+                .zip(&self.sources)
+                .all(|((u, _), (ou, _))| Rc::ptr_eq(u, ou));
+        let prompts = if users_same {
+            // Only replies moved (a streaming answer): relabel those.
+            let mut prompts = self.prompts.clone();
+            for (ix, ((_, reply), (_, was))) in sources.iter().zip(&self.sources).enumerate() {
+                let moved = match (reply, was) {
+                    (Some(a), Some(b)) => !Rc::ptr_eq(a, b),
+                    (None, None) => false,
+                    _ => true,
+                };
+                if moved && let Some(p) = prompts.get_mut(ix) {
+                    p.reply = reply.as_deref().and_then(reply_line);
+                }
+            }
+            prompts
+        } else {
+            sources
+                .iter()
+                .map(|(u, r)| prompt_of(u, r.as_deref()))
+                .collect()
+        };
+        self.sources = sources;
+        self.set(prompts);
+    }
+
     pub(crate) fn set(&mut self, prompts: Vec<Prompt>) {
         if self.prompts != prompts {
             self.tops.retain(|k, _| prompts.iter().any(|p| p.key == *k));
@@ -100,33 +150,47 @@ pub(crate) fn saw(s: &mut State, thread: &str, key: &str, y: f32, tx: &mut Tx) {
     }
 }
 
-/// Each sent message and the start of the reply under it.
-pub(crate) fn prompts(items: &[Item]) -> Vec<Prompt> {
-    let mut out: Vec<Prompt> = Vec::new();
+/// Each sent message's row and the reply its outline card previews: the
+/// first non-empty reply under it.
+fn prompt_sources(items: &[Item]) -> Vec<(Rc<Row>, Option<Rc<Row>>)> {
+    let mut out: Vec<(Rc<Row>, Option<Rc<Row>>)> = Vec::new();
     for item in items {
-        match item {
-            Item::Row(Row::User {
-                key,
-                text,
-                attachments,
-                ..
-            }) => out.push(Prompt {
-                key: key.clone(),
-                label: first_line(&transcript::readable(text, attachments), 160),
-                reply: None,
-            }),
-            Item::Row(Row::Assistant { text, .. }) => {
-                if let Some(last) = out.last_mut()
-                    && last.reply.is_none()
+        let Item::Row(row) = item else { continue };
+        match &**row {
+            Row::User { .. } => out.push((Rc::clone(row), None)),
+            Row::Assistant { text, .. } => {
+                if let Some((_, reply)) = out.last_mut()
+                    && reply.is_none()
                     && !text.trim().is_empty()
                 {
-                    last.reply = Some(first_line(text, 120));
+                    *reply = Some(Rc::clone(row));
                 }
             }
             _ => {}
         }
     }
     out
+}
+
+fn reply_line(reply: &Row) -> Option<String> {
+    match reply {
+        Row::Assistant { text, .. } => Some(first_line(text, 120)),
+        _ => None,
+    }
+}
+
+fn prompt_of(user: &Row, reply: Option<&Row>) -> Prompt {
+    let label = match user {
+        Row::User {
+            text, attachments, ..
+        } => first_line(&transcript::readable(text, attachments), 160),
+        _ => String::new(),
+    };
+    Prompt {
+        key: user.key().to_string(),
+        label,
+        reply: reply.and_then(reply_line),
+    }
 }
 
 /// The first non-empty line, whitespace collapsed, at most `max` chars.
@@ -316,6 +380,58 @@ pub(crate) fn view(s: &State, chat: &ChatState) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn user(key: &str, text: &str) -> Item {
+        Item::Row(Rc::new(Row::User {
+            key: key.into(),
+            text: text.into(),
+            pending: false,
+            attachments: Vec::new(),
+            steer: None,
+        }))
+    }
+
+    fn reply(key: &str, text: &str) -> Item {
+        Item::Row(Rc::new(Row::Assistant {
+            key: key.into(),
+            text: text.into(),
+            streaming: true,
+        }))
+    }
+
+    /// The outline follows the items by pointer: a fold that moved no
+    /// prompt and no reply under one leaves it as it was, and a streaming
+    /// reply relabels only its own prompt.
+    #[test]
+    fn sync_reads_only_the_prompts_that_moved() {
+        let mut o = OutlineState::default();
+        let mut items = vec![
+            user("u1", "first question"),
+            reply("a1", "first answer"),
+            user("u2", "second question"),
+        ];
+        o.sync(&items);
+        assert_eq!(o.prompts.len(), 2);
+        assert_eq!(o.prompts[0].reply.as_deref(), Some("first answer"));
+        assert_eq!(o.prompts[1].reply, None);
+        let before = o.prompts.as_ptr();
+        o.sync(&items);
+        assert_eq!(o.prompts.as_ptr(), before, "nothing moved: no new list");
+        // The newest reply streams in.
+        items.push(reply("a2", "streaming"));
+        o.sync(&items);
+        assert_eq!(o.prompts[0].label, "first question");
+        assert_eq!(o.prompts[1].reply.as_deref(), Some("streaming"));
+        items.pop();
+        items.push(reply("a2", "streaming more"));
+        o.sync(&items);
+        assert_eq!(o.prompts[1].reply.as_deref(), Some("streaming more"));
+        // A new prompt reads them all again.
+        items.push(user("u3", "third"));
+        o.sync(&items);
+        assert_eq!(o.prompts.len(), 3);
+        assert_eq!(o.prompts[2].label, "third");
+    }
 
     #[test]
     fn stack_shrinks_the_gap_then_windows_on_the_newest() {

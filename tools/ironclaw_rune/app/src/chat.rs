@@ -137,6 +137,9 @@ pub fn content_width(s: &State) -> f32 {
     s.prefs.conversation_width.clamp(480., 1200.)
 }
 
+/// An item list and its answers (`ChatState::answers`).
+pub(crate) type AnswersCache = (Rc<Vec<Item>>, Rc<Vec<Option<view::Answer>>>);
+
 /// Zeron's turn: room kept under the newest user message so it sits high
 /// while its answer streams. The room outlives the run, so the view stays
 /// put when it ends; the next send replaces it.
@@ -154,7 +157,10 @@ pub struct ChatState {
     /// Files to go with the next message.
     pub staged: Vec<StagedFile>,
     pub transcript: Transcript,
-    pub rows: Rc<Vec<Row>>,
+    /// The transcript's rows, each shared: a rebuild keeps the `Rc` of every
+    /// row that did not change ([`intern_rows`]), so the pacer, the fold and
+    /// the view tell what moved by pointer.
+    pub rows: Rc<Vec<Rc<Row>>>,
     /// Bumped with `rows`; with the other fold inputs it tells `sync_items`
     /// when there is nothing to redo.
     pub(crate) rows_gen: u64,
@@ -165,6 +171,9 @@ pub struct ChatState {
     folded: Option<(u64, bool, bool, bool, bool)>,
     /// What the list shows: `rows` folded, plus the pending and reserve rows.
     pub items: Rc<Vec<Item>>,
+    /// Which of `items` carry the copy and fork bar, worked out once per
+    /// item list (`view::answers_for`), not on every view.
+    pub(crate) answers: std::cell::RefCell<Option<AnswersCache>>,
     /// Activity groups (and tree rows) the reader opened or closed by hand.
     pub(crate) toggles: HashMap<String, bool>,
     /// How long each settled turn worked, by its prompt's row key
@@ -285,6 +294,7 @@ impl ChatState {
             rows_stale: None,
             folded: None,
             items: Rc::new(Vec::new()),
+            answers: Default::default(),
             toggles: HashMap::new(),
             spans: Rc::default(),
             reject: None,
@@ -364,7 +374,7 @@ impl ChatState {
     pub(crate) fn open_approval(&self) -> Option<(String, String, bool)> {
         use zlo_client::contract::ProductGateKind;
         use zlo_client::transcript::GateState;
-        self.rows.iter().rev().find_map(|row| match row {
+        self.rows.iter().rev().find_map(|row| match &**row {
             Row::Gate {
                 run_id,
                 gate_ref,
@@ -673,7 +683,7 @@ fn on_stream(
     for message in batch {
         match message {
             StreamMessage::Frame(frame) => {
-                let applied = c.transcript.apply(&frame.event);
+                let applied = c.transcript.apply(frame.event);
                 crate::energy::hit(if applied.changed {
                     crate::energy::C::StreamChanged
                 } else {
@@ -760,7 +770,7 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     };
     crate::energy::hit(crate::energy::C::RowsRebuilt);
     c.rows_stale = None;
-    c.rows = Rc::new(c.transcript.rows());
+    c.rows = Rc::new(intern_rows(&c.rows, c.transcript.rows()));
     c.spans = Rc::new(c.transcript.turn_spans());
     c.rows_gen += 1;
     question_form::sync_drafts(c);
@@ -774,6 +784,30 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         orchestration::refresh(s, id);
     }
     sync_items(s, id, tx)
+}
+
+/// `fresh` rows, sharing the `Rc` of each row of `old` they equal: a stream
+/// burst rebuilds every row from the transcript, but only the rows it moved
+/// get a new pointer. Rows mostly keep their place, so each is matched at
+/// its own index first and by key only when that misses.
+pub(crate) fn intern_rows(old: &[Rc<Row>], fresh: Vec<Row>) -> Vec<Rc<Row>> {
+    let mut by_key: Option<HashMap<&str, &Rc<Row>>> = None;
+    fresh
+        .into_iter()
+        .enumerate()
+        .map(|(ix, row)| {
+            if let Some(o) = old.get(ix)
+                && **o == row
+            {
+                return Rc::clone(o);
+            }
+            let by_key = by_key.get_or_insert_with(|| old.iter().map(|r| (r.key(), r)).collect());
+            match by_key.get(row.key()) {
+                Some(o) if ***o == row => Rc::clone(o),
+                _ => Rc::new(row),
+            }
+        })
+        .collect()
 }
 
 /// Fold rows into list items: the pacer's view of streaming replies, the
@@ -814,7 +848,8 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         return false;
     };
     let inputs = (c.rows_gen, live, stopping, c.has_tail, c.reserve.is_some());
-    if !c.pacing && !c.pin_next && c.folded == Some(inputs) {
+    let same_inputs = c.folded == Some(inputs);
+    if !c.pacing && !c.pin_next && same_inputs {
         return false;
     }
     let step_pending = c.pace_due.is_some_and(|due| due > Instant::now());
@@ -826,14 +861,20 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     }
     c.folded = Some(inputs);
     crate::energy::hit(crate::energy::C::ItemsFolded);
-    let rows = c.rows.clone();
-    let (rows, pacing) = c.pacer.apply(&rows, live, Instant::now(), reduced);
+    let shown = c.pacer.apply(&c.rows, live, Instant::now(), reduced);
+    let pacing = shown.behind;
     c.pacing = pacing;
     c.pace_due = pacing.then(|| Instant::now() + tick);
     if pacing {
         crate::energy::hit(crate::energy::C::PacerStep);
         tx.wake_after(tick);
     }
+    // A step during the word hold with nothing else moved: the fold would
+    // give back the items already shown.
+    if same_inputs && !shown.changed && !c.pin_next {
+        return false;
+    }
+    let rows = shown.rows;
     let new_items = flow::fold(
         &rows,
         live,
@@ -846,11 +887,11 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             prompt_shown: c.transcript.shows_running_prompt(),
         },
     );
-    if *c.items == new_items && !c.pin_next {
+    if flow::same_items(&c.items, &new_items) && !c.pin_next {
         return false;
     }
     let pin = std::mem::take(&mut c.pin_next);
-    c.outline.set(outline::prompts(&new_items));
+    c.outline.sync(&new_items);
     c.items = Rc::new(new_items);
     if pin {
         // The reserve keeps exactly the room under the newest prompt, so
@@ -860,8 +901,8 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         // MonoCode's prompt rise, once per send (none under reduced motion).
         c.rise = (!reduced)
             .then(|| {
-                c.items.iter().rev().find_map(|i| match i {
-                    Item::Row(Row::User { key, .. }) => Some((key.clone(), Instant::now())),
+                c.items.iter().rev().find_map(|i| match i.row() {
+                    Some(Row::User { key, .. }) => Some((key.clone(), Instant::now())),
                     _ => None,
                 })
             })
@@ -912,7 +953,7 @@ fn try_reveal(s: &mut State, id: &str, tx: &mut Tx) {
     let sent = c.transcript.key_of_message(&target);
     let kept = c.transcript.message_text(&target).and_then(|text| {
         let text = text.trim();
-        c.rows.iter().find_map(|r| match r {
+        c.rows.iter().find_map(|r| match &**r {
             Row::Assistant { key, text: t, .. } | Row::Narration { key, text: t }
                 if !text.is_empty() && t.trim() == text =>
             {
@@ -927,7 +968,7 @@ fn try_reveal(s: &mut State, id: &str, tx: &mut Tx) {
     let alias = c
         .rows
         .iter()
-        .find(|r| matches!(r, Row::Narration { .. }) && direct(r.key()))
+        .find(|r| matches!(***r, Row::Narration { .. }) && direct(r.key()))
         .and_then(|r| flow::commentary::kept_key(&c.rows, r.key()))
         .map(str::to_string);
     let hit = |key: &str| direct(key) || alias.as_deref() == Some(key);

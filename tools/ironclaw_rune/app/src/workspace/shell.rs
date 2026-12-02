@@ -336,7 +336,7 @@ fn apply_system_dark(s: &mut State, dark: bool) {
     s.system_dark = dark;
     let palette = design::resolve(&s.prefs, dark);
     let flipped = palette.light != s.palette.light;
-    s.palette = palette;
+    s.set_palette(palette);
     if flipped {
         crate::design::look::reload(s);
     }

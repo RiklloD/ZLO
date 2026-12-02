@@ -637,7 +637,7 @@ pub(crate) fn recall_last(s: &mut State, id: &str) -> bool {
     if !c.composer.text.is_empty() {
         return false;
     }
-    let Some(last) = c.rows.iter().rev().find_map(|r| match r {
+    let Some(last) = c.rows.iter().rev().find_map(|r| match &**r {
         Row::User {
             text, attachments, ..
         } => Some(zlo_client::transcript::readable(text, attachments)),

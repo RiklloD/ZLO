@@ -636,8 +636,8 @@ fn repeated_commentary_draws_once_live_and_settled() {
     let opened = super::flow::fold(&settled, false, false, false, false, &ctx(&spans, &toggles));
     let narration: Vec<&str> = opened
         .iter()
-        .filter_map(|i| match i {
-            Item::Row(Row::Narration { key, .. }) => Some(key.as_str()),
+        .filter_map(|i| match i.row() {
+            Some(Row::Narration { key, .. }) => Some(key.as_str()),
             _ => None,
         })
         .collect();

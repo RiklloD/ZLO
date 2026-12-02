@@ -115,8 +115,9 @@ pub fn fill(chat: &mut ChatState, rows: Vec<Row>, live: bool) {
         toggles: &chat.toggles,
         prompt_shown: true,
     };
+    let rows: Vec<Rc<Row>> = rows.into_iter().map(Rc::new).collect();
     chat.items = Rc::new(flow::fold(&rows, live, false, false, false, &ctx));
-    chat.outline.set(super::outline::prompts(&chat.items));
+    chat.outline.sync(&chat.items);
     chat.rows = Rc::new(rows);
     question_form::sync_drafts(chat);
 }

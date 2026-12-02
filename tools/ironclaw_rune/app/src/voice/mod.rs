@@ -464,7 +464,13 @@ pub fn submission_refused(s: &mut State, sub: Submission, why: &str) {
 /// A chat's run `run` ended in `thread` with `rows` on screen. Talk mode
 /// speaks it only when it answers its own message; otherwise the thread's
 /// read-aloud choice decides. Area A calls this when a run ends.
-pub fn run_ended(s: &mut State, thread: &str, run: Option<&str>, completed: bool, rows: &[Row]) {
+pub fn run_ended(
+    s: &mut State,
+    thread: &str,
+    run: Option<&str>,
+    completed: bool,
+    rows: &[std::rc::Rc<Row>],
+) {
     let Some(e) = s.voice.engine.as_ref() else {
         return;
     };
@@ -496,10 +502,10 @@ pub fn run_ended(s: &mut State, thread: &str, run: Option<&str>, completed: bool
 }
 
 /// The assistant's words in the last turn (after the last user message).
-fn last_reply(rows: &[Row]) -> Option<&str> {
+fn last_reply<R: std::borrow::Borrow<Row>>(rows: &[R]) -> Option<&str> {
     let mut texts = Vec::new();
     for row in rows.iter().rev() {
-        match row {
+        match row.borrow() {
             Row::User { .. } => break,
             Row::Assistant { text, .. } if !text.trim().is_empty() => texts.push(text.as_str()),
             _ => {}
@@ -664,7 +670,7 @@ mod tests {
     fn a_turn_without_words_has_no_reply() {
         let rows = vec![user("q1"), assistant("old"), user("q2"), assistant("  ")];
         assert_eq!(last_reply(&rows), None);
-        assert_eq!(last_reply(&[]), None);
+        assert_eq!(last_reply::<Row>(&[]), None);
     }
 
     #[test]

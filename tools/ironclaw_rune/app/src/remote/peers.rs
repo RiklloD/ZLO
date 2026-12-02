@@ -456,6 +456,28 @@ pub(super) fn stream_targets(s: &State) -> Vec<(String, Generation, Backend)> {
         .collect()
 }
 
+/// [`stream_targets`] hashed in place, without cloning a backend or a key:
+/// what the inbox streams follow, for their per-frame check.
+pub(super) fn hash_stream_targets(s: &State, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    for p in s
+        .remote
+        .peers
+        .entries
+        .iter()
+        .filter(|p| p.conn == PeerConn::Ready)
+    {
+        if p.backend.is_none() {
+            continue;
+        }
+        match &p.computer {
+            Computer::ThisMac => 0u8.hash(h),
+            Computer::Remote(r) => r.environment_id.hash(h),
+        }
+        p.generation.0.hash(h);
+    }
+}
+
 /// Peers in registry order.
 pub fn list(s: &State) -> Vec<&Peer> {
     s.remote.peers.entries.iter().collect()

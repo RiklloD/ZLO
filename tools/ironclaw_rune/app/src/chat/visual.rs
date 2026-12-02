@@ -41,6 +41,12 @@ pub(crate) fn reply(
     streaming: bool,
     k: &Kit,
 ) -> El {
+    // Most replies hold no visual block: draw them as prose straight away,
+    // without splitting (a copy of the whole reply) or a cache entry keyed
+    // by it. `visual::split` finds blocks by this same opener.
+    if !text.contains("```visual") {
+        return prose(s, thread, key, text, streaming, k);
+    }
     let segments = segments(text, streaming);
     if let [Segment::Text(_)] = segments.as_slice() {
         return prose(s, thread, key, text, streaming, k);

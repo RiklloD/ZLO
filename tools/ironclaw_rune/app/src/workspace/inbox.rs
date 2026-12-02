@@ -39,7 +39,7 @@ pub(super) use labels::{branch_tail, short_age, wake_label};
 pub use merged::RowId;
 pub(in crate::workspace) use merged::{delete_row, mark_row, open_row, settle_row};
 pub(super) use row_menu::{open_row_menu, settle_blocker, snooze_presets};
-pub(super) use shelves::{jump_target, shelves};
+pub(super) use shelves::{jump_target, shelf_slots, shelves};
 
 /// Poll period while a row is working.
 const POLL: Duration = Duration::from_secs(5);
@@ -105,6 +105,9 @@ pub struct Inbox {
     /// land before the backend marks the run; without this the card read
     /// "now" and nothing polled until the run ended.
     pub(crate) sent: BTreeMap<String, Sent>,
+    /// The sidebar's shelves as the last view read them
+    /// (`shelves::shelf_slots`).
+    pub(super) shelf_cache: shelves::ShelfCache,
 }
 
 /// A prompt sent from this window, waiting for the backend to list its run.
@@ -176,6 +179,7 @@ impl Inbox {
             cmd_held: false,
             shelf_gap: view::list::ShelfGap::default(),
             sent: BTreeMap::new(),
+            shelf_cache: Default::default(),
         }
     }
 

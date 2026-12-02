@@ -37,6 +37,37 @@ pub struct ProfileIcons {
     cache: Option<ImageCache>,
     /// (computer key, profile id) → its logo.
     icons: HashMap<(String, String), Icon>,
+    /// The listed revisions [`sync`] last reconciled (hashed), and when a
+    /// request still unanswered is due again: until either moves, a poll
+    /// has nothing to do and allocates nothing.
+    synced: Option<(u64, Option<Instant>)>,
+}
+
+/// No profiles (a peer whose list has not landed).
+const NONE: &[InboxProfile] = &[];
+
+/// Every listed logo revision, by computer and profile, hashed in place.
+fn listed_revisions(s: &State) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut add = |computer: &str, profiles: &[InboxProfile]| {
+        computer.hash(&mut h);
+        for p in profiles {
+            (&p.profile_id, &p.icon_revision).hash(&mut h);
+        }
+        0xffu8.hash(&mut h);
+    };
+    add(
+        &s.onboarding.computer.key(),
+        &s.workspace.inbox.list.profiles,
+    );
+    for peer in crate::remote::peers::list(s) {
+        add(
+            &peer.computer.key(),
+            peer.inbox.as_ref().map_or(NONE, |i| &i.profiles),
+        );
+    }
+    h.finish()
 }
 
 struct Icon {
@@ -71,6 +102,21 @@ pub fn sync(s: &mut State) {
     if s.fixture {
         return;
     }
+    let now = Instant::now();
+    let revisions = listed_revisions(s);
+    if let Some((seen, retry)) = s.workspace.profile_icons.synced
+        && seen == revisions
+        && retry.is_none_or(|at| now < at)
+    {
+        return;
+    }
+    let retry = reconcile(s, now);
+    s.workspace.profile_icons.synced = Some((revisions, retry));
+}
+
+/// Fetch what is due and forget what is gone. Returns when a listed logo
+/// still unanswered is due to be asked again.
+fn reconcile(s: &mut State, now: Instant) -> Option<Instant> {
     let focused = s.onboarding.computer.key();
     let mut wanted: Vec<(String, bool, String, String)> = Vec::new();
     let mut listed = |computer: &str, is_focused: bool, profiles: &[InboxProfile]| {
@@ -102,20 +148,28 @@ pub fn sync(s: &mut State) {
         !computers.contains(computer) || wanted.iter().any(|(c, _, p, _)| c == computer && p == id)
     });
 
-    let now = Instant::now();
+    let mut retry: Option<Instant> = None;
     for (computer, is_focused, profile_id, revision) in wanted {
         let key = (computer.clone(), profile_id.clone());
-        let due = match s.workspace.profile_icons.icons.get(&key) {
-            None => true,
-            Some(icon) if icon.revision != revision => true,
-            Some(icon) => icon
-                .asked
-                .is_some_and(|at| now.duration_since(at) > RETRY_AFTER),
+        let asked = match s.workspace.profile_icons.icons.get(&key) {
+            None => None,
+            Some(icon) if icon.revision != revision => None,
+            Some(icon) => Some(icon.asked),
         };
-        if due {
-            fetch(s, computer, is_focused, profile_id, revision, now);
-        }
+        let asked = match asked {
+            // Answered: nothing to ask again until the revision moves.
+            Some(None) => continue,
+            Some(Some(at)) if now.duration_since(at) <= RETRY_AFTER => at,
+            // New, changed, or asked too long ago: ask now.
+            _ => {
+                fetch(s, computer, is_focused, profile_id, revision, now);
+                now
+            }
+        };
+        let due = asked + RETRY_AFTER;
+        retry = Some(retry.map_or(due, |r| r.min(due)));
     }
+    retry
 }
 
 /// A headless scene's logo for `profile_id` on the focused computer,
@@ -279,6 +333,45 @@ mod tests {
         assert!(
             icon.asked.is_none(),
             "not asked again until the revision changes"
+        );
+    }
+
+    /// A poll that finds the same listed revisions does nothing; a changed
+    /// revision is reconciled again.
+    #[test]
+    fn an_unchanged_listing_is_not_reconciled_again() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = false;
+        sync(&mut s);
+        let first = s.workspace.profile_icons.synced.expect("synced once");
+        // Something stale in the map that a reconcile would drop.
+        let focused = s.onboarding.computer.key();
+        insert(&mut s, &focused, "gone", "r1", None);
+        sync(&mut s);
+        assert_eq!(s.workspace.profile_icons.synced, Some(first));
+        assert!(
+            s.workspace
+                .profile_icons
+                .icons
+                .contains_key(&(focused.clone(), "gone".into())),
+            "nothing listed moved: the poll left the map alone"
+        );
+        s.workspace.inbox.list.profiles.push(InboxProfile {
+            profile_id: "new".into(),
+            display_name: "New".into(),
+            git_branch: None,
+            last_used_at: None,
+            folder: None,
+            icon_revision: None,
+            section: None,
+        });
+        sync(&mut s);
+        assert!(
+            !s.workspace
+                .profile_icons
+                .icons
+                .contains_key(&(focused, "gone".into())),
+            "a new listing is reconciled"
         );
     }
 }

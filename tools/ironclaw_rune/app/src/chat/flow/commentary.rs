@@ -10,6 +10,7 @@
 //! same object and share most of their remaining words. A line that names a
 //! path or code identifier only matches an identical line.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -172,7 +173,7 @@ thread_local! {
 /// borrowed: the fold clones what it keeps once. A person's message starts
 /// a new turn. The first phrasing stays, so a streaming turn never swaps a
 /// line it already drew.
-pub(super) fn collapse(rows: &[Row]) -> Vec<&Row> {
+pub(super) fn collapse<R: Borrow<Row>>(rows: &[R]) -> Vec<&R> {
     let absorbed = absorbed_by(rows);
     rows.iter()
         .zip(absorbed)
@@ -182,18 +183,18 @@ pub(super) fn collapse(rows: &[Row]) -> Vec<&Row> {
 
 /// The key of the kept commentary row that `key` was folded into, when the
 /// collapse dropped it: a search hit on a dropped line reveals that row.
-pub(crate) fn kept_key<'a>(rows: &'a [Row], key: &str) -> Option<&'a str> {
-    let at = rows.iter().position(|r| r.key() == key)?;
-    absorbed_by(rows)[at].map(|kept| rows[kept].key())
+pub(crate) fn kept_key<'a, R: Borrow<Row>>(rows: &'a [R], key: &str) -> Option<&'a str> {
+    let at = rows.iter().position(|r| r.borrow().key() == key)?;
+    absorbed_by(rows)[at].map(|kept| rows[kept].borrow().key())
 }
 
 /// For each row, the index of the kept row it repeats (None: kept).
-fn absorbed_by(rows: &[Row]) -> Vec<Option<usize>> {
+fn absorbed_by<R: Borrow<Row>>(rows: &[R]) -> Vec<Option<usize>> {
     let mut out = vec![None; rows.len()];
     // Two lines are needed before anything can repeat.
     if rows
         .iter()
-        .filter(|r| matches!(r, Row::Narration { .. }))
+        .filter(|r| matches!((*r).borrow(), Row::Narration { .. }))
         .nth(1)
         .is_none()
     {
@@ -201,7 +202,7 @@ fn absorbed_by(rows: &[Row]) -> Vec<Option<usize>> {
     }
     let mut kept: Vec<(usize, Rc<Said>)> = Vec::new();
     for (ix, row) in rows.iter().enumerate() {
-        match row {
+        match row.borrow() {
             Row::User { .. } => kept.clear(),
             Row::Narration { text, .. } => {
                 let said = said(text);

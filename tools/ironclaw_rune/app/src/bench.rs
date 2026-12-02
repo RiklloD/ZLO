@@ -139,15 +139,20 @@ fn stream_into(s: &mut State, thread: &str, text: &str, finish: bool, tx: &mut T
         text: reply,
         streaming,
         ..
-    }) = rows.iter_mut().rev().find(|r| {
-        matches!(
-            r,
-            Row::Assistant {
-                streaming: true,
-                ..
-            }
-        )
-    }) {
+    }) = rows
+        .iter_mut()
+        .rev()
+        .find(|r| {
+            matches!(
+                ***r,
+                Row::Assistant {
+                    streaming: true,
+                    ..
+                }
+            )
+        })
+        .map(Rc::make_mut)
+    {
         reply.push_str(text);
         if finish {
             *streaming = false;
@@ -232,7 +237,7 @@ fn conversation(prefix: &str, turns: usize) -> Vec<Row> {
 /// open with `rows`' threads (plus a few more), `open` in the chat.
 fn shell(s: &mut State, feed: Feed, open: &str, rows: Vec<Row>, live: bool) {
     s.prefs = Default::default();
-    s.palette = crate::design::resolve(&s.prefs, s.system_dark);
+    s.set_palette(crate::design::resolve(&s.prefs, s.system_dark));
     ws::bench_shell(s);
     s.conn = Conn::Ready;
     s.page = Page::Chat;
@@ -434,7 +439,7 @@ mod tests {
             let Some(c) = s.chat.as_ref() else {
                 panic!("the chat is open");
             };
-            let reply = c.rows.iter().rev().find_map(|r| match r {
+            let reply = c.rows.iter().rev().find_map(|r| match &**r {
                 Row::Assistant {
                     text, streaming, ..
                 } => Some((text.clone(), *streaming)),

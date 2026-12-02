@@ -70,6 +70,9 @@ pub struct State {
     pub prefs: Prefs,
     /// Resolved from `prefs` and the system appearance; see `design::resolve`.
     pub palette: Palette,
+    /// Bumped whenever `palette` is replaced ([`State::set_palette`]): what
+    /// memoized views key their look on, instead of hashing the palette.
+    pub palette_rev: u64,
     /// The system appearance last seen by the view (for "system" scheme).
     pub system_dark: bool,
     pub conn: Conn,
@@ -108,8 +111,16 @@ pub struct State {
 }
 
 impl State {
+    /// A state with preferences read from disk (tests and benches; the app
+    /// reads them once at launch and uses [`State::with_prefs`]).
+    #[cfg(test)]
     pub fn new(rt: Rt) -> Self {
-        let prefs = Prefs::load();
+        Self::with_prefs(rt, Prefs::load())
+    }
+
+    /// [`State::new`] with preferences already read (the launch reads them
+    /// once, before the window, and hands them here).
+    pub fn with_prefs(rt: Rt, prefs: Prefs) -> Self {
         let palette = design::resolve(&prefs, true);
         let mut workspace: crate::workspace::WorkspaceState = Default::default();
         workspace.sidebar = crate::workspace::sidebar_pane(&prefs);
@@ -117,6 +128,7 @@ impl State {
             rt,
             prefs,
             palette,
+            palette_rev: 0,
             system_dark: true,
             conn: Conn::Connecting,
             session: None,
@@ -145,6 +157,13 @@ impl State {
     pub fn update_prefs(&mut self, edit: impl FnOnce(&mut Prefs)) {
         edit(&mut self.prefs);
         self.prefs.save();
-        self.palette = design::resolve(&self.prefs, self.system_dark);
+        let palette = design::resolve(&self.prefs, self.system_dark);
+        self.set_palette(palette);
+    }
+
+    /// Replace the palette, bumping [`State::palette_rev`].
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
+        self.palette_rev = self.palette_rev.wrapping_add(1);
     }
 }

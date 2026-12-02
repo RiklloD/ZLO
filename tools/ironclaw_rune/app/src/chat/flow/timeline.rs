@@ -6,11 +6,14 @@
 //! it stay as they are.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use rune::{El, GrowthSpec, col};
+use zlo_client::transcript::{CliBody, Row};
 
-use super::{Leaf, TREE_ROW_HEIGHT, tree_row};
+use super::{Leaf, TREE_ROW_HEIGHT, line_of, tree_row};
 use crate::state::State;
 
 /// Above this many steps the tree is a nested virtual list. Below it, every
@@ -18,7 +21,7 @@ use crate::state::State;
 /// viewports), so ordinary groups are unchanged.
 pub(super) const NEST_AFTER: usize = 64;
 
-/// One step of the tree, worked out once per view.
+/// One step of the tree, worked out when it is built.
 #[derive(Clone)]
 pub(super) struct Line {
     pub key: String,
@@ -27,22 +30,47 @@ pub(super) struct Line {
     pub open_key: String,
 }
 
+/// An open group's steps, shared with the virtual list's row builder: a
+/// step's line is worked out only when its row is built.
+pub(super) struct Steps {
+    /// The group's rows that draw as steps (`has_leaf`), in order.
+    pub rows: Rc<Vec<Rc<Row>>>,
+    /// The group is the live turn's: its last step may be the thought
+    /// being written.
+    pub live: bool,
+    pub outputs: Arc<HashMap<String, CliBody>>,
+}
+
+impl Steps {
+    fn line(&self, i: usize, toggles: &HashMap<String, bool>) -> Option<Line> {
+        let row = self.rows.get(i)?;
+        let newest = self.live && i + 1 == self.rows.len();
+        line_of(row, newest, toggles, &self.outputs)
+    }
+}
+
 /// The steps under an open group's header, in `tree` (the keyed column).
-pub(super) fn tree(s: &State, thread: &str, tree: El, lines: Vec<Line>) -> El {
-    if lines.len() <= NEST_AFTER {
+pub(super) fn tree(
+    s: &State,
+    thread: &str,
+    tree: El,
+    steps: Steps,
+    toggles: &HashMap<String, bool>,
+) -> El {
+    let count = steps.rows.len();
+    if count <= NEST_AFTER {
         // Each step sits in the same `{key}-step` column the virtual list
         // gives its rows, so a live group crossing the threshold keeps every
         // step's keyed path: a text selection inside a step still resolves.
-        return tree.children(lines.into_iter().map(|l| {
+        return tree.children((0..count).filter_map(|i| steps.line(i, toggles)).map(|l| {
             col()
                 .w_full()
                 .key(format!("{}-step", l.key))
                 .children(tree_row(s, thread, &l.key, l.leaf, l.expanded, l.open_key))
         }));
     }
-    let count = lines.len();
-    let lines = Rc::new(lines);
-    let keys = lines.clone();
+    let steps = Rc::new(steps);
+    let keys = steps.clone();
     let thread = thread.to_string();
     tree.growth(GrowthSpec::default())
         .whole_rows()
@@ -51,23 +79,24 @@ pub(super) fn tree(s: &State, thread: &str, tree: El, lines: Vec<Line>) -> El {
             TREE_ROW_HEIGHT,
             move |_: &State, i| {
                 Cow::Owned(
-                    keys.get(i)
-                        .map_or_else(String::new, |l| format!("{}-step", l.key)),
+                    keys.rows
+                        .get(i)
+                        .map_or_else(String::new, |r| format!("{}-step", r.key())),
                 )
             },
             // A virtual row takes the list's key for its own, so each step
             // sits in a plain column and keeps `{key}-leaf`, which its
-            // press holds on screen.
-            move |s: &State, i| match lines.get(i) {
-                Some(l) => col().w_full().children(tree_row(
-                    s,
-                    &thread,
-                    &l.key,
-                    l.leaf.clone(),
-                    l.expanded,
-                    l.open_key.clone(),
-                )),
-                None => rune::el(),
+            // press holds on screen. The toggles are read as the row is
+            // built, from the chat that owns the group.
+            move |s: &State, i| {
+                let empty = HashMap::new();
+                let toggles = super::super::chat_ref(s, &thread).map_or(&empty, |c| &c.toggles);
+                match steps.line(i, toggles) {
+                    Some(l) => col()
+                        .w_full()
+                        .children(tree_row(s, &thread, &l.key, l.leaf, l.expanded, l.open_key)),
+                    None => rune::el(),
+                }
             },
         )
 }
@@ -101,7 +130,12 @@ mod tests {
     /// The open activity group, as the transcript builds it.
     fn group(s: &State) -> El {
         let k = crate::design::kit(&s.palette);
-        let rows = tools(STEPS.with(|n| n.get()));
+        let rows = std::rc::Rc::new(
+            tools(STEPS.with(|n| n.get()))
+                .into_iter()
+                .map(std::rc::Rc::new)
+                .collect(),
+        );
         super::super::render_activity(
             s,
             "thread",
@@ -110,7 +144,7 @@ mod tests {
             false,
             true,
             &HashMap::new(),
-            &HashMap::new(),
+            &std::sync::Arc::default(),
             &k,
         )
     }

@@ -29,15 +29,20 @@ fn stream(rt: &mut Runtime<State>, words: usize) {
     rt.update(move |s, tx| {
         let Some(c) = s.chat.as_mut() else { return };
         let mut rows = (*c.rows).clone();
-        if let Some(Row::Assistant { text, .. }) = rows.iter_mut().rev().find(|r| {
-            matches!(
-                r,
-                Row::Assistant {
-                    streaming: true,
-                    ..
-                }
-            )
-        }) {
+        if let Some(Row::Assistant { text, .. }) = rows
+            .iter_mut()
+            .rev()
+            .find(|r| {
+                matches!(
+                    ***r,
+                    Row::Assistant {
+                        streaming: true,
+                        ..
+                    }
+                )
+            })
+            .map(Rc::make_mut)
+        {
             for i in 0..words {
                 text.push_str(if i % 9 == 8 {
                     " wraps the line.\n\n"

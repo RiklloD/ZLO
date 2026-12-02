@@ -79,12 +79,42 @@ thread_local! {
     /// thread opened in this session. The routes give a parent its children
     /// but not a child its parent, so this is how a child knows "delegated
     /// from". UI thread only.
-    static DELEGATIONS: RefCell<HashMap<String, TaskView>> = RefCell::new(HashMap::new());
+    static DELEGATIONS: RefCell<Delegations> = RefCell::default();
+}
+
+/// Delegations remembered at most: a long session opening many delegating
+/// threads forgets the oldest first.
+const DELEGATIONS_MAX: usize = 512;
+
+/// [`DELEGATIONS`]: child thread → task, oldest first.
+#[derive(Default)]
+struct Delegations {
+    by_child: HashMap<String, TaskView>,
+    order: std::collections::VecDeque<String>,
+}
+
+impl Delegations {
+    fn insert(&mut self, child: String, task: TaskView) {
+        if self.by_child.insert(child.clone(), task).is_none() {
+            self.order.push_back(child);
+        }
+        while self.order.len() > DELEGATIONS_MAX {
+            if let Some(old) = self.order.pop_front() {
+                self.by_child.remove(&old);
+            }
+        }
+    }
 }
 
 /// The task that delegated `thread_id`, if this session saw it.
 pub(crate) fn delegation(thread_id: &str) -> Option<TaskView> {
-    DELEGATIONS.with(|d| d.borrow().get(thread_id).cloned())
+    DELEGATIONS.with(|d| d.borrow().by_child.get(thread_id).cloned())
+}
+
+/// A computer switch: the old computer's delegations name its threads, not
+/// the new one's.
+pub(crate) fn forget_delegations() {
+    DELEGATIONS.with(|d| *d.borrow_mut() = Delegations::default());
 }
 
 struct Snapshot {
@@ -683,16 +713,16 @@ pub fn scene(s: &mut State) {
         let mut rows = (*c.rows).clone();
         let at = rows
             .iter()
-            .rposition(|r| matches!(r, zlo_client::transcript::Row::Assistant { .. }))
+            .rposition(|r| matches!(**r, zlo_client::transcript::Row::Assistant { .. }))
             .unwrap_or(rows.len());
         for (n, task) in c.orchestration.tasks.iter().enumerate() {
             rows.insert(
                 at + n,
-                zlo_client::transcript::Row::Subagent {
+                std::rc::Rc::new(zlo_client::transcript::Row::Subagent {
                     key: zlo_client::transcript::subagent_key(&task.task_id),
                     task: Box::new(task.clone()),
                     preview: zlo_client::transcript::subagent_preview(task),
-                },
+                }),
             );
         }
         c.rows = std::rc::Rc::new(rows);
@@ -801,7 +831,7 @@ mod tests {
         rt.frame(0.);
         let status = |rt: &Runtime<crate::state::State>| {
             chat_ref(&rt.state, "t1").and_then(|c| {
-                c.rows.iter().find_map(|r| match r {
+                c.rows.iter().find_map(|r| match &**r {
                     zlo_client::transcript::Row::Subagent { task, .. }
                         if task.task_id == "task-1" =>
                     {

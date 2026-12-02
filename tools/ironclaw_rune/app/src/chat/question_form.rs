@@ -106,7 +106,7 @@ pub(crate) fn sync_drafts(c: &mut ChatState) {
     let open: Vec<(String, QuestionForm)> = c
         .rows
         .iter()
-        .filter_map(|row| match row {
+        .filter_map(|row| match &**row {
             Row::Question {
                 gate_ref,
                 form,
