@@ -8,10 +8,12 @@
 //! branch over vectors of that same fingerprint with full text. With no
 //! embedder injected the provider is exactly full-text, as before.
 
+use std::cell::Cell;
+use std::future::Future;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use ironclaw_memory::MemoryDocumentScope;
+use ironclaw_memory::{MemoryDegradation, MemoryDocumentScope};
 
 /// Most texts sent in one embedding call from memory indexing, whatever the
 /// embedder admits: a large batch makes a large response (2048 × 3072 floats
@@ -37,6 +39,7 @@ pub struct MemoryEmbeddingError {
     /// re-embed job acts on it (backoff); write and search paths degrade
     /// either way.
     pub retry: MemoryEmbeddingRetry,
+    budget_exhausted: bool,
 }
 
 /// Retry classification of a [`MemoryEmbeddingError`].
@@ -65,6 +68,7 @@ impl MemoryEmbeddingError {
         Self {
             reason: reason.into(),
             retry: MemoryEmbeddingRetry::Permanent,
+            budget_exhausted: false,
         }
     }
 
@@ -73,11 +77,63 @@ impl MemoryEmbeddingError {
         Self {
             reason: reason.into(),
             retry: MemoryEmbeddingRetry::Transient { retry_after },
+            budget_exhausted: false,
         }
     }
 
     pub fn is_transient(&self) -> bool {
         matches!(self.retry, MemoryEmbeddingRetry::Transient { .. })
+    }
+
+    /// The caller's usage budget had no room for the call; nothing was sent.
+    /// Degrades exactly like any other failure, and additionally reports
+    /// [`MemoryDegradation::EmbeddingBudgetExhausted`] on the write or search
+    /// result.
+    pub fn budget_exhausted() -> Self {
+        Self {
+            reason: "usage budget exhausted".to_string(),
+            // The background re-embed job backs off and tries again later;
+            // the budget window may have rolled over by then.
+            retry: MemoryEmbeddingRetry::Transient { retry_after: None },
+            budget_exhausted: true,
+        }
+    }
+
+    /// What a failure makes the operation report: only a budget refusal is a
+    /// model-visible degradation (a provider fault stays a server-side debug).
+    pub(crate) fn degradation(&self) -> Option<MemoryDegradation> {
+        self.budget_exhausted
+            .then_some(MemoryDegradation::EmbeddingBudgetExhausted)
+    }
+}
+
+tokio::task_local! {
+    /// The degradation noted while one write or search runs (the reindex runs
+    /// inline inside the write call, so it shares the task).
+    static NOTED_DEGRADATION: Cell<Option<MemoryDegradation>>;
+}
+
+/// Run `operation`, returning what it noted with [`note_degradation`].
+pub(crate) async fn observing_degradation<F: Future>(
+    operation: F,
+) -> (F::Output, Option<MemoryDegradation>) {
+    NOTED_DEGRADATION
+        .scope(Cell::new(None), async {
+            let output = operation.await;
+            (output, NOTED_DEGRADATION.with(Cell::get))
+        })
+        .await
+}
+
+/// Record a degradation for the enclosing [`observing_degradation`]; a no-op
+/// outside one (prompt recall, the after-turn recorder).
+pub(crate) fn note_degradation(degradation: Option<MemoryDegradation>) {
+    if let Some(degradation) = degradation {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "outside an observed operation there is no result to annotate"
+        )]
+        let _ = NOTED_DEGRADATION.try_with(|noted| noted.set(Some(degradation)));
     }
 }
 

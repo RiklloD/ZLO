@@ -33,7 +33,9 @@ because nothing was watching.
     the crate root.
   - `embeddings.rs` — the deployment's `[embeddings]` provider, keyed by the
     operator-stored API key (`LlmKeyStore`, bound late once the secret store
-    exists); composition only adapts it to its consumers.
+    exists), metered in the `llm_*` families (`kind="embedding"`) by
+    `metrics/embeddings.rs`; composition layers the usage budget on with
+    `EmbeddingAssembly::decorate` and adapts it to its consumers.
   - `operator_logs.rs` — the operator log ring (`OperatorLogBuffer`) and its
     `tracing` layer.
   - `operator_service_lifecycle.rs` — OS-service install/start/stop/status.

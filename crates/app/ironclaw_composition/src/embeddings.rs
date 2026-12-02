@@ -12,6 +12,7 @@ use async_trait::async_trait;
 use ironclaw_host_api::ids::InvocationId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_llm::embeddings::{EmbeddingError, EmbeddingProvider, EmbeddingRequest};
+use ironclaw_loop_host::BudgetedEmbeddingProvider;
 use ironclaw_openai_compat::{
     OpenAiCompatAuthenticatedCaller, OpenAiCompatEmbeddingBatch, OpenAiCompatEmbeddingModel,
     OpenAiCompatEmbeddings, OpenAiCompatErrorKind, OpenAiCompatHttpError,
@@ -21,14 +22,24 @@ use crate::RebornBuildError;
 
 const LOG_TARGET: &str = "ironclaw_reborn::embeddings";
 
-/// Resolve `[embeddings]` into the deployment's provider; a section that does
-/// not resolve fails startup.
+/// `[embeddings]` under a usage budget bound where the model-call accountant is.
+#[derive(Debug, Clone)]
+pub(crate) struct DeploymentEmbeddings {
+    pub(crate) assembly: ironclaw_operator::embeddings::EmbeddingAssembly,
+    pub(crate) budget: ironclaw_loop_host::EmbeddingBudgetSlot,
+}
+
+/// Resolve `[embeddings]`; a section that does not resolve fails startup.
 pub(crate) fn build_embedding_assembly(
     section: &ironclaw_config::EmbeddingsSection,
     providers_file: Option<&std::path::Path>,
-) -> Result<ironclaw_operator::embeddings::EmbeddingAssembly, RebornBuildError> {
-    ironclaw_operator::embeddings::build_embedding_assembly(section, providers_file)
-        .map_err(invalid_embeddings)
+) -> Result<DeploymentEmbeddings, RebornBuildError> {
+    let budget = ironclaw_loop_host::EmbeddingBudgetSlot::default();
+    let (slot, price) = (budget.clone(), section.price_per_1k_tokens_usd);
+    let assembly = ironclaw_operator::embeddings::build_embedding_assembly(section, providers_file)
+        .map_err(invalid_embeddings)?
+        .decorate(|inner| Arc::new(BudgetedEmbeddingProvider::priced(inner, slot, price)));
+    Ok(DeploymentEmbeddings { assembly, budget })
 }
 
 fn invalid_embeddings(error: impl std::fmt::Display) -> RebornBuildError {
@@ -113,7 +124,9 @@ impl ironclaw_memory_native::MemoryEmbedder for MemoryEmbedderAdapter {
             .map(|response| response.embeddings)
             .map_err(|error| {
                 use ironclaw_memory_native::MemoryEmbeddingError as E;
-                if error.is_transient() {
+                if matches!(error, EmbeddingError::BudgetExhausted) {
+                    E::budget_exhausted()
+                } else if error.is_transient() {
                     E::transient(error.to_string(), error.retry_after())
                 } else {
                     E::new(error.to_string())
@@ -164,6 +177,9 @@ fn map_embedding_error(error: EmbeddingError) -> OpenAiCompatHttpError {
         EmbeddingError::RateLimited { .. } => {
             OpenAiCompatHttpError::from_kind(429, true, OpenAiCompatErrorKind::RateLimited, None)
         }
+        EmbeddingError::BudgetExhausted => {
+            OpenAiCompatHttpError::from_kind(429, false, OpenAiCompatErrorKind::RateLimited, None)
+        }
         EmbeddingError::Http { .. }
         | EmbeddingError::Transport { .. }
         | EmbeddingError::InvalidResponse { .. } => OpenAiCompatHttpError::from_kind(
@@ -175,6 +191,7 @@ fn map_embedding_error(error: EmbeddingError) -> OpenAiCompatHttpError {
         EmbeddingError::MissingCredential { .. }
         | EmbeddingError::CredentialUnavailable { .. }
         | EmbeddingError::Unauthorized { .. }
+        | EmbeddingError::BudgetUnavailable { .. }
         | EmbeddingError::InvalidConfig { .. } => OpenAiCompatHttpError::from_kind(
             503,
             false,
@@ -225,6 +242,7 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             dimension: None,
             base_url: None,
+            price_per_1k_tokens_usd: None,
         };
         let error = build_embedding_assembly(&section, None).unwrap_err();
         assert!(error.to_string().contains("[embeddings]"), "{error}");
@@ -234,6 +252,7 @@ mod tests {
     fn provider_failures_never_surface_as_caller_errors() {
         let cases = [
             (EmbeddingError::RateLimited { retry_after: None }, 429),
+            (EmbeddingError::BudgetExhausted, 429),
             (EmbeddingError::Http { status: 500 }, 503),
             (EmbeddingError::Unauthorized { status: 401 }, 503),
             (

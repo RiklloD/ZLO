@@ -112,6 +112,7 @@ where
         let (vectors, error) = embed_chunks(embedder.as_ref(), path.scope(), chunk_texts).await;
         if let Some(error) = error {
             tracing::debug!(%error, "memory chunk embedding incomplete; indexing the rest text only");
+            crate::embedding::note_degradation(error.degradation());
         }
         vectors
     }

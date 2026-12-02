@@ -241,6 +241,7 @@ impl Mem0MemoryService {
         Ok(MemoryServiceSearchResponse {
             query: request.query,
             results,
+            degraded: None,
         })
     }
 
@@ -295,6 +296,7 @@ impl Mem0MemoryService {
             content_length: request.content.len(),
             replacements: None,
             message: Some("stored as a mem0 memory".to_string()),
+            degraded: None,
         })
     }
 

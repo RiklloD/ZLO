@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use dashmap::{DashMap, DashSet};
+use dashmap::DashMap;
 use ironclaw_host_api::{
     ids::{InvocationId, ResourceReservationId, UserId},
     resource::{ResourceEstimate, ResourceScope, ResourceUsage, SYSTEM_RESERVED_ID},
@@ -28,15 +28,15 @@ use ironclaw_loop_contracts::{
 };
 use ironclaw_resources::{
     BudgetApprovalGate, BudgetEvent, BudgetEventSink, BudgetGateId, BudgetGateStatus,
-    BudgetGateStorePort, NoOpBudgetEventSink, ResourceAccount, ResourceApprovalNeeded,
-    ResourceError, ResourceGovernor, ResourceLimits,
+    BudgetGateStorePort, NoOpBudgetEventSink, ResourceApprovalNeeded, ResourceError,
+    ResourceGovernor,
 };
 use ironclaw_turns::{LoopGateRef, TurnRunId};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
 
 use crate::budget_cost_table::{ModelCost, ModelCostTable};
-use crate::budget_seeding::BudgetSeedingPolicy;
+use crate::budget_seeding::{BudgetSeeder, BudgetSeedingPolicy};
 
 /// Production budget accountant.
 ///
@@ -71,11 +71,9 @@ pub struct GovernorBackedAccountant {
     /// as the recorded actual until provider-supplied token usage threads
     /// through the loop layer.
     in_flight: Arc<DashMap<TurnRunId, InFlightReservation>>,
-    seeding_policy: Option<BudgetSeedingPolicy>,
-    /// Accounts already successfully seeded this process lifetime.
-    /// Bounded by the number of distinct (user, project) pairs the
-    /// process sees; production tenants typically have O(1k) entries.
-    seeded: Arc<DashSet<ResourceAccount>>,
+    /// First-touch default-limit seeding, shared with the embedding budget
+    /// ([`Self::embedding_budget`]) so both seed each account once.
+    seeder: BudgetSeeder,
     /// Optional approval-gate store. When set, every
     /// `ResourceError::RequiresApproval` from the governor opens a new
     /// `BudgetApprovalGate` here so a user-facing handler (or a test)
@@ -134,8 +132,7 @@ impl GovernorBackedAccountant {
             cost_table,
             overestimate_factor: Decimal::from_f64(1.20).unwrap_or(Decimal::ONE),
             in_flight: Arc::new(DashMap::new()),
-            seeding_policy: None,
-            seeded: Arc::new(DashSet::new()),
+            seeder: BudgetSeeder::default(),
             gate_store: None,
             gate_expires_after: chrono::Duration::hours(24),
             default_cost: ModelCost {
@@ -169,7 +166,7 @@ impl GovernorBackedAccountant {
     /// distinct user / project account installs the configured limits
     /// when no limit was previously set.
     pub fn with_seeding_policy(mut self, policy: BudgetSeedingPolicy) -> Self {
-        self.seeding_policy = Some(policy);
+        self.seeder = BudgetSeeder::new(policy);
         self
     }
 
@@ -225,49 +222,16 @@ impl GovernorBackedAccountant {
         Some(id)
     }
 
-    fn seed_if_missing(&self, scope: &ResourceScope) -> Result<(), ResourceError> {
-        let Some(policy) = self.seeding_policy.as_ref() else {
-            return Ok(());
-        };
-        let user_account = ResourceAccount::user(scope.tenant_id.clone(), scope.user_id.clone());
-        self.install_if_unseeded(&user_account, &policy.user_daily)?;
-        if let Some(project_id) = scope.project_id.clone() {
-            let project_account = ResourceAccount::project(
-                scope.tenant_id.clone(),
-                scope.user_id.clone(),
-                project_id,
-            );
-            self.install_if_unseeded(&project_account, &policy.project_daily)?;
-        }
-        Ok(())
-    }
-
-    fn install_if_unseeded(
-        &self,
-        account: &ResourceAccount,
-        limits: &ResourceLimits,
-    ) -> Result<(), ResourceError> {
-        if self.seeded.contains(account) {
-            return Ok(());
-        }
-        // Honor existing user/admin overrides: a successful read showing
-        // an existing limit means seeding is a no-op. We mark seeded only
-        // after the governor has confirmed the state (read or write) — a
-        // failed snapshot/set_limit must not poison the cache, or future
-        // reservations will silently proceed without the intended default
-        // cap (rules/error-handling.md, "Silent-Failure Anti-Patterns").
-        match self.governor.account_snapshot(account) {
-            Ok(Some(snapshot)) if snapshot.limits.is_some() => {
-                self.seeded.insert(account.clone());
-                Ok(())
-            }
-            Ok(_) => {
-                self.governor.set_limit(account.clone(), limits.clone())?;
-                self.seeded.insert(account.clone());
-                Ok(())
-            }
-            Err(error) => Err(error),
-        }
+    /// The embedding-call budget over this accountant's governor, seeding
+    /// and overestimate factor — what composition binds into the
+    /// deployment's embedding provider so embeddings draw on the same
+    /// accounts as model calls.
+    pub fn embedding_budget(&self) -> crate::EmbeddingBudget {
+        crate::EmbeddingBudget::new(
+            Arc::clone(&self.governor),
+            self.seeder.clone(),
+            self.overestimate_factor,
+        )
     }
 
     fn mark_pending(
@@ -403,7 +367,7 @@ impl GovernorBackedAccountant {
         }
 
         let scope = self.resource_scope(context);
-        if let Err(error) = self.seed_if_missing(&scope) {
+        if let Err(error) = self.seeder.seed_if_missing(self.governor.as_ref(), &scope) {
             tracing::warn!(
                 error = ?error,
                 error_kind = resource_error_kind(&error),

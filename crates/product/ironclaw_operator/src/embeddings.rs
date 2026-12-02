@@ -10,6 +10,10 @@
 //! store is *bound late*: [`EmbeddingAssembly::bind_key_store`] runs once the
 //! runtime's secret store is built. A call before that fails with
 //! `CredentialUnavailable` — never with a silently keyless request.
+//!
+//! The built provider is metered ([`crate::MetricsEmbeddingProvider`], the
+//! `llm_*` families with `kind="embedding"`); composition layers the usage
+//! budget on top with [`EmbeddingAssembly::decorate`].
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -51,6 +55,19 @@ impl EmbeddingAssembly {
         Arc::clone(&self.provider)
     }
 
+    /// Wrap the provider every consumer receives (e.g. in a usage-budget
+    /// decorator). The key slot is unchanged.
+    #[must_use]
+    pub fn decorate(
+        self,
+        layer: impl FnOnce(Arc<dyn EmbeddingProvider>) -> Arc<dyn EmbeddingProvider>,
+    ) -> Self {
+        Self {
+            provider: layer(self.provider),
+            keys: self.keys,
+        }
+    }
+
     /// Bind the operator key store once the runtime's secret store exists.
     /// Idempotent: a second bind is ignored.
     pub fn bind_key_store(&self, keys: LlmKeyStore) {
@@ -89,9 +106,15 @@ pub fn build_embedding_assembly(
         dimension = endpoint.dimension,
         "embedding provider configured"
     );
+    let provider_id = endpoint.provider_id.clone();
     let provider = OpenAiCompatibleEmbeddings::production(endpoint, credentials)?;
+    let metered = crate::MetricsEmbeddingProvider::new(
+        Arc::new(provider),
+        provider_id,
+        crate::operator_metrics(),
+    );
     Ok(EmbeddingAssembly {
-        provider: Arc::new(provider),
+        provider: Arc::new(metered),
         keys,
     })
 }
@@ -148,6 +171,7 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             dimension: None,
             base_url: None,
+            price_per_1k_tokens_usd: None,
         };
         assert!(build_embedding_assembly(&section, None).is_err());
     }

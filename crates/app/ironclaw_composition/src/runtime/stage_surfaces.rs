@@ -365,7 +365,7 @@ pub(super) async fn assemble_surfaces(
         trigger_process_lifecycle_source: Arc::clone(&services.trigger_process_lifecycle_source),
         broadcast_budget_event_sink,
         external_tool_catalog: services.external_tool_catalog.clone(),
-        embedding_provider: services.embedding_provider.clone(),
+        embedding_provider: (services.embeddings.as_ref()).map(|e| e.assembly.provider()),
         persistent_approval_policies: Arc::clone(&services.persistent_approval_policies),
         system_prompt_paths: services
             .standalone_storage_root

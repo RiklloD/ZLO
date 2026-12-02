@@ -163,6 +163,7 @@ struct CachedQueryVector {
     scope: MemoryDocumentScope,
     query: String,
     embedding: Option<crate::MemoryChunkEmbedding>,
+    degraded: Option<ironclaw_memory::MemoryDegradation>,
 }
 
 impl std::fmt::Debug for NativeMemoryService {
@@ -231,27 +232,30 @@ impl NativeMemoryService {
                     && entry.scope == *scope
                     && entry.query == request.query() =>
             {
+                crate::embedding::note_degradation(entry.degraded);
                 entry.embedding.clone()
             }
             _ => {
-                let embedding =
+                let (embedding, degraded) =
                     match crate::embedding::embed_query(embedder.as_ref(), scope, request.query())
                         .await
                     {
-                        Ok(embedding) => Some(embedding),
+                        Ok(embedding) => (Some(embedding), None),
                         Err(error) => {
                             tracing::debug!(
                                 %error,
                                 "memory query embedding failed; searching full text only"
                             );
-                            None
+                            (None, error.degradation())
                         }
                     };
+                crate::embedding::note_degradation(degraded);
                 *cached = Some(CachedQueryVector {
                     at: std::time::Instant::now(),
                     scope: scope.clone(),
                     query: request.query().to_string(),
                     embedding: embedding.clone(),
+                    degraded,
                 });
                 embedding
             }
@@ -290,6 +294,20 @@ impl NativeMemoryService {
         invocation: MemoryInvocation,
         request: MemoryServiceSearchRequest,
     ) -> Result<MemoryServiceSearchResponse, MemoryServiceError> {
+        let (result, degraded) =
+            crate::embedding::observing_degradation(self.search_documents(invocation, request))
+                .await;
+        result.map(|response| MemoryServiceSearchResponse {
+            degraded,
+            ..response
+        })
+    }
+
+    async fn search_documents(
+        &self,
+        invocation: MemoryInvocation,
+        request: MemoryServiceSearchRequest,
+    ) -> Result<MemoryServiceSearchResponse, MemoryServiceError> {
         let (scope, context) = self.scoped_context(&invocation)?;
         let search_request = MemorySearchRequest::new(&request.query)
             .map_err(MemoryServiceError::input_from)?
@@ -312,10 +330,27 @@ impl NativeMemoryService {
         Ok(MemoryServiceSearchResponse {
             query: request.query,
             results,
+            degraded: None,
         })
     }
 
+    /// A write whose derived semantic index was skipped for budget reasons
+    /// still reports `Written`/`Patched`, with
+    /// [`MemoryServiceWriteResponse::degraded`] set.
     pub async fn write(
+        &self,
+        invocation: MemoryInvocation,
+        request: MemoryServiceWriteRequest,
+    ) -> Result<MemoryServiceWriteResponse, MemoryServiceError> {
+        let (result, degraded) =
+            crate::embedding::observing_degradation(self.write_document(invocation, request)).await;
+        result.map(|response| MemoryServiceWriteResponse {
+            degraded,
+            ..response
+        })
+    }
+
+    async fn write_document(
         &self,
         invocation: MemoryInvocation,
         request: MemoryServiceWriteRequest,
@@ -378,6 +413,7 @@ impl NativeMemoryService {
                 content_length: 0,
                 replacements: None,
                 message: Some("BOOTSTRAP.md cleared.".to_string()),
+                degraded: None,
             });
         }
 
@@ -484,6 +520,7 @@ impl NativeMemoryService {
             content_length: written_length,
             replacements: None,
             message: None,
+            degraded: None,
         })
     }
 
@@ -1065,6 +1102,7 @@ impl NativeMemoryService {
                     content_length: updated.len(),
                     replacements: Some(replacement_count),
                     message: None,
+                    degraded: None,
                 });
             }
         }
@@ -1093,6 +1131,7 @@ fn write_conflict_response(path: &str) -> MemoryServiceWriteResponse {
         message: Some(
             "Document changed since it was read. Re-read it and re-apply the change.".to_string(),
         ),
+        degraded: None,
     }
 }
 
