@@ -10,8 +10,10 @@
 //!
 //! If any other production crate implements it, that crate can forge an
 //! `Authorized` and dispatch an un-authorized invocation — the exact security
-//! property the seal exists to prevent. Test doubles belong under `tests/`
-//! (skipped here), matching the sibling ratchets' convention.
+//! property the seal exists to prevent. Test doubles belong in a crate-level
+//! `tests/` target or behind `#[cfg(test)]` (skipped here): test code is
+//! decided by `mod` declarations, not file or directory names (gate audit
+//! 2026-08 §9.1).
 //!
 //! Definition of done: when `authorize()` is wired, the ONE production impl lives
 //! in `ironclaw_capabilities`; this test keeps it the only one.
@@ -23,13 +25,16 @@
 #[allow(dead_code)]
 mod ratchet_support;
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use ratchet_support::impl_census::{
     file_implements, header_implements, impl_headers, implementor_names,
 };
-use ratchet_support::{strip_comments_and_strings, workspace_root};
+use ratchet_support::{
+    cfg_test_only_files, is_pruned_dir, strip_comments_and_strings, workspace_root,
+};
 
 /// The single crate permitted to implement `CapabilityAuthorizer` (the kernel
 /// authorizer that owns `authorize()`).
@@ -82,15 +87,13 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
             .map_err(|error| format!("failed to read an entry in {}: {error}", dir.display()))?;
         let path = entry.path();
         if path.is_dir() {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // Skip test/example/bench trees (test doubles live there), build
-            // output, and vendored frontend packages (`crates/product/ironclaw_webui/
-            // frontend/node_modules` after a pnpm install — never workspace
-            // source, and it is not policed by this seal).
-            if matches!(
-                name,
-                "tests" | "examples" | "benches" | "target" | "node_modules"
-            ) {
+            // Skip build output, vendored frontend packages
+            // (`crates/product/ironclaw_webui/frontend/node_modules` after a
+            // pnpm install), and crate-level `tests/` / `examples/` / `benches/`
+            // targets (beside a `Cargo.toml`). A `src/**/tests/` directory is
+            // walked: whether it ships is decided by its `mod` declarations
+            // (gate audit 2026-08 §9.1 residual 4), not its name.
+            if is_pruned_dir(&path) {
                 continue;
             }
             collect_rs_files(&path, out)?;
@@ -99,6 +102,20 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Every production `.rs` file under `dir`, with no floor: the fallible walk,
+/// minus the files `cfg_test_only_files` finds reachable only through
+/// test-gated `mod` declarations — the shared rule
+/// (`ratchet_support::production_rust_files`), kept on this walk so an
+/// unreadable path is a returned refusal the gate's tests can pin.
+fn collect_production_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut files = Vec::new();
+    collect_rs_files(dir, &mut files)?;
+    let test_only = cfg_test_only_files(dir);
+    files.retain(|path| !test_only.contains(path));
+    files.sort();
+    Ok(files)
 }
 
 /// Production Rust sources under `crates/`, refusing to return a set too small
@@ -112,8 +129,7 @@ fn scanned_production_files(crates_dir: &Path) -> Result<Vec<PathBuf>, String> {
             crates_dir.display()
         ));
     }
-    let mut files = Vec::new();
-    collect_rs_files(crates_dir, &mut files)?;
+    let files = collect_production_files(crates_dir)?;
     if files.len() < MIN_SCANNED_FILES {
         return Err(format!(
             "production walk under {} found only {} file(s) (floor {}). The walk is \
@@ -187,8 +203,8 @@ fn capability_authorizer_is_implemented_only_by_the_kernel() {
         offenders.is_empty(),
         "`CapabilityAuthorizer` may be implemented ONLY in `{KERNEL_CRATE_DIR}` — it is the sole \
          legitimate minter of `AuthorizationGrant`/`Authorized` (arch-simplification §5.3.2). A \
-         production impl elsewhere can forge an authorized invocation. Move test doubles under \
-         `tests/`. Offending impls: {offenders:?}"
+         production impl elsewhere can forge an authorized invocation. Move test doubles into a \
+         crate-level `tests/` target or behind `#[cfg(test)]`. Offending impls: {offenders:?}"
     );
 }
 
@@ -310,6 +326,71 @@ fn workspace_root_search_survives_a_family_move() {
     assert!(
         ratchet_support::find_workspace_root(Path::new("/")).is_err(),
         "a path with no workspace ancestor must refuse, not guess"
+    );
+}
+
+/// Test code is decided by declarations, not by directory or file name (gate
+/// audit 2026-08 §9.1 residual 4): an ungated `pub mod probe_tests;` and a
+/// shipped `src/tests/` / `src/examples/` module directory are production — a
+/// rogue `CapabilityAuthorizer` impl there forges an `Authorized` — while a
+/// production-named `helpers.rs` reachable only through `#[cfg(test)]` and a
+/// crate-level `tests/` target are test code.
+#[test]
+fn production_walk_classifies_test_code_by_declaration_not_by_name() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let crates_dir = temp.path().join("crates");
+    let krate = crates_dir.join("family/ironclaw_rogue");
+    let src = krate.join("src");
+    fs::create_dir_all(src.join("tests")).expect("src/tests");
+    fs::create_dir_all(src.join("examples")).expect("src/examples");
+    fs::create_dir_all(krate.join("tests")).expect("crate tests/");
+    fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"ironclaw_rogue\"\n",
+    )
+    .expect("manifest");
+    fs::write(
+        src.join("lib.rs"),
+        "pub mod probe_tests;\npub mod tests;\npub mod examples;\n#[cfg(test)]\nmod helpers;\n",
+    )
+    .expect("lib.rs");
+    for file in [
+        "probe_tests.rs",
+        "tests/mod.rs",
+        "examples/mod.rs",
+        "helpers.rs",
+    ] {
+        fs::write(src.join(file), "impl CapabilityAuthorizer for Rogue {}\n").expect("source");
+    }
+    fs::write(
+        krate.join("tests/double.rs"),
+        "impl CapabilityAuthorizer for Double {}\n",
+    )
+    .expect("crate-level test");
+
+    let found: BTreeSet<String> = collect_production_files(&crates_dir)
+        .expect("walk")
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&krate)
+                .expect("under the crate")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let expected: BTreeSet<String> = [
+        "src/lib.rs",
+        "src/probe_tests.rs",
+        "src/tests/mod.rs",
+        "src/examples/mod.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(
+        found, expected,
+        "ungated modules ship whatever their name or directory; only declaration-gated files \
+         and the crate-level `tests/` target are test code"
     );
 }
 

@@ -597,12 +597,57 @@ records the cost). (2) Multi-line attributes (`#[cfg(all(\n test, …))]`) are
 not evaluated by the LINE trackers (the fail-closed direction); the module
 resolvers now read them whole. (3) `reborn_sealed_evidence_mint_ratchet`'s
 slowest rules (~55 s each on `main` too) resolve `owning_crate` per file; untouched here.
-(4) Six walkers outside the seven §9 named still filter by name or directory
-(found by `rg '"tests"|_tests\.rs|"/tests/"' crates/app/ironclaw_architecture_tests/tests`):
-`reborn_authorized_seal_ratchet` (`tests`/`examples`/`benches` at any depth),
-`reborn_dependency_boundaries::is_rust_test_source_path` (provider tool-name
-scan), `reborn_conversations_threads_attachments` (directory walk),
-`reborn_web_push_vocabulary_retired` (`/tests/`),
-`reborn_composition_boundaries::is_under_tests_dir` (registrar gate, on top of
-`cfg_test_only_files`), and `reborn_extension_output_audit` (`tests` stem).
-Same migration, next sweep.
+(4) Six walkers outside the seven §9 named still filtered by name or
+directory — **closed 2026-12-02**, see §9.2.
+
+### 9.2 Residual 4 closed (2026-12-02)
+
+The six walkers §9.1 residual 4 named now classify test code by the §9.1
+rule (`production_rust_files` / `cfg_test_only_files`; crate-level
+`tests/` / `examples/` / `benches/` pruned by `is_pruned_dir` only beside a
+`Cargo.toml`). Each got a fixture first — an ungated `pub mod probe_tests;`
+and a shipped `src/tests/` module directory that slipped past, and a
+production-named `helpers.rs` reachable only through `#[cfg(test)]` that was
+counted (or, where the old walk already subtracted `cfg_test_only_files`, the
+shipped `src/tests/` it dropped) — and every fixture failed on the old walk.
+
+| Walker | What changed | Fixture |
+|---|---|---|
+| `reborn_authorized_seal_ratchet` | `collect_rs_files` prunes with `is_pruned_dir` (was `tests`/`examples`/`benches` at any depth); `collect_production_files` subtracts `cfg_test_only_files`. The walk stays fallible (`Result`) so the unreadable-path refusals stay pinned. | `production_walk_classifies_test_code_by_declaration_not_by_name` (also a shipped `src/examples/`) |
+| `reborn_dependency_boundaries` | `is_rust_test_source_path` deleted; the provider tool-name scan and the composition Slack-policy scan (`production_sources_under`) walk `production_rust_files`. | `provider_and_composition_walks_classify_test_code_by_declaration` |
+| `reborn_conversations_threads_attachments` | `stripped_production_source_under` walks `production_rust_files`. | `the_production_source_walk_classifies_test_code_by_declaration` |
+| `reborn_web_push_vocabulary_retired` | Route scan: Rust under `crates/` is test code iff not in `production_rust_files`; root `tests/` stays test code; frontend files keep their `*.test.*` / `tests/` conventions. An unreadable scanned file now fails the gate (was `let Ok … else continue`). | `route_scan_classifies_rust_test_code_by_declaration` |
+| `reborn_composition_boundaries` | `is_under_tests_dir` deleted; the registrar gate (`registrar_gate_production_sources`) subtracts only `cfg_test_only_files`. | `registrar_gate_classifies_test_code_by_declaration_not_by_directory` |
+| `reborn_extension_output_audit` | Producer-blind walk (`production_files_under`) is `production_rust_files(loop_host/src)` under `capability_port/` (was a `tests` stem skip). | `reborn_producer_blind_walk_classifies_test_code_by_declaration` |
+
+**Violations found: none.** All six gates pass on the migrated walks with no
+allowlist or baseline change. No production file was touched.
+
+**What moved, measured** (files whose classification flipped). Newly scanned:
+telegram's `src/tests/linked_login.rs`, `linked_login_errors.rs`,
+`linked_session_store.rs` (seal, provider, web-push walks); loop_host's
+`skill_activation/usage_tests.rs` (seal, provider); memory-native's
+`contract_tests.rs` (`#[cfg(any(test, feature = "test-support"))] pub mod`,
+a real build under `--all-features`, so production by the shared rule).
+Newly dropped: production-named files reachable only through `#[cfg(test)]`
+that the name rules counted (e.g. composition's `approval_test_support.rs`,
+`ironclaw_llm`'s `sse_test_server.rs` in the provider walk).
+
+**Residuals, recorded not fixed.** (5) The newly scanned telegram and
+loop_host files are in fact test code that both resolvers (Rust
+`module_graph`, Python `check_no_panics.module_items`) fail to prove gated:
+a `#[path = "../tests/x.rs"]` target is keyed un-normalized
+(`src/linked/../tests/x.rs`), so it never matches the walked
+`src/tests/x.rs`; and an `include!` edge is always ungated, even inside a
+`#[cfg(test)] mod tests { mod usage_tests { include!(…); } }`. Both err
+fail-closed (test code counted as production), so no gate is weakened; the
+fix is lexical `..` normalization plus the enclosing inline module's gate on
+`include!`, in both languages together (the parity test pins them), with a
+re-measure of the composition budget and panic baseline. (6) The shared
+`ratchet_support::collect_type_defs` still skips `tests`/`examples`/`benches`
+directories at any depth and reads every file regardless of its declarations;
+ten type-census gates consume it (`reborn_*_location_scan`,
+`reborn_*_typename_ratchet`, the port-inversion and DTO-collapse ratchets,
+`reborn_transport_product_boundary`, and this sweep's
+`reborn_conversations_threads_attachments`). The residual-4 grep missed it
+(`Some("target" | "tests" | …)`). Same migration, next sweep.

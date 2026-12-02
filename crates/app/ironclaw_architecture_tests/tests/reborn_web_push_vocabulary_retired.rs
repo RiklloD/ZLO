@@ -37,9 +37,10 @@
 #[allow(dead_code)]
 mod ratchet_support;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use ratchet_support::workspace_root;
+use ratchet_support::{production_rust_files, workspace_root};
 
 /// The retired identity spellings. A hit outside the sanctioned paths is a
 /// regression, not a style issue.
@@ -304,12 +305,44 @@ fn notification_setup_and_session_routes_stay_extension_id_parameterized() {
 /// next one comes back.
 #[test]
 fn no_source_file_names_a_channel_in_a_webchat_channel_route() {
-    const MARKER: &str = "/api/webchat/v2/channels/";
-
     let root = workspace_root();
     let (_, scanned) = scan_workspace(&root).expect("workspace scan must complete");
+    let offenders = webchat_channel_route_offenders(&root, &scanned);
+    assert!(
+        offenders.is_empty(),
+        "a channel-scoped route names a channel instead of taking {{extension_id}} — the \
+         unified channel model routes every channel through one parameterized surface, and a \
+         caller pointed at a per-channel route is a per-channel surface even when the backend \
+         no longer serves it:\n  {}",
+        offenders.join("\n  "),
+    );
+}
+
+/// Every `relative:line: /channels/<name>/` in the scanned code files that
+/// names a channel in a webchat channel route.
+fn webchat_channel_route_offenders(root: &Path, scanned: &[String]) -> Vec<String> {
+    const MARKER: &str = "/api/webchat/v2/channels/";
+
+    // Rust test code is decided by `mod` declarations, not by file or
+    // directory name (gate audit 2026-08 §9.1 residual 4): a shipped
+    // `src/**/tests/` module or `pub mod probe_tests;` is scanned, a file
+    // reachable only through `#[cfg(test)]` is not.
+    let crates_dir = root.join("crates");
+    let production_rust: BTreeSet<String> = if crates_dir.is_dir() {
+        production_rust_files(&crates_dir)
+            .iter()
+            .map(|path| {
+                path.strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut offenders = Vec::new();
-    for relative in &scanned {
+    for relative in scanned {
         // This gate and its siblings name routes on purpose.
         if relative.contains("ironclaw_architecture_tests/") {
             continue;
@@ -317,11 +350,16 @@ fn no_source_file_names_a_channel_in_a_webchat_channel_route() {
         // Tests may name concrete channels (extension-runtime overview §8):
         // a fixture id in a URL is exercising the generic route, not adding a
         // per-channel surface. The sibling specificity gate strips
-        // `#[cfg(test)]` for the same reason.
-        if relative.contains("/tests/")
-            || relative.starts_with("tests/")
-            || relative.contains(".test.")
-        {
+        // `#[cfg(test)]` for the same reason. The root `tests/` suite is test
+        // code; frontend files keep their `*.test.*` / `tests/` conventions.
+        let is_test = if relative.starts_with("tests/") {
+            true
+        } else if relative.ends_with(".rs") && relative.starts_with("crates/") {
+            !production_rust.contains(relative)
+        } else {
+            relative.contains("/tests/") || relative.contains(".test.")
+        };
+        if is_test {
             continue;
         }
         // Code only. Guidance and contract docs carry dated gravestones that
@@ -337,9 +375,9 @@ fn no_source_file_names_a_channel_in_a_webchat_channel_route() {
         {
             continue;
         }
-        let Ok(contents) = std::fs::read_to_string(root.join(relative)) else {
-            continue;
-        };
+        // A read failure fails the gate: an unread file scans as clean.
+        let contents = std::fs::read_to_string(root.join(relative))
+            .unwrap_or_else(|error| panic!("failed to read {relative}: {error}"));
         for (index, line) in contents.lines().enumerate() {
             let mut rest = line;
             while let Some(at) = rest.find(MARKER) {
@@ -359,12 +397,61 @@ fn no_source_file_names_a_channel_in_a_webchat_channel_route() {
             }
         }
     }
-    assert!(
-        offenders.is_empty(),
-        "a channel-scoped route names a channel instead of taking {{extension_id}} — the \
-         unified channel model routes every channel through one parameterized surface, and a \
-         caller pointed at a per-channel route is a per-channel surface even when the backend \
-         no longer serves it:\n  {}",
-        offenders.join("\n  "),
-    );
+    offenders
+}
+
+/// Test code is decided by declarations, not by directory or file name (gate
+/// audit 2026-08 §9.1 residual 4): in Rust, an ungated `pub mod probe_tests;`
+/// and a shipped `src/tests/` module directory are production and are
+/// scanned; a production-named `helpers.rs` reachable only through
+/// `#[cfg(test)]`, a crate-level `tests/` target, and the root `tests/` suite
+/// are test code. Frontend files keep their `*.test.*` / `tests/` conventions.
+#[test]
+fn route_scan_classifies_rust_test_code_by_declaration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let krate = root.join("crates/family/ironclaw_probe");
+    let src = krate.join("src");
+    std::fs::create_dir_all(src.join("tests")).expect("src/tests");
+    std::fs::create_dir_all(krate.join("tests")).expect("crate tests/");
+    std::fs::create_dir_all(root.join("tests/integration")).expect("root tests/");
+    std::fs::create_dir_all(krate.join("frontend/tests")).expect("frontend tests/");
+    std::fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"ironclaw_probe\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod probe_tests;\npub mod tests;\n#[cfg(test)]\nmod helpers;\n",
+    )
+    .expect("lib.rs");
+    let body = "const R: &str = \"/api/webchat/v2/channels/slack/notifications\";\n";
+    let files = [
+        "crates/family/ironclaw_probe/src/probe_tests.rs",
+        "crates/family/ironclaw_probe/src/tests/mod.rs",
+        "crates/family/ironclaw_probe/src/helpers.rs",
+        "crates/family/ironclaw_probe/tests/it.rs",
+        "crates/family/ironclaw_probe/frontend/tests/route.ts",
+        "crates/family/ironclaw_probe/frontend/route.test.ts",
+        "tests/integration/route.rs",
+    ];
+    for file in files {
+        std::fs::write(root.join(file), body).expect("fixture source");
+    }
+    let mut scanned: Vec<String> = files.iter().map(|file| file.to_string()).collect();
+    scanned.push("crates/family/ironclaw_probe/src/lib.rs".to_string());
+
+    let offenders: BTreeSet<String> = webchat_channel_route_offenders(root, &scanned)
+        .into_iter()
+        .map(|offender| offender.split(':').next().unwrap_or_default().to_string())
+        .collect();
+    let expected: BTreeSet<String> = [
+        "crates/family/ironclaw_probe/src/probe_tests.rs",
+        "crates/family/ironclaw_probe/src/tests/mod.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(offenders, expected);
 }

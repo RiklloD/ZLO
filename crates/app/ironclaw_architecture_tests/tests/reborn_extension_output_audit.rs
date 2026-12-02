@@ -532,29 +532,11 @@ fn reborn_generic_durable_writer_and_reader_remain_producer_blind() {
     let root = workspace_root();
     // `capability_port.rs` was split into a module directory; every production
     // file under it stays under this producer-blind scan. Walk the directory
-    // rather than listing files so a newly added module cannot escape; the
-    // `tests.rs` module and `tests/` directory are test-only and skipped.
-    let capability_port_dir = crate_dir(&root, "ironclaw_loop_host").join("src/capability_port");
-    let mut capability_port_files = Vec::new();
-    let mut pending = vec![capability_port_dir.clone()];
-    while let Some(dir) = pending.pop() {
-        let entries =
-            fs::read_dir(&dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()));
-        for entry in entries {
-            let path = entry
-                .unwrap_or_else(|error| panic!("read entry in {}: {error}", dir.display()))
-                .path();
-            let is_test_only = path.file_stem().is_some_and(|stem| stem == "tests");
-            if is_test_only {
-                continue;
-            }
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                capability_port_files.push(path);
-            }
-        }
-    }
+    // rather than listing files so a newly added module cannot escape; files
+    // reachable only through `#[cfg(test)]` declarations are skipped.
+    let loop_host_src = crate_dir(&root, "ironclaw_loop_host").join("src");
+    let capability_port_dir = loop_host_src.join("capability_port");
+    let capability_port_files = production_files_under(&loop_host_src, &capability_port_dir);
     assert!(
         capability_port_files.len() >= 10,
         "producer-blind scan found only {} production file(s) under {}; the walk is broken \
@@ -593,4 +575,62 @@ fn reborn_generic_durable_writer_and_reader_remain_producer_blind() {
             );
         }
     }
+}
+
+/// Every production `.rs` file of the crate rooted at `src` that lies under
+/// `dir` (`production_rust_files`: test code is decided by `mod` declarations,
+/// not by a `tests` stem — gate audit 2026-08 §9.1 residual 4).
+fn production_files_under(src: &Path, dir: &Path) -> Vec<PathBuf> {
+    production_rust_files(src)
+        .into_iter()
+        .filter(|path| path.starts_with(dir))
+        .collect()
+}
+
+/// Test code is decided by declarations, not by file stem (gate audit 2026-08
+/// §9.1 residual 4): an ungated `pub mod probe_tests;` / `pub mod tests;`
+/// ships and is scanned; a production-named `helpers.rs` reachable only
+/// through `#[cfg(test)]`, and a `tests/` directory reachable only through
+/// `#[cfg(test)] mod tests;`, are test code and are not.
+#[test]
+fn reborn_producer_blind_walk_classifies_test_code_by_declaration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let src = temp.path().join("src");
+    let dir = src.join("port");
+    fs::create_dir_all(dir.join("tests")).expect("port/tests");
+    fs::create_dir_all(dir.join("shipped/tests")).expect("port/shipped/tests");
+    fs::write(src.join("lib.rs"), "pub mod port;\n").expect("lib.rs");
+    fs::write(
+        dir.join("mod.rs"),
+        "pub mod probe_tests;\npub mod shipped;\n#[cfg(test)]\nmod helpers;\n#[cfg(test)]\nmod tests;\n",
+    )
+    .expect("port/mod.rs");
+    fs::write(dir.join("shipped.rs"), "pub mod tests;\n").expect("shipped.rs");
+    for file in [
+        "probe_tests.rs",
+        "helpers.rs",
+        "tests/mod.rs",
+        "shipped/tests/mod.rs",
+    ] {
+        fs::write(dir.join(file), "pub fn f() {}\n").expect("source");
+    }
+    let found: BTreeSet<String> = production_files_under(&src, &dir)
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&dir)
+                .expect("under dir")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    let expected: BTreeSet<String> = [
+        "mod.rs",
+        "probe_tests.rs",
+        "shipped.rs",
+        "shipped/tests/mod.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(found, expected);
 }

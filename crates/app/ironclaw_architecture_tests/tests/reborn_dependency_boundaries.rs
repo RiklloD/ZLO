@@ -2988,6 +2988,61 @@ fn reborn_runner_llm_wiring_is_isolated() {
     }
 }
 
+/// Test code is decided by declarations, not by directory or file name (gate
+/// audit 2026-08 §9.1 residual 4), in both walks that used
+/// `is_rust_test_source_path`: an ungated `pub mod probe_tests;` and a shipped
+/// `src/tests/` module directory are production and are scanned; a
+/// production-named `helpers.rs` reachable only through `#[cfg(test)]` and a
+/// crate-level `tests/` target are test code and are not.
+#[test]
+fn provider_and_composition_walks_classify_test_code_by_declaration() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path();
+    let krate = root.join("crates/family/ironclaw_probe");
+    let src = krate.join("src");
+    std::fs::create_dir_all(src.join("tests")).expect("src/tests");
+    std::fs::create_dir_all(krate.join("tests")).expect("crate tests/");
+    std::fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"ironclaw_probe\"\n",
+    )
+    .expect("manifest");
+    std::fs::write(
+        src.join("lib.rs"),
+        "pub mod probe_tests;\npub mod tests;\n#[cfg(test)]\nmod helpers;\n",
+    )
+    .expect("lib.rs");
+    let body = "pub fn f(name: ProviderToolName) {}\n";
+    for file in ["probe_tests.rs", "tests/mod.rs", "helpers.rs"] {
+        std::fs::write(src.join(file), body).expect("source");
+    }
+    std::fs::write(krate.join("tests/it.rs"), body).expect("crate-level test");
+    let expected: BTreeSet<String> = [
+        "crates/family/ironclaw_probe/src/probe_tests.rs",
+        "crates/family/ironclaw_probe/src/tests/mod.rs",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let mut uses = Vec::new();
+    collect_provider_tool_name_boundary_uses(&root.join("crates"), root, &mut uses);
+    let found: BTreeSet<String> = uses.into_iter().map(|use_site| use_site.path).collect();
+    assert_eq!(found, expected, "provider tool-name walk");
+
+    let found: BTreeSet<String> = production_sources_under(&src)
+        .into_iter()
+        .filter(|(_, source)| source.contains("ProviderToolName"))
+        .map(|(path, _)| {
+            path.strip_prefix(root)
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    assert_eq!(found, expected, "composition production-source walk");
+}
+
 #[test]
 fn provider_tool_names_stay_at_model_protocol_boundaries() {
     let root = workspace_root();
@@ -3461,32 +3516,16 @@ fn composition_runtime_has_no_slack_output_policy() {
 }
 
 fn production_composition_sources(root: &std::path::Path) -> Vec<(PathBuf, String)> {
-    let composition_src = crate_path(root, "crates/ironclaw_composition/src");
-    let mut paths = Vec::new();
-    let mut pending = vec![composition_src];
+    production_sources_under(&crate_path(root, "crates/ironclaw_composition/src"))
+}
 
-    while let Some(dir) = pending.pop() {
-        let entries = std::fs::read_dir(&dir)
-            .unwrap_or_else(|error| panic!("failed to read {}: {error}", dir.display()));
-        for entry in entries {
-            let path = entry
-                .unwrap_or_else(|error| panic!("failed to read runtime dir entry: {error}"))
-                .path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.extension().and_then(|extension| extension.to_str()) == Some("rs") {
-                paths.push(path);
-            }
-        }
-    }
-
-    paths.sort();
-    paths
+/// Every production `.rs` file under `src` (`production_rust_files`: test
+/// code is decided by `mod` declarations, not by file or directory name — gate
+/// audit 2026-08 §9.1 residual 4), read, with inline `#[cfg(test)]` modules
+/// removed.
+fn production_sources_under(src: &std::path::Path) -> Vec<(PathBuf, String)> {
+    production_rust_files(src)
         .into_iter()
-        .filter(|path| {
-            let relative = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
-            !is_rust_test_source_path(&relative)
-        })
         .map(|path| {
             let source = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
@@ -5076,41 +5115,25 @@ struct ProviderToolNameUse {
     pattern: &'static str,
 }
 
+/// Every provider tool-name use in the production `.rs` files under `dir`
+/// (`production_rust_files`: test code is decided by `mod` declarations, not
+/// by file or directory name — gate audit 2026-08 §9.1 residual 4), as paths
+/// relative to `root`.
 fn collect_provider_tool_name_boundary_uses(
     dir: &std::path::Path,
     root: &std::path::Path,
     uses: &mut Vec<ProviderToolNameUse>,
 ) {
-    let entries = std::fs::read_dir(dir)
-        .unwrap_or_else(|err| panic!("failed to read {}: {err}", dir.display()));
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|err| panic!("failed to read dir entry: {err}"));
-        let path = entry.path();
-        if path.is_dir() {
-            collect_provider_tool_name_boundary_uses(&path, root, uses);
-            continue;
-        }
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in production_rust_files(dir) {
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
             .to_string_lossy()
-            .to_string();
-        if is_rust_test_source_path(&relative) {
-            continue;
-        }
+            .replace('\\', "/");
         let contents = std::fs::read_to_string(&path)
             .unwrap_or_else(|err| panic!("failed to read {}: {err}", path.display()));
         collect_provider_tool_name_uses_in_source(&relative, &contents, uses);
     }
-}
-
-fn is_rust_test_source_path(relative: &str) -> bool {
-    relative.contains("/tests/")
-        || relative.ends_with("/tests.rs")
-        || relative.ends_with("_tests.rs")
 }
 
 fn collect_provider_tool_name_uses_in_source(
