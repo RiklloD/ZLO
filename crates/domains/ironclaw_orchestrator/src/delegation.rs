@@ -348,9 +348,9 @@ impl Engine {
         };
         let context = context.map(|c| format!("{c}\n\n")).unwrap_or_default();
         let delegate_more = if task.depth < max_depth {
-            "You may delegate further with t3_delegate if it genuinely helps; never with a built-in subagent tool.\n"
+            "Do the work yourself. Start no subagents unless your task says to, and then only with t3_delegate.\n"
         } else {
-            ""
+            "Do the work yourself: you cannot start subagents.\n"
         };
         format!(
             "You are a delegated child agent (T3 orchestrator task {id}, role: {role}) working for a parent agent \
@@ -833,6 +833,8 @@ impl Engine {
         Ok(())
     }
 
+    /// A running task's result says what to do now, at the moment the model
+    /// decides (t3code's `next`): the prompt alone is too far back.
     pub async fn task_view(&self, t: &TaskRecord, wait_timed_out: Option<bool>) -> Result<Value> {
         let end = t.finished_at.unwrap_or_else(now_ms);
         let duration = t.started_at.map_or(0.0, |s| (end - s) as f64 / 1000.0);
@@ -870,6 +872,9 @@ impl Engine {
         });
         if let Some(timed_out) = wait_timed_out {
             view["waitTimedOut"] = json!(timed_out);
+        }
+        if !t.status.is_terminal() {
+            view["next"] = json!(RUNNING_TASK_NEXT);
         }
         if let Some(child) = &t.child_thread
             && let Some(b) = self.store.worktree(child).await?
@@ -1180,6 +1185,11 @@ pub(crate) fn brief_paths(text: &str) -> Vec<std::path::PathBuf> {
 
 /// How much of a child's newest words its progress carries.
 const LATEST_OUTPUT_CHARS: usize = 400;
+
+/// `next` on a task that is still running.
+const RUNNING_TASK_NEXT: &str = "Completion wakes this thread with the result. \
+Do not wait on it or poll it (no t3_task status, sleep or watcher). Continue \
+other work, and end your turn when none is left.";
 
 impl crate::store::Store {
     /// A task's launching run (`parent_run_id`), added to older databases.

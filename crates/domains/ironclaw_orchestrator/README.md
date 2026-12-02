@@ -129,7 +129,10 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   `t3_task`, `t3_thread`, `t3_queue`, `t3_schedule`, `t3_request_secret`,
   `t3_environment_link` schemas and dispatch. Every `t3_*` tool but the last
   two takes `environment` (a linked machine's id or label; `t3_delegate` also
-  `auto`) and then runs there.
+  `auto`) and then runs there. A task view of a task still running carries
+  `next` (as t3code's does): its completion wakes the thread, so the model
+  ends its turn instead of polling. `prompts/delegation.md` follows t3code's
+  orchestration block: short imperative rules, one per known failure.
 - `peer` — several machines. Linking side: `Engine::set_peer_links`, tool
   forwarding, remote delegation (a local task without a child thread, an
   `orch_remote_tasks` row, and a follower on the tick that polls the remote

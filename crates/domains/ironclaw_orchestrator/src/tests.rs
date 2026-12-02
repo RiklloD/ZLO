@@ -543,6 +543,13 @@ async fn delegation_limits_and_result_delivery() {
         first["taskId"], again["taskId"],
         "client_request_id is idempotent"
     );
+    // A running task tells the parent what to do now (t3code's `next`):
+    // its completion wakes the thread, so end the turn instead of polling.
+    let next = first["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("wakes this thread") && next.contains("end your turn"),
+        "a running task carries its next step: {first}"
+    );
     let err = h
         .engine
         .delegate(
@@ -585,6 +592,19 @@ async fn delegation_limits_and_result_delivery() {
     let card = h.rt.starts_on(&tid("p"));
     assert_eq!(card.len(), 1);
     assert!(card[0].contains("done!"));
+    let finished = h
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx("p"),
+            &json!({"action": "status", "task_id": first["taskId"]}),
+        )
+        .await;
+    assert_eq!(finished["workState"], "result_available");
+    assert!(
+        finished.get("next").is_none(),
+        "a finished task has no next step: {finished}"
+    );
 }
 
 /// The two kinds of delegation: a subagent on this task gets the parent's

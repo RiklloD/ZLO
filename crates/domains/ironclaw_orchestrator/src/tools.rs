@@ -62,19 +62,19 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_delegate",
-        description: "T3 orchestrator: start a subagent, the ONLY way to start one (never a built-in subagent/agent/task tool). It runs in a new thread the user can see and steer. context='inherit': a subagent on this task (another model, a reviewer, a parallel slice): it gets this conversation so far and keeps this thread's profile. context='brief' (default): a side task, optionally as another target.profile: the child gets ONLY the task text, so include every fact, path and constraint it needs. mode='async' (default) returns a taskId immediately; the result is delivered back to this thread as a new turn when it finishes, so end your turn instead of polling. mode='wait' blocks until done or timeout_s (the child keeps running on timeout). For each review round, call t3_delegate again with the full brief, prior findings and objections, and a new client_request_id. isolation='worktree' gives the child its own git worktree and zlo/<slug> branch made from the HEAD of this thread's folder (uncommitted edits here stay out of it; fails if the folder is not a git repo): use it for children that edit code in parallel. A shared child of a thread that works in a worktree works in that same worktree. The project's .zlo/worktree.toml setup commands run only after the person approves them. When the child ends, a clean worktree is removed; one with changes is kept for t3_thread action=merge_worktree. Nothing is committed for the child: it commits what should be merged on its branch.",
+        description: "T3 orchestrator: start one subagent, the only way to start one (never a built-in subagent/agent/task tool). It runs in a thread the user can see and steer. context='brief' (default): the child knows only `task`. async (default) returns a taskId with `next`: the result arrives here as a new turn, so end your turn instead of polling. Each review round is a new call with the full brief, prior findings and objections. Parallel code editors: isolation='worktree'.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "string", "description": "The child's task. With context='brief' it is all the child knows, so make it self-contained."},
                     "context": {"type": "string", "enum": ["inherit", "brief"], "description": "inherit: the child also gets this conversation so far (same profile; on another environment it travels as text with the same provider/model). brief (default): only the task."},
-                    "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "shared (default): the child works in this thread's folder. worktree: its own git worktree and branch from this folder's committed HEAD; uncommitted edits here are not in it."},
+                    "isolation": {"type": "string", "enum": ["shared", "worktree"], "description": "shared (default): the child works in this thread's folder (its worktree, when it has one). worktree: its own git worktree on a new zlo/<slug> branch from this folder's committed HEAD; uncommitted edits here are not in it; needs a git repo; .zlo/worktree.toml setup runs after the person approves. The child commits what should merge; a clean worktree is removed when it ends, one with changes is kept for t3_thread merge_worktree."},
                     "title": {"type": "string", "description": "Short label shown in the UI."},
                     "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
                     "target": target_schema(),
-                    "mode": {"type": "string", "enum": ["async", "wait"]},
-                    "timeout_s": {"type": "number", "description": "Wait budget for mode=wait (default 600)."},
+                    "mode": {"type": "string", "enum": ["async", "wait"], "description": "async (default). wait only when this turn needs the result; it blocks until done or timeout_s."},
+                    "timeout_s": {"type": "number", "description": "Wait budget for mode=wait (default 600). A timeout does not stop the child."},
                     "client_request_id": {"type": "string", "description": "Stable per logical request; retries return the same task."}
                 },
                 "required": ["task"]
@@ -83,7 +83,7 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_task",
-        description: "T3 orchestrator: inspect or stop delegated tasks of this thread. action=status reads one task (status, workState, provider/model, duration, usage, summary = final result or error); reading a finished result acknowledges its automatic delivery. action=list lists this thread's tasks. action=cancel stops the child and everything it delegated.",
+        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: stops the child and everything it started, e.g. a task you replace.",
         schema: || {
             with_environment(json!({
                 "type": "object",
