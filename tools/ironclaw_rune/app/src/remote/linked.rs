@@ -45,7 +45,10 @@ pub struct LinkedState {
     pub request_codes: HashMap<String, TextEdit>,
     pub answering: Option<String>,
     pub request_errors: HashMap<String, String>,
-    polling: bool,
+    /// The connection the request poll runs for. One chain per connection:
+    /// a chain whose connection was replaced (even while its step was
+    /// parked or its reply was dropped) never blocks the new one.
+    polling: Option<crate::remote::ConnTag>,
 }
 
 /// The access picked for a new link or code.
@@ -252,46 +255,72 @@ pub fn cycle_preference(s: &mut State, environment_id: String, current: BalanceP
 
 /// Start reading pending requests (connected); one chain per connection.
 pub(crate) fn start_polling(s: &mut State) {
-    if s.fixture || s.remote.linked.polling {
+    if s.fixture || s.remote.linked.polling.as_ref() == Some(&s.remote.tag) {
         return;
     }
-    s.remote.linked.polling = true;
+    s.remote.linked.polling = Some(s.remote.tag.clone());
     poll(s);
+}
+
+/// Whether the chain for `tag` is still the one that should poll.
+fn owns(s: &State, tag: &crate::remote::ConnTag) -> bool {
+    s.remote.tag == *tag && s.remote.linked.polling.as_ref() == Some(tag)
 }
 
 fn poll(s: &mut State) {
     if !matches!(s.conn, Conn::Ready) || s.rt.backend.is_none() {
-        s.remote.linked.polling = false;
+        s.remote.linked.polling = None;
         return;
     }
     let tag = s.remote.tag.clone();
-    jobs::run(
+    jobs::run_if(
         s,
         "agent requests",
         |c| async move { c.agent_requests().await },
         move |s, result, _| {
-            match result {
+            if !owns(s, &tag) {
+                return false;
+            }
+            let changed = match result {
                 Ok(list) => apply_requests(s, list.requests),
                 // An older backend has no such route: stop asking.
                 Err(e) if e.is_not_found() => {
-                    s.remote.linked.polling = false;
-                    return;
+                    s.remote.linked.polling = None;
+                    return false;
                 }
-                Err(e) => tracing::debug!(error = %e, "agent requests not read"),
-            }
-            jobs::after(s, POLL, move |s, _| {
-                if s.remote.tag == tag {
-                    poll(s);
-                } else {
-                    s.remote.linked.polling = false;
+                Err(e) => {
+                    tracing::debug!(error = %e, "agent requests not read");
+                    false
                 }
-            });
+            };
+            schedule_next(s, tag);
+            changed
         },
     );
 }
 
-fn apply_requests(s: &mut State, requests: Vec<AgentRequestView>) {
+/// The next read in [`POLL`]; while the window rests it waits (no timer,
+/// no request) until the window is in use again.
+fn schedule_next(s: &State, tag: crate::remote::ConnTag) {
+    jobs::after_if(s, POLL, move |s, _| {
+        if owns(s, &tag) {
+            jobs::when_awake(s, move |s| {
+                if owns(s, &tag) {
+                    poll(s);
+                }
+            });
+        }
+        false
+    });
+}
+
+/// Take the pending requests read from the computer in use. Returns whether
+/// anything the cards draw changed (most polls: nothing).
+fn apply_requests(s: &mut State, requests: Vec<AgentRequestView>) -> bool {
     let l = &mut s.remote.linked;
+    if l.requests == requests {
+        return false;
+    }
     let open: Vec<String> = requests.iter().map(|r| r.request_id.clone()).collect();
     // Typed values of requests that closed elsewhere go with them.
     l.secret_inputs.retain(|id, _| open.contains(id));
@@ -299,6 +328,7 @@ fn apply_requests(s: &mut State, requests: Vec<AgentRequestView>) {
     l.request_codes.retain(|id, _| open.contains(id));
     l.request_errors.retain(|id, _| open.contains(id));
     l.requests = requests;
+    true
 }
 
 /// The secret input of one request (masked).

@@ -64,7 +64,7 @@ impl ComputerState {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct ComputerSession {
     pub thread_id: String,
     #[serde(default)]

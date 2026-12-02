@@ -69,10 +69,15 @@ impl InboxStreams {
             .any(|who| matches!(who, Who::Peer { key: k, .. } if k == key))
     }
 
-    #[cfg(test)]
     pub(crate) fn has_focused(&self) -> bool {
         self.open.keys().any(|who| matches!(who, Who::Focused(_)))
     }
+}
+
+/// The computer in use has an inbox stream open: it re-reads the inbox and
+/// unread count on every change, so a poll beside it is redundant.
+pub(crate) fn focused_open(s: &State) -> bool {
+    s.remote.inbox_streams.has_focused()
 }
 
 /// Open the streams that should be open and close the rest. Cheap when

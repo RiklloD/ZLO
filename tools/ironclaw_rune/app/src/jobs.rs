@@ -27,6 +27,9 @@ pub struct Rt {
     pub handle: AppHandle<State>,
     /// The gateway, once connected.
     pub backend: Option<Backend>,
+    /// Standing polls resting while the window is in the back or idle
+    /// ([`when_awake`]); [`wake_parked`] runs them once it is in use again.
+    parked: Vec<Parked>,
     /// Tests: where this module's completions go instead of the app's
     /// queue, so a test runs them ([`harness::Pump`]).
     #[cfg(test)]
@@ -59,6 +62,7 @@ impl Rt {
         Self {
             handle,
             backend: None,
+            parked: Vec::new(),
             #[cfg(test)]
             sink: None,
         }
@@ -127,6 +131,63 @@ pub fn run<F, Fut, T>(
         // Not this caller's answer any more: nothing changed, no redraw.
         Reply::Rerouted => false,
     });
+}
+
+/// [`run`] for a poll whose reply often changes nothing the view reads:
+/// `done` returns whether it did, and on false the view doesn't re-run and
+/// the window doesn't redraw (`AppHandle::update_if`).
+pub fn run_if<F, Fut, T>(
+    s: &State,
+    label: &'static str,
+    f: F,
+    done: impl FnOnce(&mut State, Result<T, ClientError>, &mut Tx) -> bool + Send + 'static,
+) where
+    F: FnOnce(Client) -> Fut,
+    Fut: Future<Output = Result<T, ClientError>> + Send + 'static,
+    T: Send + 'static,
+{
+    run_rerouted(s, label, f, move |s, reply, tx| match reply {
+        Reply::Fresh(result) => done(s, result, tx),
+        Reply::Rerouted => false,
+    });
+}
+
+/// A standing poll's next step, held while the window rests.
+type Parked = Box<dyn FnOnce(&mut State) + Send>;
+
+/// The window is not in use: in the background, or the battery saver
+/// holds (no input for a while). Standing polls rest meanwhile.
+pub(crate) fn resting(s: &State) -> bool {
+    !crate::workspace::window_active(s) || crate::design::look::saving(s)
+}
+
+/// Run a standing poll's next step `f` now, or, while the window
+/// [`resting`], hold it (no timer, no request, no wake) until
+/// [`wake_parked`] runs it once the window is in use again. `f` re-checks
+/// that its poll is still wanted, as it would after a timer.
+pub(crate) fn when_awake(s: &mut State, f: impl FnOnce(&mut State) + Send + 'static) {
+    if resting(s) {
+        s.rt.parked.push(Box::new(f));
+    } else {
+        f(s);
+    }
+}
+
+/// Run every parked poll step if the window is in use again. Cheap when
+/// none is parked; called before every frame (`workspace::poll`).
+pub(crate) fn wake_parked(s: &mut State) {
+    if s.rt.parked.is_empty() || resting(s) {
+        return;
+    }
+    for f in std::mem::take(&mut s.rt.parked) {
+        f(s);
+    }
+}
+
+/// How many poll steps are parked (tests).
+#[cfg(test)]
+pub(crate) fn parked(s: &State) -> usize {
+    s.rt.parked.len()
 }
 
 /// How a [`run_rerouted`] request ended.
@@ -503,6 +564,8 @@ pub mod harness {
         sink: Sink,
         /// How many completions ran.
         pub ran: usize,
+        /// How many of them asked for a view run (returned true).
+        pub redrew: usize,
         /// Whether any completion asked for motion (`tx.animated()`).
         pub asked_motion: bool,
     }
@@ -515,6 +578,7 @@ pub mod harness {
             Pump {
                 sink,
                 ran: 0,
+                redrew: 0,
                 asked_motion: false,
             }
         }
@@ -536,7 +600,9 @@ pub mod harness {
                     return done(s);
                 };
                 let mut tx = Tx::default();
-                f(s, &mut tx);
+                if f(s, &mut tx) {
+                    self.redrew += 1;
+                }
                 if crate::workspace::asked_motion(&tx) {
                     self.asked_motion = true;
                 }
@@ -622,6 +688,39 @@ mod tests {
         let mut second = Generation::default();
         assert_ne!(second.bump(), old);
         assert_ne!(Generation::unique(), Generation::default());
+    }
+
+    /// A standing poll's next step waits, with no timer, while the window
+    /// is in the back, and runs once it is in front again.
+    #[test]
+    fn a_poll_parked_in_the_back_runs_once_the_window_is_back() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let mut s = crate::chat::fixtures::test_state();
+        let ran = Arc::new(AtomicUsize::new(0));
+        s.workspace.window_active = false;
+        s.look.battery.set_active(false);
+        assert!(super::resting(&s));
+        let counter = ran.clone();
+        super::when_awake(&mut s, move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(super::parked(&s), 1);
+        super::wake_parked(&mut s);
+        assert_eq!(ran.load(Ordering::Relaxed), 0, "still in the back");
+
+        s.workspace.window_active = true;
+        s.look.battery.set_active(true);
+        super::wake_parked(&mut s);
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
+        assert_eq!(super::parked(&s), 0);
+        // In front, a step runs at once.
+        let counter = ran.clone();
+        super::when_awake(&mut s, move |_| {
+            counter.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(ran.load(Ordering::Relaxed), 2);
     }
 
     /// P1-B: a worker's delivery handle must never hold a `Backend` (Tokio

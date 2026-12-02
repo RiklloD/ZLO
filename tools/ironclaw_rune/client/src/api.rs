@@ -124,11 +124,15 @@ impl Client {
             .send()
             .await?;
         let status = resp.status();
-        let text = resp.text().await?;
+        let bytes = resp.bytes().await?;
         if !status.is_success() {
-            return Err(ClientError::from_status(status.as_u16(), &text));
+            return Err(ClientError::from_status(
+                status.as_u16(),
+                &String::from_utf8_lossy(&bytes),
+            ));
         }
-        serde_json::from_str(&text).map_err(|e| ClientError::Decode(e.to_string()))
+        // Straight from the body bytes: no UTF-8 copy of a large page first.
+        serde_json::from_slice(&bytes).map_err(|e| ClientError::Decode(e.to_string()))
     }
 
     /// For routes that answer 204 with no body.

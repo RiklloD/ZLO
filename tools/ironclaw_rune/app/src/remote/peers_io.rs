@@ -308,8 +308,16 @@ pub(super) fn refresh_peer(s: &mut State, key: &str) {
             }
             peer.loading = false;
             let again = std::mem::take(&mut peer.stale);
+            // A poll that says what the sidebar already shows re-runs no
+            // view (most polls of an idle peer).
+            let mut changed = true;
             match result {
                 Ok((inbox, notifications)) => {
+                    changed = !peer.sent.is_empty()
+                        || peer.inbox.as_ref() != Some(&inbox)
+                        || notifications.as_ref().is_some_and(|(items, unread)| {
+                            peer.notifications != *items || peer.unread_count != *unread
+                        });
                     prune_sent(&mut peer.sent, &inbox);
                     peer.inbox = Some(inbox);
                     let listed = notifications.is_some();
@@ -350,7 +358,7 @@ pub(super) fn refresh_peer(s: &mut State, key: &str) {
             if again {
                 refresh_peer(s, &key_owned);
             }
-            true
+            changed
         });
     });
 }

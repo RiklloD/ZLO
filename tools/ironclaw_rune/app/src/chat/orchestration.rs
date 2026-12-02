@@ -369,8 +369,11 @@ pub fn ensure_poll(s: &mut State, id: &str) {
 }
 
 fn schedule_tick(s: &State, thread_id: String, instance: jobs::Instance) {
-    jobs::after(s, POLL, move |s, _| {
+    // The timer changes nothing the view reads; the refresh's own reply
+    // redraws when something moved.
+    jobs::after_if(s, POLL, move |s, _| {
         tick(s, thread_id, instance);
+        false
     });
 }
 
@@ -387,11 +390,18 @@ fn tick(s: &mut State, thread_id: String, instance: jobs::Instance) -> bool {
         }
         return false;
     }
-    // In the background nothing is watching; the next stream event or a
-    // later tick catches up.
-    if crate::workspace::window_active(s) {
-        refresh(s, &thread_id);
+    // In the background (or idle) nothing is watching: the loop rests,
+    // with no timer, until the window is in use again, then reads at once.
+    if jobs::resting(s) {
+        jobs::when_awake(s, move |s| {
+            if slot_of(s, &thread_id, instance).is_some() {
+                refresh(s, &thread_id);
+                schedule_tick(s, thread_id, instance);
+            }
+        });
+        return true;
     }
+    refresh(s, &thread_id);
     schedule_tick(s, thread_id, instance);
     true
 }

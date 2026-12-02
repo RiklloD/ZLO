@@ -57,6 +57,9 @@ pub use keys::{menu_items, on_close, quit};
 
 /// The inbox has no live stream, so the badge polls. One tiny request.
 const UNREAD_POLL: Duration = Duration::from_secs(15);
+/// The unread poll while the window is in the back or idle: it still posts
+/// system notifications then (the inbox stream is closed), just less often.
+const UNREAD_POLL_RESTING: Duration = Duration::from_secs(30);
 /// Enough to catch every new item between two polls.
 const ALERT_PAGE: u32 = 20;
 /// Retry schedule while the gateway is unreachable (seconds, last repeats).
@@ -843,7 +846,7 @@ fn session_import_tick(s: &mut State, trigger: zlo_client::session_import::Impor
     if crate::onboarding::holds_launch_import(s) {
         return;
     }
-    jobs::run(
+    jobs::run_if(
         s,
         "session import",
         move |c| async move { c.session_import_tick(trigger).await },
@@ -851,6 +854,9 @@ fn session_import_tick(s: &mut State, trigger: zlo_client::session_import::Impor
             if let Err(e) = result {
                 tracing::debug!(error = %e, "session import tick failed");
             }
+            // The import lands through the inbox's own refresh; this reply
+            // changes nothing the view reads.
+            false
         },
     );
 }
@@ -859,15 +865,32 @@ fn session_import_tick(s: &mut State, trigger: zlo_client::session_import::Impor
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     // A drag on the sidebar's edge (the frame's grip) lands in the pane.
     persist_sidebar(s);
-    if s.fixture || !matches!(s.conn, Conn::Ready) {
+    if s.fixture {
+        return false;
+    }
+    // Standing polls parked while the window rested go on now it is in
+    // use again (focus, or input after an idle spell).
+    jobs::wake_parked(s);
+    if !matches!(s.conn, Conn::Ready) {
         return false;
     }
     let now = Instant::now();
     let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
     let mut changed = false;
     if due(s.workspace.timers.unread) {
-        s.workspace.timers.unread = Some(now + UNREAD_POLL);
-        refresh_unread(s);
+        // Unfocused, this poll is what posts system notifications, so it
+        // slows down rather than stopping.
+        let every = if jobs::resting(s) {
+            UNREAD_POLL_RESTING
+        } else {
+            UNREAD_POLL
+        };
+        s.workspace.timers.unread = Some(now + every);
+        // The focused computer's inbox stream re-reads the count on every
+        // change: polling beside it only repeats the answer.
+        if !crate::remote::inbox_stream::focused_open(s) {
+            refresh_unread(s);
+        }
     }
     // The status refresh is skipped while the battery saver holds, so its
     // timer is off meanwhile. When the saver lets go (focus, or input after
@@ -881,10 +904,13 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         status::refresh_status(s);
     }
     if due(s.workspace.timers.updates) {
-        let saving = crate::design::look::saving(s);
-        let every = crate::remote::updates::POLL;
-        s.workspace.timers.updates = Some(now + if saving { every * 6 } else { every });
-        crate::remote::updates::poll(s);
+        // While the window rests the check is parked (no timer, no wake)
+        // and runs as soon as it is in use again.
+        s.workspace.timers.updates = None;
+        jobs::when_awake(s, |s| {
+            s.workspace.timers.updates = Some(Instant::now() + crate::remote::updates::POLL);
+            crate::remote::updates::poll(s);
+        });
     }
     if due(s.workspace.timers.session_import) {
         s.workspace.timers.session_import = Some(now + SESSION_RESCAN);
@@ -1004,13 +1030,13 @@ pub(crate) fn peer_notifications_landed(s: &mut State, key: &str) {
 
 /// Badge count plus system notifications for new inbox items.
 pub fn refresh_unread(s: &mut State) {
-    jobs::run(
+    jobs::run_if(
         s,
         "notifications",
         |c| async move { c.list_notifications(ALERT_PAGE).await },
         |s, result, _| {
             // silent-ok: the badge is a hint; the inbox page shows real errors.
-            let Ok(page) = result else { return };
+            let Ok(page) = result else { return false };
             let looking_at = (s.workspace.window_active && s.page == Page::Chat)
                 .then(|| active_id(s).map(str::to_string))
                 .flatten();
@@ -1024,6 +1050,7 @@ pub fn refresh_unread(s: &mut State) {
                 .into_iter()
                 .cloned()
                 .collect();
+            let posted = !fresh.is_empty();
             for item in fresh {
                 let thread = crate::alerts::thread_of(&item).map(str::to_string);
                 if thread.is_some() && thread == looking_at {
@@ -1054,6 +1081,8 @@ pub fn refresh_unread(s: &mut State) {
             if changed {
                 crate::pages::notifications::refresh(s);
             }
+            // An unchanged count with nothing new (most polls) redraws nothing.
+            changed || posted
         },
     );
 }
@@ -1096,6 +1125,10 @@ pub fn alert_clicked(s: &mut State, tag: &str) {
 /// `App::on_focus`: the window became key or lost it.
 pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     s.workspace.window_active = focused;
+    // Key watchers rest in the back without Accessibility (`voice::ptt`).
+    if !s.fixture {
+        crate::voice::window_focus(focused);
+    }
     // Timers that rest while the window is in the back (the status bar's,
     // a live chat's seconds) start again from the poll: ask for one now.
     if focused {

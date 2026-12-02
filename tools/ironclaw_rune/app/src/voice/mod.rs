@@ -68,6 +68,8 @@ use self::composer::Target;
 use self::coordinator::{Input, Mode, TalkPhase, Timing};
 pub(crate) use self::engine::PrivacyPane;
 pub(crate) use self::ptt::KEYS as HOTKEYS;
+#[cfg(target_os = "macos")]
+pub(crate) use self::ptt::ModifierWatch;
 use self::session::Engine;
 pub(crate) use self::turn::Submission;
 use crate::state::State;
@@ -76,8 +78,12 @@ use crate::state::State;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VoicePrefs {
-    /// The push-to-talk key is watched (a 10 Hz key-state poll).
+    /// The push-to-talk key is watched (event-driven; see `ptt.rs`).
     pub hotkey_enabled: bool,
+    /// Without Accessibility, also watch the key while another app is in
+    /// front, with a 10 Hz key-state poll. Off by default: that poll woke
+    /// the Mac ten times a second for as long as ZLO ran.
+    pub hotkey_poll_in_background: bool,
     /// One of [`HOTKEYS`].
     pub hotkey: String,
     /// Releasing the push-to-talk key sends the message.
@@ -100,6 +106,7 @@ impl Default for VoicePrefs {
     fn default() -> Self {
         Self {
             hotkey_enabled: true,
+            hotkey_poll_in_background: false,
             hotkey: "right_alt".into(),
             auto_send: false,
             on_device_only: true,
@@ -216,6 +223,8 @@ pub fn start(s: &mut State) {
         // Scenes and scripts have no microphone, key watcher or speaker.
         return;
     }
+    #[cfg(target_os = "macos")]
+    ptt::set_background_poll(s.voice.prefs.hotkey_poll_in_background);
     s.voice.engine = Some(session::Engine::new(s));
     session::arm_hotkey(s);
     let auto_send = s.voice.prefs.auto_send;
@@ -223,6 +232,15 @@ pub fn start(s: &mut State) {
     if wake_on(&s.voice.prefs) {
         session::send(s, Input::SetWake(true));
     }
+}
+
+/// The window became key or lost it (`workspace::window_focus`): key
+/// watchers that rest while ZLO is in the back wake or settle.
+pub fn window_focus(focused: bool) {
+    #[cfg(target_os = "macos")]
+    ptt::set_foreground(focused);
+    #[cfg(not(target_os = "macos"))]
+    let _ = focused;
 }
 
 /// Timers: the coordinator's tick while a mode needs it, and the speech
@@ -240,6 +258,10 @@ pub fn update_prefs(s: &mut State, edit: impl FnOnce(&mut VoicePrefs)) {
     }
     s.voice.prefs.save();
     let prefs = s.voice.prefs.clone();
+    #[cfg(target_os = "macos")]
+    if !rune::is_headless() {
+        ptt::set_background_poll(prefs.hotkey_poll_in_background);
+    }
     let Some(engine) = s.voice.engine.as_mut() else {
         return;
     };

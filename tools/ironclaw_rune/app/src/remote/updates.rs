@@ -668,30 +668,48 @@ fn machines(s: &State) -> Fleet {
     let live = s.rt.backend.as_ref().map(|b| b.client().clone());
     let active = s.onboarding.computer.key();
     let remote = super::backend_is_remote(s);
+    let warm = warm_clients(s);
+    // A computer already connected (the one in use, or a ready peer) is
+    // asked on that connection first: no Keychain read, descriptor probe or
+    // new HTTP client. A miss there finds the computer again (`call`).
+    let seeded = |key: &str, live: &Option<Client>| {
+        Mutex::new(live.clone().or_else(|| warm.get(key).cloned()))
+    };
     let remotes = super::saved(s)
         .iter()
         .map(|env| {
+            let live = (remote && active == env.environment_id)
+                .then(|| live.clone())
+                .flatten();
             Arc::new(LiveMachine {
                 key: env.environment_id.clone(),
                 reach: Reach::Saved(env.clone()),
                 tokens: s.remote.tokens.clone(),
-                live: (remote && active == env.environment_id)
-                    .then(|| live.clone())
-                    .flatten(),
-                cached: Mutex::new(None),
+                cached: seeded(&env.environment_id, &live),
+                live,
             }) as Arc<dyn Machine>
         })
         .collect();
     let this_mac = (!s.remote.app_only).then(|| {
+        let live = (!remote).then(|| live.clone()).flatten();
         Arc::new(LiveMachine {
             key: THIS_MAC.into(),
             reach: Reach::ThisMac,
             tokens: s.remote.tokens.clone(),
-            live: (!remote).then(|| live.clone()).flatten(),
-            cached: Mutex::new(None),
+            cached: seeded(THIS_MAC, &live),
+            live,
         }) as Arc<dyn Machine>
     });
     Fleet { remotes, this_mac }
+}
+
+/// The clients of the ready peers, by computer key: already resolved,
+/// authenticated and holding warm connections.
+fn warm_clients(s: &State) -> HashMap<String, Client> {
+    super::peers::stream_targets(s)
+        .into_iter()
+        .map(|(key, _, backend)| (key, backend.client().clone()))
+        .collect()
 }
 
 /// Whether `key` is still one of this Mac's computers.
@@ -778,13 +796,18 @@ pub fn poll(s: &mut State) {
             async move {
                 let result = m.status().await;
                 let key = m.key().to_string();
-                handle.update(move |s, _| {
+                // Most polls say nothing new: no view run, no redraw.
+                handle.update_if(move |s, _| {
                     let u = &s.remote.updates;
                     if u.busy() {
-                        return;
+                        return false;
                     }
-                    if let Some(row) = from_poll(u.rows.get(&key), result.as_ref()) {
-                        set_row(s, key, row);
+                    match from_poll(u.rows.get(&key), result.as_ref()) {
+                        Some(row) => {
+                            set_row(s, key, row);
+                            true
+                        }
+                        None => false,
                     }
                 });
             }

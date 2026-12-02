@@ -32,7 +32,7 @@ rune-kit = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs"] }
 futures = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 eventsource-stream = "0.2"
 thiserror = "2"
 toml = "1.2"
