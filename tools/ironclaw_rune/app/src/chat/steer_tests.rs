@@ -58,13 +58,62 @@ fn instance(s: &mut State) -> jobs::Instance {
 }
 
 /// A message in flight the way `deliver` leaves it.
+/// A steer staged as `deliver` stages it, before the network.
 fn in_flight(s: &mut State) -> (u64, Draft) {
-    let draft = take(s, ID).expect("a draft");
+    let mut draft = take(s, ID).expect("a draft");
     let c = chat_for(s, ID).expect("chat");
-    let names: Vec<String> = draft.files.iter().map(|f| f.filename.clone()).collect();
-    let pending = c.transcript.push_pending_user(&draft.text, &names);
-    c.transcript.set_pending_steer(pending, Some(true));
+    let pending = stage(c, &mut draft, true, &mut Tx::default());
     (pending, draft)
+}
+
+/// A steer climbs like a send (`show_sent`), laying out room for itself.
+/// When it does not stay in the list (refused, failed, queued instead) that
+/// layout goes back to what it was: no room kept for a message that is not
+/// there, and the climb over. Taken, it keeps it.
+#[test]
+fn a_steer_that_leaves_the_list_gives_its_layout_back() {
+    let settle = |answer: Result<serde_json::Value, &str>| {
+        let mut s = test_state();
+        running(&mut s);
+        assert!(chat(&s).reserve.is_none(), "opened mid-run: no room kept");
+        let (pending, draft) = in_flight(&mut s);
+        assert!(chat(&s).reserve.is_some(), "the steer lays out its room");
+        let mut tx = Tx::default();
+        let answer = answer.map(ack).map_err(str::to_string);
+        apply_landed(&mut s, ID, pending, answer, draft, &mut tx);
+        s
+    };
+    for (what, answer) in [
+        (
+            "refused",
+            Ok(serde_json::json!({"outcome": "rejected_busy"})),
+        ),
+        ("failed", Err("network down")),
+        (
+            "queued",
+            Ok(
+                serde_json::json!({"outcome": "deferred_busy", "delivery": "queued",
+            "queued_id": "q9"}),
+            ),
+        ),
+        (
+            "queued to steer once ready",
+            Ok(
+                serde_json::json!({"outcome": "deferred_busy", "delivery": "steered",
+            "waiting_for_turn": true, "queued_id": "q9"}),
+            ),
+        ),
+    ] {
+        let s = settle(answer);
+        assert!(chat(&s).reserve.is_none(), "{what}: the room went back");
+        assert!(chat(&s).climb_until.is_none(), "{what}: the climb is over");
+    }
+    let s = settle(Ok(serde_json::json!({"outcome": "deferred_busy",
+        "delivery": "steered", "steer_id": "s1"})));
+    assert!(
+        chat(&s).reserve.as_ref().is_some_and(|r| r.held),
+        "taken: it keeps its room"
+    );
 }
 
 fn type_text(s: &mut State, text: &str) {
@@ -566,6 +615,7 @@ fn an_idle_send_settles_like_any_other() {
         draft_pills: Vec::new(),
         sub,
         idle: true,
+        steer_layout: None,
     };
     let id = chat(&s)
         .transcript

@@ -209,13 +209,17 @@ pub struct ChatState {
     /// prompt where it was first drawn, which stopped the climb before it
     /// began and left the new message under the fold.
     pub(crate) climb_until: Option<Instant>,
-    /// The reader scrolled the list themselves (wheel, trackpad, keys, the
-    /// scroll bar) since the send's climb began: only that stops the climb.
-    /// The climb's own glide reads "far from the end" on its way whenever
-    /// the new prompt and its room are taller than what was left below the
-    /// reader, so that report alone must not stop it. Set from the list's
-    /// scroll watch, which cannot reach the state.
-    pub(crate) reader_scrolled: Rc<std::cell::Cell<bool>>,
+    /// What the list's scroll watch saw (`view::transcript`), which cannot
+    /// reach the state: whether the reader scrolled during the send's climb,
+    /// trackpad momentum that cut it, and the list's offset.
+    pub(crate) scroll_watch: Rc<ScrollWatch>,
+    /// The newest prompt's top in the list's content, from its last layout:
+    /// where a steer's climb aims when the turn is taller than the list.
+    pub(crate) prompt_at: Option<f32>,
+    /// A steer over a reply taller than the list is held in view while the
+    /// reply streams below it, instead of the list following the reply's end
+    /// (`view::transcript`). Until the next send, or the reader at the end.
+    pub(crate) steer_hold: bool,
     /// A history-search hit to scroll to once its message is in the list.
     reveal: Option<String>,
     /// Keep the transcript loaded back to this message (an older hit was
@@ -286,6 +290,25 @@ pub struct ChatState {
     pub computer: computer::ComputerState,
 }
 
+/// What a chat list's scroll watch (`El::on_scroll_offset`) reports, shared
+/// with the state because the watch cannot reach it.
+#[derive(Default)]
+pub(crate) struct ScrollWatch {
+    /// The reader scrolled the list themselves (wheel, trackpad, keys, the
+    /// scroll bar) since the send's climb began: only that stops the climb.
+    /// The climb's own glide reads "far from the end" on its way whenever
+    /// the new prompt and its room are taller than what was left below the
+    /// reader, so that report alone must not stop it.
+    pub(crate) reader: std::cell::Cell<bool>,
+    /// Trackpad momentum moved the list since the climb began (first, last):
+    /// a flick still coasting when the person pressed Enter. Rune ends the
+    /// send's glide on it; once it stops the climb starts again
+    /// (`resume_climb`).
+    pub(crate) momentum: std::cell::Cell<Option<(Instant, Instant)>>,
+    /// The list's vertical offset as last drawn.
+    pub(crate) offset: std::cell::Cell<f32>,
+}
+
 impl ChatState {
     pub fn new(thread_id: String) -> Self {
         let mut composer = TextEdit::new("");
@@ -315,7 +338,9 @@ impl ChatState {
             rise: None,
             held_prompt: false,
             climb_until: None,
-            reader_scrolled: Rc::default(),
+            scroll_watch: Rc::default(),
+            prompt_at: None,
+            steer_hold: false,
             reveal: None,
             history_floor: None,
             floor_pending: false,
@@ -356,13 +381,21 @@ impl ChatState {
 
     /// The send's climb to the top is still running.
     pub(crate) fn climbing(&self) -> bool {
-        self.climb_until.is_some_and(|until| Instant::now() < until) && !self.reader_scrolled.get()
+        self.climb_until.is_some_and(|until| Instant::now() < until)
+            && !self.scroll_watch.reader.get()
+    }
+
+    /// Drop a climb asked for but not begun (`pin_next`).
+    pub(crate) fn cancel_pin(&mut self) {
+        self.pin_next = false;
     }
 
     /// Start a send's climb: the list heads for its end (the new prompt at
     /// the top) until [`view::CLIMB`] passes or the reader scrolls.
     fn start_climb(&mut self) {
-        self.reader_scrolled.set(false);
+        self.scroll_watch.reader.set(false);
+        self.scroll_watch.momentum.set(None);
+        self.steer_hold = false;
         self.far_from_bottom = false;
         self.climb_until = Some(Instant::now() + view::CLIMB);
     }
@@ -1069,6 +1102,35 @@ fn yields_to_input(input_waiting: bool, since: Instant, now: Instant) -> bool {
     input_waiting && now.saturating_duration_since(since) < INPUT_YIELD_MAX
 }
 
+/// How long trackpad momentum must be still before a send's climb it cut
+/// starts again.
+const MOMENTUM_QUIET: Duration = Duration::from_millis(80);
+
+/// A flick still coasting when the person pressed Enter: the trackpad's
+/// momentum keeps moving the list and Rune ends the send's glide on it. Once
+/// it is still, glide on to the sent message. A climb the reader scrolled
+/// themselves stays stopped. Returns whether it asked for a frame's work.
+fn resume_climb(c: &mut ChatState, id: &str, now: Instant, tx: &mut Tx) -> bool {
+    let watch = &c.scroll_watch;
+    let Some((first, last)) = watch.momentum.get() else {
+        return false;
+    };
+    if watch.reader.get() || !c.climb_until.is_some_and(|until| first < until) {
+        return false;
+    }
+    let quiet = now.saturating_duration_since(last);
+    if quiet < MOMENTUM_QUIET {
+        tx.wake_after(MOMENTUM_QUIET - quiet);
+        return false;
+    }
+    watch.momentum.set(None);
+    c.climb_until = Some(now + view::CLIMB);
+    tx.animated();
+    tx.motion(view::PROMPT_RISE_SPRING);
+    tx.scroll_to_bottom(view::transcript_key(id));
+    true
+}
+
 /// [`poll_one`] with the frame's `input_waiting` passed in (tests set it).
 /// Rune reports queued headless input as waiting too (anomalyco/rune#2039),
 /// so a scripted press that lands with a stream fold defers the fold a frame,
@@ -1080,6 +1142,7 @@ fn poll_chat(s: &mut State, id: &str, input_waiting: bool, tx: &mut Tx) -> bool 
     };
     let mut changed = false;
     let now = Instant::now();
+    changed |= resume_climb(c, id, now, tx);
     // Both of these rebuild from the whole thread: keys, clicks and the
     // wheel go first (they run after this poll, in this frame), and the
     // fold comes on the next frame.

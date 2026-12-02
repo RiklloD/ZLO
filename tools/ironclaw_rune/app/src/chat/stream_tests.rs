@@ -668,6 +668,7 @@ fn send_from(
     scrolled: f32,
     ack_at: Option<usize>,
     wheel_at: Option<(usize, f32)>,
+    answer_at: Option<usize>,
 ) -> Landing {
     let long = format!(
         "> {}",
@@ -728,6 +729,17 @@ fn send_from(
                 super::refresh_rows(s, "t1", tx);
             });
         }
+        if Some(f) == answer_at {
+            // The answer lands whole and outgrows the room.
+            let (long, text) = (long.clone(), text.clone());
+            let answer = format!("> {}", "The answer, wrapping over many lines. ".repeat(150));
+            rt.update(move |s, tx| {
+                let c = s.chat.as_mut().expect("chat");
+                c.transcript
+                    .set_timeline(page(&["first question", &long, &text, &answer]));
+                super::refresh_rows(s, "t1", tx);
+            });
+        }
         if let Some((at, dy)) = wheel_at
             && at == f
         {
@@ -764,7 +776,7 @@ fn every_send_climbs_to_the_top() {
     for lines in [1usize, 4, 12, 30] {
         for scrolled in [0f32, 400., 4000.] {
             for ack_at in [None, Some(4usize), Some(20)] {
-                let l = send_from(lines, scrolled, ack_at, None);
+                let l = send_from(lines, scrolled, ack_at, None, None);
                 let (top, bottom) = (l.list[1], l.list[1] + l.list[3]);
                 eprintln!(
                     "lines {lines} scrolled {scrolled} ack {ack_at:?}: prompt {:?}, list {top}..{bottom}, step {:.1}",
@@ -793,12 +805,23 @@ fn every_send_climbs_to_the_top() {
 /// took it instead of being dragged back to the prompt.
 #[test]
 fn the_readers_scroll_stops_the_climb() {
-    let l = send_from(1, 0., Some(4), Some((10, 600.)));
+    let l = send_from(1, 0., Some(4), Some((10, 600.)), None);
     let p = l.prompt.expect("the prompt is drawn");
     eprintln!("prompt {p:?}, list {:?}", l.list);
     assert!(
         p[1] - l.list[1] > 200.,
         "the climb dragged the reader back to the prompt: {p:?}"
+    );
+    // And an answer that lands later and outgrows the room leaves them
+    // where they are: the list does not follow it down.
+    // Sent from a little up the thread, the glide already reads "far" when
+    // the reader takes over: the flag must still say so.
+    let l = send_from(1, 400., Some(4), Some((10, 300.)), Some(100));
+    let p = l.prompt.expect("the prompt is drawn");
+    eprintln!("after the answer: prompt {p:?}, list {:?}", l.list);
+    assert!(
+        p[1] - l.list[1] > 200.,
+        "the answer pulled the reader away from where they scrolled: {p:?}"
     );
 }
 
@@ -870,4 +893,161 @@ fn a_steer_climbs_to_the_top() {
             "scrolled {scrolled}: the steer did not climb to the top: {y:?} vs {top}"
         );
     }
+}
+
+/// A steer joins the running turn above the reply still streaming. With
+/// that reply already taller than the list there is no room to keep, and
+/// the list's end is the reply's: the steer must still land at the top.
+#[test]
+fn a_steer_over_a_long_live_reply_climbs_to_the_top() {
+    let s = real_chat();
+    let mut rt = Runtime::new(s, crate::view, (1352., 878.), Env::new(true, 2.));
+    let dt = 1. / 60.;
+    let mut t = 0.;
+    rt.frame(t);
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    for _ in 0..30 {
+        t += dt;
+        rt.frame(t);
+    }
+    let mut first = 0;
+    rt.update(|s, tx| first = send_like(s, "write a lot", tx));
+    for _ in 0..60 {
+        t += dt;
+        rt.frame(t);
+    }
+    std::thread::sleep(super::view::CLIMB);
+    let body = "The answer so far, streaming and wrapping. ".repeat(200);
+    rt.update(move |s, tx| {
+        let c = s.chat.as_mut().expect("chat");
+        c.transcript.ack_pending_user(first);
+        c.transcript.set_timeline(page(&["write a lot"]));
+        let run = "6f1c1c0e-0000-4000-8000-000000000001";
+        c.fixture_run = Some(run.into());
+        let event = serde_json::from_value::<zlo_client::wire::StreamFrame>(serde_json::json!({
+            "cursor": "c1", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": [
+                { "text": { "id": format!("text:{run}:1"), "run_id": run, "body": body, "narration": false } }
+            ]}
+        }))
+        .expect("frame decodes")
+        .event;
+        c.transcript.apply(event);
+        super::refresh_rows(s, "t1", tx);
+    });
+    for _ in 0..120 {
+        t += dt;
+        rt.frame(t);
+    }
+    let mut steer = 0;
+    rt.update(|s, tx| {
+        tx.animated();
+        let c = s.chat.as_mut().expect("chat");
+        steer = super::steer::show_sent(c, "also check clippy", &[], true, tx);
+        super::refresh_rows(s, "t1", tx);
+    });
+    let key = format!("row:pending:{steer}");
+    let (mut last, mut worst) = (None::<f32>, 0f32);
+    for f in 0..120 {
+        t += dt;
+        rt.frame(t);
+        let y = rt.presented(&key).map(|(r, _)| r[1]);
+        if let (Some(a), Some(b)) = (last, y)
+            && f > 0
+        {
+            worst = worst.max((a - b).abs());
+        }
+        last = y.or(last);
+    }
+    let top = rt.presented("transcript:t1").expect("list").0[1];
+    let y = rt.presented(&key).map(|(r, _)| r[1]);
+    eprintln!("steer {y:?}, list top {top}, worst step {worst:.1}");
+    assert!(
+        y.is_some_and(|y| (y - top).abs() < 60.),
+        "the steer did not climb to the top: {y:?} vs {top}"
+    );
+    assert!(
+        worst < 200.,
+        "the steer's climb jumped {worst:.1} pt in a frame"
+    );
+}
+
+/// A flick still coasting when the person pressed Enter: the trackpad's
+/// momentum ends the send's glide. Once it is still the climb goes on, and
+/// the message lands at the top.
+#[test]
+fn momentum_that_cuts_the_climb_resumes_it() {
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1352., 878.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    super::fixtures::running(&mut s);
+    s.prefs.ui_font_size = 17.;
+    s.prefs.conversation_width = 800.;
+    let long = format!("> {}", "A long answer paragraph that wraps. ".repeat(120));
+    {
+        let c = s.chat.as_mut().expect("chat");
+        c.fixture_run = None;
+        c.composer.clear();
+        c.transcript = Default::default();
+        c.transcript.set_timeline(page(&["first question", &long]));
+    }
+    let mut rt = app
+        .init(move || s)
+        .headless_runtime((1352., 878.), Env::new(true, 2.));
+    let dt = 1. / 120.;
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    for _ in 0..60 {
+        rt.frame(dt);
+    }
+    // A flick up the thread: the fingers' deltas, then they lift.
+    rt.wheel_began();
+    for _ in 0..3 {
+        rt.wheel(600., 400., 40.);
+    }
+    rt.wheel_ended();
+    rt.frame(dt);
+    let mut first = 0;
+    rt.update(|s, tx| {
+        tx.animated();
+        first = send_like(s, "hello", tx);
+    });
+    let key = format!("row:pending:{first}");
+    // The trackpad's momentum coasts on after Enter.
+    let mut cut = None;
+    for f in 0..24 {
+        rt.wheel_event(rune::WheelEvent::new(0., 12.).at(600., 400.).momentum(true));
+        rt.frame(dt);
+        if f == 23 {
+            cut = rt.presented(&key).map(|(r, _)| r[1]);
+        }
+    }
+    // The coast ends; the frame's poll picks the climb up again (the test
+    // app has no poll of its own: run the chat's, as the window does).
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    rt.update(|s, tx| {
+        super::poll(s, tx);
+    });
+    for _ in 0..150 {
+        rt.frame(dt);
+    }
+    let top = rt.presented("transcript:t1").expect("list").0[1];
+    let y = rt.presented(&key).map(|(r, _)| r[1]);
+    eprintln!("cut at {cut:?}, landed {y:?}, list top {top}");
+    assert!(
+        cut.is_some_and(|c| c - top > 100.),
+        "the stop cut the climb short: {cut:?}"
+    );
+    assert!(
+        y.is_some_and(|y| (y - top).abs() < 60.),
+        "the climb did not resume: {y:?} vs {top}"
+    );
 }

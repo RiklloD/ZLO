@@ -57,6 +57,10 @@ pub(crate) struct Draft {
     sub: String,
     /// Sent to an idle thread: a failure also undoes the new turn's layout.
     idle: bool,
+    /// Sent as a steer, which laid the list out for it (`show_sent`): the
+    /// reserve it replaced (`Some(held)`, `None` when there was none), put
+    /// back when the steer does not stay in the list.
+    steer_layout: Option<Option<bool>>,
 }
 
 thread_local! {
@@ -215,6 +219,7 @@ pub(crate) fn take(s: &mut State, id: &str) -> Option<Draft> {
         draft_pills: inline_files::pills(&c.composer),
         sub: new_sub(),
         idle: false,
+        steer_layout: None,
     };
     c.composer.clear();
     c.error = None;
@@ -261,7 +266,7 @@ fn refuse_voice(s: &mut State, voice: Option<crate::voice::Submission>, why: &st
 pub(crate) fn deliver(
     s: &mut State,
     id: &str,
-    draft: Draft,
+    mut draft: Draft,
     voice: Option<crate::voice::Submission>,
     tx: &mut Tx,
 ) {
@@ -277,8 +282,7 @@ pub(crate) fn deliver(
         return;
     };
     let running = c.running_run();
-    let names: Vec<String> = draft.files.iter().map(|f| f.filename.clone()).collect();
-    let pending = show_sent(c, &draft.text, &names, running.is_some(), tx);
+    let pending = stage(c, &mut draft, running.is_some(), tx);
     super::refresh_rows(s, id, tx);
 
     let thread_id = id.to_string();
@@ -305,6 +309,23 @@ pub(crate) fn deliver(
     );
 }
 
+/// [`show_sent`] for `draft`, noting the layout a steer replaced so its
+/// settlement can put it back (`undo_steer_layout`).
+pub(super) fn stage(
+    c: &mut super::ChatState,
+    draft: &mut Draft,
+    running: bool,
+    tx: &mut Tx,
+) -> u64 {
+    let names: Vec<String> = draft.files.iter().map(|f| f.filename.clone()).collect();
+    let before = c.reserve.as_ref().map(|r| r.held);
+    let pending = show_sent(c, &draft.text, &names, running, tx);
+    if running {
+        draft.steer_layout = Some(before);
+    }
+    pending
+}
+
 /// Show the person's message in the list as sent, until the gateway
 /// answers: a steer of the running turn while one runs. A steer climbs to
 /// the top like a new turn's prompt (an idle send already laid that out in
@@ -323,6 +344,19 @@ pub(super) fn show_sent(
         actions::climb_next(c, tx);
     }
     pending
+}
+
+/// A steer left the list (refused, failed, or queued instead): its climb
+/// ends and the reserve it laid out goes back to what it was, so no room is
+/// kept for it and the jump button works again.
+fn undo_steer_layout(c: &mut super::ChatState, draft: &Draft) {
+    let Some(before) = draft.steer_layout else {
+        return;
+    };
+    c.climb_until = None;
+    c.steer_hold = false;
+    c.cancel_pin();
+    c.reserve = before.map(|held| super::Reserve { held });
 }
 
 /// The gateway answered a send: settle its row by where it went, and keep
@@ -349,6 +383,7 @@ pub(crate) fn apply_landed(
     if let Some(error) = failure {
         if let Some(c) = chat_for(s, thread_id) {
             c.transcript.drop_pending_user(pending);
+            undo_steer_layout(c, &draft);
             if draft.idle {
                 if let Some(r) = c.reserve.as_mut() {
                     r.held = false;
@@ -376,9 +411,13 @@ pub(crate) fn apply_landed(
         // It waits in the queue panel until the turn ends; a steer the turn
         // takes once it can shows there too (as "steers in once ready"),
         // never as a second bubble.
-        Landed::Queued => c.transcript.drop_pending_user(pending),
+        Landed::Queued => {
+            c.transcript.drop_pending_user(pending);
+            undo_steer_layout(c, &draft);
+        }
         Landed::Steered { waiting: true } if ack.queued_id.is_some() => {
             c.transcript.drop_pending_user(pending);
+            undo_steer_layout(c, &draft);
         }
         Landed::Steered { .. } => {
             c.transcript.ack_pending_user(pending);

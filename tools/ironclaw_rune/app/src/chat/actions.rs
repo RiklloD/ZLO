@@ -427,6 +427,7 @@ pub fn send_as(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
         return refuse(s, "There was nothing to send.", voice);
     };
     let Some(c) = chat_for(s, id) else { return };
+    c.turn_heights.clear();
     climb_next(c, tx);
     // A prompt sent here starts its run's clock now.
     crate::run_clock::end(s, id);
@@ -444,9 +445,10 @@ pub fn send_as(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
 /// Lay the list out for a message the person just sent, a new turn's
 /// prompt or a steer of the running one: Zeron's turn, the message moves to
 /// the top and the answer streams into the room kept below it. The next item
-/// sync scrolls there (`sync_items`), from wherever the reader was.
+/// sync scrolls there (`sync_items`), from wherever the reader was. A new
+/// turn's send also clears the measured heights; a steer keeps them, as the
+/// rows of the reply it joins may never move again to report theirs.
 pub(super) fn climb_next(c: &mut super::ChatState, tx: &mut Tx) {
-    c.turn_heights.clear();
     c.reserve = Some(Reserve { held: true });
     c.pin_next = true;
     c.far_from_bottom = false;
