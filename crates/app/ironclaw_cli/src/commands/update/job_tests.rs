@@ -54,7 +54,7 @@ impl UpdateHost for RecordingHost {
         Ok(())
     }
 
-    fn restart(&self, _kind: &InstallKind) -> anyhow::Result<Restarted> {
+    fn restart(&self, _kind: &InstallKind, _paths: &UpdatePaths) -> anyhow::Result<Restarted> {
         Ok(self.restarted.unwrap_or(Restarted::No))
     }
 }
@@ -693,6 +693,23 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
     let record = run(app.clone(), &host);
     assert_eq!(record.state, UpdateRunState::Succeeded);
     assert_eq!(*host.builds.borrow(), vec![app]);
+
+    // So is the Linux desktop install's window.
+    let linux = InstallKind::LinuxApp {
+        dir: PathBuf::from("/home/me/.local/share/zlo/app"),
+    };
+    let host = RecordingHost {
+        restarted: Some(Restarted::ByWindow),
+        ..Default::default()
+    };
+    let record = run(linux.clone(), &host);
+    assert_eq!(record.state, UpdateRunState::Succeeded);
+    assert_eq!(*host.builds.borrow(), vec![linux]);
+    assert_eq!(host.installs.borrow().len(), 1, "installed once");
+    assert!(
+        record.message.expect("message").contains("reopen ZLO"),
+        "the window runs its new binary once reopened"
+    );
 }
 
 #[test]
@@ -1009,5 +1026,235 @@ fn executables_are_replaced_atomically() {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&dest).expect("meta").permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+}
+
+/// A Linux desktop install (`install-linux.sh`): `zlo` and `zlo-backend`
+/// side by side in `dir`.
+fn linux_install(root: &Path) -> PathBuf {
+    let dir = root.join("share/zlo/app");
+    std::fs::create_dir_all(&dir).expect("app dir");
+    std::fs::write(dir.join("zlo"), b"old window").expect("window");
+    std::fs::write(dir.join("zlo-backend"), b"old backend").expect("backend");
+    dir
+}
+
+#[test]
+fn a_linux_desktop_install_is_detected_from_its_backend_beside_the_window() {
+    let root = tempfile::tempdir().expect("root");
+    let dir = linux_install(root.path());
+    let backend = dir.join("zlo-backend");
+    assert_eq!(
+        InstallKind::detect(&backend),
+        InstallKind::LinuxApp { dir: dir.clone() }
+    );
+    assert_eq!(InstallKind::scope_of(&backend), Scope::App);
+    assert_eq!(InstallKind::detect(&backend).scope(), Scope::App);
+    // The window itself is not the backend.
+    assert_eq!(InstallKind::scope_of(&dir.join("zlo")), Scope::Backend);
+
+    // A lone `zlo-backend` (no window beside it) is a plain binary.
+    let lone = root.path().join("bin");
+    std::fs::create_dir_all(&lone).expect("bin");
+    std::fs::write(lone.join("zlo-backend"), b"bin").expect("lone");
+    assert_eq!(
+        InstallKind::detect(&lone.join("zlo-backend")),
+        InstallKind::Binary {
+            target: lone.join("zlo-backend")
+        }
+    );
+    assert_eq!(
+        InstallKind::scope_of(&lone.join("zlo-backend")),
+        Scope::Backend
+    );
+
+    // A `Contents/MacOS` folder outside any `.app` is neither.
+    let folder = root.path().join("Folder/Contents/MacOS");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(folder.join("zlo"), b"w").expect("window");
+    std::fs::write(folder.join("zlo-backend"), b"b").expect("backend");
+    assert!(matches!(
+        InstallKind::detect(&folder.join("zlo-backend")),
+        InstallKind::Binary { .. }
+    ));
+
+    // `~/.zlo/bin/zlo` linked to the install's backend updates the install;
+    // a copy there (what `install-linux.sh` leaves) stays a plain binary.
+    let cli = root.path().join("home/.zlo/bin/zlo");
+    std::fs::create_dir_all(cli.parent().expect("bin")).expect("bin");
+    std::os::unix::fs::symlink(&backend, &cli).expect("cli link");
+    let resolved = super::super::install_path_for(cli.clone());
+    assert_eq!(
+        InstallKind::detect(&resolved),
+        InstallKind::LinuxApp {
+            dir: std::fs::canonicalize(&dir).expect("canonical")
+        }
+    );
+    std::fs::remove_file(&cli).expect("unlink");
+    std::fs::copy(&backend, &cli).expect("copy");
+    assert_eq!(
+        InstallKind::detect(&super::super::install_path_for(cli.clone())),
+        InstallKind::Binary { target: cli }
+    );
+}
+
+#[test]
+fn a_linux_desktop_install_replaces_both_binaries_or_neither() {
+    let root = tempfile::tempdir().expect("root");
+    let dir = linux_install(root.path());
+    let staging = root.path().join("staged");
+    std::fs::create_dir_all(&staging).expect("staging");
+    let log = tempfile::tempfile().expect("log");
+    let kind = InstallKind::LinuxApp { dir: dir.clone() };
+
+    // Only the backend downloaded: nothing is replaced.
+    std::fs::write(staging.join("zlo-backend"), b"new backend").expect("staged");
+    let err = SystemUpdateHost
+        .install_staged(&kind, &staging, &log)
+        .expect_err("the window is missing");
+    assert!(err.to_string().contains("zlo is missing"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("zlo-backend")).expect("backend"),
+        b"old backend"
+    );
+
+    // Both: both swapped in, executable.
+    std::fs::write(staging.join("zlo"), b"new window").expect("staged");
+    SystemUpdateHost
+        .install_staged(&kind, &staging, &log)
+        .expect("installs");
+    assert_eq!(
+        std::fs::read(dir.join("zlo")).expect("window"),
+        b"new window"
+    );
+    assert_eq!(
+        std::fs::read(dir.join("zlo-backend")).expect("backend"),
+        b"new backend"
+    );
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in ["zlo", "zlo-backend"] {
+            let mode = std::fs::metadata(dir.join(file))
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o755, "{file}");
+        }
+    }
+
+    // A symlinked window is refused before either file is touched, and
+    // before any build runs.
+    let elsewhere = root.path().join("elsewhere-zlo");
+    std::fs::write(&elsewhere, b"elsewhere").expect("elsewhere");
+    std::fs::remove_file(dir.join("zlo")).expect("rm");
+    std::os::unix::fs::symlink(&elsewhere, dir.join("zlo")).expect("link");
+    std::fs::write(staging.join("zlo-backend"), b"newer backend").expect("staged");
+    let err = SystemUpdateHost
+        .install_staged(&kind, &staging, &log)
+        .expect_err("refused");
+    assert!(err.to_string().contains("is a symlink"), "{err}");
+    assert_eq!(
+        std::fs::read(dir.join("zlo-backend")).expect("backend"),
+        b"new backend",
+        "the backend was left alone"
+    );
+    assert!(
+        std::fs::symlink_metadata(dir.join("zlo"))
+            .expect("link")
+            .file_type()
+            .is_symlink()
+    );
+    let err = SystemUpdateHost
+        .build_staged(&kind, root.path(), &staging, &log)
+        .expect_err("refused");
+    assert!(err.to_string().contains("is a symlink"), "{err}");
+}
+
+#[test]
+fn a_linux_desktop_build_needs_the_rune_workspace_in_the_source() {
+    let root = tempfile::tempdir().expect("root");
+    let dir = linux_install(root.path());
+    let repo = root.path().join("repo");
+    std::fs::create_dir_all(&repo).expect("repo");
+    let staging = root.path().join("staged");
+    std::fs::create_dir_all(&staging).expect("staging");
+    let log = tempfile::tempfile().expect("log");
+    let err = SystemUpdateHost
+        .build_staged(&InstallKind::LinuxApp { dir }, &repo, &staging, &log)
+        .expect_err("no Rune workspace");
+    assert!(
+        err.to_string().contains("tools/ironclaw_rune is missing"),
+        "{err}"
+    );
+    assert!(
+        std::fs::read_dir(&staging)
+            .expect("staging")
+            .next()
+            .is_none(),
+        "nothing staged"
+    );
+}
+
+#[test]
+fn builds_use_the_committed_lockfile() {
+    assert_eq!(
+        BACKEND_BUILD_ARGS,
+        [
+            "build",
+            "--release",
+            "--locked",
+            "-p",
+            "ironclaw",
+            "--bin",
+            "zlo"
+        ]
+    );
+    assert!(WINDOW_BUILD_ARGS.contains(&"--locked"));
+    assert!(WINDOW_BUILD_ARGS.ends_with(&["-p", "ironclaw_rune"]));
+}
+
+#[test]
+fn only_the_windows_own_backend_is_stopped_for_a_restart() {
+    let home = tempfile::tempdir().expect("home");
+    let paths = UpdatePaths::new(home.path());
+    let pid_file = paths.desktop_backend_pid_file();
+    assert_eq!(
+        pid_file,
+        home.path().join(ironclaw_config::DESKTOP_BACKEND_PID_FILE)
+    );
+    let backend = Path::new("/home/me/.local/share/zlo/app/zlo-backend");
+    let runs = |exe: &'static str| move |pid: u32| (pid == 4242).then(|| PathBuf::from(exe));
+
+    // No window ran a backend here.
+    assert_eq!(window_backend_pid(&pid_file, backend, runs("/x")), None);
+
+    std::fs::write(&pid_file, "4242\n").expect("pid");
+    assert_eq!(
+        window_backend_pid(&pid_file, backend, runs(backend.to_str().expect("utf8"))),
+        Some(4242)
+    );
+    // Replaced by the install a moment ago: still that process.
+    assert_eq!(
+        window_backend_pid(
+            &pid_file,
+            backend,
+            runs("/home/me/.local/share/zlo/app/zlo-backend (deleted)")
+        ),
+        Some(4242)
+    );
+    // A stale pid now taken by another program, or a gone process.
+    assert_eq!(
+        window_backend_pid(&pid_file, backend, runs("/usr/bin/vim")),
+        None
+    );
+    assert_eq!(window_backend_pid(&pid_file, backend, |_| None), None);
+    // Garbage, and pids that never name one backend.
+    for text in ["", "abc", "0", "1"] {
+        std::fs::write(&pid_file, text).expect("pid");
+        assert_eq!(
+            window_backend_pid(&pid_file, backend, |_| Some(backend.to_path_buf())),
+            None,
+            "{text:?}"
+        );
     }
 }

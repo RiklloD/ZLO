@@ -51,6 +51,13 @@ impl UpdatePaths {
         &self.dir
     }
 
+    /// The desktop window's backend pid file, in the Reborn home beside
+    /// this folder.
+    pub(crate) fn desktop_backend_pid_file(&self) -> PathBuf {
+        self.dir
+            .with_file_name(ironclaw_config::DESKTOP_BACKEND_PID_FILE)
+    }
+
     pub(crate) fn ensure_dir(&self) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.dir)
             .with_context(|| format!("create {}", self.dir.display()))?;

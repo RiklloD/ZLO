@@ -48,6 +48,14 @@ const BUILT_BINARY: &str = "target/release/zlo";
 const BUNDLE_SCRIPT: &str = "tools/ironclaw_rune/bundle.sh";
 /// Where `bundle.sh --no-install` leaves the app.
 const BUILT_APP: &str = "tools/ironclaw_rune/target/ZLO.app";
+/// The Rune app's own workspace, and where its `cargo build --release`
+/// leaves the window binary (also named `zlo`).
+const RUNE_WORKSPACE: &str = "tools/ironclaw_rune";
+const BUILT_WINDOW: &str = "tools/ironclaw_rune/target/release/zlo";
+/// The two files of a Linux desktop install (`install-linux.sh`): the Rune
+/// window and the backend it starts, side by side.
+const LINUX_WINDOW: &str = "zlo";
+const LINUX_BACKEND: &str = "zlo-backend";
 /// The scripts that swap a built ZLO.app in (quit, replace, reopen), as
 /// this updater was built with them: written next to the staged app at
 /// install time, so the install depends neither on the checkout (moved,
@@ -89,19 +97,21 @@ pub(crate) enum InstallKind {
     /// --release -p ironclaw` (the package keeps that name; its binary is
     /// `zlo`), then the file at `target` is replaced atomically.
     Binary { target: PathBuf },
+    /// `<dir>/zlo-backend` beside a `<dir>/zlo` window, outside any
+    /// `.app`: the Linux desktop install `install-linux.sh` lays out
+    /// (`~/.local/share/zlo/app/`). Both binaries are rebuilt from the
+    /// checkout and each replaced atomically; the window restarts the
+    /// backend it supervises, and runs its new self when next opened.
+    LinuxApp { dir: PathBuf },
 }
 
 impl InstallKind {
-    /// What the binary at `install_path` is part of: ZLO.app, or a plain
-    /// backend.
+    /// What the binary at `install_path` is part of: ZLO.app, a Linux
+    /// desktop install, or a plain backend.
     pub(crate) fn scope_of(install_path: &Path) -> Scope {
-        let in_app_bundle = install_path
-            .parent()
-            .filter(|dir| dir.ends_with("Contents/MacOS"))
-            .and_then(|dir| dir.parent())
-            .and_then(Path::parent)
-            .is_some_and(|app| app.extension().is_some_and(|ext| ext == "app"));
-        if in_app_bundle && install_path.file_name().is_some_and(|n| n == "zlo-backend") {
+        if Self::app_bundle_of(install_path).is_some()
+            || Self::linux_app_dir_of(install_path).is_some()
+        {
             Scope::App
         } else {
             Scope::Backend
@@ -110,27 +120,50 @@ impl InstallKind {
 
     pub(crate) fn scope(&self) -> Scope {
         match self {
-            Self::Zlo { .. } => Scope::App,
+            Self::Zlo { .. } | Self::LinuxApp { .. } => Scope::App,
             Self::Binary { .. } => Scope::Backend,
         }
     }
 
     pub(crate) fn detect(install_path: &Path) -> Self {
-        // `scope_of` checked the shape `<app>/Contents/MacOS/zlo-backend`.
-        let app = install_path
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .filter(|_| Self::scope_of(install_path) == Scope::App);
-        if let Some(app) = app {
-            Self::Zlo {
-                app: app.to_path_buf(),
-            }
+        if let Some(app) = Self::app_bundle_of(install_path) {
+            Self::Zlo { app }
+        } else if let Some(dir) = Self::linux_app_dir_of(install_path) {
+            Self::LinuxApp { dir }
         } else {
             Self::Binary {
                 target: install_path.to_path_buf(),
             }
         }
+    }
+
+    /// `<app>.app/Contents/MacOS/zlo-backend` → `<app>.app` (path shape only).
+    fn app_bundle_of(install_path: &Path) -> Option<PathBuf> {
+        if install_path.file_name().is_none_or(|n| n != LINUX_BACKEND) {
+            return None;
+        }
+        install_path
+            .parent()
+            .filter(|dir| dir.ends_with("Contents/MacOS"))
+            .and_then(Path::parent)
+            .and_then(Path::parent)
+            .filter(|app| app.extension().is_some_and(|ext| ext == "app"))
+            .map(Path::to_path_buf)
+    }
+
+    /// `<dir>/zlo-backend` with the window `<dir>/zlo` beside it, outside a
+    /// `Contents/MacOS` folder → `<dir>`. Unlike the bundle this reads the
+    /// disk: a lone `zlo-backend` (or a `--light` install, which has none)
+    /// is no desktop install.
+    fn linux_app_dir_of(install_path: &Path) -> Option<PathBuf> {
+        if install_path.file_name().is_none_or(|n| n != LINUX_BACKEND) {
+            return None;
+        }
+        install_path
+            .parent()
+            .filter(|dir| !dir.ends_with("Contents/MacOS"))
+            .filter(|dir| dir.join(LINUX_WINDOW).is_file())
+            .map(Path::to_path_buf)
     }
 }
 
@@ -143,6 +176,12 @@ pub(crate) enum Restarted {
     Service,
     /// Nothing manages the backend here; someone restarts `zlo serve`.
     No,
+    /// The Linux window's backend was stopped, and the window started the
+    /// new one; the window itself runs its new binary once reopened.
+    ByWindow,
+    /// A Linux desktop install with no window running its backend here:
+    /// opening ZLO runs both new binaries.
+    OpenWindow,
 }
 
 /// The side-effecting half of a job. The production impl runs `cargo` /
@@ -168,8 +207,9 @@ pub(crate) trait UpdateHost {
         log: &std::fs::File,
     ) -> anyhow::Result<()>;
 
-    /// Restart what runs the backend, after a successful install.
-    fn restart(&self, kind: &InstallKind) -> anyhow::Result<Restarted>;
+    /// Restart what runs the backend, after a successful install. `paths`
+    /// locates the Reborn home (the desktop window's backend pid file).
+    fn restart(&self, kind: &InstallKind, paths: &UpdatePaths) -> anyhow::Result<Restarted>;
 }
 
 /// Everything one job needs, all from local config and the process itself.
@@ -398,7 +438,7 @@ fn install(
     // Installed: the staged copy is spent (the install copied it).
     records::clear_staged(input.paths)?;
     let restarted = host
-        .restart(&input.install)
+        .restart(&input.install, input.paths)
         .map_err(|e| anyhow::anyhow!("Installed {short}, but the restart failed: {e:#}"))?;
     Ok(match restarted {
         Restarted::ByZlo => format!("Updated to {short}; ZLO reopened."),
@@ -406,6 +446,12 @@ fn install(
         Restarted::No => {
             format!("Updated to {short}. Restart `zlo serve` on this machine to run it.")
         }
+        Restarted::ByWindow => {
+            format!(
+                "Updated to {short}; IronClaw restarted. Quit and reopen ZLO for its new window."
+            )
+        }
+        Restarted::OpenWindow => format!("Updated to {short}. Open ZLO to run it."),
     })
 }
 
@@ -705,6 +751,94 @@ pub(crate) fn refuse_symlinked_binary(target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `cargo build` for the backend: the lockfile as committed, never one
+/// cargo re-resolves on this machine.
+const BACKEND_BUILD_ARGS: [&str; 7] = [
+    "build",
+    "--release",
+    "--locked",
+    "-p",
+    "ironclaw",
+    "--bin",
+    "zlo",
+];
+/// `cargo build` for the Rune window, in its own workspace.
+const WINDOW_BUILD_ARGS: [&str; 5] = ["build", "--release", "--locked", "-p", "ironclaw_rune"];
+
+/// Replace a Linux desktop install's two binaries from `staging`: both are
+/// checked (present, no symlink in their place) before either is touched,
+/// then each is swapped in by rename, the backend first.
+pub(crate) fn install_linux_app(dir: &Path, staging: &Path) -> anyhow::Result<()> {
+    for file in [LINUX_BACKEND, LINUX_WINDOW] {
+        refuse_symlinked_binary(&dir.join(file))?;
+        let built = staging.join(file);
+        if !built.is_file() {
+            anyhow::bail!("the downloaded {file} is missing ({})", built.display());
+        }
+    }
+    for file in [LINUX_BACKEND, LINUX_WINDOW] {
+        copy_executable(&staging.join(file), &dir.join(file))?;
+    }
+    Ok(())
+}
+
+/// `<dir>/zlo-backend` as the kernel names a running one (`/proc/<pid>/exe`
+/// is the resolved path).
+fn canonical_backend(dir: &Path) -> PathBuf {
+    std::fs::canonicalize(dir)
+        .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: an unresolvable folder is compared as written
+        .join(LINUX_BACKEND)
+}
+
+/// The pid the desktop window wrote for the backend it runs, when that
+/// process still runs `backend` (the file it was started from, which the
+/// install has just replaced: the kernel then names it `… (deleted)`).
+/// Any other process behind a stale pid file is left alone.
+pub(crate) fn window_backend_pid(
+    pid_file: &Path,
+    backend: &Path,
+    exe_of: impl Fn(u32) -> Option<PathBuf>,
+) -> Option<u32> {
+    let text = std::fs::read_to_string(pid_file).ok()?; // silent-ok: no pid file means no window runs a backend here
+    let pid = text.trim().parse::<u32>().ok().filter(|pid| *pid > 1)?;
+    let exe = exe_of(pid)?;
+    let runs_backend = exe == backend
+        || exe
+            .to_str()
+            .and_then(|exe| exe.strip_suffix(" (deleted)"))
+            .is_some_and(|exe| Path::new(exe) == backend);
+    runs_backend.then_some(pid)
+}
+
+/// What process `pid` runs, from `/proc` (Linux only; elsewhere unknown,
+/// so no process is ever stopped on a guess).
+fn process_exe(pid: u32) -> Option<PathBuf> {
+    if cfg!(target_os = "linux") {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok() // silent-ok: a gone or foreign process is not the window's backend
+    } else {
+        None
+    }
+}
+
+#[cfg(unix)]
+fn terminate(pid: u32) -> anyhow::Result<()> {
+    let raw = libc::pid_t::try_from(pid).context("backend pid out of range")?;
+    // SAFETY: `kill` takes plain integers.
+    if unsafe { libc::kill(raw, libc::SIGTERM) } != 0 {
+        let error = std::io::Error::last_os_error();
+        // Exited on its own meanwhile: the window restarts it all the same.
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error).with_context(|| format!("stop the backend (pid {pid})"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn terminate(pid: u32) -> anyhow::Result<()> {
+    anyhow::bail!("cannot stop the backend (pid {pid}) on this platform")
+}
+
 /// Runs the real build, install and restart.
 pub(crate) struct SystemUpdateHost;
 
@@ -795,9 +929,32 @@ impl UpdateHost for SystemUpdateHost {
             InstallKind::Binary { target } => {
                 refuse_symlinked_binary(target)?;
                 let mut command = Self::command("cargo", repo, log)?;
-                command.args(["build", "--release", "-p", "ironclaw", "--bin", "zlo"]);
+                command.args(BACKEND_BUILD_ARGS);
                 run_checked(command, "cargo build")?;
                 copy_executable(&repo.join(BUILT_BINARY), &staging.join("zlo"))
+            }
+            InstallKind::LinuxApp { dir } => {
+                for file in [LINUX_BACKEND, LINUX_WINDOW] {
+                    refuse_symlinked_binary(&dir.join(file))?;
+                }
+                let rune = repo.join(RUNE_WORKSPACE);
+                if !rune.join("Cargo.toml").is_file() {
+                    anyhow::bail!("{} is missing from the source", rune.display());
+                }
+                // The backend first, copied out at once: both binaries are
+                // named `zlo` (in separate target folders here, but never
+                // left to chance).
+                let mut backend = Self::command("cargo", repo, log)?;
+                backend
+                    .args(BACKEND_BUILD_ARGS)
+                    // The window is the Rune app; the web SPA is not needed.
+                    .env("SKIP_FRONTEND_BUILD", "1");
+                run_checked(backend, "cargo build (backend)")?;
+                copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))?;
+                let mut window = Self::command("cargo", &rune, log)?;
+                window.args(WINDOW_BUILD_ARGS);
+                run_checked(window, "cargo build (window)")?;
+                copy_executable(&repo.join(BUILT_WINDOW), &staging.join(LINUX_WINDOW))
             }
         }
     }
@@ -840,10 +997,11 @@ impl UpdateHost for SystemUpdateHost {
                 }
                 copy_executable(&built, target)
             }
+            InstallKind::LinuxApp { dir } => install_linux_app(dir, staging),
         }
     }
 
-    fn restart(&self, kind: &InstallKind) -> anyhow::Result<Restarted> {
+    fn restart(&self, kind: &InstallKind, paths: &UpdatePaths) -> anyhow::Result<Restarted> {
         match kind {
             InstallKind::Zlo { .. } => Ok(Restarted::ByZlo),
             InstallKind::Binary { .. } => {
@@ -851,6 +1009,22 @@ impl UpdateHost for SystemUpdateHost {
                     Ok(Restarted::Service)
                 } else {
                     Ok(Restarted::No)
+                }
+            }
+            InstallKind::LinuxApp { dir } => {
+                let backend = canonical_backend(dir);
+                if let Some(pid) =
+                    window_backend_pid(&paths.desktop_backend_pid_file(), &backend, process_exe)
+                {
+                    // The window supervises it and starts the (new) binary
+                    // again once it exits.
+                    terminate(pid)?;
+                    return Ok(Restarted::ByWindow);
+                }
+                if crate::commands::service::restart_if_installed()? {
+                    Ok(Restarted::Service)
+                } else {
+                    Ok(Restarted::OpenWindow)
                 }
             }
         }
