@@ -209,6 +209,13 @@ pub struct ChatState {
     /// prompt where it was first drawn, which stopped the climb before it
     /// began and left the new message under the fold.
     pub(crate) climb_until: Option<Instant>,
+    /// The reader scrolled the list themselves (wheel, trackpad, keys, the
+    /// scroll bar) since the send's climb began: only that stops the climb.
+    /// The climb's own glide reads "far from the end" on its way whenever
+    /// the new prompt and its room are taller than what was left below the
+    /// reader, so that report alone must not stop it. Set from the list's
+    /// scroll watch, which cannot reach the state.
+    pub(crate) reader_scrolled: Rc<std::cell::Cell<bool>>,
     /// A history-search hit to scroll to once its message is in the list.
     reveal: Option<String>,
     /// Keep the transcript loaded back to this message (an older hit was
@@ -308,6 +315,7 @@ impl ChatState {
             rise: None,
             held_prompt: false,
             climb_until: None,
+            reader_scrolled: Rc::default(),
             reveal: None,
             history_floor: None,
             floor_pending: false,
@@ -348,7 +356,15 @@ impl ChatState {
 
     /// The send's climb to the top is still running.
     pub(crate) fn climbing(&self) -> bool {
-        self.climb_until.is_some_and(|until| Instant::now() < until)
+        self.climb_until.is_some_and(|until| Instant::now() < until) && !self.reader_scrolled.get()
+    }
+
+    /// Start a send's climb: the list heads for its end (the new prompt at
+    /// the top) until [`view::CLIMB`] passes or the reader scrolls.
+    fn start_climb(&mut self) {
+        self.reader_scrolled.set(false);
+        self.far_from_bottom = false;
+        self.climb_until = Some(Instant::now() + view::CLIMB);
     }
 
     /// The running turn, streamed (IronClaw's loop) or polled (CLI runtime).
@@ -897,7 +913,7 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
         // The reserve keeps exactly the room under the newest prompt, so
         // the end of the list is the prompt at the top.
         tx.scroll_to_bottom(view::transcript_key(id));
-        c.climb_until = Some(Instant::now() + view::CLIMB);
+        c.start_climb();
         // MonoCode's prompt rise, once per send (none under reduced motion).
         c.rise = (!reduced)
             .then(|| {
@@ -908,13 +924,15 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
             })
             .flatten();
     } else if c.climbing() {
-        // Mid-climb: keep heading for the end as rows change under it. What
-        // changed them (the send's ack, the run starting) is no input, so
-        // Rune would land this commit at once and cut the climb short: it
-        // still belongs to the person's send.
+        // Mid-climb: rows change under it. What changed them (the send's
+        // ack, the run starting) is no input, so Rune would land this commit
+        // at once and cut the climb short: it still belongs to the person's
+        // send. The send's glide already heads for the end and follows it
+        // as it moves; asking for the end again here would land it at once
+        // when a row's layout handler asks in the same frame (see
+        // `view::transcript`).
         tx.animated();
         tx.motion(view::PROMPT_RISE_SPRING);
-        tx.scroll_to_bottom(view::transcript_key(id));
     } else if let Some(anchor) = view::prompt_anchor(c) {
         // Rows of the held turn changed (the server copy took the bubble's
         // place, the working line gave way to the answer, the run ended):

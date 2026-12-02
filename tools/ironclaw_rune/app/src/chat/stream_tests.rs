@@ -646,3 +646,228 @@ fn opening_a_tool_group_in_a_live_turn_moves_nothing_above_it() {
         "the prompt or the header moved {worst:.1} pt while the group opened"
     );
 }
+
+/// Where a send left things, for [`send_from`].
+struct Landing {
+    /// The list's and the sent prompt's drawn rects once it settled.
+    list: [f32; 4],
+    prompt: Option<[f32; 4]>,
+    /// The largest one-frame move of the prompt after the first frame (a
+    /// send from far up cuts to two viewports from the end on its first
+    /// frame, by design; the glide from there moves up to ~170 pt a frame
+    /// at 120 Hz).
+    worst_step: f32,
+}
+
+/// A send of `lines` lines after the reader wheeled `scrolled` pt up the
+/// thread, under the app's real runtime rules. The gateway acks (and the run
+/// starts) `ack_at` frames in; the reader wheels `wheel_at` = (frame, dy)
+/// into the climb.
+fn send_from(
+    lines: usize,
+    scrolled: f32,
+    ack_at: Option<usize>,
+    wheel_at: Option<(usize, f32)>,
+) -> Landing {
+    let long = format!(
+        "> {}",
+        "A long answer paragraph that wraps across the reading column several times over. "
+            .repeat(60)
+    );
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1352., 878.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    super::fixtures::running(&mut s);
+    s.prefs.ui_font_size = 17.;
+    s.prefs.conversation_width = 800.;
+    {
+        let c = s.chat.as_mut().expect("chat");
+        c.fixture_run = None;
+        c.composer.clear();
+        c.transcript = Default::default();
+        c.transcript.set_timeline(page(&["first question", &long]));
+    }
+    let mut rt = app
+        .init(move || s)
+        .headless_runtime((1352., 878.), Env::new(true, 2.));
+    let dt = 1. / 120.;
+    rt.frame(0.);
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    for _ in 0..60 {
+        rt.frame(dt);
+    }
+    if scrolled > 0. {
+        rt.wheel(600., 400., scrolled);
+        for _ in 0..60 {
+            rt.frame(dt);
+        }
+    }
+    let text = vec!["a line of the message that is sent"; lines].join("\n");
+    let mut first = 0;
+    rt.update(|s, tx| {
+        tx.animated();
+        first = send_like(s, &text, tx);
+    });
+    let key = format!("row:pending:{first}");
+    let (mut last, mut worst_step) = (None::<f32>, 0f32);
+    for f in 0..150 {
+        if Some(f) == ack_at {
+            let (long, text) = (long.clone(), text.clone());
+            rt.update(move |s, tx| {
+                let c = s.chat.as_mut().expect("chat");
+                c.transcript.ack_pending_user(first);
+                c.transcript
+                    .set_timeline(page(&["first question", &long, &text]));
+                c.fixture_run = Some("x1".into());
+                super::refresh_rows(s, "t1", tx);
+            });
+        }
+        if let Some((at, dy)) = wheel_at
+            && at == f
+        {
+            rt.wheel(600., 400., dy);
+        }
+        rt.frame(dt);
+        let y = rt.presented(&key).map(|(r, _)| r[1]);
+        if let (Some(a), Some(b)) = (last, y)
+            && f > 0
+        {
+            worst_step = worst_step.max((a - b).abs());
+        }
+        last = y.or(last);
+    }
+    Landing {
+        list: rt.presented("transcript:t1").expect("list").0,
+        prompt: rt.presented(&key).map(|(r, _)| r),
+        worst_step,
+    }
+}
+
+/// Every send lands its prompt at the top of the list, whatever the
+/// message's length, wherever the reader was (at the end, a little up, far
+/// up the thread) and whenever the gateway answers. The send's own glide
+/// reads "far from the end" on its way down whenever the prompt and its room
+/// are taller than what was left below the reader; that used to stop the
+/// climb and hold the prompt below the fold. A prompt taller than the list
+/// can't sit whole at the top: the list shows its end, the answer below it.
+/// The run starting mid-climb mounts two rows at once; each used to ask for
+/// the end again, and Rune landed the second ask at once: an ~800 pt jump.
+#[test]
+fn every_send_climbs_to_the_top() {
+    let mut failures = Vec::new();
+    for lines in [1usize, 4, 12, 30] {
+        for scrolled in [0f32, 400., 4000.] {
+            for ack_at in [None, Some(4usize), Some(20)] {
+                let l = send_from(lines, scrolled, ack_at, None);
+                let (top, bottom) = (l.list[1], l.list[1] + l.list[3]);
+                eprintln!(
+                    "lines {lines} scrolled {scrolled} ack {ack_at:?}: prompt {:?}, list {top}..{bottom}, step {:.1}",
+                    l.prompt, l.worst_step
+                );
+                let landed = l.prompt.is_some_and(|p| {
+                    if p[3] < l.list[3] - 120. {
+                        (p[1] - top).abs() < 60.
+                    } else {
+                        p[1] < top && p[1] + p[3] > top && p[1] + p[3] < bottom
+                    }
+                });
+                if !landed || l.worst_step > 200. {
+                    failures.push((lines, scrolled, ack_at, l.prompt, l.worst_step));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "sends that did not climb: {failures:?}"
+    );
+}
+
+/// The reader's own scroll during the climb wins: the list stays where they
+/// took it instead of being dragged back to the prompt.
+#[test]
+fn the_readers_scroll_stops_the_climb() {
+    let l = send_from(1, 0., Some(4), Some((10, 600.)));
+    let p = l.prompt.expect("the prompt is drawn");
+    eprintln!("prompt {p:?}, list {:?}", l.list);
+    assert!(
+        p[1] - l.list[1] > 200.,
+        "the climb dragged the reader back to the prompt: {p:?}"
+    );
+}
+
+/// A message sent while the agent works (a steer) joins the running turn as
+/// the person's row. It climbs to the top like any send, wherever the reader
+/// was: it used to be appended with no scroll at all, and the reserve then
+/// held it wherever it was drawn, out of view when the reader had scrolled
+/// up a little.
+#[test]
+fn a_steer_climbs_to_the_top() {
+    for scrolled in [0f32, 400.] {
+        let s = real_chat();
+        let mut rt = Runtime::new(s, crate::view, (1352., 878.), Env::new(true, 2.));
+        let dt = 1. / 60.;
+        let mut t = 0.;
+        rt.frame(t);
+        rt.update(|s, tx| {
+            super::refresh_rows(s, "t1", tx);
+        });
+        for _ in 0..30 {
+            t += dt;
+            rt.frame(t);
+        }
+        let mut first = 0;
+        rt.update(|s, tx| first = send_like(s, "write a lot", tx));
+        for _ in 0..60 {
+            t += dt;
+            rt.frame(t);
+        }
+        std::thread::sleep(super::view::CLIMB);
+        let answer = format!("> {}", "The answer so far, wrapping. ".repeat(40));
+        rt.update(move |s, tx| {
+            let c = s.chat.as_mut().expect("chat");
+            c.transcript.ack_pending_user(first);
+            c.transcript.set_timeline(page(&["write a lot", &answer]));
+            c.fixture_run = Some("x0".into());
+            super::refresh_rows(s, "t1", tx);
+        });
+        for _ in 0..60 {
+            t += dt;
+            rt.frame(t);
+        }
+        if scrolled > 0. {
+            rt.wheel(600., 400., scrolled);
+            for _ in 0..60 {
+                t += dt;
+                rt.frame(t);
+            }
+        }
+        let mut steer = 0;
+        rt.update(|s, tx| {
+            tx.animated();
+            let c = s.chat.as_mut().expect("chat");
+            // What `steer::deliver` does before the network.
+            steer = super::steer::show_sent(c, "also check clippy", &[], true, tx);
+            super::refresh_rows(s, "t1", tx);
+        });
+        for _ in 0..90 {
+            t += dt;
+            rt.frame(t);
+        }
+        let top = rt.presented("transcript:t1").expect("list").0[1];
+        let y = rt
+            .presented(&format!("row:pending:{steer}"))
+            .map(|(r, _)| r[1]);
+        eprintln!("scrolled {scrolled}: steer {y:?}, list top {top}");
+        assert!(
+            y.is_some_and(|y| (y - top).abs() < 60.),
+            "scrolled {scrolled}: the steer did not climb to the top: {y:?} vs {top}"
+        );
+    }
+}

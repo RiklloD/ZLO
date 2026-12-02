@@ -246,17 +246,21 @@ impl Rows {
                 // answer fills the room the list follows its end instead.
                 match anchor.as_ref().filter(|_| reserve_height(c) > 0.) {
                     // The send's climb is under way: holding the prompt
-                    // where it was first drawn would cancel it, so follow
-                    // the end, which the resized reserve keeps at the
-                    // prompt. No input caused this layout commit, so Rune
-                    // would land it at once: the resized reserve and the
-                    // glide to the end would cut the climb short in one
+                    // where it was first drawn would cancel it, so let the
+                    // send's glide carry on to the end, which the resized
+                    // reserve keeps at the prompt. No input caused this
+                    // layout commit, so Rune would land it at once: the
+                    // resized reserve would cut the climb short in one
                     // frame. It is still the person's send playing out.
+                    // No new `scroll_to_bottom`: the glide already follows
+                    // the end, and when two rows mount together (the
+                    // working line and the pending row as the run starts)
+                    // each would ask, and Rune lands the second request of
+                    // a frame at once: the list jumped to the end.
                     Some(_) if c.climbing() => {
                         tx.animated();
                         // The reserve's resize keeps the send's curve.
                         tx.motion(PROMPT_RISE_SPRING);
-                        tx.scroll_to_bottom(transcript_key(&thread));
                     }
                     Some(anchor) => {
                         tx.keep_on_screen(anchor.clone());
@@ -520,6 +524,7 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
             move |s: &State, ix| rows.build(s, ix),
         );
     let (layout_id, far_id) = (id.clone(), id.clone());
+    let scrolled = chat.reader_scrolled.clone();
     col()
         .key(transcript_key(&id))
         .w_full()
@@ -540,10 +545,23 @@ pub(super) fn transcript(s: &State, chat: &ChatState, k: &Kit) -> El {
             c.list_height = h;
             c.outline.viewport = [y, w, h];
         })
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            // The reader's own scroll is the only thing that takes a send's
+            // climb off the end (see `ChatState::reader_scrolled`).
+            if pos.source == rune::ScrollSource::Direct {
+                scrolled.set(true);
+            }
+        })
         .on_far_from_bottom(160., move |s: &mut State, far| {
             if let Some(c) = chat_for(s, &far_id) {
-                // Scrolled away (the wheel, a reveal): the send's climb
-                // stops chasing the end.
+                // On its way to the end the send's glide passes through
+                // "far": the new prompt and its room can be taller than the
+                // viewport. That is the climb itself, not the reader
+                // leaving; landing reports "near" again.
+                if far && c.climbing() {
+                    return;
+                }
+                // Scrolled away (the wheel, a reveal): the climb is over.
                 if far {
                     c.climb_until = None;
                 }

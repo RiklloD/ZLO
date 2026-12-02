@@ -278,10 +278,7 @@ pub(crate) fn deliver(
     };
     let running = c.running_run();
     let names: Vec<String> = draft.files.iter().map(|f| f.filename.clone()).collect();
-    let pending = c.transcript.push_pending_user(&draft.text, &names);
-    if running.is_some() {
-        c.transcript.set_pending_steer(pending, Some(true));
-    }
+    let pending = show_sent(c, &draft.text, &names, running.is_some(), tx);
     super::refresh_rows(s, id, tx);
 
     let thread_id = id.to_string();
@@ -306,6 +303,26 @@ pub(crate) fn deliver(
             apply_landed(s, &thread_id, pending, landed, draft, tx);
         },
     );
+}
+
+/// Show the person's message in the list as sent, until the gateway
+/// answers: a steer of the running turn while one runs. A steer climbs to
+/// the top like a new turn's prompt (an idle send already laid that out in
+/// `actions::send`), so whatever the person sends comes into view, from
+/// wherever they were reading. Returns its pending id.
+pub(super) fn show_sent(
+    c: &mut super::ChatState,
+    text: &str,
+    files: &[String],
+    running: bool,
+    tx: &mut Tx,
+) -> u64 {
+    let pending = c.transcript.push_pending_user(text, files);
+    if running {
+        c.transcript.set_pending_steer(pending, Some(true));
+        actions::climb_next(c, tx);
+    }
+    pending
 }
 
 /// The gateway answered a send: settle its row by where it went, and keep

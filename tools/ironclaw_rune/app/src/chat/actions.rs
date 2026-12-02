@@ -427,16 +427,7 @@ pub fn send_as(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
         return refuse(s, "There was nothing to send.", voice);
     };
     let Some(c) = chat_for(s, id) else { return };
-    // Zeron's turn: the message moves to the top and the answer streams
-    // into the room kept below it.
-    c.turn_heights.clear();
-    c.reserve = Some(Reserve { held: true });
-    c.pin_next = true;
-    c.far_from_bottom = false;
-    // MonoCode's prompt rise: the scroll that carries the sent prompt from
-    // the composer to the top of the list (and the composer emptying) runs
-    // on its 560 ms curve; the row itself only fades in (`view::prompt_rise`).
-    tx.motion(super::view::PROMPT_RISE_SPRING);
+    climb_next(c, tx);
     // A prompt sent here starts its run's clock now.
     crate::run_clock::end(s, id);
     crate::run_clock::start(s, id, None, None);
@@ -448,6 +439,21 @@ pub fn send_as(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
     // One settlement path with steers (`steer::apply_landed`): a gateway
     // that had a turn running after all answers steered, queued or refused.
     super::steer::deliver(s, id, draft.idle(), voice, tx);
+}
+
+/// Lay the list out for a message the person just sent, a new turn's
+/// prompt or a steer of the running one: Zeron's turn, the message moves to
+/// the top and the answer streams into the room kept below it. The next item
+/// sync scrolls there (`sync_items`), from wherever the reader was.
+pub(super) fn climb_next(c: &mut super::ChatState, tx: &mut Tx) {
+    c.turn_heights.clear();
+    c.reserve = Some(Reserve { held: true });
+    c.pin_next = true;
+    c.far_from_bottom = false;
+    // MonoCode's prompt rise: the scroll that carries the sent prompt from
+    // the composer to the top of the list (and the composer emptying) runs
+    // on its 560 ms curve; the row itself only fades in (`view::prompt_rise`).
+    tx.motion(super::view::PROMPT_RISE_SPRING);
 }
 
 /// A send failed: put its text and cards back so a retry needs no re-picking.
