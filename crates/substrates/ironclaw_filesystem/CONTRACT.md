@@ -250,6 +250,48 @@ boundary. The current rule is codified in
    upgrade records its mark. Rolling back is leaving the table (unused) or
    dropping it, which returns recreates to restarting at 1.
 
+10. **Vector ANN only proposes; exact cosine decides (2026-12-02).**
+   `Filter::VectorNearest` results are defined by exact cosine similarity
+   over every rankable row under the query prefix (`src/vector.rs`:
+   `score_indexed_embedding`, `rank_scored` — descending score, ascending
+   path). A declared `IndexKind::Vector { dim }` may additionally carry a
+   backend-native approximate nearest-neighbour side index — libSQL
+   `libsql_vector_idx` (`src/libsql/vector_ann.rs`), PostgreSQL pgvector
+   HNSW (`src/postgres/vector_ann.rs`) — but it only proposes an
+   oversampled candidate pool (`ann_candidate_budget`: `max(4·limit, 64)`,
+   capped at 1000; larger requests use the exact scan). Candidates are
+   re-read from `root_filesystem_entries` and re-scored exactly, so scores,
+   order, the rankable set, and any caller-side relevance floor are
+   identical on both paths; only recall can differ, and only once a prefix
+   holds more rankable rows than the pool.
+
+   The side index is optional and never required: no native vector support
+   (libSQL build without the extension; PostgreSQL without pgvector, or a
+   role that cannot `CREATE EXTENSION`), a prefix outside
+   `[A-Za-z0-9_/.-]`, or a failed build leaves the declaration in place and
+   the query on the exact scan. It serves only a query whose prefix equals
+   the declaring prefix and whose key and dimension match the spec — each
+   spec has its own side table, which is how embedding spaces and
+   dimensions stay apart. It is kept in sync by `AFTER INSERT/UPDATE/DELETE`
+   triggers on `root_filesystem_entries` (so every write path is covered)
+   and backfilled once when built; the build is the one-time, prefix-bounded
+   index materialization, not a request-path scan. On PostgreSQL the build
+   creates the triggers before the backfill inside one transaction under the
+   one-bigint advisory lock `824_917_211`, so no concurrent write is missed;
+   the trigger lock briefly holds writers to `root_filesystem_entries` until
+   the build commits. Diagnostic: `vector_search_plan` on both SQL backends
+   (`VectorSearchPlan::{Ann, BruteForce}`). Gate:
+   `tests/vector_ann_parity.rs` (in-memory reference vs libSQL, PostgreSQL
+   with pgvector, PostgreSQL without), including a recall/latency benchmark
+   scaled by `IRONCLAW_VECTOR_ANN_BENCH_ROWS` / `_DIM`.
+
+   *Compatibility / rollback:* additive objects only (side tables, ANN
+   indexes, triggers, the `root_filesystem_embedding_vector` and
+   `root_filesystem_vector_ann_sync` functions); no existing row or
+   migration changes, and old binaries keep brute-forcing (the triggers keep
+   maintaining the side tables meanwhile). Rolling back is leaving them or
+   dropping the side tables and their triggers.
+
 ## Legacy bytes plane (transitional)
 
 `read_file` / `write_file` / `append_file` / `list_dir` / `list_dir_page` / `stat` /

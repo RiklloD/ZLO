@@ -1084,6 +1084,75 @@ async fn postgres() -> Fixture {
     Some((guard, Arc::new(backend)))
 }
 
+/// Memory search declares the query space's `Vector` index at the scope
+/// prefix, so a backend with a native ANN index serves later searches from
+/// it (candidates re-scored exactly) — including chunks written before the
+/// first search, which the declaration backfills.
+#[tokio::test]
+async fn libsql_vector_search_declares_the_space_ann_index() {
+    use ironclaw_filesystem::{IndexKey, VectorSearchPlan};
+
+    let dir = tempfile::tempdir().unwrap();
+    let database = Arc::new(
+        ::libsql::Builder::new_local(dir.path().join("memory.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let backend = Arc::new(LibSqlRootFilesystem::new(database).unwrap());
+    backend.run_migrations().await.unwrap();
+    let repo = Repo::new(backend.clone() as Arc<dyn RootFilesystem>);
+    for (name, vector) in [("a.md", vec![1.0, 0.0]), ("b.md", vec![0.6, 0.8])] {
+        write_embedded(
+            &repo,
+            &doc(&format!("notes/{name}")),
+            name,
+            embedding("model-a:2", vector),
+        )
+        .await;
+    }
+    let prefix = doc("x.md").scope().virtual_prefix().unwrap();
+    let hash = content_sha256("model-a:2");
+    let hex = hash.strip_prefix("sha256:").unwrap_or(&hash);
+    let space_key = IndexKey::new(format!("embedding_{}", &hex[..32])).unwrap();
+    assert_eq!(
+        backend
+            .vector_search_plan(&prefix, &space_key, 2)
+            .await
+            .unwrap(),
+        VectorSearchPlan::BruteForce,
+        "no index before the first search"
+    );
+
+    assert_eq!(
+        vector_hits(&repo, embedding("model-a:2", vec![1.0, 0.0])).await,
+        vec!["notes/a.md", "notes/b.md"],
+    );
+    assert_eq!(
+        backend
+            .vector_search_plan(&prefix, &space_key, 2)
+            .await
+            .unwrap(),
+        VectorSearchPlan::Ann,
+        "the first search declares the space's ANN index"
+    );
+    // Served by the ANN plan now; backfilled chunks still rank, a chunk
+    // written after the declaration joins through the sync triggers, and the
+    // relevance floor still applies to the exact re-scored similarity.
+    write_embedded(
+        &repo,
+        &doc("notes/c.md"),
+        "c.md",
+        embedding("model-a:2", vec![0.0, 1.0]),
+    )
+    .await;
+    assert_eq!(
+        vector_hits(&repo, embedding("model-a:2", vec![0.0, 1.0])).await,
+        vec!["notes/c.md", "notes/b.md"],
+        "a.md (cosine 0) stays below the relevance floor on the ANN path too"
+    );
+}
+
 macro_rules! backend_suite {
     ($backend:ident: $($scenario:ident),+ $(,)?) => {
         mod $backend {

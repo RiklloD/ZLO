@@ -59,6 +59,7 @@ use super::{
 };
 
 mod reembed;
+mod vector_index;
 
 pub(crate) use reembed::{PendingChunk, ReembedCursor, ReembedPosition, scope_key};
 
@@ -1088,14 +1089,13 @@ where
         // failed — are reached by full text alone until they are re-embedded
         // on the document's next write.
         //
-        // No index is declared for it: every backend serves `VectorNearest`
-        // by a brute-force cosine scan of the prefix whether or not a
-        // `Vector` index exists, and declaring one per search would take the
-        // DDL lock (libSQL's single writer) on every read.
+        // Declaring the space's index enables backend ANN (`vector_index`).
         let mut vector_hits = Vec::new();
         if let Some(query) = request.query_embedding()
             && let Ok(vector_key) = IndexKey::new(query.fingerprint.vector_key())
         {
+            self.ensure_vector_index(&prefix, &vector_key, &query.vector)
+                .await;
             let limit = request.pre_fusion_limit().min(Page::MAX_LIMIT as usize) as u32;
             let filter = Filter::VectorNearest {
                 key: vector_key.clone(),
