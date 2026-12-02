@@ -39,10 +39,12 @@ macro_rules! seeds {
 }
 
 seeds! {
-    // IronClaw's own pair: flat neutral graphite and paper, lit in ember.
+    // IronClaw's own pair: flat neutral near-black and paper, lit in ember.
     // The dark one is one plane: the sidebar shares the panel's fill and a
-    // hairline parts them; colour is kept for state, not chrome.
-    "ironclaw" "ZLO" 0x151515 0x151515 0x262626 0x1d1d1d 0xededed 0x9e9e9e 0x666666 0xff8a4c 0xf87171 0xfbbf24 0x4ade80;
+    // hairline parts them; colour is kept for state, not chrome. Its panel
+    // is all but black so OLED screens light almost nothing, a hair above
+    // #000 so scrolling does not smear; cards and chips are faint grey steps.
+    "ironclaw" "ZLO" 0x050505 0x050505 0x1a1a1a 0x0f0f0f 0xededed 0x9e9e9e 0x666666 0xff8a4c 0xf87171 0xfbbf24 0x4ade80;
     "ironclaw-light" "IronClaw Light" 0xfdfdfc 0xf3f2ef 0xe9e8e4 0xffffff 0x1c1b1a 0x5f5e5a 0x8f8d88 0xe8590c 0xdc2626 0xb45309 0x15803d;
     // Dark, from Zeron (MIT) and each project's published palette.
     "zeron-dark" "Zeron Dark" 0x111113 0x080808 0x2c2c30 0x18181b 0xe8e8ea 0xa9a9ae 0x85858a 0x8b7cf6 0xf87171 0xfacc15 0x34d399;
