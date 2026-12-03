@@ -1,0 +1,30 @@
+# Local Linux Cargo config template for IronClaw / ZLO multi-agent development.
+# Install with: scripts/dev/bootstrap-linux.sh
+# (Never put machine-specific linker/wrapper settings in the repo's .cargo/config.toml,
+# which every CI job reads.)
+
+[build]
+# Use sccache from PATH for shared third-party dependency caching across worktrees.
+rustc-wrapper = "sccache"
+# Keep build intermediates isolated per worktree and per Cargo workspace (backend vs Rune
+# both emit a `zlo` binary) while keeping worktree directories small (Cargo 1.91+).
+build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
+# Cap per-invocation Cargo jobs when running multiple parallel agents on one host
+# to avoid triggering the Linux OOM killer on heavy links (wasmtime/cranelift).
+# Adjust to roughly: floor(total_cores / max_parallel_agents), minimum 2.
+jobs = 4
+
+[env]
+# Skip the pnpm/Vite WebUI build on backend checks (no Node 22 / pnpm required).
+SKIP_FRONTEND_BUILD = "1"
+
+# aarch64 Linux still defaults to ld.bfd; clang + mold cuts link time dramatically.
+[target.aarch64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+
+# x86_64 Linux already defaults to bundled rust-lld (since Rust 1.90).
+# Uncomment to test mold against rust-lld on your machine:
+# [target.x86_64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]

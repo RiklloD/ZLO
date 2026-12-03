@@ -16,16 +16,17 @@
 #
 # Light installs to ~/.local/share/zlo/light/ with a `zlo-light` mark beside
 # the binary and no zlo-backend, so the app runs app-only (service.rs
-# `is_light_bundle`). Computer use is macOS-only and is not installed.
+# `is_light_bundle`). Native macOS window capture is not installed on Linux
+# (Linux computer use falls back to engine screenshots).
 #
 # Needs: Rust (rustup), a C toolchain and pkg-config, and the window-system
-# headers Rune links against (checked up front with pkg-config: openssl,
-# wayland-client, xkbcommon, x11, dbus-1, fontconfig).
-#   Debian/Ubuntu: sudo apt install build-essential pkg-config libssl-dev \
+# headers Rune links against (checked up front with pkg-config: wayland-client,
+# xkbcommon, x11, dbus-1, fontconfig).
+#   Debian/Ubuntu: sudo apt install build-essential pkg-config \
 #     libwayland-dev libxkbcommon-dev libx11-dev libdbus-1-dev libfontconfig1-dev
-#   Fedora:        sudo dnf install gcc pkgconf-pkg-config openssl-devel \
+#   Fedora:        sudo dnf install gcc pkgconf-pkg-config \
 #     wayland-devel libxkbcommon-devel libX11-devel dbus-devel fontconfig-devel
-#   Arch:          sudo pacman -S base-devel pkgconf openssl wayland \
+#   Arch:          sudo pacman -S base-devel pkgconf wayland \
 #     libxkbcommon libx11 dbus fontconfig
 # Optional at run time: xdg-utils (open files and links), libnotify-bin
 # (notifications), a terminal emulator.
@@ -47,8 +48,7 @@ esac
 # The native libraries, checked before any build so a missing one fails in
 # seconds with the package to install, not deep inside cargo. One line each:
 # pkg-config module, Debian/Ubuntu package, Fedora package, Arch package.
-native_libs='openssl libssl-dev openssl-devel openssl
-wayland-client libwayland-dev wayland-devel wayland
+native_libs='wayland-client libwayland-dev wayland-devel wayland
 xkbcommon libxkbcommon-dev libxkbcommon-devel libxkbcommon
 x11 libx11-dev libX11-devel libx11
 dbus-1 libdbus-1-dev dbus-devel dbus

@@ -23,6 +23,7 @@ mod config_sync;
 )]
 mod context;
 mod extensions_ui;
+mod history_and_plugins;
 mod hooks;
 mod memory;
 mod skills;
@@ -39,6 +40,7 @@ pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDe
 /// join this list as they migrate out of the assembly stages.
 pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
     vec![
+        Box::new(history_and_plugins::HistoryAndPluginsModule),
         Box::new(config_sync::ConfigSyncModule),
         Box::new(computer_use::ComputerUseModule),
         Box::new(usage::UsageModule),

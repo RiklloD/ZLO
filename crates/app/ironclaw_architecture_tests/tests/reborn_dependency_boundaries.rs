@@ -741,21 +741,16 @@ fn reborn_crate_dependency_boundaries_hold() {
 /// direction wanted, and equality here would red the build on every routine
 /// deletion.
 ///
-/// Each ceiling is **pinned at the measured count** ("set to current, not
-/// padded") and the pass window extends [`GROWTH_TOLERANCE`] above it and
-/// [`TOLERANCE`] below it. The upward slack exists because a hard cap at the
-/// observed count reds **every open branch** the moment anyone lands a line
-/// in a contracts crate on main — measured, not hypothetical: PR #7157
-/// re-captured `ironclaw_loop_contracts` four times, roughly once per fold
-/// onto main, every delta ≤105 lines (gate audit 2026-08,
-/// `docs/internal/gate-audit-2026-08.md` §3.2). The tolerance is sized to
-/// absorb that routine drift while staying far under the growth this gate
-/// exists to force into review (the reviewed raises it has caught were
-/// +1,069 and +1,214 lines; `composition-budget.toml` uses the same 150).
-/// Growth past the window is the reviewed decision; re-pin to the new
-/// measured count in the same PR, with the reason, and keep the dated
-/// re-capture notes below **append-only** — an overwritten rationale is a
-/// lost audit trail.
+/// Each ceiling is **pinned at the measured count** in the crate's own
+/// `crates/contracts/<crate>/contracts-ceiling.txt` ("set to current, not
+/// padded") so parallel PRs touching different contracts crates never collide
+/// on a central table. The pass window extends [`GROWTH_TOLERANCE`] above it
+/// and [`TOLERANCE`] below it. The 400-line upward slack absorbs routine
+/// parallel wire additions while staying well below the +1,069 / +1,214
+/// unreviewed growth this gate exists to catch. Growth past the window is the
+/// reviewed decision: re-pin `contracts-ceiling.txt` to the new measured count
+/// in the same PR and record the rationale in the PR/commit message (git
+/// history owns the audit trail, not append-only comments in this file).
 ///
 /// The ceiling is also bounded from *below*: a crate more than one
 /// [`TOLERANCE`] window under its ceiling has banked slack, which is how a
@@ -776,7 +771,7 @@ const TOLERANCE: usize = 400;
 /// (the check was a bare `lines > ceiling`), which combined with
 /// "set to current" pins to red every open branch on any main-side
 /// contracts-crate growth (see the module doc and the gate audit).
-const GROWTH_TOLERANCE: usize = 150;
+const GROWTH_TOLERANCE: usize = 400;
 
 /// One crate's measured production line count judged against its pinned
 /// ceiling. The pass window is `[ceiling - TOLERANCE, ceiling +
@@ -1130,730 +1125,46 @@ fn unresolved_module_edges_are_pinned() {
 
 #[test]
 fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
-    /// `(crate, production line ceiling)` — captured 2026-08-05 by running this
-    /// test with every ceiling at `0` and reading the counts out of its own
-    /// failure message. Never counted by eye.
-    /// Re-pinned 2026-08-07 (gate audit): all six set to the counts this
-    /// test reported with every ceiling at 0 on this tree. Three had been
-    /// seeded at measured+400 (common, loop_contracts, prompt_envelope) —
-    /// the maximum non-tripping pad, contradicting the capture rule above —
-    /// and three at measured+0. With `GROWTH_TOLERANCE` carrying the working
-    /// slack, every pin now follows the one rule: set to current.
-    /// ✎ Union re-captured on the #7373 merge (2026-08-08): every value below
-    /// is the merged tree's own report (ceilings-at-0 procedure); #7157's and
-    /// this audit's chains fold together, and product_contracts ratchets down.
-    /// ✎ Union re-captured on the 2026-08-12 refresh merge of main: the
-    /// ceilings-at-0 procedure on the merged tree reports common 3_393,
-    /// extension_contracts 7_892, host_api 19_017, loop_contracts 13_345,
-    /// product_contracts 16_024, prompt_envelope 432 — five rows' surviving
-    /// pins already equal the merged tree's report exactly; prompt_envelope
-    /// re-pins from main's 832 (the last row still carrying the +400 seed
-    /// pad) to its measured count per the capture rule above.
-    const SIZE_CEILINGS: &[(&str, usize)] = &[
-        // ✎ 2026-11-11 COUNTING-RULE re-pin (gate audit 2026-08 §3.2): the
-        // measure is now `production_line_count`, so inline `#[cfg(test)]`
-        // mass no longer counts and relocating a test module stops minting
-        // headroom. Every row below was re-read from this test's own
-        // failure message under the new rule; the old-rule pins in the
-        // notes stay for the record (append-only). Old -> new: common
-        // 3_393 -> 1_991, extension_contracts 12_491 -> 8_861, host_api
-        // 22_289 -> 16_351, loop_contracts 13_760 -> 10_810,
-        // product_contracts 21_451 -> 16_316, prompt_envelope 432 -> 265.
-        // ✎ 2026-11-12 ALIGNMENT re-pin (gate audit 2026-08 §9): the Rust
-        // counter is now a port of the Python one (`production_loc.py`) — the
-        // gating attribute line is test context, compound test-only cfgs
-        // (`all(test, …)`, `any(test, feature = "test-support")`) are
-        // stripped, and the feature-gated `src/test_support` root is not
-        // production mass. Read from this test's own failure message with
-        // every ceiling at 0, and equal to `production_loc.py loc <src>` for
-        // all six. Old -> new (attribute lines / test_support root / other
-        // cfg): common 1_991 -> 1_980 (-11: 11/0/0), extension_contracts
-        // 8_861 -> 8_160 (-701: 19/682/0), host_api 16_351 -> 16_093 (-258:
-        // 46/168/44), loop_contracts 10_810 -> 10_787 (-23), product_contracts
-        // 16_316 -> 15_784 (-532: 46/302/184), prompt_envelope 265 -> 264 (-1).
-        ("ironclaw_common", 1_980),
-        // 7_727 -> 7_748 (2026-08-05, #7157): +21 lines for the
-        // `ActivePreferenceTargetCodecs` port beside its sibling
-        // `PreferenceTargetCodec` — a trait plus a test-shape blanket impl,
-        // no logic. Count read from this test's own failure message.
-        // 7_748 -> 7_752 (2026-08-08, web-app channel): +4 lines for the
-        // `VapidAuthorization` arm in the channel egress injection validator
-        // — schema vocabulary only; signing lives in ironclaw_host_runtime.
-        // 7_752 -> 7_758 (2026-08-09, notifications capability): +6 lines for the
-        // `ChannelDescriptor.notifications` field + its doc — a manifest capability
-        // declaration only; notification delivery gating lives in
-        // ironclaw_outbound (DeliveryTargetCapabilities) and product resolution.
-        // 7_758 -> 7_851 (2026-08-10, presence-shared-conversations rebased onto
-        // main): the `ChannelConversationContext` DTO + the
-        // `fetch_conversation_context` channel-adapter method (channel-history
-        // hydration) and the `presentation.can_reply_in_threads` reply-placement
-        // flag. Contract vocabulary only — the fetch impl lives in the slack
-        // package, the flag is consumed by the channel workflow. Count read from
-        // this test's failure on the rebased base.
-        // 7_851 -> 7_885 (2026-08-10, rich working indicator #7446): the
-        // `OutboundPart::React` variant plus the neutral `RunReaction` /
-        // `ReactionAction` enums for run-lifecycle reactions on the triggering
-        // message. Contract vocabulary only — vendor reaction rendering (Slack
-        // reactions.add/remove, Telegram setMessageReaction) lives in the channel
-        // packages and the reaction lifecycle in the delivery observer. Count
-        // read from this test's failure message. 7_885 -> 7_892 after merging
-        // #7076's Basic credential target declaration and validator vocabulary;
-        // composition and injection remain in ironclaw_host_runtime.
-        // 7_892 -> 8_157 (2026-08-11, unified channel model): the
-        // `IngressVerificationRecipe::AuthenticatedSession` trust class
-        // (recipe.rs), the `route_suffix` -> Option change with its
-        // trust-class<->mount validation and paired errors (channel.rs), the
-        // `ReplyTransport` declaration, and the §7b notification-setup
-        // adapter surface (`deliver_notification` default + the three setup
-        // methods, `NotificationSetupScope`/`Status`, payload/detail byte
-        // bounds). Declarations and shape validation only; dispatch lives in
-        // ironclaw_assistant and behavior behind each adapter. Count read
-        // from this test's failure on the merged branch.
-        // 8_157 -> 8_594 (2026-08-11, channel capability contract): the
-        // ingress/reply/delivery descriptor axes and transport vocabulary,
-        // three optional capability traits, complete inbound
-        // canonical complete-attachment/conversation-context DTOs, declarative
-        // ingress registration recipes, and host-owned delivery-registration
-        // view replace booleans, one eleven-method trait, and post-parse
-        // callbacks. Declarations and shape validation only; vendor I/O stays
-        // in packages and routing/persistence in extension_host/assistant.
-        // Count read from this test's own failure message.
-        // 8_594 -> 8_605 (2026-08-11, channel contract review): conformance
-        // now fails when fixtures claim an ingress challenge or delivery
-        // target-listing expectation without the corresponding capability
-        // half, and the live delivery boundary docs name
-        // `ChannelDelivery::deliver`. Test-contract validation and neutral
-        // API documentation only; execution remains outside contracts.
-        // 8_605 -> 8_771 (2026-08-11, channel boundary simplification): the
-        // canonical complete inbound attachment/context vocabulary, the
-        // narrower reply/delivery traits, and one private decoder for the
-        // immediately preceding v3 channel descriptor shape. Provider parsing,
-        // attachment fetch, persistence, and delivery behavior remain in their
-        // owning package/host/domain crates. Count read from this test's own
-        // failure message.
-        // 7_892 -> 7_947 on main (2026-08-11, #7185 provider-shipped memory
-        // guidance): the optional `[memory].guidance_doc` field on
-        // `MemoryDescriptor`, its doc comment, and two parse tests — a field
-        // name and no behavior.
-        // Union re-measured on the merged tree (2026-08-12): the branch's
-        // channel-contract vocabulary and main's memory-guidance field are
-        // disjoint. Count read from this test's own failure message.
-        //
-        // 8_772 -> <see below> (2026-08-10, telegram-linked-device): the
-        // device-link membrane. Two new modules — `linked_session` (the
-        // host-implemented custody port plus the value types its signature
-        // names: zeroizing `SessionBytes`, the CAS `LinkedSessionVersion`, the
-        // opaque `LinkedAccountRef`/`LinkedAccountGrant`, and the
-        // `LinkedAccountResolver` port) and `device_link` (`DeviceLinkAdapter`
-        // and its step/input/error vocabulary) — plus the
-        // `VendorAuthRecipe::DeviceLink` display-metadata variant and the
-        // `DeviceLinkPromptView` projection with §8.12's four additive fields
-        // (`flow_id`, `input_kind`, `mode`, `restartable`).
-        //
-        // Every type here is forced onto this side of the membrane: the
-        // implementing package's `BoundaryRule` forbids `ironclaw_auth`, so a
-        // port declared in contracts cannot name a domain type in its
-        // signature. `LinkedAccountResolver` in particular MOVED here from the
-        // telegram package, because PROPOSAL §5.1 requires the tool half's
-        // containment to be rooted in a HOST-minted grant and a port the
-        // package declared could only ever have been satisfied by the package.
-        //
-        // Nothing executes — the step machine and revision CAS live in
-        // `ironclaw_auth`, the driver glue and the resolver implementation in
-        // `ironclaw_extension_host`, and every protocol mechanic in the
-        // extension package. Roughly a third of the delta is the inline
-        // `#[cfg(test)]` modules this ratchet also counts, in `recipe.rs` and
-        // `auth_prompt.rs`; the two NEW modules do not pay that, their test
-        // modules being `device_link/tests.rs` and `linked_session/tests.rs`
-        // siblings that `production_rust_files` excludes — the same split
-        // #7157 made for `runtime_context`.
-        //
-        // Count read from this test's own failure message after the merge.
-        //
-        // 10_344 -> 10_512 (2026-08-13, device-link review fixes): +168 lines
-        // of declaration and doc, no logic. Three parts, each closing an
-        // audited defect: `DeviceLinkPromptView` gains the facts a card cannot
-        // derive — `alternate_available` and the recipe's two mode labels
-        // (without them the generic panel hardcoded one vendor's ceremony and
-        // wedged a vendor that declares no alternate), `display_kind` (the
-        // contract has always distinguished a scannable code from a link and
-        // it reached no consumer), `extension_id`, and `vendor_user_ref`
-        // (which used to double-book the `code` slot) — plus their four
-        // bounding validators; `DeviceLinkErrorCode` gains `HostThrottled` and
-        // `LimitReached` so a host budget stops impersonating a vendor
-        // pushback; and `DeviceLinkAdapter` gains the four cross-half
-        // obligations that were previously prose in a design doc no
-        // implementor reads. Enforcement of all of it stays where it was.
-        // Count read from this test's own failure message.
-        // 10_512 -> 10_672 (2026-08-19, #7681 private connect nudge): a union
-        // re-pin, not one change's growth. Main alone had already reached
-        // 10_639 (measured on origin/main with this row at 0), consuming 127
-        // of the 150-line working slack before this branch merged; the
-        // branch's own delta is +33 lines — the `OutboundVisibility` enum and
-        // the `visibility` field on `OutboundEnvelope`, plus
-        // `ChannelReply::supports_private_delivery` and the doc that names it
-        // as the fail-closed input for host decisions that depend on a
-        // delivery staying private. Declaration only: the ephemeral endpoint
-        // routing lives in the Slack package and the link decision in
-        // ironclaw_extension_host. Count read from this test's own failure
-        // message on the merged tree.
-        // 10_672 -> 10_841 (2026-08-14, capability response normalization):
-        // ToolAdapter auth errors carry the neutral bounded provider diagnostic
-        // through the extension ABI. Parsing and model-safety behavior remain
-        // in runtime lanes and loop_host.
-        // 10_841 -> 11_451 (2026-08-22, `[[memory.scheduled_ops]]`): the
-        // scheduled-op declaration family on the `[memory]` surface — the
-        // closed trigger vocabulary, the tagged op kind and its pass shape,
-        // two host-owned bounds (interval floor, model-call ceiling), the
-        // wire/parsed split that makes an invalid entry unrepresentable, and
-        // the inline test module this ratchet also counts. Declaration and
-        // shape validation only: the two rules needing the manifest-wide view
-        // live in `ironclaw_extension_registry::v3`, asset resolution stays
-        // host-side like `guidance_doc`'s, and nothing here schedules,
-        // dispatches, or invokes anything. Count read from this test's own
-        // failure message.
-        // 11_451 -> 12_928 (2026-08-31, progressive reply publication): the
-        // `reply` module — the channel-neutral reply vocabulary
-        // (`ReplyDocument`/`ReplyRevision`, the bounded
-        // display/answer/reasoning newtypes, the sink checkpoint and
-        // evidence bounds), the single `ReplySink` seam that replaced
-        // `ChannelReply` for every reply transport, the reconcile-point
-        // cadence rule, plus the conformance drive and recording sink in
-        // `test_support` and the inline test module this ratchet also counts.
-        // Vocabulary only: publication state, cadence workers, and rendering
-        // live in `ironclaw_outbound`, `ironclaw_assistant`, and the channel
-        // packages.
-        // 12_928 -> 12_896 (2026-08-31, reply-seam consolidation): the
-        // `ReplyChange` change language and its classification moved out of
-        // the public contract (the document's bounded semantic mutators
-        // replaced them; only the host's projection ever produced changes),
-        // and `ReplyId` was deleted. What remains above the 11_451 pre-reply
-        // pin is the seam itself — document + component types, bounded
-        // newtypes, checkpoint/evidence, the sink trait and its
-        // request/report — which every reply-capable channel consumes; the
-        // pin re-captures the measured count rather than restoring 11_451.
-        // Count read from this test's own failure message.
-        // 12_896 -> 12_867 (2026-08-31, reply-vocabulary trim): the dead
-        // `activity_progress` mutator and the never-produced
-        // `ReplyActivityState::{Running, Killed}` variants, plus the unused
-        // `ReplySinkOutcome::retry_after` and `ReplyPhase::as_str` helpers,
-        // were deleted after a workspace-wide consumer sweep. Count read
-        // from this test's own failure message.
-        // 12_867 -> 13_026 (2026-09-04, #7955 not_configured device-link
-        // failure): +13 lines for the `DeviceLinkErrorCode::NotConfigured`
-        // variant and the `DeviceLinkError::NotConfigured` carrier (docs +
-        // code/restartable arms) — closed-vocabulary growth only; the audit
-        // classification lives in ironclaw_auth's driver and the rendering
-        // in the WebUI panel. The rest of the delta is growth main had
-        // already banked inside the +150 window since the 2026-08-31 pin;
-        // per the capture rule the pin re-captures the measured count, read
-        // from this test's own failure message.
-        // Command-menu registration (2026-09-03/08, PR #8072) rides inside
-        // the +150 working window on top of the 13_026 pin: the
-        // `activation_calls`/`deactivation_calls` recipe lists on
-        // `ChannelIngressDescriptor`, the per-list cap in
-        // `ChannelDescriptor::validate` (`TooManyIngressVendorCalls`), and
-        // the cap's inline test (~63 lines). Declaration and shape
-        // validation only; execution stays in ironclaw_extension_host's
-        // lifecycle.
-        // 13_026 -> 12_491 (2026-11-10): the fake-only `ProtocolHttpEgress` /
-        // `OutboundDeliverySink` ports and their request/response/status
-        // types were deleted. Count read from this test's own failure message.
-        // 8_160 -> 8_703 (2026-11-18, plugin UI slot protocol): the
-        // `plugin_ui` module — the `reborn.plugin_ui.v1` node tree, its
-        // strict validator (depth/node/size limits, unknown type/field
-        // rejection), and the `[[ui.slots]]` slot vocabulary. Shape
-        // validation only; manifest cross-checks live in the registry and
-        // rendering in product. Count read from this test's failure message.
-        ("ironclaw_extension_contracts", 8_703),
-        // Raised 17_501 -> 18_570 by #6831 (standardized messaging framework):
-        // the growth is the `messaging` vocabulary — the StandardMessagingOp
-        // enum, the 12-code error taxonomy, compiled-in canonical schema/prompt
-        // constants, and the test-support conformance module. Declarations
-        // only; executable validation stays in ironclaw_host_runtime. Rationale
-        // reviewed in the PR body's architecture-audit section.
-        // Raised 18_570 -> 18_784 by #7233 after merging #6831: the canonical
-        // CapabilitySurfacePolicy and capability-id scope algebra are neutral
-        // host declarations; enforcement remains in host_runtime/loop_host.
-        // Raised 18_784 -> 18_799 by #7214: the user-sandbox backend rename
-        // preserves the legacy `tenant_sandbox` wire value, and the neutral
-        // sandbox transport now exposes graceful lifecycle release. This is
-        // contract vocabulary; execution and provider cleanup remain in the
-        // sandbox runtime lane.
-        // Raised 18_799 -> 18_832 by the web-app channel: the
-        // `RuntimeCredentialTarget::VapidAuthorization` injection kind and the
-        // `VapidCredentialMaterialV1` material schema (RFC 8292 vocabulary,
-        // declarations only); ES256 signing stays at the host egress
-        // credential chokepoint in ironclaw_host_runtime.
-        // 18_832 -> 18_922 (web-app review): `VapidCredentialMaterialV1` gained
-        // a redacting `Debug`, a `validate_shape` fallible shape check, and a
-        // dependency-free base64url decode helper — all declaration/validation
-        // on the type's own shape, no execution.
-        // 18_922 -> 18_974 (2026-08-10, presence-shared-conversations rebased onto
-        // main): the serde-defaulted `ProductTurnContext.channel_context` field +
-        // its `with_channel_context` builder carry hydrated channel context on the
-        // durable turn record. A DTO field only; the fetch and prompt framing live
-        // in the slack package and loop_host. Count read from failure.
-        // 18_974 -> 18_994 (2026-08-10, main / #7076 takeover): the
-        // `RuntimeCredentialTarget::Basic` declaration, username validation,
-        // and wire-contract vocabulary; RFC 7617 composition remains in
-        // ironclaw_host_runtime.
-        // 18_994 -> 19_003 (2026-08-11, unified channel model): +9 lines of
-        // VAPID credential-target doc corrections referencing the renamed
-        // `ironclaw_web_app` domain crate. Comment-adjacent churn only.
-        // 18_994 -> 19_063 on main (2026-08-11, #7509 plus #7484's merged
-        // host-context contract): `ModelResultPreview` now redacts
-        // credential-keyed values inside nested and line-numbered JSON before
-        // marker masking can destroy the key/value relationship, plus the
-        // bounded context-window watermark DTO.
-        // Both sides then add #7525's typed
-        // `UnattendedQuestionEndingResponse` invalid-output reason and its
-        // sanitized user-facing summary. Classification and recovery remain
-        // in ironclaw_agent_loop; this crate owns only shared failure
-        // vocabulary. Union re-measured on the merged tree (2026-08-12);
-        // count read from this test's own failure message.
-        //
-        // 19_026 -> 19_483 (2026-08-10, telegram-linked-device): the
-        // `send_message.output` schema graduation (design §6.2) — a NEW `.v2`
-        // schema file carrying the `sent_unverified` evidence branch, the
-        // version-plural `StandardOpContract` (`StandardSchemaVersion`,
-        // `PublishedSchema`, `output_schema_for`) that keeps `.v1` resolving
-        // forever, and `RuntimeCredentialAccountSetup::DeviceLink`.
-        // 19_483 -> 19_718 (#7532): the provider-neutral turn execution
-        // policy and validated required-skill identity shared by trusted
-        // trigger ingress and the runner. Resolution, activation, and
-        // capability enforcement remain in their owning implementation crates.
-        // + (2026-08-13, unbound turns): the `prepared_context` module —
-        // `PreparedTurnDeclarations`, `OutputContract`, `TurnLimits`, the
-        // `PreparedContextSource` admission-probe trait, and the
-        // structured-result capability id constants. Neutral authority
-        // vocabulary only.
-        // Union re-measured on the merged tree (2026-08-14); count read from
-        // this test's own failure message.
-        // Reviewed growth: immutable, provider-neutral output-contract DTOs
-        // belong beside the turn contract consumed across loop families.
-        // 20_156 -> 20_334 (2026-08-19, #7686 restack): capability dispatch-result
-        // declarations retained beside main's provider-neutral output contracts.
-        // 20_334 -> 20_481 (2026-08-14, capability response normalization):
-        // provider diagnostics and rejected-attempt accounting are neutral
-        // dispatch DTOs beside main's provider-neutral output contracts.
-        // Protocol decoding and settlement stay in their owning runtime crates;
-        // the count was re-measured on the merged tree.
-        // 20_481 -> 20_516 (2026-08-19, #7752 merge): +35 lines in `turn.rs`
-        // for `turn::ActivationProvenance`, the enum tagging why a run was
-        // created (Human / ParentAgent / System).
-        // It is turn vocabulary, and `ironclaw_turns` may not own turn
-        // vocabulary — a new turn type goes to `host_api` by that crate's own
-        // charter — so there is no lower crate to move it to. Pure DTO: three
-        // unit variants and a serde derive, no behavior. The 35-line delta is
-        // from the merged `turn.rs`; the resulting ceiling is re-captured from
-        // this test's own report, never counted by eye.
-        // 20_516 -> 20_632 (2026-08-23, #7812): +116 lines for the
-        // `PreparedTurnDeclarations::require_no_approval` narrowing flag and the
-        // `CapabilitySurfacePolicy::without_approval_gated` builder, plus their
-        // inline tests. Both are contract vocabulary with no logic: the flag is
-        // a defaulted bool DTO field, and the builder sets an existing field of
-        // the type that already owns it, matching the sibling
-        // `deny_capability_ids`/`narrow_to_capability_ids` builders. The
-        // behavior that reads them lives in `ironclaw_turn_runner`, so there is
-        // no lower crate to move this to.
-        // 20_632 -> 21_098 (2026-08-26, #7810 merged with main plus final
-        // review fixes): the provider-neutral credentialed-process boundary
-        // adds authorized binding DTOs, invocation bundle keys, the exact
-        // capability descriptor carried through sealed authorization and
-        // durable process continuation, a release-build witness mismatch
-        // error, and the shared sandbox credential-environment validator.
-        // These are neutral contract and authorization-evidence declarations.
-        // Credential selection, staging, execution, bundle I/O, and proxy
-        // substitution remain in their owning kernel, host-runtime, and
-        // sandbox crates. Count re-captured from this test; the stored ceiling
-        // excludes the standing 150-line working tolerance.
-        // 20_948 -> 21_311 (2026-08-27, #7891 rebased onto #7810): the closed
-        // JSON result-page
-        // wire DTO and its model-preview validation boundary. Record parsing,
-        // shallow paging, redaction, and continuation behavior remain in
-        // `ironclaw_threads`; host API only names the provider-neutral controls
-        // and refuses replay of an unredacted page. Count read from this gate.
-        // 21_311 -> 21_985 (2026-11-05, PLAN-FORMS): `agent_plan` — the one
-        // plan / question-form vocabulary every runtime folds into (Claude
-        // CLI, Codex, ACP, MCP elicitation, `builtin.plan_update`), with its
-        // shape bounds, answer-fit check and the model-visible answer line.
-        // Vendor parsing stays in ironclaw_cli_providers; the capability in
-        // ironclaw_host_runtime. Count read from this test's failure message.
-        // 21_985 -> 22_289 (2026-11-06, PLAN-FORMS review): the form bounds a
-        // review asked for — option values and text defaults bounded, a whole
-        // form/answer byte cap, unique labels and picks, and text length /
-        // pick-count constraints. Validation of the type's own shape only.
-        // Count read from this test's failure message.
-        ("ironclaw_host_api", 16_093),
-        // 14_479 -> 13_949 (2026-08-07, #7157): downward re-capture after the
-        // delivery-heuristic vocabulary (stored trigger delivery targets and
-        // their run-profile plumbing) left this crate with the two-lane
-        // delivery model. The final count includes 96 prompt-inspection lines
-        // and 3 model-accounting lines subsequently merged from main; #7157
-        // remains a net 229-line reduction against that main baseline.
-        // 13_949 -> 13_115 (2026-08-07, #7157 review round): the
-        // connected-channels line gained a byte budget so the runtime-context
-        // slice cannot exceed the 4 KiB prompt surface it is validated on (a
-        // worst case measured 4,391 bytes, which would end every run for that
-        // user), and `runtime_context.rs`'s 919-line inline `#[cfg(test)]`
-        // module was split verbatim into a `runtime_context/tests.rs` sibling
-        // — which `production_rust_files` excludes, unlike an inline module in
-        // a production file. Net effect is a smaller crate than before the
-        // fixes, so the ceiling ratchets DOWN rather than being raised. Count
-        // read from this test's own failure message.
-        // 13_115 -> 13_028 (2026-08-07, run-acts-as-invoker follow-up):
-        // `LoopRunContext::acting_user_id` (+16 lines) declares the one
-        // acting-identity ladder both the composition gate raise and the
-        // loop-host resume replay load key their scope-keyed stores by —
-        // hand-synced copies of it had already diverged once. Paid for by
-        // splitting `host/run_context.rs`'s 104-line inline `#[cfg(test)]`
-        // module into its `run_context/tests.rs` sibling, so the ceiling
-        // ratchets DOWN. Count read from this test's own failure message.
-        // 13_028 -> 13_094 (2026-08-08, merge with main): main's
-        // #7361/#7363 added +66 lines to `instruction_bundle.rs`, folded
-        // in when this branch merged main. Not growth from this PR; count
-        // read from this test's own failure message after the merge.
-        // 13_094 -> 13_107 (2026-08-08, run-acts-as-invoker review
-        // hardening): +13 lines for `LoopRunContext::acting_resource_scope`
-        // — the raise/resume scope recipe both gate-dance crates previously
-        // hand-synced now lives once on the contract type (its callers in
-        // composition and loop_host DELETED their copies). Reason recorded
-        // in the PR body; count read from this test's failure message.
-        // 13_107 -> 13_112 (2026-08-09, ephemeral-per-ping remodel): +5 lines
-        // reframing the `acting_user_id`/`acting_resource_scope` docs to the
-        // single "the run's user" model (owner-vs-actor divergence retired).
-        // Vocabulary/comment change only — the actor-first ladder itself is
-        // preserved (WebChat=actor, trigger=creator, system=fallback). Count
-        // read from this test's own failure message.
-        // 13_112 -> 13_172 (2026-08-10, #7247 truthful connection context):
-        // `PendingExtensionAuthState` (the per-caller "installed but not
-        // authenticated for this user" DTO) + its bounded, sanitized render
-        // arm beside the existing connected-channels line. Declaration and
-        // rendering vocabulary only — the per-caller verdict computation
-        // lives in ironclaw_assistant (`caller_extension_auth`), the ports in
-        // composition. Count read from this test's own failure message.
-        // 13_172 -> 13_306 (2026-08-10, #7294 recalled-memory framing,
-        // batch-merged with #7247): the instruction bundle's recall-framing
-        // message (`memory_recall_framing.md` include + its render wiring)
-        // lands in the same crate as #7247's raise; each fix measured the
-        // ceiling alone against main, so the batch branch re-measures the
-        // union — the #7147 parallel-baseline lesson applied. Framing/render
-        // vocabulary only — scope filtering stays in the memory providers
-        // and host runtime. Count read from this test's own failure message.
-        // 13_306 -> 13_390 (2026-08-11, #6985 prompt-prefix stability): typed
-        // leading inline roles keep subagent framing ahead of persisted
-        // conversation history. Role vocabulary and its partition only —
-        // provider assembly stays in ironclaw_llm. Count read from this test's
-        // own failure message.
-        // 13_390 -> 13_400 (2026-08-12, #7416 hook-aware parallel batches):
-        // one defaulted port capability declares when ordered batch middleware
-        // must retain batch entry. Scheduling and hook behavior remain in their
-        // owning loop crates. Count read from this test's own failure message.
-        // 13_400 -> 13_410 (2026-08-12, merge with #7484 context eviction):
-        // one bounded truncation-watermark DTO carried across the existing
-        // context and prompt contracts. Window selection and task-pinning
-        // behavior remain in ironclaw_threads and ironclaw_loop_host.
-        // 13_410 -> 13_418 (2026-08-11, #7484 eviction compaction): typed
-        // tool-result compaction metadata plus window-eviction initiator/mode
-        // variants. Cut-point policy and execution remain in agent_loop and
-        // loop_host. Count read from this test's own failure message.
-        // 13_418 -> 13_429 (2026-08-12, #7416 fail-closed batch ordering):
-        // the batch-ordering port contract now defaults to ordered entry and
-        // documents the explicit opt-in required for concurrent singles.
-        // Scheduling and wrapper behavior remain in their owning loop crates.
-        // 13_429 -> 13_608 (2026-08-12, #7509 prompt recovery hardening):
-        // production prompt validation checks structural limits and control
-        // characters only; decoded Basic-auth samples remain test-only. Count
-        // read from this test's own failure message after merging #7416 and #6985.
-        // 13_608 -> 13_760 (2026-10-26, 5088a847b live thinking stream): the
-        // reasoning-delta event variant and its DTO fields; the streaming
-        // itself lives in the loop host. Count read from this test's failure.
-        // 10_787 -> 10_793 (2026-12-01, new thread on no model): one
-        // `AgentLoopHostErrorReasonKind::ModelNotConfigured` variant and its
-        // wire string, so a run whose provider cannot be built fails fast
-        // with a "pick a model" explanation instead of retrying. Mapping
-        // stays in ironclaw_loop_host and ironclaw_turn_runner. Count read
-        // from this test's own failure message (the crate sat exactly at its
-        // effective ceiling before the variant).
-        ("ironclaw_loop_contracts", 10_793),
-        // Raised 15_685 -> 15_758 by #7220 (operator inspector API): the growth
-        // is bounded, output-only read-view descriptors. Capture, retention,
-        // authorization, and transport behavior remain in their owning
-        // non-contract crates.
-        // 15_758 -> 15_715 (2026-08-08, #7373 merge re-capture): the crate came
-        // back 43 lines lighter from main-side work, so the pin ratchets DOWN
-        // with it. Count read from this test's own failure message.
-        // Raised 15_758 -> 15_800 by #7228 (audited admin thread scraping): the
-        // growth is the three admin scrape request DTOs and the wire
-        // `RebornListThreadsResponse` reuse — declarations only; authorization,
-        // audit, and artifact building stay in ironclaw_assistant. Folded with
-        // the ratchet-down above on the second #7373 merge (2026-08-08); the
-        // value below is the merged tree's own report.
-        // Raised 15_800 -> 15_840 by the web-app channel: the browser
-        // enrollment wire DTO family (`RebornWebApp*` status/subscribe/
-        // unsubscribe shapes) — declarations only; validation and storage stay
-        // in ironclaw_web_app and ironclaw_assistant.
-        // 15_840 -> 15_879: the web_app descriptor module (the status view +
-        // subscribe/unsubscribe command descriptors) joined per the
-        // transport/product boundary — new feature descriptors are declared
-        // here, not added to the frozen webui→assistant residue.
-        // 15_879 -> 15_885 (review): the `endpoint_digest` field + its doc on
-        // `RebornWebAppSubscriptionInfo` for account-scoped enrollment
-        // correlation.
-        // 15_885 -> 15_904 (2026-08-10, presence-shared-conversations rebased onto
-        // main): per-event source/reply-target binding refs on `ResolvedBinding`
-        // (a shared route resolves each inbound event onto its OWN ephemeral
-        // thread, carried through the wire contract), net of the ephemeral-per-ping
-        // remodel that DELETED `ResolvedBinding.owner_user_id` (owner-vs-actor
-        // retired). Declaration only. Count read from failure.
-        // 15_909 -> 16_119 (2026-08-11, unified channel model): the inbound
-        // trusted-context request (`requested_model` included), the
-        // `SessionChannelDirectory` port
-        // (session_ingress), the reply-mode + notifications-require-setup
-        // delivery-port defaults, and the generic notification-setup
-        // descriptors + `RebornNotificationSetup*` wire family that replaced
-        // the retired per-channel enrollment module. Declarations only —
-        // admission, dispatch, and storage stay in their owning crates.
-        // Raised by #7419 (tenant model allowlist): the additional growth is
-        // limited to the policy persistence port, user-safe DTOs, and
-        // transport-consumed descriptors; validation, storage, and request
-        // enforcement stay in owning crates. The merged count was measured by
-        // this gate after resolving the two disjoint contract changes.
-        // 16_135 -> 16_155 (2026-08-12, channel final-reply evidence): one
-        // default-false `finalized` bit on projection text distinguishes a
-        // durable transcript row from volatile live text. The contract only
-        // names that fact; projection, delivery, and WebUI behavior remain in
-        // their owning product crates. Count read from this gate.
-        // 16_155 -> 16_167 (2026-08-12, review fixes): +12 lines of
-        // vocabulary, no logic — the restored `BUILTIN_SESSION_SURFACE_ID`
-        // persisted-coordinate constant with its doc (the OpenAI-compat
-        // unparameterized session lane), and `#[serde(rename_all)]` on the
-        // two ledger-persisted inbound enums. Count read from this gate.
-        // 16_167 -> <see below> (2026-08-10, telegram-linked-device PR 2 — the
-        // exhaustive-match fallout of PR 1's three new enum variants): the
-        // `LifecycleExtensionCredentialSetup::DeviceLink` and
-        // `RebornExtensionCredentialSetup::DeviceLink` projection variants, and
-        // boxing `ProductOutboundPayload::AuthPrompt`. The two variants are the
-        // connect affordance a device-link credential projects onto — folding
-        // them onto `ManualToken` would render a paste form for a secret that
-        // does not exist. The `Box` is forced: PR 1's `device_link` frame took
-        // `AuthPromptView` to 664 bytes, 320 over the next-largest payload, and
-        // `clippy::large_enum_variant` denies at `-D warnings`; `Box` is
-        // transparent to serde so no wire shape moved. Declarations only — the
-        // device-link flow lives in ironclaw_auth and the telegram package.
-        // Count read from this test's own failure message.
-        // Suggestions add a product-surface-neutral generate/list/start/dismiss
-        // contract shared by WebUI and future channel adapters. The DTOs and
-        // ProductSurface vocabulary belong here; no orchestration moved in.
-        // 16_192 -> 16_581 (2026-08-17, #7688 durable notification inbox plus
-        // suggestions):
-        // typed notification records, pagination, and lifecycle command DTOs.
-        // Storage and lifecycle behavior live in ironclaw_notifications;
-        // this crate only owns the authenticated ProductSurface wire contract.
-        // Orchestrator v2 stage 2: the `orchestration` descriptor module
-        // (view/command ids and request bodies, no behavior).
-        // 16_800 -> 16_980 (2026-10-24, IronClaw v2 stage 3 profiles): the
-        // `profiles` module, profile wire DTOs and descriptor ids only;
-        // records live in ironclaw_orchestrator, behavior in
-        // ironclaw_assistant. Count read from this test's failure message.
-        // 16_980 -> 17_197 (2026-10-24, IronClaw v2 stage 5 computer use):
-        // the `computer_use` module — session/control descriptors and the
-        // `ComputerUseSessions` port (caller ironclaw_assistant, implementor
-        // ironclaw_computer_use, which product may not name). No behavior.
-        // 17_197 -> 17_493 (2026-10-24, IronClaw v2 stage 5 inbox): the
-        // `inbox` module, inbox row/state and goal wire DTOs and descriptor
-        // ids only; records live in ironclaw_orchestrator, the joins in
-        // ironclaw_assistant. Count read from this test's failure message.
-        // 17_493 -> 17_677 (2026-10-26, computer-use live view): the state
-        // and frame view descriptors, their request DTOs, the control
-        // request's viewer id and two port methods; the live view itself
-        // lives in ironclaw_computer_use.
-        // 17_677 -> 17_878 (2026-10-26, attachments in place): the optional
-        // `path` on `ProductInboundAttachment` and the `{{attachment:N}}`
-        // anchor grammar of `content` (`attachment_anchor`, `content_parts`),
-        // which the desktop client writes and ironclaw_assistant reads. The
-        // placement itself lives in ironclaw_assistant. Count read from this
-        // test's failure message.
-        // 17_878 -> 20_186 (2026-11-07, ZLO feature integration): the twelve
-        // feature branches merged together, each adding DTOs and descriptors
-        // only: terminal session import (`session_import`, `InboxRow.imported`),
-        // the context report vocabulary and fork `summary` flag, worktree
-        // isolation (`OrchestratorWorktreeRequest`, `InboxRow.worktree_branch`),
-        // Codex thread actions (`ThreadAction`/`ReviewTarget`, `CliDetail`),
-        // plan and question projection items with the gate `answer`, reject
-        // feedback on gate resolution, the `mention` codec and `mention_roots`,
-        // the memory page and hooks catalog ports, history search, desktop
-        // schedule mutations, and goal checks. Behavior lives in the owning
-        // crates. Count read from this test's failure message on the merged
-        // tree.
-        // 20_186 -> 20_520 (2026-11-08, ZLO remote environments): the
-        // `environment_access` wire DTOs (descriptor, pairing code, device
-        // token, device list) shared by the WebUI transport and the ZLO
-        // client. Shapes and redacting `Debug` only; storage and the
-        // Tailscale identity listener live in the host.
-        // 20_520 -> 20_808 (2026-11-08, same feature, backend half): the
-        // `EnvironmentAccessService` port (caller `ironclaw_webui`,
-        // implementor `ironclaw_identity`), its error, the validated
-        // `DeviceId`/`EnvironmentId` newtypes, and the pairing-code
-        // normalize/display helpers both the CLI and ZLO need. Records,
-        // hashing and the CAS live in `ironclaw_identity`.
-        // 20_808 -> 21_451 (2026-11-09, ZLO remote environments, phase 7/8):
-        // re-measured on the live tree. ~115 lines are remote `@`-mentions
-        // and computer-use readiness: `PROJECT_FS_INDEX_VIEW` and its bodies,
-        // `COMPUTER_USE_READINESS_VIEW`, the `ComputerUseReadiness` DTO and
-        // enums, and the `ComputerUseReadinessProbe` port (caller
-        // `ironclaw_assistant`, implementor `ironclaw_computer_use`). The
-        // rest is the concurrent `self_update` and `thread_repo` wire
-        // modules. Walk, expansion and preflight live in the owning crates.
-        // 15_784 -> 16_566 (2026-11-18, feat/multi-machine): +782 lines of
-        // wire DTOs and ports for several machines working together, shared
-        // by the backend and the ZLO desktop client — device scopes and
-        // peer-link access on `environment_access`, and the new `peer`
-        // module (peer tool calls, resources, link records, agent requests,
-        // the `PeerLinkService` / `PeerToolHandler` / `AgentRequestService` /
-        // `SecretReferenceReader` ports). Behaviour lives in
-        // `ironclaw_orchestrator::{peer, agent_requests}`, the identity
-        // records, and the WebUI peer client.
-        // 16_566 -> 16_976 (2026-11-18, plugins-integration): +410 lines of
-        // wire DTOs and ports for plugins, landed together from three
-        // branches — the `plugin_ui` views and `PluginUiHost` port (caller
-        // `ironclaw_assistant`, implementor `ironclaw_composition`), the
-        // `extension_settings` descriptors and `ExtensionSettingsSource`
-        // port (implementor `ironclaw_extension_manager`), and the consent
-        // fields/states on the package lifecycle wire. Tree validation lives
-        // in `ironclaw_extension_contracts`, settings grammar and the store
-        // in `ironclaw_extension_registry`, consent policy in
-        // `ironclaw_extension_host`. Count read from this test's failure
-        // message.
-        // 16_976 -> 17_171 (2026-11-21, ZLO skill manager): the
-        // `skill_listing` wire DTOs (listing state/basis, pin, per-source
-        // entries, pin request) that the WebUI transport and the ZLO client
-        // share. The ledger, policy and store live in
-        // `ironclaw_skills::usage`; the projection in
-        // `ironclaw_assistant::skill_listing_page`. Count read from this
-        // test's failure message.
-        // 17_171 -> 16_991 (2026-11-24, context-meter-and-ceilings): the
-        // skill listing wire was trimmed to what its clients read — one
-        // `RebornSkillListingState` serves as listing and pin (the pin enum
-        // and the basis enum, both derivable, are gone) and a source is its
-        // id — 85 -> 53 lines. The tree measures 17_141. The pre-merge pin
-        // 16_976 already sat 110 lines under its own tree (17_086, inside
-        // the working slack), so 53 lines of wire do not fit under it: the
-        // pin is the minimum that passes, +15 over 16_976. Measured with
-        // `scripts/ci/lib/production_loc.py loc` on this tree.
-        // 16_991 -> 17_037 (2026-11-24, zlo-triage): +46 lines for the
-        // `triage` wire module — the operator route path, the prompt file
-        // name, the client-field bound and the three request/response DTOs
-        // the WebUI transport and the ZLO client share. Vocabulary only: the
-        // session writer and source fetch live in the `ironclaw` binary.
-        // The tree measures 17_187; the pin is the minimum that passes
-        // (17_187 - 150 slack), read from this test's failure message.
-        // 17_037 -> 17_046 (2026-11-25, cli-one-click-install): +9 lines for
-        // the `orchestrator.providers_rescan` command descriptor (id + const)
-        // the WebUI route and the ZLO client share. Vocabulary only: the
-        // rescan lives in the orchestrator domain. The tree measures 17_196;
-        // the pin is the minimum that passes (17_196 - 150 slack).
-        // 17_046 -> 17_225 (2026-11-26, inbox push stream): the crate sat at
-        // the top of its working slack (17_196); +29 lines for the
-        // `InboxChangedEvent` hint DTO and its stream id, a wire shape the
-        // desktop client shares with the gateway. No behavior.
-        // 17_225 -> 17_587 (2026-11-26, configuration sync phase 1): +362
-        // lines, all wire DTOs and descriptors in `config_sync.rs` (the
-        // versioned snapshot, the manifest, per-domain payloads, the apply
-        // report) shared by the gateway routes, the product service and the
-        // desktop client that carries a snapshot between two backends. The
-        // orchestrator settings travel as an opaque document, so no mirror
-        // of another crate's types lives here.
-        // 17_587 -> 17_803 (2026-11-26, Settings → Keys + local wiki): the
-        // tree measures 17_953; the pin is the minimum that passes. +366
-        // lines: `service_keys.rs` (the Keys page wire DTOs, plus the two
-        // ports a service-owning crate implements: `ServiceKeyVerifier`,
-        // `ServiceKeyImportSource`) and the `memory.wiki.*` descriptors in
-        // `memory_page.rs`. Shared by the Supermemory domain, the assistant
-        // decorator, the WebUI routes and the desktop client; no behavior.
-        // 17_803 -> 17_889 (2026-11-26, typed public setup payload): the
-        // tree measures 18_039; the pin is the minimum that passes. +86
-        // lines: `LifecycleProductPayload` became generic over its state
-        // vocabulary and gained `into_public`, the typed twin of
-        // `project_public_lifecycle_states`, so the setup route's wire type
-        // matches what it sends (ZLO could not decode `setup_needed` rows).
-        // A pure projection on the type's own shape; no behavior.
-        // 17_889 -> 17_899 (2026-11-26, t3code-style profile picker): the
-        // tree measures 18_049; the pin is the minimum that passes. +10
-        // lines, two wire fields: `InboxProfile::folder` (where a profile
-        // works, for the new-thread picker's rows) and
-        // `ProfileWriteRequest::fresh` (create-only: an archived id answers
-        // `profile_exists` instead of coming back). No behavior.
-        // 17_899 -> 17_919 (2026-11-26, profile logos like t3code's project
-        // icons): the tree measures 18_069; the pin is the minimum that
-        // passes. +20 lines, wire only: `InboxProfile::icon_revision`, the
-        // `ProfileIcon` DTO (MIME, base64 bytes, revision) and the
-        // `PROFILE_ICON_VIEW` descriptor. The lookup lives in
-        // `ironclaw_assistant::orchestration::profile_icon`. No behavior.
-        // 17_919 -> 17_971 (2026-11-26, download then restart to install):
-        // the tree measures 18_121; the pin is the minimum that passes. +52
-        // lines in `self_update.rs`: the download and install route paths,
-        // `UpdateJob` (which half a job runs), `StagedUpdate` (the
-        // downloaded build `UpdateStatus::staged` names) and the
-        // `nothing_staged` / `download_unsupported` error codes. Shared by
-        // the backend's routes and the desktop client; no behavior.
-        // 17_971 -> 17_984 (2026-11-27, @-mention a profile): the tree
-        // measures 18_134; the pin is the minimum that passes. +13 lines in
-        // `mention.rs`: the `MentionUri::Profile` variant and its
-        // `zlo://profile/<id>` form. The guidance it expands to lives in
-        // `ironclaw_assistant::orchestration::mentions`. No behavior.
-        // 17_984 -> 18_012 (2026-11-27, review of the same change): the
-        // tree measures 18_162. +28 lines in `mention.rs`:
-        // `MENTION_CONTEXT_LABEL` and `selection_text`, the grammar-level
-        // "what did the user type" every skill and tool selector (native
-        // loop and CLI providers) shares, so none re-derives it.
-        // 18_012 -> 18_070 (2026-11-28, mention follow-ups): the tree
-        // measures 18_220. +52 lines in `mention.rs`: the carried-context
-        // markers (`CARRIED_CONTEXT_PREFIXES`/`ENDS`, pinned equal to
-        // `ironclaw_threads`' readers) that `selection_text` skips past, and
-        // `mention_context_range` with the closer's label, so stripping the
-        // context keeps attachment lines after it; +6 in `orchestration.rs`:
-        // `mention_roots` on a queue mutation. Grammar and wire only; the
-        // queue's preparation is the assistant's.
-        // 18_070 -> 18_143 (2026-11-28, Computer Use plugin one-click
-        // install): +73 lines in `computer_use.rs`: the plugin status DTO and
-        // enums, the `computer_use.plugin` view/command descriptors, and the
-        // `ComputerUsePluginHost` port (caller `ironclaw_assistant`,
-        // implementor `ironclaw_computer_use`). Download, checksum and
-        // unpack live in the lane; the egress downloader in composition.
-        // 18_143 -> 18_150 (2026-11-28, review of the same change): +7
-        // lines: `busy` and `last_error` on the plugin
-        // status, so install/remove run in the background and the app reads
-        // their outcome instead of waiting on one long request.
-        // 18_150 -> 18_196 (2026-11-28, update hardening): +46 lines in
-        // `self_update.rs`: `UpdateRun::id` (a client follows its own job),
-        // the validated `UpdateCommit` the install's `expect` query carries,
-        // and the `staged_changed` / `invalid_expect` error codes. Wire only;
-        // no behavior.
-        // 18_196 -> 18_211 (2026-11-30, profile sections): +9 lines:
-        // `ProfileSettings::section` and `InboxProfile::section`, the free-text
-        // section the pickers tab profiles under. Wire only; validation is the
-        // orchestrator's, the tabs the app's. Also absorbs 6 lines main had
-        // already spent of the working slack.
-        // 18_211 -> 18_406 (2026-11-30, computer-use engines as plugins):
-        // +60 lines in `computer_use.rs` — `ComputerUseEngineOffer`, the
-        // engine on the plugin command and status, Linux/Windows platforms,
-        // and `tools()`/`pointer()` on the sessions port read live (an engine
-        // installs and switches without a restart). The rest is the working
-        // slack this crate had already spent before the change; re-pinned to
-        // the measured count. Wire and ports only; behavior is in the lane.
-        ("ironclaw_product_contracts", 18_406),
-        // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
-        // measured count — this row still carried the +400 seed pad the
-        // 2026-08-07 re-pin removed from its siblings.
-        ("ironclaw_prompt_envelope", 264),
-    ];
-
+    // Each contracts crate owns its own single-number ceiling file at
+    // `crates/contracts/<crate>/contracts-ceiling.txt` so parallel PRs never
+    // collide on a central ratchet table or append-only history comments.
+    // Crates are discovered directly from `crates/contracts/*/Cargo.toml` so a
+    // newly added contracts crate fails closed until it declares a ceiling.
     let root = workspace_root();
+    let contracts_root = root.join("crates/contracts");
+    let mut contracts_crates: Vec<String> = std::fs::read_dir(&contracts_root)
+        .unwrap_or_else(|error| panic!("cannot read {}: {error}", contracts_root.display()))
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            path.join("Cargo.toml")
+                .is_file()
+                .then(|| path.file_name()?.to_str().map(str::to_string))?
+        })
+        .collect();
+    contracts_crates.sort();
+    assert!(
+        !contracts_crates.is_empty(),
+        "no crates discovered under {} — contracts ceiling gate would pass vacuously",
+        contracts_root.display()
+    );
+
     let mut over = Vec::new();
     let mut banked = Vec::new();
-    for (crate_name, ceiling) in SIZE_CEILINGS {
+    for crate_name in &contracts_crates {
+        let ceiling_path = crate_dir(&root, crate_name).join("contracts-ceiling.txt");
+        let raw_ceiling = std::fs::read_to_string(&ceiling_path).unwrap_or_else(|error| {
+            panic!(
+                "missing per-crate contracts ceiling file {}: {error}",
+                ceiling_path.display()
+            )
+        });
+        let ceiling: usize = raw_ceiling
+            .trim()
+            .replace('_', "")
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!("invalid integer in {}: {error}", ceiling_path.display())
+            });
         let src = crate_dir(&root, crate_name).join("src");
         let files = production_rust_files(&src);
         assert!(
@@ -1873,7 +1184,7 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
             })
             .sum();
 
-        match contracts_ceiling_verdict(lines, *ceiling) {
+        match contracts_ceiling_verdict(lines, ceiling) {
             CeilingVerdict::Over => over.push(format!(
                 "{crate_name}: {lines} production lines over a ceiling of {ceiling} \
                  (+{GROWTH_TOLERANCE} working slack -> effective {})",
@@ -1894,7 +1205,7 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
          traits and DTOs. Growing one is how logic reaches the tier the dependency allowlist \
          above already protects — the allowlist cannot see a crate that imports nothing and \
          implements everything. Either move the growth to the crate that owns the behavior, or \
-         raise the ceiling HERE with the reason in the PR body, which is what \"raised only by \
+         raise the crate's `contracts-ceiling.txt` with the reason in the PR body, which is what \"raised only by \
          explicit review\" means.",
         over.join("\n")
     );

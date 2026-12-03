@@ -15,6 +15,95 @@ fn cpu_count() -> u32 {
         .unwrap_or(0)
 }
 
+/// Parse a Linux cgroup memory limit file (`memory.max` or `memory.limit_in_bytes`).
+/// Returns `None` for unlimited (`"max"` or cgroup v1 sentinel values near `i64::MAX`).
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_memory_limit(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "max" {
+        return None;
+    }
+    let bytes = trimmed.parse::<u64>().ok()?;
+    // Cgroup v1 reports ~9 EiB (PAGE_COUNTER_MAX) when no limit is configured.
+    if bytes == 0 || bytes >= (1_u64 << 60) {
+        return None;
+    }
+    Some(bytes)
+}
+
+/// Clamp host `/proc/meminfo` readings to a container's cgroup memory limit.
+/// `cgroup_inactive_file` (reclaimable page cache from `memory.stat`) is
+/// subtracted from `cgroup_current` so heavy file I/O (e.g. Cargo builds) does
+/// not make available container memory look artificially low.
+#[cfg(any(target_os = "linux", test))]
+fn apply_cgroup_memory_limit(
+    host_total: u64,
+    host_available: u64,
+    cgroup_limit: Option<u64>,
+    cgroup_current: Option<u64>,
+    cgroup_inactive_file: Option<u64>,
+) -> (u64, u64) {
+    let Some(limit) = cgroup_limit else {
+        return (host_total, host_available);
+    };
+    let effective_total = if host_total == 0 {
+        limit
+    } else {
+        host_total.min(limit)
+    };
+    let cgroup_available = match cgroup_current {
+        Some(used) => {
+            let working_set = used.saturating_sub(cgroup_inactive_file.unwrap_or(0));
+            limit.saturating_sub(working_set)
+        }
+        None => effective_total,
+    };
+    let effective_available = if host_available == 0 {
+        cgroup_available.min(effective_total)
+    } else {
+        host_available.min(cgroup_available).min(effective_total)
+    };
+    (effective_total, effective_available)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_stat_field(stat: &str, key: &str) -> Option<u64> {
+    stat.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        (parts.next()? == key).then(|| parts.next()?.parse::<u64>().ok())?
+    })
+}
+
+/// Reads the container root cgroup (`/sys/fs/cgroup/...`). Covers Docker/OCI
+/// containers; host processes inside a nested systemd slice without a cgroup
+/// namespace still fall back to host `/proc/meminfo`.
+#[cfg(target_os = "linux")]
+fn read_cgroup_memory() -> (Option<u64>, Option<u64>, Option<u64>) {
+    // Cgroup v2 unified hierarchy.
+    if let Ok(raw_max) = std::fs::read_to_string("/sys/fs/cgroup/memory.max") {
+        let limit = parse_cgroup_memory_limit(&raw_max);
+        let current = std::fs::read_to_string("/sys/fs/cgroup/memory.current")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok());
+        let inactive_file = std::fs::read_to_string("/sys/fs/cgroup/memory.stat")
+            .ok()
+            .and_then(|raw| parse_cgroup_stat_field(&raw, "inactive_file"));
+        return (limit, current, inactive_file);
+    }
+    // Cgroup v1 fallback.
+    if let Ok(raw_limit) = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.limit_in_bytes") {
+        let limit = parse_cgroup_memory_limit(&raw_limit);
+        let current = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.usage_in_bytes")
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u64>().ok());
+        let inactive_file = std::fs::read_to_string("/sys/fs/cgroup/memory/memory.stat")
+            .ok()
+            .and_then(|raw| parse_cgroup_stat_field(&raw, "total_inactive_file"));
+        return (limit, current, inactive_file);
+    }
+    (None, None, None)
+}
+
 #[cfg(target_os = "linux")]
 fn read() -> EnvironmentResources {
     let load_1m = std::fs::read_to_string("/proc/loadavg")
@@ -29,11 +118,19 @@ fn read() -> EnvironmentResources {
             .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
             .map_or(0, |kib| kib.saturating_mul(1024))
     };
+    let (cgroup_limit, cgroup_current, cgroup_inactive_file) = read_cgroup_memory();
+    let (memory_total_bytes, memory_available_bytes) = apply_cgroup_memory_limit(
+        field("MemTotal:"),
+        field("MemAvailable:"),
+        cgroup_limit,
+        cgroup_current,
+        cgroup_inactive_file,
+    );
     EnvironmentResources {
         cpu_count: cpu_count(),
         load_1m,
-        memory_total_bytes: field("MemTotal:"),
-        memory_available_bytes: field("MemAvailable:"),
+        memory_total_bytes,
+        memory_available_bytes,
         active_turns: 0,
     }
 }
@@ -124,5 +221,50 @@ mod tests {
         assert!(r.cpu_count > 0);
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         assert!(r.memory_total_bytes > 0);
+    }
+
+    #[test]
+    fn cgroup_memory_limit_clamps_host_headroom() {
+        assert_eq!(super::parse_cgroup_memory_limit("max\n"), None);
+        assert_eq!(
+            super::parse_cgroup_memory_limit("9223372036854771712\n"),
+            None
+        );
+        assert_eq!(
+            super::parse_cgroup_memory_limit("8589934592\n"),
+            Some(8 * 1024 * 1024 * 1024)
+        );
+
+        let host_total = 64 * 1024 * 1024 * 1024;
+        let host_avail = 48 * 1024 * 1024 * 1024;
+        let limit = 8 * 1024 * 1024 * 1024;
+        let used = 6 * 1024 * 1024 * 1024;
+        let (total, avail) =
+            super::apply_cgroup_memory_limit(host_total, host_avail, Some(limit), Some(used), None);
+        assert_eq!(total, limit);
+        assert_eq!(avail, 2 * 1024 * 1024 * 1024);
+
+        // Reclaimable page cache (`inactive_file`) is excluded from working set.
+        let inactive = 3 * 1024 * 1024 * 1024;
+        let stat = "anon 3221225472\ninactive_file 3221225472\nactive_file 0\n";
+        assert_eq!(
+            super::parse_cgroup_stat_field(stat, "inactive_file"),
+            Some(inactive)
+        );
+        let (total_ws, avail_ws) = super::apply_cgroup_memory_limit(
+            host_total,
+            host_avail,
+            Some(limit),
+            Some(used),
+            Some(inactive),
+        );
+        assert_eq!(total_ws, limit);
+        assert_eq!(avail_ws, 5 * 1024 * 1024 * 1024);
+
+        // Unlimited cgroup preserves host readings.
+        assert_eq!(
+            super::apply_cgroup_memory_limit(host_total, host_avail, None, Some(used), None),
+            (host_total, host_avail)
+        );
     }
 }

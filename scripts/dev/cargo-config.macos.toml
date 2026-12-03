@@ -1,0 +1,20 @@
+# Local macOS Cargo config template for IronClaw / ZLO multi-agent development.
+# Copy to ~/.cargo/config.toml (never into the repo's .cargo/config.toml, which CI reads).
+#
+# Prerequisites:
+#   brew install sccache just cargo-nextest
+
+[build]
+# Use sccache from PATH (works across Homebrew arm64/x86_64 and custom installs).
+rustc-wrapper = "sccache"
+# Keep intermediate build dirs outside worktree folders (Cargo 1.91+) so
+# worktrees stay light and separate Cargo workspaces (backend vs Rune) never
+# overwrite each other's `zlo` binary.
+build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
+
+[env]
+# Skip the pnpm/Vite WebUI build on backend checks (WebUI is upstream-compat only).
+SKIP_FRONTEND_BUILD = "1"
+# Optional: set a local codesigning identity so macOS Keychain "Always Allow"
+# survives `cargo run` rebuilds (see scripts/dev/codesign-dev-binary.sh).
+# IRONCLAW_CODESIGN_IDENTITY = "ZLO Local Dev"
