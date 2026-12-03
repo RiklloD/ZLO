@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::session_import::{
-    ImportTrigger, SessionImportCounts, SessionImportSettings,
+    ImportTrigger, ImportedApp, SessionImportCounts, SessionImportSettings,
 };
 use libsql::Value;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS orch_session_imports (
   file_id TEXT NOT NULL DEFAULT '',
   fingerprint TEXT NOT NULL DEFAULT '',
   generation INTEGER NOT NULL DEFAULT 0,
+  app TEXT NOT NULL DEFAULT '',
   messages INTEGER NOT NULL,
   imported_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -85,6 +86,9 @@ pub struct ImportLedgerEntry {
     /// A turn ran in the app since the import: the app's own record of the
     /// thread is authoritative from then on.
     pub adopted: bool,
+    /// The app the session ran in; `None` until an import read it (rows
+    /// from before the column).
+    pub app: Option<ImportedApp>,
 }
 
 /// A new thread for one session.
@@ -98,6 +102,14 @@ pub struct ImportedThread {
     pub path: String,
     pub watermark: ImportWatermark,
     pub messages: u64,
+    pub app: ImportedApp,
+}
+
+/// An imported thread as the inbox shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedThreadSource {
+    pub source: String,
+    pub app: Option<ImportedApp>,
 }
 
 /// What a grown session added since its watermark.
@@ -161,7 +173,7 @@ impl Store {
         let rows = self
             .rows(
                 "SELECT i.native_id, i.thread_id, i.size, i.mtime_ms, i.read_offset, \
-                   i.file_id, i.fingerprint, i.generation, i.messages, \
+                   i.file_id, i.fingerprint, i.generation, i.messages, i.app, \
                    t.thread_id IS NOT NULL, \
                    t.turn_started_at IS NOT NULL OR COALESCE(t.turn_state, 'idle') = 'running' \
                  FROM orch_session_imports i LEFT JOIN orch_threads t ON t.thread_id = i.thread_id \
@@ -183,6 +195,7 @@ impl Store {
                                 generation: c.int()?,
                             },
                             messages: uint(c.int()?),
+                            app: ImportedApp::parse(&c.text()?),
                             thread_live: c.int()? != 0,
                             adopted: c.int()? != 0,
                         },
@@ -236,6 +249,7 @@ impl Store {
             s(&imported.watermark.file_id),
             s(&imported.watermark.fingerprint),
             Value::Integer(imported.watermark.generation),
+            s(imported.app.as_str()),
         ]);
         let mut inbox = owner_params(owner);
         inbox.extend([
@@ -248,8 +262,8 @@ impl Store {
             (
                 "INSERT OR IGNORE INTO orch_session_imports (tenant_id, user_id, source, native_id, \
                    thread_id, path, size, mtime_ms, read_offset, messages, imported_at, updated_at, \
-                   file_id, fingerprint, generation) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)"
+                   file_id, fingerprint, generation, app) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15)"
                     .to_string(),
                 ledger,
             ),
@@ -340,23 +354,52 @@ impl Store {
         self.tx(statements).await
     }
 
-    /// The caller's imported threads and the source each came from.
+    /// Note the app an imported session ran in (rows imported before the
+    /// app was recorded).
+    pub async fn set_import_app(
+        &self,
+        owner: &ProfileOwner,
+        source: &str,
+        native_id: &str,
+        app: ImportedApp,
+    ) -> Result<()> {
+        let mut params = owner_params(owner);
+        params.extend([s(source), s(native_id), s(app.as_str())]);
+        self.exec(
+            "UPDATE orch_session_imports SET app = ?5 \
+             WHERE tenant_id = ?1 AND user_id = ?2 AND source = ?3 AND native_id = ?4",
+            params,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The caller's imported threads: the source and app each came from.
     pub async fn imported_thread_sources(
         &self,
         owner: &ProfileOwner,
-    ) -> Result<HashMap<String, String>> {
+    ) -> Result<HashMap<String, ImportedThreadSource>> {
         let rows = self
             .rows(
-                "SELECT thread_id, source FROM orch_session_imports \
+                "SELECT thread_id, source, app FROM orch_session_imports \
                  WHERE tenant_id = ?1 AND user_id = ?2",
                 owner_params(owner),
                 |r| {
                     let mut c = Cols::new(r);
-                    Ok((c.text()?, c.text()?))
+                    let thread = c.text()?;
+                    let source = c.text()?;
+                    let app = ImportedApp::parse(&c.text()?);
+                    Ok((thread, ImportedThreadSource { source, app }))
                 },
             )
             .await?;
         Ok(rows.into_iter().collect())
+    }
+
+    /// Columns added after the table first shipped.
+    pub(crate) async fn upgrade_session_imports_schema(&self) -> Result<()> {
+        self.add_column_once("orch_session_imports", "app", "TEXT NOT NULL DEFAULT ''")
+            .await
     }
 
     pub async fn session_import_state(&self, owner: &ProfileOwner) -> Result<SessionImportState> {
@@ -450,6 +493,7 @@ mod tests {
                 ..ImportWatermark::default()
             },
             messages: 2,
+            app: ImportedApp::T3Code,
         }
     }
 
@@ -497,9 +541,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(record.created_at, now - 50_000, "original time kept");
+        assert_eq!(entry.app, Some(ImportedApp::T3Code));
         assert_eq!(
             store.imported_thread_sources(&owner).await.unwrap()["thread-s1"],
-            "src"
+            ImportedThreadSource {
+                source: "src".into(),
+                app: Some(ImportedApp::T3Code),
+            }
+        );
+        store
+            .set_import_app(&owner, "src", "s1", ImportedApp::Terminal)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.import_ledger(&owner, "src").await.unwrap()["s1"].app,
+            Some(ImportedApp::Terminal)
         );
         assert!(
             store

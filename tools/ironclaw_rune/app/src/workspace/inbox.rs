@@ -867,6 +867,7 @@ mod tests {
             worktree_branch: None,
             title_pending: false,
             imported: None,
+            imported_app: None,
         }
     }
 

@@ -181,6 +181,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let row = |kind: &str, at: &str, text: &str| {
             json!({"type": kind, "sessionId": session, "cwd": cwd, "timestamp": at,
+                   "entrypoint": "claude-desktop",
                    "message": {"role": kind, "content": text}})
             .to_string()
         };
@@ -246,6 +247,7 @@ mod tests {
                 codex_state: root.join(".ironclaw").join("codex"),
                 claude_imports: ironclaw_cli_providers::claude::imports_dir(&root.join("work")),
                 own_roots: vec![root.join(".ironclaw")],
+                t3_home: root.join(".t3"),
             })),
         );
 
@@ -309,6 +311,11 @@ mod tests {
         assert_eq!(row.state, InboxState::Settled);
         assert_eq!(row.status, None, "no badge, nothing unseen");
         assert_eq!(row.title.as_deref(), Some("Tidy the README"));
+        assert_eq!(
+            row.imported_app,
+            Some(ironclaw_product_contracts::session_import::ImportedApp::Desktop),
+            "the app it ran in rides on the row"
+        );
 
         // A malformed request is a correctable error, not a 5xx.
         let bad = run(&surface, json!({"wipe": true})).await;

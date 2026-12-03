@@ -26,6 +26,57 @@ pub enum ImportTrigger {
     Background,
 }
 
+/// The app an imported session ran in, read from the session file
+/// (Claude Code's `entrypoint`, Codex's `originator`) and its folder. The
+/// source id says which agent it was; this says where it ran, so the inbox
+/// can show the app's logo (T3 Code) or the agent's own (the rest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportedApp {
+    /// T3 Code (`entrypoint: t3-code`, `originator: T3 Code`, or a session
+    /// under `~/.t3/`).
+    T3Code,
+    /// The agent's own CLI in a terminal.
+    Terminal,
+    /// The agent's desktop app (Claude, the Codex app).
+    Desktop,
+    /// An editor extension (VS Code, JetBrains).
+    Editor,
+    /// Another app built on the agent's SDK.
+    Sdk,
+    /// The file names no app (or one this build does not know).
+    #[serde(other)]
+    Unknown,
+}
+
+impl ImportedApp {
+    pub const ALL: [Self; 6] = [
+        Self::T3Code,
+        Self::Terminal,
+        Self::Desktop,
+        Self::Editor,
+        Self::Sdk,
+        Self::Unknown,
+    ];
+
+    /// The stored form (also its wire form).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::T3Code => "t3_code",
+            Self::Terminal => "terminal",
+            Self::Desktop => "desktop",
+            Self::Editor => "editor",
+            Self::Sdk => "sdk",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// The stored form back; `None` for anything else (not read yet).
+    pub fn parse(raw: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == raw)
+    }
+}
+
 pub const BACKGROUND_RESCAN_MIN_MS: i64 = 15 * 60 * 1000;
 
 /// Per-user settings. A source missing from `sources` is on.
@@ -240,5 +291,21 @@ mod tests {
         // Stored settings from before the field still read.
         let old: SessionImportSettings = serde_json::from_str(r#"{"background":false}"#).unwrap();
         assert_eq!(old.projects, None);
+    }
+
+    #[test]
+    fn imported_app_round_trips_and_reads_unknown_apps() {
+        for app in ImportedApp::ALL {
+            assert_eq!(ImportedApp::parse(app.as_str()), Some(app));
+            let wire = serde_json::to_string(&app).unwrap();
+            assert_eq!(wire, format!("\"{}\"", app.as_str()));
+        }
+        assert_eq!(ImportedApp::parse(""), None, "not read yet");
+        let newer: ImportedApp = serde_json::from_str(r#""cursor""#).unwrap();
+        assert_eq!(
+            newer,
+            ImportedApp::Unknown,
+            "an older client still reads it"
+        );
     }
 }

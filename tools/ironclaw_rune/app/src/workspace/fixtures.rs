@@ -41,6 +41,7 @@ pub(crate) fn row(
         worktree_branch: None,
         title_pending: false,
         imported: None,
+        imported_app: None,
     }
 }
 
@@ -307,6 +308,38 @@ pub fn fixture_inbox_details(s: &mut State) {
         .map(|r| super::inbox::RowId::focused(s, &r.thread_id));
     s.workspace.inbox.hover.row = id.clone();
     s.workspace.inbox.hover.open = id;
+}
+
+/// Threads imported from other apps beside the app's own: T3 Code's icon,
+/// Claude's and OpenAI's logos in place of the profile letters, and one
+/// card's details naming where it came from.
+pub fn fixture_inbox_imported(s: &mut State) {
+    use zlo_client::session_import::ImportedApp;
+    fixture_shell(s);
+    let apps = [
+        ("claude_code", Some(ImportedApp::T3Code)),
+        ("codex", Some(ImportedApp::T3Code)),
+        ("claude_code", Some(ImportedApp::Terminal)),
+        ("codex", Some(ImportedApp::Desktop)),
+    ];
+    let mut first = None;
+    let mut apps = apps.into_iter();
+    for row in s.workspace.inbox.list.rows.iter_mut() {
+        if row.parent_thread_id.is_some() {
+            continue;
+        }
+        let Some((source, app)) = apps.next() else {
+            break;
+        };
+        row.imported = Some(source.into());
+        row.imported_app = app;
+        first.get_or_insert_with(|| row.thread_id.clone());
+    }
+    if let Some(id) = first {
+        let id = super::inbox::RowId::focused(s, &id);
+        s.workspace.inbox.hover.row = Some(id.clone());
+        s.workspace.inbox.hover.open = Some(id);
+    }
 }
 
 /// Every inbox shelf unfolded, ⌘ held (jump badges), one snooze menu open

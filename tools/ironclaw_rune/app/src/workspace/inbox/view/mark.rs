@@ -7,6 +7,9 @@
 use rune::{Color, El, SurfaceFit, TextStyle, el, row, text};
 use unicode_normalization::UnicodeNormalization;
 
+use zlo_client::inbox::InboxRow;
+use zlo_client::session_import::ImportedApp;
+
 use crate::design::Palette;
 use crate::state::State;
 
@@ -60,6 +63,50 @@ pub(in crate::workspace) fn profile_mark(
             ),
         None => monogram(&s.palette, name),
     }
+}
+
+/// A row's badge: an imported session shows the app it ran in (T3 Code's
+/// icon, else its agent's logo: Claude, OpenAI for Codex), so it reads
+/// apart from the threads started here, which show their profile's.
+pub(in crate::workspace) fn row_mark(s: &State, computer: &str, row: &InboxRow, name: &str) -> El {
+    match imported_logo(row) {
+        Some(id) => el()
+            .size(MARK_SIZE, MARK_SIZE)
+            .center()
+            .a11y_hidden()
+            .child(crate::design::brands::provider_logo(s, &[id], LOGO_SIZE)),
+        None => profile_mark(s, computer, &row.profile_id, name),
+    }
+}
+
+/// The logo id for an imported row: the app, when it has an icon of its
+/// own, else the source (the agent).
+pub(in crate::workspace) fn imported_logo(row: &InboxRow) -> Option<&str> {
+    let source = row.imported.as_deref()?;
+    Some(match row.imported_app {
+        Some(ImportedApp::T3Code) => "t3code",
+        _ => source,
+    })
+}
+
+/// "Imported from T3 Code", "Imported from Claude Code in a terminal", ...
+pub(in crate::workspace) fn imported_label(row: &InboxRow) -> Option<String> {
+    let source = row.imported.as_deref()?;
+    let agent = match source {
+        "claude_code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    };
+    let from = match row.imported_app {
+        Some(ImportedApp::T3Code) => "T3 Code".to_string(),
+        Some(ImportedApp::Terminal) => format!("{agent} in a terminal"),
+        Some(ImportedApp::Desktop) if source == "claude_code" => "the Claude app".into(),
+        Some(ImportedApp::Desktop) => format!("the {agent} app"),
+        Some(ImportedApp::Editor) => format!("{agent} in an editor"),
+        Some(ImportedApp::Sdk) => format!("an app built on {agent}"),
+        Some(ImportedApp::Unknown) | None => agent.to_string(),
+    };
+    Some(format!("Imported from {from}"))
 }
 
 /// t3code's monogram: the letters in their colour on a 14 % wash of it,
@@ -191,5 +238,36 @@ mod tests {
             .chars()
             .fold(0u32, |h, c| (h * 31 + c as u32) % 18) as usize;
         assert_eq!(color_index("   "), project);
+    }
+
+    #[test]
+    fn imported_rows_name_and_show_their_app() {
+        let mut row = crate::workspace::fixtures::row(
+            "t1",
+            "T",
+            "default",
+            zlo_client::inbox::InboxState::Settled,
+            5,
+        );
+        assert_eq!((imported_logo(&row), imported_label(&row)), (None, None));
+        row.imported = Some("claude_code".into());
+        assert_eq!(imported_logo(&row), Some("claude_code"));
+        assert_eq!(
+            imported_label(&row).as_deref(),
+            Some("Imported from Claude Code")
+        );
+        row.imported_app = Some(ImportedApp::T3Code);
+        assert_eq!(imported_logo(&row), Some("t3code"));
+        assert_eq!(
+            imported_label(&row).as_deref(),
+            Some("Imported from T3 Code")
+        );
+        row.imported = Some("codex".into());
+        row.imported_app = Some(ImportedApp::Desktop);
+        assert_eq!(imported_logo(&row), Some("codex"));
+        assert_eq!(
+            imported_label(&row).as_deref(),
+            Some("Imported from the Codex app")
+        );
     }
 }

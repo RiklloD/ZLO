@@ -157,6 +157,7 @@ async fn harness_without_runtimes() -> Harness {
         codex_state: state,
         claude_imports: crate::claude::imports_dir(&work),
         own_roots: vec![root.join(".ironclaw")],
+        t3_home: root.join(".t3"),
     });
     Harness {
         _dir: dir,

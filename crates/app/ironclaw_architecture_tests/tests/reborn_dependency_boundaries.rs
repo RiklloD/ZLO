@@ -1843,7 +1843,13 @@ fn reborn_contracts_crates_carry_a_checked_size_ceiling() {
         // installs and switches without a restart). The rest is the working
         // slack this crate had already spent before the change; re-pinned to
         // the measured count. Wire and ports only; behavior is in the lane.
-        ("ironclaw_product_contracts", 18_406),
+        // 18_406 -> 18_622 (2026-12-03, imported-session app): +~56 lines —
+        // `session_import::ImportedApp` (where an imported session ran: T3
+        // Code, a terminal, a desktop app, an editor, an SDK app) with its
+        // stored form, and `InboxRow::imported_app`. Wire only; reading the
+        // session files is `ironclaw_cli_providers`'. The rest is working
+        // slack main had already spent; re-pinned to the measured count.
+        ("ironclaw_product_contracts", 18_622),
         // 832 -> 432 (2026-08-12, #7373 refresh merge, main): re-pinned to the
         // measured count — this row still carried the +400 seed pad the
         // 2026-08-07 re-pin removed from its siblings.

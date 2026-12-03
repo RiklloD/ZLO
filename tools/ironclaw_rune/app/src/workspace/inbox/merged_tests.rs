@@ -52,6 +52,7 @@ fn make_row(id: &str, title: &str, state: InboxState, last_activity_at: i64) -> 
         worktree_branch: None,
         title_pending: false,
         imported: None,
+        imported_app: None,
     }
 }
 

@@ -95,6 +95,7 @@ bundled![
     "qwen.svg",
     "sambanova.svg",
     "stepfun.svg",
+    "t3code.png",
     "together.svg",
     "upstage.svg",
     "venice.svg",
@@ -148,6 +149,12 @@ fn logo_for(key: &str) -> Option<Logo> {
         "cursor" => Some(mono("cursor.svg")),
         "grok" => Some(mono("grok.svg")),
         "pi" => Some(mono("pi.svg")),
+        // The app an imported session ran in (its own app icon).
+        "t3code" | "t3_code" => Some(Logo {
+            file: "t3code.png",
+            tint: None,
+            raster: true,
+        }),
         _ => None,
     };
     if exact.is_some() {
@@ -310,6 +317,9 @@ mod tests {
         assert_eq!(logo_for("claude-cli-2").map(|l| l.file), Some("claude.svg"));
         assert_eq!(logo_for("muse-code").map(|l| l.file), Some("muse.svg"));
         assert!(logo_for("antigravity").is_some_and(|l| l.raster));
+        assert!(logo_for("t3code").is_some_and(|l| l.raster && l.file == "t3code.png"));
+        assert_eq!(logo_for("claude_code").map(|l| l.file), Some("claude.svg"));
+        assert_eq!(logo_for("codex").map(|l| l.file), Some("openai.svg"));
         assert!(logo_for("nearai").is_none());
         // "pi" is exact only: it must not catch every id containing "pi".
         assert!(logo_for("api_gateway").is_none());
@@ -327,7 +337,10 @@ mod tests {
         ] {
             assert_eq!(logo_for(model).map(|l| l.file), Some(file), "{model}");
         }
-        assert!(logo_for("solo-model").is_none(), "o-series needs a boundary");
+        assert!(
+            logo_for("solo-model").is_none(),
+            "o-series needs a boundary"
+        );
     }
 
     #[test]

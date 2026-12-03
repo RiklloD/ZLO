@@ -94,6 +94,9 @@ pub struct InboxRow {
     /// (`crate::session_import`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<String>,
+    /// The app an imported session ran in, once the import has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported_app: Option<crate::session_import::ImportedApp>,
     /// The git branch of the thread's own worktree, while its folder exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,

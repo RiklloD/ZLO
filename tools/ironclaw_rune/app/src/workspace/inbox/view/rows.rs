@@ -18,7 +18,7 @@ use crate::workspace::inbox::{
 use crate::workspace::ui::{self, SEMIBOLD, XS, t};
 
 use super::details;
-use super::mark::profile_mark;
+use super::mark::row_mark;
 use crate::workspace::{message_search, thread_drag};
 
 use super::selected_bg;
@@ -117,12 +117,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     if drafted {
         meta = meta.child(draft_mark(p));
     }
-    meta = meta.child(profile_mark(
-        s,
-        &row_id.computer,
-        &row_data.profile_id,
-        &name,
-    ));
+    meta = meta.child(row_mark(s, &row_id.computer, row_data, &name));
     // t3code's pin sits right after the project mark: always there on a
     // pinned card (pressing it unpins), offered on hover otherwise.
     if pinned || hovered {
@@ -492,12 +487,10 @@ pub(super) fn slim(
                 crate::chat::prewarm::hover(s, &warm_id, inside, tx);
             }
         })
-        .child(el().opacity(0.4).child(profile_mark(
-            s,
-            &row_id.computer,
-            &row_data.profile_id,
-            &name,
-        )))
+        .child(
+            el().opacity(0.4)
+                .child(row_mark(s, &row_id.computer, row_data, &name)),
+        )
         .child(
             el().grow(1.0).min_w(0.0).child(
                 ui::side_tw(

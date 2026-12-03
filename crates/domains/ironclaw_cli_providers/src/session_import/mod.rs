@@ -35,6 +35,7 @@
 
 pub(crate) mod files;
 pub(crate) mod lines;
+mod origin;
 mod projects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -55,7 +56,7 @@ use ironclaw_orchestrator::session_imports::{
 };
 use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::session_import::{
-    BACKGROUND_RESCAN_MIN_MS, ImportTrigger, ProjectSelection, SessionImportCounts,
+    BACKGROUND_RESCAN_MIN_MS, ImportTrigger, ImportedApp, ProjectSelection, SessionImportCounts,
     SessionImportRequest, SessionImportSource, SessionImportStatus,
 };
 
@@ -99,6 +100,8 @@ pub struct ImportPaths {
     pub claude_imports: PathBuf,
     /// Sessions that ran under these folders are this app's own.
     pub own_roots: Vec<PathBuf>,
+    /// T3 Code's home (`~/.t3`): sessions that ran under it are T3 Code's.
+    pub t3_home: PathBuf,
 }
 
 impl ImportPaths {
@@ -118,6 +121,7 @@ impl ImportPaths {
                     .filter_map(std::env::var_os)
                     .map(PathBuf::from),
             ),
+            t3_home: home.join(".t3"),
         }
     }
 }
@@ -624,6 +628,13 @@ impl SessionImporter {
             pass.counts.skipped += 1;
             return Ok(Known::Done);
         }
+        if entry.app.is_none() {
+            // Imported before the app was recorded: read it once now.
+            let app = self.origin(pass.source, c).await?;
+            pass.store
+                .set_import_app(&pass.owner, pass.source, &c.native_id, app)
+                .await?;
+        }
         let same_meta = wm.size == c.file.size && wm.mtime_ms == c.file.mtime_ms;
         if entry.adopted {
             // Continued here: the app's own record is the thread's; only
@@ -724,6 +735,7 @@ impl SessionImporter {
         pass: &Pass<'_>,
         c: &Candidate,
         facts: SessionFacts,
+        app: ImportedApp,
     ) -> Result<ImportedThread, ImportError> {
         let mut record = ThreadRecord::new(
             self.thread_id(pass, &c.native_id)?,
@@ -749,6 +761,7 @@ impl SessionImporter {
             path: c.path.display().to_string(),
             watermark: self.watermark(c, &facts),
             messages: facts.messages,
+            app,
         })
     }
 }

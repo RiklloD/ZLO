@@ -125,7 +125,8 @@ impl SessionImporter {
                     messages: scan.messages,
                     ..SessionFacts::default()
                 };
-                let imported = self.record(pass, c, facts)?;
+                let app = self.origin(pass.source, c).await?;
+                let imported = self.record(pass, c, facts, app)?;
                 pass.store
                     .record_imported_thread(&pass.owner, &imported)
                     .await?;

@@ -126,10 +126,10 @@ fn engine_mark(s: &State, r: &InboxRow, size: f32) -> El {
                 Some(e.runtime_id.as_str()),
                 e.model.as_deref(),
             ]
-                .into_iter()
-                .flatten()
-                .filter(|id| !id.is_empty())
-                .collect()
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .collect()
         })
         .unwrap_or_default();
     let glyph = (size * 0.62).round();

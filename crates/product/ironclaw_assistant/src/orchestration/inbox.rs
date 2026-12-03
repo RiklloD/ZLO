@@ -330,7 +330,8 @@ pub(super) async fn list(
                 automation: d.automation,
                 title_pending: ThreadId::new(thread_id.as_str())
                     .is_ok_and(|id| engine.after_turn_busy(&id)),
-                imported: imported.get(&thread_id).cloned(),
+                imported: imported.get(&thread_id).map(|i| i.source.clone()),
+                imported_app: imported.get(&thread_id).and_then(|i| i.app),
                 worktree_branch: worktree_branches.get(&thread_id).cloned(),
                 thread_id,
             }
