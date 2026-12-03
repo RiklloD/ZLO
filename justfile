@@ -7,7 +7,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# First-time local setup: WASM target, git hooks, tool checks, cargo check
+# First-time local setup: WASM target, git hooks, tool checks, backend check
 setup:
     ./scripts/dev-setup.sh
 
@@ -22,6 +22,26 @@ fmt-check:
 # Fast workspace typecheck (all targets, all features)
 check:
     cargo check --workspace --all-targets --all-features
+
+# Fast single-crate typecheck (e.g. `just check-pkg ironclaw_orchestrator`)
+check-pkg PKG *ARGS:
+    SKIP_FRONTEND_BUILD=1 cargo check -p {{PKG}} --all-targets {{ARGS}}
+
+# Fast ZLO backend binary check (skips WebUI frontend build; no Node/pnpm needed)
+check-backend *ARGS:
+    SKIP_FRONTEND_BUILD=1 cargo check --locked -p ironclaw --bin zlo {{ARGS}}
+
+# Fast ZLO Rune desktop app check (pass `client` to check only zlo_client, `full` for clippy + tests)
+check-rune MODE="check":
+    @if [ "{{MODE}}" = "client" ]; then \
+        cd tools/ironclaw_rune && cargo check --locked -p zlo_client --all-targets; \
+    else \
+        sh tools/ironclaw_rune/linux-check.sh {{MODE}}; \
+    fi
+
+# Cross-check the active hot areas on Linux (native on Linux, Docker on macOS)
+check-linux MODE="check":
+    sh tools/ironclaw_rune/linux-check.sh {{MODE}} --with-backend-hotspots
 
 # Zero-warnings Clippy across the entire workspace
 lint:
@@ -81,25 +101,61 @@ webui:
 serve *ARGS:
     RUST_LOG=ironclaw=debug cargo run -p ironclaw -- serve {{ARGS}}
 
-# Reclaim disk space: prune dead git worktrees and clean idle target/ directories in other worktrees
-gc:
+# Reclaim disk space: dry-run by default; pass `--apply` to remove idle target/ dirs in other worktrees
+gc *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
+    APPLY=0
+    for arg in {{ARGS}}; do
+        case "$arg" in
+            --apply) APPLY=1 ;;
+            --dry-run) APPLY=0 ;;
+            *) echo "Usage: just gc [--dry-run | --apply]" >&2; exit 2 ;;
+        esac
+    done
     CUR="$(git rev-parse --show-toplevel)"
-    git worktree prune -v
-    echo "==> Cleaning target/ directories in inactive worktrees (keeping $CUR/target)"
+    if [ "$APPLY" -eq 1 ]; then
+        git worktree prune -v
+        echo "==> Cleaning idle target/ directories in other worktrees (keeping $CUR)"
+    else
+        git worktree prune --dry-run -v
+        echo "==> Dry run (pass 'just gc --apply' to delete idle targets; keeping $CUR)"
+    fi
+    if [ "$APPLY" -eq 1 ] && ! command -v lsof >/dev/null 2>&1; then
+        echo "ERROR: lsof is required for 'just gc --apply' to verify no active Cargo builds hold target locks." >&2
+        exit 1
+    fi
     git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r wt; do
         [ "$wt" = "$CUR" ] && continue
         for t in "$wt/target" "$wt/tools/ironclaw_rune/target" "$wt/tools/ironclaw_silk_decoder/target"; do
-            if [ -d "$t" ]; then
-                echo "  removing $t ($(du -sh "$t" | cut -f1))"
+            [ -d "$t" ] || continue
+            active=0
+            if command -v lsof >/dev/null 2>&1; then
+                shopt -s nullglob
+                for lock in "$t"/.cargo-lock "$t"/*/.cargo-lock "$t"/*/.cargo-build-lock; do
+                    if lsof "$lock" >/dev/null 2>&1; then
+                        active=1
+                        break
+                    fi
+                done
+                shopt -u nullglob
+            fi
+            if [ "$active" -eq 1 ]; then
+                echo "  skip (active cargo build): $t"
+                continue
+            fi
+            size="$(du -sh "$t" | cut -f1)"
+            if [ "$APPLY" -eq 1 ]; then
+                echo "  removing $t ($size)"
                 rm -rf "$t"
+            else
+                echo "  would remove $t ($size)"
             fi
         done
     done
     if command -v sccache >/dev/null 2>&1; then
         echo "==> sccache stats:"
-        sccache --show-stats | head -12
+        sccache --show-stats | sed -n '1,12p'
     fi
     df -h /
 

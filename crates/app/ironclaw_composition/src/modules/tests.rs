@@ -259,6 +259,7 @@ fn production_ships_the_migrated_vertical_modules_in_boot_order() {
     assert_eq!(
         registry.ids(),
         vec![
+            "history_and_plugins",
             "config_sync",
             "computer_use",
             "usage",

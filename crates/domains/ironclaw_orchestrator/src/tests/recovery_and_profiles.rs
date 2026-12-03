@@ -1,0 +1,449 @@
+use super::*;
+
+#[test]
+fn brief_paths_finds_absolute_and_home_paths() {
+    let brief = "Read `/Users/me/Downloads/My Page.html` and ~/notes/a.md, \
+                 then report. See (/tmp/x.txt). Not this: relative/a.md";
+    let paths: Vec<String> = crate::delegation::brief_paths(brief)
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "/Users/me/Downloads/My Page.html",
+            "~/notes/a.md",
+            "/tmp/x.txt"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn restart_cut_turns_continue_once_idle() {
+    let h = harness().await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&a, Some("r1"), now_ms())
+        .await
+        .unwrap();
+    let cut = TurnOutcome {
+        cut_by_restart: true,
+        ..TurnOutcome::ended(TurnEndStatus::Interrupted, None)
+    };
+    finish(&h.engine, &a, cut).await;
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&a), vec![CONTINUE_PROMPT.to_string()]);
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&a).len(), 1, "fires once");
+
+    // Live work a dead engine instance left behind is a cut turn too.
+    let b = tid("b");
+    h.engine.ensure_thread(&b, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .put_live_work(&b, "old-instance", &json!({"run_id": "x"}))
+        .await
+        .unwrap();
+    let fresh = open_engine(&h.db).await;
+    fresh.register_runtime(h.rt.clone());
+    fresh.tick().await;
+    assert_eq!(h.rt.starts_on(&b), vec![CONTINUE_PROMPT.to_string()]);
+
+    // A user message after the cut supersedes the continuation.
+    let c = tid("c");
+    h.engine.ensure_thread(&c, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&c, Some("r2"), now_ms() - 5_000)
+        .await
+        .unwrap();
+    let cut = TurnOutcome {
+        cut_by_restart: true,
+        ..TurnOutcome::ended(TurnEndStatus::Interrupted, None)
+    };
+    h.engine
+        .turn_finished(&c, Some("r2".into()), cut, now_ms() - 1_000)
+        .await;
+    h.engine.on_user_prompt(&c).await.unwrap();
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&c).is_empty());
+
+    // A clean quit is not a crash: reopening continues nothing and the
+    // queue waits until the user presses Continue (releases the hold).
+    let q = tid("q");
+    h.engine.ensure_thread(&q, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&q, Some("r3"), now_ms())
+        .await
+        .unwrap();
+    h.engine
+        .store()
+        .put_live_work(&q, &h.engine.instance_id, &json!({"run_id": "r3"}))
+        .await
+        .unwrap();
+    assert_eq!(h.engine.prepare_for_shutdown().await.unwrap(), 1);
+    let reopened = open_engine(&h.db).await;
+    reopened.register_runtime(h.rt.clone());
+    // A runtime that reclaims the cut run on boot is stopped, not followed.
+    reopened.turn_started(&q, Some("r3".into()), now_ms()).await;
+    assert_eq!(*h.rt.cancelled.lock().unwrap(), vec![q.clone()]);
+    reopened.queue_add(&q, "later", Author::User).await.unwrap();
+    let cut = TurnOutcome {
+        cut_by_restart: true,
+        ..TurnOutcome::ended(TurnEndStatus::Interrupted, None)
+    };
+    finish(&reopened, &q, cut).await;
+    reopened.tick().await;
+    reopened.tick().await;
+    assert!(
+        h.rt.starts_on(&q).is_empty(),
+        "quit work never auto-continues"
+    );
+    reopened.queue_hold(&q, false).await.unwrap();
+    reopened.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&q),
+        vec![CONTINUE_PROMPT.to_string()],
+        "Continue resumes the cut turn before the queue drains"
+    );
+}
+
+#[tokio::test]
+async fn usage_limit_parks_task_and_resumes_after_reset() {
+    let h = harness().await;
+    h.engine
+        .store()
+        .set_settings(&json!({"usage_limit_grace_ms": 0}))
+        .await
+        .unwrap();
+    let task = h
+        .engine
+        .delegate(
+            &ctx("p"),
+            serde_json::from_value(json!({"task": "long job"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let child = tid(task["childThreadId"].as_str().unwrap());
+    let reset = now_ms() + 300;
+    let limited = TurnOutcome {
+        usage_limit_resets_at: Some(reset),
+        usage: Some(TurnUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            ..Default::default()
+        }),
+        ..TurnOutcome::ended(TurnEndStatus::Failed, Some("usage limit".into()))
+    };
+    finish(&h.engine, &child, limited).await;
+    let id = task["taskId"].as_str().unwrap();
+    assert_eq!(task_status(&h.engine, id).await, TaskStatus::Waiting);
+    let status = json!({"action": "status", "task_id": id});
+    let parked = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = parked["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("usage limit") && next.contains("resumes by itself"),
+        "a parked task says it resumes on its own: {parked}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": false}))
+        .await
+        .unwrap();
+    let stuck = h.engine.call_tool("t3_task", &ctx("p"), &status).await;
+    let next = stuck["next"].as_str().unwrap_or_default();
+    assert!(
+        next.contains("will not resume by itself") && !next.contains("wakes this thread"),
+        "with resume off nothing will wake the parent: {stuck}"
+    );
+    h.engine
+        .store()
+        .set_settings(&json!({"resume_on_usage_limit": true}))
+        .await
+        .unwrap();
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&child).len(),
+        1,
+        "no resume before the reset"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&child).last().map(String::as_str),
+        Some(CONTINUE_PROMPT)
+    );
+    assert_eq!(task_status(&h.engine, id).await, TaskStatus::Running);
+    let t = h
+        .engine
+        .store()
+        .task(&TaskId::new(id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.usage.unwrap().input_tokens, 10);
+}
+
+#[tokio::test]
+async fn fork_hands_off_context_and_merge_back_sends_the_delta() {
+    let h = harness().await;
+    let src = tid("src");
+    h.engine.ensure_thread(&src, &scope(), None).await.unwrap();
+    h.rt.history.lock().unwrap().insert(
+        src.clone(),
+        vec![
+            msg(HistoryRole::User, "plan it"),
+            msg(HistoryRole::Assistant, "the plan"),
+        ],
+    );
+    let source = h.engine.store().thread(&src).await.unwrap().unwrap();
+    let fork = h
+        .engine
+        .fork(&ctx("src"), &source, None, None, None, Author::User)
+        .await
+        .unwrap();
+    assert_eq!(fork["strategy"], "portable_context");
+    let fork_id = tid(fork["forkThreadId"].as_str().unwrap());
+    // Nothing runs in the fork until the person sends a message there.
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&fork_id).is_empty());
+    let context = h
+        .engine
+        .take_next_message_context(&fork_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(context.contains("the plan"));
+    assert!(
+        h.engine
+            .take_next_message_context(&fork_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    h.rt.history.lock().unwrap().insert(
+        fork_id.clone(),
+        vec![
+            msg(HistoryRole::User, &format!("{context}\n\n---\n\ntry B")),
+            msg(HistoryRole::Assistant, "B works"),
+        ],
+    );
+    let fork_row = h.engine.store().thread(&fork_id).await.unwrap().unwrap();
+    let merge = h
+        .engine
+        .merge_back(&ctx("src"), &fork_row, None, None, None, Author::User)
+        .await
+        .unwrap();
+    assert_eq!(merge["targetThreadId"], "src");
+    h.engine.tick().await;
+    let merged = h.rt.starts_on(&src);
+    assert_eq!(merged.len(), 1);
+    assert!(merged[0].contains("try B") && merged[0].contains("B works"));
+    assert!(!merged[0].contains("the plan"));
+}
+
+#[tokio::test]
+async fn legacy_threads_import_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("l.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let conn = db.connect().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE root_filesystem_entries (path TEXT PRIMARY KEY, contents BLOB, is_dir INTEGER DEFAULT 0, kind TEXT);
+         INSERT INTO root_filesystem_entries VALUES ('/x/thread.json', CAST('{\"scope\":{\"tenant_id\":\"t1\",\"agent_id\":\"ag\",\"owner_user_id\":\"u1\"},\"thread_id\":\"old-1\",\"title\":\"Hello\",\"created_at\":\"2026-10-22T21:44:54.063018Z\",\"updated_at\":\"2026-10-22T21:44:54.063018Z\"}' AS BLOB), 0, 'session_thread');",
+    )
+    .await
+    .unwrap();
+    let rt = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
+    let store = Store::new(rt);
+    let id = RuntimeId::new("ironclaw").unwrap();
+    assert_eq!(store.migrate(&id).await.unwrap(), 1);
+    // A legacy row written after the import is not picked up: the second run is a no-op.
+    conn.execute_batch(
+        "INSERT INTO root_filesystem_entries VALUES ('/y/thread.json', CAST('{\"scope\":{\"tenant_id\":\"t1\",\"owner_user_id\":\"u1\"},\"thread_id\":\"old-2\",\"created_at\":\"2026-10-22T21:44:54Z\",\"updated_at\":\"2026-10-22T21:44:54Z\"}' AS BLOB), 0, 'session_thread');",
+    )
+    .await
+    .unwrap();
+    assert_eq!(store.migrate(&id).await.unwrap(), 0);
+    assert!(store.thread(&tid("old-2")).await.unwrap().is_none());
+    assert_eq!(
+        store
+            .meta("legacy_threads_imported_v1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("1")
+    );
+    let t = store.thread(&tid("old-1")).await.unwrap().unwrap();
+    assert_eq!(t.title.as_deref(), Some("Hello"));
+    assert_eq!(t.scope.user_id.as_str(), "u1");
+    assert!(t.created_at > 1_700_000_000_000);
+    assert!(t.profile_id.is_none());
+    assert_eq!(t.runtime_id.as_str(), "ironclaw");
+    // The import created the owner's default profile; the thread resolves to it.
+    let profile = store.thread_profile(&tid("old-1")).await.unwrap().unwrap();
+    assert!(profile.is_default());
+    // The transcript source is untouched.
+    let mut rows = conn
+        .query("SELECT COUNT(*) FROM root_filesystem_entries", ())
+        .await
+        .unwrap();
+    let count: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+    assert_eq!(count, 2);
+}
+
+#[tokio::test]
+async fn a_profile_keeps_its_section_and_rejects_a_blank_one() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let id = parse_profile_slug("thesis").unwrap();
+    let settings = |section: Option<&str>| ProfileSettings {
+        display_name: "Thesis".into(),
+        section: section.map(str::to_string),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&owner, &id, &settings(Some("School")))
+        .await
+        .unwrap();
+    let saved = store.profile(&owner, &id, false).await.unwrap().unwrap();
+    assert_eq!(saved.settings.section.as_deref(), Some("School"));
+    for bad in ["", "  ", " Work", &"x".repeat(41)] {
+        let err = store
+            .update_profile(&owner, &id, &settings(Some(bad)))
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), "invalid_request", "{bad:?}");
+    }
+    store
+        .update_profile(&owner, &id, &settings(None))
+        .await
+        .unwrap();
+    let cleared = store.profile(&owner, &id, false).await.unwrap().unwrap();
+    assert_eq!(cleared.settings.section, None);
+}
+
+#[tokio::test]
+async fn a_fresh_profile_never_takes_an_archived_id() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let settings = ProfileSettings {
+        display_name: "Spare".into(),
+        ..ProfileSettings::default()
+    };
+    // An archived id: a fresh create is refused (it would hand the old
+    // profile's threads new settings); a plain create brings it back.
+    let spare = parse_profile_slug("spare").unwrap();
+    store
+        .create_profile(&owner, &spare, &settings)
+        .await
+        .unwrap();
+    store.archive_profile(&owner, &spare).await.unwrap();
+    let fresh = store.create_new_profile(&owner, &spare, &settings).await;
+    assert_eq!(fresh.unwrap_err().code(), "profile_exists");
+    let new_id = parse_profile_slug("brand-new").unwrap();
+    store
+        .create_new_profile(&owner, &new_id, &settings)
+        .await
+        .unwrap();
+    store
+        .create_profile(&owner, &spare, &settings)
+        .await
+        .expect("a plain create revives the archived profile");
+}
+
+#[tokio::test]
+async fn profiles_own_threads_for_life_and_steer_delegation() {
+    use crate::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::ProfileSettings;
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let work = parse_profile_slug("work").unwrap();
+    let settings = ProfileSettings {
+        display_name: "Work".into(),
+        soul: "be terse".into(),
+        ..ProfileSettings::default()
+    };
+    store
+        .create_profile(&owner, &work, &settings)
+        .await
+        .unwrap();
+    let dup = store.create_profile(&owner, &work, &settings).await;
+    assert_eq!(dup.unwrap_err().code(), "profile_exists");
+
+    // A thread keeps its first profile; one without a profile runs as default.
+    let (a, b) = (tid("a"), tid("b"));
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine.ensure_thread(&b, &scope(), None).await.unwrap();
+    assert!(store.set_thread_profile(&a, &work).await.unwrap());
+    let default = parse_profile_slug("default").unwrap();
+    assert!(!store.set_thread_profile(&a, &default).await.unwrap());
+    let soul = store
+        .thread_profile(&a)
+        .await
+        .unwrap()
+        .unwrap()
+        .settings
+        .soul;
+    assert_eq!(soul, "be terse");
+
+    // Last use orders the picker.
+    h.engine.on_user_prompt(&a).await.unwrap();
+    let list = store.profiles(&owner).await.unwrap();
+    assert_eq!(list[0].profile_id, work);
+    assert_eq!(list.len(), 2);
+    let b_profile = store.thread_profile(&b).await.unwrap().unwrap();
+    assert!(
+        b_profile.is_default(),
+        "a thread without a profile runs as default"
+    );
+
+    // Children inherit the parent's profile unless the target names another.
+    let p = tid("p");
+    h.engine.ensure_thread(&p, &scope(), None).await.unwrap();
+    store.set_thread_profile(&p, &work).await.unwrap();
+    let inherit = h
+        .engine
+        .delegate(
+            &ctx("p"),
+            serde_json::from_value(json!({"task": "x"})).unwrap(),
+        )
+        .await
+        .unwrap();
+    let child = tid(inherit["childThreadId"].as_str().unwrap());
+    let child_profile = store.thread(&child).await.unwrap().unwrap().profile_id;
+    assert_eq!(child_profile, Some(work.clone()));
+    let unknown = h
+        .engine
+        .delegate(
+            &ctx("p"),
+            serde_json::from_value(json!({"task": "y", "target": {"profile": "nope"}})).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code(), "profile_unavailable");
+
+    // Archiving hides the profile; its threads still resolve it.
+    store.archive_profile(&owner, &work).await.unwrap();
+    assert_eq!(store.profiles(&owner).await.unwrap().len(), 1);
+    assert!(store.thread_profile(&a).await.unwrap().is_some());
+    let protected = store.archive_profile(&owner, &default).await.unwrap_err();
+    assert_eq!(protected.code(), "profile_protected");
+}

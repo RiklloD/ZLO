@@ -25,7 +25,33 @@ INBOX_PATH="/api/webchat/v2/inbox"
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
-ZLO_BIN="$REPO_ROOT/target/debug/zlo"
+
+resolve_cargo_target_dir() {
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    case "$CARGO_TARGET_DIR" in
+      /*) printf '%s\n' "$CARGO_TARGET_DIR" ;;
+      *) printf '%s/%s\n' "$REPO_ROOT" "$CARGO_TARGET_DIR" ;;
+    esac
+    return 0
+  fi
+  if command -v cargo >/dev/null 2>&1; then
+    meta_dir=$(
+      cd "$REPO_ROOT" && cargo metadata --no-deps --format-version 1 2>/dev/null | \
+        if command -v jq >/dev/null 2>&1; then
+          jq -r '.target_directory // empty'
+        elif command -v python3 >/dev/null 2>&1; then
+          python3 -c 'import json, sys; print(json.load(sys.stdin).get("target_directory", ""))'
+        fi
+    )
+    if [ -n "${meta_dir:-}" ]; then
+      printf '%s\n' "$meta_dir"
+      return 0
+    fi
+  fi
+  printf '%s/target\n' "$REPO_ROOT"
+}
+
+ZLO_BIN="$(resolve_cargo_target_dir)/debug/zlo"
 
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"

@@ -49,17 +49,26 @@ fi
 
 # 5. Check recommended local-first developer tools
 echo "[5/6] Checking recommended local tools (sccache, cargo-nextest, just, cargo-deny, cargo-shear)..."
+OS="$(uname -s)"
 for tool in sccache cargo-nextest just cargo-deny cargo-shear; do
     if command -v "$tool" &>/dev/null; then
         echo "  ok: $tool"
-    else
+    elif [ "$OS" = "Darwin" ]; then
         echo "  missing (recommended): $tool  (macOS: brew install $tool)"
+    else
+        echo "  missing (recommended): $tool  (Linux: run ./scripts/dev/bootstrap-linux.sh or cargo install $tool --locked)"
     fi
 done
+if [ "$OS" = "Linux" ]; then
+    echo "  tip: for Linux native deps, mold linker, and ~/.cargo/config.toml template, run:"
+    echo "       ./scripts/dev/bootstrap-linux.sh --install-cargo-config"
+elif [ "$OS" = "Darwin" ]; then
+    echo "  tip: macOS ~/.cargo/config.toml template available at scripts/dev/cargo-config.macos.toml"
+fi
 
-# 6. Verify workspace check
-echo "[6/6] Running cargo check..."
-cargo check
+# 6. Verify backend check (skips WebUI frontend build so Node 22/pnpm is optional)
+echo "[6/6] Running backend cargo check (SKIP_FRONTEND_BUILD=1)..."
+SKIP_FRONTEND_BUILD=1 cargo check -p ironclaw --bin zlo
 
 echo ""
 echo "=== Setup complete ==="

@@ -340,41 +340,9 @@ pub(crate) fn build_product_surface_with_channel_connection(
         ),
         None => Arc::new(api) as _,
     };
-    // History search over CLI threads too: indexes their runtime
-    // transcripts after each turn and on first search.
-    let surface = ironclaw_assistant::orchestration::wrap_history_search(
-        surface,
-        runtime.orchestrator.clone(),
-        runtime.product_thread_service(),
-    );
-    // ... and offer the history tool to CLI runs on the bridge's MCP route.
-    if let (Some(bridge), Some(engine)) =
-        (runtime.cli_bridge.as_ref(), runtime.orchestrator.as_ref())
-    {
-        ironclaw_assistant::orchestration::register_history_bridge_tool(
-            bridge,
-            engine,
-            runtime.product_thread_service(),
-        );
-    }
-    // ... and the installed plugins, found, loaded and run on demand.
-    if let (Some(bridge), Some(engine)) =
-        (runtime.cli_bridge.as_ref(), runtime.orchestrator.as_ref())
-    {
-        ironclaw_assistant::orchestration::register_plugin_bridge_tools(
-            bridge,
-            engine,
-            Arc::new(crate::plugin_host::RuntimePluginHost::new(
-                Arc::clone(&runtime.host_runtime),
-                Arc::clone(&runtime.shared_extension_registry),
-                ironclaw_extension_host::capability_surface::ExtensionCapabilitySurfaceSource::new(
-                    Some(Arc::clone(&runtime.extension_management)),
-                ),
-            )),
-        );
-    }
-    // Vertical runtime modules decorate last, in registry order: config
-    // sync, computer use, usage, extensions UI, hooks, skills, memory.
+    // Vertical runtime modules decorate last, in registry boot order:
+    // history & plugins, config sync, computer use, usage, extensions UI,
+    // hooks, skills, memory.
     runtime.modules.apply_surface_decorators(
         &crate::modules::SurfaceDecorationContext {
             thread_scope: &runtime.thread_scope,

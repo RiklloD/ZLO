@@ -45,7 +45,9 @@ fn install_dirs(home: &Path, name: &str) -> Vec<PathBuf> {
     }
     dirs.extend([
         PathBuf::from("/opt/homebrew/bin"),
+        PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/snap/bin"),
     ]);
     dirs.extend(newest_children(&home.join(".nvm/versions/node")).map(|v| v.join("bin")));
     dirs.extend([
@@ -54,6 +56,8 @@ fn install_dirs(home: &Path, name: &str) -> Vec<PathBuf> {
         home.join(".npm-global/bin"),
         home.join(".npm/bin"),
         home.join("Library/pnpm"),
+        home.join(".local/share/pnpm"),
+        home.join(".cargo/bin"),
     ]);
     dirs
 }
@@ -187,6 +191,22 @@ mod tests {
         assert_eq!(
             search(h, "claude", None, &[]),
             Some(h.join(".local/bin/claude"))
+        );
+    }
+
+    #[test]
+    fn finds_linux_pnpm_and_cargo_install_locations() {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        tool(&h.join(".local/share/pnpm/codex"));
+        tool(&h.join(".cargo/bin/claude"));
+        assert_eq!(
+            search(h, "codex", None, &[]),
+            Some(h.join(".local/share/pnpm/codex"))
+        );
+        assert_eq!(
+            search(h, "claude", None, &[]),
+            Some(h.join(".cargo/bin/claude"))
         );
     }
 }
