@@ -516,6 +516,9 @@ struct LiveTurn {
     /// A call came while the reply text was inside code and the segment
     /// stayed open: the next text carries on with no blank line.
     code_open: bool,
+    /// Where in the open segment's text the next approval reason starts:
+    /// past the text an earlier call kept open, which explained that call.
+    said_from: usize,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -537,6 +540,7 @@ impl LiveTurn {
             questions: Vec::new(),
             stopping: false,
             code_open: false,
+            said_from: 0,
         }
     }
 
@@ -544,7 +548,8 @@ impl LiveTurn {
     /// previous one. Thinking already shows as its own row, so it is never
     /// borrowed (the thread drew the same paragraph twice).
     fn said_reason(&self) -> Option<String> {
-        crate::approval_reason::from_said(&self.text.body)
+        // `said_from` is a length the body had, so always a char boundary.
+        crate::approval_reason::from_said(self.text.body.get(self.said_from..).unwrap_or_default())
     }
 
     /// Everything not broadcast yet, thinking before text.
@@ -559,6 +564,8 @@ impl LiveTurn {
     fn cut_segment(&mut self, keep_open_code: bool) -> Unsent {
         let unsent = self.flush();
         self.code_open = keep_open_code && crate::open_code::ends_inside_code(&self.text.body);
+        // The text so far explained this call; the next one starts after it.
+        self.said_from = self.text.body.len();
         if !self.code_open && (!self.text.body.is_empty() || !self.thinking.body.is_empty()) {
             self.past.push(SegmentView {
                 segment: self.segment,
@@ -567,6 +574,7 @@ impl LiveTurn {
             });
             self.thinking = LiveBuffer::default();
             self.text = LiveBuffer::default();
+            self.said_from = 0;
             self.segment += 1;
         }
         unsent
@@ -821,6 +829,21 @@ impl CliBridge {
             thread: thread.clone(),
             run_id: run_id.to_string(),
         });
+    }
+
+    /// A new prompt starts (an ACP steer or resume): what was written so
+    /// far closes as its own segment, even inside open code.
+    pub fn end_segment(&self, thread: &ThreadId, run_id: &str) {
+        let unsent = {
+            let Ok(mut live) = self.live.lock() else {
+                return;
+            };
+            let Some(turn) = live.get_mut(thread).filter(|t| t.run_id == run_id) else {
+                return;
+            };
+            turn.cut_segment(false)
+        };
+        self.emit_text(thread, run_id, unsent);
     }
 
     /// Append streamed reply text. `new_block` separates text blocks with a
@@ -1725,6 +1748,42 @@ mod tests {
             ]
         );
         assert_eq!(snap.tools.len(), 4);
+    }
+
+    /// Review: an approval right after an ACP call that kept open code in
+    /// its segment borrows none of that text (it explained the earlier
+    /// call), and a steer closes the segment even inside open code, so the
+    /// new prompt's reply never lands in the old code.
+    #[test]
+    fn open_code_never_explains_a_later_call_or_swallows_a_steer() {
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        let thread = tid();
+        bridge.turn_started(&thread, "r1");
+        bridge.text_delta(&thread, "r1", "Reading `a", true);
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("a.txt"), "c1");
+        assert!(
+            bridge.claim_call(&thread, "r1").said.is_none(),
+            "the kept-open text explained c1, not this call"
+        );
+        bridge.text_delta(&thread, "r1", "Now `b", true);
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("b.txt"), "c2");
+        bridge.text_delta(&thread, "r1", "` then c.", false);
+        assert_eq!(
+            bridge.claim_call(&thread, "r1").said.as_deref(),
+            Some("` then c."),
+            "only the text since the last call"
+        );
+        bridge.text_delta(&thread, "r1", "```sh\nls", true);
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("c.txt"), "c3");
+        bridge.end_segment(&thread, "r1");
+        bridge.text_delta(&thread, "r1", "Steered answer.", true);
+        let snap = bridge.snapshot(&thread).unwrap();
+        let last = snap.segments.last().unwrap();
+        assert_eq!(last.text, "Steered answer.");
+        assert!(
+            snap.segments.iter().any(|s| s.text.ends_with("```sh\nls")),
+            "the open code stays in its own segment"
+        );
     }
 
     /// The CLI's own subagent tools are denied outright, before any gate or

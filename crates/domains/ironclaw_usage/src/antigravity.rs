@@ -53,12 +53,6 @@ pub struct AntigravityLogin {
     /// The tool that looks agy's keyring entry up without reading it
     /// (`/usr/bin/security` on macOS); `None` checks no keyring.
     pub(crate) keyring_tool: Option<PathBuf>,
-    /// The `agy` CLI, asked for the quota (`agy usage --json`, agy 1.5.22
-    /// and later) once the saved access token has expired: agy renews the
-    /// token itself (t3code #47750).
-    pub(crate) agy: Option<PathBuf>,
-    /// Where each such read makes its own private HOME, removed after it.
-    pub(crate) usage_home: PathBuf,
 }
 
 /// What a profile's sign-in buys a quota read with.
@@ -69,8 +63,6 @@ pub(crate) enum Credential {
     Access {
         token: SecretString,
         expires_ms: i64,
-        /// The sign-in file, copied for `agy usage` once the token expires.
-        path: PathBuf,
     },
 }
 
@@ -95,8 +87,6 @@ impl AntigravityLogin {
             access: Mutex::new(None),
             keyring_tool: Some(PathBuf::from("/usr/bin/security"))
                 .filter(|tool| cfg!(target_os = "macos") && tool.is_file()),
-            agy: crate::probe::find_binary(home, "agy"),
-            usage_home: home.join(".ironclaw/antigravity/usage-home"),
         }
     }
 
@@ -154,23 +144,15 @@ impl AntigravityLogin {
                     Err(fetched) => return fetched,
                 }
             }
-            Credential::Access {
-                token, expires_ms, ..
-            } if expires_ms > now_ms + 60_000 => (token, None),
-            Credential::Access { path, .. } => {
-                return match self.cli_usage(&path).await {
-                    CliUsage::Windows(windows) => Fetched::Windows(Reading::from(windows)),
-                    CliUsage::TooOld => Fetched::Unauthorized(format!(
-                        "Antigravity's saved sign-in has expired. Update Antigravity to \
-                         {CLI_USAGE_MIN_VERSION} or newer to see limits without a turn, \
-                         or start an Antigravity turn to renew it, then refresh."
-                    )),
-                    CliUsage::Unavailable => Fetched::Unauthorized(
-                        "Antigravity's saved sign-in has expired. Start an Antigravity turn \
-                         to renew it, then refresh."
-                            .to_string(),
-                    ),
-                };
+            Credential::Access { token, expires_ms } if expires_ms > now_ms + 60_000 => {
+                (token, None)
+            }
+            Credential::Access { .. } => {
+                return Fetched::Unauthorized(
+                    "Antigravity's saved sign-in has expired. Start an Antigravity turn \
+                     to renew it, then refresh."
+                        .to_string(),
+                );
             }
         };
         let body = match &project_id {
@@ -254,7 +236,6 @@ pub(crate) async fn cli_access(path: &Path) -> Option<Credential> {
     Some(Credential::Access {
         token: SecretString::from(token.to_string()),
         expires_ms,
-        path: path.to_path_buf(),
     })
 }
 
@@ -398,227 +379,6 @@ fn quota_window(
             .map(|at| at.timestamp_millis()),
         window_minutes: minutes,
     })
-}
-
-/// The first `agy` release with `usage`.
-const CLI_USAGE_MIN_VERSION: &str = "1.5.22";
-const CLI_USAGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-const CLI_USAGE_MAX_BYTES: usize = 256 * 1024;
-const CLI_USAGE_MAX_STDERR: u64 = 16 * 1024;
-
-/// What `agy usage --json` gave.
-#[derive(Debug)]
-pub(crate) enum CliUsage {
-    Windows(Vec<UsageWindow>),
-    /// This `agy` has no `usage` command.
-    TooOld,
-    Unavailable,
-}
-
-impl AntigravityLogin {
-    /// Ask `agy usage --json` with a copy of the profile's sign-in file, as
-    /// t3code does: agy renews the expired token itself and never touches
-    /// the keyring entry every profile shares. Each read gets a fresh
-    /// private HOME (0700) under `usage_home`, the copy is created 0600,
-    /// and the folder is removed when the read ends, whatever the outcome.
-    ///
-    /// Like the Claude and Codex probes ([`crate::probe`]), the CLI makes
-    /// its own requests to its own provider with its own login; nothing
-    /// here goes out on the CLI's behalf.
-    pub(crate) async fn cli_usage(&self, sign_in: &Path) -> CliUsage {
-        let Some(agy) = &self.agy else {
-            return CliUsage::Unavailable;
-        };
-        let home = match private_home(&self.usage_home, sign_in).await {
-            Ok(home) => home,
-            Err(error) => {
-                tracing::debug!(%error, "antigravity usage: sign-in not copied");
-                return CliUsage::Unavailable;
-            }
-        };
-        let answer = run_cli_usage(agy, home.path()).await;
-        if let Err(error) = home.close() {
-            tracing::debug!(%error, "antigravity usage: private home not removed");
-        }
-        answer
-    }
-}
-
-/// A fresh 0700 folder under `parent` holding the sign-in at
-/// `.gemini/antigravity-cli/antigravity-oauth-token`, created 0600.
-async fn private_home(parent: &Path, sign_in: &Path) -> std::io::Result<tempfile::TempDir> {
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    let bytes = tokio::fs::read(sign_in).await?;
-    let parent = parent.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&parent)?;
-        // A folder made earlier by someone else is tightened, not trusted.
-        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700))?;
-        let home = tempfile::Builder::new()
-            .prefix("read-")
-            .tempdir_in(&parent)?;
-        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700))?;
-        let dir = home.path().join(".gemini/antigravity-cli");
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&dir)?;
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(dir.join("antigravity-oauth-token"))?;
-        std::io::Write::write_all(&mut file, &bytes)?;
-        Ok(home)
-    })
-    .await
-    .map_err(std::io::Error::other)?
-}
-
-/// Run `agy usage --json` in `home`: both pipes read with hard caps, the
-/// whole process group killed when the read ends, on time or not.
-async fn run_cli_usage(agy: &Path, home: &Path) -> CliUsage {
-    use tokio::io::AsyncReadExt;
-    let mut command = tokio::process::Command::new(agy);
-    command
-        .args(["usage", "--json"])
-        .current_dir(home)
-        .env_clear()
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    for key in [
-        "PATH",
-        "USER",
-        "LOGNAME",
-        "LANG",
-        "LC_ALL",
-        "SSL_CERT_FILE",
-        "SSL_CERT_DIR",
-        "HTTPS_PROXY",
-        "NO_PROXY",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
-    command
-        .env("HOME", home)
-        // Keeps the CLI on the copied file instead of the keyring.
-        .env(
-            "SSH_CONNECTION",
-            std::env::var_os("SSH_CONNECTION")
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".into()),
-        )
-        .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            tracing::debug!(%error, "antigravity usage: agy did not start");
-            return CliUsage::Unavailable;
-        }
-    };
-    let group = child
-        .id()
-        .and_then(|id| i32::try_from(id).ok())
-        .map(nix::unistd::Pid::from_raw);
-    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
-        return CliUsage::Unavailable;
-    };
-    // One byte over the cap tells a full answer from a cut one.
-    let read = async {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        let mut stdout = stdout.take(CLI_USAGE_MAX_BYTES as u64 + 1);
-        let mut stderr = stderr.take(CLI_USAGE_MAX_STDERR);
-        let (o, e, status) = tokio::join!(
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-            child.wait(),
-        );
-        (o.and(e).and(status), out, err)
-    };
-    let outcome = tokio::time::timeout(CLI_USAGE_TIMEOUT, read).await;
-    // Whatever happened, nothing it started outlives the read.
-    if let Some(group) = group
-        && let Err(error) = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL)
-        && error != nix::errno::Errno::ESRCH
-    {
-        tracing::debug!(%error, "antigravity usage: process group not stopped");
-    }
-    let (status, stdout, stderr) = match outcome {
-        Ok((Ok(status), out, err)) => (status, out, err),
-        Ok((Err(error), _, _)) => {
-            tracing::debug!(%error, "antigravity usage: agy output unreadable");
-            return CliUsage::Unavailable;
-        }
-        Err(_elapsed) => {
-            tracing::debug!("antigravity usage: agy usage timed out");
-            return CliUsage::Unavailable;
-        }
-    };
-    if !status.success() {
-        if String::from_utf8_lossy(&stderr).contains("unexpected argument \"usage\"") {
-            return CliUsage::TooOld;
-        }
-        tracing::debug!(status = ?status.code(), "antigravity usage: agy usage failed");
-        return CliUsage::Unavailable;
-    }
-    if stdout.len() > CLI_USAGE_MAX_BYTES {
-        tracing::debug!("antigravity usage: agy usage answer too large");
-        return CliUsage::Unavailable;
-    }
-    let windows = serde_json::from_slice::<Value>(&stdout)
-        .map(|v| cli_usage_windows(&v))
-        .unwrap_or_default(); // silent-ok: an unreadable answer reads as unavailable
-    if windows.is_empty() {
-        CliUsage::Unavailable
-    } else {
-        CliUsage::Windows(windows)
-    }
-}
-
-/// `agy usage --json`'s groups and buckets (snake_case), read like the
-/// quota summary's: `{status: "SUCCESS", command: {data: {groups}}}`.
-pub(crate) fn cli_usage_windows(output: &Value) -> Vec<UsageWindow> {
-    if output.get("status").and_then(Value::as_str) != Some("SUCCESS") {
-        return Vec::new();
-    }
-    let groups: Vec<Value> = output["command"]["data"]["groups"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|group| {
-            let buckets: Vec<Value> = group["buckets"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|b| {
-                    // An untouched bucket resets at the Unix epoch: its
-                    // window has not started.
-                    let reset = b["reset_time"].as_str().filter(|raw| {
-                        chrono::DateTime::parse_from_rfc3339(raw)
-                            .is_ok_and(|at| at.timestamp_millis() > 0)
-                    });
-                    json!({
-                        "bucketId": b["id"],
-                        "displayName": b["name"],
-                        "window": b["window"],
-                        "remainingFraction": b["remaining_fraction"],
-                        "resetTime": reset,
-                    })
-                })
-                .collect();
-            json!({"displayName": group["name"], "buckets": buckets})
-        })
-        .collect();
-    summary_windows(&json!({ "groups": groups }))
 }
 
 /// The summary's buckets; Claude and GPT share one `3p-` allowance.
