@@ -549,10 +549,13 @@ impl LiveTurn {
     }
 
     /// A tool call: what was written so far closes as a segment, and what
-    /// follows starts the next one below the call.
+    /// follows starts the next one below the call. Text that stops inside
+    /// code stays open, or both halves would be broken Markdown.
     fn cut_segment(&mut self) -> Unsent {
         let unsent = self.flush();
-        if !self.text.body.is_empty() || !self.thinking.body.is_empty() {
+        let inside_code = crate::open_code::ends_inside_code(&self.text.body)
+            || crate::open_code::ends_inside_code(&self.thinking.body);
+        if !inside_code && (!self.text.body.is_empty() || !self.thinking.body.is_empty()) {
             self.past.push(SegmentView {
                 segment: self.segment,
                 thinking: std::mem::take(&mut self.thinking.body),
@@ -591,7 +594,9 @@ impl LiveBuffer {
     /// Append a delta; `new_block` separates blocks with a blank line, the
     /// same join the durable timeline uses. Returns the body when it is due.
     fn push(&mut self, delta: &str, new_block: bool) -> Option<String> {
-        if new_block && !self.body.is_empty() {
+        // Inside open code the text carries on as it came: a blank line
+        // there would end an inline span.
+        if new_block && !self.body.is_empty() && !crate::open_code::ends_inside_code(&self.body) {
             self.body.push_str("\n\n");
         }
         self.body.push_str(delta);
@@ -1667,6 +1672,37 @@ mod tests {
         // Only thinking since: the call borrows nothing.
         bridge.thinking_delta(&thread, "r1", "More thoughts.", true);
         assert!(bridge.claim_call(&thread, "r1").said.is_none());
+    }
+
+    /// t3code #44638: a tool call that comes while the reply is inside
+    /// code neither cuts the segment nor adds a blank line, so the code
+    /// stays whole; once it closes, the next call cuts as usual.
+    #[test]
+    fn a_call_inside_open_code_keeps_the_segment_whole() {
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        let thread = tid();
+        bridge.turn_started(&thread, "r1");
+        bridge.text_delta(&thread, "r1", "Run:\n```sh\nls", true);
+        bridge.tool_observed(&thread, "r1", "read", Some("a.txt"), "c1");
+        bridge.text_delta(&thread, "r1", "\n```\nand `cargo", true);
+        bridge.tool_observed(&thread, "r1", "read", Some("b.txt"), "c2");
+        bridge.text_delta(&thread, "r1", " test` done.", true);
+        bridge.tool_observed(&thread, "r1", "read", Some("c.txt"), "c3");
+        bridge.text_delta(&thread, "r1", "After.", true);
+        let snap = bridge.snapshot(&thread).unwrap();
+        let texts: Vec<(u32, &str)> = snap
+            .segments
+            .iter()
+            .map(|s| (s.segment, s.text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                (0, "Run:\n```sh\nls\n```\nand `cargo test` done."),
+                (1, "After."),
+            ]
+        );
+        assert_eq!(snap.tools.len(), 3);
     }
 
     /// The CLI's own subagent tools are denied outright, before any gate or

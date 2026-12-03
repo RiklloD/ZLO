@@ -24,6 +24,7 @@ mod hook_approval;
 pub mod interaction;
 mod journal;
 pub mod muse;
+mod open_code;
 pub mod permissions;
 mod rpc;
 pub mod session_import;

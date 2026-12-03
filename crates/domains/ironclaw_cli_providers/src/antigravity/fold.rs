@@ -66,8 +66,12 @@ impl PromptFold {
                     .find_map(|k| update.get(*k).and_then(Value::as_str))
                     .unwrap_or("tool");
                 self.tools.push(format!("{title}()"));
-                // The answer is the text after the last tool call.
-                self.answer.clear();
+                // The answer is the text after the last tool call, unless
+                // the call came inside code: cutting there breaks both
+                // halves (t3code #44638).
+                if !crate::open_code::ends_inside_code(&self.answer) {
+                    self.answer.clear();
+                }
             }
             Some("usage_update") => {
                 let n = |k: &str| update.get(k).and_then(Value::as_u64);
@@ -591,5 +595,25 @@ mod tests {
         assert_eq!(outcome.final_text.as_deref(), Some("Done."));
         let entry = fold.assistant_message().unwrap();
         assert_eq!(entry.tool_calls, vec!["read()".to_string()]);
+    }
+
+    /// t3code #44638: a tool call inside open code does not cut the
+    /// answer there; a call after the code closes still does.
+    #[test]
+    fn a_tool_call_inside_open_code_keeps_the_answer_whole() {
+        let mut fold = PromptFold::default();
+        let t = Instant::now();
+        let chunk = |s: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": s}});
+        let call =
+            |id: &str| json!({"sessionUpdate": "tool_call", "toolCallId": id, "kind": "read"});
+        fold.push_update(&chunk("Run:\n```sh\nls"), t);
+        fold.push_update(&call("c1"), t);
+        fold.push_update(&chunk("\n```\n"), t);
+        let outcome = fold.outcome(false, &Ok(json!({"stopReason": "end_turn"})));
+        assert_eq!(outcome.final_text.as_deref(), Some("Run:\n```sh\nls\n```"));
+        fold.push_update(&call("c2"), t);
+        fold.push_update(&chunk("Done."), t);
+        let outcome = fold.outcome(false, &Ok(json!({"stopReason": "end_turn"})));
+        assert_eq!(outcome.final_text.as_deref(), Some("Done."));
     }
 }

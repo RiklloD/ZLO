@@ -85,9 +85,6 @@ pub(super) fn agent_command(c: &AntigravityConfig) -> Command {
             cmd.env(key, value);
         }
     }
-    // The legacy runtime unpacks itself per launch; keep that under the
-    // profile, where it can be reclaimed.
-    let tmp = c.profile_dir.join(APP_DATA_DIR).join("tmp");
     cmd.env("GEMINI_HOME", &c.profile_dir)
         .env("AGY_ACP_FORCE_FILE_STORAGE", "1")
         .env("PYTHONUNBUFFERED", "1")
@@ -96,11 +93,23 @@ pub(super) fn agent_command(c: &AntigravityConfig) -> Command {
         // running agent (t3code #39363); the user updates it themselves.
         // agy reads "true"; with "1" it kept self-updating (t3code 4da8d19d08).
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", AUTO_UPDATE_OFF)
-        .env("TMPDIR", tmp)
         // A background turn never opens a browser on its own.
         .env("BROWSER", "/usr/bin/true");
-    if let AgentLaunch::Runtime { harness, .. } = &c.launch {
-        cmd.env("ANTIGRAVITY_HARNESS_PATH", harness);
+    match &c.launch {
+        // The legacy runtime unpacks itself per launch; keep that under the
+        // profile, where it can be reclaimed.
+        AgentLaunch::Runtime { harness, .. } => {
+            cmd.env("ANTIGRAVITY_HARNESS_PATH", harness)
+                .env("TMPDIR", c.profile_dir.join(APP_DATA_DIR).join("tmp"));
+        }
+        // agy's shell commands keep the host's temp folder (t3code #45979):
+        // a temp folder inside the private profile is not where the
+        // commands it runs for the user expect their files.
+        AgentLaunch::Cli { .. } => {
+            if let Some(tmp) = std::env::var_os("TMPDIR") {
+                cmd.env("TMPDIR", tmp);
+            }
+        }
     }
     cmd.current_dir(&c.work_dir)
         .stdin(Stdio::piped())
@@ -647,6 +656,31 @@ mod tests {
             env.iter()
                 .any(|(k, v)| *k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v.is_some_and(|v| v == "true")),
             "{env:?}"
+        );
+    }
+
+    /// t3code #45979: agy's shells keep the host temp folder; only the
+    /// legacy runtime, which unpacks itself per launch, gets the profile's.
+    #[test]
+    fn only_the_legacy_runtime_gets_the_profile_temp_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_of = |config: &AntigravityConfig| {
+            agent_command(config)
+                .as_std()
+                .get_envs()
+                .find(|(k, _)| *k == "TMPDIR")
+                .and_then(|(_, v)| v.map(PathBuf::from))
+        };
+        let cli = test_config(dir.path().join("p"), dir.path().join("s"), None);
+        assert_eq!(tmp_of(&cli), std::env::var_os("TMPDIR").map(PathBuf::from));
+        let mut legacy = cli.clone();
+        legacy.launch = AgentLaunch::Runtime {
+            server: dir.path().join("server"),
+            harness: dir.path().join("harness"),
+        };
+        assert_eq!(
+            tmp_of(&legacy),
+            Some(dir.path().join("p").join(APP_DATA_DIR).join("tmp"))
         );
     }
 
