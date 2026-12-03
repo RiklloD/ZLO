@@ -23,7 +23,7 @@ use ironclaw_orchestrator::runtime::{HistoryRole, TurnEventSink};
 use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::inbox::{InboxState, InboxStatus};
 use ironclaw_product_contracts::session_import::{
-    ImportTrigger, ProjectSelection, SessionImportCounts, SessionImportRequest,
+    ImportTrigger, ImportedApp, ProjectSelection, SessionImportCounts, SessionImportRequest,
 };
 
 const CLAUDE_SESSION: &str = "5b1d2c3e-1111-4222-8333-444455556666";
@@ -101,7 +101,7 @@ fn append_lines(path: &Path, lines: &[String]) {
 fn claude_row(kind: &str, session: &str, cwd: &Path, at: &str, content: &str) -> String {
     serde_json::json!({
         "type": kind, "uuid": format!("{kind}-{at}"), "sessionId": session,
-        "cwd": cwd, "timestamp": at,
+        "cwd": cwd, "timestamp": at, "entrypoint": "t3-code",
         "message": {"role": kind, "content": [{"type": "text", "text": content}]},
     })
     .to_string()
@@ -332,6 +332,7 @@ fn importer(home: &Home) -> Arc<SessionImporter> {
             &home.root.join(".ironclaw").join("claude-cli"),
         ),
         own_roots: vec![home.root.join(".ironclaw")],
+        t3_home: home.root.join(".t3"),
     }))
 }
 
@@ -446,8 +447,17 @@ async fn terminal_sessions_import_settled_once_grow_and_resume_natively() {
         .imported_thread_sources(&ProfileOwner::from(&scope()))
         .await
         .unwrap();
-    assert_eq!(sources[claude.thread_id.as_str()], CLAUDE_CODE);
-    assert_eq!(sources[codex.thread_id.as_str()], CODEX);
+    // Each with the app it ran in, read from the file.
+    let claude_source = &sources[claude.thread_id.as_str()];
+    assert_eq!(
+        (claude_source.source.as_str(), claude_source.app),
+        (CLAUDE_CODE, Some(ImportedApp::T3Code))
+    );
+    let codex_source = &sources[codex.thread_id.as_str()];
+    assert_eq!(
+        (codex_source.source.as_str(), codex_source.app),
+        (CODEX, Some(ImportedApp::Terminal))
+    );
 
     // History through the drivers, original timestamps on each message.
     let history = engine.external_history(&claude).await.unwrap();

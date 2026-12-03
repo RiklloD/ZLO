@@ -157,6 +157,7 @@ async fn harness_without_runtimes() -> Harness {
         codex_state: state,
         claude_imports: crate::claude::imports_dir(&work),
         own_roots: vec![root.join(".ironclaw")],
+        t3_home: root.join(".t3"),
     });
     Harness {
         _dir: dir,
@@ -764,4 +765,80 @@ fn skipped_files_count_as_progress_for_multi_round_imports() {
         !continues(&counts, false),
         "no imports, no updates, and no newly skipped files must stop"
     );
+}
+
+/// Rows imported before the app column: forget their app, as an upgrade
+/// from that version leaves them.
+async fn forget_apps(h: &Harness) {
+    let db = libsql::Builder::new_local(h.root.join("o.db"))
+        .build()
+        .await
+        .unwrap();
+    db.connect()
+        .unwrap()
+        .execute("UPDATE orch_session_imports SET app = ''", ())
+        .await
+        .unwrap();
+}
+
+async fn app_of(h: &Harness, source: &str, native: &str) -> Option<ImportedApp> {
+    let owner = ProfileOwner::from(&scope());
+    h.engine
+        .store()
+        .import_ledger(&owner, source)
+        .await
+        .unwrap()[native]
+        .app
+}
+
+#[tokio::test]
+async fn earlier_imports_get_their_app_from_the_file_that_was_imported() {
+    let h = harness().await;
+    h.run().await;
+    // New imports take it from their own scan.
+    assert_eq!(
+        app_of(&h, CODEX, CODEX_ID).await,
+        Some(ImportedApp::Terminal)
+    );
+    assert_eq!(
+        app_of(&h, CLAUDE_CODE, "c1").await,
+        Some(ImportedApp::Unknown)
+    );
+
+    // An upgrade: the next rescan notes them, and counts them as before.
+    forget_apps(&h).await;
+    assert_eq!(app_of(&h, CODEX, CODEX_ID).await, None);
+    let rescan = h.run().await;
+    assert_eq!(rescan[CODEX].unchanged, 1, "{rescan:?}");
+    assert_eq!(rescan[CLAUDE_CODE].unchanged, 1, "{rescan:?}");
+    assert_eq!(rescan[CODEX].failed + rescan[CLAUDE_CODE].failed, 0);
+    assert_eq!(
+        app_of(&h, CODEX, CODEX_ID).await,
+        Some(ImportedApp::Terminal)
+    );
+    assert_eq!(
+        app_of(&h, CLAUDE_CODE, "c1").await,
+        Some(ImportedApp::Unknown)
+    );
+
+    // A replaced transcript is not the one that was imported: its app is
+    // not taken for the thread.
+    forget_apps(&h).await;
+    let claude = h
+        .root
+        .join(".claude/projects")
+        .join(claude_codes::transcript::encode_project_dir(&h.app))
+        .join("c1.jsonl");
+    let row = serde_json::json!({
+        "type": "user", "sessionId": "c1", "cwd": h.app, "entrypoint": "t3-code",
+        "timestamp": "2026-10-03T10:00:00Z",
+        "message": {"role": "user", "content": "Something else"},
+    })
+    .to_string();
+    let replacement = claude.with_extension("new");
+    std::fs::write(&replacement, format!("{row}\n")).unwrap();
+    std::fs::rename(&replacement, &claude).unwrap();
+    let rescan = h.run().await;
+    assert_eq!(rescan[CLAUDE_CODE].updated, 1, "{rescan:?}");
+    assert_eq!(app_of(&h, CLAUDE_CODE, "c1").await, None);
 }

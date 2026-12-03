@@ -59,6 +59,7 @@ impl Client {
                 worktree_branch: None,
                 title_pending: false,
                 imported: None,
+                imported_app: None,
             })
             .collect();
         Ok(InboxListResponse {

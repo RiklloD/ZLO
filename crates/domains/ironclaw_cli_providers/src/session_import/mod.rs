@@ -35,6 +35,7 @@
 
 pub(crate) mod files;
 pub(crate) mod lines;
+mod origin;
 mod projects;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -55,7 +56,7 @@ use ironclaw_orchestrator::session_imports::{
 };
 use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::session_import::{
-    BACKGROUND_RESCAN_MIN_MS, ImportTrigger, ProjectSelection, SessionImportCounts,
+    BACKGROUND_RESCAN_MIN_MS, ImportTrigger, ImportedApp, ProjectSelection, SessionImportCounts,
     SessionImportRequest, SessionImportSource, SessionImportStatus,
 };
 
@@ -99,6 +100,8 @@ pub struct ImportPaths {
     pub claude_imports: PathBuf,
     /// Sessions that ran under these folders are this app's own.
     pub own_roots: Vec<PathBuf>,
+    /// T3 Code's home (`~/.t3`): sessions that ran under it are T3 Code's.
+    pub t3_home: PathBuf,
 }
 
 impl ImportPaths {
@@ -118,6 +121,7 @@ impl ImportPaths {
                     .filter_map(std::env::var_os)
                     .map(PathBuf::from),
             ),
+            t3_home: home.join(".t3"),
         }
     }
 }
@@ -242,6 +246,8 @@ struct Pass<'a> {
     /// The folders new imports are limited to (`SessionImportSettings::projects`).
     projects: Option<BTreeSet<String>>,
     counts: SessionImportCounts,
+    /// Earlier imports whose app was noted this run.
+    backfilled: u32,
 }
 
 impl Pass<'_> {
@@ -497,6 +503,7 @@ impl SessionImporter {
         let state = store.session_import_state(&owner).await?;
         let skipped_before = self.skipped.lock().map(|m| m.len()).unwrap_or(0);
         let mut out = BTreeMap::new();
+        let mut backfilled = 0u32;
         for spec in &SOURCES {
             let runtime = RuntimeId::new(spec.runtime)?;
             if !state.settings.enabled(spec.id) || !engine.has_runtime(&runtime) {
@@ -524,6 +531,7 @@ impl SessionImporter {
                 own,
                 projects: state.settings.projects.clone(),
                 counts: SessionImportCounts::default(),
+                backfilled: 0,
             };
             let candidates = match spec.id {
                 CLAUDE_CODE => self.claude_candidates().await,
@@ -545,10 +553,13 @@ impl SessionImporter {
                 }
                 tokio::task::yield_now().await;
             }
+            backfilled += pass.backfilled;
             out.insert(spec.id.to_string(), pass.counts);
         }
         let skipped_after = self.skipped.lock().map(|m| m.len()).unwrap_or(0);
-        Ok((out, skipped_after > skipped_before))
+        // Noting earlier imports' apps is progress too: a follow-up round
+        // goes on with what this one's budget left.
+        Ok((out, skipped_after > skipped_before || backfilled > 0))
     }
 
     // ── shared steps ────────────────────────────────────────────────────
@@ -615,7 +626,12 @@ impl SessionImporter {
 
     /// What the ledger says about a file, its checkpoint checked against
     /// the bytes on disk. Settles every case but growth and rewrites.
-    async fn known(&self, pass: &mut Pass<'_>, c: &Candidate) -> Result<Known, ImportError> {
+    async fn known(
+        &self,
+        pass: &mut Pass<'_>,
+        c: &Candidate,
+        budget: &mut Budget,
+    ) -> Result<Known, ImportError> {
         let Some(entry) = pass.ledger.get(&c.native_id).cloned() else {
             return Ok(Known::New);
         };
@@ -626,6 +642,17 @@ impl SessionImporter {
         }
         let same_meta = wm.size == c.file.size && wm.mtime_ms == c.file.mtime_ms;
         if entry.adopted {
+            // Imported before the app was recorded: only from the very file
+            // that was imported (a replacement may be another app's).
+            if entry.app.is_none()
+                && wm.file_id == c.file.id
+                && self
+                    .fingerprint(c, wm.offset)
+                    .await
+                    .is_ok_and(|f| f == wm.fingerprint)
+            {
+                self.backfill_app(pass, c, budget).await;
+            }
             // Continued here: the app's own record is the thread's; only
             // note the file as seen.
             if !same_meta || wm.file_id != c.file.id {
@@ -659,11 +686,44 @@ impl SessionImporter {
         if self.fingerprint(c, wm.offset).await? != wm.fingerprint {
             return Ok(Known::Rewritten(entry));
         }
+        // The file that was imported: note its app if that predates the column.
+        if entry.app.is_none() {
+            self.backfill_app(pass, c, budget).await;
+        }
         if same_meta || c.file.size == wm.offset {
             pass.counts.unchanged += 1;
             return Ok(Known::Done);
         }
         Ok(Known::Grew(entry))
+    }
+
+    /// Note the app of a session imported before the app was recorded.
+    /// Best effort: a file that cannot be read for it is imported as before
+    /// and tried again next run. The read is charged to the budget.
+    async fn backfill_app(&self, pass: &mut Pass<'_>, c: &Candidate, budget: &mut Budget) {
+        if budget.spent() {
+            return;
+        }
+        let app = match self.origin(pass.source, c).await {
+            Ok((app, read)) => {
+                budget.take(read);
+                app
+            }
+            Err(error) => {
+                tracing::debug!(%error, source = pass.source, "session import: app not read");
+                return;
+            }
+        };
+        match pass
+            .store
+            .set_import_app(&pass.owner, pass.source, &c.native_id, app)
+            .await
+        {
+            Ok(()) => pass.backfilled += 1,
+            Err(error) => {
+                tracing::debug!(%error, source = pass.source, "session import: app not saved");
+            }
+        }
     }
 
     /// Record what was read from a session.
@@ -724,6 +784,7 @@ impl SessionImporter {
         pass: &Pass<'_>,
         c: &Candidate,
         facts: SessionFacts,
+        app: ImportedApp,
     ) -> Result<ImportedThread, ImportError> {
         let mut record = ThreadRecord::new(
             self.thread_id(pass, &c.native_id)?,
@@ -749,6 +810,7 @@ impl SessionImporter {
             path: c.path.display().to_string(),
             watermark: self.watermark(c, &facts),
             messages: facts.messages,
+            app,
         })
     }
 }

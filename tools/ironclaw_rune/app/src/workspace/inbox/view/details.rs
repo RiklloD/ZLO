@@ -19,7 +19,7 @@ use crate::workspace::inbox::merged::{self, Entry, RowId};
 use crate::workspace::inbox::{title_of, wake_label};
 use crate::workspace::ui::{self, XS, t};
 
-use super::mark::{MARK_SIZE, profile_mark};
+use super::mark::{MARK_SIZE, imported_label, imported_logo, profile_mark};
 
 /// How long the pointer rests on a card before its details open (t3code's
 /// preview card waits about as long).
@@ -147,10 +147,10 @@ pub(super) fn engine_ids(row: &InboxRow) -> Vec<&str> {
                 Some(e.runtime_id.as_str()),
                 e.model.as_deref(),
             ]
-                .into_iter()
-                .flatten()
-                .filter(|id| !id.is_empty())
-                .collect()
+            .into_iter()
+            .flatten()
+            .filter(|id| !id.is_empty())
+            .collect()
         })
         .unwrap_or_default()
 }
@@ -224,6 +224,10 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
     let name = entry.profile_name();
     let mark = profile_mark(s, &entry.id.computer, &row_data.profile_id, &name);
     out.push(line(p, mark, name));
+    if let (Some(id), Some(label)) = (imported_logo(row_data), imported_label(row_data)) {
+        let logo = crate::design::brands::provider_logo(s, &[id], 12.);
+        out.push(line(p, logo, label));
+    }
     let (glyph, computer) = computer(s, entry);
     out.push(line(p, muted(glyph), computer));
     let profile = entry.profile();
@@ -275,13 +279,6 @@ fn lines(s: &State, entry: &Entry<'_>) -> Vec<El> {
                 Some(t) => format!("Delegated from {t}"),
                 None => "Delegated from another thread".into(),
             },
-        ));
-    }
-    if row_data.imported.is_some() {
-        out.push(line(
-            p,
-            muted(&icons::SQUARE_TERMINAL),
-            "Imported from a terminal session".into(),
         ));
     }
     if row_data.automation {
