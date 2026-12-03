@@ -553,8 +553,8 @@ async fn antigravity_expired_sign_in_reads_limits_through_agy_usage() {
         "agy-good",
         &format!(
             "echo \"$1 $2|$HOME|$PWD|$AGY_ACP_FORCE_FILE_STORAGE|$AGY_CLI_DISABLE_AUTO_UPDATE|$SSH_CONNECTION\" > {seen}\n\
-             stat -f %Lp \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" >> {seen} 2>/dev/null || \
-             stat -c %a \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" >> {seen}\n\
+             ls -ln \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" | cut -c1-10 >> {seen}\n\
+             ls -lnd \"$HOME\" | cut -c1-10 >> {seen}\n\
              cat \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\" >> {seen}\n\
              echo '{answer}'",
             seen = seen.display()
@@ -600,19 +600,33 @@ async fn antigravity_expired_sign_in_reads_limits_through_agy_usage() {
     );
     let seen = std::fs::read_to_string(&seen).unwrap();
     let mut lines = seen.lines();
-    let home = usage_home.canonicalize().unwrap();
     let first = lines.next().unwrap();
     let fields: Vec<_> = first.split('|').collect();
     assert_eq!(fields[0], "usage --json");
-    assert_eq!(Path::new(fields[1]), usage_home.as_path());
-    assert_eq!(Path::new(fields[2]).canonicalize().unwrap(), home);
+    let home = Path::new(fields[1]);
+    assert_eq!(
+        home.parent(),
+        Some(usage_home.as_path()),
+        "a fresh HOME per read"
+    );
+    assert_eq!(
+        Path::new(fields[2]).file_name(),
+        home.file_name(),
+        "run in it"
+    );
     assert_eq!(&fields[3..5], ["1", "true"]);
     assert!(
         !fields[5].is_empty(),
         "SSH_CONNECTION keeps agy off the keyring"
     );
-    assert_eq!(lines.next(), Some("600"), "the copy is private");
+    assert_eq!(lines.next(), Some("-rw-------"), "the copy is private");
+    assert_eq!(lines.next(), Some("drwx------"), "and so is its HOME");
     assert_eq!(lines.next(), Some(token), "the profile's sign-in, copied");
+    assert_eq!(
+        std::fs::read_dir(&usage_home).unwrap().count(),
+        0,
+        "no copy of the sign-in outlives the read"
+    );
 
     let too_old = report(old).await;
     assert_eq!(too_old.status, UsageStatus::Unauthorized);

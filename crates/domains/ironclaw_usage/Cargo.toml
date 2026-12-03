@@ -21,10 +21,15 @@ ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
 ironclaw_network = { path = "../../substrates/ironclaw_network" }
 # The report DTO and the operator secret-value port (the coding-plan key).
 ironclaw_product_contracts = { path = "../../contracts/ironclaw_product_contracts" }
+# `agy usage`'s process group is killed as a whole when the read ends.
+nix = { version = "0.32", default-features = false, features = ["signal"] }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+# `agy usage` reads a copy of the sign-in in a private HOME made per read
+# and removed after it.
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
 tracing = { workspace = true }
 

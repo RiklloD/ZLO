@@ -513,6 +513,9 @@ struct LiveTurn {
     questions: Vec<questions::PendingQuestion>,
     /// Stop was asked for: the turn is tearing down and acts for nobody.
     stopping: bool,
+    /// A call came while the reply text was inside code and the segment
+    /// stayed open: the next text carries on with no blank line.
+    code_open: bool,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -533,6 +536,7 @@ impl LiveTurn {
             review: None,
             questions: Vec::new(),
             stopping: false,
+            code_open: false,
         }
     }
 
@@ -549,13 +553,13 @@ impl LiveTurn {
     }
 
     /// A tool call: what was written so far closes as a segment, and what
-    /// follows starts the next one below the call. Text that stops inside
-    /// code stays open, or both halves would be broken Markdown.
-    fn cut_segment(&mut self) -> Unsent {
+    /// follows starts the next one below the call. With `keep_open_code`,
+    /// reply text that stops inside code stays open instead (t3code
+    /// #44638): cut there, both halves would be broken Markdown.
+    fn cut_segment(&mut self, keep_open_code: bool) -> Unsent {
         let unsent = self.flush();
-        let inside_code = crate::open_code::ends_inside_code(&self.text.body)
-            || crate::open_code::ends_inside_code(&self.thinking.body);
-        if !inside_code && (!self.text.body.is_empty() || !self.thinking.body.is_empty()) {
+        self.code_open = keep_open_code && crate::open_code::ends_inside_code(&self.text.body);
+        if !self.code_open && (!self.text.body.is_empty() || !self.thinking.body.is_empty()) {
             self.past.push(SegmentView {
                 segment: self.segment,
                 thinking: std::mem::take(&mut self.thinking.body),
@@ -594,9 +598,7 @@ impl LiveBuffer {
     /// Append a delta; `new_block` separates blocks with a blank line, the
     /// same join the durable timeline uses. Returns the body when it is due.
     fn push(&mut self, delta: &str, new_block: bool) -> Option<String> {
-        // Inside open code the text carries on as it came: a blank line
-        // there would end an inline span.
-        if new_block && !self.body.is_empty() && !crate::open_code::ends_inside_code(&self.body) {
+        if new_block && !self.body.is_empty() {
             self.body.push_str("\n\n");
         }
         self.body.push_str(delta);
@@ -834,6 +836,8 @@ impl CliBridge {
             // The answer started: unsent thinking shows first.
             let done = turn.settle_tools(ToolState::Completed);
             let thinking = turn.thinking.flush();
+            // Code left open across a call carries straight on.
+            let new_block = new_block && !std::mem::take(&mut turn.code_open);
             (
                 done,
                 (turn.segment, thinking, turn.text.push(delta, new_block)),
@@ -1042,7 +1046,9 @@ impl CliBridge {
                         said,
                         call_id: None,
                     };
-                    (claim, Some(turn.cut_segment()))
+                    // An approval always cuts: its reason is the text
+                    // since the last call, never an earlier call's.
+                    (claim, Some(turn.cut_segment(false)))
                 }
                 None => return CallClaim::default(),
             }
@@ -1674,21 +1680,35 @@ mod tests {
         assert!(bridge.claim_call(&thread, "r1").said.is_none());
     }
 
-    /// t3code #44638: a tool call that comes while the reply is inside
+    /// t3code #44638: an ACP call that comes while the reply is inside
     /// code neither cuts the segment nor adds a blank line, so the code
-    /// stays whole; once it closes, the next call cuts as usual.
+    /// stays whole; once it closes, the next call cuts as usual. Open
+    /// thinking does not hold a closed answer open. Other runtimes' calls
+    /// and every approval still cut, so an approval's reason is never an
+    /// earlier call's.
     #[test]
-    fn a_call_inside_open_code_keeps_the_segment_whole() {
+    fn an_acp_call_inside_open_code_keeps_the_segment_whole() {
         let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
         let thread = tid();
         bridge.turn_started(&thread, "r1");
         bridge.text_delta(&thread, "r1", "Run:\n```sh\nls", true);
-        bridge.tool_observed(&thread, "r1", "read", Some("a.txt"), "c1");
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("a.txt"), "c1");
         bridge.text_delta(&thread, "r1", "\n```\nand `cargo", true);
-        bridge.tool_observed(&thread, "r1", "read", Some("b.txt"), "c2");
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("b.txt"), "c2");
         bridge.text_delta(&thread, "r1", " test` done.", true);
-        bridge.tool_observed(&thread, "r1", "read", Some("c.txt"), "c3");
-        bridge.text_delta(&thread, "r1", "After.", true);
+        bridge.thinking_delta(&thread, "r1", "Hmm `open", true);
+        bridge.tool_observed_mid_reply(&thread, "r1", "read", Some("c.txt"), "c3");
+        bridge.text_delta(&thread, "r1", "After `x", true);
+        bridge.tool_observed(&thread, "r1", "read", Some("d.txt"), "c4");
+        bridge.text_delta(&thread, "r1", "y` more `z", true);
+        assert_eq!(
+            bridge.claim_call(&thread, "r1").said.as_deref(),
+            Some("y` more `z")
+        );
+        assert!(
+            bridge.claim_call(&thread, "r1").said.is_none(),
+            "a second approval borrows nothing"
+        );
         let snap = bridge.snapshot(&thread).unwrap();
         let texts: Vec<(u32, &str)> = snap
             .segments
@@ -1699,10 +1719,12 @@ mod tests {
             texts,
             vec![
                 (0, "Run:\n```sh\nls\n```\nand `cargo test` done."),
-                (1, "After."),
+                (1, "After `x"),
+                (2, "y` more `z"),
+                (3, ""),
             ]
         );
-        assert_eq!(snap.tools.len(), 3);
+        assert_eq!(snap.tools.len(), 4);
     }
 
     /// The CLI's own subagent tools are denied outright, before any gate or

@@ -435,7 +435,7 @@ pub(crate) fn apply(
                 call_id,
                 tool,
                 subject,
-            } => bridge.tool_observed(thread, run, &tool, subject.as_deref(), &call_id),
+            } => bridge.tool_observed_mid_reply(thread, run, &tool, subject.as_deref(), &call_id),
             LiveStep::ToolOutput { call_id, delta } => {
                 bridge.tool_output(thread, run, &call_id, &delta)
             }
