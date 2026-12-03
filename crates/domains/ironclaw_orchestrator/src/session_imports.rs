@@ -354,8 +354,8 @@ impl Store {
         self.tx(statements).await
     }
 
-    /// Note the app an imported session ran in (rows imported before the
-    /// app was recorded).
+    /// Note the app an imported session ran in, for a row imported before
+    /// the app was recorded; a row that has one keeps it.
     pub async fn set_import_app(
         &self,
         owner: &ProfileOwner,
@@ -367,7 +367,8 @@ impl Store {
         params.extend([s(source), s(native_id), s(app.as_str())]);
         self.exec(
             "UPDATE orch_session_imports SET app = ?5 \
-             WHERE tenant_id = ?1 AND user_id = ?2 AND source = ?3 AND native_id = ?4",
+             WHERE tenant_id = ?1 AND user_id = ?2 AND source = ?3 AND native_id = ?4 \
+               AND app = ''",
             params,
         )
         .await?;
@@ -555,7 +556,8 @@ mod tests {
             .unwrap();
         assert_eq!(
             store.import_ledger(&owner, "src").await.unwrap()["s1"].app,
-            Some(ImportedApp::Terminal)
+            Some(ImportedApp::T3Code),
+            "a recorded app is never replaced"
         );
         assert!(
             store

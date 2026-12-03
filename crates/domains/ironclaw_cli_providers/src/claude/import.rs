@@ -17,6 +17,8 @@ use crate::session_import::lines::Lines;
 pub(crate) struct ClaudeScan {
     pub(crate) session_id: Option<String>,
     pub(crate) cwd: Option<PathBuf>,
+    /// The app that ran the session (`cli`, `t3-code`, `sdk-ts`, ...).
+    pub(crate) entrypoint: Option<String>,
     /// The CLI's own title for the session (latest), if it wrote one.
     pub(crate) title: Option<String>,
     pub(crate) first_prompt: Option<String>,
@@ -52,6 +54,12 @@ pub(crate) async fn scan(mut lines: Lines, from: u64) -> std::io::Result<ClaudeS
         };
         if out.session_id.is_none() {
             out.session_id = v["sessionId"].as_str().map(str::to_string);
+        }
+        if out.entrypoint.is_none() {
+            out.entrypoint = v["entrypoint"]
+                .as_str()
+                .filter(|e| !e.is_empty())
+                .map(str::to_string);
         }
         if out.cwd.is_none() {
             out.cwd = v["cwd"]

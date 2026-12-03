@@ -205,7 +205,7 @@ impl SessionImporter {
         budget: &mut Budget,
     ) -> Result<(), ImportError> {
         let journal = transcript_in(&self.paths.codex_state, &c.native_id);
-        match self.known(pass, c).await? {
+        match self.known(pass, c, budget).await? {
             Known::Done => Ok(()),
             Known::Grew(entry) => {
                 let generation = entry.watermark.generation;
@@ -297,7 +297,12 @@ impl SessionImporter {
             partial: !scan.eof,
             ..SessionFacts::default()
         };
-        let app = self.origin(pass.source, c).await?;
+        let app = origin::classify(
+            pass.source,
+            scan.originator.as_deref(),
+            scan.first_cwd.as_deref().or(scan.cwd.as_deref()),
+            &self.paths.t3_home,
+        );
         let imported = self.record(pass, c, facts, app)?;
         pass.store
             .record_imported_thread(&pass.owner, &imported)

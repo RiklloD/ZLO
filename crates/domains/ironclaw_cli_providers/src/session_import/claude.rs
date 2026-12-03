@@ -46,7 +46,7 @@ impl SessionImporter {
         c: &Candidate,
         budget: &mut Budget,
     ) -> Result<(), ImportError> {
-        match self.known(pass, c).await? {
+        match self.known(pass, c, budget).await? {
             Known::Done => Ok(()),
             Known::Grew(entry) => {
                 let from = entry.watermark.offset;
@@ -125,7 +125,12 @@ impl SessionImporter {
                     messages: scan.messages,
                     ..SessionFacts::default()
                 };
-                let app = self.origin(pass.source, c).await?;
+                let app = origin::classify(
+                    pass.source,
+                    scan.entrypoint.as_deref(),
+                    scan.cwd.as_deref(),
+                    &self.paths.t3_home,
+                );
                 let imported = self.record(pass, c, facts, app)?;
                 pass.store
                     .record_imported_thread(&pass.owner, &imported)
