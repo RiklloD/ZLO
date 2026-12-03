@@ -17,6 +17,7 @@ pub mod claude;
 mod context_meter;
 mod desktop_cli;
 
+pub mod acp;
 pub mod antigravity;
 pub mod codex;
 mod decision_ledger;
@@ -307,6 +308,7 @@ impl CliRuntimeDiscovery {
         if !has("codex") {
             added += register_codex_runtime(engine, bridge(), skills);
         }
+        added += register_generic_acp_runtimes(engine, bridge());
         DiscoveryReport {
             added,
             restart_needed,
@@ -526,4 +528,42 @@ pub fn register_muse_runtime(
             0
         }
     }
+}
+
+/// Discover and register any installed generic ACP v1 coding-agent CLIs
+/// (OpenCode, Cursor Agent, Factory Droid, Kiro). Returns how many were added.
+pub fn register_generic_acp_runtimes(
+    engine: &Arc<Engine>,
+    bridge: Option<Arc<bridge::CliBridge>>,
+) -> usize {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return 0;
+    };
+    let mut added = 0;
+    for spec in acp::builtin_acp_specs() {
+        if ironclaw_orchestrator::model::RuntimeId::new(&spec.runtime_id)
+            .is_ok_and(|id| engine.has_runtime(&id))
+        {
+            continue;
+        }
+        let Some(binary_path) = binaries::find(&home, &spec.binary) else {
+            continue;
+        };
+        let state_dir = home.join(".zlo").join("acp").join(&spec.runtime_id);
+        let sink: Weak<dyn TurnEventSink> = Arc::downgrade(engine) as Weak<dyn TurnEventSink>;
+        let config = acp::GenericAcpConfig {
+            spec,
+            binary_path,
+            default_work_dir: home.clone(),
+            state_dir,
+            bridge: bridge.clone(),
+        };
+        match acp::GenericAcpRuntime::new(config, sink) {
+            Ok(runtime) => {
+                added += usize::from(engine.register_runtime_if_absent(Arc::new(runtime)));
+            }
+            Err(error) => tracing::debug!(%error, "generic ACP runtime id rejected"),
+        }
+    }
+    added
 }

@@ -84,6 +84,22 @@ pub(crate) fn resolve_local_host_workdir(
     Ok(PathBuf::from(workdir))
 }
 
+/// Resolve a scoped file path (for example `/workspace/src/main.rs`) against
+/// the configured local-host mount aliases, returning `(workspace_root, file_path)`.
+pub(crate) fn resolve_local_host_file_with_aliases(
+    scoped_path: &str,
+    workdir_aliases: &[HostWorkdirAlias],
+) -> Option<(PathBuf, PathBuf)> {
+    let (alias, relative) = workdir_aliases
+        .iter()
+        .filter_map(|alias| alias.resolve(scoped_path).map(|relative| (alias, relative)))
+        .max_by_key(|(alias, _)| alias.alias.len())?;
+    if relative.as_os_str().is_empty() {
+        return None;
+    }
+    Some((alias.host_path.clone(), alias.host_path.join(relative)))
+}
+
 pub(crate) fn rewrite_local_host_command_aliases(
     command: &str,
     aliases: &[HostWorkdirAlias],

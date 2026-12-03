@@ -45,6 +45,7 @@ pub mod peer;
 #[cfg(test)]
 mod peer_tests;
 pub(crate) mod peer_workspace;
+pub mod pr_watch;
 pub mod profile_runtime;
 pub mod profiles;
 mod recovery;

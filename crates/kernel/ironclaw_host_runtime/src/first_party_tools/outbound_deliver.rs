@@ -337,6 +337,7 @@ mod tests {
                 audit_sink: None,
                 unsafe_raw_diagnostics_allowed: false,
                 post_edit_check: None,
+                lsp_local_process: None,
             },
             input,
         }

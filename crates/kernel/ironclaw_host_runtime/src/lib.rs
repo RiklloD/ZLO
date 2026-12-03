@@ -51,6 +51,7 @@ mod first_party_tools;
 mod http_body;
 mod invocation_services;
 mod latency;
+pub mod lsp;
 pub mod memory_binding;
 pub mod memory_context;
 pub mod memory_native_extension;

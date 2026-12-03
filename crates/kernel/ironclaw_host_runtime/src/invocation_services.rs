@@ -72,6 +72,10 @@ pub struct InvocationServices {
     /// would, rather than escaping onto the shared provider host. `None`
     /// whenever no backend can run it in isolation. See [`PostEditCheckService`].
     pub post_edit_check: Option<PostEditCheckService>,
+    /// Local host process port for advisory post-edit LSP diagnostics. Only
+    /// populated under `DeploymentMode::LocalSingleUser` + `ProcessBackendKind::LocalHost`
+    /// so hosted multi-tenant deployments never spawn local LSP servers.
+    pub lsp_local_process: Option<Arc<dyn RuntimeProcessPort>>,
 }
 
 impl fmt::Debug for InvocationServices {
@@ -110,6 +114,10 @@ impl fmt::Debug for InvocationServices {
             .field(
                 "post_edit_check",
                 &self.post_edit_check.as_ref().map(|_| "[CONFIGURED]"),
+            )
+            .field(
+                "lsp_local_process",
+                &self.lsp_local_process.as_ref().map(|_| "[LOCAL_LSP]"),
             )
             .finish()
     }
@@ -323,6 +331,8 @@ impl InvocationServicesResolver for ConfiguredInvocationServicesResolver {
                 self.post_edit_check_process(plan)
                     .map(|process| PostEditCheckService { config, process })
             }),
+            lsp_local_process: local_host_process_execution_permitted(plan)
+                .then(|| Arc::clone(&self.process)),
         })
     }
 }

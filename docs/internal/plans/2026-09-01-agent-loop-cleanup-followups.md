@@ -23,18 +23,15 @@ strategy axis, or execution mode.
 
 ## Stale reply-completion signals can nudge a later capability turn
 
-Status: confirmed by source-path analysis; not fixed by the cleanup.
+Status: fixed via `LoopExecutionState::clear_last_reply_completion_signals` and
+pinned by `stale_reply_completion_signals_do_not_nudge_later_capability_turn` in
+`crates/loop/ironclaw_agent_loop/src/executor/tests/completion_exit.rs`.
 
-1. `AssistantReplyStage` stores three completion flags from a reply.
-2. A queued follow-up continues the loop without clearing those reply-specific
-   flags.
-3. A later capability-only turn does not replace them.
-4. A graceful stop can therefore issue a completion nudge based on the prior
-   reply.
-
-Follow-up: add a caller-level regression covering trailing reply, drained
-follow-up, capability-only turn, and graceful stop. Then define and implement
-the flags' expiration lifecycle.
+The three reply-specific completion flags are now cleared whenever a drained
+follow-up continues the loop, before dispatching any fresh model output (so
+capability-only turns and rejected replies cannot inherit prior-reply flags),
+on capability-resume and compaction-only turns, on run rebase, and when issuing
+a completion nudge.
 
 ## Retired batch strategy remains in stable family identity text
 

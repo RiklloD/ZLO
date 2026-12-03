@@ -480,7 +480,17 @@ impl LoopExecutionState {
         self.terminal_warning_state = TerminalWarningState::default();
         self.stop_state.repeated_call_warning = None;
         self.stop_state.trailing_no_progress_results = 0;
+        self.clear_last_reply_completion_signals();
         self
+    }
+
+    /// Clear reply-specific completion signals once the reply they describe is
+    /// superseded (for example by a drained follow-up, a fresh model turn, a
+    /// resumed capability turn, a compaction-only turn, or a completion nudge).
+    pub fn clear_last_reply_completion_signals(&mut self) {
+        self.last_reply_trailed_off = false;
+        self.last_reply_empty = false;
+        self.last_reply_ended_with_question = false;
     }
 }
 

@@ -49,6 +49,50 @@ fn short_url_parts(url: &str) -> (String, String) {
     (host, path)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ViewportPreset {
+    #[default]
+    Full,
+    Mobile,
+    Tablet,
+}
+
+impl ViewportPreset {
+    const ALL: [Self; 3] = [Self::Full, Self::Mobile, Self::Tablet];
+
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::Full => Self::Mobile,
+            Self::Mobile => Self::Tablet,
+            Self::Tablet => Self::Full,
+        }
+    }
+
+    pub(super) fn width(self) -> Option<f32> {
+        match self {
+            Self::Full => None,
+            Self::Mobile => Some(390.),
+            Self::Tablet => Some(768.),
+        }
+    }
+
+    pub(super) fn short_label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Mobile => "Mobile · 390px",
+            Self::Tablet => "Tablet · 768px",
+        }
+    }
+
+    pub(super) fn icon(self) -> &'static rune::Icon {
+        match self {
+            Self::Full => &icons::MONITOR,
+            Self::Mobile => &icons::SMARTPHONE,
+            Self::Tablet => &icons::TABLET,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct BrowserState {
     input: TextEdit,
@@ -59,6 +103,21 @@ pub(super) struct BrowserState {
     /// A load just finished: the progress bar holds full width for
     /// [`PROGRESS_HOLD`] before it goes.
     finishing: bool,
+    /// Active responsive viewport preset for the embedded page.
+    viewport: ViewportPreset,
+}
+
+pub(super) fn set_viewport(s: &mut State, preset: ViewportPreset) {
+    if let Some(x) = side_mut(s) {
+        x.browser.viewport = preset;
+    }
+}
+
+pub(super) fn cycle_viewport(s: &mut State) {
+    let next = side(s)
+        .map(|x| x.browser.viewport.next())
+        .unwrap_or_default();
+    set_viewport(s, next);
 }
 
 /// How long a finished load's bar shows full before it goes.
@@ -495,7 +554,20 @@ pub(super) fn bar(s: &State, k: &Kit) -> El {
         ),
     );
     if url.is_some() {
+        let viewport = x.browser.viewport;
+        let viewport_tip = format!(
+            "Viewport: {} (click for {})",
+            viewport.short_label(),
+            viewport.next().short_label()
+        );
         toolbar = toolbar
+            .child(
+                ui::ibtn(viewport.icon(), &viewport_tip)
+                    .on_press(cycle_viewport)
+                    .build(k)
+                    .no_window_drag()
+                    .key("web-viewport"),
+            )
             .child(
                 ui::ibtn(&icons::EXTERNAL_LINK, "Open in your browser")
                     .on_press_tx(move |_: &mut State, tx| {
@@ -547,9 +619,76 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
                     .build(k)
                     .key("web-open-again"),
             ),
-        Some(_) => ui::fill_col()
-            .key("web-page")
-            .child(native_view::surface(Slot::Browser)),
+        Some(_) => {
+            let viewport = x.browser.viewport;
+            match viewport.width() {
+                None => ui::fill_col()
+                    .key("web-page")
+                    .child(native_view::surface(Slot::Browser)),
+                Some(width) => {
+                    let p = &s.palette;
+                    let mut strip = row()
+                        .key("web-viewport-strip")
+                        .w_full()
+                        .px(10.)
+                        .py(6.)
+                        .gap(6.)
+                        .items_center();
+                    for preset in ViewportPreset::ALL {
+                        let active = preset == viewport;
+                        strip = strip.child(
+                            row()
+                                .key(format!("web-vp-{}", preset.short_label()))
+                                .role("button")
+                                .label(preset.short_label())
+                                .px(8.)
+                                .py(3.)
+                                .gap(4.)
+                                .items_center()
+                                .radius(6.)
+                                .fill(if active { p.accent_wash } else { p.hover })
+                                .cursor(Cursor::Pointer)
+                                .child(icon(preset.icon(), 12.).color(if active {
+                                    p.accent
+                                } else {
+                                    p.text_muted
+                                }))
+                                .child(ui::line(
+                                    preset.short_label(),
+                                    ui::tiny(),
+                                    if active { p.accent } else { p.text_muted },
+                                ))
+                                .on_press(move |s: &mut State| set_viewport(s, preset)),
+                        );
+                    }
+                    ui::fill_col()
+                        .key("web-page")
+                        .child(strip)
+                        .child(el().w_full().h(1.).fill(p.border))
+                        .child(
+                            row()
+                                .key("web-viewport-stage")
+                                .w_full()
+                                .grow(1.)
+                                .min_h(0.)
+                                .justify_center()
+                                .px(10.)
+                                .py(10.)
+                                .child(
+                                    col()
+                                        .key("web-viewport-frame")
+                                        .grow(1.)
+                                        .min_w(0.)
+                                        .max_w(width)
+                                        .h_full()
+                                        .radius(10.)
+                                        .border(1., p.border)
+                                        .child(native_view::surface(Slot::Browser)),
+                                ),
+                        )
+                }
+            }
+        }
         None => ui::fill_col()
             .key("web-launchpad")
             .child(launchpad(s, &x.browser.recent)),
@@ -743,6 +882,42 @@ mod tests {
                 "https://app.notion.com/p/abc123",
                 "http://localhost:3000/home",
             ]
+        );
+    }
+
+    #[test]
+    fn viewport_preset_cycles_and_updates_browser_state() {
+        let mut s = browsing("t-vp");
+        assert_eq!(
+            side(&s).expect("side").browser.viewport,
+            ViewportPreset::Full
+        );
+        assert_eq!(ViewportPreset::Full.width(), None);
+
+        cycle_viewport(&mut s);
+        assert_eq!(
+            side(&s).expect("side").browser.viewport,
+            ViewportPreset::Mobile
+        );
+        assert_eq!(ViewportPreset::Mobile.width(), Some(390.));
+
+        cycle_viewport(&mut s);
+        assert_eq!(
+            side(&s).expect("side").browser.viewport,
+            ViewportPreset::Tablet
+        );
+        assert_eq!(ViewportPreset::Tablet.width(), Some(768.));
+
+        cycle_viewport(&mut s);
+        assert_eq!(
+            side(&s).expect("side").browser.viewport,
+            ViewportPreset::Full
+        );
+
+        set_viewport(&mut s, ViewportPreset::Tablet);
+        assert_eq!(
+            side(&s).expect("side").browser.viewport,
+            ViewportPreset::Tablet
         );
     }
 }

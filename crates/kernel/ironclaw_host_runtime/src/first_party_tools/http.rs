@@ -691,6 +691,7 @@ mod tests {
                 runtime_secret_material_stager: None,
                 process: Arc::new(HostProcessPort::new()),
                 post_edit_check: None,
+                lsp_local_process: None,
                 secret_store: None,
                 audit_sink: None,
                 unsafe_raw_diagnostics_allowed: false,

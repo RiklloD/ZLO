@@ -30,6 +30,7 @@
 //! host's process runtime (composition wires it); the engine never spawns.
 //! Git runs with the repository's hooks switched off.
 
+pub mod checkpoints;
 mod config;
 pub(crate) mod git;
 mod hooks;

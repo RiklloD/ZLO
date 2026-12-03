@@ -1,3 +1,4 @@
+// arch-exempt: large_file, resolve_local_host_file trait method for warm local LSP diagnostics, plan #25
 //! Runtime process effect port for command-style first-party capabilities.
 //!
 //! The port keeps process placement outside individual tools. A capability such
@@ -31,8 +32,8 @@ use secrecy::ExposeSecret;
 use tokio::process::Command;
 
 use crate::process_aliases::{
-    HostWorkdirAlias, resolve_local_host_workdir, rewrite_local_host_command_aliases,
-    rewrite_local_host_output_aliases,
+    HostWorkdirAlias, resolve_local_host_file_with_aliases, resolve_local_host_workdir,
+    rewrite_local_host_command_aliases, rewrite_local_host_output_aliases,
 };
 use crate::process_output::{
     CapturedCommandOutput, StreamCapture, capture_command_output, read_stream_capped,
@@ -99,6 +100,18 @@ pub trait RuntimeProcessPort: Send + Sync {
 
     fn supports_credentialed_command(&self) -> bool {
         false
+    }
+
+    /// Resolve a scoped edit path (e.g. `/workspace/src/main.rs`) to its
+    /// local host `(workspace_root, file_path)` pair for advisory local-host
+    /// LSP diagnostics. Sandbox and remote ports keep the default `None` so
+    /// local LSP servers never cross a hosted isolation boundary.
+    fn resolve_local_host_file(
+        &self,
+        _scope: &ResourceScope,
+        _scoped_path: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        None
     }
 }
 
@@ -204,6 +217,14 @@ impl RuntimeProcessPort for StagedCredentialProcessPort {
 
     fn supports_credentialed_command(&self) -> bool {
         self.inner.supports_credentialed_command()
+    }
+
+    fn resolve_local_host_file(
+        &self,
+        scope: &ResourceScope,
+        scoped_path: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        self.inner.resolve_local_host_file(scope, scoped_path)
     }
 
     async fn run_credentialed_command(
@@ -461,6 +482,15 @@ pub(crate) fn kill_process_group(pid: u32) {
 
 #[async_trait]
 impl RuntimeProcessPort for HostProcessPort {
+    fn resolve_local_host_file(
+        &self,
+        scope: &ResourceScope,
+        scoped_path: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
+        let aliases = self.aliases_for(scope);
+        resolve_local_host_file_with_aliases(scoped_path, &aliases)
+    }
+
     async fn run_command(
         &self,
         request: CommandExecutionRequest,

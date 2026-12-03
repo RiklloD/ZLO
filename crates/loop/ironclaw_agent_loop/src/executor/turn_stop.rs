@@ -112,9 +112,7 @@ impl StopStage {
         // directive, mirroring a drained-follow-up continuation.
         stop_state.completion_nudges_used += 1;
         stop_state.completion_nudge_pending = true;
-        stop_state.last_reply_trailed_off = false;
-        stop_state.last_reply_empty = false;
-        stop_state.last_reply_ended_with_question = false;
+        stop_state.clear_last_reply_completion_signals();
         debug!(
             iteration = stop_state.iteration,
             ?kind,

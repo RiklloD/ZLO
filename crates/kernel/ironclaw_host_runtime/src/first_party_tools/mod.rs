@@ -717,9 +717,58 @@ fn first_party_origin_gate_matrix(id: &str) -> OriginGateMatrix {
 pub struct BuiltinFirstPartyTools {
     coding_state: CodingCapabilityState,
     post_edit_check_seen: crate::post_edit_check::PostEditCheckSeenLines,
+    lsp: crate::lsp::LspManager,
 }
 
 impl BuiltinFirstPartyTools {
+    /// Override the [`LspManager`](crate::lsp::LspManager) used for advisory
+    /// post-edit diagnostics (used by tests and custom LSP server bindings).
+    pub fn with_lsp(mut self, lsp: crate::lsp::LspManager) -> Self {
+        self.lsp = lsp;
+        self
+    }
+
+    /// Touch the warm LSP server for a just-written/patched local file and
+    /// append `<file_diagnostics>` to the tool's model-visible JSON output
+    /// whenever the server reports compile/type errors (OpenCode-style).
+    async fn append_lsp_diagnostics(
+        &self,
+        kind: CodingCapabilityKind,
+        request: &FirstPartyCapabilityRequest,
+        output: &mut serde_json::Value,
+    ) {
+        if !matches!(
+            kind,
+            CodingCapabilityKind::WriteFile | CodingCapabilityKind::ApplyPatch
+        ) {
+            return;
+        }
+        let Some(local_process) = &request.services.lsp_local_process else {
+            return;
+        };
+        let Some(edited_scoped_path) = output.get("path").and_then(serde_json::Value::as_str)
+        else {
+            return;
+        };
+        let Some((workspace_root, host_file_path)) =
+            local_process.resolve_local_host_file(&request.scope, edited_scoped_path)
+        else {
+            return;
+        };
+        let diagnostics = self
+            .lsp
+            .touch_file(&workspace_root, &host_file_path, true)
+            .await;
+        if let Some(formatted) =
+            crate::lsp::format_error_diagnostics(edited_scoped_path, &diagnostics)
+            && let Some(object) = output.as_object_mut()
+        {
+            object.insert(
+                "lsp_diagnostics".to_string(),
+                serde_json::Value::String(formatted),
+            );
+        }
+    }
     /// Run the operator-configured post-edit check after a SUCCESSFUL
     /// `write_file` / `apply_patch` and append the advisory `post_edit_check`
     /// value to the edit's model-visible output. Read-only coding tools never
@@ -858,6 +907,8 @@ impl FirstPartyCapabilityHandler for BuiltinFirstPartyTools {
                     .dispatch(&coding_request)
                     .await
                     .map_err(coding_error)?;
+                self.append_lsp_diagnostics(metadata.kind, &request, &mut result.output)
+                    .await;
                 if self
                     .append_post_edit_check(metadata.kind, &request, &mut result.output)
                     .await

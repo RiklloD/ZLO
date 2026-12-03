@@ -1435,6 +1435,155 @@ async fn builtin_edit_tools_append_new_post_edit_check_findings_only() {
 }
 
 #[tokio::test]
+async fn builtin_edit_tools_automatically_append_warm_lsp_diagnostics_on_local_host() {
+    // End-to-end OpenCode-style LSP test through HostRuntime -> BuiltinFirstPartyTools:
+    // 1. `builtin.write_file` writes a `.rs` file with a type error -> warm LSP
+    //    auto-starts, debounces multi-burst publishDiagnostics, and appends
+    //    `<file_diagnostics>` to the tool output.
+    // 2. `builtin.apply_patch` fixes the error -> reuses the SAME warm LSP
+    //    process (spawn count stays 1) and returns clean output without
+    //    `lsp_diagnostics`.
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().join("repo");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let spawn_log = temp.path().join("lsp-spawns.log");
+    let script = temp.path().join("mock-lsp.py");
+    std::fs::write(
+        &script,
+        r#"#!/usr/bin/env python3
+import json, sys, time
+
+spawn_log = sys.argv[1]
+
+def read_msg():
+    length = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        s = line.decode("utf-8").strip()
+        if not s:
+            break
+        if s.lower().startswith("content-length:"):
+            length = int(s.split(":", 1)[1].strip())
+    return json.loads(sys.stdin.buffer.read(length).decode("utf-8"))
+
+def send_msg(obj):
+    raw = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("utf-8") + raw)
+    sys.stdout.buffer.flush()
+
+def analyze(uri, text):
+    send_msg({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": []}})
+    time.sleep(0.02)
+    diags = []
+    if "BAD_TYPE" in text:
+        diags.append({
+            "range": {"start": {"line": 0, "character": 16}, "end": {"line": 0, "character": 24}},
+            "severity": 1,
+            "code": "E0308",
+            "source": "rustc",
+            "message": "expected `u32`, found `BAD_TYPE`"
+        })
+    send_msg({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": diags}})
+
+while True:
+    msg = read_msg()
+    if msg is None:
+        break
+    method = msg.get("method")
+    if method == "initialize":
+        with open(spawn_log, "a") as f:
+            f.write("init\n")
+        send_msg({"jsonrpc": "2.0", "id": msg["id"], "result": {"capabilities": {"textDocumentSync": 1}}})
+    elif method == "textDocument/didOpen":
+        doc = msg["params"]["textDocument"]
+        analyze(doc["uri"], doc["text"])
+    elif method == "textDocument/didChange":
+        uri = msg["params"]["textDocument"]["uri"]
+        text = msg["params"]["contentChanges"][0]["text"]
+        analyze(uri, text)
+"#,
+    )
+    .unwrap();
+
+    let lsp = ironclaw_host_runtime::lsp::LspManager::new();
+    lsp.register_extension_override(
+        "rs",
+        ironclaw_host_runtime::lsp::LspServerSpec {
+            id: "mock-rust".into(),
+            language_id: "rust".into(),
+            binary: "python3".into(),
+            args: vec![
+                script.to_str().unwrap().into(),
+                spawn_log.to_str().unwrap().into(),
+            ],
+        },
+    );
+
+    let (filesystem, mounts) = mounted_filesystem(&workspace, MountPermissions::read_write());
+    let tools = Arc::new(ironclaw_host_runtime::BuiltinFirstPartyTools::default().with_lsp(lsp));
+    let mut handlers = ironclaw_host_runtime::FirstPartyCapabilityRegistry::new();
+    for cap_id in coding_capability_ids() {
+        handlers.insert_handler(CapabilityId::new(cap_id).unwrap(), Arc::clone(&tools));
+    }
+    let process_port = Arc::new(
+        ironclaw_host_runtime::HostProcessPort::new()
+            .with_workdir_alias("/workspace", std::fs::canonicalize(&workspace).unwrap()),
+    );
+    let runtime = HostRuntimeServices::new(
+        Arc::new(registry()),
+        Arc::new(filesystem),
+        Arc::new(InMemoryResourceGovernor::new()),
+        Arc::new(GrantAuthorizer::new()),
+        ironclaw_processes::ProcessServices::in_memory(),
+        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+    )
+    .with_first_party_capabilities(Arc::new(handlers))
+    .with_runtime_process_port(process_port)
+    .with_trust_policy(Arc::new(trust_policy()))
+    .host_runtime_for_local_testing();
+
+    let context = execution_context_with_mounts(coding_capability_ids(), mounts);
+
+    // 1. Write a broken Rust file via builtin.write_file -> LSP errors appear inline.
+    let write_out = invoke_completed_with_context(
+        &runtime,
+        WRITE_FILE_CAPABILITY_ID,
+        json!({"path": "/workspace/main.rs", "content": "fn main() { let x: u32 = BAD_TYPE; }\n"}),
+        context.clone(),
+    )
+    .await
+    .output;
+    assert_eq!(write_out["success"], json!(true));
+    let diags = write_out["lsp_diagnostics"]
+        .as_str()
+        .expect("write_file output must include inline lsp_diagnostics");
+    assert!(diags.contains("<file_diagnostics path=\"/workspace/main.rs\">"));
+    assert!(diags.contains("ERROR [1:17] (E0308) expected `u32`, found `BAD_TYPE`"));
+
+    // 2. Patch the file via builtin.apply_patch -> same warm server clears diagnostics.
+    let patch_out = invoke_completed_with_context(
+        &runtime,
+        APPLY_PATCH_CAPABILITY_ID,
+        json!({"path": "/workspace/main.rs", "old_string": "BAD_TYPE", "new_string": "42"}),
+        context,
+    )
+    .await
+    .output;
+    assert_eq!(patch_out["success"], json!(true));
+    assert!(
+        patch_out.get("lsp_diagnostics").is_none(),
+        "fixed file must carry no lsp_diagnostics, got {:?}",
+        patch_out.get("lsp_diagnostics")
+    );
+
+    // 3. Verify the LSP server stayed warm across both tool calls (spawned once).
+    let spawns = std::fs::read_to_string(&spawn_log).unwrap();
+    assert_eq!(spawns.lines().count(), 1);
+}
+
+#[tokio::test]
 async fn builtin_edit_tools_skip_post_edit_check_when_unconfigured() {
     // Feature off (no config): the mutating tools must not touch the process
     // port at all and the model-facing output carries no post_edit_check field.
