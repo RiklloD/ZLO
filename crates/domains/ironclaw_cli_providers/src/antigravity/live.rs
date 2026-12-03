@@ -34,6 +34,9 @@ use crate::bridge::CliBridge;
 /// One change to the live turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LiveStep {
+    /// A new prompt (a steer or a resume) starts: what was written so far
+    /// closes as its own segment, open code included.
+    Break,
     Text {
         delta: String,
         new_block: bool,
@@ -236,9 +239,10 @@ impl LiveFold {
         }
     }
 
-    /// A steer starts a new block of reply text.
-    pub(crate) fn steered(&mut self) {
+    /// A steer starts a new block of reply text, in a new segment.
+    pub(crate) fn steered(&mut self) -> Vec<LiveStep> {
         self.last = None;
+        vec![LiveStep::Break]
     }
 
     fn chunk(&mut self, update: &Value, block: Block) -> Vec<LiveStep> {
@@ -425,6 +429,7 @@ pub(crate) fn apply(
     };
     for step in steps {
         match step {
+            LiveStep::Break => bridge.end_segment(thread, run),
             LiveStep::Text { delta, new_block } => {
                 bridge.text_delta(thread, run, &delta, new_block)
             }
@@ -435,7 +440,7 @@ pub(crate) fn apply(
                 call_id,
                 tool,
                 subject,
-            } => bridge.tool_observed(thread, run, &tool, subject.as_deref(), &call_id),
+            } => bridge.tool_observed_mid_reply(thread, run, &tool, subject.as_deref(), &call_id),
             LiveStep::ToolOutput { call_id, delta } => {
                 bridge.tool_output(thread, run, &call_id, &delta)
             }

@@ -990,7 +990,12 @@ impl Turn {
                         if !entries.is_empty() {
                             journal::append(&transcript, &entries).await;
                         }
-                        live.steered();
+                        live::apply(
+                            self.bridge.as_deref(),
+                            &self.thread_id,
+                            &self.run_id,
+                            live.steered(),
+                        );
                         prompt = Some(pending);
                         held = false;
                         quiet_since = Instant::now();
@@ -1098,7 +1103,12 @@ impl Turn {
                         .then(|| (request.text.clone(), request.id.clone()));
                     match queued {
                         Some((pending, written)) => {
-                            live.steered();
+                            live::apply(
+                            self.bridge.as_deref(),
+                            &self.thread_id,
+                            &self.run_id,
+                            live.steered(),
+                        );
                             steered = true;
                             let at = request.answer(Taken::Queued(written), ledger);
                             // This steer's own prompt: its answer is the

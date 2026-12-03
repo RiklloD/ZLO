@@ -110,6 +110,32 @@ impl CliBridge {
         subject: Option<&str>,
         call_id: &str,
     ) {
+        self.observe_tool(thread, run_id, tool_name, subject, call_id, false);
+    }
+
+    /// [`Self::tool_observed`] for an agent that starts calls mid-stream
+    /// (ACP): reply text that stops inside code stays in its segment, and
+    /// carries on after the call (t3code #44638).
+    pub fn tool_observed_mid_reply(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        tool_name: &str,
+        subject: Option<&str>,
+        call_id: &str,
+    ) {
+        self.observe_tool(thread, run_id, tool_name, subject, call_id, true);
+    }
+
+    fn observe_tool(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        tool_name: &str,
+        subject: Option<&str>,
+        call_id: &str,
+        keep_open_code: bool,
+    ) {
         let (tool, unsent) = {
             let Ok(mut live) = self.live.lock() else {
                 return;
@@ -142,7 +168,7 @@ impl CliBridge {
                 }),
                 state: ToolState::Running,
             };
-            let unsent = turn.cut_segment();
+            let unsent = turn.cut_segment(keep_open_code);
             turn.tools.push((Some(call_id.to_string()), tool.clone()));
             (tool, unsent)
         };

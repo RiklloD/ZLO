@@ -247,6 +247,9 @@ pub(super) struct SessionLog {
     identity: Option<(u64, u64)>,
     /// The last step index already attributed to a prompt.
     cursor: i64,
+    /// The last step index before the turn: whether the model answered
+    /// spans the whole turn, steers included (t3code #46283).
+    turn_start: i64,
     /// Whether `steps` has a `status` column; probed on the first read.
     has_status: Option<bool>,
 }
@@ -284,6 +287,7 @@ impl SessionLog {
             file: format!("{session_id}.db"),
             identity: None,
             cursor: -1,
+            turn_start: -1,
             has_status: None,
         };
         match log.checked_path().await? {
@@ -298,6 +302,7 @@ impl SessionLog {
                             return None;
                         }
                     };
+                log.turn_start = log.cursor;
             }
         }
         Some(log)
@@ -364,11 +369,11 @@ impl SessionLog {
             }
         };
         let status = if has_status { "status" } else { "NULL" };
-        let start = self.cursor;
+        let (start, turn_start) = (self.cursor, self.turn_start);
         let sql = format!(
             "SELECT 'L', step_type, hex(substr(step_payload, 1, {MAX_ERROR_PAYLOAD_BYTES})), {status} \
              FROM steps WHERE idx > {start} ORDER BY idx DESC LIMIT 1; \
-             SELECT 'R', EXISTS(SELECT 1 FROM steps WHERE idx > {start} \
+             SELECT 'R', EXISTS(SELECT 1 FROM steps WHERE idx > {turn_start} \
              AND step_type = {PLANNER_RESPONSE_STEP}); \
              SELECT 'M', coalesce(max(idx), -1) FROM steps;"
         );
@@ -631,6 +636,15 @@ mod tests {
         sql("INSERT INTO steps VALUES (4, 15, CAST('fine' AS BLOB));");
         assert_eq!(log.take().await.unwrap().step_type, 15);
         assert_eq!(log.take().await, None, "nothing new since");
+        // t3code #46283: a later steer's 404 before its own answer still
+        // follows the model's earlier answers in this turn, so it resumes.
+        sql(
+            "INSERT INTO steps VALUES (5, 17, CAST('Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []' AS BLOB));",
+        );
+        let steered = log.take().await.unwrap();
+        assert!(steered.reached_model, "the turn's model answered before");
+        let failure = hidden_failure(Some("end_turn"), Some(&steered), Some(NOW)).unwrap();
+        assert_eq!(failure.resume_with, Some(RESUME_PROMPT));
         // A session id that could leave the folder is never read.
         assert!(SessionLog::open(dir.path(), "../s-1").await.is_none());
         assert!(SessionLog::open(dir.path(), "").await.is_none());
