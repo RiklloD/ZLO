@@ -23,7 +23,18 @@ pub(crate) struct TokenEditor {
     /// parks and runs, so the ref alone does not name the card.
     pub(crate) run_id: String,
     pub(crate) gate_ref: String,
+    /// The park the field was opened on (`Transcript::gate_park`): the same
+    /// run can park again on the same ref, and that card is a new one.
+    pub(crate) park: u64,
     pub(crate) input: TextEdit,
+}
+
+impl TokenEditor {
+    /// Whether the card this field was typed into is still the open one:
+    /// same run, same ref, same park.
+    pub(crate) fn is_current(&self, t: &zlo_client::transcript::Transcript) -> bool {
+        t.gate_park(&self.run_id, &self.gate_ref) == Some(self.park)
+    }
 }
 
 /// What the card's actions need from its row.
@@ -193,6 +204,7 @@ fn token_field(
         .auth_token
         .as_ref()
         .filter(|e| e.run_id == g.run_id && e.gate_ref == g.gate_ref)
+        .filter(|e| e.is_current(&chat.transcript))
         .map_or(&*EMPTY_SECRET, |e| &e.input);
     let target = TokenGate {
         thread_id: chat.thread_id.clone(),
@@ -240,15 +252,20 @@ fn token_edit<'a>(s: &'a mut State, thread: &str, run: &str, gate_ref: &str) -> 
     let Some(c) = chat_for(s, thread) else {
         return super::orphan_edit();
     };
+    // A closed card takes no typing.
+    let Some(park) = c.transcript.gate_park(run, gate_ref) else {
+        return super::orphan_edit();
+    };
     if c.auth_token
         .as_ref()
-        .is_none_or(|e| e.run_id != run || e.gate_ref != gate_ref)
+        .is_none_or(|e| e.run_id != run || e.gate_ref != gate_ref || e.park != park)
     {
         let mut input = TextEdit::new("").secure();
         input.focused = true;
         c.auth_token = Some(TokenEditor {
             run_id: run.to_string(),
             gate_ref: gate_ref.to_string(),
+            park,
             input,
         });
     }
@@ -271,9 +288,10 @@ pub(crate) fn submit(s: &mut State, gate: TokenGate, tx: &mut Tx) {
     else {
         return;
     };
-    // Only the gate still waiting gets a token: a card the run moved past
-    // (it resumed, or parks on another sign-in now) drops what was typed.
-    if !c.transcript.gate_open(&gate.run_id, &gate.gate_ref) {
+    // Only the park the text was typed into, still waiting, gets it: a card
+    // the run moved past (resumed, parked elsewhere, or parked again on the
+    // same ref) drops what was typed.
+    if !editor.is_current(&c.transcript) {
         drop(editor);
         set_error(s, &thread, "That sign-in already closed; nothing was sent.");
         return;

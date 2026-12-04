@@ -850,11 +850,12 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     c.rows_stale = None;
     c.rows = Rc::new(intern_rows(&c.rows, c.transcript.rows()));
     // A pasted token lives only as long as its card asks: when the gate
-    // closes (answered elsewhere, the run moved on or stopped), the field
-    // goes and its drop wipes the text.
+    // closes (answered elsewhere, the run moved on or stopped) or its run
+    // parks again (a new card, even on the same ref), the field goes and
+    // its drop wipes the text.
     if c.auth_token
         .as_ref()
-        .is_some_and(|e| !c.transcript.gate_open(&e.run_id, &e.gate_ref))
+        .is_some_and(|e| !e.is_current(&c.transcript))
     {
         c.auth_token = None;
     }

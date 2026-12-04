@@ -464,9 +464,79 @@ fn a_cli_snapshot_keeps_its_open_gates_open() {
         vec![(RUN.into(), GateState::Open)]
     );
     assert!(t.gate_open(RUN, "gate:cli-1"));
-    // Answered: the bridge's `running` closes it.
+    // Answered here: the bridge's `running` after it closes it.
+    t.mark_gate_resolving("gate:cli-1", GateDecision::Approve { always: false });
     t.apply(status(RUN, "running"));
-    assert!(!t.gate_open(RUN, "gate:cli-1"));
+    assert_eq!(
+        gates_named(&t, "gate:cli-1"),
+        vec![(
+            RUN.into(),
+            GateState::Closed(Some(GateDecision::Approve { always: false }))
+        )]
+    );
+}
+
+/// Two CLI approvals wait at once and the person answers one. The bridge
+/// closes only that gate but then reports a run-wide `running`: the other
+/// stays actionable (it used to close with it). It closes once a snapshot
+/// (the set of gates still open) leaves it out, or the run ends.
+#[test]
+fn answering_one_cli_approval_leaves_the_others_open() {
+    let gate = |r: &str| {
+        serde_json::json!({ "gate": { "run_id": RUN, "gate_kind": "approval",
+                                      "gate_ref": r, "headline": "Run zsh?" } })
+    };
+    let running = serde_json::json!({ "run_status": { "run_id": RUN, "status": "running" } });
+    let mut t = Transcript::default();
+    t.apply(items(serde_json::json!([
+        running,
+        gate("gate:cli-1"),
+        gate("gate:cli-2")
+    ])));
+    t.mark_gate_resolving("gate:cli-1", GateDecision::Approve { always: false });
+    t.apply(status(RUN, "running"));
+    assert!(!t.gate_open(RUN, "gate:cli-1"), "the answered one settles");
+    assert_eq!(
+        gates_named(&t, "gate:cli-2"),
+        vec![(RUN.into(), GateState::Open)]
+    );
+    assert!(
+        t.gate_open(RUN, "gate:cli-2"),
+        "the other is still actionable"
+    );
+
+    // Answered elsewhere: a lone run-wide status says nothing about which.
+    t.apply(status(RUN, "running"));
+    assert!(t.gate_open(RUN, "gate:cli-2"));
+    // A snapshot that no longer lists it is the closure.
+    t.apply(items(serde_json::json!([running, { "text": {
+        "id": format!("text:{RUN}:0"), "run_id": RUN, "body": "Working.", "narration": false
+    } }])));
+    assert!(!t.gate_open(RUN, "gate:cli-2"), "the snapshot left it out");
+    assert_eq!(
+        gates_named(&t, "gate:cli-2"),
+        vec![(RUN.into(), GateState::Closed(None))]
+    );
+}
+
+/// The card's park identity: a fresh park of the same ref is a new one,
+/// even when the resume and the new park land in one batch of frames with
+/// nothing read in between (what a paste field is tied to).
+#[test]
+fn a_re_park_in_one_batch_is_a_new_park() {
+    let a = "gate:auth:a";
+    let mut t = Transcript::default();
+    t.apply(park(RUN, a));
+    let first = t.gate_park(RUN, a).expect("an open park");
+    t.apply(status(RUN, "running"));
+    t.apply(park(RUN, a));
+    let second = t.gate_park(RUN, a).expect("open again");
+    assert_ne!(first, second, "another park, another identity");
+    assert!(t.gate_open(RUN, a));
+    t.apply(late_copy(RUN, a));
+    assert_eq!(t.gate_park(RUN, a), Some(second), "a copy is the same park");
+    t.apply(status(RUN, "running"));
+    assert_eq!(t.gate_park(RUN, a), None, "closed: no open park");
 }
 
 /// Two connectors fail in one run and only the first left a stored

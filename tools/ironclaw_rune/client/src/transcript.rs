@@ -370,6 +370,12 @@ pub struct Transcript {
     closed_gates: HashSet<(String, String)>,
     /// Each run's park bookkeeping (see `parks`).
     parks: HashMap<String, parks::Park>,
+    /// Each claimed park's identity, by (run, gate ref); `park_seq` is the
+    /// last one handed out.
+    park_ids: HashMap<(String, String), u64>,
+    park_seq: u64,
+    /// The tick each gate was answered in this view (see `gate_state`).
+    decided_at: HashMap<String, u64>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -882,10 +888,12 @@ impl Transcript {
 
     pub fn mark_gate_resolving(&mut self, gate_ref: &str, decision: GateDecision) {
         self.decisions.insert(gate_ref.to_string(), decision);
+        self.decided_at.insert(gate_ref.to_string(), self.tick);
     }
 
     pub fn clear_gate_resolving(&mut self, gate_ref: &str) {
         self.decisions.remove(gate_ref);
+        self.decided_at.remove(gate_ref);
     }
 
     /// A question form was answered (`true`) or dismissed from this view.
@@ -977,9 +985,11 @@ impl Transcript {
         let mut out = Applied::default();
         match event {
             StreamEvent::ProjectionSnapshot { state } | StreamEvent::ProjectionUpdate { state } => {
+                let listed = parks::cli_snapshot(&state.items);
                 for item in state.items {
                     self.apply_item(item, &mut out);
                 }
+                self.close_unlisted_cli_gates(listed);
             }
             StreamEvent::Accepted { ack } => {
                 if let Some(run) = &ack.run_id {
@@ -2175,11 +2185,20 @@ impl Transcript {
         if self.closed_by_park(entry.run.as_deref(), gate_ref) {
             return GateState::Closed(decision);
         }
-        let superseded = entry
-            .run
-            .as_deref()
-            .and_then(|r| self.runs.get(r))
-            .is_some_and(|s| s.tick > entry.tick && !s.status.starts_with("blocked"));
+        let status = entry.run.as_deref().and_then(|r| self.runs.get(r));
+        let moved_on =
+            |since: u64| status.is_some_and(|s| s.tick > since && !s.status.starts_with("blocked"));
+        let superseded = if entry.run.as_deref().is_some_and(|r| self.ever_parked(r)) {
+            // A native park: a later status other than blocked moved on.
+            moved_on(entry.tick)
+        } else {
+            // A CLI approval: the bridge's run-wide `running` follows any
+            // answered gate, so only the one answered here settles on it;
+            // the others close when a snapshot leaves them out.
+            self.decided_at
+                .get(gate_ref)
+                .is_some_and(|at| moved_on(*at))
+        };
         if superseded
             || entry
                 .run

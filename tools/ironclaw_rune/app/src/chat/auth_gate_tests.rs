@@ -16,13 +16,21 @@ const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a2";
 
 /// One projection frame into the open chat, as the stream delivers it.
 fn apply_items(rt: &mut Runtime<State>, items: serde_json::Value) {
+    apply_batch(rt, vec![items]);
+}
+
+/// Several projection frames landing in one batch: each reaches the
+/// transcript, and the rows are rebuilt once, after the last.
+fn apply_batch(rt: &mut Runtime<State>, frames: Vec<serde_json::Value>) {
     rt.update(move |s, tx| {
-        let frame = serde_json::json!({ "cursor": "c9", "type": "projection_update",
-            "state": { "thread_id": "t1", "items": items } });
-        if let Some(c) = s.chat.as_mut()
-            && let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame)
-        {
-            c.transcript.apply(frame.event);
+        for items in frames {
+            let frame = serde_json::json!({ "cursor": "c9", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": items } });
+            if let Some(c) = s.chat.as_mut()
+                && let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame)
+            {
+                c.transcript.apply(frame.event);
+            }
         }
         super::refresh_rows(s, "t1", tx);
     });
@@ -217,6 +225,7 @@ fn a_token_for_a_closed_gate_is_not_sent() {
             c.auth_token = Some(super::auth_gate::TokenEditor {
                 run_id: RUN.into(),
                 gate_ref: "g-token".into(),
+                park: 0,
                 input,
             });
         }
@@ -281,5 +290,52 @@ fn a_fresh_park_of_the_same_sign_in_takes_a_token() {
             .chat
             .as_ref()
             .is_some_and(|c| c.auth_token.is_none())
+    );
+}
+
+/// Another surface answers the sign-in and the run parks again on the same
+/// ref, both inside one batch: the card Rune sees is open with the same run
+/// and ref, but it is a new park, so the text pasted into the old one is
+/// dropped, never sent to the new one.
+#[test]
+fn a_re_park_in_one_batch_drops_the_old_parks_token() {
+    let mut rt = runtime();
+    type_token(&mut rt);
+    apply_batch(
+        &mut rt,
+        vec![
+            serde_json::json!([{ "run_status": { "run_id": RUN, "status": "running" } }]),
+            serde_json::json!([
+                { "run_status": { "run_id": RUN, "status": "blocked_auth" } },
+                { "gate": { "run_id": RUN, "gate_kind": "auth", "gate_ref": "g-token",
+                            "headline": "Paste a GitHub token",
+                            "auth_context": { "challenge_kind": "manual_token",
+                                              "provider": "github" } } },
+            ]),
+        ],
+    );
+    assert_eq!(gate_state(&rt, "g-token"), Some(GateState::Open));
+    // The focused field may open again for the new park, empty.
+    let left = rt.state.chat.as_ref().and_then(|c| {
+        c.auth_token
+            .as_ref()
+            .map(|e| (e.park, e.input.text.clone()))
+    });
+    let new_park = rt
+        .state
+        .chat
+        .as_ref()
+        .and_then(|c| c.transcript.gate_park(RUN, "g-token"));
+    assert!(
+        left.as_ref()
+            .is_none_or(|(park, text)| Some(*park) == new_park && text.is_empty()),
+        "the old park's text is gone: {left:?}"
+    );
+    // Send on the new card: nothing typed into it, nothing goes.
+    click(&mut rt, "gate:g-token-token-send");
+    assert_eq!(
+        gate_state(&rt, "g-token"),
+        Some(GateState::Open),
+        "no send happened"
     );
 }

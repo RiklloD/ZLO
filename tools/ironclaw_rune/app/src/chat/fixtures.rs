@@ -689,6 +689,8 @@ pub fn sign_in(s: &mut State) {
             "gate_ref": gate_ref, "headline": headline, "auth_context": ctx } })
     };
     let items = serde_json::json!([
+        // Parked on sign-in, as the gateway reports it.
+        { "run_status": { "run_id": RUN, "status": "blocked_auth" } },
         { "capability_activity": { "invocation_id": INV, "turn_run_id": RUN,
             "thread_id": THREAD, "capability_id": "gmail.send", "status": "failed",
             "provider": "gmail", "updated_at": "2026-12-04T10:00:00Z" } },
