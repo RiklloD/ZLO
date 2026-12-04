@@ -163,7 +163,8 @@ async fn configured_runtime_credential_account(
         Ok(_) => Err(CredentialStageError::Backend),
         Err(error) => match map_account_error(error) {
             CredentialStageError::AuthRequired => Ok(None),
-            CredentialStageError::Backend => Err(CredentialStageError::Backend),
+            error @ (CredentialStageError::ProviderNotConfigured { .. }
+            | CredentialStageError::Backend) => Err(error),
         },
     }
 }

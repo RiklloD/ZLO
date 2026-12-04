@@ -204,6 +204,8 @@ use auth_engine_assembly::{
     ProductAuthServicesCompositionInput, ProviderClientCompositionInput,
     compose_product_auth_services, compose_provider_client,
 };
+#[cfg(test)]
+use auth_engine_assembly::{ClientCredentialProviderReadiness, CompositionClientCredentials};
 mod trigger_creation_assembly;
 use trigger_creation_assembly::TriggerCreatorPairingHook;
 pub(crate) use trigger_creation_assembly::TriggerExecutionPolicyPreflight;

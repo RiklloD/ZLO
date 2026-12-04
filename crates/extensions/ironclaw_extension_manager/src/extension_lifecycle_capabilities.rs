@@ -730,6 +730,10 @@ fn resource_usage(started: Instant) -> ResourceUsage {
 fn credential_stage_error(error: CredentialStageError) -> FirstPartyCapabilityError {
     match error {
         CredentialStageError::AuthRequired => FirstPartyCapabilityError::auth_required(),
+        // No sign-in can start, so an auth gate would never resolve.
+        CredentialStageError::ProviderNotConfigured { .. } => {
+            FirstPartyCapabilityError::new(RuntimeDispatchErrorKind::OperationFailed)
+        }
         CredentialStageError::Backend => {
             FirstPartyCapabilityError::new(RuntimeDispatchErrorKind::Backend)
         }

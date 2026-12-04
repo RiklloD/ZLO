@@ -829,6 +829,7 @@ pub(super) async fn build_backend_production(
     // composition: both the first-party dispatch backstop and the extension
     // activation gate resolve readiness through this one handle.
     let provider_instance_readiness = Arc::clone(&provider_composition.provider_instance_readiness);
+    let oauth_engine = provider_composition.engine.clone();
     let keepalive_recipes = provider_composition
         .engine
         .as_ref()
@@ -855,6 +856,7 @@ pub(super) async fn build_backend_production(
         ProductAuthRuntimeCredentialResolver::new_with_refresh(
             product_auth_dependencies.runtime_credential_account_selection_service(),
             product_auth_dependencies.runtime_credential_account_refresh_service(),
+            oauth_engine,
         ),
     ));
     // One settings store, shared by the WASM lane (reads), the hook factory

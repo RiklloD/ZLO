@@ -100,17 +100,26 @@ impl FirstPartyCapabilityHandler for GsuiteFirstPartyHandler {
         &self,
         request: FirstPartyCapabilityRequest,
     ) -> Result<FirstPartyCapabilityResult, FirstPartyCapabilityError> {
-        if self
+        // Mirrors the binary's gsuite readiness gate: confirmed absence gets
+        // the setup instructions, an unreadable store is a backend fault.
+        match self
             .provider_instance_readiness
-            .remediation_for(&self.google_vendor)
+            .readiness_for(&self.google_vendor)
             .await
-            .is_some()
         {
-            return Err(FirstPartyCapabilityError::dispatch_with_host_remediation(
-                RuntimeDispatchErrorKind::OperationFailed,
-                None,
-                ironclaw_extension_support::HostRemediationText::GoogleNotConfigured.text(),
-            ));
+            crate::ProviderInstanceReadiness::Ready => {}
+            crate::ProviderInstanceReadiness::NotConfigured { .. } => {
+                return Err(FirstPartyCapabilityError::dispatch_with_host_remediation(
+                    RuntimeDispatchErrorKind::OperationFailed,
+                    None,
+                    ironclaw_extension_support::HostRemediationText::GoogleNotConfigured.text(),
+                ));
+            }
+            crate::ProviderInstanceReadiness::Unavailable => {
+                return Err(FirstPartyCapabilityError::new(
+                    RuntimeDispatchErrorKind::Backend,
+                ));
+            }
         }
         let egress = request
             .services

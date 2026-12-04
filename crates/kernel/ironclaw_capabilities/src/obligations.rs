@@ -62,6 +62,14 @@ pub enum CapabilityObligationFailureKind {
     Output,
     Resource,
     Secret,
+    /// A required product-auth credential is missing and this install cannot
+    /// start its sign-in (`CredentialStageError::ProviderNotConfigured`);
+    /// `gap` names the missing prerequisite. Model-visible: the model relays
+    /// the setup step for `gap` instead of the run parking on an auth gate
+    /// nobody can resolve.
+    ProviderNotConfigured {
+        gap: ironclaw_host_api::dispatch::OAuthSetupGap,
+    },
 }
 
 impl std::fmt::Display for CapabilityObligationFailureKind {
@@ -73,6 +81,7 @@ impl std::fmt::Display for CapabilityObligationFailureKind {
             Self::Output => "Output",
             Self::Resource => "Resource",
             Self::Secret => "Secret",
+            Self::ProviderNotConfigured { .. } => "ProviderNotConfigured",
         })
     }
 }

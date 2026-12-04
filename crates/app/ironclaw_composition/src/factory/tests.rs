@@ -33,6 +33,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_api::{
     capability::{RuntimeCredentialAccountSetup, RuntimeCredentialRequirementSource},
+    dispatch::OAuthSetupGap,
     ids::VendorId,
 };
 use ironclaw_host_runtime::{
@@ -2367,6 +2368,7 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         services
             .product_auth
             .runtime_credential_account_refresh_service(),
+        None,
     );
     let sso_scope = ResourceScope {
         tenant_id: nearai_account_scope.tenant_id.clone(),
@@ -2389,6 +2391,255 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         .expect("SSO user should resolve host-managed NEAR AI credential");
     assert_eq!(resolved.handle, nearai_access_secret);
     assert_eq!(resolved.scope, nearai_account_scope);
+}
+
+/// Egress for an auth engine that must never reach a vendor here.
+struct UnreachableVendorEgress;
+
+#[async_trait::async_trait]
+impl ironclaw_host_api::http::RuntimeHttpEgress for UnreachableVendorEgress {
+    async fn execute(
+        &self,
+        _request: ironclaw_host_api::http::RuntimeHttpEgressRequest,
+    ) -> Result<
+        ironclaw_host_api::http::RuntimeHttpEgressResponse,
+        ironclaw_host_api::http::RuntimeHttpEgressError,
+    > {
+        panic!("client-availability resolution must not call a vendor")
+    }
+}
+
+/// Operator client-credential store that cannot be read.
+#[derive(Debug)]
+struct UnreadableClientCredentials;
+
+#[async_trait::async_trait]
+impl ironclaw_auth::EngineClientCredentialsSource for UnreadableClientCredentials {
+    async fn resolve(
+        &self,
+        _vendor: &str,
+        _credentials: &ironclaw_extension_contracts::recipe::RecipeClientCredentials,
+    ) -> Result<ironclaw_auth::EngineOAuthClientMaterial, AuthProductError> {
+        Err(AuthProductError::BackendUnavailable)
+    }
+}
+
+/// A missing OAuth account whose sign-in cannot start on this install
+/// resolves to `ProviderNotConfigured` naming the missing prerequisite (no
+/// OAuth client for the provider, or no OAuth callback address at all) — the
+/// call fails visibly — instead of
+/// `AuthRequired` (an auth gate with no sign-in link, which parks the run
+/// forever). The answer comes from the production pieces — the bundled
+/// recipes and composition's own client-credential chain — for every vendor
+/// whose recipe names client credentials, not a per-vendor list. A configured
+/// provider, a dynamically registered client, and a pasted-token sign-in keep
+/// the ordinary gate; an unreadable credential store is a backend fault, never
+/// "configure the client".
+#[tokio::test]
+async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead_of_auth_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owner = "unconfigured-oauth-provider-owner";
+    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
+        owner,
+        dir.path().join("standalone"),
+    ))
+    .await
+    .expect("standalone services build");
+    let resolver_with = |engine: Option<Arc<ironclaw_auth::AuthEngine>>| {
+        ProductAuthRuntimeCredentialResolver::new_with_refresh(
+            services
+                .product_auth
+                .runtime_credential_account_selection_service(),
+            services
+                .product_auth
+                .runtime_credential_account_refresh_service(),
+            engine,
+        )
+    };
+    let unconfigured = resolver_with(Some(bundled_recipe_engine(Arc::new(
+        CompositionClientCredentials::default(),
+    ))));
+    let mut slack_only = CompositionClientCredentials::default();
+    slack_only.register_static(
+        "slack_oauth_client_id",
+        secrecy::SecretString::from("slack-client-id".to_string()),
+    );
+    let slack_configured = resolver_with(Some(bundled_recipe_engine(Arc::new(slack_only))));
+    let unreadable = resolver_with(Some(bundled_recipe_engine(Arc::new(
+        UnreadableClientCredentials,
+    ))));
+    // No OAuth callback base: composition builds no engine and no gate
+    // driver, so no OAuth sign-in can start for any vendor.
+    let no_engine = resolver_with(None);
+    let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
+    let oauth = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
+    let resolve = |resolver: &ProductAuthRuntimeCredentialResolver,
+                   vendor: &'static str,
+                   requester: &'static str,
+                   setup: RuntimeCredentialAccountSetup| {
+        let resolver = resolver.clone();
+        let scope = scope.clone();
+        async move {
+            resolver
+                .resolve_access_secret(RuntimeCredentialAccountRequest {
+                    scope: &scope,
+                    provider: &VendorId::new(vendor).unwrap(),
+                    setup: &setup,
+                    provider_scopes: &[],
+                    requester_extension: &ExtensionId::new(requester).unwrap(),
+                })
+                .await
+        }
+    };
+
+    for (vendor, requester) in [("slack", "slack"), ("google", "gmail")] {
+        assert_eq!(
+            resolve(&unconfigured, vendor, requester, oauth.clone()).await,
+            Err(CredentialStageError::ProviderNotConfigured {
+                gap: OAuthSetupGap::ClientCredentialsMissing
+            }),
+            "{vendor}: no account and no OAuth client, so no sign-in can ever start"
+        );
+    }
+    assert_eq!(
+        resolve(&slack_configured, "slack", "slack", oauth.clone()).await,
+        Err(CredentialStageError::AuthRequired),
+        "a configured provider keeps the ordinary sign-in gate"
+    );
+    assert_eq!(
+        resolve(&unconfigured, "notion", "notion", oauth.clone()).await,
+        Err(CredentialStageError::AuthRequired),
+        "a dynamically registered client needs no deployment credentials"
+    );
+    assert_eq!(
+        resolve(
+            &unconfigured,
+            "slack",
+            "slack",
+            RuntimeCredentialAccountSetup::ManualToken
+        )
+        .await,
+        Err(CredentialStageError::AuthRequired),
+        "a pasted token needs no OAuth client, so its gate stays"
+    );
+    assert_eq!(
+        resolve(&unreadable, "slack", "slack", oauth.clone()).await,
+        Err(CredentialStageError::Backend),
+        "an unreadable credential store is a backend fault, not a missing client"
+    );
+    for (vendor, requester) in [("slack", "slack"), ("notion", "notion")] {
+        assert_eq!(
+            resolve(&no_engine, vendor, requester, oauth.clone()).await,
+            Err(CredentialStageError::ProviderNotConfigured {
+                gap: OAuthSetupGap::CallbackOriginMissing
+            }),
+            "{vendor}: with no auth engine no OAuth sign-in can ever start, and the \
+             missing piece is the callback address — not client credentials, which \
+             a dynamically registered vendor like notion never needs"
+        );
+    }
+    assert_eq!(
+        resolve(
+            &no_engine,
+            "slack",
+            "slack",
+            RuntimeCredentialAccountSetup::ManualToken
+        )
+        .await,
+        Err(CredentialStageError::AuthRequired),
+        "a pasted token needs no auth engine, so its gate stays"
+    );
+}
+
+/// The real auth engine over the bundled recipes and the given client
+/// credential source — the production pieces readiness and the runtime
+/// resolver consult.
+fn bundled_recipe_engine(
+    client_credentials: Arc<dyn ironclaw_auth::EngineClientCredentialsSource>,
+) -> Arc<ironclaw_auth::AuthEngine> {
+    Arc::new(ironclaw_auth::AuthEngine::new(
+        ironclaw_auth::AuthEngineDeps {
+            recipes: Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(
+                ironclaw_extension_host::AvailableExtensionCatalog::bundled_vendor_recipes(
+                    &ironclaw_extension_host::test_support::first_party_bundles_from_inventory(),
+                )
+                .expect("bundled vendor recipes"),
+            )),
+            client_credentials,
+            egress: Arc::new(UnreachableVendorEgress),
+            secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
+            callback_base: ironclaw_auth::EngineCallbackBase::new(
+                "https://app.example/api/reborn/product-auth/oauth",
+            )
+            .expect("callback base"),
+            dcr_client_name: "Ironclaw".to_string(),
+        },
+    ))
+}
+
+/// Provider readiness answers through the same engine probe the runtime
+/// resolver uses: a configuration store that cannot be read is
+/// `Unavailable` (the dispatch-time gate reports a backend fault), never the
+/// confirmed `NotConfigured` that carries setup instructions — while the
+/// activation gate's fail-closed `remediation_for` still refuses on either.
+#[tokio::test]
+async fn provider_readiness_tells_an_unreadable_store_from_a_missing_client() {
+    use ironclaw_extension_host::{ProviderInstanceReadiness, ProviderInstanceReadinessPort};
+
+    let google = VendorId::new("google").unwrap();
+    let slack = VendorId::new("slack").unwrap();
+    let remediation = std::collections::BTreeMap::from([(
+        google.clone(),
+        "configure Google OAuth credentials".to_string(),
+    )]);
+    let readiness = |engine| ClientCredentialProviderReadiness::new(engine, remediation.clone());
+
+    let unreadable = readiness(Some(bundled_recipe_engine(Arc::new(
+        UnreadableClientCredentials,
+    ))));
+    assert_eq!(
+        unreadable.readiness_for(&google).await,
+        ProviderInstanceReadiness::Unavailable
+    );
+    assert!(
+        unreadable.remediation_for(&google).await.is_some(),
+        "activation still fails closed on an unreadable store"
+    );
+
+    let unconfigured = readiness(Some(bundled_recipe_engine(Arc::new(
+        CompositionClientCredentials::default(),
+    ))));
+    assert_eq!(
+        unconfigured.readiness_for(&google).await,
+        ProviderInstanceReadiness::NotConfigured {
+            remediation: "configure Google OAuth credentials".to_string()
+        }
+    );
+    assert_eq!(
+        unconfigured.readiness_for(&slack).await,
+        ProviderInstanceReadiness::Ready,
+        "the activation map still decides which vendors this gate watches"
+    );
+
+    let mut google_only = CompositionClientCredentials::default();
+    google_only.register_static(
+        "google_oauth_client_id",
+        secrecy::SecretString::from("google-client-id".to_string()),
+    );
+    let configured = readiness(Some(bundled_recipe_engine(Arc::new(google_only))));
+    assert_eq!(
+        configured.readiness_for(&google).await,
+        ProviderInstanceReadiness::Ready
+    );
+    assert_eq!(configured.remediation_for(&google).await, None);
+
+    assert!(
+        matches!(
+            readiness(None).readiness_for(&google).await,
+            ProviderInstanceReadiness::NotConfigured { .. }
+        ),
+        "no auth engine means no OAuth flow can start"
+    );
 }
 
 #[tokio::test]

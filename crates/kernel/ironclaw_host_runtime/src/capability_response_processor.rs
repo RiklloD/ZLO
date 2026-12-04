@@ -6,10 +6,11 @@
 //! only; authorization, dispatch, obligation settlement, and durable/model
 //! projection remain with their existing owners.
 
-use ironclaw_capabilities::CapabilityInvocationError;
+use ironclaw_capabilities::{CapabilityInvocationError, CapabilityObligationFailureKind};
 use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_host_api::{
-    dispatch::CapabilityDispatchResult,
+    dispatch::{CapabilityDispatchResult, DispatchFailureDetail, OAuthSetupGap},
+    host_remediation::HostRemediation,
     ids::{CapabilityId, InvocationId},
     resource::ResourceScope,
     result_meta::FailureKind,
@@ -144,8 +145,82 @@ fn failed_response(
     capability_id: CapabilityId,
 ) -> RuntimeCapabilityFailure {
     let is_standard_write = capability_is_standard_write(registry, &capability_id);
+    if let CapabilityInvocationError::ObligationFailed {
+        kind: CapabilityObligationFailureKind::ProviderNotConfigured { gap },
+        ..
+    } = error
+    {
+        return provider_not_configured_failure(registry, capability_id, gap)
+            .with_is_standard_write(is_standard_write);
+    }
     failure_from(error, capability_id).with_is_standard_write(is_standard_write)
 }
+
+/// The model-visible failure for a call whose required sign-in can never
+/// start: the credential is missing AND this install lacks a prerequisite
+/// for its sign-in (`gap`). Raising an auth gate here would park the run
+/// behind a prompt with no sign-in link (nothing for the user to click,
+/// ever), so the call ends as a correctable failure the model relays instead.
+///
+/// The remediation rides the host-authored channel, which the loop labels
+/// trusted, so every byte of it is host text: a fixed sentence set per `gap`
+/// plus the capability's `ExtensionId`, a validated identifier (no spaces, no
+/// prose). The manifest's display name is package-authored and never appears
+/// here, nor in the public summary.
+fn provider_not_configured_failure(
+    registry: &ExtensionRegistry,
+    capability_id: CapabilityId,
+    gap: OAuthSetupGap,
+) -> RuntimeCapabilityFailure {
+    let extension = registry
+        .get_capability(&capability_id)
+        .map(|descriptor| format!("extension `{}`", descriptor.provider.as_str()))
+        .unwrap_or_else(|| "extension".to_string());
+    let (remediation, summary) = match gap {
+        OAuthSetupGap::ClientCredentialsMissing => (
+            format!(
+                "The {extension} isn't connected: no OAuth client is configured on this install \
+                 for its sign-in provider, so no sign-in link can be offered. Tell the user an \
+                 administrator must add the OAuth client credentials for this extension in \
+                 Settings → Extensions, then try again. Calling this tool again before that \
+                 will fail the same way."
+            ),
+            "extension is not connected because this install has no OAuth client configured for it",
+        ),
+        OAuthSetupGap::CallbackOriginMissing => (
+            format!(
+                "The {extension} isn't connected, and sign-in isn't available on this install: \
+                 no OAuth callback address is configured, so no sign-in link can be offered for \
+                 any extension. Tell the user the operator must run this install as `zlo \
+                 serve` with {WEBUI_BASE_URL_ENV} set to its public base URL and restart it \
+                 (a standalone `zlo run` offers no OAuth sign-in), then try again. Calling this \
+                 tool again before that will fail the same way."
+            ),
+            "extension is not connected because this install has no OAuth callback address configured",
+        ),
+    };
+    let failure = RuntimeCapabilityFailure::new(
+        capability_id,
+        FailureKind::OperationFailed,
+        Some(summary.to_string()),
+    );
+    match HostRemediation::new(remediation) {
+        Ok(text) => failure.with_detail(DispatchFailureDetail::HostRemediation { text }),
+        Err(error) => {
+            // Host constants plus a validated id: the guard rejecting it would
+            // be a host bug. The summary above still names the cause.
+            tracing::debug!(
+                %error,
+                "provider-not-configured remediation rejected by the host-remediation guard"
+            );
+            failure
+        }
+    }
+}
+
+/// The deployment setting that supplies the OAuth callback origin
+/// (`.env.example`; read by `zlo serve` when it composes product auth).
+const WEBUI_BASE_URL_ENV: &str = "IRONCLAW_REBORN_WEBUI_BASE_URL";
 
 /// Single choke point for every path that turns a successful capability
 /// dispatch into a `Completed` outcome. [`process_capability_response`] above

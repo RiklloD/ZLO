@@ -16,7 +16,8 @@ use ironclaw_auth::{
 use ironclaw_extension_host::{
     FirstPartyCapabilityError, FirstPartyCapabilityHandler, FirstPartyCapabilityRegistry,
     FirstPartyCapabilityRequest, FirstPartyCapabilityResult, FirstPartyHandlerRegistrar,
-    FirstPartyRegistrarContext, ProductAuthProviderRuntimePorts, ProviderInstanceReadinessPort,
+    FirstPartyRegistrarContext, ProductAuthProviderRuntimePorts, ProviderInstanceReadiness,
+    ProviderInstanceReadinessPort,
 };
 use ironclaw_extension_support::{
     GOOGLE_PROVIDER_ID, GsuiteCapabilitySpec, GsuiteCredentialDispatchReason,
@@ -87,14 +88,11 @@ impl FirstPartyCapabilityHandler for GsuiteFirstPartyHandler {
         // engine and the activation gate use: an operator who supplies the
         // client through administrator configuration must not have to restart
         // the process before their tools work.
-        if self
-            .provider_instance_readiness
-            .remediation_for(&self.google_vendor)
-            .await
-            .is_some()
-        {
-            return Err(google_oauth_not_configured_error());
-        }
+        google_readiness_gate(
+            self.provider_instance_readiness.as_ref(),
+            &self.google_vendor,
+        )
+        .await?;
         let egress = request
             .services
             .runtime_http_egress
@@ -112,6 +110,24 @@ impl FirstPartyCapabilityHandler for GsuiteFirstPartyHandler {
             .await
             .map_err(|error| gsuite_error(error, &request.capability_id))?;
         Ok(FirstPartyCapabilityResult::new(result.output, result.usage))
+    }
+}
+
+/// Refuse dispatch unless the Google OAuth client is configured. Confirmed
+/// absence returns the operator setup instructions; a configuration store
+/// that could not be read is a backend fault (its cause is logged by the
+/// readiness implementor) and must not tell anyone to configure a client that
+/// may well be configured.
+async fn google_readiness_gate(
+    readiness: &dyn ProviderInstanceReadinessPort,
+    google_vendor: &VendorId,
+) -> Result<(), FirstPartyCapabilityError> {
+    match readiness.readiness_for(google_vendor).await {
+        ProviderInstanceReadiness::Ready => Ok(()),
+        ProviderInstanceReadiness::NotConfigured { .. } => Err(google_oauth_not_configured_error()),
+        ProviderInstanceReadiness::Unavailable => Err(FirstPartyCapabilityError::new(
+            RuntimeDispatchErrorKind::Backend,
+        )),
     }
 }
 
@@ -329,6 +345,79 @@ mod tests {
         let requirement = &credential_requirements[0];
         assert_eq!(requirement.provider.as_str(), GOOGLE_PROVIDER_ID);
         assert_eq!(requirement.requester_extension.as_str(), "gmail");
+    }
+
+    #[derive(Debug)]
+    struct FixedReadiness(ProviderInstanceReadiness);
+
+    #[async_trait]
+    impl ProviderInstanceReadinessPort for FixedReadiness {
+        async fn remediation_for(&self, _provider: &VendorId) -> Option<String> {
+            match &self.0 {
+                ProviderInstanceReadiness::Ready => None,
+                ProviderInstanceReadiness::NotConfigured { remediation } => {
+                    Some(remediation.clone())
+                }
+                // Fail closed, as the production implementor does.
+                ProviderInstanceReadiness::Unavailable => Some("configure Google".to_string()),
+            }
+        }
+
+        async fn readiness_for(&self, _provider: &VendorId) -> ProviderInstanceReadiness {
+            self.0.clone()
+        }
+    }
+
+    fn google() -> VendorId {
+        VendorId::new(GOOGLE_PROVIDER_ID).unwrap()
+    }
+
+    #[tokio::test]
+    async fn unreadable_google_client_store_is_a_backend_fault_not_setup_instructions() {
+        let error = google_readiness_gate(
+            &FixedReadiness(ProviderInstanceReadiness::Unavailable),
+            &google(),
+        )
+        .await
+        .expect_err("an unreadable store must not let dispatch proceed");
+        let FirstPartyCapabilityError::Dispatch { kind, detail, .. } = &error else {
+            panic!("expected a dispatch failure, got {error:?}");
+        };
+        assert_eq!(*kind, RuntimeDispatchErrorKind::Backend);
+        assert!(
+            detail.is_none(),
+            "an outage must not carry the OAuth setup instructions: {detail:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfigured_google_client_returns_the_setup_instructions() {
+        let error = google_readiness_gate(
+            &FixedReadiness(ProviderInstanceReadiness::NotConfigured {
+                remediation: "configure Google".to_string(),
+            }),
+            &google(),
+        )
+        .await
+        .expect_err("an unconfigured client must not let dispatch proceed");
+        let FirstPartyCapabilityError::Dispatch { kind, detail, .. } = &error else {
+            panic!("expected a dispatch failure, got {error:?}");
+        };
+        assert_eq!(*kind, RuntimeDispatchErrorKind::OperationFailed);
+        assert!(
+            matches!(
+                detail.as_deref(),
+                Some(ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation { .. })
+            ),
+            "confirmed absence carries the setup instructions: {detail:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_google_client_lets_dispatch_proceed() {
+        google_readiness_gate(&FixedReadiness(ProviderInstanceReadiness::Ready), &google())
+            .await
+            .expect("a configured client proceeds");
     }
 
     #[test]
