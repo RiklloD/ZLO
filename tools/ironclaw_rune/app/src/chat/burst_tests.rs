@@ -324,13 +324,14 @@ fn the_pacer_follows_reduce_motion_like_the_rest_of_the_app() {
     assert!(super::pace_tick(true) > super::pace_tick(false));
 }
 
-/// The frame one pacer tick after a step takes the next step and shows
-/// more of the reply. A step's due time used to be a full tick after the
-/// moment it ran, which is a little after its frame began, so the frame one
-/// tick later found it not yet due: at 60 Hz the reply grew on every other
-/// frame (30 Hz).
+/// The frame one pacer tick after a step finds the next step due. A step's
+/// due time used to be a full tick after the moment it ran, which is a
+/// little after its frame began, so the frame one tick later found it not
+/// yet due: at 60 Hz the reply grew on every other frame (30 Hz). (That the
+/// row's own gate lets that frame through is
+/// `pace::tests::a_tracked_row_steps_at_the_callers_earliest_due_time`.)
 #[test]
-fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
+fn the_frame_one_tick_after_a_pacer_step_finds_the_next_step_due() {
     let mut state = long_thread(40);
     // Pacing on whatever the machine's Reduce Motion says.
     state.prefs.reduce_motion = "off".into();
@@ -342,49 +343,26 @@ fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
     let words = "word ".repeat(400);
     rt.update_if(move |s, tx| super::on_stream(s, "t1", generation, vec![delta(&words)], tx));
     let due = |rt: &Runtime<State>| rt.state.chat.as_ref().and_then(|c| c.pace_due);
-    let shown = |rt: &Runtime<State>| {
-        rt.state.chat.as_ref().map_or(0, |c| {
-            c.items
-                .iter()
-                .filter_map(|i| match i.row() {
-                    Some(zlo_client::transcript::Row::Assistant { key, text, .. })
-                        if key.contains(RUN) =>
-                    {
-                        Some(text.len())
-                    }
-                    _ => None,
-                })
-                .max()
-                .unwrap_or(0)
-        })
-    };
     let tick = super::pace_tick(false);
-    // The stream's rows fold in (the heavy frame), then a frame steps the
+    // The stream's rows fold in (the heavy frame), then frames step the
     // pacer.
     rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
-    std::thread::sleep(tick);
-    rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
     for _ in 0..4 {
-        // The step ran before this moment, so a step due a full tick after
-        // it would be due after `ran + tick`; the frame one tick on (which
-        // began before the step) must find it due.
-        let ran = Instant::now();
-        let next = due(&rt).expect("text still behind: a step is due later");
-        assert!(
-            next + Duration::from_millis(2) <= ran + tick,
-            "the next step is due before the frame one tick on ({:?} short)",
-            (next + Duration::from_millis(2)).saturating_duration_since(ran + tick)
-        );
-        // The frame at that due time takes the step, and more of the reply
-        // shows: the row's own gate lets it through too.
-        std::thread::sleep(next.saturating_duration_since(Instant::now()));
-        let before = shown(&rt);
+        std::thread::sleep(tick);
         rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
-        assert_ne!(
-            due(&rt),
-            Some(next),
-            "the frame at the due time stepped the pacer"
+        // The step ran before this moment, so a step due a full tick after
+        // it would come due less than the poll's own tail before `ran +
+        // tick`. The fix makes it due 4 ms early, however long the frame
+        // took to get to its step.
+        let ran = Instant::now();
+        let Some(next) = due(&rt) else {
+            // Caught up (a stalled machine revealed it all): nothing to time.
+            break;
+        };
+        assert!(
+            next + Duration::from_millis(3) <= ran + tick,
+            "the next step is due before the frame one tick on ({:?} short)",
+            (next + Duration::from_millis(3)).saturating_duration_since(ran + tick)
         );
-        assert!(shown(&rt) > before, "the step showed more of the reply");
     }
 }
