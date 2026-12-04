@@ -1586,17 +1586,42 @@ impl Transcript {
                             if emitted.contains(run) {
                                 continue;
                             }
+                            // An earlier, ended run with no reply to anchor
+                            // it (one stopped while parked on a gate): it is
+                            // over by this prompt, so all of it — even a
+                            // frame first seen after the prompt was sent —
+                            // and its Stop/failure notice go here, by run,
+                            // not under every newer run at the bottom.
+                            // Only a prompt that started a different run
+                            // ends it: not an undelivered message (no run)
+                            // nor a steer, and only once the run is known
+                            // over (the one tracked active run is not proof).
+                            let starts_other_run = message
+                                .turn_run_id
+                                .as_deref()
+                                .is_some_and(|m| m != r && !started_runs.contains(m));
+                            let over = self.settled.contains(r)
+                                || self.runs.get(r).is_some_and(|s| is_terminal(&s.status));
+                            let ended_earlier = starts_other_run
+                                && over
+                                && active != Some(r)
+                                && started_runs.contains(r)
+                                && !durable_reply_runs.contains(r);
                             let before: Vec<&str> = keys
                                 .iter()
                                 .copied()
-                                .filter(|k| !shown.contains(k) && self.live[*k].at < sent)
+                                .filter(|k| {
+                                    !shown.contains(k) && (ended_earlier || self.live[*k].at < sent)
+                                })
                                 .collect();
-                            if before.is_empty() {
-                                continue;
+                            if !before.is_empty() {
+                                let reply = durable_replies.get(r).copied().or(Some(""));
+                                self.activity_rows(&before, reply, &mut rows);
+                                shown.extend(before);
                             }
-                            let reply = durable_replies.get(r).copied().or(Some(""));
-                            self.activity_rows(&before, reply, &mut rows);
-                            shown.extend(before);
+                            if ended_earlier && emitted.insert(run.clone()) {
+                                self.notice_row(r, &mut rows);
+                            }
                         }
                     }
                     let queued = message.status == MessageStatus::Queued;
@@ -2776,6 +2801,144 @@ mod tests {
             Row::RunNotice { text, failed: true, retryable: true, .. }
                 if text.contains("Check the provider API key.")
         ));
+    }
+
+    /// An undelivered message (no run) and a steer into the same run are
+    /// not "the next prompt": the run's later work and its notice stay below
+    /// the steer that preceded them.
+    #[test]
+    fn an_undelivered_message_does_not_pull_a_runs_later_work_above_its_steer() {
+        let mut t = Transcript::default();
+        let base = chrono::Utc::now();
+        let at = |ms: i64| (base + chrono::Duration::milliseconds(ms)).to_rfc3339();
+        t.apply(status("running"));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "start", "created_at": at(-30) },
+                    { "message_id": "m2", "sequence": 2, "kind": "user",
+                      "status": "rejected_busy", "content": "bounced", "created_at": at(-20) },
+                    { "message_id": "m3", "sequence": 3, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "steer", "created_at": at(-10) }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(frame(serde_json::json!({
+            "cursor": "c", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": [
+                { "capability_activity": {
+                    "invocation_id": "6f1c1c0e-0000-4000-8000-0000000000b1",
+                    "turn_run_id": RUN, "thread_id": "t1", "capability_id": "gmail.list_messages",
+                    "status": "completed", "input_summary": "{}",
+                    "updated_at": "2026-12-03T23:47:51Z" } }
+            ]}
+        })));
+        t.apply(status("cancelled"));
+
+        let rows = t.rows();
+        let pos = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let steer =
+            pos(&|r| matches!(r, Row::User { text, .. } if text == "steer")).expect("steer");
+        let tool = pos(&|r| r.key().contains("0000000000b1")).expect("tool");
+        let stopped = pos(&|r| matches!(r, Row::RunNotice { .. })).expect("notice");
+        assert!(
+            steer < tool && tool < stopped,
+            "work after the steer stays below it: {rows:#?}"
+        );
+    }
+
+    /// A run stopped while parked on a gate (it never replied), then the
+    /// person's next prompt started a new run: the "Stopped" notice stays
+    /// with the stopped run, above the new prompt — never under the newer
+    /// run's work. (It drew at the very bottom, after the live run's steer.)
+    #[test]
+    fn a_stopped_runs_notice_stays_above_the_next_prompt() {
+        const RUN2: &str = "6f1c1c0e-0000-4000-8000-000000000002";
+        let activity = |run: &str, inv: &str, status: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "capability_activity": { "invocation_id": inv, "turn_run_id": run,
+                        "thread_id": "t1", "capability_id": "gmail.list_messages",
+                        "status": status, "input_summary": "{}",
+                        "updated_at": "2026-12-03T23:47:51Z" } }
+                ]}
+            }))
+        };
+        let run_status = |run: &str, s: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "run_status": { "run_id": run, "status": s } }
+                ]}
+            }))
+        };
+        let mut t = Transcript::default();
+        t.apply(run_status(RUN, "running"));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a1",
+            "running",
+        ));
+        t.apply(run_status(RUN, "cancelled"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second_sent = chrono::Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "check my mail",
+                      "created_at": "2026-12-03T23:47:39Z" },
+                    { "message_id": "m2", "sequence": 2, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN2, "content": "i dont see any sign in",
+                      "created_at": second_sent.to_rfc3339() }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(run_status(RUN2, "running"));
+        t.apply(activity(
+            RUN2,
+            "6f1c1c0e-0000-4000-8000-0000000000a2",
+            "running",
+        ));
+        // A frame of the stopped run first seen after the next prompt (a
+        // replay, a slow stream): it is still the stopped run's.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a3",
+            "failed",
+        ));
+
+        let rows = t.rows();
+        let late = rows
+            .iter()
+            .position(|r| r.key().contains("0000000000a3"))
+            .expect("the late frame draws");
+        let at = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let stopped = at(&|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN))
+            .expect("the stopped run keeps its notice");
+        let second =
+            at(&|r| matches!(r, Row::User { text, .. } if text == "i dont see any sign in"))
+                .expect("second prompt");
+        assert!(
+            stopped < second,
+            "Stopped belongs above the next prompt: {rows:#?}"
+        );
+        assert!(
+            late < stopped,
+            "the stopped run's late frame stays with it, above its notice: {rows:#?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN2)),
+            "the running turn has no notice"
+        );
     }
 
     /// Captured from a live gateway: Stop pressed during the thinking phase.
