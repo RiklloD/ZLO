@@ -364,8 +364,52 @@ impl DefaultAuthInteractionService {
                 return Err(auth_rejected(AuthInteractionRejectionKind::MissingAuth));
             }
         }
-        self.resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
+        let scope = AuthInteractionScope::from_turn(&request.scope, &request.actor);
+        let gate_ref = request.gate_ref.clone();
+        let response = self
+            .resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
+            .await?;
+        self.cancel_flow_landed_after_deny(&scope, run_id, &gate_ref)
+            .await;
+        Ok(response)
+    }
+
+    /// The gate was denied while it had no auth flow, but a blocked-auth
+    /// prompt may have been materializing one concurrently (the OAuth gate
+    /// driver creates it on render). A flow that landed before this point
+    /// would hand out a sign-in link for a gate the run has left: cancel it.
+    /// A flow landing after this point sees the resumed run and is withheld
+    /// by [`super::ParkedGateAuthChallenges`]. Best-effort: the denial
+    /// already stands; a sweep failure leaves a flow that expires unused.
+    async fn cancel_flow_landed_after_deny(
+        &self,
+        scope: &AuthInteractionScope,
+        run_id: TurnRunId,
+        gate_ref: &TurnGateRef,
+    ) {
+        let gate = match self
+            .read_model
+            .auth_gate(scope, Some(run_id), gate_ref)
             .await
+        {
+            Ok(Some(gate)) => gate,
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(
+                    %run_id,
+                    ?error,
+                    "auth flow sweep after a flow-less deny could not read the gate"
+                );
+                return;
+            }
+        };
+        if let Err(error) = self.cancel_auth_flow_if_active(&gate).await {
+            tracing::debug!(
+                %run_id,
+                ?error,
+                "auth flow sweep after a flow-less deny could not cancel the late flow"
+            );
+        }
     }
 }
 

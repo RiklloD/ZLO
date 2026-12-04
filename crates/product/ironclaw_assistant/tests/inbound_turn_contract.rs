@@ -1872,10 +1872,13 @@ impl TurnCoordinator for AuthParkedTurnCoordinator {
     }
 }
 
-/// Records every auth decision; a resolve resumes the parked run.
+/// Records every auth decision, and how many steering inputs the run's queue
+/// held at that moment; a resolve resumes the parked run.
 struct RecordingAuthInteractions {
     parked: Arc<std::sync::atomic::AtomicBool>,
+    queue: Mutex<Option<Arc<InMemoryHostInputQueue>>>,
     resolved: Mutex<Vec<ironclaw_assistant::ResolveAuthInteractionRequest>>,
+    steers_drainable_at_deny: Mutex<Vec<usize>>,
 }
 
 #[async_trait]
@@ -1892,6 +1895,21 @@ impl ironclaw_assistant::AuthInteractionService for RecordingAuthInteractions {
         &self,
         request: ironclaw_assistant::ResolveAuthInteractionRequest,
     ) -> Result<ironclaw_assistant::ResolveAuthInteractionResponse, ProductSurfaceFailure> {
+        // The redirect only helps if the run can read the steer once it
+        // resumes: the input must already be drainable when the gate is
+        // denied, not merely by the time the admission returns.
+        let queue = self.queue.lock().unwrap().clone().expect("queue wired");
+        let run_id = request.run_id_hint.expect("the steer names its run");
+        let batch = queue
+            .next_after(run_id, origin_cursor(), 8)
+            .await
+            .expect("queue poll at deny time");
+        let steers = batch
+            .inputs
+            .iter()
+            .filter(|input| matches!(input.input, LoopInput::Steering { .. }))
+            .count();
+        self.steers_drainable_at_deny.lock().unwrap().push(steers);
         self.resolved.lock().unwrap().push(request.clone());
         self.parked.store(false, Ordering::SeqCst);
         Ok(ironclaw_assistant::ResolveAuthInteractionResponse::Resumed(
@@ -1927,6 +1945,9 @@ async fn steer_into_auth_parked_run(
         Arc::new(thread_service.clone()) as Arc<dyn SessionThreadService>,
     ));
     let input_enqueue: Arc<dyn HostInputEnqueuePort> = input_queue.clone();
+    if let Some(auth) = &auth {
+        *auth.queue.lock().unwrap() = Some(Arc::clone(&input_queue));
+    }
     let mut service = DefaultInboundTurnService::new(
         binding_service,
         thread_service.clone(),
@@ -1985,7 +2006,9 @@ async fn busy_submit_to_an_auth_parked_run_queues_the_steer_and_denies_the_gate(
     let parked = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let auth = Arc::new(RecordingAuthInteractions {
         parked: Arc::clone(&parked),
+        queue: Mutex::new(None),
         resolved: Mutex::new(Vec::new()),
+        steers_drainable_at_deny: Mutex::new(Vec::new()),
     });
     let (outcome, row, batch) =
         steer_into_auth_parked_run("auth-redirect", Some(Arc::clone(&auth)), parked).await;
@@ -2026,6 +2049,11 @@ async fn busy_submit_to_an_auth_parked_run_queues_the_steer_and_denies_the_gate(
             .as_str()
             .contains(&row.message_id.to_string()),
         "the deny is keyed by the message, so a replay resumes idempotently"
+    );
+    assert_eq!(
+        *auth.steers_drainable_at_deny.lock().unwrap(),
+        vec![1],
+        "the steer was already drainable when the gate was denied"
     );
 
     // The sender is told about the run as it is after the redirect.

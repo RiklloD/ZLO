@@ -1986,3 +1986,396 @@ fn setup_challenge() -> AuthChallenge {
         message: "Authenticate to continue".to_string(),
     }
 }
+
+// ---------------------------------------------------------------------------
+// A message sent to a run parked on a sign-in denies the gate (steering)
+// while the prompt renderer may be creating the gate's OAuth flow. Whichever
+// lands second, no live sign-in link may outlive the denied gate.
+// ---------------------------------------------------------------------------
+
+/// The production read model's gate lookup over a real flow store: the
+/// gate's flow for `(run, gate)`, terminal flows included.
+struct FlowSourceAuthReadModel {
+    flows: Arc<ironclaw_auth::InMemoryAuthProductServices>,
+}
+
+#[async_trait]
+impl AuthInteractionReadModel for FlowSourceAuthReadModel {
+    async fn auth_gates(
+        &self,
+        _scope: &AuthInteractionScope,
+    ) -> Result<Vec<AuthGateRecord>, ProductSurfaceFailure> {
+        panic!("the race tests resolve a gate; they never list")
+    }
+
+    async fn auth_gate(
+        &self,
+        scope: &AuthInteractionScope,
+        run_id_hint: Option<TurnRunId>,
+        gate_ref: &TurnGateRef,
+    ) -> Result<Option<AuthGateRecord>, ProductSurfaceFailure> {
+        use ironclaw_auth::AuthFlowRecordSource as _;
+        let run_id = run_id_hint.expect("the steer names its run");
+        let flow = self
+            .flows
+            .flow_for_turn_gate(gate_query(scope, run_id, gate_ref, true))
+            .await
+            .expect("flow lookup");
+        Ok(flow.map(|flow| AuthGateRecord::new(run_id, gate_ref.clone(), flow).expect("gate")))
+    }
+}
+
+fn gate_query(
+    scope: &AuthInteractionScope,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+    include_terminal: bool,
+) -> ironclaw_auth::TurnGateAuthFlowQuery {
+    ironclaw_auth::TurnGateAuthFlowQuery {
+        owner: ironclaw_auth::AuthFlowOwnerScope {
+            tenant_id: scope.tenant_id.clone(),
+            user_id: scope.user_id.clone(),
+            agent_id: scope.agent_id.clone(),
+            project_id: scope.project_id.clone(),
+            thread_id: scope.thread_id.clone(),
+        },
+        turn_run_ref: TurnRunRef::new(run_id.to_string()).unwrap(),
+        gate_ref: AuthGateRef::new(gate_ref.as_str()).unwrap(),
+        include_terminal,
+    }
+}
+
+/// What the OAuth gate driver persists for a blocked turn: a live
+/// `OAuthUrl` flow continuing the exact `(run, gate)`.
+fn sign_in_flow(
+    scope: &TurnScope,
+    actor: &TurnActor,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+) -> NewAuthFlow {
+    NewAuthFlow {
+        id: None,
+        scope: auth_scope(scope, actor),
+        kind: AuthFlowKind::IntegrationCredential,
+        provider: provider(),
+        requester_extension: None,
+        requested_scopes: Vec::new(),
+        challenge: AuthChallenge::OAuthUrl {
+            authorization_url: OAuthAuthorizationUrl::new(
+                "https://accounts.example.test/o/oauth2/auth?state=race",
+            )
+            .unwrap(),
+            expires_at: Utc::now() + Duration::minutes(10),
+        },
+        continuation: AuthContinuationRef::TurnGateResume {
+            turn_run_ref: TurnRunRef::new(run_id.to_string()).unwrap(),
+            gate_ref: AuthGateRef::new(gate_ref.as_str()).unwrap(),
+        },
+        update_binding: None,
+        opaque_state_hash: None,
+        pkce_verifier_hash: None,
+        expires_at: Utc::now() + Duration::minutes(10),
+    }
+}
+
+async fn gate_flow_status(
+    flows: &ironclaw_auth::InMemoryAuthProductServices,
+    scope: &TurnScope,
+    actor: &TurnActor,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+) -> AuthFlowStatus {
+    use ironclaw_auth::AuthFlowRecordSource as _;
+    flows
+        .flow_for_turn_gate(gate_query(
+            &AuthInteractionScope::from_turn(scope, actor),
+            run_id,
+            gate_ref,
+            true,
+        ))
+        .await
+        .expect("flow lookup")
+        .expect("the gate's flow exists")
+        .status
+}
+
+/// The run parked on an auth gate; resuming it moves it on. Between the
+/// deny's flow lookup and its resume taking effect, the prompt renderer
+/// lands a live sign-in flow for the gate (`flow_lands_during_resume`).
+struct ParkedRunCoordinator {
+    parked: RecordingTurnCoordinator,
+    flows: Arc<ironclaw_auth::InMemoryAuthProductServices>,
+    flow_lands_during_resume: Mutex<Option<NewAuthFlow>>,
+}
+
+#[async_trait]
+impl TurnCoordinator for ParkedRunCoordinator {
+    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
+        self.parked.prepare_turn(scope).await
+    }
+
+    async fn submit_turn(
+        &self,
+        request: SubmitTurnRequest,
+    ) -> Result<SubmitTurnResponse, TurnError> {
+        self.parked.submit_turn(request).await
+    }
+
+    async fn resume_turn(
+        &self,
+        request: ResumeTurnRequest,
+    ) -> Result<ResumeTurnResponse, TurnError> {
+        let landing = self.flow_lands_during_resume.lock().expect("lock").take();
+        if let Some(flow) = landing {
+            self.flows
+                .create_flow(flow)
+                .await
+                .expect("prompt creates its flow");
+        }
+        let response = self.parked.resume_turn(request).await?;
+        self.parked.set_status(TurnStatus::Running);
+        Ok(response)
+    }
+
+    async fn retry_turn(
+        &self,
+        request: ironclaw_turns::RetryTurnRequest,
+    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
+        self.parked.retry_turn(request).await
+    }
+
+    async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
+        self.parked.cancel_run(request).await
+    }
+
+    async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
+        self.parked.get_run_state(request).await
+    }
+}
+
+/// Ordering 1: the steer's deny finds no flow (the vendor never produced
+/// one yet), and the prompt's flow lands before the deny's resume returns.
+/// The deny must not leave that late flow live — its link would sign in to
+/// a gate that is already dismissed.
+#[tokio::test]
+async fn deny_without_flow_cancels_a_sign_in_flow_that_lands_during_the_deny() {
+    let actor = TurnActor::new(UserId::new("alice").unwrap());
+    let scope = turn_scope("alice", "thread-race-deny");
+    let run_id = TurnRunId::new();
+    let gate_ref = make_gate_ref("gate:auth-race-deny");
+    let flows = Arc::new(ironclaw_auth::InMemoryAuthProductServices::new());
+    let coordinator = Arc::new(ParkedRunCoordinator {
+        parked: RecordingTurnCoordinator::blocked_auth(actor.clone(), gate_ref.clone()),
+        flows: Arc::clone(&flows),
+        flow_lands_during_resume: Mutex::new(Some(sign_in_flow(&scope, &actor, run_id, &gate_ref))),
+    });
+    let service = DefaultAuthInteractionService::new(
+        Arc::new(FlowSourceAuthReadModel {
+            flows: Arc::clone(&flows),
+        }),
+        flows.clone() as Arc<dyn AuthFlowManager>,
+        coordinator.clone() as Arc<dyn TurnCoordinator>,
+    );
+
+    let response = service
+        .resolve(ResolveAuthInteractionRequest {
+            scope: scope.clone(),
+            actor: actor.clone(),
+            run_id_hint: Some(run_id),
+            gate_ref: gate_ref.clone(),
+            decision: AuthInteractionDecision::Deny,
+            idempotency_key: IdempotencyKey::new("steer-deny-auth:race-1").unwrap(),
+        })
+        .await
+        .expect("the gate is denied");
+
+    assert!(matches!(
+        response,
+        ResolveAuthInteractionResponse::Resumed(_)
+    ));
+    let resumes = coordinator.parked.resumes();
+    assert_eq!(resumes.len(), 1, "the parked run resumed once, as denied");
+    assert!(matches!(
+        resumes[0].resume_disposition,
+        Some(GateResumeDisposition::Denied { feedback: None })
+    ));
+    assert_eq!(
+        gate_flow_status(&flows, &scope, &actor, run_id, &gate_ref).await,
+        AuthFlowStatus::Canceled,
+        "the sign-in flow that landed during the deny must not stay live"
+    );
+}
+
+/// Ordering 2: the steer's deny resumed the run first; the prompt renderer
+/// only now creates the gate's flow. The challenge must not be handed out
+/// for a gate the run already left, and the stray flow is cancelled.
+#[tokio::test]
+async fn sign_in_challenge_for_a_gate_the_run_already_left_is_withheld_and_cancelled() {
+    let actor = TurnActor::new(UserId::new("alice").unwrap());
+    let scope = turn_scope("alice", "thread-race-prompt");
+    let run_id = TurnRunId::new();
+    let gate_ref = make_gate_ref("gate:auth-race-prompt");
+    let flows = Arc::new(ironclaw_auth::InMemoryAuthProductServices::new());
+    let coordinator = Arc::new(RecordingTurnCoordinator::blocked_auth(
+        actor.clone(),
+        gate_ref.clone(),
+    ));
+    let challenges = ironclaw_assistant::ParkedGateAuthChallenges::new(
+        Arc::new(FlowCreatingChallenges {
+            flows: Arc::clone(&flows),
+            flow: sign_in_flow(&scope, &actor, run_id, &gate_ref),
+        }),
+        coordinator.clone() as Arc<dyn TurnCoordinator>,
+        Some(Arc::new(
+            ironclaw_auth::RebornProductAuthServices::from_shared(
+                Arc::clone(&flows),
+                Arc::new(NoContinuations),
+            )
+            .with_flow_record_source(flows.clone() as Arc<dyn ironclaw_auth::AuthFlowRecordSource>),
+        )),
+    );
+
+    // Control: while the run waits on the gate, the link is handed out.
+    use ironclaw_auth::product_prompt::AuthChallengeProvider as _;
+    let live = challenges
+        .challenge_for_gate(&scope, &actor.user_id, run_id, gate_ref.as_str(), &[])
+        .await
+        .expect("challenge");
+    assert!(
+        live.and_then(|view| view.authorization_url).is_some(),
+        "a parked run's sign-in link is shown"
+    );
+    assert_eq!(
+        gate_flow_status(&flows, &scope, &actor, run_id, &gate_ref).await,
+        AuthFlowStatus::AwaitingUser
+    );
+
+    // The steer's deny resumed the run; a prompt render racing it now
+    // materializes the flow for the gate the run left.
+    flows
+        .cancel_flow(
+            &auth_scope_of(&flows, &scope, &actor, run_id, &gate_ref).await,
+            flow_id_of(&flows, &scope, &actor, run_id, &gate_ref).await,
+        )
+        .await
+        .expect("reset the control flow");
+    coordinator.set_status(TurnStatus::Running);
+    let stale = challenges
+        .challenge_for_gate(&scope, &actor.user_id, run_id, gate_ref.as_str(), &[])
+        .await
+        .expect("challenge");
+    assert!(
+        stale.is_none(),
+        "no sign-in link for a gate the run already left"
+    );
+    use ironclaw_auth::AuthFlowRecordSource as _;
+    let live_flows = flows
+        .flow_for_turn_gate(gate_query(
+            &AuthInteractionScope::from_turn(&scope, &actor),
+            run_id,
+            &gate_ref,
+            false,
+        ))
+        .await
+        .expect("flow lookup");
+    assert!(
+        live_flows.is_none(),
+        "the flow created for the dismissed gate is cancelled, got {live_flows:?}"
+    );
+}
+
+async fn gate_flow(
+    flows: &ironclaw_auth::InMemoryAuthProductServices,
+    scope: &TurnScope,
+    actor: &TurnActor,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+) -> AuthFlowRecord {
+    use ironclaw_auth::AuthFlowRecordSource as _;
+    flows
+        .flow_for_turn_gate(gate_query(
+            &AuthInteractionScope::from_turn(scope, actor),
+            run_id,
+            gate_ref,
+            false,
+        ))
+        .await
+        .expect("flow lookup")
+        .expect("a live flow for the gate")
+}
+
+async fn auth_scope_of(
+    flows: &ironclaw_auth::InMemoryAuthProductServices,
+    scope: &TurnScope,
+    actor: &TurnActor,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+) -> AuthProductScope {
+    gate_flow(flows, scope, actor, run_id, gate_ref).await.scope
+}
+
+async fn flow_id_of(
+    flows: &ironclaw_auth::InMemoryAuthProductServices,
+    scope: &TurnScope,
+    actor: &TurnActor,
+    run_id: TurnRunId,
+    gate_ref: &TurnGateRef,
+) -> AuthFlowId {
+    gate_flow(flows, scope, actor, run_id, gate_ref).await.id
+}
+
+/// The prompt renderer's challenge materialization: like the OAuth gate
+/// driver, it persists a fresh live flow for the gate and returns its link.
+struct FlowCreatingChallenges {
+    flows: Arc<ironclaw_auth::InMemoryAuthProductServices>,
+    flow: NewAuthFlow,
+}
+
+#[async_trait]
+impl ironclaw_auth::product_prompt::AuthChallengeProvider for FlowCreatingChallenges {
+    async fn challenge_for_gate(
+        &self,
+        _scope: &TurnScope,
+        _owner_user_id: &UserId,
+        _run_id: TurnRunId,
+        _gate_ref: &str,
+        _credential_requirements: &[ironclaw_host_api::decision::RuntimeCredentialAuthRequirement],
+    ) -> Result<Option<ironclaw_auth::product_prompt::AuthChallengeView>, AuthProductError> {
+        let flow = self.flows.create_flow(self.flow.clone()).await?;
+        let Some(AuthChallenge::OAuthUrl {
+            authorization_url,
+            expires_at,
+        }) = flow.challenge
+        else {
+            panic!("the sign-in flow carries an OAuth link");
+        };
+        Ok(Some(ironclaw_auth::product_prompt::AuthChallengeView {
+            kind: ironclaw_extension_contracts::auth_prompt::AuthPromptChallengeKind::OAuthUrl,
+            provider: flow.provider,
+            account_label: None,
+            authorization_url: Some(authorization_url),
+            expires_at: Some(expires_at),
+            pairing: None,
+            device_link: None,
+        }))
+    }
+}
+
+struct NoContinuations;
+
+#[async_trait]
+impl ironclaw_auth::RebornAuthContinuationDispatcher for NoContinuations {
+    async fn dispatch_auth_continuation(
+        &self,
+        _event: ironclaw_auth::AuthContinuationEvent,
+    ) -> Result<(), AuthProductError> {
+        Ok(())
+    }
+
+    async fn dispatch_canceled_auth_continuation(
+        &self,
+        _event: ironclaw_auth::AuthContinuationEvent,
+    ) -> Result<(), AuthProductError> {
+        Ok(())
+    }
+}

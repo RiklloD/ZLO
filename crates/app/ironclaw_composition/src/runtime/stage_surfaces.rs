@@ -87,12 +87,21 @@ pub(super) async fn assemble_surfaces(
     // One recipe-driven challenge provider feeds both WebUI projections and
     // external-channel delivery. OAuth/manual challenges delegate to
     // product-auth; host-issued pairing delegates to the canonical pairing
-    // service and reuses its live code/deep-link/expiry presentation.
+    // service and reuses its live code/deep-link/expiry presentation. A
+    // challenge is handed out only while the run is still parked on its gate
+    // (a steer may deny the gate while the prompt materializes the flow).
     let auth_challenges =
         ironclaw_extension_host::run_delivery_ports::RecipeAuthChallengeProvider::compose(
             product_auth_challenge_provider(&services.product_auth),
             services.channel_pairing.clone(),
-        );
+        )
+        .map(|inner| {
+            Arc::new(ironclaw_assistant::ParkedGateAuthChallenges::new(
+                inner,
+                Arc::clone(turn_coordinator),
+                blocked_auth_flow_canceller(&services.product_auth),
+            )) as Arc<dyn ironclaw_auth::product_prompt::AuthChallengeProvider>
+        });
     if let Some(provider) = auth_challenges.clone() {
         projection_services = projection_services.with_auth_challenges(provider);
     }
