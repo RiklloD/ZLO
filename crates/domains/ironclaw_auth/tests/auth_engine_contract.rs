@@ -373,6 +373,95 @@ fn all_manifest_rows() -> Vec<ResolvedVendorAuthRecipe> {
 }
 
 // ---------------------------------------------------------------------------
+// OAuth client availability: can a sign-in start for this vendor at all?
+// ---------------------------------------------------------------------------
+
+/// Client-credential source whose operator store cannot be read.
+#[derive(Debug)]
+struct UnreadableClientCredentials;
+
+#[async_trait]
+impl EngineClientCredentialsSource for UnreadableClientCredentials {
+    async fn resolve(
+        &self,
+        _vendor: &str,
+        _credentials: &RecipeClientCredentials,
+    ) -> Result<EngineOAuthClientMaterial, AuthProductError> {
+        Err(AuthProductError::BackendUnavailable)
+    }
+}
+
+fn availability_engine(client_credentials: Arc<dyn EngineClientCredentialsSource>) -> AuthEngine {
+    AuthEngine::new(AuthEngineDeps {
+        recipes: Arc::new(StaticAuthRecipeResolver::new(all_manifest_rows())),
+        client_credentials,
+        egress: Arc::new(ScriptedVendorServer::default()) as Arc<dyn RuntimeHttpEgress>,
+        secret_store: Arc::new(SecretStore::ephemeral()),
+        callback_base: EngineCallbackBase::new(CALLBACK_BASE).expect("callback base"),
+        dcr_client_name: "IronClaw test".to_string(),
+    })
+}
+
+/// Recipe-driven and vendor-blind: every recipe that names deployment client
+/// credentials answers from the credential source, a dynamically registered
+/// client needs none, and a vendor with no resolvable recipe is not claimed
+/// either way (the installed-recipe resolver reports a store fault as "no
+/// recipe", so absence there is not evidence of absence).
+#[tokio::test]
+async fn oauth_client_availability_follows_the_recipe_and_its_client_credentials() {
+    use ironclaw_auth::OAuthClientAvailability::{Available, NotConfigured, Undetermined};
+
+    let unconfigured = availability_engine(Arc::new(StaticClientCredentials::default()));
+    for vendor in ["slack", "google"] {
+        assert_eq!(
+            unconfigured
+                .oauth_client_availability(None, None, vendor)
+                .await
+                .expect("availability resolves"),
+            NotConfigured,
+            "{vendor}: recipe names client credentials and none are configured"
+        );
+    }
+    assert_eq!(
+        unconfigured
+            .oauth_client_availability(None, None, "notion")
+            .await
+            .expect("availability resolves"),
+        Available,
+        "a dynamically registered client needs no deployment credentials"
+    );
+    assert_eq!(
+        unconfigured
+            .oauth_client_availability(None, None, "no-such-vendor")
+            .await
+            .expect("availability resolves"),
+        Undetermined
+    );
+
+    let configured = availability_engine(Arc::new(StaticClientCredentials {
+        by_vendor: HashMap::from([("slack".to_string(), ("slack-client-id".to_string(), None))]),
+    }));
+    assert_eq!(
+        configured
+            .oauth_client_availability(None, None, "slack")
+            .await
+            .expect("availability resolves"),
+        Available
+    );
+}
+
+/// A credential store that cannot be read is not evidence that the client is
+/// missing: the fault surfaces as an error, never as `NotConfigured`.
+#[tokio::test]
+async fn oauth_client_availability_reports_an_unreadable_store_as_an_error() {
+    let engine = availability_engine(Arc::new(UnreadableClientCredentials));
+    assert_eq!(
+        engine.oauth_client_availability(None, None, "slack").await,
+        Err(AuthProductError::BackendUnavailable)
+    );
+}
+
+// ---------------------------------------------------------------------------
 // AUTH-12: every bundled vendor is expressible as a recipe row
 // ---------------------------------------------------------------------------
 

@@ -6,12 +6,9 @@
 //! only; authorization, dispatch, obligation settlement, and durable/model
 //! projection remain with their existing owners.
 
-use std::collections::BTreeSet;
-
 use ironclaw_capabilities::{CapabilityInvocationError, CapabilityObligationFailureKind};
 use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_host_api::{
-    capability::RuntimeCredentialRequirementSource,
     dispatch::{CapabilityDispatchResult, DispatchFailureDetail},
     host_remediation::HostRemediation,
     ids::{CapabilityId, InvocationId},
@@ -167,59 +164,38 @@ fn failed_response(
 /// with no sign-in link (nothing for the user to click, ever), so the call
 /// ends as a correctable failure the model relays instead.
 ///
-/// The remediation rides the trusted host-authored channel because it names a
-/// Settings path. Its text is built only from host constants and the
-/// extension's own manifest data (display name, declared credential
-/// providers) — no vendor branch lives here.
+/// The remediation rides the host-authored channel, which the loop labels
+/// trusted, so every byte of it is host text: fixed sentences plus the
+/// capability's `ExtensionId`, a validated identifier (no spaces, no prose).
+/// The manifest's display name is package-authored and never appears here,
+/// nor in the public summary.
 fn provider_not_configured_failure(
     registry: &ExtensionRegistry,
     capability_id: CapabilityId,
 ) -> RuntimeCapabilityFailure {
-    let descriptor = registry.get_capability(&capability_id);
-    let extension_name = descriptor
-        .and_then(|descriptor| registry.get_extension(&descriptor.provider))
-        .map(|package| package.manifest.name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .or_else(|| descriptor.map(|descriptor| descriptor.provider.as_str().to_string()))
-        .unwrap_or_else(|| "This extension".to_string());
-    let providers: BTreeSet<&str> = descriptor
-        .into_iter()
-        .flat_map(|descriptor| descriptor.runtime_credentials.iter())
-        .filter_map(|credential| match &credential.source {
-            RuntimeCredentialRequirementSource::ProductAuthAccount { provider, .. } => {
-                Some(provider.as_str())
-            }
-            RuntimeCredentialRequirementSource::SecretHandle => None,
-        })
-        .collect();
-    let provider_clause = if providers.is_empty() {
-        String::new()
-    } else {
-        format!(
-            " for the `{}` sign-in",
-            providers.into_iter().collect::<Vec<_>>().join("`, `")
-        )
-    };
+    let extension = registry
+        .get_capability(&capability_id)
+        .map(|descriptor| format!("extension `{}`", descriptor.provider.as_str()))
+        .unwrap_or_else(|| "extension".to_string());
     let remediation = format!(
-        "{extension_name} isn't connected: no OAuth client is configured on this install\
-         {provider_clause}, so no sign-in link can be offered. Tell the user an administrator \
-         must add the OAuth client credentials in Settings → Extensions → {extension_name}, \
-         then try again. Calling this tool again before that will fail the same way."
+        "The {extension} isn't connected: no OAuth client is configured on this install for \
+         its sign-in provider, so no sign-in link can be offered. Tell the user an \
+         administrator must add the OAuth client credentials for this extension in Settings → \
+         Extensions, then try again. Calling this tool again before that will fail the same way."
     );
     let failure = RuntimeCapabilityFailure::new(
         capability_id,
         FailureKind::OperationFailed,
-        Some(format!(
-            "{extension_name} is not connected because this install has no OAuth client \
-             configured for it"
-        )),
+        Some(
+            "extension is not connected because this install has no OAuth client configured for it"
+                .to_string(),
+        ),
     );
     match HostRemediation::new(remediation) {
         Ok(text) => failure.with_detail(DispatchFailureDetail::HostRemediation { text }),
         Err(error) => {
-            // The summary above still names the cause; only the Settings
-            // pointer is lost. Manifest names are bounded, so this is a
-            // defensive arm, not an expected path.
+            // Host constants plus a validated id: the guard rejecting it would
+            // be a host bug. The summary above still names the cause.
             tracing::debug!(
                 %error,
                 "provider-not-configured remediation rejected by the host-remediation guard"

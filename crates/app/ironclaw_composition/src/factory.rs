@@ -197,6 +197,8 @@ use ironclaw_turns::{ExternalToolCatalog, InMemoryExternalToolCatalog};
 use secrecy::SecretString;
 
 mod auth_engine_assembly;
+#[cfg(test)]
+use auth_engine_assembly::CompositionClientCredentials;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use auth_engine_assembly::auth_continuation_dispatcher;
 use auth_engine_assembly::{

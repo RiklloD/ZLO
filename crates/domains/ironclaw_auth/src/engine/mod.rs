@@ -188,6 +188,21 @@ impl fmt::Debug for EngineOAuthClientMaterial {
     }
 }
 
+/// Whether an OAuth sign-in can start for a vendor — see
+/// [`AuthEngine::oauth_client_availability`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthClientAvailability {
+    /// Client material resolves, or the recipe registers its client
+    /// dynamically.
+    Available,
+    /// The recipe names deployment client credentials and none are
+    /// configured: no sign-in link can be produced until an operator adds
+    /// them.
+    NotConfigured,
+    /// No OAuth recipe resolved, so the engine cannot tell either way.
+    Undetermined,
+}
+
 /// Port resolving the deployment client credentials a recipe names by handle.
 ///
 /// Implementations look the handles up in operator-managed secret storage /
@@ -426,6 +441,44 @@ impl AuthEngine {
             register_if_missing,
         )
         .await
+    }
+
+    /// Whether this deployment can start an OAuth sign-in for `vendor` on
+    /// behalf of `requester_extension`, answered from recipe DATA only:
+    ///
+    /// - the recipe names deployment `client_credentials` → whatever the
+    ///   client-credential source says (`MalformedConfig` is that port's
+    ///   documented "the operator has not configured them");
+    /// - the recipe registers its client dynamically → available;
+    /// - no OAuth recipe resolves → [`OAuthClientAvailability::Undetermined`],
+    ///   because a resolver may report a store fault as "no recipe".
+    ///
+    /// A source that cannot be READ is returned as an error, never as
+    /// `NotConfigured`: an outage is not evidence of a missing client.
+    pub async fn oauth_client_availability(
+        &self,
+        requester_extension: Option<&ExtensionId>,
+        caller: Option<&UserId>,
+        vendor: &str,
+    ) -> Result<OAuthClientAvailability, AuthProductError> {
+        let Some(resolved) = self
+            .recipes
+            .resolve(requester_extension, caller, vendor)
+            .await
+        else {
+            return Ok(OAuthClientAvailability::Undetermined);
+        };
+        let VendorAuthRecipe::Oauth2Code(recipe) = &resolved.recipe else {
+            return Ok(OAuthClientAvailability::Undetermined);
+        };
+        let Some(credentials) = &recipe.client_credentials else {
+            return Ok(OAuthClientAvailability::Available);
+        };
+        match self.client_credentials.resolve(vendor, credentials).await {
+            Ok(_) => Ok(OAuthClientAvailability::Available),
+            Err(AuthProductError::MalformedConfig) => Ok(OAuthClientAvailability::NotConfigured),
+            Err(error) => Err(error),
+        }
     }
 
     /// Host-constructed authorize URL + state + PKCE for one vendor flow

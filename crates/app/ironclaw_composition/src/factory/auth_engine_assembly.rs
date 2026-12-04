@@ -57,13 +57,13 @@ impl fmt::Debug for AdminConfigurationCredentialSlot {
 }
 
 #[derive(Clone, Default)]
-struct CompositionClientCredentials {
+pub(super) struct CompositionClientCredentials {
     values: BTreeMap<String, SecretString>,
     admin_configuration: Option<AdminConfigurationCredentialSlot>,
 }
 
 impl CompositionClientCredentials {
-    fn register_static(&mut self, handle: impl Into<String>, value: SecretString) {
+    pub(super) fn register_static(&mut self, handle: impl Into<String>, value: SecretString) {
         self.values.insert(handle.into(), value);
     }
 
@@ -696,22 +696,71 @@ fn auth_execution_context(
 pub(super) struct ProductAuthRuntimeCredentialResolver {
     accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
     refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
-    /// The same live client-credential readiness the activation gate and the
-    /// auth engine use, so "can a sign-in start for this provider" has one
-    /// answer everywhere.
-    provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
+    /// The recipe-driven auth engine, which answers "can an OAuth sign-in
+    /// start for this provider" from the requester's recipe and the same
+    /// client-credential chain it uses to start one.
+    // arch-exempt: optional_arc, a deployment with no OAuth callback base composes no engine (and no gate driver), plan #8102
+    oauth_engine: Option<Arc<AuthEngine>>,
 }
 
 impl ProductAuthRuntimeCredentialResolver {
     pub(super) fn new_with_refresh(
         accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
         refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
-        provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
+        oauth_engine: Option<Arc<AuthEngine>>,
     ) -> Self {
         Self {
             accounts,
             refresher,
-            provider_instance_readiness,
+            oauth_engine,
+        }
+    }
+
+    /// Map a missing OAuth account onto what the user can actually do.
+    ///
+    /// Confirmed absence of the provider's OAuth client means no sign-in link
+    /// can ever be produced, so the call fails as a setup fault instead of
+    /// raising a gate nobody can resolve. An unreadable credential store is a
+    /// backend fault (cause logged here, kept off the wire), never "configure
+    /// the client". Anything the engine cannot decide keeps the ordinary gate.
+    async fn missing_oauth_account_error(
+        &self,
+        scope: &ResourceScope,
+        provider: &VendorId,
+        requester_extension: &ExtensionId,
+    ) -> CredentialStageError {
+        let Some(engine) = self.oauth_engine.as_ref() else {
+            return CredentialStageError::AuthRequired;
+        };
+        match engine
+            .oauth_client_availability(
+                Some(requester_extension),
+                Some(&scope.user_id),
+                provider.as_str(),
+            )
+            .await
+        {
+            Ok(ironclaw_auth::OAuthClientAvailability::NotConfigured) => {
+                tracing::debug!(
+                    provider = %provider,
+                    requester_extension = %requester_extension,
+                    "runtime product-auth account missing and provider has no OAuth client configured"
+                );
+                CredentialStageError::ProviderNotConfigured
+            }
+            Ok(
+                ironclaw_auth::OAuthClientAvailability::Available
+                | ironclaw_auth::OAuthClientAvailability::Undetermined,
+            ) => CredentialStageError::AuthRequired,
+            Err(error) => {
+                tracing::debug!(
+                    provider = %provider,
+                    requester_extension = %requester_extension,
+                    %error,
+                    "OAuth client availability could not be read; reporting a backend fault"
+                );
+                CredentialStageError::Backend
+            }
         }
     }
 }
@@ -731,6 +780,7 @@ impl RuntimeCredentialAccountResolver for ProductAuthRuntimeCredentialResolver {
         &self,
         request: RuntimeCredentialAccountRequest<'_>,
     ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {
+        let scope = request.scope;
         let provider = request.provider;
         let requester_extension = request.requester_extension;
         let signs_in_with_oauth = matches!(
@@ -739,25 +789,12 @@ impl RuntimeCredentialAccountResolver for ProductAuthRuntimeCredentialResolver {
         );
         match self.resolve_configured_account(request).await {
             // The account is missing or unusable. An OAuth sign-in needs this
-            // deployment's OAuth client for the provider; when there is none,
-            // an auth gate could never render a sign-in link and the run
-            // would park forever. Report the setup fault instead so the call
-            // ends as a model-visible failure.
-            Err(CredentialStageError::AuthRequired)
-                if signs_in_with_oauth
-                    && self
-                        .provider_instance_readiness
-                        .remediation_for(provider)
-                        .await
-                        .is_some() =>
-            {
-                tracing::debug!(
-                    provider = %provider,
-                    requester_extension = %requester_extension,
-                    "runtime product-auth account missing and provider has no OAuth client configured"
-                );
-                Err(CredentialStageError::ProviderNotConfigured)
-            }
+            // deployment's OAuth client for the provider; with none, an auth
+            // gate could never render a sign-in link and the run would park
+            // forever.
+            Err(CredentialStageError::AuthRequired) if signs_in_with_oauth => Err(self
+                .missing_oauth_account_error(scope, provider, requester_extension)
+                .await),
             result => result,
         }
     }

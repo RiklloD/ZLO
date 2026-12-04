@@ -2367,7 +2367,7 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         services
             .product_auth
             .runtime_credential_account_refresh_service(),
-        Arc::new(ironclaw_extension_host::StaticProviderInstanceReadiness::default()),
+        None,
     );
     let sso_scope = ResourceScope {
         tenant_id: nearai_account_scope.tenant_id.clone(),
@@ -2392,11 +2392,46 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
     assert_eq!(resolved.scope, nearai_account_scope);
 }
 
+/// Egress for an auth engine that must never reach a vendor here.
+struct UnreachableVendorEgress;
+
+#[async_trait::async_trait]
+impl ironclaw_host_api::http::RuntimeHttpEgress for UnreachableVendorEgress {
+    async fn execute(
+        &self,
+        _request: ironclaw_host_api::http::RuntimeHttpEgressRequest,
+    ) -> Result<
+        ironclaw_host_api::http::RuntimeHttpEgressResponse,
+        ironclaw_host_api::http::RuntimeHttpEgressError,
+    > {
+        panic!("client-availability resolution must not call a vendor")
+    }
+}
+
+/// Operator client-credential store that cannot be read.
+#[derive(Debug)]
+struct UnreadableClientCredentials;
+
+#[async_trait::async_trait]
+impl ironclaw_auth::EngineClientCredentialsSource for UnreadableClientCredentials {
+    async fn resolve(
+        &self,
+        _vendor: &str,
+        _credentials: &ironclaw_extension_contracts::recipe::RecipeClientCredentials,
+    ) -> Result<ironclaw_auth::EngineOAuthClientMaterial, AuthProductError> {
+        Err(AuthProductError::BackendUnavailable)
+    }
+}
+
 /// A missing OAuth account whose provider has no OAuth client on this install
 /// resolves to `ProviderNotConfigured` (the call fails visibly) instead of
 /// `AuthRequired` (an auth gate with no sign-in link, which parks the run
-/// forever). Readiness is the same port the activation gate consults; a
-/// configured provider, or a non-OAuth sign-in, keeps the ordinary gate.
+/// forever). The answer comes from the production pieces — the bundled
+/// recipes and composition's own client-credential chain — for every vendor
+/// whose recipe names client credentials, not a per-vendor list. A configured
+/// provider, a dynamically registered client, and a pasted-token sign-in keep
+/// the ordinary gate; an unreadable credential store is a backend fault, never
+/// "configure the client".
 #[tokio::test]
 async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead_of_auth_gate() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -2407,57 +2442,98 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     ))
     .await
     .expect("standalone services build");
-    let provider = VendorId::new("mailvendor").unwrap();
-    let resolver_with = |readiness: ironclaw_extension_host::StaticProviderInstanceReadiness| {
-        ProductAuthRuntimeCredentialResolver::new_with_refresh(
-            services
-                .product_auth
-                .runtime_credential_account_selection_service(),
-            services
-                .product_auth
-                .runtime_credential_account_refresh_service(),
-            Arc::new(readiness),
+    let recipes = Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(
+        ironclaw_extension_host::AvailableExtensionCatalog::bundled_vendor_recipes(
+            &ironclaw_extension_host::test_support::first_party_bundles_from_inventory(),
         )
-    };
-    let unconfigured = resolver_with(
-        ironclaw_extension_host::StaticProviderInstanceReadiness::new(
-            std::collections::BTreeMap::from([(
-                provider.clone(),
-                "configure the mail vendor OAuth client".to_string(),
-            )]),
-        ),
+        .expect("bundled vendor recipes"),
+    ));
+    let resolver_with =
+        |client_credentials: Arc<dyn ironclaw_auth::EngineClientCredentialsSource>| {
+            let engine = Arc::new(ironclaw_auth::AuthEngine::new(
+                ironclaw_auth::AuthEngineDeps {
+                    recipes: Arc::clone(&recipes) as Arc<dyn ironclaw_auth::AuthRecipeResolver>,
+                    client_credentials,
+                    egress: Arc::new(UnreachableVendorEgress),
+                    secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
+                    callback_base: ironclaw_auth::EngineCallbackBase::new(
+                        "https://app.example/api/reborn/product-auth/oauth",
+                    )
+                    .expect("callback base"),
+                    dcr_client_name: "Ironclaw".to_string(),
+                },
+            ));
+            ProductAuthRuntimeCredentialResolver::new_with_refresh(
+                services
+                    .product_auth
+                    .runtime_credential_account_selection_service(),
+                services
+                    .product_auth
+                    .runtime_credential_account_refresh_service(),
+                Some(engine),
+            )
+        };
+    let unconfigured = resolver_with(Arc::new(CompositionClientCredentials::default()));
+    let mut slack_only = CompositionClientCredentials::default();
+    slack_only.register_static(
+        "slack_oauth_client_id",
+        secrecy::SecretString::from("slack-client-id".to_string()),
     );
-    let configured =
-        resolver_with(ironclaw_extension_host::StaticProviderInstanceReadiness::default());
+    let slack_configured = resolver_with(Arc::new(slack_only));
+    let unreadable = resolver_with(Arc::new(UnreadableClientCredentials));
     let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
-    let oauth = RuntimeCredentialAccountSetup::OAuth {
-        scopes: vec!["mail.read".to_string()],
-    };
-    let requester = ExtensionId::new("mail").unwrap();
-    let request = |setup| RuntimeCredentialAccountRequest {
-        scope: &scope,
-        provider: &provider,
-        setup,
-        provider_scopes: &[],
-        requester_extension: &requester,
+    let oauth = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
+    let resolve = |resolver: &ProductAuthRuntimeCredentialResolver,
+                   vendor: &'static str,
+                   requester: &'static str,
+                   setup: RuntimeCredentialAccountSetup| {
+        let resolver = resolver.clone();
+        let scope = scope.clone();
+        async move {
+            resolver
+                .resolve_access_secret(RuntimeCredentialAccountRequest {
+                    scope: &scope,
+                    provider: &VendorId::new(vendor).unwrap(),
+                    setup: &setup,
+                    provider_scopes: &[],
+                    requester_extension: &ExtensionId::new(requester).unwrap(),
+                })
+                .await
+        }
     };
 
+    for (vendor, requester) in [("slack", "slack"), ("google", "gmail")] {
+        assert_eq!(
+            resolve(&unconfigured, vendor, requester, oauth.clone()).await,
+            Err(CredentialStageError::ProviderNotConfigured),
+            "{vendor}: no account and no OAuth client, so no sign-in can ever start"
+        );
+    }
     assert_eq!(
-        unconfigured.resolve_access_secret(request(&oauth)).await,
-        Err(CredentialStageError::ProviderNotConfigured),
-        "no account and no OAuth client: no sign-in can ever start"
-    );
-    assert_eq!(
-        configured.resolve_access_secret(request(&oauth)).await,
+        resolve(&slack_configured, "slack", "slack", oauth.clone()).await,
         Err(CredentialStageError::AuthRequired),
         "a configured provider keeps the ordinary sign-in gate"
     );
     assert_eq!(
-        unconfigured
-            .resolve_access_secret(request(&RuntimeCredentialAccountSetup::ManualToken))
-            .await,
+        resolve(&unconfigured, "notion", "notion", oauth.clone()).await,
+        Err(CredentialStageError::AuthRequired),
+        "a dynamically registered client needs no deployment credentials"
+    );
+    assert_eq!(
+        resolve(
+            &unconfigured,
+            "slack",
+            "slack",
+            RuntimeCredentialAccountSetup::ManualToken
+        )
+        .await,
         Err(CredentialStageError::AuthRequired),
         "a pasted token needs no OAuth client, so its gate stays"
+    );
+    assert_eq!(
+        resolve(&unreadable, "slack", "slack", oauth).await,
+        Err(CredentialStageError::Backend),
+        "an unreadable credential store is a backend fault, not a missing client"
     );
 }
 
