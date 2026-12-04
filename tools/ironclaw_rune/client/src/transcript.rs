@@ -1597,6 +1597,19 @@ impl Transcript {
                             let reply = durable_replies.get(r).copied().or(Some(""));
                             self.activity_rows(&before, reply, &mut rows);
                             shown.extend(before);
+                            // An earlier run this prompt follows, now drawn
+                            // in full: its Stop/failure notice belongs here,
+                            // not under every newer run at the bottom (a
+                            // run parked on a gate has no reply to anchor
+                            // it).
+                            if message.turn_run_id.as_deref() != Some(r)
+                                && active != Some(r)
+                                && !durable_reply_runs.contains(r)
+                                && keys.iter().all(|k| shown.contains(k))
+                                && emitted.insert(run.clone())
+                            {
+                                self.notice_row(r, &mut rows);
+                            }
                         }
                     }
                     let queued = message.status == MessageStatus::Queued;
@@ -2776,6 +2789,82 @@ mod tests {
             Row::RunNotice { text, failed: true, retryable: true, .. }
                 if text.contains("Check the provider API key.")
         ));
+    }
+
+    /// A run stopped while parked on a gate (it never replied), then the
+    /// person's next prompt started a new run: the "Stopped" notice stays
+    /// with the stopped run, above the new prompt — never under the newer
+    /// run's work. (It drew at the very bottom, after the live run's steer.)
+    #[test]
+    fn a_stopped_runs_notice_stays_above_the_next_prompt() {
+        const RUN2: &str = "6f1c1c0e-0000-4000-8000-000000000002";
+        let activity = |run: &str, inv: &str, status: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "capability_activity": { "invocation_id": inv, "turn_run_id": run,
+                        "thread_id": "t1", "capability_id": "gmail.list_messages",
+                        "status": status, "input_summary": "{}",
+                        "updated_at": "2026-12-03T23:47:51Z" } }
+                ]}
+            }))
+        };
+        let run_status = |run: &str, s: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "run_status": { "run_id": run, "status": s } }
+                ]}
+            }))
+        };
+        let mut t = Transcript::default();
+        t.apply(run_status(RUN, "running"));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a1",
+            "running",
+        ));
+        t.apply(run_status(RUN, "cancelled"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second_sent = chrono::Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "check my mail",
+                      "created_at": "2026-12-03T23:47:39Z" },
+                    { "message_id": "m2", "sequence": 2, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN2, "content": "i dont see any sign in",
+                      "created_at": second_sent.to_rfc3339() }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(run_status(RUN2, "running"));
+        t.apply(activity(
+            RUN2,
+            "6f1c1c0e-0000-4000-8000-0000000000a2",
+            "running",
+        ));
+
+        let rows = t.rows();
+        let at = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let stopped = at(&|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN))
+            .expect("the stopped run keeps its notice");
+        let second =
+            at(&|r| matches!(r, Row::User { text, .. } if text == "i dont see any sign in"))
+                .expect("second prompt");
+        assert!(
+            stopped < second,
+            "Stopped belongs above the next prompt: {rows:#?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN2)),
+            "the running turn has no notice"
+        );
     }
 
     /// Captured from a live gateway: Stop pressed during the thinking phase.
