@@ -854,7 +854,7 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     // goes and its drop wipes the text.
     if c.auth_token
         .as_ref()
-        .is_some_and(|e| !c.transcript.gate_open(&e.gate_ref))
+        .is_some_and(|e| !c.transcript.gate_open(&e.run_id, &e.gate_ref))
     {
         c.auth_token = None;
     }

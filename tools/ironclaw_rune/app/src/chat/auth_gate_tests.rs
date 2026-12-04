@@ -11,6 +11,23 @@ use super::fixtures::{self, test_state};
 use crate::state::{Page, State};
 
 const DT: f64 = 1. / 60.;
+/// The fixture's run (`fixtures::sign_in`).
+const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a2";
+
+/// One projection frame into the open chat, as the stream delivers it.
+fn apply_items(rt: &mut Runtime<State>, items: serde_json::Value) {
+    rt.update(move |s, tx| {
+        let frame = serde_json::json!({ "cursor": "c9", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": items } });
+        if let Some(c) = s.chat.as_mut()
+            && let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame)
+        {
+            c.transcript.apply(frame.event);
+        }
+        super::refresh_rows(s, "t1", tx);
+    });
+    rt.frame(DT);
+}
 
 fn runtime() -> Runtime<State> {
     let mut s = test_state();
@@ -167,19 +184,10 @@ fn type_token(rt: &mut Runtime<State>) {
 fn a_typed_token_is_dropped_when_its_gate_closes_elsewhere() {
     let mut rt = runtime();
     type_token(&mut rt);
-    rt.update(|s, tx| {
-        let run = "6f1c1c0e-0000-4000-8000-0000000000a2";
-        let frame = serde_json::json!({ "cursor": "c9", "type": "projection_update",
-            "state": { "thread_id": "t1", "items": [
-                { "run_status": { "run_id": run, "status": "running" } } ] } });
-        if let Some(c) = s.chat.as_mut()
-            && let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame)
-        {
-            c.transcript.apply(frame.event);
-        }
-        super::refresh_rows(s, "t1", tx);
-    });
-    rt.frame(DT);
+    apply_items(
+        &mut rt,
+        serde_json::json!([{ "run_status": { "run_id": RUN, "status": "running" } }]),
+    );
     assert_eq!(gate_state(&rt, "g-token"), Some(GateState::Closed(None)));
     assert!(
         rt.state
@@ -207,6 +215,7 @@ fn a_token_for_a_closed_gate_is_not_sent() {
             let mut input = rune::TextEdit::new("").secure();
             input.text.push_str("ghp_typed");
             c.auth_token = Some(super::auth_gate::TokenEditor {
+                run_id: RUN.into(),
                 gate_ref: "g-token".into(),
                 input,
             });
@@ -215,7 +224,7 @@ fn a_token_for_a_closed_gate_is_not_sent() {
             s,
             zlo_client::auth_calls::TokenGate {
                 thread_id: "t1".into(),
-                run_id: "6f1c1c0e-0000-4000-8000-0000000000a2".into(),
+                run_id: RUN.into(),
                 gate_ref: "g-token".into(),
                 provider: "github".into(),
                 account_label: None,
@@ -230,5 +239,47 @@ fn a_token_for_a_closed_gate_is_not_sent() {
         gate_state(&rt, "g-token"),
         Some(GateState::Resolving(GateDecision::Decline)),
         "not marked as connecting"
+    );
+}
+
+/// The gateway reuses the gate ref when the same run parks again on the
+/// same sign-in: the fresh park opens the card and its token is sent.
+#[test]
+fn a_fresh_park_of_the_same_sign_in_takes_a_token() {
+    let mut rt = runtime();
+    apply_items(
+        &mut rt,
+        serde_json::json!([{ "run_status": { "run_id": RUN, "status": "blocked_auth" } }]),
+    );
+    apply_items(
+        &mut rt,
+        serde_json::json!([{ "run_status": { "run_id": RUN, "status": "running" } }]),
+    );
+    assert_eq!(gate_state(&rt, "g-token"), Some(GateState::Closed(None)));
+    apply_items(
+        &mut rt,
+        serde_json::json!([
+            { "run_status": { "run_id": RUN, "status": "blocked_auth" } },
+            { "gate": { "run_id": RUN, "gate_kind": "auth", "gate_ref": "g-token",
+                        "headline": "Paste a GitHub token",
+                        "auth_context": { "challenge_kind": "manual_token",
+                                          "provider": "github" } } },
+        ]),
+    );
+    assert_eq!(gate_state(&rt, "g-token"), Some(GateState::Open));
+    type_token(&mut rt);
+    click(&mut rt, "gate:g-token-token-send");
+    assert_eq!(
+        gate_state(&rt, "g-token"),
+        Some(GateState::Resolving(GateDecision::Approve {
+            always: false
+        })),
+        "sent: the card waits for the gateway"
+    );
+    assert!(
+        rt.state
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.auth_token.is_none())
     );
 }

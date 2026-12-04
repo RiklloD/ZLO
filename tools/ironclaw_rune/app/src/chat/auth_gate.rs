@@ -19,6 +19,9 @@ use crate::state::State;
 
 /// The paste field under a manual-token sign-in card (one at a time).
 pub(crate) struct TokenEditor {
+    /// The run whose gate this is: the gateway reuses a gate ref across
+    /// parks and runs, so the ref alone does not name the card.
+    pub(crate) run_id: String,
     pub(crate) gate_ref: String,
     pub(crate) input: TextEdit,
 }
@@ -189,7 +192,7 @@ fn token_field(
     let edit = chat
         .auth_token
         .as_ref()
-        .filter(|e| e.gate_ref == g.gate_ref)
+        .filter(|e| e.run_id == g.run_id && e.gate_ref == g.gate_ref)
         .map_or(&*EMPTY_SECRET, |e| &e.input);
     let target = TokenGate {
         thread_id: chat.thread_id.clone(),
@@ -198,7 +201,11 @@ fn token_field(
         provider: provider.to_string(),
         account_label: g.card.and_then(|c| c.account_label.clone()),
     };
-    let (edit_thread, edit_gate) = (chat.thread_id.clone(), g.gate_ref.to_string());
+    let (edit_thread, edit_run, edit_gate) = (
+        chat.thread_id.clone(),
+        g.run_id.to_string(),
+        g.gate_ref.to_string(),
+    );
     let enter = target.clone();
     let press = target;
     row()
@@ -211,7 +218,9 @@ fn token_field(
                 TextInput::new(edit)
                     .placeholder(placeholder.unwrap_or("Paste the token or key"))
                     .width(None)
-                    .on_edit(move |s: &mut State| token_edit(s, &edit_thread, &edit_gate))
+                    .on_edit(move |s: &mut State| {
+                        token_edit(s, &edit_thread, &edit_run, &edit_gate)
+                    })
                     .on_submit(move |s: &mut State, tx: &mut Tx| submit(s, enter.clone(), tx))
                     .build(k),
             ),
@@ -227,14 +236,18 @@ fn token_field(
 }
 
 /// The paste field for `gate_ref`, opened on first keystroke.
-fn token_edit<'a>(s: &'a mut State, thread: &str, gate_ref: &str) -> &'a mut TextEdit {
+fn token_edit<'a>(s: &'a mut State, thread: &str, run: &str, gate_ref: &str) -> &'a mut TextEdit {
     let Some(c) = chat_for(s, thread) else {
         return super::orphan_edit();
     };
-    if c.auth_token.as_ref().is_none_or(|e| e.gate_ref != gate_ref) {
+    if c.auth_token
+        .as_ref()
+        .is_none_or(|e| e.run_id != run || e.gate_ref != gate_ref)
+    {
         let mut input = TextEdit::new("").secure();
         input.focused = true;
         c.auth_token = Some(TokenEditor {
+            run_id: run.to_string(),
             gate_ref: gate_ref.to_string(),
             input,
         });
@@ -252,12 +265,15 @@ pub(crate) fn submit(s: &mut State, gate: TokenGate, tx: &mut Tx) {
     let Some(c) = chat_for(s, &thread) else {
         return;
     };
-    let Some(mut editor) = c.auth_token.take_if(|e| e.gate_ref == gate.gate_ref) else {
+    let Some(mut editor) = c
+        .auth_token
+        .take_if(|e| e.run_id == gate.run_id && e.gate_ref == gate.gate_ref)
+    else {
         return;
     };
     // Only the gate still waiting gets a token: a card the run moved past
     // (it resumed, or parks on another sign-in now) drops what was typed.
-    if !c.transcript.gate_open(&gate.gate_ref) {
+    if !c.transcript.gate_open(&gate.run_id, &gate.gate_ref) {
         drop(editor);
         set_error(s, &thread, "That sign-in already closed; nothing was sent.");
         return;
@@ -295,7 +311,7 @@ fn cancel(s: &mut State, thread: &str, run: String, gate_ref: String, tx: &mut T
     if let Some(c) = chat_for(s, thread)
         && c.auth_token
             .as_ref()
-            .is_some_and(|e| e.gate_ref == gate_ref)
+            .is_some_and(|e| e.run_id == run && e.gate_ref == gate_ref)
     {
         c.auth_token = None;
     }

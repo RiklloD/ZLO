@@ -36,6 +36,7 @@ mod attached;
 mod auth;
 #[cfg(test)]
 mod auth_tests;
+mod parks;
 mod reason;
 mod remediation;
 mod subagents;
@@ -365,9 +366,10 @@ pub struct Transcript {
     /// The extension each tool row's call went to, when the activity said
     /// (`tool:{invocation}` → extension id): where a fix-it line points.
     tool_extensions: HashMap<String, String>,
-    /// Gates whose run moved on past them: closed by identity, so a run
-    /// that parks again (on another gate) never reopens them.
-    closed_gates: HashSet<String>,
+    /// Gates a resume closed, as (run, gate ref) (see `parks`).
+    closed_gates: HashSet<(String, String)>,
+    /// Each run's park bookkeeping (see `parks`).
+    parks: HashMap<String, parks::Park>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -866,11 +868,14 @@ impl Transcript {
 
     /// Whether `gate_ref` is a gate still waiting on the person, unanswered:
     /// the check before anything is sent for it.
-    pub fn gate_open(&self, gate_ref: &str) -> bool {
+    pub fn gate_open(&self, run: &str, gate_ref: &str) -> bool {
         self.live
-            .get(&format!("gate:{gate_ref}"))
+            .get(&self.gate_key(run, gate_ref))
             .is_some_and(|entry| match &entry.item {
-                Live::Gate { gate_ref, .. } => self.gate_state(gate_ref, entry) == GateState::Open,
+                Live::Gate { gate_ref, .. } => {
+                    entry.run.as_deref() == Some(run)
+                        && self.gate_state(gate_ref, entry) == GateState::Open
+                }
                 _ => false,
             })
     }
@@ -996,7 +1001,8 @@ impl Transcript {
             }
             StreamEvent::Gate { prompt } => {
                 let run = prompt.turn_run_id.to_string();
-                let key = format!("gate:{}", prompt.gate_ref);
+                let key = self.gate_key(&run, &prompt.gate_ref);
+                let gate_ref = prompt.gate_ref.clone();
                 // The bare prompt names no kind: keep what the projection
                 // said this gate is (a sign-in stays a sign-in), and its
                 // challenge and reason.
@@ -1008,7 +1014,7 @@ impl Transcript {
                 };
                 self.upsert(
                     key,
-                    Some(run),
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref: prompt.gate_ref,
                         kind,
@@ -1019,6 +1025,7 @@ impl Transcript {
                         auth,
                     },
                 );
+                self.park_gate(&run, &gate_ref);
                 out.changed = true;
             }
             StreamEvent::AuthRequired { prompt } => {
@@ -1144,7 +1151,9 @@ impl Transcript {
                 auth_context,
                 ..
             } => {
-                let key = format!("gate:{gate_ref}");
+                let run = run_id.to_string();
+                let key = self.gate_key(&run, &gate_ref);
+                let delivered = gate_ref.clone();
                 // An older snapshot without the challenge keeps the one the
                 // live `auth_required` frame gave.
                 let auth = auth_context
@@ -1155,7 +1164,7 @@ impl Transcript {
                     });
                 self.upsert(
                     key,
-                    Some(run_id.to_string()),
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref,
                         kind: gate_kind,
@@ -1166,6 +1175,7 @@ impl Transcript {
                         auth,
                     },
                 );
+                self.park_gate(&run, &delivered);
             }
             ProductProjectionItem::Plan { id, run_id, plan } => {
                 self.upsert(id, run_id.map(|r| r.to_string()), Live::Plan(plan));
@@ -1203,17 +1213,7 @@ impl Transcript {
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
-                // The run moved past its gates: they close for good, so a
-                // later park on another gate never reopens these.
-                if !status.starts_with("blocked") {
-                    for entry in self.live.values() {
-                        if let Live::Gate { gate_ref, .. } = &entry.item
-                            && entry.run.as_deref() == Some(run.as_str())
-                        {
-                            self.closed_gates.insert(gate_ref.clone());
-                        }
-                    }
-                }
+                self.park_status(&run, &status);
                 let failure = failure_summary.or_else(|| {
                     failure_category
                         .as_ref()
@@ -1266,7 +1266,9 @@ impl Transcript {
         >(prompt) else {
             return false;
         };
-        let key = format!("gate:{}", view.auth_request_ref);
+        let run = view.turn_run_id.to_string();
+        let key = self.gate_key(&run, &view.auth_request_ref);
+        let gate_ref = view.auth_request_ref.clone();
         let reason = match self.live.get(&key).map(|e| &e.item) {
             Some(Live::Gate { reason, .. }) => reason.clone(),
             _ => None,
@@ -1274,7 +1276,7 @@ impl Transcript {
         let auth = Some(Box::new(AuthCard::from_prompt(&view)));
         self.upsert(
             key,
-            Some(view.turn_run_id.to_string()),
+            Some(run.clone()),
             Live::Gate {
                 gate_ref: view.auth_request_ref,
                 kind: ProductGateKind::Auth,
@@ -1285,6 +1287,7 @@ impl Transcript {
                 auth,
             },
         );
+        self.park_gate(&run, &gate_ref);
         true
     }
 
@@ -2169,7 +2172,7 @@ impl Transcript {
 
     fn gate_state(&self, gate_ref: &str, entry: &LiveEntry) -> GateState {
         let decision = self.decisions.get(gate_ref).copied();
-        if self.closed_gates.contains(gate_ref) {
+        if self.closed_by_park(entry.run.as_deref(), gate_ref) {
             return GateState::Closed(decision);
         }
         let superseded = entry

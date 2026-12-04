@@ -315,13 +315,40 @@ fn status(run: &str, status: &str) -> StreamEvent {
     items(serde_json::json!([{ "run_status": { "run_id": run, "status": status } }]))
 }
 
-fn gate_named(t: &Transcript, gate: &str) -> Option<GateState> {
-    t.rows().into_iter().find_map(|r| match r {
-        Row::Gate {
-            gate_ref, state, ..
-        } if gate_ref == gate => Some(state),
-        _ => None,
-    })
+const RUN2: &str = "6f1c1c0e-0000-4000-8000-0000000000a9";
+
+/// One park as the gateway sends it: the run's blocked status and its gate
+/// in one projection frame.
+fn park(run: &str, gate_ref: &str) -> StreamEvent {
+    items(serde_json::json!([
+        { "run_status": { "run_id": run, "status": "blocked_auth" } },
+        { "gate": { "run_id": run, "gate_kind": "auth", "gate_ref": gate_ref,
+                    "headline": "Connect",
+                    "auth_context": { "challenge_kind": "manual_token", "provider": "github" } } },
+    ]))
+}
+
+/// A late copy of a gate item alone (a replayed frame), with no park.
+fn late_copy(run: &str, gate_ref: &str) -> StreamEvent {
+    items(serde_json::json!([{ "gate": {
+        "run_id": run, "gate_kind": "auth", "gate_ref": gate_ref, "headline": "Connect",
+    } }]))
+}
+
+/// Every gate row with `gate_ref`, as (run, state).
+fn gates_named(t: &Transcript, gate: &str) -> Vec<(String, GateState)> {
+    t.rows()
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::Gate {
+                gate_ref,
+                run_id,
+                state,
+                ..
+            } if gate_ref == gate => Some((run_id, state)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// A run that resumes from sign-in A and parks on sign-in B: A's card
@@ -330,30 +357,116 @@ fn gate_named(t: &Transcript, gate: &str) -> Option<GateState> {
 /// copy of A's item does not reopen it either.
 #[test]
 fn a_resolved_sign_in_stays_closed_when_the_run_parks_on_the_next() {
-    let ctx = serde_json::json!({ "challenge_kind": "manual_token", "provider": "github" });
-    let gate = |gate_ref: &str| {
-        items(serde_json::json!([{ "gate": {
-            "run_id": RUN, "gate_kind": "auth", "gate_ref": gate_ref,
-            "headline": "Connect", "auth_context": ctx,
-        } }]))
-    };
+    let (a, b) = ("gate:auth:a", "gate:auth:b");
     let mut t = Transcript::default();
-    t.apply(gate("gate:auth:a"));
-    t.apply(status(RUN, "blocked_auth"));
-    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Open));
-    assert!(t.gate_open("gate:auth:a"));
+    t.apply(park(RUN, a));
+    assert_eq!(gates_named(&t, a), vec![(RUN.into(), GateState::Open)]);
+    assert!(t.gate_open(RUN, a));
 
     t.apply(status(RUN, "running"));
-    t.apply(gate("gate:auth:b"));
-    t.apply(status(RUN, "blocked_auth"));
-    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Closed(None)));
-    assert_eq!(gate_named(&t, "gate:auth:b"), Some(GateState::Open));
-    assert!(!t.gate_open("gate:auth:a"), "a stale card takes no token");
-    assert!(t.gate_open("gate:auth:b"));
-    assert!(!t.gate_open("gate:auth:unknown"));
+    t.apply(park(RUN, b));
+    assert_eq!(
+        gates_named(&t, a),
+        vec![(RUN.into(), GateState::Closed(None))]
+    );
+    assert_eq!(gates_named(&t, b), vec![(RUN.into(), GateState::Open)]);
+    assert!(!t.gate_open(RUN, a), "a stale card takes no token");
+    assert!(t.gate_open(RUN, b));
+    assert!(!t.gate_open(RUN, "gate:auth:unknown"));
+    assert!(!t.gate_open(RUN2, b), "another run's gate is not this one");
 
-    t.apply(gate("gate:auth:a"));
-    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Closed(None)));
+    t.apply(late_copy(RUN, a));
+    assert_eq!(
+        gates_named(&t, a),
+        vec![(RUN.into(), GateState::Closed(None))]
+    );
+}
+
+/// The gateway reuses a gate ref for the same capability and credential,
+/// even when the same run resumes and parks again. Each park is a fresh
+/// card: the first attempt's answer does not stick to it, and it takes a
+/// token. A late copy of the old park (no new blocked status) stays shut.
+#[test]
+fn the_same_run_parking_again_on_the_same_ref_opens_a_fresh_card() {
+    let a = "gate:auth:a";
+    let mut t = Transcript::default();
+    t.apply(park(RUN, a));
+    t.mark_gate_resolving(a, GateDecision::Approve { always: false });
+    t.apply(status(RUN, "running"));
+    assert_eq!(
+        gates_named(&t, a),
+        vec![(
+            RUN.into(),
+            GateState::Closed(Some(GateDecision::Approve { always: false }))
+        )]
+    );
+    t.apply(late_copy(RUN, a));
+    assert!(!t.gate_open(RUN, a), "a replayed copy is not a park");
+
+    t.apply(park(RUN, a));
+    assert_eq!(gates_named(&t, a), vec![(RUN.into(), GateState::Open)]);
+    assert!(t.gate_open(RUN, a), "the new park takes a token");
+
+    t.apply(status(RUN, "running"));
+    t.apply(late_copy(RUN, a));
+    assert_eq!(
+        gates_named(&t, a),
+        vec![(RUN.into(), GateState::Closed(None))]
+    );
+}
+
+/// A later run parked on the same ref gets its own open card; the earlier
+/// run's stays closed where it was, and a late copy of the old run's park
+/// does not take the new card over.
+#[test]
+fn a_later_run_on_the_same_ref_opens_its_own_card() {
+    let a = "gate:auth:a";
+    let mut t = Transcript::default();
+    t.apply(park(RUN, a));
+    t.mark_gate_resolving(a, GateDecision::Decline);
+    t.apply(status(RUN, "running"));
+    t.apply(status(RUN, "completed"));
+    t.apply(park(RUN2, a));
+    let rows = gates_named(&t, a);
+    assert!(rows.contains(&(RUN2.into(), GateState::Open)), "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|(run, st)| run == RUN && matches!(st, GateState::Closed(_))),
+        "{rows:?}"
+    );
+    assert!(t.gate_open(RUN2, a));
+    assert!(!t.gate_open(RUN, a));
+
+    t.apply(late_copy(RUN, a));
+    assert!(
+        t.gate_open(RUN2, a),
+        "the old run's copy leaves the new card alone"
+    );
+    assert!(!t.gate_open(RUN, a));
+}
+
+/// A coding-agent CLI run never reports a blocked status: every snapshot is
+/// `running` followed by the gates still open. Those stay open.
+#[test]
+fn a_cli_snapshot_keeps_its_open_gates_open() {
+    let snapshot = || {
+        items(serde_json::json!([
+            { "run_status": { "run_id": RUN, "status": "running" } },
+            { "gate": { "run_id": RUN, "gate_kind": "approval", "gate_ref": "gate:cli-1",
+                        "headline": "Run zsh?" } },
+        ]))
+    };
+    let mut t = Transcript::default();
+    t.apply(snapshot());
+    t.apply(snapshot());
+    assert_eq!(
+        gates_named(&t, "gate:cli-1"),
+        vec![(RUN.into(), GateState::Open)]
+    );
+    assert!(t.gate_open(RUN, "gate:cli-1"));
+    // Answered: the bridge's `running` closes it.
+    t.apply(status(RUN, "running"));
+    assert!(!t.gate_open(RUN, "gate:cli-1"));
 }
 
 /// Two connectors fail in one run and only the first left a stored
