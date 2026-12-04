@@ -1778,6 +1778,14 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             );
         };
         let text = text.as_ref();
+        if gap == OAuthSetupGap::CallbackOriginMissing {
+            // Only `zlo serve` reads the callback base URL; a standalone
+            // `zlo run` has no OAuth sign-in, so the fix must name serve.
+            assert!(
+                text.contains("`zlo serve`") && text.contains("`zlo run` offers no OAuth sign-in"),
+                "callback remediation must scope the fix to zlo serve: {text}"
+            );
+        }
         for needle in case.must_contain {
             assert!(
                 text.contains(needle),

@@ -191,9 +191,10 @@ fn provider_not_configured_failure(
             format!(
                 "The {extension} isn't connected, and sign-in isn't available on this install: \
                  no OAuth callback address is configured, so no sign-in link can be offered for \
-                 any extension. Tell the user the operator must set \
-                 {WEBUI_BASE_URL_ENV} to this install's public base URL and restart it, then \
-                 try again. Calling this tool again before that will fail the same way."
+                 any extension. Tell the user the operator must run this install as `zlo \
+                 serve` with {WEBUI_BASE_URL_ENV} set to its public base URL and restart it \
+                 (a standalone `zlo run` offers no OAuth sign-in), then try again. Calling this \
+                 tool again before that will fail the same way."
             ),
             "extension is not connected because this install has no OAuth callback address configured",
         ),
