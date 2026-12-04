@@ -2655,6 +2655,180 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     );
 }
 
+/// An installed-extension recipe source that cannot be read says nothing
+/// about whether a sign-in exists: the gate is undecidable, so it is kept.
+/// Composition's real recipe resolver (installed-manifest half over an
+/// unreadable installation store) feeds the engine; neither the resolver nor
+/// the host's pre-gate probe may turn the read failure into "no sign-in
+/// recipe" setup text.
+#[tokio::test]
+async fn unreadable_installed_recipe_source_keeps_the_auth_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owner = "unreadable-recipe-source-owner";
+    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
+        owner,
+        dir.path().join("standalone"),
+    ))
+    .await
+    .expect("standalone services build");
+    let engine = Arc::new(ironclaw_auth::AuthEngine::new(
+        ironclaw_auth::AuthEngineDeps {
+            recipes: Arc::new(super::auth_engine_assembly::CompositionAuthRecipeResolver {
+                static_recipes: Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(Vec::new())),
+                installed_recipes:
+                    ironclaw_extension_host::InstalledManifestAuthRecipeResolver::new(Arc::new(
+                        UnreadableInstallationStore,
+                    )),
+            }),
+            client_credentials: Arc::new(CompositionClientCredentials::default()),
+            egress: Arc::new(UnreachableVendorEgress),
+            secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
+            callback_base: ironclaw_auth::EngineCallbackBase::new(
+                "https://app.example/api/reborn/product-auth/oauth",
+            )
+            .expect("callback base"),
+            dcr_client_name: "Ironclaw".to_string(),
+        },
+    ));
+    let resolver = ProductAuthRuntimeCredentialResolver::new(
+        Arc::clone(&services.product_auth),
+        Some(engine),
+        Arc::default(),
+    );
+    let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
+    let provider = VendorId::new("notion").unwrap();
+    let requester = ExtensionId::new("notion").unwrap();
+    let setup = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
+    let request = RuntimeCredentialAccountRequest {
+        scope: &scope,
+        provider: &provider,
+        setup: &setup,
+        provider_scopes: &[],
+        requester_extension: &requester,
+    };
+
+    assert_eq!(
+        resolver.credential_setup_gap(request).await,
+        Ok(None),
+        "an unreadable recipe source is undecidable, never a confirmed gap"
+    );
+    assert_eq!(
+        resolver.resolve_access_secret(request).await,
+        Err(CredentialStageError::AuthRequired),
+        "the missing account keeps its ordinary gate"
+    );
+}
+
+/// An installation store that cannot serve a read.
+struct UnreadableInstallationStore;
+
+impl UnreadableInstallationStore {
+    fn error() -> ironclaw_extension_registry::ExtensionInstallationError {
+        ironclaw_extension_registry::ExtensionInstallationError::StoreUnavailable {
+            reason: "installation store offline".to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ironclaw_extension_registry::ExtensionInstallationStorePort for UnreadableInstallationStore {
+    async fn list_manifests(
+        &self,
+    ) -> Result<
+        Vec<ironclaw_extension_registry::ExtensionManifestRecord>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn get_manifest(
+        &self,
+        _extension_id: &ExtensionId,
+    ) -> Result<
+        Option<ironclaw_extension_registry::ExtensionManifestRecord>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn persist_removal_tombstone(
+        &self,
+        _manifest: ironclaw_extension_registry::ExtensionManifestRecord,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn upsert_manifest_and_installation(
+        &self,
+        _manifest: ironclaw_extension_registry::ExtensionManifestRecord,
+        _installation: ironclaw_extension_registry::ExtensionInstallation,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn list_installations(
+        &self,
+    ) -> Result<
+        Vec<ironclaw_extension_registry::ExtensionInstallation>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn get_installation(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+    ) -> Result<
+        Option<ironclaw_extension_registry::ExtensionInstallation>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn upsert_installation(
+        &self,
+        _installation: ironclaw_extension_registry::ExtensionInstallation,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn activate_membership(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+        _user_id: &UserId,
+    ) -> Result<
+        ironclaw_extension_registry::ExtensionInstallation,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn deactivate_membership(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+        _user_id: &UserId,
+    ) -> Result<
+        ironclaw_extension_registry::MembershipDeactivation,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn delete_installation(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn delete_manifest(
+        &self,
+        _extension_id: &ExtensionId,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+}
+
 #[derive(Debug)]
 struct NoopSetupContinuationDispatcher;
 

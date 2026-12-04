@@ -428,7 +428,16 @@ secret material. Composition resolves this boundary as follows:
   (`ironclaw_host_runtime::capability_response_processor`), from the
   composition resolver's `RuntimeCredentialAccountResolver::credential_setup_gap`
   probe; the resolver's own `ProviderNotConfigured` answer uses the same
-  probe. An unreadable configuration is never a gap (the gate is kept).
+  probe. An unreadable configuration — the client store or the installed
+  sign-in recipe source — is never a gap (the gate is kept). The gate is
+  judged against what its prompt can draw, by the one rule the prompt builder
+  uses (`RuntimeCredentialAuthRequirement::sole_prompt` / `promptable` in
+  `ironclaw_host_api::decision`): a pasted token, pairing code or device link
+  only for a gate's sole requirement, OAuth links for any OAuth requirement;
+  a gate needing several non-OAuth credentials at once fails with
+  `SeveralCredentialsRequired` (add them together in Settings → Extensions).
+  A gate that turns terminal on an approved resume settles the run record and
+  revokes the claimed one-shot capability lease together.
   Residual: a dynamic-client-registration failure is only discoverable when
   the prompt renders (registration is a side effect), so that gate still parks
   until steering denies it or it expires.

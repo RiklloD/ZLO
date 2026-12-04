@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_auth::{AuthRecipeResolver, ResolvedVendorAuthRecipe};
+use ironclaw_auth::{AuthProductError, AuthRecipeResolver, ResolvedVendorAuthRecipe};
 use ironclaw_extension_contracts::recipe::VendorAuthRecipe;
 use ironclaw_extension_registry::{ExtensionInstallationStorePort, ResolvedExtensionManifest};
 use ironclaw_host_api::ids::{ExtensionId, UserId};
@@ -139,6 +139,19 @@ impl AuthRecipeResolver for InstalledManifestAuthRecipeResolver {
         caller: Option<&UserId>,
         vendor: &str,
     ) -> Option<ResolvedVendorAuthRecipe> {
+        // silent-ok: AuthRecipeResolver::resolve is Option-valued, so a store failure fails closed (no recipe); callers that must tell the two apart use resolve_checked.
+        self.resolve_checked(requester_extension, caller, vendor)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn resolve_checked(
+        &self,
+        requester_extension: Option<&ExtensionId>,
+        caller: Option<&UserId>,
+        vendor: &str,
+    ) -> Result<Option<ResolvedVendorAuthRecipe>, AuthProductError> {
         // The scope ceiling is the union across every extension THIS CALLER
         // installed that declares the vendor — not every extension registered
         // in the deployment.
@@ -164,8 +177,11 @@ impl AuthRecipeResolver for InstalledManifestAuthRecipeResolver {
         // scopes and wipes every sibling's, leaving already-connected
         // extensions reporting that setup is still needed.
         //
-        // silent-ok: installation/manifest reads for recipe resolution; AuthRecipeResolver is Option-valued, so a store failure must fail closed (no recipe) rather than resolve to none.
-        let installations = self.store.list_installations().await.ok()?;
+        let installations = self
+            .store
+            .list_installations()
+            .await
+            .map_err(recipe_source_unreadable)?;
         let mut installed_for_caller: BTreeSet<ExtensionId> = installations
             .into_iter()
             .filter(|installation| match caller {
@@ -187,14 +203,18 @@ impl AuthRecipeResolver for InstalledManifestAuthRecipeResolver {
         if let Some(requester_extension) = requester_extension {
             installed_for_caller.insert(requester_extension.clone());
         }
-        let records = self.store.list_manifests().await.ok()?;
+        let records = self
+            .store
+            .list_manifests()
+            .await
+            .map_err(recipe_source_unreadable)?;
         let manifests: Vec<&ResolvedExtensionManifest> = records
             .iter()
             .filter(|record| installed_for_caller.contains(record.extension_id()))
             .map(|record| record.resolved())
             .collect();
         match unified_vendor_recipes(manifests) {
-            Ok(recipes) => recipes.into_iter().find(|recipe| recipe.vendor == vendor),
+            Ok(recipes) => Ok(recipes.into_iter().find(|recipe| recipe.vendor == vendor)),
             Err(conflict) => {
                 // Activation-time conflict checks should have prevented this;
                 // fail closed for the conflicting vendor rather than picking
@@ -203,10 +223,19 @@ impl AuthRecipeResolver for InstalledManifestAuthRecipeResolver {
                     %conflict,
                     "installed manifests carry conflicting vendor recipes"
                 );
-                None
+                Ok(None)
             }
         }
     }
+}
+
+/// An installation-store read failure for recipe resolution: logged here with
+/// its cause, surfaced as the auth vocabulary's backend fault.
+fn recipe_source_unreadable(
+    error: ironclaw_extension_registry::ExtensionInstallationError,
+) -> AuthProductError {
+    tracing::debug!(%error, "installed-manifest recipe source could not be read");
+    AuthProductError::BackendUnavailable
 }
 
 #[cfg(test)]

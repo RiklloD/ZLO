@@ -1061,6 +1061,48 @@ impl DefaultHostRuntime {
         result
     }
 
+    /// Revoke every approval lease still claimed (or mid-dispatch) by this
+    /// invocation. The kernel keeps a claimed lease across an auth bounce so
+    /// an auth-resume can reuse it without a second approval; when the host
+    /// turns that bounce terminal, the lease must not stay reusable. Leases
+    /// are keyed by the exact invocation scope.
+    pub(super) async fn revoke_claimed_leases(
+        &self,
+        scope: &ResourceScope,
+        invocation_id: InvocationId,
+    ) -> Result<(), HostRuntimeError> {
+        let Some(capability_leases) = self.capability_leases.as_ref() else {
+            return Ok(());
+        };
+        let claimed = capability_leases
+            .leases_for_scope(scope)
+            .await
+            .into_iter()
+            .filter(|lease| {
+                lease.scope.invocation_id == invocation_id
+                    && matches!(
+                        lease.status,
+                        ironclaw_authorization::CapabilityLeaseStatus::Claimed
+                            | ironclaw_authorization::CapabilityLeaseStatus::Dispatching
+                    )
+            });
+        let mut result = Ok(());
+        for lease in claimed {
+            if let Err(error) = capability_leases.revoke(&lease.scope, lease.grant.id).await {
+                tracing::debug!(
+                    lease_id = %lease.grant.id,
+                    %invocation_id,
+                    %error,
+                    "claimed approval lease could not be revoked after a terminal setup failure"
+                );
+                result = Err(HostRuntimeError::unavailable(
+                    "capability lease could not be revoked",
+                ));
+            }
+        }
+        result
+    }
+
     pub(super) async fn lookup_approval_request_id(
         &self,
         scope: &ResourceScope,

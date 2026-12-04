@@ -221,7 +221,8 @@ impl ProviderInstanceReadinessPort for ClientCredentialProviderReadiness {
             Ok(
                 ironclaw_auth::OAuthClientAvailability::Available
                 | ironclaw_auth::OAuthClientAvailability::NoRecipe
-                | ironclaw_auth::OAuthClientAvailability::InvalidRecipe,
+                | ironclaw_auth::OAuthClientAvailability::InvalidRecipe
+                | ironclaw_auth::OAuthClientAvailability::RecipeUnreadable,
             ) => ProviderInstanceReadiness::Ready,
             Ok(ironclaw_auth::OAuthClientAvailability::NotConfigured) => {
                 ProviderInstanceReadiness::NotConfigured {
@@ -374,9 +375,9 @@ pub(crate) fn compose_recipe_resolver(
 /// own durable manifest. These paths must never fall back across the requester
 /// boundary: doing so would let an installed extension borrow another recipe.
 #[derive(Clone, Debug)]
-struct CompositionAuthRecipeResolver {
-    static_recipes: Arc<StaticAuthRecipeResolver>,
-    installed_recipes: ironclaw_extension_host::InstalledManifestAuthRecipeResolver,
+pub(super) struct CompositionAuthRecipeResolver {
+    pub(super) static_recipes: Arc<StaticAuthRecipeResolver>,
+    pub(super) installed_recipes: ironclaw_extension_host::InstalledManifestAuthRecipeResolver,
 }
 
 #[async_trait::async_trait]
@@ -394,6 +395,26 @@ impl AuthRecipeResolver for CompositionAuthRecipeResolver {
                     .await
             }
             None => self.static_recipes.resolve(None, caller, vendor).await,
+        }
+    }
+
+    async fn resolve_checked(
+        &self,
+        requester_extension: Option<&ExtensionId>,
+        caller: Option<&ironclaw_host_api::ids::UserId>,
+        vendor: &str,
+    ) -> Result<Option<ironclaw_auth::ResolvedVendorAuthRecipe>, AuthProductError> {
+        match requester_extension {
+            Some(requester_extension) => {
+                self.installed_recipes
+                    .resolve_checked(Some(requester_extension), caller, vendor)
+                    .await
+            }
+            None => {
+                self.static_recipes
+                    .resolve_checked(None, caller, vendor)
+                    .await
+            }
         }
     }
 }
@@ -816,6 +837,9 @@ impl ProductAuthRuntimeCredentialResolver {
             ironclaw_auth::OAuthClientAvailability::InvalidRecipe => {
                 Some(CredentialSetupGap::SignInRecipeInvalid)
             }
+            // Undecidable: keep the gate rather than tell the user to fix a
+            // recipe that may be fine.
+            ironclaw_auth::OAuthClientAvailability::RecipeUnreadable => None,
         })
     }
 }

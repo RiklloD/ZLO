@@ -460,6 +460,51 @@ async fn oauth_client_availability_follows_the_recipe_and_its_client_credentials
     );
 }
 
+/// A recipe source that cannot be read is not evidence that no recipe
+/// exists: availability says so distinctly (`RecipeUnreadable`), never the
+/// confirmed `NoRecipe` that carries "check or reinstall" setup text.
+#[tokio::test]
+async fn oauth_client_availability_tells_an_unreadable_recipe_source_from_no_recipe() {
+    #[derive(Debug)]
+    struct UnreadableRecipeSource;
+
+    #[async_trait]
+    impl AuthRecipeResolver for UnreadableRecipeSource {
+        async fn resolve(
+            &self,
+            _requester_extension: Option<&ExtensionId>,
+            _caller: Option<&ironclaw_host_api::ids::UserId>,
+            _vendor: &str,
+        ) -> Option<ResolvedVendorAuthRecipe> {
+            None
+        }
+
+        async fn resolve_checked(
+            &self,
+            _requester_extension: Option<&ExtensionId>,
+            _caller: Option<&ironclaw_host_api::ids::UserId>,
+            _vendor: &str,
+        ) -> Result<Option<ResolvedVendorAuthRecipe>, AuthProductError> {
+            Err(AuthProductError::BackendUnavailable)
+        }
+    }
+
+    let engine = AuthEngine::new(AuthEngineDeps {
+        recipes: Arc::new(UnreadableRecipeSource),
+        client_credentials: Arc::new(StaticClientCredentials::default()),
+        egress: Arc::new(ScriptedVendorServer::default()) as Arc<dyn RuntimeHttpEgress>,
+        secret_store: Arc::new(SecretStore::ephemeral()),
+        callback_base: EngineCallbackBase::new(CALLBACK_BASE).expect("callback base"),
+        dcr_client_name: "IronClaw test".to_string(),
+    });
+    assert_eq!(
+        engine
+            .oauth_client_availability(Some(&ExtensionId::new("notion").unwrap()), None, "notion")
+            .await,
+        Ok(ironclaw_auth::OAuthClientAvailability::RecipeUnreadable)
+    );
+}
+
 /// A credential store that cannot be read is not evidence that the client is
 /// missing: the fault surfaces as an error, never as `NotConfigured`.
 #[tokio::test]

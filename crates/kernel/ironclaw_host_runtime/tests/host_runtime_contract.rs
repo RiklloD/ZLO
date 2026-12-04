@@ -765,6 +765,109 @@ async fn default_runtime_auth_required_with_no_declared_credential_fails_before_
     );
 }
 
+/// A blocked-auth prompt shows one challenge: an OAuth sign-in link for any
+/// OAuth requirement in the set, but a pasted-token form only when the token
+/// is the gate's sole requirement. A hosted MCP server answering 401 for an
+/// extension that declares two manual tokens reports both — every one
+/// serviceable alone, yet the prompt could render nothing but Cancel. That
+/// gate fails before parking and points at the extension's setup page; a set
+/// that includes an OAuth requirement keeps its gate (the link is offered).
+#[tokio::test]
+async fn default_runtime_auth_required_for_several_tokens_fails_before_parking() {
+    use ironclaw_host_api::capability::RuntimeCredentialAccountSetup;
+    use ironclaw_host_api::decision::RuntimeCredentialAuthRequirement;
+    use ironclaw_host_api::ids::VendorId;
+
+    fn requirement(
+        provider: &str,
+        setup: RuntimeCredentialAccountSetup,
+    ) -> RuntimeCredentialAuthRequirement {
+        RuntimeCredentialAuthRequirement {
+            provider: VendorId::new(provider).unwrap(),
+            setup,
+            requester_extension: ExtensionId::new("echo").unwrap(),
+            provider_scopes: Vec::new(),
+        }
+    }
+    fn runtime_reporting(
+        requirements: Vec<RuntimeCredentialAuthRequirement>,
+    ) -> DefaultHostRuntime {
+        let dispatcher = TestDispatcher::responding(move |request, _| {
+            Err(DispatchError::AuthRequired {
+                capability: request.invocation.capability.clone(),
+                requirement: Box::new(DispatchAuthRequirement {
+                    required_secrets: Vec::new(),
+                    credential_requirements: requirements.clone(),
+                    model_visible_cause: None,
+                }),
+            })
+        });
+        let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
+        DefaultHostRuntime::new(
+            Arc::new(registry_with_echo_capability()),
+            Arc::new(dispatcher),
+            authorizer,
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+            local_test_runtime_policy(),
+        )
+        .with_trust_policy(Arc::new(local_manifest_trust_policy()))
+    }
+
+    let two_tokens = runtime_reporting(vec![
+        requirement("alpha", RuntimeCredentialAccountSetup::ManualToken),
+        requirement("beta", RuntimeCredentialAccountSetup::ManualToken),
+    ]);
+    let outcome = two_tokens
+        .invoke_capability((
+            execution_context_with_dispatch_grant(),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+        ))
+        .await
+        .unwrap();
+    let ironclaw_host_runtime::RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+        panic!("two token prompts cannot be rendered at once; expected a failure, got {outcome:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::SetupRequired);
+    let Some(DispatchFailureDetail::HostRemediation { text }) = failure.detail.as_ref() else {
+        panic!(
+            "expected host-authored remediation, got {:?}",
+            failure.detail
+        );
+    };
+    assert!(
+        text.as_ref().contains("several credentials")
+            && text.as_ref().contains("Settings → Extensions"),
+        "remediation must send the user to the extension's setup: {}",
+        text.as_ref()
+    );
+
+    let with_oauth = runtime_reporting(vec![
+        requirement("alpha", RuntimeCredentialAccountSetup::ManualToken),
+        requirement(
+            "beta",
+            RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() },
+        ),
+    ]);
+    let outcome = with_oauth
+        .invoke_capability((
+            execution_context_with_dispatch_grant(),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            ironclaw_host_runtime::RuntimeCapabilityOutcome::AuthRequired(_)
+        ),
+        "an OAuth requirement in the set can be offered as a sign-in link, got {outcome:?}"
+    );
+}
+
 /// Same rule on the auth-resume path: a parked run resumed against a runtime
 /// that still answers "authentication required" with nothing declared must
 /// not re-park on a dead gate — it fails visibly and its `BlockedAuth`

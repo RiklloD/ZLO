@@ -734,6 +734,36 @@ impl TrustAwareCapabilityDispatchAuthorizer for ApprovalThenSecretObligationAuth
     }
 }
 
+/// [`ApprovalThenSecretObligationAuthorizer`] for any one obligation: the
+/// first call requires approval, the approved resume is allowed with
+/// `obligation` attached.
+pub(crate) struct ApprovalThenObligationAuthorizer {
+    pub(crate) obligation: Obligation,
+}
+
+#[async_trait]
+impl TrustAwareCapabilityDispatchAuthorizer for ApprovalThenObligationAuthorizer {
+    async fn authorize_dispatch_with_trust(
+        &self,
+        context: &ExecutionContext,
+        descriptor: &CapabilityDescriptor,
+        estimate: &ResourceEstimate,
+        trust_decision: &TrustDecision,
+    ) -> Decision {
+        match (ApprovalThenSecretObligationAuthorizer {
+            handle: SecretHandle::new("unused_approval_probe").unwrap(),
+        })
+        .authorize_dispatch_with_trust(context, descriptor, estimate, trust_decision)
+        .await
+        {
+            Decision::Allow { .. } => Decision::Allow {
+                obligations: Obligations::new(vec![self.obligation.clone()]).unwrap(),
+            },
+            approval => approval,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct RecordingScriptExecutor {
     pub(crate) mounts: std::sync::Mutex<Vec<Option<MountView>>>,

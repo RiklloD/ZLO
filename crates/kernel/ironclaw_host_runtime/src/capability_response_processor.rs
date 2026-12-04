@@ -70,9 +70,10 @@ pub(super) async fn process_capability_response(
             .await
             {
                 // The capability host already parked the invocation record as
-                // `BlockedAuth`; nothing will ever resume it, so it ends here.
-                // A resumed invocation owns that record, so a failed terminal
-                // transition must propagate (same rule as dispatch failures).
+                // `BlockedAuth` and kept any claimed approval lease for an
+                // auth-resume; nothing will ever resume it, so both settle
+                // here. A resumed invocation owns them, so a failed settle
+                // must propagate (same rule as dispatch failures).
                 let failure = failed_response(
                     CapabilityInvocationError::ObligationFailed {
                         capability,
@@ -81,6 +82,9 @@ pub(super) async fn process_capability_response(
                     context.registry,
                     context.capability_id,
                 );
+                let lease = runtime
+                    .revoke_claimed_leases(context.scope, context.invocation_id)
+                    .await;
                 let transition = runtime
                     .fail_run(
                         &failure,
@@ -93,6 +97,7 @@ pub(super) async fn process_capability_response(
                     context.mode,
                     InlineInvocationMode::ApprovalResume | InlineInvocationMode::AuthResume
                 ) {
+                    lease?;
                     transition?;
                 }
                 return Ok(RuntimeCapabilityOutcome::Failed(failure));
@@ -182,10 +187,18 @@ pub(super) async fn process_capability_response(
 ///
 /// This is the one place an auth gate is raised, so the rule holds for every
 /// source of `AuthRequired` — a missing product-auth account, a runtime 401, a
-/// first-party handler. A gate is dead when it names no secret the user could
-/// supply AND every credential requirement has a confirmed gap: a retired
-/// setup kind, or the resolver's setup probe confirming the install cannot
-/// offer that setup. The first requirement's gap names the fix.
+/// first-party handler.
+///
+/// The gate is judged against what its prompt can actually draw, by the rule
+/// the prompt builder itself uses
+/// ([`RuntimeCredentialAuthRequirement::promptable`]): one challenge, so a
+/// pasted token, pairing code or device link only for a gate's sole
+/// requirement, and an OAuth link for any OAuth requirement. A gate is dead
+/// when it names no secret the user could supply AND either nothing in it is
+/// promptable (a retired setup kind; several tokens at once), or every
+/// promptable requirement has a confirmed gap — the resolver's setup probe
+/// says the install cannot offer that setup. The first promptable
+/// requirement's gap names the fix.
 ///
 /// A gate carrying neither secrets nor requirements is kept: it comes from a
 /// credential obligation whose handle is deliberately not product-visible,
@@ -199,10 +212,21 @@ async fn unserviceable_auth_gate(
     required_secrets: &[SecretHandle],
     credential_requirements: &[RuntimeCredentialAuthRequirement],
 ) -> Option<CredentialSetupGap> {
-    if !required_secrets.is_empty() {
+    if !required_secrets.is_empty() || credential_requirements.is_empty() {
         return None;
     }
-    let (first, rest) = credential_requirements.split_first()?;
+    let promptable: Vec<&RuntimeCredentialAuthRequirement> =
+        RuntimeCredentialAuthRequirement::promptable(credential_requirements).collect();
+    let Some((first, rest)) = promptable.split_first() else {
+        let all_retired = credential_requirements
+            .iter()
+            .all(|requirement| requirement.setup == RuntimeCredentialAccountSetup::Retired);
+        return Some(if all_retired {
+            CredentialSetupGap::RetiredSetup
+        } else {
+            CredentialSetupGap::SeveralCredentialsRequired
+        });
+    };
     let first_gap = requirement_setup_gap(runtime, scope, first).await?;
     for requirement in rest {
         requirement_setup_gap(runtime, scope, requirement).await?;
@@ -355,6 +379,15 @@ fn provider_not_configured_failure(
                  again. {RETRY_FAILS}"
             ),
             "extension asked for sign-in but declares no credential to sign in with",
+        ),
+        CredentialSetupGap::SeveralCredentialsRequired => (
+            format!(
+                "The {extension} isn't connected: it needs several credentials at once, and a \
+                 sign-in prompt can ask for only one, so none can be offered here. Tell the user \
+                 to add the extension's credentials together on its setup page in Settings → \
+                 Extensions, then try again. {RETRY_FAILS}"
+            ),
+            "extension needs several credentials, which a sign-in prompt cannot ask for together",
         ),
     };
     let failure = RuntimeCapabilityFailure::new(

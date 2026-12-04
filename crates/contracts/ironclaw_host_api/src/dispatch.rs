@@ -751,6 +751,11 @@ pub enum CredentialSetupGap {
     /// user could be asked for (e.g. an MCP server answering 401/403 for an
     /// extension with no runtime credentials).
     UndeclaredCredential,
+    /// The call needs several credentials at once and none of them can be
+    /// offered from a sign-in prompt, which shows one challenge (e.g. a hosted
+    /// MCP server answering 401 for an extension that declares two pasted
+    /// tokens). The extension's setup page takes them together.
+    SeveralCredentialsRequired,
 }
 
 impl CredentialSetupGap {
@@ -773,6 +778,9 @@ impl CredentialSetupGap {
             }
             Self::UndeclaredCredential => {
                 "this extension asked for sign-in but declares no credential to sign in with"
+            }
+            Self::SeveralCredentialsRequired => {
+                "this extension needs several credentials, which a sign-in prompt cannot ask for together"
             }
         }
     }
