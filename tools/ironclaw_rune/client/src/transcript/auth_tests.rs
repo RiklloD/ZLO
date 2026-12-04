@@ -1,0 +1,287 @@
+//! Sign-in gates and fix-it lines, from the frames and timeline rows the
+//! gateway sends to the rows the chat draws.
+
+use super::*;
+use crate::wire::StreamFrame;
+
+const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a1";
+const INV: &str = "6f1c1c0e-0000-4000-8000-0000000000c1";
+
+fn frame(json: serde_json::Value) -> StreamEvent {
+    serde_json::from_value::<StreamFrame>(json)
+        .expect("frame decodes")
+        .event
+}
+
+fn items(items: serde_json::Value) -> StreamEvent {
+    frame(serde_json::json!({
+        "cursor": "c", "type": "projection_update",
+        "state": { "thread_id": "t1", "items": items }
+    }))
+}
+
+fn auth_gate(auth_context: serde_json::Value) -> StreamEvent {
+    items(serde_json::json!([{ "gate": {
+        "run_id": RUN, "gate_kind": "auth", "gate_ref": "gate:auth:1",
+        "headline": "Connect Gmail", "body": "Sign in to continue.",
+        "auth_context": auth_context,
+    } }]))
+}
+
+fn the_gate(t: &Transcript) -> Row {
+    t.rows()
+        .into_iter()
+        .find(|r| matches!(r, Row::Gate { .. }))
+        .expect("a gate row")
+}
+
+fn card(row: &Row) -> AuthCard {
+    match row {
+        Row::Gate { auth: Some(a), .. } => (**a).clone(),
+        other => panic!("no sign-in challenge on {other:?}"),
+    }
+}
+
+/// The `auth_required` frame is the only one carrying the sign-in link; it
+/// used to be dropped, leaving a card that could only say "use the browser".
+#[test]
+fn the_auth_required_frame_opens_a_sign_in_card_with_its_link() {
+    let mut t = Transcript::default();
+    let applied = t.apply(frame(serde_json::json!({
+        "cursor": "c1", "type": "auth_required",
+        "prompt": {
+            "turn_run_id": RUN, "auth_request_ref": "gate:auth:1",
+            "headline": "Connect Gmail", "body": "Sign in to continue.",
+            "challenge_kind": "oauth_url", "provider": "google",
+            "authorization_url": "https://accounts.example/o/oauth2/auth?state=s1",
+        }
+    })));
+    assert!(applied.changed);
+    let row = the_gate(&t);
+    assert!(matches!(
+        &row,
+        Row::Gate { kind: ProductGateKind::Auth, gate_ref, run_id, state: GateState::Open, .. }
+            if gate_ref == "gate:auth:1" && run_id == RUN
+    ));
+    let card = card(&row);
+    assert_eq!(card.provider.as_deref(), Some("google"));
+    assert_eq!(
+        card.challenge,
+        AuthChallenge::OAuth {
+            url: Some("https://accounts.example/o/oauth2/auth?state=s1".into())
+        }
+    );
+}
+
+/// The live `gate` frame names no kind. It used to stamp every gate an
+/// approval, turning a sign-in into Approve/Decline buttons.
+#[test]
+fn a_live_gate_frame_keeps_the_sign_in_kind_and_its_challenge() {
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "oauth_url", "provider": "google",
+        "authorization_url": "https://accounts.example/auth",
+    })));
+    t.apply(frame(serde_json::json!({
+        "cursor": "c2", "type": "gate",
+        "prompt": { "turn_run_id": RUN, "gate_ref": "gate:auth:1",
+                    "headline": "Connect Gmail", "body": "Sign in to continue." }
+    })));
+    let row = the_gate(&t);
+    assert!(matches!(
+        row,
+        Row::Gate {
+            kind: ProductGateKind::Auth,
+            ..
+        }
+    ));
+    assert!(matches!(
+        card(&row).challenge,
+        AuthChallenge::OAuth { url: Some(_) }
+    ));
+
+    // A gate the projection never described is still an approval.
+    t.apply(frame(serde_json::json!({
+        "cursor": "c3", "type": "gate",
+        "prompt": { "turn_run_id": RUN, "gate_ref": "g-approve",
+                    "headline": "Run shell?", "body": "" }
+    })));
+    assert!(t.rows().iter().any(|r| matches!(r,
+        Row::Gate { gate_ref, kind: ProductGateKind::Approval, auth: None, .. } if gate_ref == "g-approve")));
+}
+
+#[test]
+fn each_challenge_kind_reaches_the_card() {
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "manual_token", "provider": "github", "account_label": "GitHub PAT",
+        "connection": { "channel": "github", "input_placeholder": "ghp_…",
+                        "submit_label": "Save token" },
+    })));
+    let c = card(&the_gate(&t));
+    assert_eq!(c.provider.as_deref(), Some("github"));
+    assert_eq!(c.account_label.as_deref(), Some("GitHub PAT"));
+    assert_eq!(c.extension_id.as_deref(), Some("github"));
+    assert_eq!(
+        c.challenge,
+        AuthChallenge::ManualToken {
+            placeholder: Some("ghp_…".into()),
+            submit_label: Some("Save token".into()),
+        }
+    );
+
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "pairing",
+        "pairing": { "channel": "telegram", "display_name": "Telegram",
+                     "instructions": "Send /start 7KQ2 to the bot.", "code": "7KQ2",
+                     "deep_link": "https://t.me/zlo_bot?start=7KQ2",
+                     "expires_at": "2026-12-04T12:00:00Z" },
+    })));
+    let c = card(&the_gate(&t));
+    assert_eq!(c.extension_id.as_deref(), Some("telegram"));
+    assert_eq!(
+        c.challenge,
+        AuthChallenge::Pairing {
+            code: "7KQ2".into(),
+            instructions: "Send /start 7KQ2 to the bot.".into(),
+            deep_link: Some("https://t.me/zlo_bot?start=7KQ2".into()),
+        }
+    );
+
+    // A device link's scannable payload is the vendor's login token: the
+    // row keeps the code and the words, never the payload.
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "device_link",
+        "device_link": { "provider": "signal", "display_name": "Signal",
+                         "step": "display", "instructions": "Scan this from your phone.",
+                         "qr_payload": "sgnl://linkdevice?uuid=SECRET", "code": "ABCD-1234",
+                         "expires_at": "2026-12-04T12:00:00Z", "revision": 1,
+                         "poll_interval_ms": 2000, "extension_id": "signal" },
+    })));
+    let row = the_gate(&t);
+    let c = card(&row);
+    assert_eq!(c.extension_id.as_deref(), Some("signal"));
+    assert_eq!(
+        c.challenge,
+        AuthChallenge::DeviceLink {
+            instructions: "Scan this from your phone.".into(),
+            code: Some("ABCD-1234".into()),
+        }
+    );
+    assert!(!format!("{row:?}").contains("SECRET"), "{row:?}");
+
+    // A link the browser should not open is dropped, not offered.
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "oauth_url", "authorization_url": "file:///etc/passwd",
+    })));
+    assert_eq!(
+        card(&the_gate(&t)).challenge,
+        AuthChallenge::OAuth { url: None }
+    );
+}
+
+/// A later projection frame without the challenge (an older gateway's
+/// snapshot) keeps the one the live frame gave.
+#[test]
+fn a_snapshot_without_the_challenge_keeps_the_live_one() {
+    let mut t = Transcript::default();
+    t.apply(frame(serde_json::json!({
+        "cursor": "c1", "type": "auth_required",
+        "prompt": { "turn_run_id": RUN, "auth_request_ref": "gate:auth:1",
+                    "headline": "Connect", "body": "", "challenge_kind": "manual_token",
+                    "provider": "github" }
+    })));
+    t.apply(items(serde_json::json!([{ "gate": {
+        "run_id": RUN, "gate_kind": "auth", "gate_ref": "gate:auth:1", "headline": "Connect",
+    } }])));
+    assert!(matches!(
+        card(&the_gate(&t)).challenge,
+        AuthChallenge::ManualToken { .. }
+    ));
+}
+
+fn failed_call_then_remedy(trust: &str) -> TimelinePage {
+    let preview = serde_json::json!({
+        "invocation_id": INV, "capability_id": "gmail.send", "status": "failed",
+        "title": "gmail.send", "output_summary": "Gmail isn't connected",
+    });
+    let reference = serde_json::json!({
+        "version": 1, "result_ref": "result:r1", "safe_summary": "failed",
+        "model_observation": {
+            "schema_version": 1, "status": "error", "summary": "The call failed.",
+            "detail": { "kind": "generic_failure", "failure_kind": "operation_failed",
+                        "detail": "Connect Gmail in Settings, then try again." },
+            "trust": trust,
+        }
+    });
+    serde_json::from_value(serde_json::json!({
+        "thread": { "thread_id": "t1" },
+        "messages": [
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "mail Bo" },
+            { "message_id": "m2", "sequence": 2, "kind": "capability_display_preview",
+              "status": "finalized", "turn_run_id": RUN, "content": preview.to_string() },
+            { "message_id": "m3", "sequence": 3, "kind": "tool_result_reference",
+              "status": "finalized", "turn_run_id": RUN, "content": reference.to_string() },
+            { "message_id": "m4", "sequence": 4, "kind": "assistant", "status": "finalized",
+              "turn_run_id": RUN, "content": "Gmail needs connecting first." },
+        ]
+    }))
+    .expect("timeline decodes")
+}
+
+/// A failed call's host-authored remedy shows as a fix-it line right after
+/// the call, pointing at the extension the call went to.
+#[test]
+fn a_host_authored_remedy_becomes_a_fix_it_line_after_its_call() {
+    let mut t = Transcript::default();
+    t.apply(items(serde_json::json!([{ "capability_activity": {
+        "invocation_id": INV, "turn_run_id": RUN, "thread_id": "t1",
+        "capability_id": "gmail.send", "status": "failed", "provider": "gmail",
+        "updated_at": "2026-12-04T10:00:00Z" } }])));
+    t.set_timeline(failed_call_then_remedy("host_authored"));
+    let rows = t.rows();
+    let tool = rows
+        .iter()
+        .position(|r| matches!(r, Row::Tool { key, .. } if key == &format!("tool:{INV}")))
+        .expect("the failed call");
+    let fix = rows
+        .iter()
+        .position(|r| matches!(r, Row::FixIt { .. }))
+        .expect("the fix-it line");
+    assert!(fix > tool, "after the call: {rows:?}");
+    assert!(matches!(
+        &rows[fix],
+        Row::FixIt { key, run_id, text, extension }
+            if key == "fix:m3" && run_id == RUN
+                && text == "Connect Gmail in Settings, then try again."
+                && extension.as_deref() == Some("gmail")
+    ));
+
+    // Reloading the timeline keeps one line, not two.
+    t.set_timeline(failed_call_then_remedy("host_authored"));
+    assert_eq!(
+        t.rows()
+            .iter()
+            .filter(|r| matches!(r, Row::FixIt { .. }))
+            .count(),
+        1
+    );
+}
+
+/// Without the live activity the extension is unknown: the line still
+/// shows, with nothing to deep-link to. Untrusted error text never does.
+#[test]
+fn a_remedy_without_a_known_extension_or_trust() {
+    let mut t = Transcript::default();
+    t.set_timeline(failed_call_then_remedy("host_authored"));
+    assert!(t.rows().iter().any(|r| matches!(r,
+        Row::FixIt { extension: None, text, .. } if text.starts_with("Connect Gmail"))));
+
+    let mut t = Transcript::default();
+    t.set_timeline(failed_call_then_remedy("untrusted_tool_output"));
+    assert!(!t.rows().iter().any(|r| matches!(r, Row::FixIt { .. })));
+}

@@ -134,6 +134,7 @@ fn settled_gates_fold_into_the_work_and_open_ones_do_not() {
         allow_always: true,
         state,
         reason: None,
+        auth: None,
     };
     let rows = vec![
         tool("a", "ironclaw.shell"),

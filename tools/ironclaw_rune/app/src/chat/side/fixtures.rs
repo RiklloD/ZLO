@@ -311,6 +311,7 @@ fn gate(key: &str, headline: &str, state: GateState) -> Row {
         allow_always: true,
         state,
         reason: None,
+        auth: None,
     }
 }
 

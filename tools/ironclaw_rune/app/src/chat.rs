@@ -19,12 +19,14 @@
 pub mod actions;
 pub mod approval_mode;
 mod approval_reason;
+mod auth_gate;
 pub mod composer;
 pub mod computer;
 mod dispatch;
 pub(crate) use dispatch::FOLLOW_UPS_HELP;
 pub(crate) mod downloads;
 mod file_links;
+mod fix_it;
 pub mod flow;
 mod glyphs;
 pub mod goals;
@@ -48,6 +50,8 @@ pub(crate) mod steer;
 mod view;
 mod visual;
 
+#[cfg(test)]
+mod auth_gate_tests;
 #[cfg(test)]
 mod burst_tests;
 pub mod fixtures;
@@ -203,6 +207,8 @@ pub struct ChatState {
     pub(crate) spans: Rc<HashMap<String, i64>>,
     /// The open "Reject with feedback…" field under an approval card.
     pub(crate) reject: Option<reject_feedback::RejectEditor>,
+    /// The paste field under a manual-token sign-in card.
+    pub(crate) auth_token: Option<auth_gate::TokenEditor>,
     /// When the live run began, for the pending row's seconds.
     pub(crate) run_started: Option<Instant>,
     /// The whole second the working line last showed, so the poll sets
@@ -350,6 +356,7 @@ impl ChatState {
             toggles: HashMap::new(),
             spans: Rc::default(),
             reject: None,
+            auth_token: None,
             run_started: None,
             clock_secs: None,
             clock_text: rune::LiveText::new(""),

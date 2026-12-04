@@ -33,9 +33,14 @@ use crate::wire::{
 };
 
 mod attached;
+mod auth;
+#[cfg(test)]
+mod auth_tests;
 mod reason;
+mod remediation;
 mod subagents;
 
+pub use auth::{AuthCard, AuthChallenge};
 pub use subagents::{plain_line, preview as subagent_preview, subagent_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +135,16 @@ pub enum Row {
         state: GateState,
         /// Why the agent asked (see `reason`).
         reason: Option<String>,
+        /// What a sign-in gate asks for: a link, a paste field or a code.
+        auth: Option<Box<AuthCard>>,
+    },
+    /// A failed call's host-authored setup remedy ("connect Gmail first"),
+    /// with the extension it is about when the call named one.
+    FixIt {
+        key: String,
+        run_id: String,
+        text: String,
+        extension: Option<String>,
     },
     RunNotice {
         key: String,
@@ -219,6 +234,7 @@ impl Row {
             | Row::WorkSummary { key, .. }
             | Row::Delegated { key, .. }
             | Row::Gate { key, .. }
+            | Row::FixIt { key, .. }
             | Row::RunNotice { key, .. }
             | Row::SteerNotice { key, .. }
             | Row::Command { key, .. }
@@ -250,6 +266,11 @@ enum Live {
         body: Option<String>,
         allow_always: bool,
         reason: Option<String>,
+        auth: Option<Box<AuthCard>>,
+    },
+    FixIt {
+        text: String,
+        extension: Option<String>,
     },
     Plan(AgentPlan),
     Question {
@@ -341,6 +362,9 @@ pub struct Transcript {
     tasks: Vec<crate::orchestration::TaskView>,
     /// Delegate call rows whose result was seen: the task each named.
     delegate_results: HashMap<String, Option<String>>,
+    /// The extension each tool row's call went to, when the activity said
+    /// (`tool:{invocation}` → extension id): where a fix-it line points.
+    tool_extensions: HashMap<String, String>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -606,6 +630,11 @@ impl Transcript {
         for m in &messages {
             if m.kind == MessageKind::CapabilityDisplayPreview {
                 self.seed_tool(m);
+            }
+        }
+        for at in 0..messages.len() {
+            if messages[at].kind == MessageKind::ToolResultReference {
+                self.seed_fix(&messages, at);
             }
         }
         self.durable = messages;
@@ -953,19 +982,33 @@ impl Transcript {
             }
             StreamEvent::Gate { prompt } => {
                 let run = prompt.turn_run_id.to_string();
+                let key = format!("gate:{}", prompt.gate_ref);
+                // The bare prompt names no kind: keep what the projection
+                // said this gate is (a sign-in stays a sign-in), and its
+                // challenge and reason.
+                let (kind, reason, auth) = match self.live.get(&key).map(|e| &e.item) {
+                    Some(Live::Gate {
+                        kind, reason, auth, ..
+                    }) => (*kind, reason.clone(), auth.clone()),
+                    _ => (ProductGateKind::Approval, None, None),
+                };
                 self.upsert(
-                    format!("gate:{}", prompt.gate_ref),
+                    key,
                     Some(run),
                     Live::Gate {
                         gate_ref: prompt.gate_ref,
-                        kind: ProductGateKind::Approval,
+                        kind,
                         headline: prompt.headline,
                         body: Some(prompt.body).filter(|b| !b.trim().is_empty()),
                         allow_always: prompt.allow_always,
-                        reason: None,
+                        reason,
+                        auth,
                     },
                 );
                 out.changed = true;
+            }
+            StreamEvent::AuthRequired { prompt } => {
+                out.changed = self.upsert_auth_prompt(prompt);
             }
             StreamEvent::FinalReply { reply } => {
                 let run = reply.turn_run_id.to_string();
@@ -997,7 +1040,7 @@ impl Transcript {
                 out.reload_timeline = true;
                 out.changed = true;
             }
-            StreamEvent::AuthRequired { .. } | StreamEvent::KeepAlive | StreamEvent::Unknown => {}
+            StreamEvent::KeepAlive | StreamEvent::Unknown => {}
         }
         out
     }
@@ -1084,10 +1127,20 @@ impl Transcript {
                 body,
                 allow_always,
                 reason,
+                auth_context,
                 ..
             } => {
+                let key = format!("gate:{gate_ref}");
+                // An older snapshot without the challenge keeps the one the
+                // live `auth_required` frame gave.
+                let auth = auth_context
+                    .map(|c| Box::new(AuthCard::from_context(&c)))
+                    .or_else(|| match self.live.get(&key).map(|e| &e.item) {
+                        Some(Live::Gate { auth, .. }) => auth.clone(),
+                        _ => None,
+                    });
                 self.upsert(
-                    format!("gate:{gate_ref}"),
+                    key,
                     Some(run_id.to_string()),
                     Live::Gate {
                         gate_ref,
@@ -1096,6 +1149,7 @@ impl Transcript {
                         body,
                         allow_always,
                         reason: reason.as_deref().and_then(reason::bounded),
+                        auth,
                     },
                 );
             }
@@ -1177,6 +1231,97 @@ impl Transcript {
             .map(|(k, _)| k.clone())
     }
 
+    /// The live `auth_required` frame: the one event carrying the sign-in
+    /// link, the paste field or the pairing code. It opens (or fills in) the
+    /// sign-in card keyed by its gate ref. A frame that does not decode is
+    /// dropped; the projection's gate still draws the card.
+    fn upsert_auth_prompt(&mut self, prompt: serde_json::Value) -> bool {
+        let Ok(view) = serde_json::from_value::<
+            ironclaw_extension_contracts::auth_prompt::AuthPromptView,
+        >(prompt) else {
+            return false;
+        };
+        let key = format!("gate:{}", view.auth_request_ref);
+        let reason = match self.live.get(&key).map(|e| &e.item) {
+            Some(Live::Gate { reason, .. }) => reason.clone(),
+            _ => None,
+        };
+        let auth = Some(Box::new(AuthCard::from_prompt(&view)));
+        self.upsert(
+            key,
+            Some(view.turn_run_id.to_string()),
+            Live::Gate {
+                gate_ref: view.auth_request_ref,
+                kind: ProductGateKind::Auth,
+                headline: view.headline,
+                body: Some(view.body).filter(|b| !b.trim().is_empty()),
+                allow_always: false,
+                reason,
+                auth,
+            },
+        );
+        true
+    }
+
+    /// A stored tool result carrying a host-authored setup remedy becomes a
+    /// fix-it line after the failed call it answers: the nearest failed
+    /// stored preview of the same run, else the run's last failed live call.
+    fn seed_fix(&mut self, messages: &[TimelineMessage], at: usize) {
+        let m = &messages[at];
+        let Some(text) = remediation::host_remediation(m) else {
+            return;
+        };
+        let run = m.turn_run_id.as_deref();
+        let failed_preview = |m: &TimelineMessage| {
+            let v: serde_json::Value = serde_json::from_str(m.content.as_deref()?).ok()?;
+            let status = v.get("status")?.as_str()?;
+            matches!(status, "failed" | "killed")
+                .then(|| Some(format!("tool:{}", v.get("invocation_id")?.as_str()?)))
+                .flatten()
+        };
+        let same_run = |o: &&TimelineMessage| {
+            o.kind == MessageKind::CapabilityDisplayPreview && o.turn_run_id.as_deref() == run
+        };
+        let tool = messages[..at] // safety: a slice of the message list, not a string
+            .iter()
+            .rev()
+            .filter(same_run)
+            .find_map(failed_preview)
+            .or_else(|| {
+                messages[at + 1..]
+                    .iter()
+                    .filter(same_run)
+                    .find_map(failed_preview)
+            })
+            .or_else(|| {
+                self.order
+                    .iter()
+                    .rev()
+                    .find(|k| {
+                        let e = &self.live[k.as_str()];
+                        e.run.as_deref() == run
+                            && matches!(
+                                e.item,
+                                Live::Tool {
+                                    status: ToolStatus::Failed,
+                                    ..
+                                }
+                            )
+                    })
+                    .cloned()
+            });
+        let extension = tool.and_then(|k| self.tool_extensions.get(&k).cloned());
+        let key = format!("fix:{}", m.message_id);
+        self.upsert(
+            key.clone(),
+            m.turn_run_id.clone(),
+            Live::FixIt { text, extension },
+        );
+        if let (Some(entry), Some(at)) = (self.live.get_mut(&key), m.created_at) {
+            entry.at = at.timestamp_millis();
+        }
+    }
+
     fn upsert_activity(&mut self, a: &CapabilityActivityView) {
         // A plan update shows as its plan once the preview lands; only a
         // failed one keeps a tool row.
@@ -1192,6 +1337,10 @@ impl Transcript {
             .map(|s| format!("{} {s}", a.capability_id))
             .unwrap_or_else(|| a.capability_id.to_string());
         let detail = a.input_summary.clone().or_else(|| a.error_detail.clone());
+        if let Some(extension) = &a.provider {
+            self.tool_extensions
+                .insert(format!("tool:{}", a.invocation_id), extension.to_string());
+        }
         self.upsert_tool(
             a.invocation_id.to_string(),
             a.turn_run_id.map(|r| r.to_string()),
@@ -1941,6 +2090,7 @@ impl Transcript {
                     body,
                     allow_always,
                     reason,
+                    auth,
                 } => Row::Gate {
                     key: key.to_string(),
                     run_id: entry.run.clone().unwrap_or_default(),
@@ -1957,6 +2107,13 @@ impl Transcript {
                     } else {
                         reason.clone().or_else(said_reason)
                     },
+                    auth: auth.clone(),
+                },
+                Live::FixIt { text, extension } => Row::FixIt {
+                    key: key.to_string(),
+                    run_id: entry.run.clone().unwrap_or_default(),
+                    text: text.clone(),
+                    extension: extension.clone(),
                 },
             };
             rows.push(row);
