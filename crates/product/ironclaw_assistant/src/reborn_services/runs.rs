@@ -397,7 +397,8 @@ where
             Arc::clone(&self.turn_coordinator),
             Arc::clone(&self.input_enqueue),
         )
-        .with_approval_interactions(Arc::clone(&self.approval_interactions));
+        .with_approval_interactions(Arc::clone(&self.approval_interactions))
+        .with_auth_interactions(Arc::clone(&self.auth_interactions));
         if let Some(dispatch) = &self.steer_dispatch {
             inbound = inbound.with_steer_dispatch(Arc::clone(dispatch));
         }
@@ -529,8 +530,11 @@ where
                     TurnStatus::BlockedApproval => {
                         "Sent to the running turn; it continues once the open approval is answered."
                     }
+                    // A steer denies the sign-in the run waits on, so a run
+                    // still parked here had no auth service, or the deny
+                    // failed: the steer is read once the sign-in is answered.
                     TurnStatus::BlockedAuth => {
-                        "Sent to the running turn; it continues once authentication completes."
+                        "Sent to the running turn; it continues once the sign-in request is completed or declined."
                     }
                     _ => "Sent to the running turn; the agent reads it at its next step.",
                 };

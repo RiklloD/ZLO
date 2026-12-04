@@ -27,6 +27,10 @@
 //! - A run parked on an approval: the message is queued as a steer, then the
 //!   pending approval is declined so the run continues with it (the text
 //!   goes once, as the person's message — never also as decline feedback).
+//! - A run parked on a sign-in (an auth gate): the same redirect — the
+//!   message is queued as a steer, then the open auth gate is denied through
+//!   the auth interaction service, so the run continues and reads the message
+//!   at its next step instead of waiting on a sign-in that may never come.
 //! - A steer the run never read is handed off at its terminal settlement and
 //!   delivered (or, after a Stop, settled not delivered) by
 //!   [`crate::NativeSteerDispatch`], the thread's one dispatch decision.
@@ -46,6 +50,9 @@ use ironclaw_turns::{
 
 use crate::approval_interaction::{
     ApprovalInteractionDecision, ApprovalInteractionService, ResolveApprovalInteractionRequest,
+};
+use crate::auth_interaction::{
+    AuthInteractionDecision, AuthInteractionService, ResolveAuthInteractionRequest,
 };
 
 /// Feedback recorded on an approval declined because the person sent a
@@ -190,6 +197,8 @@ pub(crate) struct SteeringAdmissionPorts<'a> {
     pub(crate) input_enqueue: &'a dyn HostInputEnqueuePort,
     /// Declines the approval a steer lands on.
     pub(crate) approvals: Option<&'a dyn ApprovalInteractionService>,
+    /// Denies the auth gate (sign-in) a steer lands on.
+    pub(crate) auth: Option<&'a dyn AuthInteractionService>,
     /// The thread's dispatcher: a message whose run is ending is staged
     /// with it. Without one the message is settled not delivered.
     pub(crate) dispatch: Option<&'a crate::NativeSteerDispatch>,
@@ -200,7 +209,8 @@ pub(crate) struct SteeringAdmissionPorts<'a> {
 /// reclaimed, so the enqueue made a fresh queue it will never poll — so the
 /// steer is taken back and staged for the next turn. A run that parked on an
 /// approval meanwhile has it declined with this fresh state (the snapshot
-/// taken before the enqueue would have missed it).
+/// taken before the enqueue would have missed it). The same holds for a run
+/// that parked on a sign-in: its auth gate is denied.
 async fn fence_after_enqueue<C>(
     turn_coordinator: &C,
     ports: SteeringAdmissionPorts<'_>,
@@ -237,7 +247,16 @@ where
             }
         };
     }
-    let run = decline_pending_approval(turn_coordinator, ports.approvals, request, after).await;
+    let run = redirect_parked_run(
+        turn_coordinator,
+        ParkedGateResolvers {
+            approvals: ports.approvals,
+            auth: ports.auth,
+        },
+        request,
+        after,
+    )
+    .await;
     Ok(SteeringAdmission::Deferred { run: Box::new(run) })
 }
 
@@ -268,29 +287,65 @@ async fn stage(
     Ok(SteeringAdmission::Staged { run })
 }
 
-/// A message sent while the run waits on an approval answers it: the steer
-/// is already queued, so decline the approval and the run continues with the
+/// The services that answer the gate a run is parked on, so a steer can
+/// redirect it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ParkedGateResolvers<'a> {
+    pub(crate) approvals: Option<&'a dyn ApprovalInteractionService>,
+    pub(crate) auth: Option<&'a dyn AuthInteractionService>,
+}
+
+/// A message sent while the run waits on a gate answers it: the steer is
+/// already queued, so the gate is declined and the run continues with the
 /// message at its next step (t3code: "a message sent while approvals are
-/// pending redirects the agent"). Best-effort — when the decline fails (the
-/// gate was answered meanwhile, or no approval service is wired) the steer
+/// pending redirects the agent"). An approval is declined; a sign-in (auth
+/// gate) is denied — including one whose auth flow never started, as when
+/// the vendor's OAuth app is unconfigured. Best-effort — when the decline
+/// fails (the gate was answered meanwhile, or no service is wired) the steer
 /// stays queued and is read once the run moves on. Returns the run's state
 /// after the decline, so the caller reports the running run.
-pub(crate) async fn decline_pending_approval<C>(
+pub(crate) async fn redirect_parked_run<C>(
     turn_coordinator: &C,
-    approvals: Option<&dyn ApprovalInteractionService>,
+    resolvers: ParkedGateResolvers<'_>,
     request: &SteeringAdmissionRequest,
     run: TurnRunState,
 ) -> TurnRunState
 where
     C: TurnCoordinator + ?Sized,
 {
-    let (Some(approvals), TurnStatus::BlockedApproval, Some(gate_ref), Some(actor)) = (
-        approvals,
-        run.status,
-        run.gate_ref.clone(),
-        run.actor.clone(),
-    ) else {
+    let declined = match run.status {
+        TurnStatus::BlockedApproval => decline_approval(resolvers.approvals, request, &run).await,
+        TurnStatus::BlockedAuth => deny_auth(resolvers.auth, request, &run).await,
+        _ => false,
+    };
+    if !declined {
         return run;
+    }
+    match turn_coordinator
+        .get_run_state(GetRunStateRequest {
+            scope: request.turn_scope.clone(),
+            run_id: request.active_run_id,
+        })
+        .await
+    {
+        Ok(after) => after,
+        Err(error) => {
+            tracing::debug!(%error, "run state read after a steer redirect failed");
+            run
+        }
+    }
+}
+
+/// Decline the approval the run is parked on. `true` when it was declined.
+async fn decline_approval(
+    approvals: Option<&dyn ApprovalInteractionService>,
+    request: &SteeringAdmissionRequest,
+    run: &TurnRunState,
+) -> bool {
+    let (Some(approvals), Some(gate_ref), Some(actor)) =
+        (approvals, run.gate_ref.clone(), run.actor.clone())
+    else {
+        return false;
     };
     let feedback = match ironclaw_host_api::turn::DenialFeedback::new(STEER_DECLINE_FEEDBACK) {
         Ok(feedback) => Some(feedback),
@@ -304,10 +359,10 @@ where
         Ok(key) => key,
         Err(error) => {
             tracing::debug!(%error, "steer decline idempotency key rejected");
-            return run;
+            return false;
         }
     };
-    if let Err(error) = approvals
+    match approvals
         .resolve(ResolveApprovalInteractionRequest {
             scope: request.turn_scope.clone(),
             actor,
@@ -318,24 +373,57 @@ where
         })
         .await
     {
-        tracing::debug!(
-            active_run_id = %request.active_run_id,
-            ?error,
-            "declining the pending approval for a steer failed; the steer stays queued"
-        );
-        return run;
+        Ok(_) => true,
+        Err(error) => {
+            tracing::debug!(
+                active_run_id = %request.active_run_id,
+                ?error,
+                "declining the pending approval for a steer failed; the steer stays queued"
+            );
+            false
+        }
     }
-    match turn_coordinator
-        .get_run_state(GetRunStateRequest {
+}
+
+/// Deny the auth gate (sign-in) the run is parked on. `true` when it was
+/// denied. The auth service cancels a live auth flow first, and resumes a
+/// gate that never got one (an unconfigured vendor) directly as denied.
+async fn deny_auth(
+    auth: Option<&dyn AuthInteractionService>,
+    request: &SteeringAdmissionRequest,
+    run: &TurnRunState,
+) -> bool {
+    let (Some(auth), Some(gate_ref), Some(actor)) = (auth, run.gate_ref.clone(), run.actor.clone())
+    else {
+        return false;
+    };
+    let idempotency_key =
+        match IdempotencyKey::new(format!("steer-deny-auth:{}", request.message_id)) {
+            Ok(key) => key,
+            Err(error) => {
+                tracing::debug!(%error, "steer auth-deny idempotency key rejected");
+                return false;
+            }
+        };
+    match auth
+        .resolve(ResolveAuthInteractionRequest {
             scope: request.turn_scope.clone(),
-            run_id: request.active_run_id,
+            actor,
+            run_id_hint: Some(request.active_run_id),
+            gate_ref,
+            decision: AuthInteractionDecision::Deny,
+            idempotency_key,
         })
         .await
     {
-        Ok(after) => after,
+        Ok(_) => true,
         Err(error) => {
-            tracing::debug!(%error, "run state read after a steer decline failed");
-            run
+            tracing::debug!(
+                active_run_id = %request.active_run_id,
+                ?error,
+                "denying the pending sign-in for a steer failed; the steer stays queued"
+            );
+            false
         }
     }
 }
@@ -364,8 +452,8 @@ where
         }
     };
     match try_enqueue(ports.input_enqueue, &request, &run).await {
-        // The same fence and approval redirect as a fresh admission, so a
-        // crash after the enqueue — or after a durable denial but before the
+        // The same fence and gate redirect as a fresh admission, so a crash
+        // after the enqueue — or after a durable denial but before the
         // resume — completes the redirect on replay (the decline is keyed by
         // the message, so a repeat resumes idempotently).
         Ok(()) => fence_after_enqueue(turn_coordinator, ports, thread_service, &request, run).await,
@@ -721,6 +809,7 @@ mod tests {
             SteeringAdmissionPorts {
                 input_enqueue: &enqueue,
                 approvals: None,
+                auth: None,
                 dispatch: None,
             },
             &thread_service,

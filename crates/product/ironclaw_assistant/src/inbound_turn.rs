@@ -42,6 +42,7 @@ use ironclaw_turns::{
 use uuid::Uuid;
 
 use crate::approval_interaction::ApprovalInteractionService;
+use crate::auth_interaction::{AuthInteractionService, RejectingAuthInteractionService};
 use crate::binding_ref::{
     DEFAULT_BINDING_REF_RAW_MAX_BYTES, bounded_idempotency_key, bounded_reply_target_binding_ref,
     bounded_source_binding_ref,
@@ -297,16 +298,20 @@ pub struct DefaultInboundTurnService<B, T, C> {
     input_enqueue: Arc<dyn HostInputEnqueuePort>,
     session_skill_activation: Option<SessionSkillActivationPorts>,
     approval_interactions: Option<Arc<dyn ApprovalInteractionService>>,
+    /// Denies the sign-in a steer lands on. Defaults to a rejecting service:
+    /// the deny then fails and the steer waits until the sign-in is answered.
+    auth_interactions: Arc<dyn AuthInteractionService>,
     // arch-exempt: optional_arc, tests compose the inbound core without the native steer dispatcher; production wires it on both lanes, plan docs/internal/design/2026-08-10-unified-channel-model.md
     steer_dispatch: Option<Arc<crate::NativeSteerDispatch>>,
 }
 
 /// The ports a busy submit steers through: the run's input queue, and the
-/// approval service a steer declines a pending approval with.
+/// approval and auth services a steer answers the run's open gate with.
 #[derive(Clone, Copy)]
 struct SteeringPorts<'a> {
     input_enqueue: &'a dyn HostInputEnqueuePort,
     approvals: Option<&'a dyn ApprovalInteractionService>,
+    auth: Option<&'a dyn AuthInteractionService>,
     dispatch: Option<&'a crate::NativeSteerDispatch>,
 }
 
@@ -315,6 +320,7 @@ impl<'a> SteeringPorts<'a> {
         crate::steering::SteeringAdmissionPorts {
             input_enqueue: self.input_enqueue,
             approvals: self.approvals,
+            auth: self.auth,
             dispatch: self.dispatch,
         }
     }
@@ -356,6 +362,7 @@ where
             input_enqueue,
             session_skill_activation: None,
             approval_interactions: None,
+            auth_interactions: Arc::new(RejectingAuthInteractionService),
             steer_dispatch: None,
         }
     }
@@ -380,10 +387,22 @@ where
         self
     }
 
+    /// Wire the auth service a message sent while the run waits on a
+    /// sign-in denies that auth gate with (the message then steers the run).
+    /// Without it the steer waits until the sign-in is completed or declined.
+    pub fn with_auth_interactions(
+        mut self,
+        auth_interactions: Arc<dyn AuthInteractionService>,
+    ) -> Self {
+        self.auth_interactions = auth_interactions;
+        self
+    }
+
     fn steering_ports(&self) -> SteeringPorts<'_> {
         SteeringPorts {
             input_enqueue: self.input_enqueue.as_ref(),
             approvals: self.approval_interactions.as_deref(),
+            auth: Some(self.auth_interactions.as_ref()),
             dispatch: self.steer_dispatch.as_deref(),
         }
     }

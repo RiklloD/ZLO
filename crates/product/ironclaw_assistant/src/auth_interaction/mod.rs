@@ -5,10 +5,12 @@
 //! resume/cancel decisions through typed auth-flow and turn-coordinator ports.
 
 mod gate_ref;
+mod parked_gate;
 mod service;
 mod types;
 
 pub use gate_ref::is_auth_gate_ref;
+pub use parked_gate::ParkedGateAuthChallenges;
 pub(crate) use service::RejectingAuthInteractionService;
 pub use service::{
     AuthInteractionReadModel, AuthInteractionService, DefaultAuthInteractionService,

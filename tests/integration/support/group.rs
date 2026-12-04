@@ -1630,6 +1630,7 @@ impl RebornIntegrationGroupBuilder {
             Arc::clone(&steer_handoff_store),
             None,
             None,
+            None,
         );
         host_input_queue
             .bind_steer_handoff_dispatch(steer_dispatch.as_queue_dispatch())

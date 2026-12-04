@@ -214,6 +214,7 @@ impl Fixture {
             Arc::clone(&store) as Arc<dyn SteerHandoffStore>,
             None,
             None,
+            None,
         );
         let thread_scope = ThreadScope {
             tenant_id: TenantId::new("tenant-dispatch").unwrap(),
@@ -543,6 +544,7 @@ async fn a_late_admission_into_a_finished_run_is_staged_not_stranded() {
         SteeringAdmissionPorts {
             input_enqueue: f.queue.as_ref(),
             approvals: None,
+            auth: None,
             dispatch: Some(f.dispatch.as_ref()),
         },
         f.threads.as_ref(),
@@ -669,6 +671,7 @@ async fn an_approval_that_opens_during_the_enqueue_is_still_declined() {
         SteeringAdmissionPorts {
             input_enqueue: f.queue.as_ref(),
             approvals: Some(&approvals),
+            auth: None,
             dispatch: Some(f.dispatch.as_ref()),
         },
         f.threads.as_ref(),
@@ -738,6 +741,7 @@ async fn channel_steers_keep_their_reply_target_and_hear_about_a_stop() {
         Arc::clone(&f.queue) as Arc<dyn HostInputEnqueuePort>,
         Arc::clone(&f.store) as Arc<dyn SteerHandoffStore>,
         Some(Arc::clone(&targets) as Arc<dyn SuccessorReplyTargets>),
+        None,
         None,
     );
 
