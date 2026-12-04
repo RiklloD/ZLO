@@ -130,6 +130,17 @@ fn bridged_runtime(
     configured_runtime(dir, binary, sink, bridge, None)
 }
 
+/// A runtime that asks its binary whether it knows the thinking flag, as
+/// production does.
+fn configured_runtime_probing(
+    dir: &Path,
+    binary: PathBuf,
+    sink: &Arc<Recorder>,
+) -> ClaudeCliRuntime {
+    let sink: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
+    ClaudeCliRuntime::new(claude_config(dir, binary, None), sink, None).unwrap()
+}
+
 fn configured_runtime(
     dir: &Path,
     binary: PathBuf,
@@ -138,7 +149,9 @@ fn configured_runtime(
     autocompact: Option<u64>,
 ) -> ClaudeCliRuntime {
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
-    ClaudeCliRuntime::new(claude_config(dir, binary, autocompact), sink, bridge).unwrap()
+    ClaudeCliRuntime::new(claude_config(dir, binary, autocompact), sink, bridge)
+        .unwrap()
+        .with_thinking_summaries(false)
 }
 
 fn claude_config(dir: &Path, binary: PathBuf, autocompact: Option<u64>) -> ClaudeCliConfig {
@@ -206,6 +219,60 @@ async fn wait_for(cond: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("condition not reached");
+}
+
+/// A CLI that accepts `--thinking-display=summarized` is asked for thinking
+/// summaries on every turn (it writes no thinking text otherwise); one that
+/// rejects the flag is never handed it, and its turns still run. The probe
+/// asks each binary once.
+#[tokio::test]
+async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
+    for knows in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Recorder::default());
+        let log = dir.path().join("args.log");
+        let probes = dir.path().join("probes.log");
+        let answer = if knows {
+            "exit 0"
+        } else {
+            "echo bad >&2; exit 1"
+        };
+        let body = ANSWER
+            .replacen(
+                "#!/bin/sh\n",
+                &format!(
+                    "#!/bin/sh\nif [ \"$2\" = \"--version\" ]; then echo \"$1\" >> {probes}; {answer}; fi\n",
+                    probes = probes.display()
+                ),
+                1,
+            )
+            .replace("\"$ARGS_LOG\"", &log.display().to_string())
+            .replace("mkdir -p \"$TRANSCRIPT_DIR\" && ", "")
+            .replace(
+                "echo '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}' > \"$TRANSCRIPT_DIR/$SESSION.jsonl\"\n",
+                "",
+            );
+        let rt = configured_runtime_probing(dir.path(), script(dir.path(), "claude", &body), &sink);
+        let thread = thread(&rt).await;
+        for n in 1..=2 {
+            rt.start_turn(&thread, input()).await.unwrap();
+            wait_for(|| sink.finished.lock().unwrap().len() == n).await;
+        }
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(args.lines().count(), 2, "two turns: {args}");
+        for line in args.lines() {
+            assert_eq!(
+                line.contains("--thinking-display=summarized"),
+                knows,
+                "knows: {knows}: {line}"
+            );
+        }
+        let asked = std::fs::read_to_string(&probes).unwrap();
+        assert_eq!(
+            asked.lines().collect::<Vec<_>>(),
+            ["--thinking-display=summarized"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -2100,7 +2167,9 @@ async fn skill_listing_follows_the_shared_store() {
         legacy_state_file: Some(legacy.clone()),
     };
     let weak: Weak<dyn TurnEventSink> = Arc::downgrade(&sink) as Weak<dyn TurnEventSink>;
-    let rt = ClaudeCliRuntime::new(config, weak, None).unwrap();
+    let rt = ClaudeCliRuntime::new(config, weak, None)
+        .unwrap()
+        .with_thinking_summaries(false);
     let thread = thread(&rt).await;
     let turn = || {
         let mut turn = input();
@@ -2224,7 +2293,12 @@ fn skills_runtime(
         legacy_state_file: legacy,
     };
     let weak: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
-    (ClaudeCliRuntime::new(config, weak, None).unwrap(), args_log)
+    (
+        ClaudeCliRuntime::new(config, weak, None)
+            .unwrap()
+            .with_thinking_summaries(false),
+        args_log,
+    )
 }
 
 /// A skill the message asks for (`$name`) launches on, even pinned off; the

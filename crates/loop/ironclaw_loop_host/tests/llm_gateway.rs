@@ -668,6 +668,39 @@ async fn gateway_stream_model_with_progress_uses_provider_streaming_and_sanitize
     );
 }
 
+/// Text the coalescing window held back reaches the host sink once the
+/// window ends, while the provider is still quiet: a pause mid-stream no
+/// longer holds the newest words until the next delta or the call's end.
+#[tokio::test]
+async fn gateway_stream_model_with_progress_sends_held_text_during_a_provider_pause() {
+    let host = Arc::new(RecordingHostStreamSink::default());
+    let provider = Arc::new(
+        StreamingRecordingLlmProvider::new(
+            vec!["Hello".to_string(), " world".to_string()],
+            "Hello world",
+        )
+        .with_pause(std::time::Duration::from_millis(300), host.clone()),
+    );
+    let gateway = LlmProviderModelGateway::with_provider_identity(
+        STATIC_PROVIDER_ID,
+        provider.clone(),
+        LlmModelProfilePolicy::new()
+            .allow_model_profile(interactive_model(), Some("host-selected-model".to_string())),
+    );
+
+    gateway
+        .stream_model_with_progress(model_request(interactive_model()), host.clone())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        provider.seen_during_pause.lock().unwrap().last(),
+        Some(&"Hello world".to_string()),
+        "the held text went out during the pause"
+    );
+    assert_eq!(host.updates().last(), Some(&"Hello world".to_string()));
+}
+
 #[tokio::test]
 async fn gateway_stream_model_with_progress_coalesces_many_provider_deltas() {
     // Integration-tier regression coverage for the ProviderStreamSink
@@ -5516,9 +5549,30 @@ struct StreamingRecordingLlmProvider {
     /// sink and then return `Err` with this reason instead of `Ok`,
     /// mirroring a provider connection drop mid-stream.
     fail_after_deltas: Option<String>,
+    /// When set, both streaming call sites pause this long after their
+    /// deltas (a provider gone quiet mid-stream) and note what the host sink
+    /// had received by the end of the pause in `seen_during_pause`.
+    pause_after_deltas: Option<(std::time::Duration, Arc<RecordingHostStreamSink>)>,
+    seen_during_pause: Mutex<Vec<String>>,
 }
 
 impl StreamingRecordingLlmProvider {
+    fn with_pause(
+        mut self,
+        pause: std::time::Duration,
+        host: Arc<RecordingHostStreamSink>,
+    ) -> Self {
+        self.pause_after_deltas = Some((pause, host));
+        self
+    }
+
+    async fn pause(&self) {
+        if let Some((pause, host)) = &self.pause_after_deltas {
+            tokio::time::sleep(*pause).await;
+            *self.seen_during_pause.lock().unwrap() = host.updates();
+        }
+    }
+
     fn new(streaming_deltas: Vec<String>, response_content: &str) -> Self {
         Self {
             model_name: "streaming-recording-model".to_string(),
@@ -5528,6 +5582,8 @@ impl StreamingRecordingLlmProvider {
             streaming_deltas,
             response_content: response_content.to_string(),
             fail_after_deltas: None,
+            pause_after_deltas: None,
+            seen_during_pause: Mutex::new(Vec::new()),
         }
     }
 
@@ -5547,6 +5603,8 @@ impl StreamingRecordingLlmProvider {
             streaming_deltas,
             response_content: String::new(),
             fail_after_deltas: Some(error_reason.to_string()),
+            pause_after_deltas: None,
+            seen_during_pause: Mutex::new(Vec::new()),
         }
     }
 }
@@ -5578,6 +5636,7 @@ impl LlmProvider for StreamingRecordingLlmProvider {
         for delta in &self.streaming_deltas {
             sink.text_delta(delta.clone()).await;
         }
+        self.pause().await;
         if let Some(reason) = &self.fail_after_deltas {
             return Err(LlmError::RequestFailed {
                 provider: self.model_name.clone(),
@@ -5615,6 +5674,7 @@ impl LlmProvider for StreamingRecordingLlmProvider {
         for delta in &self.streaming_deltas {
             sink.text_delta(delta.clone()).await;
         }
+        self.pause().await;
         if let Some(reason) = &self.fail_after_deltas {
             return Err(LlmError::RequestFailed {
                 provider: self.model_name.clone(),

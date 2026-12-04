@@ -31,6 +31,7 @@ mod skills;
 mod steer;
 mod stream;
 mod tasks;
+mod thinking;
 mod transcript;
 
 use std::collections::HashMap;
@@ -59,20 +60,6 @@ pub use skills::SkillListing;
 /// The CLI release the wire handling was checked against (`claude --version`).
 /// `claude-codes` in Cargo.toml is pinned to the same number.
 pub const EXPECTED_CLI_VERSION: &str = "2.1.328";
-
-/// The task list the CLI's task tools write (2.1.328: this variable first,
-/// then a team's list, then the session id).
-const TASK_LIST_ENV: &str = "CLAUDE_CODE_TASK_LIST_ID";
-/// Inherited variables that would route a session into another task list
-/// or the CLI's own agent teams (ZLO never uses those: subagents are
-/// orchestrator threads). Removed from every child.
-const TASK_ROUTING_ENV: [&str; 5] = [
-    "CLAUDE_INTERNAL_SESSION_TASK_LIST_ID",
-    "CLAUDE_INTERNAL_ASSISTANT_TEAM_NAME",
-    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
-    "CLAUDE_CODE_TEAMMATE_COMMAND",
-    "CLAUDE_CODE_TEAM_TEARDOWN_PARK_TIMEOUT_MS",
-];
 
 /// `--autocompact` bounds the CLI accepts (tokens).
 const AUTOCOMPACT_RANGE: std::ops::RangeInclusive<u64> = 100_000..=1_000_000;
@@ -173,6 +160,9 @@ pub struct ClaudeCliRuntime {
     tool_busy_bound: Duration,
     /// How long the CLI may outlive its closed input after the result.
     exit_grace: Duration,
+    /// Whether the binary accepts the thinking-summary flag, asked once
+    /// (`thinking.rs`).
+    thinking_summaries: tokio::sync::OnceCell<bool>,
     /// How long a thread sits idle before its `/compact` (see `compact.rs`).
     idle_delay: Duration,
     /// How long one frame may take to go onto the CLI's stdin.
@@ -231,6 +221,7 @@ impl ClaudeCliRuntime {
             write_timeout: input::DEFAULT_WRITE_TIMEOUT,
             exit_grace: EXIT_GRACE,
             idle_delay: compact::IDLE_DELAY,
+            thinking_summaries: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -415,6 +406,7 @@ impl ClaudeCliRuntime {
         model: Option<&str>,
         mcp: Option<&Path>,
         plan: &TurnPlan<'_>,
+        thinking_summaries: bool,
     ) -> Command {
         let mut cmd = Command::new(&self.config.binary);
         // Identify our headless runs instead of inheriting the SDK/host
@@ -426,10 +418,10 @@ impl ClaudeCliRuntime {
         // They run without a gate because they touch only this session's
         // store, so the store is pinned here: the CLI's resolver prefers an
         // inherited list id or team over the session id.
-        for var in TASK_ROUTING_ENV {
+        for var in tasks::TASK_ROUTING_ENV {
             cmd.env_remove(var);
         }
-        cmd.env(TASK_LIST_ENV, session_id);
+        cmd.env(tasks::TASK_LIST_ENV, session_id);
         cmd.args([
             "-p",
             "--output-format",
@@ -439,6 +431,9 @@ impl ClaudeCliRuntime {
             "--verbose",
             "--include-partial-messages",
         ]);
+        if thinking_summaries {
+            cmd.arg(thinking::SUMMARIES);
+        }
         // Without the approval hook there is nobody to ask: no tools at all.
         if self.bridge.is_none() {
             cmd.args(["--tools", ""]);
@@ -631,12 +626,14 @@ impl ClaudeCliRuntime {
                 }
             }
         };
+        let thinking_summaries = self.thinking_summaries().await;
         let spawned = self
             .command(
                 &session_id,
                 thread.model.as_deref(),
                 mcp.as_ref().map(|m| m.config_file.as_path()),
                 &plan,
+                thinking_summaries,
             )
             .spawn();
         let mut child = match spawned {

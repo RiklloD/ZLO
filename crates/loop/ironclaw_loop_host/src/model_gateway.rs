@@ -17,7 +17,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Instant,
 };
@@ -64,10 +64,12 @@ use tracing::debug;
 
 mod observation_masking;
 mod prompt_cache_activity;
+mod provider_stream_sink;
 mod redaction;
 mod streamed_tool_calls;
 pub(crate) mod warm_prefix;
 
+use provider_stream_sink::ProviderStreamSink;
 use streamed_tool_calls::{StreamedCallsOnlySink, StreamedToolCallBridge};
 
 pub use warm_prefix::WarmPrefixCache;
@@ -1739,260 +1741,6 @@ fn validate_replay_identity_text(
     Ok(())
 }
 
-// Coalescing thresholds for `ProviderStreamSink::text_delta`. Text deltas are
-// advisory UI progress only (ironclaw_llm::CONTRACT.md streaming section) — the
-// returned provider response, not the delta stream, is authoritative for the
-// final text. Sanitizing and forwarding the full accumulated text on every
-// single raw provider chunk is O(N*k) bytes cloned/scanned for a response of
-// N bytes arriving in k deltas; batching bounds that to O(N*k/coalesce).
-//
-// 64 raw deltas: caps CPU work per UI update to a small, constant multiple of
-// one provider chunk even for very high-frequency providers.
-const STREAM_COALESCE_MAX_DELTAS: u32 = 64;
-// 2 KiB of new text: caps the amount of re-sanitized/re-sent text per UI
-// update independent of chunk count (some providers send few, large chunks).
-const STREAM_COALESCE_MAX_BYTES: usize = 2048;
-// 33 ms (about two display frames): while deltas keep arriving, caps
-// perceived staleness of streamed text in the UI even for many small chunks
-// below the size/count thresholds, so a reply grows in frame-sized steps
-// rather than tenth-of-a-second blocks. At a typical 50–100 tokens/s that is
-// two or three tokens per update; the count/byte caps above still bound the
-// work for providers that send faster. This bound is evaluated only on delta
-// arrival — there is no background timer — so it does not fire during a
-// mid-stream provider pause; a pause between deltas can leave the text that
-// arrived within the last interval unemitted until the provider sends its
-// next delta (which re-checks the elapsed time) or the streaming call
-// returns and `flush()` runs.
-const STREAM_COALESCE_MAX_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-// Reasoning goes out as appended fragments, each one a milestone (live
-// progress only — reasoning deltas never become durable events). A line
-// break, 256 bytes or 33 ms releases what is buffered, cut at the last
-// whitespace so the per-token redactor never sees half a token; a thought
-// streams in word-sized steps instead of quarter-second paragraphs.
-const REASONING_COALESCE_MAX_BYTES: usize = 256;
-const REASONING_COALESCE_MAX_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-
-struct ProviderStreamSinkState {
-    accumulated_text: String,
-    pending_deltas: u32,
-    pending_bytes: usize,
-    last_emit: Instant,
-    pending_reasoning: String,
-    last_reasoning_emit: Instant,
-}
-
-impl ProviderStreamSinkState {
-    /// The buffered reasoning ready to go out, or `None` while it should
-    /// keep collecting. `force` releases everything (end of the call).
-    fn take_reasoning(&mut self, force: bool) -> Option<String> {
-        if self.pending_reasoning.is_empty() {
-            return None;
-        }
-        let due = force
-            || self.pending_reasoning.contains('\n')
-            || self.pending_reasoning.len() >= REASONING_COALESCE_MAX_BYTES
-            || self.last_reasoning_emit.elapsed() >= REASONING_COALESCE_MAX_INTERVAL;
-        if !due {
-            return None;
-        }
-        let cut = if force {
-            self.pending_reasoning.len()
-        } else {
-            // Keep a trailing partial token for the next fragment.
-            self.pending_reasoning
-                .char_indices()
-                .rev()
-                .find(|(_, ch)| ch.is_whitespace())
-                .map(|(index, ch)| index + ch.len_utf8())?
-        };
-        self.last_reasoning_emit = Instant::now();
-        let rest = self.pending_reasoning.split_off(cut);
-        Some(std::mem::replace(&mut self.pending_reasoning, rest))
-    }
-}
-
-struct ProviderStreamSink {
-    inner: Arc<dyn HostManagedModelStreamSink>,
-    state: Mutex<ProviderStreamSinkState>,
-    replace_on_next_delta: AtomicBool,
-    streamed_tool_calls: Option<StreamedToolCallBridge>,
-}
-
-impl ProviderStreamSink {
-    fn new(inner: Arc<dyn HostManagedModelStreamSink>) -> Self {
-        Self {
-            inner,
-            state: Mutex::new(ProviderStreamSinkState {
-                accumulated_text: String::new(),
-                pending_deltas: 0,
-                pending_bytes: 0,
-                last_emit: Instant::now(),
-                pending_reasoning: String::new(),
-                last_reasoning_emit: Instant::now(),
-            }),
-            replace_on_next_delta: AtomicBool::new(false),
-            streamed_tool_calls: None,
-        }
-    }
-
-    fn with_streamed_tool_calls(mut self, bridge: Option<StreamedToolCallBridge>) -> Self {
-        self.streamed_tool_calls = bridge;
-        self
-    }
-
-    /// Force-emit whatever text is buffered past the last coalesced update,
-    /// regardless of the size/count/time thresholds. Callers must invoke this
-    /// once after the provider's streaming call returns (success or error) so
-    /// the sink's final state always matches the full accumulated, sanitized
-    /// text — exactly what every delta used to send immediately before
-    /// coalescing. A no-op when nothing is pending (the last threshold-driven
-    /// emit already covered it).
-    async fn flush(&self) {
-        if !self.inner.accepts_safe_text_updates() {
-            return;
-        }
-        let (reasoning, accumulated_text) = {
-            let mut guard = match self.state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            let reasoning = guard.take_reasoning(true);
-            let text = (guard.pending_deltas > 0).then(|| {
-                guard.pending_deltas = 0;
-                guard.pending_bytes = 0;
-                guard.last_emit = Instant::now();
-                guard.accumulated_text.clone()
-            });
-            (reasoning, text)
-        };
-        if let Some(reasoning) = reasoning {
-            self.emit_reasoning(reasoning).await;
-        }
-        if let Some(accumulated_text) = accumulated_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
-            self.inner.safe_text_update(safe_text).await;
-        }
-    }
-
-    async fn emit_reasoning(&self, reasoning: String) {
-        let safe_delta = sanitize_model_visible_text(reasoning);
-        if !safe_delta.is_empty() {
-            self.inner.safe_reasoning_delta(safe_delta).await;
-        }
-    }
-}
-
-#[async_trait]
-impl CompletionStreamSink for ProviderStreamSink {
-    async fn tool_call_ready(&self, call: ToolCall) {
-        if let Some(bridge) = self.streamed_tool_calls.as_ref() {
-            bridge.tool_call_ready(call).await;
-        }
-    }
-
-    async fn reasoning_delta(&self, delta: String) {
-        if delta.is_empty() || !self.inner.accepts_safe_text_updates() {
-            return;
-        }
-        let ready = {
-            let mut guard = match self.state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.pending_reasoning.push_str(&delta);
-            guard.take_reasoning(false)
-        };
-        if let Some(reasoning) = ready {
-            self.emit_reasoning(reasoning).await;
-        }
-    }
-
-    async fn text_delta(&self, delta: String) {
-        if delta.is_empty() || !self.inner.accepts_safe_text_updates() {
-            return;
-        }
-        // One critical section: drain buffered reasoning and fold the delta
-        // into the accumulated text, then emit outside the lock.
-        let (pending_reasoning, pending_text) = {
-            let mut guard = match self.state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            // The answer started: whatever thinking is still buffered goes first.
-            let pending_reasoning = guard.take_reasoning(true);
-            let is_first_delta_after_replacement =
-                self.replace_on_next_delta.swap(false, Ordering::SeqCst);
-            if is_first_delta_after_replacement {
-                guard.accumulated_text.clear();
-                guard.pending_deltas = 0;
-                guard.pending_bytes = 0;
-            }
-            guard.accumulated_text.push_str(&delta);
-            guard.pending_deltas = guard.pending_deltas.saturating_add(1);
-            guard.pending_bytes = guard.pending_bytes.saturating_add(delta.len());
-            // The first delta of a retry/failover replacement must emit
-            // immediately, bypassing the coalescing window: the UI is still
-            // showing the previous (failed) attempt's stale text, and
-            // buffering the swap for up to 64 deltas / 2 KiB / 33 ms would
-            // leave that stale text visible for the whole window.
-            let should_emit = is_first_delta_after_replacement
-                || guard.pending_deltas >= STREAM_COALESCE_MAX_DELTAS
-                || guard.pending_bytes >= STREAM_COALESCE_MAX_BYTES
-                || guard.last_emit.elapsed() >= STREAM_COALESCE_MAX_INTERVAL;
-            let pending_text = if should_emit {
-                guard.pending_deltas = 0;
-                guard.pending_bytes = 0;
-                guard.last_emit = Instant::now();
-                Some(guard.accumulated_text.clone())
-            } else {
-                None
-            };
-            (pending_reasoning, pending_text)
-        };
-        if let Some(reasoning) = pending_reasoning {
-            self.emit_reasoning(reasoning).await;
-        }
-        if let Some(accumulated_text) = pending_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
-            self.inner.safe_text_update(safe_text).await;
-        }
-    }
-
-    fn text_is_visible(&self) -> bool {
-        self.inner.accepts_safe_text_updates()
-    }
-
-    fn supports_text_replacement(&self) -> bool {
-        true
-    }
-
-    async fn replace_on_next_text_delta(&self) {
-        if self.inner.accepts_safe_text_updates() {
-            self.replace_on_next_delta.store(true, Ordering::SeqCst);
-        }
-    }
-
-    async fn finish_text_replacement(&self) {
-        if !self.inner.accepts_safe_text_updates() {
-            return;
-        }
-        if !self.replace_on_next_delta.swap(false, Ordering::SeqCst) {
-            return;
-        }
-        {
-            let mut guard = match self.state.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            guard.accumulated_text.clear();
-            guard.pending_deltas = 0;
-            guard.pending_bytes = 0;
-            guard.last_emit = Instant::now();
-        }
-        self.inner.safe_text_update(String::new()).await;
-    }
-}
-
 #[tracing::instrument(
     level = "debug",
     skip(provider, completion, capabilities, stream_sink, request_context, cache_scope),
@@ -2151,11 +1899,11 @@ where
             };
             let completion_result =
                 if let Some(provider_stream_sink) = provider_stream_sink.as_ref() {
-                    provider
-                        .complete_with_tools_streaming(
+                    provider_stream_sink
+                        .drive(provider.complete_with_tools_streaming(
                             tool_request.clone(),
                             Arc::clone(provider_stream_sink) as Arc<dyn CompletionStreamSink>,
-                        )
+                        ))
                         .await
                 } else {
                     provider.complete_with_tools(tool_request.clone()).await
@@ -2353,11 +2101,11 @@ where
         .as_ref()
         .map(|sink| Arc::new(ProviderStreamSink::new(Arc::clone(sink))));
     let completion_result = if let Some(provider_stream_sink) = provider_stream_sink.as_ref() {
-        provider
-            .complete_streaming(
+        provider_stream_sink
+            .drive(provider.complete_streaming(
                 completion,
                 Arc::clone(provider_stream_sink) as Arc<dyn CompletionStreamSink>,
-            )
+            ))
             .await
     } else {
         provider.complete(completion).await
@@ -4012,6 +3760,53 @@ mod tests {
             "the answer is released within ~2 frames, not 100 ms"
         );
         assert_eq!(updates.last().map(String::as_str), Some("Here is it"));
+    }
+
+    /// Held reasoning goes out while the provider is quiet, but only up to
+    /// its last whole word: the partial token waits, so the per-token
+    /// redactor never sees half of one. Text waiting for a retry's
+    /// replacement is not sent again during the pause.
+    #[tokio::test]
+    async fn provider_stream_sink_drive_flushes_held_words_during_a_pause() {
+        let inner = Arc::new(RecordingSafeTextSink::default());
+        let sink = ProviderStreamSink::new(inner.clone());
+        let reasoning = || {
+            inner
+                .reasoning
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        };
+        let updates = || {
+            inner
+                .updates
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        };
+        let pause = std::time::Duration::from_millis(300);
+        let seen = sink
+            .drive(async {
+                sink.reasoning_delta("Checking the con".to_string()).await;
+                tokio::time::sleep(pause).await;
+                let thought = reasoning().concat();
+                sink.text_delta("par".to_string()).await;
+                // Held inside the window, then a retry asks to replace it.
+                sink.text_delta("tial".to_string()).await;
+                sink.replace_on_next_text_delta().await;
+                tokio::time::sleep(pause).await;
+                (thought, updates())
+            })
+            .await;
+        assert_eq!(
+            seen.0, "Checking the ",
+            "whole words only, during the pause"
+        );
+        assert!(
+            !seen.1.iter().any(|u| u == "partial"),
+            "text awaiting its replacement is not sent: {:?}",
+            seen.1
+        );
     }
 
     struct DiscardingSafeTextSink;

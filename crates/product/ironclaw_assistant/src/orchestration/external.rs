@@ -470,20 +470,30 @@ pub(super) fn live_stream(
     bridge: Arc<CliBridge>,
     thread: ThreadId,
 ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-    // Subscribe before the snapshot so nothing falls between the two.
+    // Subscribe before the snapshot so nothing falls between the two. What
+    // was queued before the snapshot may be older than it: the watermark
+    // keeps such a body from replacing the snapshot's newer one.
     let mut events = bridge.subscribe();
-    let initial = snapshot_events(&bridge, &thread);
+    let mut shown = LiveWatermark::default();
+    let initial = snapshot_events_marked(&bridge, &thread, &mut shown);
     let (tx, rx) = mpsc::channel(LIVE_SUBSCRIPTION_DEPTH);
     tokio::spawn(async move {
         loop {
             let frames = match events.recv().await {
-                Ok(event) if event.thread() == &thread => items_for(&event)
-                    .and_then(|items| envelope(&thread, items))
-                    .into_iter()
-                    .collect(),
+                Ok(event) if event.thread() == &thread => {
+                    if !shown.admits(&event) {
+                        continue;
+                    }
+                    items_for(&event)
+                        .and_then(|items| envelope(&thread, items))
+                        .into_iter()
+                        .collect()
+                }
                 Ok(_) => continue,
                 // Fell behind: a fresh snapshot replaces what was missed.
-                Err(broadcast::error::RecvError::Lagged(_)) => snapshot_events(&bridge, &thread),
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    snapshot_events_marked(&bridge, &thread, &mut shown)
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             if frames.is_empty() {
@@ -506,8 +516,80 @@ pub(super) fn live_stream(
     })
 }
 
+/// The longest text and thinking body one subscriber has been sent, per
+/// run, segment and kind. A live body only grows within its segment, so a
+/// shorter one is older than what the subscriber has: it was queued on the
+/// subscription before the snapshot that showed its newer form.
+#[derive(Default)]
+struct LiveWatermark {
+    longest: std::collections::HashMap<(String, u32, bool), usize>,
+}
+
+impl LiveWatermark {
+    fn see(&mut self, run_id: &str, segment: u32, is_text: bool, len: usize) -> bool {
+        let longest = self
+            .longest
+            .entry((run_id.to_string(), segment, is_text))
+            .or_default();
+        if len < *longest {
+            return false;
+        }
+        *longest = len;
+        true
+    }
+
+    /// Whether `event` may go to the subscriber; text and thinking count.
+    fn admits(&mut self, event: &LiveEvent) -> bool {
+        match event {
+            LiveEvent::Text {
+                run_id,
+                segment,
+                body,
+                ..
+            } => self.see(run_id, *segment, true, body.len()),
+            LiveEvent::Thinking {
+                run_id,
+                segment,
+                body,
+                ..
+            } => self.see(run_id, *segment, false, body.len()),
+            // A turn's end: its bodies are settled, and the next run starts fresh.
+            LiveEvent::Ended { run_id, .. } => {
+                self.longest.retain(|(run, ..), _| run != run_id);
+                true
+            }
+            _ => true,
+        }
+    }
+}
+
+/// [`snapshot_events`], noting the bodies it sends in `shown`.
+fn snapshot_events_marked(
+    bridge: &CliBridge,
+    thread: &ThreadId,
+    shown: &mut LiveWatermark,
+) -> Vec<Value> {
+    let snap = bridge.snapshot(thread);
+    if let Some(snap) = &snap {
+        for seg in &snap.segments {
+            shown.see(&snap.run_id, seg.segment, false, seg.thinking.len());
+            shown.see(&snap.run_id, seg.segment, true, seg.text.len());
+        }
+    }
+    snapshot_events_of(bridge, thread, snap)
+}
+
+#[cfg(test)]
 fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
-    let Some(snap) = bridge.snapshot(thread) else {
+    snapshot_events_of(bridge, thread, bridge.snapshot(thread))
+}
+
+fn snapshot_events_of(
+    bridge: &CliBridge,
+    thread: &ThreadId,
+    snap: Option<ironclaw_cli_providers::bridge::LiveSnapshot>,
+) -> Vec<Value> {
+    let Some(snap) = snap else {
         // No turn runs: the thread's last plan still shows.
         let plan = bridge
             .plan_of(thread)
@@ -860,6 +942,61 @@ mod tests {
             at: None,
             steer_id: None,
         }
+    }
+
+    /// A subscriber that connects mid-turn gets the snapshot's bodies (held
+    /// text included); a body queued on its subscription before that
+    /// snapshot is older and does not replace it, while newer bodies, other
+    /// segments and kinds, and the next run go through.
+    #[tokio::test]
+    async fn a_body_queued_before_the_snapshot_never_replaces_it() {
+        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-mark").unwrap();
+        let (r1, r2) = (
+            "6f1c1c0e-0000-4000-8000-000000000001",
+            "6f1c1c0e-0000-4000-8000-000000000002",
+        );
+        bridge.turn_started(&thread, r1);
+        bridge.text_delta(&thread, r1, "A", true);
+        bridge.text_delta(&thread, r1, " B", false);
+        let mut shown = LiveWatermark::default();
+        let snapshot = items(&snapshot_events_marked(&bridge, &thread, &mut shown));
+        assert!(
+            snapshot.iter().any(|i| i["text"]["body"] == "A B"),
+            "the snapshot shows the held text: {snapshot:?}"
+        );
+        let text = |run: &str, segment, body: &str| LiveEvent::Text {
+            thread: thread.clone(),
+            run_id: run.into(),
+            segment,
+            body: body.into(),
+        };
+        assert!(
+            !shown.admits(&text(r1, 0, "A")),
+            "queued before the snapshot"
+        );
+        assert!(shown.admits(&text(r1, 0, "A B C")), "newer");
+        assert!(
+            !shown.admits(&text(r1, 0, "A B")),
+            "older than the newer one"
+        );
+        assert!(shown.admits(&text(r1, 1, "D")), "another segment");
+        assert!(shown.admits(&LiveEvent::Thinking {
+            thread: thread.clone(),
+            run_id: r1.into(),
+            segment: 0,
+            body: "t".into(),
+        }));
+        assert!(shown.admits(&text(r2, 0, "x")), "another run");
+        assert!(shown.admits(&LiveEvent::Ended {
+            thread: thread.clone(),
+            run_id: r1.into(),
+            status: "completed",
+        }));
+        assert!(
+            shown.longest.keys().all(|(run, ..)| run != r1),
+            "an ended run is forgotten"
+        );
     }
 
     fn items(frames: &[Value]) -> Vec<Value> {
