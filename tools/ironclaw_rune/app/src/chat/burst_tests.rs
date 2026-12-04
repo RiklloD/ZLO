@@ -359,29 +359,31 @@ fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
         })
     };
     let tick = super::pace_tick(false);
-    // The stream's rows fold in (the heavy frame), then a frame begins and
-    // steps the pacer.
+    // The stream's rows fold in (the heavy frame), then a frame steps the
+    // pacer.
     rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
     std::thread::sleep(tick);
-    let mut frame = Instant::now();
     rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
     for _ in 0..4 {
-        // The step ran inside the frame that began at `frame`.
+        // The step ran before this moment, so a step due a full tick after
+        // it would be due after `ran + tick`; the frame one tick on (which
+        // began before the step) must find it due.
+        let ran = Instant::now();
         let next = due(&rt).expect("text still behind: a step is due later");
         assert!(
-            next <= frame + tick,
-            "the next step is due by the frame one tick on ({:?} past it)",
-            next.saturating_duration_since(frame + tick)
+            next + Duration::from_millis(2) <= ran + tick,
+            "the next step is due before the frame one tick on ({:?} short)",
+            (next + Duration::from_millis(2)).saturating_duration_since(ran + tick)
         );
-        // That frame comes: it takes the step, and more of the reply shows.
-        std::thread::sleep((frame + tick).saturating_duration_since(Instant::now()));
+        // The frame at that due time takes the step, and more of the reply
+        // shows: the row's own gate lets it through too.
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
         let before = shown(&rt);
-        frame = Instant::now();
         rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
         assert_ne!(
             due(&rt),
             Some(next),
-            "the frame one tick on stepped the pacer"
+            "the frame at the due time stepped the pacer"
         );
         assert!(shown(&rt) > before, "the step showed more of the reply");
     }

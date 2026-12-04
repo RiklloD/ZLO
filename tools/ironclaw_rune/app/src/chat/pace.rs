@@ -314,6 +314,27 @@ mod tests {
         }
     }
 
+    /// A row the pacer tracks steps whenever the caller's due time lets a
+    /// frame through (a tick less `chat::PACE_SLACK`, 12.7 ms at 60 Hz): its
+    /// own gate never turns that frame away. At 14 ms it did, and the frame
+    /// revealed nothing while the caller still moved its deadline on.
+    #[test]
+    fn a_tracked_row_steps_at_the_callers_earliest_due_time() {
+        let mut pacer = Pacer::default();
+        let t0 = Instant::now();
+        let rows = reply(&"word ".repeat(200), true);
+        step(&mut pacer, &rows, true, t0, false);
+        let at = t0 + Duration::from_millis(20);
+        let (first, _) = step(&mut pacer, &rows, true, at, false);
+        let due = crate::chat::pace_tick(false) - Duration::from_micros(4_000);
+        let (next, behind) = step(&mut pacer, &rows, true, at + due, false);
+        assert!(behind, "text still behind");
+        assert!(
+            shown(&next).len() > shown(&first).len(),
+            "the step at the caller's due time showed more"
+        );
+    }
+
     #[test]
     fn a_burst_is_revealed_word_by_word_then_settles() {
         let mut pacer = Pacer::default();

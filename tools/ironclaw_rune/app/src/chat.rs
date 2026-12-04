@@ -144,6 +144,12 @@ const PACE_SLACK: Duration = Duration::from_millis(4);
 /// When the pacer's next step is due after one at `now`: a tick on, less
 /// [`PACE_SLACK`], so the frame one tick later takes it. The wake stays a
 /// whole tick out (`sync_items`); only the frame that comes then counts as due.
+///
+/// The tick is the wake target, not a floor. Frames that come for other
+/// reasons (input, other motion) at irregular times can step the pacer as
+/// soon as 12.7 ms apart (46 ms under the battery saver), so rebuilds can
+/// run a little above 60 Hz (20 Hz) there; each step reveals by the time
+/// that actually passed, so the reading rate does not change.
 fn pace_due_after(now: Instant, tick: Duration) -> Instant {
     now + tick.saturating_sub(PACE_SLACK)
 }

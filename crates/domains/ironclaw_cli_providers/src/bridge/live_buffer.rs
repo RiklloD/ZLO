@@ -9,12 +9,13 @@
 //! thread received text at an uneven 50/100 ms beat, and a pause kept the
 //! last words back for its whole length.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ironclaw_host_api::ids::ThreadId;
 
-use super::{CliBridge, LiveTurn};
+use super::{CliBridge, LiveEvent, LiveTurn, Unsent};
 
 /// The live text is cumulative; broadcasting it at most this often keeps a
 /// long reply from being copied once per token. Just under a provider's
@@ -96,50 +97,136 @@ impl LiveTurn {
     }
 }
 
+/// What one turn has broadcast of its text and thinking: the longest body
+/// per segment and kind. Bodies only grow within a segment, so an older one
+/// arriving late is a prefix of what already went out.
+#[derive(Default)]
+pub(super) struct SentText {
+    run_id: String,
+    ended: bool,
+    longest: HashMap<(u32, bool), usize>,
+}
+
 impl CliBridge {
-    /// With text or thinking held back and no trailing flush armed, arm one
-    /// for when the first of them is due. Called under the `live` lock.
+    /// A turn starts: its text may go out.
+    pub(super) fn text_started(&self, thread: &ThreadId, run_id: &str) {
+        if let Ok(mut sent) = self.sent.lock() {
+            sent.insert(
+                thread.clone(),
+                SentText {
+                    run_id: run_id.to_string(),
+                    ..SentText::default()
+                },
+            );
+        }
+    }
+
+    /// A turn ends: nothing of its text goes out after its end.
+    pub(super) fn text_ended(&self, thread: &ThreadId, run_id: &str) {
+        if let Ok(mut sent) = self.sent.lock()
+            && let Some(turn) = sent.get_mut(thread).filter(|t| t.run_id == run_id)
+        {
+            turn.ended = true;
+            turn.longest.clear();
+        }
+    }
+
+    /// Broadcast bodies taken from a turn, in the order they are checked
+    /// here, never older than what went out. Every path takes its bodies
+    /// under `live` but broadcasts after (the driver, a call's approval, a
+    /// segment cut, the trailing flush), so two can race: one holding an
+    /// older body may reach this point after one holding a newer body.
+    /// The older one is dropped (the reader already has its words), and
+    /// nothing goes out for a turn that ended or that this thread no longer
+    /// runs.
+    pub(super) fn publish_text(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        (segment, thinking, text): Unsent,
+    ) {
+        let Ok(mut sent) = self.sent.lock() else {
+            return;
+        };
+        let Some(turn) = sent
+            .get_mut(thread)
+            .filter(|t| t.run_id == run_id && !t.ended)
+        else {
+            tracing::debug!("cli bridge: text for a turn no longer live dropped");
+            return;
+        };
+        for (is_text, body) in [(false, thinking), (true, text)] {
+            let Some(body) = body else { continue };
+            let longest = turn.longest.entry((segment, is_text)).or_default();
+            if body.len() < *longest {
+                tracing::debug!("cli bridge: an older live body dropped");
+                continue;
+            }
+            *longest = body.len();
+            let (thread, run_id) = (thread.clone(), run_id.to_string());
+            // Sent under `sent`, so the order checked is the order sent.
+            self.emit(if is_text {
+                LiveEvent::Text {
+                    thread,
+                    run_id,
+                    segment,
+                    body,
+                }
+            } else {
+                LiveEvent::Thinking {
+                    thread,
+                    run_id,
+                    segment,
+                    body,
+                }
+            });
+        }
+    }
+
+    /// With text or thinking held back, arm a trailing flush for when the
+    /// first of them is due, unless one already armed comes as soon.
+    /// Called under the `live` lock.
     pub(super) fn arm_flush(&self, thread: &ThreadId, run_id: &str, turn: &mut LiveTurn) {
-        if turn.flush_armed.is_some() {
+        let Some(due) = turn.held_due() else { return };
+        let deadline = tokio::time::Instant::now() + due;
+        if turn.flush_armed.is_some_and(|(_, armed)| armed <= deadline) {
             return;
         }
-        let Some(due) = turn.held_due() else { return };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             // No caller today: the held text waits for the next delta.
             tracing::debug!("cli bridge: no runtime for the trailing text flush");
             return;
         };
+        // A later arm (or none) is superseded: its timer finds another token.
         let token = NEXT_FLUSH.fetch_add(1, Ordering::Relaxed);
-        turn.flush_armed = Some(token);
+        turn.flush_armed = Some((token, deadline));
         let me = self.me.clone();
         let thread = thread.clone();
         let run_id = run_id.to_string();
         runtime.spawn(async move {
-            tokio::time::sleep(due).await;
+            tokio::time::sleep_until(deadline).await;
             let Some(bridge) = me.upgrade() else { return };
-            let Ok(mut live) = bridge.live.lock() else {
-                return;
+            let unsent = {
+                let Ok(mut live) = bridge.live.lock() else {
+                    return;
+                };
+                let Some(turn) = live.get_mut(&thread).filter(|t| {
+                    t.run_id == run_id && t.flush_armed.is_some_and(|(armed, _)| armed == token)
+                }) else {
+                    // The turn ended, was replaced, or armed an earlier flush.
+                    return;
+                };
+                turn.flush_armed = None;
+                // Only what is due: a delta since may have started a new window.
+                let unsent = (
+                    turn.segment,
+                    turn.thinking.flush_if_due(),
+                    turn.text.flush_if_due(),
+                );
+                bridge.arm_flush(&thread, &run_id, turn);
+                unsent
             };
-            let Some(turn) = live
-                .get_mut(&thread)
-                .filter(|t| t.run_id == run_id && t.flush_armed == Some(token))
-            else {
-                // The turn ended or was replaced; its own flush (if any) is armed anew.
-                return;
-            };
-            turn.flush_armed = None;
-            // Only what is due: a delta since may have started a new window.
-            let unsent = (
-                turn.segment,
-                turn.thinking.flush_if_due(),
-                turn.text.flush_if_due(),
-            );
-            // Broadcast under the lock: every other publisher takes a body
-            // under it too, so no newer body can go out before this older one,
-            // and nothing the turn emits later (its end, a tool row) can be
-            // overtaken by it.
-            bridge.emit_text(&thread, &run_id, unsent);
-            bridge.arm_flush(&thread, &run_id, turn);
+            bridge.publish_text(&thread, &run_id, unsent);
         });
     }
 }
@@ -203,16 +290,25 @@ mod tests {
         assert!(again.is_err(), "no duplicate broadcast: {again:?}");
     }
 
-    /// Everything the bridge broadcasts until `quiet` passes with nothing new.
-    async fn drain(
+    /// Events until `done` says the stream is complete, under one overall
+    /// limit. A lagged receiver fails the test rather than hiding events.
+    async fn collect_until(
         events: &mut tokio::sync::broadcast::Receiver<LiveEvent>,
-        quiet: Duration,
+        mut done: impl FnMut(&LiveEvent) -> bool,
     ) -> Vec<LiveEvent> {
+        let limit = tokio::time::Instant::now() + Duration::from_secs(20);
         let mut out = Vec::new();
-        while let Ok(Ok(event)) = tokio::time::timeout(quiet, events.recv()).await {
+        loop {
+            let event = tokio::time::timeout_at(limit, events.recv())
+                .await
+                .expect("the stream completes")
+                .expect("the receiver kept up");
+            let finished = done(&event);
             out.push(event);
+            if finished {
+                return out;
+            }
         }
-        out
     }
 
     /// A thought that stops mid-window (the model went quiet before its
@@ -225,22 +321,95 @@ mod tests {
         let mut events = bridge.subscribe();
         bridge.thinking_delta(&thread, "r1", "Weighing", true);
         bridge.thinking_delta(&thread, "r1", " options", false);
-        let bodies: Vec<String> = drain(&mut events, Duration::from_millis(300))
-            .await
-            .into_iter()
-            .filter_map(|e| match e {
-                LiveEvent::Thinking { body, .. } => Some(body),
-                _ => None,
-            })
-            .collect();
+        let bodies: Vec<String> = collect_until(
+            &mut events,
+            |e| matches!(e, LiveEvent::Thinking { body, .. } if body == "Weighing options"),
+        )
+        .await
+        .into_iter()
+        .filter_map(|e| match e {
+            LiveEvent::Thinking { body, .. } => Some(body),
+            _ => None,
+        })
+        .collect();
         assert_eq!(bodies, ["Weighing", "Weighing options"]);
+    }
+
+    /// Whichever path reaches the broadcast last, a body older than one
+    /// already sent for its segment is dropped, other segments are not
+    /// affected, and nothing goes out once the turn ended. (An approval
+    /// that took `A B` under the lock can resume after the trailing flush
+    /// sent `A B C`.)
+    #[tokio::test]
+    async fn an_older_body_or_one_after_the_end_never_goes_out() {
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-order").unwrap();
+        bridge.turn_started(&thread, "r1");
+        let mut events = bridge.subscribe();
+        let text = |segment, body: &str| (segment, None, Some(body.to_string()));
+        bridge.publish_text(&thread, "r1", text(0, "A B C"));
+        bridge.publish_text(&thread, "r1", text(0, "A B"));
+        bridge.publish_text(&thread, "r1", (0, Some("t".into()), None));
+        bridge.publish_text(&thread, "r1", text(1, "D"));
+        bridge.publish_text(&thread, "r1", text(0, "A B C D"));
+        bridge.publish_text(&thread, "r-other", text(0, "stale run"));
+        bridge.turn_ended(&thread, "r1", "completed");
+        bridge.publish_text(&thread, "r1", text(0, "A B C D E"));
+        let seen: Vec<String> =
+            collect_until(&mut events, |e| matches!(e, LiveEvent::Ended { .. }))
+                .await
+                .into_iter()
+                .filter_map(|e| match e {
+                    LiveEvent::Text { segment, body, .. } => Some(format!("{segment}:{body}")),
+                    LiveEvent::Thinking { segment, body, .. } => {
+                        Some(format!("{segment}:think:{body}"))
+                    }
+                    _ => None,
+                })
+                .collect();
+        assert_eq!(seen, ["0:A B C", "0:think:t", "1:D", "0:A B C D"]);
+        let after = tokio::time::timeout(Duration::from_millis(50), events.recv()).await;
+        assert!(after.is_err(), "nothing after the end: {after:?}");
+    }
+
+    /// A flush armed for a held thought does not delay text that comes due
+    /// sooner: the answer's first delta forces the thought out, and the held
+    /// text arms its own, earlier flush.
+    #[tokio::test]
+    async fn text_due_sooner_rearms_the_flush_earlier() {
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-rearm").unwrap();
+        bridge.turn_started(&thread, "r1");
+        let t0 = tokio::time::Instant::now();
+        bridge.text_delta(&thread, "r1", "x", true);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        bridge.thinking_delta(&thread, "r1", "a", true);
+        // Held until 33 ms after the thought's first send: at least t0 + 58 ms.
+        bridge.thinking_delta(&thread, "r1", " b", false);
+        // Forces the thought out; the text is held until t0 + 33 ms.
+        bridge.text_delta(&thread, "r1", " y", false);
+        let armed = bridge
+            .live
+            .lock()
+            .unwrap()
+            .get(&thread)
+            .and_then(|t| t.flush_armed)
+            .map(|(_, at)| at)
+            .expect("the held text armed a flush");
+        assert!(
+            armed <= t0 + TEXT_EMIT_EVERY + Duration::from_millis(2),
+            "armed {:?} after t0, the text is due at {TEXT_EMIT_EVERY:?}",
+            armed - t0
+        );
     }
 
     /// The trailing flush races the driver: the first answer delta forces
     /// out the thought, and the turn ends, right as an armed flush fires.
-    /// A subscriber never sees a body shrink, nor text after its turn ended.
+    /// A subscriber never sees a body shrink, nor text after its turn ended,
+    /// and every turn's last words go out.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn bodies_never_go_backwards_while_the_flush_races_the_driver() {
+        const TURNS: u64 = 48;
         let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
         let thread = ThreadId::new("t-race").unwrap();
         let mut events = bridge.subscribe();
@@ -248,7 +417,7 @@ mod tests {
             let bridge = Arc::clone(&bridge);
             let thread = thread.clone();
             tokio::spawn(async move {
-                for k in 0..48u64 {
+                for k in 0..TURNS {
                     let run = format!("r{k}");
                     bridge.turn_started(&thread, &run);
                     bridge.thinking_delta(&thread, &run, "a", true);
@@ -264,13 +433,20 @@ mod tests {
             })
         };
         // Read while the driver runs: the broadcast keeps only 256 events.
-        let (driven, seen) = tokio::join!(driver, drain(&mut events, Duration::from_millis(200)));
+        let mut ends = 0;
+        let (driven, seen) = tokio::join!(
+            driver,
+            collect_until(&mut events, |e| {
+                ends += usize::from(matches!(e, LiveEvent::Ended { .. }));
+                ends == TURNS as usize
+            })
+        );
         driven.unwrap();
-        let mut thinking: HashMap<String, usize> = HashMap::new();
-        let mut text: HashMap<String, usize> = HashMap::new();
+        let mut thinking: HashMap<String, String> = HashMap::new();
+        let mut text: HashMap<String, String> = HashMap::new();
         let mut ended: HashSet<String> = HashSet::new();
         for event in seen {
-            let (run, body, seen_len) = match event {
+            let (run, body, last) = match event {
                 LiveEvent::Thinking { run_id, body, .. } => (run_id, body, &mut thinking),
                 LiveEvent::Text { run_id, body, .. } => (run_id, body, &mut text),
                 LiveEvent::Ended { run_id, .. } => {
@@ -283,15 +459,19 @@ mod tests {
                 !ended.contains(&run),
                 "{run}: {body:?} after the turn ended"
             );
-            let last = seen_len.entry(run.clone()).or_default();
-            assert!(body.len() >= *last, "{run}: {body:?} after a longer body");
-            *last = body.len();
+            let last = last.entry(run.clone()).or_default();
+            assert!(body.len() >= last.len(), "{run}: {body:?} after {last:?}");
+            *last = body;
         }
-        assert_eq!(ended.len(), 48);
-        assert!(
-            thinking.values().all(|n| *n == "a b c".len()),
-            "{thinking:?}"
-        );
-        assert!(text.values().all(|n| *n == "x y".len()), "{text:?}");
+        for k in 0..TURNS {
+            let run = format!("r{k}");
+            assert!(ended.contains(&run), "{run} ended");
+            assert_eq!(
+                thinking.get(&run).map(String::as_str),
+                Some("a b c"),
+                "{run}"
+            );
+            assert_eq!(text.get(&run).map(String::as_str), Some("x y"), "{run}");
+        }
     }
 }
