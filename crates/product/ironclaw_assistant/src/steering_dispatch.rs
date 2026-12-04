@@ -41,6 +41,7 @@ use ironclaw_turns::{
 };
 
 use crate::approval_interaction::ApprovalInteractionService;
+use crate::auth_interaction::AuthInteractionService;
 
 /// The channel side of a handoff, implemented by the delivery coordinator
 /// from the ended run's durable publication targets (the conversations a
@@ -94,6 +95,7 @@ pub struct NativeSteerDispatch {
     store: Arc<dyn SteerHandoffStore>,
     reply_targets: Option<Arc<dyn SuccessorReplyTargets>>,
     approvals: Option<Arc<dyn ApprovalInteractionService>>,
+    auth: Option<Arc<dyn AuthInteractionService>>,
     /// Wakes a parked sweeper: an inline retry gave up with a handoff left.
     sweep_wake: tokio::sync::Notify,
     this: Weak<NativeSteerDispatch>,
@@ -103,6 +105,7 @@ impl NativeSteerDispatch {
     /// `reply_targets`: the delivery coordinator(s) a successor's answer is
     /// published through (`None` in a deployment with no channel delivery).
     /// `approvals`: declines an approval a handed-off steer lands on.
+    /// `auth`: denies the sign-in (auth gate) a handed-off steer lands on.
     pub fn new(
         turn_coordinator: Arc<dyn TurnCoordinator>,
         thread_service: Arc<dyn SessionThreadService>,
@@ -110,6 +113,7 @@ impl NativeSteerDispatch {
         store: Arc<dyn SteerHandoffStore>,
         reply_targets: Option<Arc<dyn SuccessorReplyTargets>>,
         approvals: Option<Arc<dyn ApprovalInteractionService>>,
+        auth: Option<Arc<dyn AuthInteractionService>>,
     ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             turn_coordinator,
@@ -118,6 +122,7 @@ impl NativeSteerDispatch {
             store,
             reply_targets,
             approvals,
+            auth,
             sweep_wake: tokio::sync::Notify::new(),
             this: this.clone(),
         })
@@ -602,8 +607,11 @@ impl NativeSteerDispatch {
                         SteerWithdrawal::Withdrawn
                     )
                 } else {
-                    if after.status == TurnStatus::BlockedApproval {
-                        self.decline_for(handoff, steer, turn_scope, after).await;
+                    if matches!(
+                        after.status,
+                        TurnStatus::BlockedApproval | TurnStatus::BlockedAuth
+                    ) {
+                        self.redirect_for(handoff, steer, turn_scope, after).await;
                     }
                     false
                 }
@@ -629,7 +637,7 @@ impl NativeSteerDispatch {
         Ok(Step::Settled)
     }
 
-    async fn decline_for(
+    async fn redirect_for(
         &self,
         handoff: &SteerHandoff,
         steer: &HandoffSteer,
@@ -646,9 +654,12 @@ impl NativeSteerDispatch {
             accepted_message_ref,
             active_run_id: state.run_id,
         };
-        crate::steering::decline_pending_approval(
+        crate::steering::redirect_parked_run(
             self.turn_coordinator.as_ref(),
-            self.approvals.as_deref(),
+            crate::steering::ParkedGateResolvers {
+                approvals: self.approvals.as_deref(),
+                auth: self.auth.as_deref(),
+            },
             &request,
             state,
         )
