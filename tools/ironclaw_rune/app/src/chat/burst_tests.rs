@@ -324,18 +324,17 @@ fn the_pacer_follows_reduce_motion_like_the_rest_of_the_app() {
     assert!(super::pace_tick(true) > super::pace_tick(false));
 }
 
-/// The frame one pacer tick after a step takes the next step. A step's due
-/// time used to be a full tick after the moment it ran, which is a little
-/// after its frame began, so the frame one tick later found it not yet due:
-/// at 60 Hz the reply grew on every other frame (30 Hz).
+/// The frame one pacer tick after a step takes the next step and shows
+/// more of the reply. A step's due time used to be a full tick after the
+/// moment it ran, which is a little after its frame began, so the frame one
+/// tick later found it not yet due: at 60 Hz the reply grew on every other
+/// frame (30 Hz).
 #[test]
 fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
-    let mut rt = Runtime::new(
-        long_thread(40),
-        counted_view,
-        (1000., 760.),
-        Env::new(true, 1.),
-    );
+    let mut state = long_thread(40);
+    // Pacing on whatever the machine's Reduce Motion says.
+    state.prefs.reduce_motion = "off".into();
+    let mut rt = Runtime::new(state, counted_view, (1000., 760.), Env::new(true, 1.));
     rt.update(|s, tx| {
         super::refresh_rows(s, "t1", tx);
     });
@@ -343,25 +342,47 @@ fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
     let words = "word ".repeat(400);
     rt.update_if(move |s, tx| super::on_stream(s, "t1", generation, vec![delta(&words)], tx));
     let due = |rt: &Runtime<State>| rt.state.chat.as_ref().and_then(|c| c.pace_due);
-    for _ in 0..3 {
-        // A frame begins, does a little of its own work, then steps the pacer.
-        let frame = Instant::now();
-        std::thread::sleep(Duration::from_millis(1));
-        rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+    let shown = |rt: &Runtime<State>| {
+        rt.state.chat.as_ref().map_or(0, |c| {
+            c.items
+                .iter()
+                .filter_map(|i| match i.row() {
+                    Some(zlo_client::transcript::Row::Assistant { key, text, .. })
+                        if key.contains(RUN) =>
+                    {
+                        Some(text.len())
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0)
+        })
+    };
+    let tick = super::pace_tick(false);
+    // The stream's rows fold in (the heavy frame), then a frame begins and
+    // steps the pacer.
+    rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+    std::thread::sleep(tick);
+    let mut frame = Instant::now();
+    rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+    for _ in 0..4 {
+        // The step ran inside the frame that began at `frame`.
         let next = due(&rt).expect("text still behind: a step is due later");
-        let tick = super::pace_tick(false);
         assert!(
             next <= frame + tick,
             "the next step is due by the frame one tick on ({:?} past it)",
             next.saturating_duration_since(frame + tick)
         );
-        // That frame comes: it takes the step.
+        // That frame comes: it takes the step, and more of the reply shows.
         std::thread::sleep((frame + tick).saturating_duration_since(Instant::now()));
+        let before = shown(&rt);
+        frame = Instant::now();
         rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
         assert_ne!(
             due(&rt),
             Some(next),
             "the frame one tick on stepped the pacer"
         );
+        assert!(shown(&rt) > before, "the step showed more of the reply");
     }
 }

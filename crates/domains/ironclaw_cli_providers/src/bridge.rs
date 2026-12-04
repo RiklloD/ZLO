@@ -518,9 +518,9 @@ struct LiveTurn {
     /// Where in the open segment's text the next approval reason starts:
     /// past the text an earlier call kept open, which explained that call.
     said_from: usize,
-    /// A trailing flush is armed for text or thinking held back by the
-    /// broadcast window (`live_buffer`).
-    flush_armed: bool,
+    /// The token of the trailing flush armed for text or thinking held
+    /// back by the broadcast window (`live_buffer`).
+    flush_armed: Option<u64>,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -543,7 +543,7 @@ impl LiveTurn {
             stopping: false,
             code_open: false,
             said_from: 0,
-            flush_armed: false,
+            flush_armed: None,
         }
     }
 
@@ -830,9 +830,7 @@ impl CliBridge {
             // Code left open across a call carries straight on.
             let new_block = new_block && !std::mem::take(&mut turn.code_open);
             let bodies = (turn.segment, thinking, turn.text.push(delta, new_block));
-            if let Some(due) = turn.flush_due() {
-                turn.flush_armed = self.schedule_flush(thread, run_id, due);
-            }
+            self.arm_flush(thread, run_id, turn);
             (done, bodies)
         };
         self.emit_tools(thread, done);
@@ -850,9 +848,7 @@ impl CliBridge {
             };
             let done = turn.settle_tools(ToolState::Completed);
             let body = (turn.segment, turn.thinking.push(delta, new_block), None);
-            if let Some(due) = turn.flush_due() {
-                turn.flush_armed = self.schedule_flush(thread, run_id, due);
-            }
+            self.arm_flush(thread, run_id, turn);
             (done, body)
         };
         self.emit_tools(thread, done);
