@@ -334,7 +334,7 @@ impl DefaultAuthInteractionService {
         run_id: TurnRunId,
     ) -> Result<ResolveAuthInteractionResponse, ProductSurfaceFailure> {
         self.cancel_auth_flow_if_active(&gate).await?;
-        self.resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
+        self.resume_denied_and_sweep(request, run_id, Some(gate.flow().id))
             .await
     }
 
@@ -364,28 +364,43 @@ impl DefaultAuthInteractionService {
                 return Err(auth_rejected(AuthInteractionRejectionKind::MissingAuth));
             }
         }
+        self.resume_denied_and_sweep(request, run_id, None).await
+    }
+
+    /// Resume the gate as denied, then sweep it. Both deny paths end here:
+    /// whether or not the deny found (and cancelled) a flow, a blocked-auth
+    /// prompt may have materialized one for this gate while the deny ran
+    /// (the OAuth gate driver creates it on render, seeing the run still
+    /// parked). A flow that landed before the sweep would hand out a sign-in
+    /// link for a gate the run has left: it is cancelled. A flow landing
+    /// after the sweep sees the resumed run and is withheld by
+    /// [`super::ParkedGateAuthChallenges`].
+    async fn resume_denied_and_sweep(
+        &self,
+        request: ResolveAuthInteractionRequest,
+        run_id: TurnRunId,
+        denied_flow: Option<AuthFlowId>,
+    ) -> Result<ResolveAuthInteractionResponse, ProductSurfaceFailure> {
         let scope = AuthInteractionScope::from_turn(&request.scope, &request.actor);
         let gate_ref = request.gate_ref.clone();
         let response = self
             .resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
             .await?;
-        self.cancel_flow_landed_after_deny(&scope, run_id, &gate_ref)
+        self.cancel_flow_landed_after_deny(&scope, run_id, &gate_ref, denied_flow)
             .await;
         Ok(response)
     }
 
-    /// The gate was denied while it had no auth flow, but a blocked-auth
-    /// prompt may have been materializing one concurrently (the OAuth gate
-    /// driver creates it on render). A flow that landed before this point
-    /// would hand out a sign-in link for a gate the run has left: cancel it.
-    /// A flow landing after this point sees the resumed run and is withheld
-    /// by [`super::ParkedGateAuthChallenges`]. Best-effort: the denial
-    /// already stands; a sweep failure leaves a flow that expires unused.
+    /// The sweep of [`Self::resume_denied_and_sweep`]. `denied_flow` is the
+    /// flow the deny itself cancelled (never cancelled twice). Best-effort:
+    /// the denial already stands; a sweep failure leaves a flow that expires
+    /// unused.
     async fn cancel_flow_landed_after_deny(
         &self,
         scope: &AuthInteractionScope,
         run_id: TurnRunId,
         gate_ref: &TurnGateRef,
+        denied_flow: Option<AuthFlowId>,
     ) {
         let gate = match self
             .read_model
@@ -398,16 +413,19 @@ impl DefaultAuthInteractionService {
                 tracing::debug!(
                     %run_id,
                     ?error,
-                    "auth flow sweep after a flow-less deny could not read the gate"
+                    "auth flow sweep after a deny could not read the gate"
                 );
                 return;
             }
         };
+        if denied_flow == Some(gate.flow().id) {
+            return;
+        }
         if let Err(error) = self.cancel_auth_flow_if_active(&gate).await {
             tracing::debug!(
                 %run_id,
                 ?error,
-                "auth flow sweep after a flow-less deny could not cancel the late flow"
+                "auth flow sweep after a deny could not cancel the late flow"
             );
         }
     }

@@ -1994,7 +1994,8 @@ fn setup_challenge() -> AuthChallenge {
 // ---------------------------------------------------------------------------
 
 /// The production read model's gate lookup over a real flow store: the
-/// gate's flow for `(run, gate)`, terminal flows included.
+/// gate's live flow for `(run, gate)` (terminal flows excluded, as in
+/// `ProcessGateAuthInteractionReadModel`).
 struct FlowSourceAuthReadModel {
     flows: Arc<ironclaw_auth::InMemoryAuthProductServices>,
 }
@@ -2018,7 +2019,7 @@ impl AuthInteractionReadModel for FlowSourceAuthReadModel {
         let run_id = run_id_hint.expect("the steer names its run");
         let flow = self
             .flows
-            .flow_for_turn_gate(gate_query(scope, run_id, gate_ref, true))
+            .flow_for_turn_gate(gate_query(scope, run_id, gate_ref, false))
             .await
             .expect("flow lookup");
         Ok(flow.map(|flow| AuthGateRecord::new(run_id, gate_ref.clone(), flow).expect("gate")))
@@ -2203,6 +2204,78 @@ async fn deny_without_flow_cancels_a_sign_in_flow_that_lands_during_the_deny() {
         gate_flow_status(&flows, &scope, &actor, run_id, &gate_ref).await,
         AuthFlowStatus::Canceled,
         "the sign-in flow that landed during the deny must not stay live"
+    );
+}
+
+/// The same race on the deny path that DOES find a flow: the deny cancels
+/// the gate's flow, and before its resume returns a prompt render (seeing
+/// the run still parked) creates a replacement flow. That replacement must
+/// not stay live once the gate is closed.
+#[tokio::test]
+async fn deny_with_a_flow_cancels_a_replacement_flow_that_lands_during_the_deny() {
+    let actor = TurnActor::new(UserId::new("alice").unwrap());
+    let scope = turn_scope("alice", "thread-race-deny-existing");
+    let run_id = TurnRunId::new();
+    let gate_ref = make_gate_ref("gate:auth-race-deny-existing");
+    let flows = Arc::new(ironclaw_auth::InMemoryAuthProductServices::new());
+    let original = flows
+        .create_flow(sign_in_flow(&scope, &actor, run_id, &gate_ref))
+        .await
+        .expect("the gate's sign-in flow");
+    let coordinator = Arc::new(ParkedRunCoordinator {
+        parked: RecordingTurnCoordinator::blocked_auth(actor.clone(), gate_ref.clone()),
+        flows: Arc::clone(&flows),
+        flow_lands_during_resume: Mutex::new(Some(sign_in_flow(&scope, &actor, run_id, &gate_ref))),
+    });
+    let service = DefaultAuthInteractionService::new(
+        Arc::new(FlowSourceAuthReadModel {
+            flows: Arc::clone(&flows),
+        }),
+        flows.clone() as Arc<dyn AuthFlowManager>,
+        coordinator.clone() as Arc<dyn TurnCoordinator>,
+    );
+
+    let response = service
+        .resolve(ResolveAuthInteractionRequest {
+            scope: scope.clone(),
+            actor: actor.clone(),
+            run_id_hint: Some(run_id),
+            gate_ref: gate_ref.clone(),
+            decision: AuthInteractionDecision::Deny,
+            idempotency_key: IdempotencyKey::new("steer-deny-auth:race-existing").unwrap(),
+        })
+        .await
+        .expect("the gate is denied");
+
+    assert!(matches!(
+        response,
+        ResolveAuthInteractionResponse::Resumed(_)
+    ));
+    let resumes = coordinator.parked.resumes();
+    assert_eq!(resumes.len(), 1, "the parked run resumed once, as denied");
+    assert!(matches!(
+        resumes[0].resume_disposition,
+        Some(GateResumeDisposition::Denied { feedback: None })
+    ));
+    let original_now = flows
+        .get_flow(&original.scope, original.id)
+        .await
+        .expect("flow read")
+        .expect("original flow");
+    assert_eq!(original_now.status, AuthFlowStatus::Canceled);
+    use ironclaw_auth::AuthFlowRecordSource as _;
+    let live = flows
+        .flow_for_turn_gate(gate_query(
+            &AuthInteractionScope::from_turn(&scope, &actor),
+            run_id,
+            &gate_ref,
+            false,
+        ))
+        .await
+        .expect("flow lookup");
+    assert!(
+        live.is_none(),
+        "the replacement flow that landed during the deny must not stay live, got {live:?}"
     );
 }
 
