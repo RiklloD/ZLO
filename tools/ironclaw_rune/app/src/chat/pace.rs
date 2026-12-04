@@ -1,7 +1,7 @@
 //! Paced streaming, after MonoCode's `reveal.rs` `PacedText` (MIT, see
 //! `THIRD_PARTY_NOTICES.md`). The gateway delivers a reply in bursts; the
 //! reader sees it at a steady rate instead: at least 120 characters a
-//! second, catching up on a backlog within about 120 ms, always ending on a
+//! second, catching up on a backlog within about 80 ms, always ending on a
 //! whole word. Markdown's word reveal then lights each word up as it lands,
 //! so a burst reads as words arriving one after another.
 //!
@@ -22,7 +22,12 @@ const STEP: Duration = Duration::from_millis(14);
 /// A word still being typed is held back this long before it shows.
 const HOLD: Duration = Duration::from_millis(90);
 const FLOOR_CHARS_PER_SEC: f64 = 120.;
-const CATCH_UP_SECS: f64 = 0.12;
+/// How fast a backlog drains: about this long per e-fold. The backend now
+/// sends text delta by delta (every ~50 ms from Claude), not in 100 ms
+/// clumps, so a shorter constant keeps the reveal as even (a replayed real
+/// stream had as few long gaps at 0.08 as at 0.12) while the shown text
+/// trails what arrived by ~70 ms instead of ~120 ms.
+const CATCH_UP_SECS: f64 = 0.08;
 
 struct Paced {
     target: String,

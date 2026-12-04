@@ -323,3 +323,45 @@ fn the_pacer_follows_reduce_motion_like_the_rest_of_the_app() {
     // The idle battery saver only slows the tick.
     assert!(super::pace_tick(true) > super::pace_tick(false));
 }
+
+/// The frame one pacer tick after a step takes the next step. A step's due
+/// time used to be a full tick after the moment it ran, which is a little
+/// after its frame began, so the frame one tick later found it not yet due:
+/// at 60 Hz the reply grew on every other frame (30 Hz).
+#[test]
+fn the_frame_one_tick_after_a_pacer_step_takes_the_next_step() {
+    let mut rt = Runtime::new(
+        long_thread(40),
+        counted_view,
+        (1000., 760.),
+        Env::new(true, 1.),
+    );
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    let generation = rt.state.chat.as_ref().map(|c| c.stream_gen).expect("chat");
+    let words = "word ".repeat(400);
+    rt.update_if(move |s, tx| super::on_stream(s, "t1", generation, vec![delta(&words)], tx));
+    let due = |rt: &Runtime<State>| rt.state.chat.as_ref().and_then(|c| c.pace_due);
+    for _ in 0..3 {
+        // A frame begins, does a little of its own work, then steps the pacer.
+        let frame = Instant::now();
+        std::thread::sleep(Duration::from_millis(1));
+        rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+        let next = due(&rt).expect("text still behind: a step is due later");
+        let tick = super::pace_tick(false);
+        assert!(
+            next <= frame + tick,
+            "the next step is due by the frame one tick on ({:?} past it)",
+            next.saturating_duration_since(frame + tick)
+        );
+        // That frame comes: it takes the step.
+        std::thread::sleep((frame + tick).saturating_duration_since(Instant::now()));
+        rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+        assert_ne!(
+            due(&rt),
+            Some(next),
+            "the frame one tick on stepped the pacer"
+        );
+    }
+}

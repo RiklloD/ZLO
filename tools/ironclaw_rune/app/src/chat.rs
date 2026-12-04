@@ -132,6 +132,22 @@ pub(crate) fn pace_tick(saving: bool) -> Duration {
     if saving { PACE_TICK_SAVING } else { PACE_TICK }
 }
 
+/// How early a pacer step may run. The step is timed from inside the frame
+/// that ran the last one, a little after that frame began, while the frame
+/// one tick later begins exactly one tick after it: a step due a full tick
+/// out is not due yet at that frame and slips to the one after. At 60 Hz
+/// that halved the reveal to 30 Hz (every other frame), and at 120 Hz it
+/// alternated 17 and 25 ms steps. Half a 120 Hz frame absorbs the drift,
+/// and a step still never runs two frames of the tick apart.
+const PACE_SLACK: Duration = Duration::from_millis(4);
+
+/// When the pacer's next step is due after one at `now`: a tick on, less
+/// [`PACE_SLACK`], so the frame one tick later takes it. The wake stays a
+/// whole tick out (`sync_items`); only the frame that comes then counts as due.
+fn pace_due_after(now: Instant, tick: Duration) -> Instant {
+    now + tick.saturating_sub(PACE_SLACK)
+}
+
 /// Zeron's reading column; Appearance → Conversation width moves it.
 pub fn content_width(s: &State) -> f32 {
     s.prefs.conversation_width.clamp(480., 1200.)
@@ -913,7 +929,7 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     let shown = c.pacer.apply(&c.rows, live, Instant::now(), reduced);
     let pacing = shown.behind;
     c.pacing = pacing;
-    c.pace_due = pacing.then(|| Instant::now() + tick);
+    c.pace_due = pacing.then(|| pace_due_after(Instant::now(), tick));
     if pacing {
         crate::energy::hit(crate::energy::C::PacerStep);
         tx.wake_after(tick);
