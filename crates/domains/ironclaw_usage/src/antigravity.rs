@@ -169,39 +169,86 @@ impl AntigravityLogin {
             ("Content-Type".to_string(), "application/json".to_string()),
             ("User-Agent".to_string(), USER_AGENT.to_string()),
         ];
-        let mut last = Fetched::Error("Antigravity returned no quota.".to_string());
-        for (operation, parse) in [
-            (
+        let summary = self
+            .quota(
+                egress,
                 "retrieveUserQuotaSummary",
-                summary_windows as fn(&Value) -> Vec<UsageWindow>,
-            ),
-            ("fetchAvailableModels", model_windows),
-        ] {
-            for host in QUOTA_HOSTS {
-                let url = format!("https://{host}/v1internal:{operation}");
-                let response = match post(egress, host, url, headers.clone(), body.clone()).await {
-                    Ok(response) => response,
-                    Err(fetched) => {
-                        last = fetched;
-                        continue;
-                    }
-                };
-                if let Some(fetched) = classify_status(&response) {
-                    if matches!(fetched, Fetched::Unauthorized(_)) {
-                        self.forget_access();
-                    }
+                &headers,
+                &body,
+                summary_windows,
+            )
+            .await;
+        // The summary may list only the shared Claude & GPT group (live
+        // shape since 2026-12); Gemini's allowance then shows only in the
+        // per-model quotas, so those complete it.
+        if let Ok(windows) = &summary
+            && windows.iter().any(|w| w.id.starts_with("gemini-"))
+        {
+            return Fetched::Windows(Reading::from(summary.unwrap_or_default()));
+        }
+        let models = self
+            .quota(
+                egress,
+                "fetchAvailableModels",
+                &headers,
+                &body,
+                model_windows,
+            )
+            .await;
+        match (summary, models) {
+            (Ok(mut windows), Ok(models)) => {
+                let shared = windows.iter().any(|w| w.id.starts_with("3p-"));
+                windows.extend(models.into_iter().filter(|w| {
+                    w.id.starts_with("gemini-")
+                        || !(shared && (w.id.starts_with("claude-") || w.id.starts_with("gpt-")))
+                }));
+                sort_windows(&mut windows);
+                Fetched::Windows(Reading::from(windows))
+            }
+            (Ok(windows), Err(error)) => {
+                tracing::debug!(?error, "antigravity model quotas unavailable");
+                Fetched::Windows(Reading::from(windows))
+            }
+            (Err(_), Ok(windows)) => Fetched::Windows(Reading::from(windows)),
+            (Err(_), Err(last)) => last,
+        }
+    }
+
+    /// One quota operation across the hosts: the first non-empty reading,
+    /// else the last failure.
+    async fn quota(
+        &self,
+        egress: &dyn NetworkHttpEgress,
+        operation: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+        parse: fn(&Value) -> Vec<UsageWindow>,
+    ) -> Result<Vec<UsageWindow>, Fetched> {
+        let mut last = Fetched::Error("Antigravity returned no quota.".to_string());
+        for host in QUOTA_HOSTS {
+            let url = format!("https://{host}/v1internal:{operation}");
+            let response = match post(egress, host, url, headers.to_vec(), body.to_vec()).await {
+                Ok(response) => response,
+                Err(fetched) => {
                     last = fetched;
                     continue;
                 }
-                let windows = serde_json::from_slice::<Value>(&response.body)
-                    .map(|v| parse(&v))
-                    .unwrap_or_default(); // silent-ok: an unreadable body tries the next host
-                if !windows.is_empty() {
-                    return Fetched::Windows(Reading::from(windows));
+            };
+            if let Some(fetched) = classify_status(&response) {
+                if matches!(fetched, Fetched::Unauthorized(_)) {
+                    self.forget_access();
                 }
+                last = fetched;
+                continue;
+            }
+            let windows = serde_json::from_slice::<Value>(&response.body)
+                .map(|v| parse(&v))
+                .unwrap_or_default(); // silent-ok: an unreadable body tries the next host
+            if !windows.is_empty() {
+                return Ok(windows);
             }
         }
-        last
+        Err(last)
     }
 
     /// The first profile's sign-in: the legacy refreshable token, else
@@ -438,7 +485,12 @@ pub(crate) fn summary_windows(summary: &Value) -> Vec<UsageWindow> {
             }
         }
     }
-    // Per family, the shorter window first; unknown lengths last.
+    sort_windows(&mut windows);
+    windows
+}
+
+/// Gemini first; per family, the shorter window first; unknown lengths last.
+fn sort_windows(windows: &mut [UsageWindow]) {
     windows.sort_by_key(|w| {
         (
             !w.id.starts_with("gemini-"),
@@ -446,7 +498,6 @@ pub(crate) fn summary_windows(summary: &Value) -> Vec<UsageWindow> {
             w.window_minutes.unwrap_or(u32::MAX),
         )
     });
-    windows
 }
 
 /// Older accounts: per-model quotas with no window length; the busiest

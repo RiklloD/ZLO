@@ -524,3 +524,64 @@ async fn antigravity_keyring_sign_in_is_not_reported_signed_out() {
         "{lookups}"
     );
 }
+
+/// Live shape, 2026-12: the quota summary lists only the shared Claude & GPT
+/// group; Gemini's allowance shows only in `fetchAvailableModels`, so a
+/// summary without Gemini buckets is completed from the per-model quotas
+/// (Gemini only: the summary already covers Claude and GPT).
+#[tokio::test]
+async fn antigravity_summary_without_gemini_adds_the_model_quota() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = dir.path().join("profile/antigravity-acp");
+    std::fs::create_dir_all(&acp).unwrap();
+    std::fs::write(
+        acp.join("acp_token.json"),
+        r#"{"client_id":"c","client_secret":"s","refresh_token":"r",
+            "token_uri":"https://oauth2.googleapis.com/token"}"#,
+    )
+    .unwrap();
+    let egress = Arc::new(RecordingEgress::default());
+    egress.reply(200, &[], r#"{"access_token":"a","expires_in":3600}"#);
+    egress.reply(
+        200,
+        &[],
+        r#"{"groups":[{"displayName":"Claude and GPT models","buckets":[
+            {"bucketId":"3p-weekly","window":"weekly","remainingFraction":1},
+            {"bucketId":"3p-5h","window":"5h","remainingFraction":0.5}]}]}"#,
+    );
+    egress.reply(
+        200,
+        &[],
+        r#"{"models":{
+            "gemini-3-flash":{"modelProvider":"MODEL_PROVIDER_GOOGLE",
+                "quotaInfo":{"remainingFraction":0.75,"resetTime":"2026-12-04T17:53:21Z"}},
+            "tab_flash_lite_preview":{"modelProvider":"MODEL_PROVIDER_GOOGLE",
+                "quotaInfo":{"remainingFraction":1}},
+            "claude-opus-5-5-high":{"modelProvider":"MODEL_PROVIDER_ANTHROPIC",
+                "quotaInfo":{"remainingFraction":0.1}}}}"#,
+    );
+    let login = crate::antigravity::AntigravityLogin {
+        sign_in_dirs: vec![acp],
+        access: Mutex::new(None),
+        keyring_tool: None,
+    };
+    let monitor = UsageMonitor::with_sources(egress.clone(), vec![UsageSource::Antigravity(login)]);
+    let answer = monitor.report().await.providers.remove(0);
+    assert_eq!(answer.status, UsageStatus::Ok, "{:?}", answer.message);
+    let rows: Vec<_> = answer
+        .windows
+        .iter()
+        .map(|w| (w.label.as_str(), w.used_percent))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("Gemini Quota", 25.0),
+            ("Claude & GPT 5-hour", 50.0),
+            ("Claude & GPT Weekly", 0.0)
+        ]
+    );
+    let urls: Vec<_> = egress.calls().into_iter().map(|(url, _)| url).collect();
+    assert!(urls[1].ends_with("retrieveUserQuotaSummary"), "{urls:?}");
+    assert!(urls[2].ends_with("fetchAvailableModels"), "{urls:?}");
+}
