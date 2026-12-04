@@ -197,8 +197,6 @@ use ironclaw_turns::{ExternalToolCatalog, InMemoryExternalToolCatalog};
 use secrecy::SecretString;
 
 mod auth_engine_assembly;
-#[cfg(test)]
-use auth_engine_assembly::CompositionClientCredentials;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use auth_engine_assembly::auth_continuation_dispatcher;
 use auth_engine_assembly::{
@@ -206,6 +204,8 @@ use auth_engine_assembly::{
     ProductAuthServicesCompositionInput, ProviderClientCompositionInput,
     compose_product_auth_services, compose_provider_client,
 };
+#[cfg(test)]
+use auth_engine_assembly::{ClientCredentialProviderReadiness, CompositionClientCredentials};
 mod trigger_creation_assembly;
 use trigger_creation_assembly::TriggerCreatorPairingHook;
 pub(crate) use trigger_creation_assembly::TriggerExecutionPolicyPreflight;

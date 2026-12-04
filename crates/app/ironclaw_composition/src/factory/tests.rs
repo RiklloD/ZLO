@@ -2442,45 +2442,32 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     ))
     .await
     .expect("standalone services build");
-    let recipes = Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(
-        ironclaw_extension_host::AvailableExtensionCatalog::bundled_vendor_recipes(
-            &ironclaw_extension_host::test_support::first_party_bundles_from_inventory(),
+    let resolver_with = |engine: Option<Arc<ironclaw_auth::AuthEngine>>| {
+        ProductAuthRuntimeCredentialResolver::new_with_refresh(
+            services
+                .product_auth
+                .runtime_credential_account_selection_service(),
+            services
+                .product_auth
+                .runtime_credential_account_refresh_service(),
+            engine,
         )
-        .expect("bundled vendor recipes"),
-    ));
-    let resolver_with =
-        |client_credentials: Arc<dyn ironclaw_auth::EngineClientCredentialsSource>| {
-            let engine = Arc::new(ironclaw_auth::AuthEngine::new(
-                ironclaw_auth::AuthEngineDeps {
-                    recipes: Arc::clone(&recipes) as Arc<dyn ironclaw_auth::AuthRecipeResolver>,
-                    client_credentials,
-                    egress: Arc::new(UnreachableVendorEgress),
-                    secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
-                    callback_base: ironclaw_auth::EngineCallbackBase::new(
-                        "https://app.example/api/reborn/product-auth/oauth",
-                    )
-                    .expect("callback base"),
-                    dcr_client_name: "Ironclaw".to_string(),
-                },
-            ));
-            ProductAuthRuntimeCredentialResolver::new_with_refresh(
-                services
-                    .product_auth
-                    .runtime_credential_account_selection_service(),
-                services
-                    .product_auth
-                    .runtime_credential_account_refresh_service(),
-                Some(engine),
-            )
-        };
-    let unconfigured = resolver_with(Arc::new(CompositionClientCredentials::default()));
+    };
+    let unconfigured = resolver_with(Some(bundled_recipe_engine(Arc::new(
+        CompositionClientCredentials::default(),
+    ))));
     let mut slack_only = CompositionClientCredentials::default();
     slack_only.register_static(
         "slack_oauth_client_id",
         secrecy::SecretString::from("slack-client-id".to_string()),
     );
-    let slack_configured = resolver_with(Arc::new(slack_only));
-    let unreadable = resolver_with(Arc::new(UnreadableClientCredentials));
+    let slack_configured = resolver_with(Some(bundled_recipe_engine(Arc::new(slack_only))));
+    let unreadable = resolver_with(Some(bundled_recipe_engine(Arc::new(
+        UnreadableClientCredentials,
+    ))));
+    // No OAuth callback base: composition builds no engine and no gate
+    // driver, so no OAuth sign-in can start for any vendor.
+    let no_engine = resolver_with(None);
     let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
     let oauth = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
     let resolve = |resolver: &ProductAuthRuntimeCredentialResolver,
@@ -2531,9 +2518,118 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
         "a pasted token needs no OAuth client, so its gate stays"
     );
     assert_eq!(
-        resolve(&unreadable, "slack", "slack", oauth).await,
+        resolve(&unreadable, "slack", "slack", oauth.clone()).await,
         Err(CredentialStageError::Backend),
         "an unreadable credential store is a backend fault, not a missing client"
+    );
+    for (vendor, requester) in [("slack", "slack"), ("notion", "notion")] {
+        assert_eq!(
+            resolve(&no_engine, vendor, requester, oauth.clone()).await,
+            Err(CredentialStageError::ProviderNotConfigured),
+            "{vendor}: with no auth engine no OAuth sign-in can ever start"
+        );
+    }
+    assert_eq!(
+        resolve(
+            &no_engine,
+            "slack",
+            "slack",
+            RuntimeCredentialAccountSetup::ManualToken
+        )
+        .await,
+        Err(CredentialStageError::AuthRequired),
+        "a pasted token needs no auth engine, so its gate stays"
+    );
+}
+
+/// The real auth engine over the bundled recipes and the given client
+/// credential source — the production pieces readiness and the runtime
+/// resolver consult.
+fn bundled_recipe_engine(
+    client_credentials: Arc<dyn ironclaw_auth::EngineClientCredentialsSource>,
+) -> Arc<ironclaw_auth::AuthEngine> {
+    Arc::new(ironclaw_auth::AuthEngine::new(
+        ironclaw_auth::AuthEngineDeps {
+            recipes: Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(
+                ironclaw_extension_host::AvailableExtensionCatalog::bundled_vendor_recipes(
+                    &ironclaw_extension_host::test_support::first_party_bundles_from_inventory(),
+                )
+                .expect("bundled vendor recipes"),
+            )),
+            client_credentials,
+            egress: Arc::new(UnreachableVendorEgress),
+            secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
+            callback_base: ironclaw_auth::EngineCallbackBase::new(
+                "https://app.example/api/reborn/product-auth/oauth",
+            )
+            .expect("callback base"),
+            dcr_client_name: "Ironclaw".to_string(),
+        },
+    ))
+}
+
+/// Provider readiness answers through the same engine probe the runtime
+/// resolver uses: a configuration store that cannot be read is
+/// `Unavailable` (the dispatch-time gate reports a backend fault), never the
+/// confirmed `NotConfigured` that carries setup instructions — while the
+/// activation gate's fail-closed `remediation_for` still refuses on either.
+#[tokio::test]
+async fn provider_readiness_tells_an_unreadable_store_from_a_missing_client() {
+    use ironclaw_extension_host::{ProviderInstanceReadiness, ProviderInstanceReadinessPort};
+
+    let google = VendorId::new("google").unwrap();
+    let slack = VendorId::new("slack").unwrap();
+    let remediation = std::collections::BTreeMap::from([(
+        google.clone(),
+        "configure Google OAuth credentials".to_string(),
+    )]);
+    let readiness = |engine| ClientCredentialProviderReadiness::new(engine, remediation.clone());
+
+    let unreadable = readiness(Some(bundled_recipe_engine(Arc::new(
+        UnreadableClientCredentials,
+    ))));
+    assert_eq!(
+        unreadable.readiness_for(&google).await,
+        ProviderInstanceReadiness::Unavailable
+    );
+    assert!(
+        unreadable.remediation_for(&google).await.is_some(),
+        "activation still fails closed on an unreadable store"
+    );
+
+    let unconfigured = readiness(Some(bundled_recipe_engine(Arc::new(
+        CompositionClientCredentials::default(),
+    ))));
+    assert_eq!(
+        unconfigured.readiness_for(&google).await,
+        ProviderInstanceReadiness::NotConfigured {
+            remediation: "configure Google OAuth credentials".to_string()
+        }
+    );
+    assert_eq!(
+        unconfigured.readiness_for(&slack).await,
+        ProviderInstanceReadiness::Ready,
+        "the activation map still decides which vendors this gate watches"
+    );
+
+    let mut google_only = CompositionClientCredentials::default();
+    google_only.register_static(
+        "google_oauth_client_id",
+        secrecy::SecretString::from("google-client-id".to_string()),
+    );
+    let configured = readiness(Some(bundled_recipe_engine(Arc::new(google_only))));
+    assert_eq!(
+        configured.readiness_for(&google).await,
+        ProviderInstanceReadiness::Ready
+    );
+    assert_eq!(configured.remediation_for(&google).await, None);
+
+    assert!(
+        matches!(
+            readiness(None).readiness_for(&google).await,
+            ProviderInstanceReadiness::NotConfigured { .. }
+        ),
+        "no auth engine means no OAuth flow can start"
     );
 }
 
