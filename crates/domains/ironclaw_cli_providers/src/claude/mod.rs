@@ -160,9 +160,8 @@ pub struct ClaudeCliRuntime {
     tool_busy_bound: Duration,
     /// How long the CLI may outlive its closed input after the result.
     exit_grace: Duration,
-    /// Whether the binary accepts the thinking-summary flag, asked once
-    /// (`thinking.rs`).
-    thinking_summaries: tokio::sync::OnceCell<bool>,
+    /// Whether the binary takes the thinking-summary flag (`thinking.rs`).
+    thinking_summaries: Arc<thinking::ThinkingSupport>,
     /// How long a thread sits idle before its `/compact` (see `compact.rs`).
     idle_delay: Duration,
     /// How long one frame may take to go onto the CLI's stdin.
@@ -221,7 +220,7 @@ impl ClaudeCliRuntime {
             write_timeout: input::DEFAULT_WRITE_TIMEOUT,
             exit_grace: EXIT_GRACE,
             idle_delay: compact::IDLE_DELAY,
-            thinking_summaries: tokio::sync::OnceCell::new(),
+            thinking_summaries: thinking::ThinkingSupport::probing(),
         })
     }
 
@@ -626,7 +625,7 @@ impl ClaudeCliRuntime {
                 }
             }
         };
-        let thinking_summaries = self.thinking_summaries().await;
+        let thinking_summaries = self.thinking_summaries();
         let spawned = self
             .command(
                 &session_id,

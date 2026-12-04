@@ -221,10 +221,11 @@ async fn wait_for(cond: impl Fn() -> bool) {
     panic!("condition not reached");
 }
 
-/// A CLI that accepts `--thinking-display=summarized` is asked for thinking
-/// summaries on every turn (it writes no thinking text otherwise); one that
-/// rejects the flag is never handed it, and its turns still run. The probe
-/// asks each binary once.
+/// A CLI that knows `--thinking-display` (it refuses an invalid value and
+/// names the choices) is asked for thinking summaries once the background
+/// probe has answered; one that only exits 0 for `--version` (2.1.70) is
+/// never handed the flag, and its turns still run. No turn waits for the
+/// probe, and each binary is asked once.
 #[tokio::test]
 async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
     for knows in [true, false] {
@@ -232,16 +233,16 @@ async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
         let sink = Arc::new(Recorder::default());
         let log = dir.path().join("args.log");
         let probes = dir.path().join("probes.log");
-        let answer = if knows {
-            "exit 0"
+        let refuse = if knows {
+            "case \"$1\" in --thinking-display=summarized) ;; --thinking-display=*) echo \"error: option '--thinking-display <display>' argument is invalid. Allowed choices are summarized, omitted, highlights.\" >&2; exit 1;; esac; "
         } else {
-            "echo bad >&2; exit 1"
+            ""
         };
         let body = ANSWER
             .replacen(
                 "#!/bin/sh\n",
                 &format!(
-                    "#!/bin/sh\nif [ \"$2\" = \"--version\" ]; then echo \"$1\" >> {probes}; {answer}; fi\n",
+                    "#!/bin/sh\nif [ \"$2\" = \"--version\" ]; then echo \"$1\" >> {probes}; {refuse}exit 0; fi\n",
                     probes = probes.display()
                 ),
                 1,
@@ -253,24 +254,38 @@ async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
                 "",
             );
         let rt = configured_runtime_probing(dir.path(), script(dir.path(), "claude", &body), &sink);
+        rt.start_thinking_probe();
         let thread = thread(&rt).await;
-        for n in 1..=2 {
+        let flagged = |n: usize| {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .nth(n)
+                .is_some_and(|l| l.contains("--thinking-display=summarized"))
+        };
+        for n in 0..4 {
             rt.start_turn(&thread, input()).await.unwrap();
-            wait_for(|| sink.finished.lock().unwrap().len() == n).await;
+            wait_for(|| sink.finished.lock().unwrap().len() == n + 1).await;
+            if knows && flagged(n) {
+                break;
+            }
         }
         let args = std::fs::read_to_string(&log).unwrap();
-        assert_eq!(args.lines().count(), 2, "two turns: {args}");
-        for line in args.lines() {
-            assert_eq!(
-                line.contains("--thinking-display=summarized"),
-                knows,
-                "knows: {knows}: {line}"
-            );
+        let turns: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            turns
+                .last()
+                .is_some_and(|l| l.contains("--thinking-display=summarized")),
+            knows,
+            "knows: {knows}: {args}"
+        );
+        if !knows {
+            assert_eq!(turns.len(), 4, "every turn ran");
         }
         let asked = std::fs::read_to_string(&probes).unwrap();
         assert_eq!(
             asked.lines().collect::<Vec<_>>(),
-            ["--thinking-display=summarized"]
+            ["--thinking-display=zlo-probe"]
         );
     }
 }

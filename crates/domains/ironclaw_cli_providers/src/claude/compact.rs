@@ -142,7 +142,7 @@ impl IdleArm {
             exit_grace: rt.exit_grace,
             idle_delay: rt.idle_delay,
             // Compaction never asks for thinking summaries.
-            thinking_summaries: tokio::sync::OnceCell::new_with(Some(false)),
+            thinking_summaries: super::thinking::ThinkingSupport::settled(false),
         });
         Self {
             runtime,

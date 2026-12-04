@@ -5,11 +5,13 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
 
 use async_trait::async_trait;
+// Tokio's clock, the one `drive` sleeps on: one clock for when text was
+// sent and when it comes due (a paused test clock moves both).
 use ironclaw_llm::{CompletionStreamSink, ToolCall};
 use ironclaw_loop_contracts::sanitize_model_visible_text;
+use tokio::time::Instant;
 
 use super::streamed_tool_calls::StreamedToolCallBridge;
 use crate::HostManagedModelStreamSink;
@@ -125,9 +127,8 @@ impl ProviderStreamSink {
                 biased;
                 out = &mut call => return out,
                 () = self.held.notified(), if deadline.is_none() => {}
-                () = tokio::time::sleep_until(
-                    deadline.map_or_else(tokio::time::Instant::now, tokio::time::Instant::from_std),
-                ), if deadline.is_some() => self.flush_due().await,
+                () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                    if deadline.is_some() => self.flush_due().await,
             }
         }
     }

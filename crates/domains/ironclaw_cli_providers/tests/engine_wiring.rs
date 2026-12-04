@@ -97,6 +97,7 @@ async fn wired(after: &str) -> Wired {
         Some(bridge),
     )
     .unwrap()
+    .with_thinking_summaries(false)
     .with_exit_grace(Duration::from_millis(500));
     let rt: Arc<dyn TurnRuntime> = Arc::new(rt);
     engine.register_runtime(Arc::clone(&rt));

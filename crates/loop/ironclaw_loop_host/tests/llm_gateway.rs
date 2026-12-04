@@ -671,7 +671,7 @@ async fn gateway_stream_model_with_progress_uses_provider_streaming_and_sanitize
 /// Text the coalescing window held back reaches the host sink once the
 /// window ends, while the provider is still quiet: a pause mid-stream no
 /// longer holds the newest words until the next delta or the call's end.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn gateway_stream_model_with_progress_sends_held_text_during_a_provider_pause() {
     let host = Arc::new(RecordingHostStreamSink::default());
     let provider = Arc::new(

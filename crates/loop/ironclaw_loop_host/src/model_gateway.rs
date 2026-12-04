@@ -3766,7 +3766,7 @@ mod tests {
     /// its last whole word: the partial token waits, so the per-token
     /// redactor never sees half of one. Text waiting for a retry's
     /// replacement is not sent again during the pause.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn provider_stream_sink_drive_flushes_held_words_during_a_pause() {
         let inner = Arc::new(RecordingSafeTextSink::default());
         let sink = ProviderStreamSink::new(inner.clone());

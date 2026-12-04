@@ -463,6 +463,7 @@ pub fn register_claude_runtimes(
         let is_primary = config.runtime_id == "claude-cli";
         match claude::ClaudeCliRuntime::new(config, sink.clone(), bridge.clone()) {
             Ok(runtime) => {
+                runtime.start_thinking_probe();
                 if engine.register_runtime_if_absent(Arc::new(runtime)) {
                     registered += 1;
                     added_primary |= is_primary;

@@ -491,7 +491,10 @@ pub(super) fn live_stream(
                 }
                 Ok(_) => continue,
                 // Fell behind: a fresh snapshot replaces what was missed.
+                // The snapshot is the whole truth now: what was noted for
+                // runs whose end was among the missed events goes.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
+                    shown = LiveWatermark::default();
                     snapshot_events_marked(&bridge, &thread, &mut shown)
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -563,31 +566,38 @@ impl LiveWatermark {
     }
 }
 
-/// [`snapshot_events`], noting the bodies it sends in `shown`.
+/// [`snapshot_events`], noting in `shown` the bodies it actually sends (a
+/// body over the projection cap, or a snapshot that does not encode, sends
+/// none, and a shorter body still queued must then go through).
 fn snapshot_events_marked(
     bridge: &CliBridge,
     thread: &ThreadId,
     shown: &mut LiveWatermark,
 ) -> Vec<Value> {
-    let snap = bridge.snapshot(thread);
-    if let Some(snap) = &snap {
-        for seg in &snap.segments {
-            shown.see(&snap.run_id, seg.segment, false, seg.thinking.len());
-            shown.see(&snap.run_id, seg.segment, true, seg.text.len());
+    let mut sent = Vec::new();
+    let frames = snapshot_events_of(bridge, thread, bridge.snapshot(thread), &mut sent);
+    if !frames.is_empty() {
+        for (run, segment, is_text, len) in sent {
+            shown.see(&run, segment, is_text, len);
         }
     }
-    snapshot_events_of(bridge, thread, snap)
+    frames
 }
 
 #[cfg(test)]
 fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
-    snapshot_events_of(bridge, thread, bridge.snapshot(thread))
+    snapshot_events_of(bridge, thread, bridge.snapshot(thread), &mut Vec::new())
 }
+
+/// A text (`true`) or thinking body a snapshot carries: its run, segment
+/// and length.
+type SentBody = (String, u32, bool, usize);
 
 fn snapshot_events_of(
     bridge: &CliBridge,
     thread: &ThreadId,
     snap: Option<ironclaw_cli_providers::bridge::LiveSnapshot>,
+    sent: &mut Vec<SentBody>,
 ) -> Vec<Value> {
     let Some(snap) = snap else {
         // No turn runs: the thread's last plan still shows.
@@ -606,13 +616,24 @@ fn snapshot_events_of(
     // Segments and calls interleave as they happened: a call follows the
     // segment that led to it.
     for seg in &snap.segments {
-        items.extend(thinking_item(
-            thread,
-            &snap.run_id,
-            seg.segment,
-            &seg.thinking,
-        ));
-        items.extend(text_item(thread, &snap.run_id, seg.segment, &seg.text));
+        let bodies = [
+            (
+                false,
+                thinking_item(thread, &snap.run_id, seg.segment, &seg.thinking),
+                &seg.thinking,
+            ),
+            (
+                true,
+                text_item(thread, &snap.run_id, seg.segment, &seg.text),
+                &seg.text,
+            ),
+        ];
+        for (is_text, item, body) in bodies {
+            if let Some(item) = item {
+                sent.push((snap.run_id.clone(), seg.segment, is_text, body.len()));
+                items.push(item);
+            }
+        }
     }
     items.extend(snap.tools.iter().filter_map(|t| tool_item(thread, t)));
     items.extend(
@@ -805,13 +826,17 @@ fn thinking_item(
     segment: u32,
     body: &str,
 ) -> Option<ProductProjectionItem> {
+    // Redacted like a native stream's reasoning: a summary can repeat a
+    // credential the agent read. The body is the whole thought so far, so a
+    // token split across deltas is whole here.
+    let body = ironclaw_loop_contracts::sanitize_model_visible_text(body);
     if body.is_empty() || body.len() > PROJECTION_TEXT_MAX_BYTES {
         return None;
     }
     Some(ProductProjectionItem::Thinking {
         id: format!("thinking:{run_id}:cli:{thread}:{segment}"),
         run_id: Some(TurnRunId::parse(run_id).ok()?),
-        body: body.to_string(),
+        body,
     })
 }
 
@@ -948,6 +973,65 @@ mod tests {
     /// text included); a body queued on its subscription before that
     /// snapshot is older and does not replace it, while newer bodies, other
     /// segments and kinds, and the next run go through.
+    /// A body the snapshot cannot carry (over the projection cap) is not
+    /// noted as sent: a shorter one still queued goes through, so the
+    /// subscriber keeps a preview.
+    #[tokio::test]
+    async fn a_body_the_snapshot_could_not_carry_does_not_hold_back_a_queued_one() {
+        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-cap").unwrap();
+        let run = "6f1c1c0e-0000-4000-8000-000000000003";
+        bridge.turn_started(&thread, run);
+        bridge.text_delta(&thread, run, &"w ".repeat(PROJECTION_TEXT_MAX_BYTES), true);
+        let mut shown = LiveWatermark::default();
+        let snapshot = items(&snapshot_events_marked(&bridge, &thread, &mut shown));
+        assert!(
+            !snapshot.iter().any(|i| i.get("text").is_some()),
+            "over the cap: no text item"
+        );
+        assert!(shown.admits(&LiveEvent::Text {
+            thread: thread.clone(),
+            run_id: run.into(),
+            segment: 0,
+            body: "w w w".into(),
+        }));
+    }
+
+    /// Claude's thinking summary reaches the stream redacted, in the snapshot
+    /// and live, like a native stream's reasoning.
+    #[tokio::test]
+    async fn a_credential_in_cli_thinking_is_redacted_on_the_stream() {
+        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-redact").unwrap();
+        let run = "6f1c1c0e-0000-4000-8000-000000000004";
+        let secret = "ghp_0123456789abcdefABCDEF0123456789abcd";
+        bridge.turn_started(&thread, run);
+        // Split across deltas: whole only in the accumulated thought.
+        bridge.thinking_delta(&thread, run, "The token ghp_0123456789", true);
+        bridge.thinking_delta(&thread, run, "abcdefABCDEF0123456789abcd works.", false);
+        let snapshot = items(&snapshot_events(&bridge, &thread));
+        let thought = snapshot
+            .iter()
+            .find_map(|i| i["thinking"]["body"].as_str())
+            .expect("the thought is in the snapshot");
+        assert!(
+            !thought.contains(secret) && thought.contains("[redacted]"),
+            "{thought}"
+        );
+        let live = items_for(&LiveEvent::Thinking {
+            thread: thread.clone(),
+            run_id: run.into(),
+            segment: 0,
+            body: format!("The token {secret} works."),
+        })
+        .expect("a thinking item");
+        let live = serde_json::to_value(&live).unwrap().to_string();
+        assert!(
+            !live.contains(secret) && live.contains("[redacted]"),
+            "{live}"
+        );
+    }
+
     #[tokio::test]
     async fn a_body_queued_before_the_snapshot_never_replaces_it() {
         let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);

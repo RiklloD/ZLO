@@ -232,7 +232,8 @@ mod tests {
             sink,
             None,
         )
-        .unwrap();
+        .unwrap()
+        .with_thinking_summaries(false);
         engine.register_runtime(Arc::new(claude));
         let app = root.join("app");
         std::fs::create_dir_all(&app).unwrap();
