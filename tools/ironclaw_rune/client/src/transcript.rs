@@ -1586,28 +1586,29 @@ impl Transcript {
                             if emitted.contains(run) {
                                 continue;
                             }
+                            // An earlier, ended run with no reply to anchor
+                            // it (one stopped while parked on a gate): it is
+                            // over by this prompt, so all of it — even a
+                            // frame first seen after the prompt was sent —
+                            // and its Stop/failure notice go here, by run,
+                            // not under every newer run at the bottom.
+                            let ended_earlier = message.turn_run_id.as_deref() != Some(r)
+                                && active != Some(r)
+                                && started_runs.contains(r)
+                                && !durable_reply_runs.contains(r);
                             let before: Vec<&str> = keys
                                 .iter()
                                 .copied()
-                                .filter(|k| !shown.contains(k) && self.live[*k].at < sent)
+                                .filter(|k| {
+                                    !shown.contains(k) && (ended_earlier || self.live[*k].at < sent)
+                                })
                                 .collect();
-                            if before.is_empty() {
-                                continue;
+                            if !before.is_empty() {
+                                let reply = durable_replies.get(r).copied().or(Some(""));
+                                self.activity_rows(&before, reply, &mut rows);
+                                shown.extend(before);
                             }
-                            let reply = durable_replies.get(r).copied().or(Some(""));
-                            self.activity_rows(&before, reply, &mut rows);
-                            shown.extend(before);
-                            // An earlier run this prompt follows, now drawn
-                            // in full: its Stop/failure notice belongs here,
-                            // not under every newer run at the bottom (a
-                            // run parked on a gate has no reply to anchor
-                            // it).
-                            if message.turn_run_id.as_deref() != Some(r)
-                                && active != Some(r)
-                                && !durable_reply_runs.contains(r)
-                                && keys.iter().all(|k| shown.contains(k))
-                                && emitted.insert(run.clone())
-                            {
+                            if ended_earlier && emitted.insert(run.clone()) {
                                 self.notice_row(r, &mut rows);
                             }
                         }
@@ -2847,8 +2848,20 @@ mod tests {
             "6f1c1c0e-0000-4000-8000-0000000000a2",
             "running",
         ));
+        // A frame of the stopped run first seen after the next prompt (a
+        // replay, a slow stream): it is still the stopped run's.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a3",
+            "failed",
+        ));
 
         let rows = t.rows();
+        let late = rows
+            .iter()
+            .position(|r| r.key().contains("0000000000a3"))
+            .expect("the late frame draws");
         let at = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
         let stopped = at(&|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN))
             .expect("the stopped run keeps its notice");
@@ -2858,6 +2871,10 @@ mod tests {
         assert!(
             stopped < second,
             "Stopped belongs above the next prompt: {rows:#?}"
+        );
+        assert!(
+            late < stopped,
+            "the stopped run's late frame stays with it, above its notice: {rows:#?}"
         );
         assert!(
             !rows
