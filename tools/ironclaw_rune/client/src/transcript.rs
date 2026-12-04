@@ -1592,7 +1592,18 @@ impl Transcript {
                             // frame first seen after the prompt was sent —
                             // and its Stop/failure notice go here, by run,
                             // not under every newer run at the bottom.
-                            let ended_earlier = message.turn_run_id.as_deref() != Some(r)
+                            // Only a prompt that started a different run
+                            // ends it: not an undelivered message (no run)
+                            // nor a steer, and only once the run is known
+                            // over (the one tracked active run is not proof).
+                            let starts_other_run = message
+                                .turn_run_id
+                                .as_deref()
+                                .is_some_and(|m| m != r && !started_runs.contains(m));
+                            let over = self.settled.contains(r)
+                                || self.runs.get(r).is_some_and(|s| is_terminal(&s.status));
+                            let ended_earlier = starts_other_run
+                                && over
                                 && active != Some(r)
                                 && started_runs.contains(r)
                                 && !durable_reply_runs.contains(r);
@@ -2790,6 +2801,52 @@ mod tests {
             Row::RunNotice { text, failed: true, retryable: true, .. }
                 if text.contains("Check the provider API key.")
         ));
+    }
+
+    /// An undelivered message (no run) and a steer into the same run are
+    /// not "the next prompt": the run's later work and its notice stay below
+    /// the steer that preceded them.
+    #[test]
+    fn an_undelivered_message_does_not_pull_a_runs_later_work_above_its_steer() {
+        let mut t = Transcript::default();
+        let base = chrono::Utc::now();
+        let at = |ms: i64| (base + chrono::Duration::milliseconds(ms)).to_rfc3339();
+        t.apply(status("running"));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "start", "created_at": at(-30) },
+                    { "message_id": "m2", "sequence": 2, "kind": "user",
+                      "status": "rejected_busy", "content": "bounced", "created_at": at(-20) },
+                    { "message_id": "m3", "sequence": 3, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "steer", "created_at": at(-10) }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(frame(serde_json::json!({
+            "cursor": "c", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": [
+                { "capability_activity": {
+                    "invocation_id": "6f1c1c0e-0000-4000-8000-0000000000b1",
+                    "turn_run_id": RUN, "thread_id": "t1", "capability_id": "gmail.list_messages",
+                    "status": "completed", "input_summary": "{}",
+                    "updated_at": "2026-12-03T23:47:51Z" } }
+            ]}
+        })));
+        t.apply(status("cancelled"));
+
+        let rows = t.rows();
+        let pos = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let steer =
+            pos(&|r| matches!(r, Row::User { text, .. } if text == "steer")).expect("steer");
+        let tool = pos(&|r| r.key().contains("0000000000b1")).expect("tool");
+        let stopped = pos(&|r| matches!(r, Row::RunNotice { .. })).expect("notice");
+        assert!(
+            steer < tool && tool < stopped,
+            "work after the steer stays below it: {rows:#?}"
+        );
     }
 
     /// A run stopped while parked on a gate (it never replied), then the
