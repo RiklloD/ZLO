@@ -194,7 +194,7 @@ jobs:
       - name: Validate h2 advisory exception
         run: python3 scripts/ci/check_h2_advisory_exception.py
       - name: Run cargo deny
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
+        uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2
       - name: Reject tracked files that match .gitignore
         run: |
           tracked_ignored="$(git ls-files -ci --exclude-standard)"
