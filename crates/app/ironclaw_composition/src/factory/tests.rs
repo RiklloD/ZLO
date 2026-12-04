@@ -2367,6 +2367,7 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         services
             .product_auth
             .runtime_credential_account_refresh_service(),
+        Arc::new(ironclaw_extension_host::StaticProviderInstanceReadiness::default()),
     );
     let sso_scope = ResourceScope {
         tenant_id: nearai_account_scope.tenant_id.clone(),
@@ -2389,6 +2390,75 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         .expect("SSO user should resolve host-managed NEAR AI credential");
     assert_eq!(resolved.handle, nearai_access_secret);
     assert_eq!(resolved.scope, nearai_account_scope);
+}
+
+/// A missing OAuth account whose provider has no OAuth client on this install
+/// resolves to `ProviderNotConfigured` (the call fails visibly) instead of
+/// `AuthRequired` (an auth gate with no sign-in link, which parks the run
+/// forever). Readiness is the same port the activation gate consults; a
+/// configured provider, or a non-OAuth sign-in, keeps the ordinary gate.
+#[tokio::test]
+async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead_of_auth_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owner = "unconfigured-oauth-provider-owner";
+    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
+        owner,
+        dir.path().join("standalone"),
+    ))
+    .await
+    .expect("standalone services build");
+    let provider = VendorId::new("mailvendor").unwrap();
+    let resolver_with = |readiness: ironclaw_extension_host::StaticProviderInstanceReadiness| {
+        ProductAuthRuntimeCredentialResolver::new_with_refresh(
+            services
+                .product_auth
+                .runtime_credential_account_selection_service(),
+            services
+                .product_auth
+                .runtime_credential_account_refresh_service(),
+            Arc::new(readiness),
+        )
+    };
+    let unconfigured = resolver_with(
+        ironclaw_extension_host::StaticProviderInstanceReadiness::new(
+            std::collections::BTreeMap::from([(
+                provider.clone(),
+                "configure the mail vendor OAuth client".to_string(),
+            )]),
+        ),
+    );
+    let configured =
+        resolver_with(ironclaw_extension_host::StaticProviderInstanceReadiness::default());
+    let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
+    let oauth = RuntimeCredentialAccountSetup::OAuth {
+        scopes: vec!["mail.read".to_string()],
+    };
+    let requester = ExtensionId::new("mail").unwrap();
+    let request = |setup| RuntimeCredentialAccountRequest {
+        scope: &scope,
+        provider: &provider,
+        setup,
+        provider_scopes: &[],
+        requester_extension: &requester,
+    };
+
+    assert_eq!(
+        unconfigured.resolve_access_secret(request(&oauth)).await,
+        Err(CredentialStageError::ProviderNotConfigured),
+        "no account and no OAuth client: no sign-in can ever start"
+    );
+    assert_eq!(
+        configured.resolve_access_secret(request(&oauth)).await,
+        Err(CredentialStageError::AuthRequired),
+        "a configured provider keeps the ordinary sign-in gate"
+    );
+    assert_eq!(
+        unconfigured
+            .resolve_access_secret(request(&RuntimeCredentialAccountSetup::ManualToken))
+            .await,
+        Err(CredentialStageError::AuthRequired),
+        "a pasted token needs no OAuth client, so its gate stays"
+    );
 }
 
 #[tokio::test]

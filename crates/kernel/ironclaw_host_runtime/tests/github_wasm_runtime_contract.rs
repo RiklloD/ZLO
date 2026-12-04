@@ -1665,6 +1665,95 @@ async fn host_runtime_services_missing_github_runtime_secret_blocks_on_auth() {
     );
 }
 
+/// The model's call must not park on an auth gate nobody can resolve: when the
+/// credential is missing AND its provider has no OAuth client configured on
+/// this install (the resolver's `ProviderNotConfigured`), no sign-in link can
+/// ever be offered. Driven through the full `invoke_capability` path
+/// (authorizer obligation -> credential-account resolver -> obligation failure
+/// -> response processor), the outcome must be a model-visible `Failed` whose
+/// host-authored remediation names the extension, its provider, and where the
+/// operator fixes it — never `AuthRequired`.
+#[tokio::test]
+async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead_of_auth_gate() {
+    let capability_id = CapabilityId::new("github.search_issues").unwrap();
+    let scope = sample_scope(InvocationId::new());
+    let network = RecordingNetworkHttpEgress::with_body(
+        br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
+    );
+    let secret_store = Arc::new(SecretStore::ephemeral());
+    let slot_handle = SecretHandle::new("github_runtime_token").unwrap();
+    let services = HostRuntimeServices::new(
+        Arc::new(registry_with_github_package()),
+        Arc::new(filesystem_with_github_package()),
+        Arc::new(governor_with_default_limit(sample_account())),
+        Arc::new(ObligatingAuthorizer::new(vec![
+            Obligation::ApplyNetworkPolicy {
+                policy: github_policy(),
+            },
+            Obligation::InjectCredentialAccountOnce {
+                handle: slot_handle,
+                provider: VendorId::new("github").unwrap(),
+                setup: ironclaw_host_api::capability::RuntimeCredentialAccountSetup::OAuth {
+                    scopes: Vec::new(),
+                },
+                provider_scopes: Vec::new(),
+                requester_extension: ExtensionId::new("github").unwrap(),
+            },
+        ])),
+        ProcessServices::in_memory(),
+        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+    )
+    .with_secret_store(Arc::clone(&secret_store))
+    .with_runtime_credential_account_resolver(Arc::new(FixedRuntimeCredentialAccountResolver {
+        result: Err(CredentialStageError::ProviderNotConfigured),
+    }))
+    .with_trust_policy(Arc::new(github_first_party_trust_policy()))
+    .try_with_host_http_egress(network.clone())
+    .unwrap()
+    .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
+    .unwrap();
+
+    let outcome = services
+        .host_runtime_for_local_testing()
+        .invoke_capability(wasm_runtime_request_for_scope(
+            capability_id.clone(),
+            scope,
+            json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+        ))
+        .await
+        .unwrap();
+
+    let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+        panic!("expected a model-visible failure, not an auth gate, got {outcome:?}");
+    };
+    assert_eq!(failure.capability_id, capability_id);
+    assert_eq!(failure.kind, FailureKind::OperationFailed);
+    let Some(ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation { text }) =
+        failure.detail.as_ref()
+    else {
+        panic!(
+            "expected host-authored setup remediation, got {:?}",
+            failure.detail
+        );
+    };
+    let text = text.as_ref();
+    for needle in [
+        "GitHub isn't connected",
+        "no OAuth client is configured",
+        "`github`",
+        "Settings → Extensions → GitHub",
+    ] {
+        assert!(
+            text.contains(needle),
+            "remediation lacks {needle:?}: {text}"
+        );
+    }
+    assert!(
+        network.requests().is_empty(),
+        "an unconfigured provider must fail before dispatch"
+    );
+}
+
 /// Audit F-010: per-user token isolation for the `slack_user` first-party
 /// tool. A `slack_user` capability dispatch must inject the *authenticated
 /// user's personal* Slack token — the `xoxp-` user token resolved from the

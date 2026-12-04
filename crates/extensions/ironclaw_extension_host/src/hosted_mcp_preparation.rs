@@ -483,6 +483,12 @@ impl HostedMcpPreparationService {
                             requirements,
                         )?,
                     )),
+                    CredentialStageError::ProviderNotConfigured => {
+                        Err(ProductOperationFailure::ProviderInstanceNotConfigured {
+                            reason: "no OAuth client is configured for this extension's provider"
+                                .to_string(),
+                        })
+                    }
                     CredentialStageError::Backend => Err(ProductOperationFailure::Transient {
                         reason: "hosted MCP credential staging is temporarily unavailable"
                             .to_string(),

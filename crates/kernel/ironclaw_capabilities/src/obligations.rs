@@ -62,6 +62,12 @@ pub enum CapabilityObligationFailureKind {
     Output,
     Resource,
     Secret,
+    /// A required product-auth credential is missing and its provider has no
+    /// OAuth client configured on this install, so no sign-in can start
+    /// (`CredentialStageError::ProviderNotConfigured`). Model-visible: the
+    /// model relays the setup step instead of the run parking on an auth gate
+    /// nobody can resolve.
+    ProviderNotConfigured,
 }
 
 impl std::fmt::Display for CapabilityObligationFailureKind {
@@ -73,6 +79,7 @@ impl std::fmt::Display for CapabilityObligationFailureKind {
             Self::Output => "Output",
             Self::Resource => "Resource",
             Self::Secret => "Secret",
+            Self::ProviderNotConfigured => "ProviderNotConfigured",
         })
     }
 }

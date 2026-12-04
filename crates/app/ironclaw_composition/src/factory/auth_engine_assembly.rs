@@ -696,16 +696,22 @@ fn auth_execution_context(
 pub(super) struct ProductAuthRuntimeCredentialResolver {
     accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
     refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
+    /// The same live client-credential readiness the activation gate and the
+    /// auth engine use, so "can a sign-in start for this provider" has one
+    /// answer everywhere.
+    provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
 }
 
 impl ProductAuthRuntimeCredentialResolver {
     pub(super) fn new_with_refresh(
         accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
         refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
+        provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
     ) -> Self {
         Self {
             accounts,
             refresher,
+            provider_instance_readiness,
         }
     }
 }
@@ -722,6 +728,44 @@ impl fmt::Debug for ProductAuthRuntimeCredentialResolver {
 #[async_trait::async_trait]
 impl RuntimeCredentialAccountResolver for ProductAuthRuntimeCredentialResolver {
     async fn resolve_access_secret(
+        &self,
+        request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {
+        let provider = request.provider;
+        let requester_extension = request.requester_extension;
+        let signs_in_with_oauth = matches!(
+            request.setup,
+            ironclaw_host_api::capability::RuntimeCredentialAccountSetup::OAuth { .. }
+        );
+        match self.resolve_configured_account(request).await {
+            // The account is missing or unusable. An OAuth sign-in needs this
+            // deployment's OAuth client for the provider; when there is none,
+            // an auth gate could never render a sign-in link and the run
+            // would park forever. Report the setup fault instead so the call
+            // ends as a model-visible failure.
+            Err(CredentialStageError::AuthRequired)
+                if signs_in_with_oauth
+                    && self
+                        .provider_instance_readiness
+                        .remediation_for(provider)
+                        .await
+                        .is_some() =>
+            {
+                tracing::debug!(
+                    provider = %provider,
+                    requester_extension = %requester_extension,
+                    "runtime product-auth account missing and provider has no OAuth client configured"
+                );
+                Err(CredentialStageError::ProviderNotConfigured)
+            }
+            result => result,
+        }
+    }
+}
+
+impl ProductAuthRuntimeCredentialResolver {
+    /// Select, refresh, and validate the caller's account for `request`.
+    async fn resolve_configured_account(
         &self,
         request: RuntimeCredentialAccountRequest<'_>,
     ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {

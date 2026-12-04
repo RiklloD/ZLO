@@ -714,7 +714,7 @@ impl fmt::Debug for DispatchError {
     }
 }
 
-/// Stable two-variant error for staged credential operations.
+/// Stable error for staged credential operations.
 ///
 /// Both the host-runtime staging layer (`ProductAuthCredentialStageError`) and the
 /// per-extension staging traits (e.g. `GsuiteCredentialStageError`) map 1:1 to this
@@ -723,6 +723,14 @@ impl fmt::Debug for DispatchError {
 pub enum CredentialStageError {
     /// Credential is missing, expired, or revoked — user must re-authenticate.
     AuthRequired,
+    /// Credential is missing AND the deployment cannot start a sign-in for its
+    /// provider (no OAuth client configured for it on this install).
+    ///
+    /// Distinct from [`Self::AuthRequired`] because no user action can satisfy
+    /// it: an auth gate raised for it could never render a sign-in link and
+    /// would park the run forever. Callers surface it as a correctable,
+    /// model-visible failure naming the operator setup step instead.
+    ProviderNotConfigured,
     /// Internal staging failure not attributable to the user's credentials.
     Backend,
 }

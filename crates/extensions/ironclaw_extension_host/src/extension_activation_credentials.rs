@@ -81,6 +81,11 @@ fn map_activation_credential_stage_error(error: CredentialStageError) -> Product
         CredentialStageError::AuthRequired => ProductOperationFailure::InvalidBindingRequest {
             reason: "extension requires product auth credentials before activation".to_string(),
         },
+        CredentialStageError::ProviderNotConfigured => {
+            ProductOperationFailure::ProviderInstanceNotConfigured {
+                reason: "no OAuth client is configured for this extension's provider".to_string(),
+            }
+        }
         CredentialStageError::Backend => ProductOperationFailure::Transient {
             reason: "extension product auth credential state is temporarily unavailable"
                 .to_string(),

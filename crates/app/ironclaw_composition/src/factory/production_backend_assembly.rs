@@ -855,6 +855,7 @@ pub(super) async fn build_backend_production(
         ProductAuthRuntimeCredentialResolver::new_with_refresh(
             product_auth_dependencies.runtime_credential_account_selection_service(),
             product_auth_dependencies.runtime_credential_account_refresh_service(),
+            Arc::clone(&provider_instance_readiness),
         ),
     ));
     // One settings store, shared by the WASM lane (reads), the hook factory

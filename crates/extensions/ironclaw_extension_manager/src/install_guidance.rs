@@ -97,6 +97,10 @@ pub(crate) async fn resolve_device_link_user_setup(
         // above as a *missing* requirement. If that ever changes, `Required`
         // stays the right reading of "missing, expired, or revoked".
         Err(CredentialStageError::AuthRequired) => DeviceLinkUserSetup::Required,
+        // Total-match formality: only the runtime account resolver produces
+        // this, never the activation gate. Linking is still what the user
+        // would have to do, so `Required` stays the honest reading.
+        Err(CredentialStageError::ProviderNotConfigured) => DeviceLinkUserSetup::Required,
         // The one error that actually reaches here, and the contract documents
         // it as "not attributable to the user's credentials". Both guesses are
         // wrong, so the copy says so instead of picking one.
