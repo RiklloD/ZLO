@@ -263,7 +263,9 @@ async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
                 .nth(n)
                 .is_some_and(|l| l.contains("--thinking-display=summarized"))
         };
-        for n in 0..4 {
+        // The probe answers in tens of milliseconds; a turn takes ~0.5 s.
+        let turns = if knows { 10 } else { 4 };
+        for n in 0..turns {
             rt.start_turn(&thread, input()).await.unwrap();
             wait_for(|| sink.finished.lock().unwrap().len() == n + 1).await;
             if knows && flagged(n) {

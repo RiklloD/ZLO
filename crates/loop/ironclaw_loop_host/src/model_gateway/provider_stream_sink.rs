@@ -126,7 +126,8 @@ impl ProviderStreamSink {
             tokio::select! {
                 biased;
                 out = &mut call => return out,
-                () = self.held.notified(), if deadline.is_none() => {}
+                // Newly held text: its deadline may be sooner than the armed one.
+                () = self.held.notified() => {}
                 () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
                     if deadline.is_some() => self.flush_due().await,
             }

@@ -3809,6 +3809,40 @@ mod tests {
         );
     }
 
+    /// Held reasoning that comes due before text already waiting goes out at
+    /// its own deadline, not the text's: a newly held delta re-arms the
+    /// flush when its deadline is sooner.
+    #[tokio::test(start_paused = true)]
+    async fn provider_stream_sink_drive_flushes_at_the_earliest_deadline() {
+        use std::time::Duration;
+        let inner = Arc::new(RecordingSafeTextSink::default());
+        let sink = ProviderStreamSink::new(inner.clone());
+        let reasoning = || {
+            inner
+                .reasoning
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .concat()
+        };
+        let at_70 = sink
+            .drive(async {
+                tokio::time::sleep(Duration::from_millis(36)).await;
+                // Sent at once (its window opened at 0): the next is held to 69.
+                sink.reasoning_delta("x ".to_string()).await;
+                tokio::time::sleep(Duration::from_millis(4)).await;
+                sink.text_delta("a".to_string()).await;
+                // Held to 73: the flush arms for it.
+                sink.text_delta("b".to_string()).await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                // Held to 69, sooner than the armed 73.
+                sink.reasoning_delta("y ".to_string()).await;
+                tokio::time::sleep(Duration::from_millis(29)).await;
+                reasoning()
+            })
+            .await;
+        assert_eq!(at_70, "x y ", "the thought went out at 69, not 73");
+    }
+
     struct DiscardingSafeTextSink;
 
     #[async_trait]

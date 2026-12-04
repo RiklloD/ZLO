@@ -16,6 +16,8 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use tokio::io::AsyncReadExt;
+
 /// The argument that asks for thinking summaries.
 pub(super) const SUMMARIES: &str = "--thinking-display=summarized";
 
@@ -24,6 +26,9 @@ const PROBE_ARG: &str = "--thinking-display=zlo-probe";
 
 /// How long the probe may take (a Node CLI starts in well under this).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much of the probe's error output is read (the refusal is one line).
+const PROBE_STDERR_MAX: u64 = 8 * 1024;
 
 /// Whether one account's CLI takes [`SUMMARIES`].
 pub(super) struct ThinkingSupport {
@@ -34,9 +39,34 @@ pub(super) struct ThinkingSupport {
 
 #[derive(Default)]
 struct Probe {
-    /// The answer and the binary's modification time it was given for.
-    known: Option<(Option<SystemTime>, bool)>,
+    /// The answer and the binary it was given for.
+    known: Option<(BinaryId, bool)>,
     running: bool,
+}
+
+/// What tells one binary from another at the same path: the file it
+/// resolves to (a symlink switch changes it), its size and its modification
+/// time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BinaryId {
+    inode: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl BinaryId {
+    /// `None` when the binary cannot be read: nothing is known about it. The
+    /// turn launches this same path right after, so the stat adds no stall
+    /// its own spawn would not.
+    fn of(binary: &Path) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(binary).ok()?; // silent-ok: an unreadable binary is unknown, and its turn reports the spawn failure
+        Some(Self {
+            inode: meta.ino(),
+            len: meta.len(),
+            modified: meta.modified().ok(), // silent-ok: a filesystem without mtimes still has inode and size
+        })
+    }
 }
 
 impl ThinkingSupport {
@@ -63,10 +93,12 @@ impl ThinkingSupport {
         if let Some(on) = self.settled {
             return on;
         }
-        let modified = std::fs::metadata(binary).and_then(|m| m.modified()).ok(); // silent-ok: an unreadable binary is probed (and fails) like a missing one
+        let Some(id) = BinaryId::of(binary) else {
+            return false;
+        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((at, on)) = state.known
-            && at == modified
+        if let Some((known, on)) = state.known
+            && known == id
         {
             return on;
         }
@@ -83,10 +115,12 @@ impl ThinkingSupport {
         let config_dir = config_dir.map(Path::to_path_buf);
         runtime.spawn(async move {
             let answer = supported(&binary, config_dir.as_deref()).await;
+            // Replaced while it was asked: the answer is for neither.
+            let unchanged = BinaryId::of(&binary) == Some(id);
             let mut state = me.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.running = false;
-            if let Some(on) = answer {
-                state.known = Some((modified, on));
+            if let (Some(on), true) = (answer, unchanged) {
+                state.known = Some((id, on));
             }
         });
         false
@@ -94,8 +128,12 @@ impl ThinkingSupport {
 }
 
 /// Whether `binary` knows [`SUMMARIES`], run as a turn would be for the
-/// account (`CLAUDE_CONFIG_DIR` set or cleared the same way). `None`: the
-/// probe could not run or finish, so nothing is known.
+/// account (`CLAUDE_CONFIG_DIR` set or cleared the same way). `Some(true)`:
+/// it refused the invalid value naming the choices. `Some(false)`: it
+/// answered without knowing the flag (exit 0 for `--version`, or an
+/// unknown-option error naming it). `None`: no recognisable answer (it could
+/// not start, timed out, crashed, or said something else), so nothing is
+/// known and a later turn asks again.
 pub(super) async fn supported(binary: &Path, config_dir: Option<&Path>) -> Option<bool> {
     let mut cmd = tokio::process::Command::new(binary);
     cmd.arg(PROBE_ARG)
@@ -108,10 +146,27 @@ pub(super) async fn supported(binary: &Path, config_dir: Option<&Path>) -> Optio
         Some(dir) => cmd.env("CLAUDE_CONFIG_DIR", dir),
         None => cmd.env_remove("CLAUDE_CONFIG_DIR"),
     };
-    let output = match tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => {
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
             tracing::debug!(%error, "claude cli: thinking-summary probe did not start");
+            return None;
+        }
+    };
+    let stderr = child.stderr.take();
+    let answer = async {
+        let mut said = Vec::new();
+        if let Some(stderr) = stderr
+            && let Err(error) = stderr.take(PROBE_STDERR_MAX).read_to_end(&mut said).await
+        {
+            tracing::debug!(%error, "claude cli: thinking-summary probe output unreadable");
+        }
+        (child.wait().await, said)
+    };
+    let (status, said) = match tokio::time::timeout(PROBE_TIMEOUT, answer).await {
+        Ok((Ok(status), said)) => (status, said),
+        Ok((Err(error), _)) => {
+            tracing::debug!(%error, "claude cli: thinking-summary probe lost");
             return None;
         }
         Err(_) => {
@@ -119,12 +174,17 @@ pub(super) async fn supported(binary: &Path, config_dir: Option<&Path>) -> Optio
             return None;
         }
     };
-    let said = String::from_utf8_lossy(&output.stderr);
-    Some(
-        !output.status.success()
-            && said.contains("--thinking-display")
-            && said.contains("summarized"),
-    )
+    let said = String::from_utf8_lossy(&said).to_ascii_lowercase();
+    let names_flag = said.contains("--thinking-display");
+    if status.success() {
+        Some(false)
+    } else if names_flag && said.contains("summarized") {
+        Some(true)
+    } else if names_flag && said.contains("unknown option") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 impl super::ClaudeCliRuntime {
@@ -174,6 +234,25 @@ mod tests {
         path
     }
 
+    fn crashing(dir: &Path) -> PathBuf {
+        let path = dir.join("claude-crash");
+        std::fs::write(&path, "#!/bin/sh\necho 'segfault' >&2\nexit 139\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// Until the background probe has settled (one is not running).
+    async fn settled(support: &ThinkingSupport) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            if !support.state.lock().unwrap().running {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "the probe settled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     #[tokio::test]
     async fn only_a_cli_that_names_the_flags_choices_counts_as_knowing_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -186,6 +265,11 @@ mod tests {
             "exit 0 is not evidence"
         );
         assert_eq!(supported(&dir.path().join("missing"), None).await, None);
+        assert_eq!(
+            supported(&crashing(dir.path()), None).await,
+            None,
+            "a crash is no answer"
+        );
     }
 
     #[tokio::test]
@@ -198,42 +282,40 @@ mod tests {
         assert_eq!(log.lines().collect::<Vec<_>>(), ["/acct/two", "unset"]);
     }
 
-    /// A turn never waits for the probe: the first runs without the flag,
-    /// later ones follow the answer, and a replaced binary is asked again.
+    /// A turn never waits for the probe: while it runs, turns go without the
+    /// flag; once settled, they follow the answer; a replaced binary is not
+    /// trusted until it is asked in turn.
     #[tokio::test]
     async fn turns_follow_the_answer_without_waiting_and_a_new_binary_is_asked_again() {
         let dir = tempfile::tempdir().unwrap();
         let cli = script(dir.path(), true);
         let support = ThinkingSupport::probing();
-        assert!(
-            !support.for_turn(&cli, None),
-            "unknown yet: no flag, no wait"
-        );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while !support.for_turn(&cli, None) {
-            assert!(tokio::time::Instant::now() < deadline, "the probe answered");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        // Replaced by an older CLI (a new modification time).
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        let cli = script(dir.path(), false);
-        let later = SystemTime::now() + Duration::from_secs(5);
-        std::fs::File::options()
-            .write(true)
-            .open(&cli)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
-        assert!(
-            !support.for_turn(&cli, None),
-            "a new binary is not trusted yet"
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!support.for_turn(&cli, None), "pending: no flag, no wait");
+        settled(&support).await;
+        assert!(support.for_turn(&cli, None), "settled: the flag");
+        // Replaced by an older CLI: another file at the same path.
+        let older = script(dir.path(), false);
+        std::fs::rename(&older, dir.path().join("claude.new")).unwrap();
+        std::fs::rename(dir.path().join("claude.new"), &cli).unwrap();
+        assert!(!support.for_turn(&cli, None), "pending again: no flag");
+        settled(&support).await;
         assert!(
             !support.for_turn(&cli, None),
             "the older CLI is never handed the flag"
         );
         let asked = std::fs::read_to_string(dir.path().join("env.log")).unwrap();
         assert_eq!(asked.lines().count(), 2, "asked once per binary: {asked}");
+    }
+
+    /// A probe that gave no recognisable answer is not remembered: the next
+    /// turn asks again.
+    #[tokio::test]
+    async fn no_answer_is_not_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = crashing(dir.path());
+        let support = ThinkingSupport::probing();
+        assert!(!support.for_turn(&cli, None));
+        settled(&support).await;
+        assert!(support.state.lock().unwrap().known.is_none());
     }
 }

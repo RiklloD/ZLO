@@ -491,10 +491,9 @@ pub(super) fn live_stream(
                 }
                 Ok(_) => continue,
                 // Fell behind: a fresh snapshot replaces what was missed.
-                // The snapshot is the whole truth now: what was noted for
-                // runs whose end was among the missed events goes.
+                // The snapshot adds to what was noted: an older frame of a
+                // run that ended among the missed events may still be queued.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    shown = LiveWatermark::default();
                     snapshot_events_marked(&bridge, &thread, &mut shown)
                 }
                 Err(broadcast::error::RecvError::Closed) => return,
@@ -523,13 +522,31 @@ pub(super) fn live_stream(
 /// run, segment and kind. A live body only grows within its segment, so a
 /// shorter one is older than what the subscriber has: it was queued on the
 /// subscription before the snapshot that showed its newer form.
+///
+/// It is kept across a lag (the recovery snapshot only adds to it): a run
+/// that ended among the missed events may still have an older frame in the
+/// broadcast buffer. Runs leave on their end, and beyond
+/// [`WATERMARK_RUNS`] the oldest goes, so missed ends cannot grow it.
 #[derive(Default)]
 struct LiveWatermark {
     longest: std::collections::HashMap<(String, u32, bool), usize>,
+    /// Runs noted, oldest first.
+    runs: std::collections::VecDeque<String>,
 }
+
+/// Runs a subscriber's watermark remembers.
+const WATERMARK_RUNS: usize = 8;
 
 impl LiveWatermark {
     fn see(&mut self, run_id: &str, segment: u32, is_text: bool, len: usize) -> bool {
+        if !self.runs.iter().any(|r| r == run_id) {
+            self.runs.push_back(run_id.to_string());
+            while self.runs.len() > WATERMARK_RUNS {
+                if let Some(old) = self.runs.pop_front() {
+                    self.forget(&old);
+                }
+            }
+        }
         let longest = self
             .longest
             .entry((run_id.to_string(), segment, is_text))
@@ -558,11 +575,16 @@ impl LiveWatermark {
             } => self.see(run_id, *segment, false, body.len()),
             // A turn's end: its bodies are settled, and the next run starts fresh.
             LiveEvent::Ended { run_id, .. } => {
-                self.longest.retain(|(run, ..), _| run != run_id);
+                self.runs.retain(|r| r != run_id);
+                self.forget(run_id);
                 true
             }
             _ => true,
         }
+    }
+
+    fn forget(&mut self, run_id: &str) {
+        self.longest.retain(|(run, ..), _| run != run_id);
     }
 }
 
@@ -826,10 +848,7 @@ fn thinking_item(
     segment: u32,
     body: &str,
 ) -> Option<ProductProjectionItem> {
-    // Redacted like a native stream's reasoning: a summary can repeat a
-    // credential the agent read. The body is the whole thought so far, so a
-    // token split across deltas is whole here.
-    let body = ironclaw_loop_contracts::sanitize_model_visible_text(body);
+    let body = thinking_display(body);
     if body.is_empty() || body.len() > PROJECTION_TEXT_MAX_BYTES {
         return None;
     }
@@ -838,6 +857,30 @@ fn thinking_item(
         run_id: Some(TurnRunId::parse(run_id).ok()?),
         body,
     })
+}
+
+/// A CLI thought as the person may see it. A summary can repeat a
+/// credential the agent read, so known formats and labelled values
+/// (`token=…`, `password: …`) are redacted. The body is the whole thought so
+/// far; its last word shows once whitespace or closing punctuation ends it,
+/// so a credential still arriving is never sent half-formed, before the
+/// redactor can recognise it.
+fn thinking_display(body: &str) -> String {
+    let finished = body.chars().next_back().is_some_and(|c| {
+        c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | ';' | ')' | ']' | '"' | '\'')
+    });
+    let shown = if finished {
+        body
+    } else {
+        let cut = body
+            .char_indices()
+            .rev()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        // `cut` ends a whitespace char found by `char_indices`: a boundary.
+        body.get(..cut).unwrap_or_default()
+    };
+    ironclaw_safety::redact_model_input_text(shown).into_text()
 }
 
 /// A CLI tool call as an activity row: `cli.<tool>` (`cli.bash`,
@@ -998,37 +1041,80 @@ mod tests {
     }
 
     /// Claude's thinking summary reaches the stream redacted, in the snapshot
-    /// and live, like a native stream's reasoning.
+    /// and live: known formats, labelled values (`token=…`), and a credential
+    /// still arriving (its last word waits until it ends, so no half-formed
+    /// key goes out before the redactor can recognise it).
     #[tokio::test]
     async fn a_credential_in_cli_thinking_is_redacted_on_the_stream() {
         let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
         let thread = ThreadId::new("t-redact").unwrap();
         let run = "6f1c1c0e-0000-4000-8000-000000000004";
-        let secret = "ghp_0123456789abcdefABCDEF0123456789abcd";
+        let github = "ghp_0123456789abcdefABCDEF0123456789abcd";
         bridge.turn_started(&thread, run);
-        // Split across deltas: whole only in the accumulated thought.
-        bridge.thinking_delta(&thread, run, "The token ghp_0123456789", true);
-        bridge.thinking_delta(&thread, run, "abcdefABCDEF0123456789abcd works.", false);
+        bridge.thinking_delta(&thread, run, &format!("Set token={github} then"), true);
         let snapshot = items(&snapshot_events(&bridge, &thread));
         let thought = snapshot
             .iter()
             .find_map(|i| i["thinking"]["body"].as_str())
             .expect("the thought is in the snapshot");
+        assert!(!thought.contains("ghp_"), "assignment redacted: {thought}");
         assert!(
-            !thought.contains(secret) && thought.contains("[redacted]"),
-            "{thought}"
+            !thought.ends_with("then"),
+            "the unfinished word waits: {thought}"
         );
-        let live = items_for(&LiveEvent::Thinking {
+
+        let live = |body: &str| {
+            let item = items_for(&LiveEvent::Thinking {
+                thread: thread.clone(),
+                run_id: run.into(),
+                segment: 0,
+                body: body.into(),
+            })
+            .unwrap_or_default();
+            serde_json::to_value(&item).unwrap().to_string()
+        };
+        let partial = live("The key is AKIAIOSF");
+        assert!(
+            !partial.contains("AKIA"),
+            "a key still arriving waits: {partial}"
+        );
+        let whole = live("The key is AKIAIOSFODNN7EXAMPLE.");
+        assert!(!whole.contains("AKIAIOSFODNN7EXAMPLE"), "{whole}");
+        let plain = live("Checking the config file.");
+        assert!(
+            plain.contains("Checking the config file."),
+            "a finished thought shows whole: {plain}"
+        );
+    }
+
+    /// A finished run's bodies stay noted across a lag (the recovery snapshot
+    /// no longer shows the run, but an older frame of it may still be
+    /// queued), and only the newest runs are remembered.
+    #[tokio::test]
+    async fn the_watermark_keeps_a_finished_run_across_a_lag_and_stays_bounded() {
+        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
+        let thread = ThreadId::new("t-lag").unwrap();
+        let mut shown = LiveWatermark::default();
+        let text = |run: &str, body: &str| LiveEvent::Text {
             thread: thread.clone(),
             run_id: run.into(),
             segment: 0,
-            body: format!("The token {secret} works."),
-        })
-        .expect("a thinking item");
-        let live = serde_json::to_value(&live).unwrap().to_string();
+            body: body.into(),
+        };
+        assert!(shown.admits(&text("a", "A B")));
+        // Lag recovery after run a ended: the snapshot has no a.
+        snapshot_events_marked(&bridge, &thread, &mut shown);
         assert!(
-            !live.contains(secret) && live.contains("[redacted]"),
-            "{live}"
+            !shown.admits(&text("a", "A")),
+            "the queued older frame stays out"
+        );
+        for n in 0..WATERMARK_RUNS {
+            assert!(shown.admits(&text(&format!("r{n}"), "x")));
+        }
+        assert!(shown.runs.len() <= WATERMARK_RUNS && !shown.runs.iter().any(|r| r == "a"));
+        assert!(
+            shown.longest.keys().all(|(run, ..)| run != "a"),
+            "the oldest run went"
         );
     }
 
