@@ -375,6 +375,14 @@ impl DefaultAuthInteractionService {
     /// link for a gate the run has left: it is cancelled. A flow landing
     /// after the sweep sees the resumed run and is withheld by
     /// [`super::ParkedGateAuthChallenges`].
+    ///
+    /// The sweep is bound to the suspension being denied: once the resume
+    /// returned, the woken run may call the same capability again and
+    /// re-park on the SAME gate ref (gate refs are derived from the
+    /// requirement), and the flow that new suspension's prompt creates is
+    /// valid. A flow's continuation names only `(run, gate)`, so the bound is
+    /// its creation time: only a flow created no later than the moment the
+    /// denying resume returned belongs to the denied suspension.
     async fn resume_denied_and_sweep(
         &self,
         request: ResolveAuthInteractionRequest,
@@ -386,13 +394,16 @@ impl DefaultAuthInteractionService {
         let response = self
             .resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
             .await?;
-        self.cancel_flow_landed_after_deny(&scope, run_id, &gate_ref, denied_flow)
+        let resumed_at = chrono::Utc::now();
+        self.cancel_flow_landed_after_deny(&scope, run_id, &gate_ref, denied_flow, resumed_at)
             .await;
         Ok(response)
     }
 
     /// The sweep of [`Self::resume_denied_and_sweep`]. `denied_flow` is the
-    /// flow the deny itself cancelled (never cancelled twice). Best-effort:
+    /// flow the deny itself cancelled (never cancelled twice); a flow created
+    /// after `resumed_at` belongs to a later suspension and is left alone.
+    /// Best-effort:
     /// the denial already stands; a sweep failure leaves a flow that expires
     /// unused.
     async fn cancel_flow_landed_after_deny(
@@ -401,6 +412,7 @@ impl DefaultAuthInteractionService {
         run_id: TurnRunId,
         gate_ref: &TurnGateRef,
         denied_flow: Option<AuthFlowId>,
+        resumed_at: chrono::DateTime<chrono::Utc>,
     ) {
         let gate = match self
             .read_model
@@ -418,7 +430,7 @@ impl DefaultAuthInteractionService {
                 return;
             }
         };
-        if denied_flow == Some(gate.flow().id) {
+        if denied_flow == Some(gate.flow().id) || gate.flow().created_at > resumed_at {
             return;
         }
         if let Err(error) = self.cancel_auth_flow_if_active(&gate).await {

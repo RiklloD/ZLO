@@ -1998,6 +1998,28 @@ fn setup_challenge() -> AuthChallenge {
 /// `ProcessGateAuthInteractionReadModel`).
 struct FlowSourceAuthReadModel {
     flows: Arc<ironclaw_auth::InMemoryAuthProductServices>,
+    reads: std::sync::atomic::AtomicUsize,
+    re_park_before_sweep: Mutex<Option<ReParkBeforeSweep>>,
+}
+
+impl FlowSourceAuthReadModel {
+    fn new(flows: Arc<ironclaw_auth::InMemoryAuthProductServices>) -> Self {
+        Self {
+            flows,
+            reads: std::sync::atomic::AtomicUsize::new(0),
+            re_park_before_sweep: Mutex::new(None),
+        }
+    }
+}
+
+/// After the deny's resume returned and before its sweep reads the gate
+/// (the second gate read of the resolve), the woken run calls the same
+/// capability again and re-parks on the SAME gate ref, and that new
+/// suspension's prompt creates a fresh flow.
+struct ReParkBeforeSweep {
+    coordinator: Arc<ParkedRunCoordinator>,
+    flow: NewAuthFlow,
+    created: Arc<Mutex<Option<AuthFlowRecord>>>,
 }
 
 #[async_trait]
@@ -2017,6 +2039,26 @@ impl AuthInteractionReadModel for FlowSourceAuthReadModel {
     ) -> Result<Option<AuthGateRecord>, ProductSurfaceFailure> {
         use ironclaw_auth::AuthFlowRecordSource as _;
         let run_id = run_id_hint.expect("the steer names its run");
+        let read = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let re_park = if read == 1 {
+            self.re_park_before_sweep.lock().expect("lock").take()
+        } else {
+            None
+        };
+        if let Some(re_park) = re_park {
+            re_park
+                .coordinator
+                .parked
+                .set_status(TurnStatus::BlockedAuth);
+            // The new suspension happens strictly after the deny's resume.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            let created = self
+                .flows
+                .create_flow(re_park.flow)
+                .await
+                .expect("the new suspension's prompt creates its flow");
+            *re_park.created.lock().expect("lock") = Some(created);
+        }
         let flow = self
             .flows
             .flow_for_turn_gate(gate_query(scope, run_id, gate_ref, false))
@@ -2132,6 +2174,8 @@ impl TurnCoordinator for ParkedRunCoordinator {
                 .create_flow(flow)
                 .await
                 .expect("prompt creates its flow");
+            // The resume completes strictly after the flow landed.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         let response = self.parked.resume_turn(request).await?;
         self.parked.set_status(TurnStatus::Running);
@@ -2171,9 +2215,7 @@ async fn deny_without_flow_cancels_a_sign_in_flow_that_lands_during_the_deny() {
         flow_lands_during_resume: Mutex::new(Some(sign_in_flow(&scope, &actor, run_id, &gate_ref))),
     });
     let service = DefaultAuthInteractionService::new(
-        Arc::new(FlowSourceAuthReadModel {
-            flows: Arc::clone(&flows),
-        }),
+        Arc::new(FlowSourceAuthReadModel::new(Arc::clone(&flows))),
         flows.clone() as Arc<dyn AuthFlowManager>,
         coordinator.clone() as Arc<dyn TurnCoordinator>,
     );
@@ -2228,9 +2270,7 @@ async fn deny_with_a_flow_cancels_a_replacement_flow_that_lands_during_the_deny(
         flow_lands_during_resume: Mutex::new(Some(sign_in_flow(&scope, &actor, run_id, &gate_ref))),
     });
     let service = DefaultAuthInteractionService::new(
-        Arc::new(FlowSourceAuthReadModel {
-            flows: Arc::clone(&flows),
-        }),
+        Arc::new(FlowSourceAuthReadModel::new(Arc::clone(&flows))),
         flows.clone() as Arc<dyn AuthFlowManager>,
         coordinator.clone() as Arc<dyn TurnCoordinator>,
     );
@@ -2276,6 +2316,78 @@ async fn deny_with_a_flow_cancels_a_replacement_flow_that_lands_during_the_deny(
     assert!(
         live.is_none(),
         "the replacement flow that landed during the deny must not stay live, got {live:?}"
+    );
+}
+
+/// The sweep is bound to the suspension being denied. After the deny's
+/// resume, the run may call the same capability again and re-park on the
+/// SAME gate ref; the flow that new suspension's prompt creates is valid
+/// and must survive the original deny's sweep.
+#[tokio::test]
+async fn deny_sweep_leaves_the_flow_of_a_new_suspension_on_the_same_gate() {
+    let actor = TurnActor::new(UserId::new("alice").unwrap());
+    let scope = turn_scope("alice", "thread-race-re-park");
+    let run_id = TurnRunId::new();
+    let gate_ref = make_gate_ref("gate:auth-race-re-park");
+    let flows = Arc::new(ironclaw_auth::InMemoryAuthProductServices::new());
+    let original = flows
+        .create_flow(sign_in_flow(&scope, &actor, run_id, &gate_ref))
+        .await
+        .expect("the gate's sign-in flow");
+    let coordinator = Arc::new(ParkedRunCoordinator {
+        parked: RecordingTurnCoordinator::blocked_auth(actor.clone(), gate_ref.clone()),
+        flows: Arc::clone(&flows),
+        flow_lands_during_resume: Mutex::new(None),
+    });
+    let created = Arc::new(Mutex::new(None));
+    let read_model = FlowSourceAuthReadModel::new(Arc::clone(&flows));
+    *read_model.re_park_before_sweep.lock().expect("lock") = Some(ReParkBeforeSweep {
+        coordinator: Arc::clone(&coordinator),
+        flow: sign_in_flow(&scope, &actor, run_id, &gate_ref),
+        created: Arc::clone(&created),
+    });
+    let service = DefaultAuthInteractionService::new(
+        Arc::new(read_model),
+        flows.clone() as Arc<dyn AuthFlowManager>,
+        coordinator.clone() as Arc<dyn TurnCoordinator>,
+    );
+
+    service
+        .resolve(ResolveAuthInteractionRequest {
+            scope: scope.clone(),
+            actor: actor.clone(),
+            run_id_hint: Some(run_id),
+            gate_ref: gate_ref.clone(),
+            decision: AuthInteractionDecision::Deny,
+            idempotency_key: IdempotencyKey::new("steer-deny-auth:race-re-park").unwrap(),
+        })
+        .await
+        .expect("the gate is denied");
+
+    let original_now = flows
+        .get_flow(&original.scope, original.id)
+        .await
+        .expect("flow read")
+        .expect("original flow");
+    assert_eq!(
+        original_now.status,
+        AuthFlowStatus::Canceled,
+        "the denied suspension's flow is cancelled"
+    );
+    let new_flow = created
+        .lock()
+        .expect("lock")
+        .clone()
+        .expect("the run re-parked and its prompt created a flow");
+    let new_flow_now = flows
+        .get_flow(&new_flow.scope, new_flow.id)
+        .await
+        .expect("flow read")
+        .expect("new suspension's flow");
+    assert_eq!(
+        new_flow_now.status,
+        AuthFlowStatus::AwaitingUser,
+        "the new suspension's sign-in flow must survive the earlier deny's sweep"
     );
 }
 
