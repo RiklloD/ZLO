@@ -849,6 +849,15 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     crate::energy::hit(crate::energy::C::RowsRebuilt);
     c.rows_stale = None;
     c.rows = Rc::new(intern_rows(&c.rows, c.transcript.rows()));
+    // A pasted token lives only as long as its card asks: when the gate
+    // closes (answered elsewhere, the run moved on or stopped), the field
+    // goes and its drop wipes the text.
+    if c.auth_token
+        .as_ref()
+        .is_some_and(|e| !c.transcript.gate_open(&e.gate_ref))
+    {
+        c.auth_token = None;
+    }
     c.spans = Rc::new(c.transcript.turn_spans());
     c.rows_gen += 1;
     question_form::sync_drafts(c);

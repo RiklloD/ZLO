@@ -168,8 +168,33 @@ fn each_challenge_kind_reaches_the_card() {
         AuthChallenge::DeviceLink {
             instructions: "Scan this from your phone.".into(),
             code: Some("ABCD-1234".into()),
+            in_browser: false,
         }
     );
+    assert!(!format!("{row:?}").contains("SECRET"), "{row:?}");
+
+    // What production sends for a scan step: the payload and no code. The
+    // card cannot show the code to scan, so it hands off to the browser
+    // (which draws it); the payload still never reaches the row.
+    let mut t = Transcript::default();
+    t.apply(auth_gate(serde_json::json!({
+        "challenge_kind": "device_link",
+        "device_link": { "provider": "signal", "display_name": "Signal",
+                         "step": "display", "display_kind": "qr_code",
+                         "instructions": "Open Signal on your device and scan or open this to link it.",
+                         "qr_payload": "sgnl://linkdevice?uuid=SECRET",
+                         "expires_at": "2026-12-04T12:00:00Z", "revision": 1,
+                         "poll_interval_ms": 2000, "extension_id": "signal" },
+    })));
+    let row = the_gate(&t);
+    assert!(matches!(
+        card(&row).challenge,
+        AuthChallenge::DeviceLink {
+            code: None,
+            in_browser: true,
+            ..
+        }
+    ));
     assert!(!format!("{row:?}").contains("SECRET"), "{row:?}");
 
     // A link the browser should not open is dropped, not offered.
@@ -284,4 +309,80 @@ fn a_remedy_without_a_known_extension_or_trust() {
     let mut t = Transcript::default();
     t.set_timeline(failed_call_then_remedy("untrusted_tool_output"));
     assert!(!t.rows().iter().any(|r| matches!(r, Row::FixIt { .. })));
+}
+
+fn status(run: &str, status: &str) -> StreamEvent {
+    items(serde_json::json!([{ "run_status": { "run_id": run, "status": status } }]))
+}
+
+fn gate_named(t: &Transcript, gate: &str) -> Option<GateState> {
+    t.rows().into_iter().find_map(|r| match r {
+        Row::Gate {
+            gate_ref, state, ..
+        } if gate_ref == gate => Some(state),
+        _ => None,
+    })
+}
+
+/// A run that resumes from sign-in A and parks on sign-in B: A's card
+/// stays closed (it used to reopen on B's `blocked` status, and a token
+/// pasted into it stored a credential while B stayed parked), and a late
+/// copy of A's item does not reopen it either.
+#[test]
+fn a_resolved_sign_in_stays_closed_when_the_run_parks_on_the_next() {
+    let ctx = serde_json::json!({ "challenge_kind": "manual_token", "provider": "github" });
+    let gate = |gate_ref: &str| {
+        items(serde_json::json!([{ "gate": {
+            "run_id": RUN, "gate_kind": "auth", "gate_ref": gate_ref,
+            "headline": "Connect", "auth_context": ctx,
+        } }]))
+    };
+    let mut t = Transcript::default();
+    t.apply(gate("gate:auth:a"));
+    t.apply(status(RUN, "blocked_auth"));
+    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Open));
+    assert!(t.gate_open("gate:auth:a"));
+
+    t.apply(status(RUN, "running"));
+    t.apply(gate("gate:auth:b"));
+    t.apply(status(RUN, "blocked_auth"));
+    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Closed(None)));
+    assert_eq!(gate_named(&t, "gate:auth:b"), Some(GateState::Open));
+    assert!(!t.gate_open("gate:auth:a"), "a stale card takes no token");
+    assert!(t.gate_open("gate:auth:b"));
+    assert!(!t.gate_open("gate:auth:unknown"));
+
+    t.apply(gate("gate:auth:a"));
+    assert_eq!(gate_named(&t, "gate:auth:a"), Some(GateState::Closed(None)));
+}
+
+/// Two connectors fail in one run and only the first left a stored
+/// preview: the stored result names no invocation, so no remedy can be
+/// tied to one plugin for sure, and neither line offers a plugin button
+/// (the second used to borrow the first's, opening the wrong plugin).
+#[test]
+fn a_remedy_never_points_at_a_plugin_it_cannot_be_sure_of() {
+    const INV2: &str = "6f1c1c0e-0000-4000-8000-0000000000c9";
+    let mut t = Transcript::default();
+    for (inv, cap, ext) in [(INV, "gmail.send", "gmail"), (INV2, "slack.post", "slack")] {
+        t.apply(items(serde_json::json!([{ "capability_activity": {
+            "invocation_id": inv, "turn_run_id": RUN, "thread_id": "t1",
+            "capability_id": cap, "status": "failed", "provider": ext,
+            "updated_at": "2026-12-04T10:00:00Z" } }])));
+    }
+    let mut page = failed_call_then_remedy("host_authored");
+    let mut second: TimelineMessage = page.messages[2].clone();
+    second.message_id = "m5".into();
+    second.sequence = 5;
+    page.messages.push(second);
+    t.set_timeline(page);
+    let fixes: Vec<Option<String>> = t
+        .rows()
+        .into_iter()
+        .filter_map(|r| match r {
+            Row::FixIt { extension, .. } => Some(extension),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fixes, vec![None, None], "text, but no plugin button");
 }

@@ -93,10 +93,19 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
                 buttons = buttons.child(open_link(k, g.key, "pair", "Open link", link));
             }
         }
-        Some(AuthChallenge::DeviceLink { instructions, code }) => {
+        Some(AuthChallenge::DeviceLink {
+            instructions,
+            code,
+            in_browser,
+        }) => {
             out = out.child(note(instructions.clone()));
             if let Some(code) = code {
                 out = out.child(code_line(s, g.key, code));
+            }
+            // The code to scan (or the value to type) shows on the WebUI's
+            // card for this same gate; this app never holds the payload.
+            if *in_browser {
+                buttons = buttons.child(show_in_browser(k, g.key, &chat.thread_id));
             }
         }
         Some(AuthChallenge::Other) | None => {
@@ -136,6 +145,25 @@ fn open_link(k: &Kit, key: &str, suffix: &str, label: &str, url: &str) -> El {
         })
         .build(k)
         .key(format!("{key}-{suffix}"))
+}
+
+/// Open this thread in the WebUI, whose card for the gate draws the code.
+fn show_in_browser(k: &Kit, key: &str, thread: &str) -> El {
+    let thread = thread.to_string();
+    Button::new("Show the code in the browser")
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Regular)
+        .on_press_tx(move |s: &mut State, tx| {
+            let Some(backend) = &s.rt.backend else {
+                return;
+            };
+            let url = backend.client().web_thread_url(&thread);
+            if let Err(e) = tx.open_url(&url) {
+                tracing::warn!(error = %e, "couldn't open the thread in the web UI");
+            }
+        })
+        .build(k)
+        .key(format!("{key}-browser"))
 }
 
 /// A code to carry to the other side, selectable and in the mono face.
@@ -224,10 +252,18 @@ pub(crate) fn submit(s: &mut State, gate: TokenGate, tx: &mut Tx) {
     let Some(c) = chat_for(s, &thread) else {
         return;
     };
-    let Some(editor) = c.auth_token.take_if(|e| e.gate_ref == gate.gate_ref) else {
+    let Some(mut editor) = c.auth_token.take_if(|e| e.gate_ref == gate.gate_ref) else {
         return;
     };
-    let Some(secret) = PastedSecret::new(&editor.input.text) else {
+    // Only the gate still waiting gets a token: a card the run moved past
+    // (it resumed, or parks on another sign-in now) drops what was typed.
+    if !c.transcript.gate_open(&gate.gate_ref) {
+        drop(editor);
+        set_error(s, &thread, "That sign-in already closed; nothing was sent.");
+        return;
+    }
+    // Moved out of the field, not copied; the field's drop wipes the rest.
+    let Some(secret) = PastedSecret::take(&mut editor.input.text) else {
         c.auth_token = Some(editor);
         return;
     };

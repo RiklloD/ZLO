@@ -66,7 +66,11 @@ fn sign_in_cards_offer_their_challenge_and_cancel_not_approve() {
     assert!(drawn(&rt, "gate:g-token-token"), "the paste field");
     assert!(drawn(&rt, "gate:g-token-token-send"));
     assert!(drawn(&rt, "gate:g-pair-code"), "the pairing code");
-    for gate in ["g-oauth", "g-token", "g-pair"] {
+    assert!(
+        drawn(&rt, "gate:g-link-browser"),
+        "a device link with no code to show hands off to the browser"
+    );
+    for gate in ["g-oauth", "g-token", "g-pair", "g-link"] {
         assert!(
             drawn(&rt, &format!("gate:{gate}-cancel")),
             "{gate} has Cancel"
@@ -139,5 +143,92 @@ fn the_fix_it_line_opens_its_plugins_setup() {
             .as_ref()
             .map(|x| x.id.as_str()),
         Some("gmail")
+    );
+}
+
+fn type_token(rt: &mut Runtime<State>) {
+    click(rt, "gate:g-token-token");
+    rt.key(KeyEvent {
+        key: Key::Text("ghp_typed".into()),
+        mods: Default::default(),
+    });
+    rt.frame(DT);
+    assert!(
+        rt.state
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.auth_token.is_some())
+    );
+}
+
+/// The run moved on elsewhere (another client signed in, or it stopped):
+/// the card closes and the typed token goes with it, not kept in memory.
+#[test]
+fn a_typed_token_is_dropped_when_its_gate_closes_elsewhere() {
+    let mut rt = runtime();
+    type_token(&mut rt);
+    rt.update(|s, tx| {
+        let run = "6f1c1c0e-0000-4000-8000-0000000000a2";
+        let frame = serde_json::json!({ "cursor": "c9", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": [
+                { "run_status": { "run_id": run, "status": "running" } } ] } });
+        if let Some(c) = s.chat.as_mut()
+            && let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame)
+        {
+            c.transcript.apply(frame.event);
+        }
+        super::refresh_rows(s, "t1", tx);
+    });
+    rt.frame(DT);
+    assert_eq!(gate_state(&rt, "g-token"), Some(GateState::Closed(None)));
+    assert!(
+        rt.state
+            .chat
+            .as_ref()
+            .is_some_and(|c| c.auth_token.is_none()),
+        "the plaintext left with the card"
+    );
+}
+
+/// A submit aimed at a gate that is no longer the open one sends nothing.
+#[test]
+fn a_token_for_a_closed_gate_is_not_sent() {
+    let mut rt = runtime();
+    type_token(&mut rt);
+    rt.update(|s, tx| {
+        if let Some(c) = s.chat.as_mut() {
+            c.transcript
+                .mark_gate_resolving("g-token", GateDecision::Decline);
+        }
+        super::refresh_rows(s, "t1", tx);
+        // The editor survives only for an open gate; put one back to
+        // exercise the submit guard itself.
+        if let Some(c) = s.chat.as_mut() {
+            let mut input = rune::TextEdit::new("").secure();
+            input.text.push_str("ghp_typed");
+            c.auth_token = Some(super::auth_gate::TokenEditor {
+                gate_ref: "g-token".into(),
+                input,
+            });
+        }
+        super::auth_gate::submit(
+            s,
+            zlo_client::auth_calls::TokenGate {
+                thread_id: "t1".into(),
+                run_id: "6f1c1c0e-0000-4000-8000-0000000000a2".into(),
+                gate_ref: "g-token".into(),
+                provider: "github".into(),
+                account_label: None,
+            },
+            tx,
+        );
+    });
+    rt.frame(DT);
+    let c = rt.state.chat.as_ref().expect("chat");
+    assert!(c.auth_token.is_none(), "the typed token is dropped");
+    assert_eq!(
+        gate_state(&rt, "g-token"),
+        Some(GateState::Resolving(GateDecision::Decline)),
+        "not marked as connecting"
     );
 }

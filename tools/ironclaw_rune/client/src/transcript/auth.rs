@@ -14,6 +14,7 @@ use ironclaw_extension_contracts::auth_prompt::{
     AuthPromptChallengeKind, AuthPromptContextView, AuthPromptView, ConnectionPromptContext,
     DeviceLinkPromptView, PairingPromptView,
 };
+use ironclaw_extension_contracts::device_link::DeviceLinkStepKind;
 
 /// A sign-in gate's challenge, as the card draws it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,11 @@ pub enum AuthChallenge {
     DeviceLink {
         instructions: String,
         code: Option<String>,
+        /// The step needs what this card cannot show: a code to scan (its
+        /// payload is the vendor's login token, never kept here) or a value
+        /// to type. The WebUI's card for the same gate draws it, so this one
+        /// hands off to the browser.
+        in_browser: bool,
     },
     /// Account choice, setup or reauthorize: the generic card.
     Other,
@@ -105,10 +111,19 @@ impl AuthCard {
                 None => AuthChallenge::Other,
             },
             Some(AuthPromptChallengeKind::DeviceLink) => match p.device_link {
-                Some(link) => AuthChallenge::DeviceLink {
-                    instructions: link.instructions.clone(),
-                    code: link.code.clone().filter(|c| !c.trim().is_empty()),
-                },
+                Some(link) => {
+                    let code = link.code.clone().filter(|c| !c.trim().is_empty());
+                    let in_browser = code.is_none()
+                        && matches!(
+                            link.step,
+                            DeviceLinkStepKind::Display | DeviceLinkStepKind::InputRequired
+                        );
+                    AuthChallenge::DeviceLink {
+                        instructions: link.instructions.clone(),
+                        code,
+                        in_browser,
+                    }
+                }
                 None => AuthChallenge::Other,
             },
             Some(AuthPromptChallengeKind::Other) | None => AuthChallenge::Other,

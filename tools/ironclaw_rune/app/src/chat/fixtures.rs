@@ -678,7 +678,7 @@ pub fn running_with_group(s: &mut State) {
 }
 
 /// Sign-in cards, one per challenge (browser link, paste field, pairing
-/// code), and a failed call's fix-it line, built from the frames and
+/// code, a device link to scan in the browser), and a failed call's fix-it line, built from the frames and
 /// timeline rows the gateway sends.
 pub fn sign_in(s: &mut State) {
     const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a2";
@@ -703,6 +703,14 @@ pub fn sign_in(s: &mut State) {
             "pairing": { "channel": "telegram", "display_name": "Telegram",
                 "instructions": "Send /start 7KQ2 to the ZLO bot.", "code": "7KQ2",
                 "expires_at": "2026-12-04T12:00:00Z" } })),
+        // As production sends a scan step: the payload and no code.
+        gate("g-link", "Link Signal", serde_json::json!({
+            "challenge_kind": "device_link",
+            "device_link": { "provider": "signal", "display_name": "Signal",
+                "step": "display", "display_kind": "qr_code",
+                "instructions": "Open Signal on your device and scan or open this to link it.",
+                "qr_payload": "sgnl://linkdevice?uuid=fixture", "expires_at": "2026-12-04T12:00:00Z",
+                "revision": 1, "poll_interval_ms": 2000, "extension_id": "signal" } })),
     ]);
     let frame = serde_json::json!({ "cursor": "c", "type": "projection_update",
         "state": { "thread_id": THREAD, "items": items } });

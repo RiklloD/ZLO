@@ -365,6 +365,9 @@ pub struct Transcript {
     /// The extension each tool row's call went to, when the activity said
     /// (`tool:{invocation}` → extension id): where a fix-it line points.
     tool_extensions: HashMap<String, String>,
+    /// Gates whose run moved on past them: closed by identity, so a run
+    /// that parks again (on another gate) never reopens them.
+    closed_gates: HashSet<String>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -632,9 +635,9 @@ impl Transcript {
                 self.seed_tool(m);
             }
         }
-        for at in 0..messages.len() {
-            if messages[at].kind == MessageKind::ToolResultReference {
-                self.seed_fix(&messages, at);
+        for m in &messages {
+            if m.kind == MessageKind::ToolResultReference {
+                self.seed_fix(m);
             }
         }
         self.durable = messages;
@@ -859,6 +862,17 @@ impl Transcript {
             failed,
         };
         self.notes.push((anchor, row));
+    }
+
+    /// Whether `gate_ref` is a gate still waiting on the person, unanswered:
+    /// the check before anything is sent for it.
+    pub fn gate_open(&self, gate_ref: &str) -> bool {
+        self.live
+            .get(&format!("gate:{gate_ref}"))
+            .is_some_and(|entry| match &entry.item {
+                Live::Gate { gate_ref, .. } => self.gate_state(gate_ref, entry) == GateState::Open,
+                _ => false,
+            })
     }
 
     pub fn mark_gate_resolving(&mut self, gate_ref: &str, decision: GateDecision) {
@@ -1189,6 +1203,17 @@ impl Transcript {
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
+                // The run moved past its gates: they close for good, so a
+                // later park on another gate never reopens these.
+                if !status.starts_with("blocked") {
+                    for entry in self.live.values() {
+                        if let Live::Gate { gate_ref, .. } = &entry.item
+                            && entry.run.as_deref() == Some(run.as_str())
+                        {
+                            self.closed_gates.insert(gate_ref.clone());
+                        }
+                    }
+                }
                 let failure = failure_summary.or_else(|| {
                     failure_category
                         .as_ref()
@@ -1264,53 +1289,34 @@ impl Transcript {
     }
 
     /// A stored tool result carrying a host-authored setup remedy becomes a
-    /// fix-it line after the failed call it answers: the nearest failed
-    /// stored preview of the same run, else the run's last failed live call.
-    fn seed_fix(&mut self, messages: &[TimelineMessage], at: usize) {
-        let m = &messages[at];
+    /// fix-it line among its run's work (after the calls already drawn).
+    ///
+    /// The stored result names no invocation (a failed call's result ref is
+    /// `result:provider-error-{turn}-{call}`), so which call it answers is
+    /// never certain. The line points at a plugin only when it cannot be the
+    /// wrong one: every failed call of the run went to the same, known
+    /// extension. Otherwise it shows the remedy without a button.
+    fn seed_fix(&mut self, m: &TimelineMessage) {
         let Some(text) = remediation::host_remediation(m) else {
             return;
         };
         let run = m.turn_run_id.as_deref();
-        let failed_preview = |m: &TimelineMessage| {
-            let v: serde_json::Value = serde_json::from_str(m.content.as_deref()?).ok()?;
-            let status = v.get("status")?.as_str()?;
-            matches!(status, "failed" | "killed")
-                .then(|| Some(format!("tool:{}", v.get("invocation_id")?.as_str()?)))
-                .flatten()
-        };
-        let same_run = |o: &&TimelineMessage| {
-            o.kind == MessageKind::CapabilityDisplayPreview && o.turn_run_id.as_deref() == run
-        };
-        let tool = messages[..at] // safety: a slice of the message list, not a string
-            .iter()
-            .rev()
-            .filter(same_run)
-            .find_map(failed_preview)
-            .or_else(|| {
-                messages[at + 1..]
-                    .iter()
-                    .filter(same_run)
-                    .find_map(failed_preview)
-            })
-            .or_else(|| {
-                self.order
-                    .iter()
-                    .rev()
-                    .find(|k| {
-                        let e = &self.live[k.as_str()];
-                        e.run.as_deref() == run
-                            && matches!(
-                                e.item,
-                                Live::Tool {
-                                    status: ToolStatus::Failed,
-                                    ..
-                                }
-                            )
-                    })
-                    .cloned()
-            });
-        let extension = tool.and_then(|k| self.tool_extensions.get(&k).cloned());
+        let mut failed = self.order.iter().filter(|k| {
+            let e = &self.live[k.as_str()];
+            e.run.as_deref() == run
+                && matches!(
+                    e.item,
+                    Live::Tool {
+                        status: ToolStatus::Failed,
+                        ..
+                    }
+                )
+        });
+        let extension = failed
+            .next()
+            .and_then(|first| self.tool_extensions.get(first))
+            .filter(|only| failed.all(|k| self.tool_extensions.get(k) == Some(*only)))
+            .cloned();
         let key = format!("fix:{}", m.message_id);
         self.upsert(
             key.clone(),
@@ -2163,6 +2169,9 @@ impl Transcript {
 
     fn gate_state(&self, gate_ref: &str, entry: &LiveEntry) -> GateState {
         let decision = self.decisions.get(gate_ref).copied();
+        if self.closed_gates.contains(gate_ref) {
+            return GateState::Closed(decision);
+        }
         let superseded = entry
             .run
             .as_deref()
