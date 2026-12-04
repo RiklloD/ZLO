@@ -1295,7 +1295,11 @@ impl RuntimeCredentialAccountResolver for ProviderNotConfiguredResolver {
         _request: RuntimeCredentialAccountRequest<'_>,
     ) -> Result<RuntimeCredentialAccessSecret, ironclaw_host_api::dispatch::CredentialStageError>
     {
-        Err(ironclaw_host_api::dispatch::CredentialStageError::ProviderNotConfigured)
+        Err(
+            ironclaw_host_api::dispatch::CredentialStageError::ProviderNotConfigured {
+                gap: ironclaw_host_api::dispatch::OAuthSetupGap::CallbackOriginMissing,
+            },
+        )
     }
 }
 
@@ -1593,10 +1597,12 @@ async fn inject_credential_account_once_fails_without_auth_gate_when_provider_no
         matches!(
             err,
             CapabilityObligationError::Failed {
-                kind: CapabilityObligationFailureKind::ProviderNotConfigured
+                kind: CapabilityObligationFailureKind::ProviderNotConfigured {
+                    gap: ironclaw_host_api::dispatch::OAuthSetupGap::CallbackOriginMissing,
+                }
             }
         ),
-        "expected Failed{{ProviderNotConfigured}}, got {err:?}"
+        "expected Failed{{ProviderNotConfigured}} carrying the resolver's gap, got {err:?}"
     );
 }
 

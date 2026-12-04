@@ -739,14 +739,18 @@ impl ProductAuthRuntimeCredentialResolver {
         requester_extension: &ExtensionId,
     ) -> CredentialStageError {
         // No auth engine (no OAuth callback base): no OAuth sign-in can
-        // start for any vendor, and no gate driver exists to offer one.
+        // start for any vendor, and no gate driver exists to offer one. The
+        // missing piece is the callback address — client credentials would
+        // not help, and dynamically registered vendors never need them.
         let Some(engine) = self.oauth_engine.as_ref() else {
             tracing::debug!(
                 provider = %provider,
                 requester_extension = %requester_extension,
                 "runtime product-auth account missing and no OAuth engine is composed"
             );
-            return CredentialStageError::ProviderNotConfigured;
+            return CredentialStageError::ProviderNotConfigured {
+                gap: ironclaw_host_api::dispatch::OAuthSetupGap::CallbackOriginMissing,
+            };
         };
         match engine
             .oauth_client_availability(
@@ -762,7 +766,9 @@ impl ProductAuthRuntimeCredentialResolver {
                     requester_extension = %requester_extension,
                     "runtime product-auth account missing and provider has no OAuth client configured"
                 );
-                CredentialStageError::ProviderNotConfigured
+                CredentialStageError::ProviderNotConfigured {
+                    gap: ironclaw_host_api::dispatch::OAuthSetupGap::ClientCredentialsMissing,
+                }
             }
             Ok(
                 ironclaw_auth::OAuthClientAvailability::Available

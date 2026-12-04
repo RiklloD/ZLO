@@ -1767,9 +1767,9 @@ pub(crate) fn failure_kind_from(error: &CapabilityInvocationError) -> FailureKin
             // first-party "not configured" handlers use) — never the
             // `Authorization` kind, which would point the model at a sign-in
             // that cannot be started.
-            ironclaw_capabilities::CapabilityObligationFailureKind::ProviderNotConfigured => {
-                FailureKind::OperationFailed
-            }
+            ironclaw_capabilities::CapabilityObligationFailureKind::ProviderNotConfigured {
+                ..
+            } => FailureKind::OperationFailed,
         },
         // The invocation fingerprint could not be computed from the supplied
         // input — model-fixable request-shape fault, same family as an input

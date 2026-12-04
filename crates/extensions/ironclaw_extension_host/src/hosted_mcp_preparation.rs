@@ -483,10 +483,9 @@ impl HostedMcpPreparationService {
                             requirements,
                         )?,
                     )),
-                    CredentialStageError::ProviderNotConfigured => {
+                    CredentialStageError::ProviderNotConfigured { gap } => {
                         Err(ProductOperationFailure::ProviderInstanceNotConfigured {
-                            reason: "no OAuth client is configured for this extension's provider"
-                                .to_string(),
+                            reason: gap.summary().to_string(),
                         })
                     }
                     CredentialStageError::Backend => Err(ProductOperationFailure::Transient {

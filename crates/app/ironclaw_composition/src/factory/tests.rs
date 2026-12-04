@@ -33,6 +33,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_api::{
     capability::{RuntimeCredentialAccountSetup, RuntimeCredentialRequirementSource},
+    dispatch::OAuthSetupGap,
     ids::VendorId,
 };
 use ironclaw_host_runtime::{
@@ -2423,8 +2424,10 @@ impl ironclaw_auth::EngineClientCredentialsSource for UnreadableClientCredential
     }
 }
 
-/// A missing OAuth account whose provider has no OAuth client on this install
-/// resolves to `ProviderNotConfigured` (the call fails visibly) instead of
+/// A missing OAuth account whose sign-in cannot start on this install
+/// resolves to `ProviderNotConfigured` naming the missing prerequisite (no
+/// OAuth client for the provider, or no OAuth callback address at all) — the
+/// call fails visibly — instead of
 /// `AuthRequired` (an auth gate with no sign-in link, which parks the run
 /// forever). The answer comes from the production pieces — the bundled
 /// recipes and composition's own client-credential chain — for every vendor
@@ -2492,7 +2495,9 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     for (vendor, requester) in [("slack", "slack"), ("google", "gmail")] {
         assert_eq!(
             resolve(&unconfigured, vendor, requester, oauth.clone()).await,
-            Err(CredentialStageError::ProviderNotConfigured),
+            Err(CredentialStageError::ProviderNotConfigured {
+                gap: OAuthSetupGap::ClientCredentialsMissing
+            }),
             "{vendor}: no account and no OAuth client, so no sign-in can ever start"
         );
     }
@@ -2525,8 +2530,12 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     for (vendor, requester) in [("slack", "slack"), ("notion", "notion")] {
         assert_eq!(
             resolve(&no_engine, vendor, requester, oauth.clone()).await,
-            Err(CredentialStageError::ProviderNotConfigured),
-            "{vendor}: with no auth engine no OAuth sign-in can ever start"
+            Err(CredentialStageError::ProviderNotConfigured {
+                gap: OAuthSetupGap::CallbackOriginMissing
+            }),
+            "{vendor}: with no auth engine no OAuth sign-in can ever start, and the \
+             missing piece is the callback address — not client credentials, which \
+             a dynamically registered vendor like notion never needs"
         );
     }
     assert_eq!(

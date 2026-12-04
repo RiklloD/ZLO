@@ -18,7 +18,7 @@ pub(super) fn map_stage_error(
         // The handler's own pre-dispatch readiness check answers this case
         // with the full remediation before staging runs; reaching it here
         // still must not raise an auth gate.
-        GsuiteCredentialStageError::ProviderNotConfigured => {
+        GsuiteCredentialStageError::ProviderNotConfigured { .. } => {
             GsuiteDispatchError::new(RuntimeDispatchErrorKind::OperationFailed)
         }
         GsuiteCredentialStageError::Backend => {

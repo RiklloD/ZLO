@@ -731,7 +731,7 @@ fn credential_stage_error(error: CredentialStageError) -> FirstPartyCapabilityEr
     match error {
         CredentialStageError::AuthRequired => FirstPartyCapabilityError::auth_required(),
         // No sign-in can start, so an auth gate would never resolve.
-        CredentialStageError::ProviderNotConfigured => {
+        CredentialStageError::ProviderNotConfigured { .. } => {
             FirstPartyCapabilityError::new(RuntimeDispatchErrorKind::OperationFailed)
         }
         CredentialStageError::Backend => {

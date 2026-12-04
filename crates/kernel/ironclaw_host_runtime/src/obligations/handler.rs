@@ -813,8 +813,8 @@ fn credential_stage_error_to_obligation_error(
                 })
                 .unwrap_or_default(),
         },
-        CredentialStageError::ProviderNotConfigured => CapabilityObligationError::Failed {
-            kind: CapabilityObligationFailureKind::ProviderNotConfigured,
+        CredentialStageError::ProviderNotConfigured { gap } => CapabilityObligationError::Failed {
+            kind: CapabilityObligationFailureKind::ProviderNotConfigured { gap },
         },
         CredentialStageError::Backend => secret_obligation_failed(),
     }

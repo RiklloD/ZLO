@@ -714,6 +714,34 @@ impl fmt::Debug for DispatchError {
     }
 }
 
+/// The deployment prerequisite whose absence stops an OAuth sign-in from
+/// starting. Each one has a different operator fix, so the cause travels
+/// typed to whoever words the remediation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OAuthSetupGap {
+    /// The provider's OAuth recipe needs a client (id/secret) that this
+    /// install has not configured.
+    ClientCredentialsMissing,
+    /// The install has no OAuth callback address, so no OAuth sign-in can
+    /// start for any provider, whatever client credentials exist.
+    CallbackOriginMissing,
+}
+
+impl OAuthSetupGap {
+    /// Short, fixed, sanitized description of the gap for operation-failure
+    /// reasons. Host text only.
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::ClientCredentialsMissing => {
+                "no OAuth client is configured for this extension's provider"
+            }
+            Self::CallbackOriginMissing => {
+                "no OAuth callback address is configured on this install"
+            }
+        }
+    }
+}
+
 /// Stable error for staged credential operations.
 ///
 /// Both the host-runtime staging layer (`ProductAuthCredentialStageError`) and the
@@ -724,13 +752,13 @@ pub enum CredentialStageError {
     /// Credential is missing, expired, or revoked — user must re-authenticate.
     AuthRequired,
     /// Credential is missing AND the deployment cannot start a sign-in for its
-    /// provider (no OAuth client configured for it on this install).
+    /// provider; `gap` names the missing deployment prerequisite.
     ///
     /// Distinct from [`Self::AuthRequired`] because no user action can satisfy
     /// it: an auth gate raised for it could never render a sign-in link and
     /// would park the run forever. Callers surface it as a correctable,
-    /// model-visible failure naming the operator setup step instead.
-    ProviderNotConfigured,
+    /// model-visible failure naming the operator setup step for `gap` instead.
+    ProviderNotConfigured { gap: OAuthSetupGap },
     /// Internal staging failure not attributable to the user's credentials.
     Backend,
 }
