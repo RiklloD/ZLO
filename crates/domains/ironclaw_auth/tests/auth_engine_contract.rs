@@ -404,12 +404,14 @@ fn availability_engine(client_credentials: Arc<dyn EngineClientCredentialsSource
 
 /// Recipe-driven and vendor-blind: every recipe that names deployment client
 /// credentials answers from the credential source, a dynamically registered
-/// client needs none, and a vendor with no resolvable recipe is not claimed
-/// either way (the installed-recipe resolver reports a store fault as "no
-/// recipe", so absence there is not evidence of absence).
+/// client needs none, a vendor with no resolvable recipe is reported as such
+/// (no sign-in link can be built for it at this moment), and a recipe that is
+/// not an OAuth authorization-code recipe can never start an OAuth sign-in.
 #[tokio::test]
 async fn oauth_client_availability_follows_the_recipe_and_its_client_credentials() {
-    use ironclaw_auth::OAuthClientAvailability::{Available, NotConfigured, Undetermined};
+    use ironclaw_auth::OAuthClientAvailability::{
+        Available, InvalidRecipe, NoRecipe, NotConfigured,
+    };
 
     let unconfigured = availability_engine(Arc::new(StaticClientCredentials::default()));
     for vendor in ["slack", "google"] {
@@ -435,7 +437,15 @@ async fn oauth_client_availability_follows_the_recipe_and_its_client_credentials
             .oauth_client_availability(None, None, "no-such-vendor")
             .await
             .expect("availability resolves"),
-        Undetermined
+        NoRecipe
+    );
+    assert_eq!(
+        unconfigured
+            .oauth_client_availability(None, None, "nearai")
+            .await
+            .expect("availability resolves"),
+        InvalidRecipe,
+        "an api-key recipe cannot start an OAuth sign-in"
     );
 
     let configured = availability_engine(Arc::new(StaticClientCredentials {

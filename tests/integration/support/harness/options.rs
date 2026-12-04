@@ -139,6 +139,14 @@ pub(crate) struct HostRuntimeHarnessOptions {
     /// default) matches every pre-existing harness: no Google OAuth backend,
     /// i.e. this instance is "unconfigured".
     pub(crate) google_oauth_backend_for_test: bool,
+    /// Register a loopback OAuth callback origin on the `RebornHostBindings`
+    /// via the SAME production builder `zlo serve` feeds
+    /// (`RebornHostBindings::with_dcr_oauth_callback`), so composition builds
+    /// the auth engine and its gate driver. Without one no OAuth sign-in can
+    /// start on the deployment, and a missing OAuth account fails the call as
+    /// a setup gap instead of raising an auth gate (no link could ever be
+    /// offered). `false` (the default) is a deployment with no callback.
+    pub(crate) oauth_callback_origin_for_test: bool,
     /// Build through the Docker-backed sandbox profile instead of the normal
     /// local-development profile. Only the real sandbox-shell E2E enables it.
     pub(crate) sandboxed_shell: bool,
@@ -178,6 +186,7 @@ impl HostRuntimeHarnessOptions {
             durable_capability_io: false,
             trigger_active_run_lookup_requested: false,
             google_oauth_backend_for_test: false,
+            oauth_callback_origin_for_test: false,
             sandboxed_shell: false,
             workspace_scoped_per_caller: false,
         }
@@ -408,6 +417,13 @@ impl HostRuntimeHarnessOptions {
     /// `google_oauth_backend_for_test`'s doc.
     pub(crate) fn with_google_oauth_backend_for_test(mut self) -> Self {
         self.google_oauth_backend_for_test = true;
+        self
+    }
+
+    /// Opt into a loopback OAuth callback origin. See
+    /// `oauth_callback_origin_for_test`'s doc.
+    pub(crate) fn with_oauth_callback_origin_for_test(mut self) -> Self {
+        self.oauth_callback_origin_for_test = true;
         self
     }
 

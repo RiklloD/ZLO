@@ -199,8 +199,14 @@ pub enum OAuthClientAvailability {
     /// configured: no sign-in link can be produced until an operator adds
     /// them.
     NotConfigured,
-    /// No OAuth recipe resolved, so the engine cannot tell either way.
-    Undetermined,
+    /// No recipe resolved for the vendor: no sign-in link can be built for
+    /// it right now. (An installed-recipe resolver may report a store fault
+    /// as "no recipe", so this is not proof the vendor is unknown — only that
+    /// no flow could start at this moment.)
+    NoRecipe,
+    /// A recipe resolved but it cannot start an OAuth sign-in: it is not an
+    /// authorization-code recipe, or it fails validation.
+    InvalidRecipe,
 }
 
 /// Port resolving the deployment client credentials a recipe names by handle.
@@ -450,8 +456,10 @@ impl AuthEngine {
     ///   client-credential source says (`MalformedConfig` is that port's
     ///   documented "the operator has not configured them");
     /// - the recipe registers its client dynamically → available;
-    /// - no OAuth recipe resolves → [`OAuthClientAvailability::Undetermined`],
-    ///   because a resolver may report a store fault as "no recipe".
+    /// - no recipe resolves → [`OAuthClientAvailability::NoRecipe`];
+    /// - the recipe is not a valid authorization-code recipe →
+    ///   [`OAuthClientAvailability::InvalidRecipe`] (the same check
+    ///   [`Self::prepare_oauth_flow`] applies before it would fail).
     ///
     /// A source that cannot be READ is returned as an error, never as
     /// `NotConfigured`: an outage is not evidence of a missing client.
@@ -466,11 +474,15 @@ impl AuthEngine {
             .resolve(requester_extension, caller, vendor)
             .await
         else {
-            return Ok(OAuthClientAvailability::Undetermined);
+            return Ok(OAuthClientAvailability::NoRecipe);
         };
         let VendorAuthRecipe::Oauth2Code(recipe) = &resolved.recipe else {
-            return Ok(OAuthClientAvailability::Undetermined);
+            return Ok(OAuthClientAvailability::InvalidRecipe);
         };
+        if let Err(error) = recipe.validate() {
+            tracing::debug!(vendor, %error, "OAuth recipe fails validation");
+            return Ok(OAuthClientAvailability::InvalidRecipe);
+        }
         let Some(credentials) = &recipe.client_credentials else {
             return Ok(OAuthClientAvailability::Available);
         };

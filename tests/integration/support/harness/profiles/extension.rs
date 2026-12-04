@@ -76,6 +76,10 @@ pub(crate) fn extension_lifecycle_tools_profile_for_user(
         )
         .with_durable_capability_io()
         .with_seed_extension_credentials()
+        // A deployment that can start OAuth sign-ins (as `zlo serve` with its
+        // public base URL does): lifecycle scenarios park on real auth gates
+        // for OAuth extensions, which need the auth engine's gate driver.
+        .with_oauth_callback_origin_for_test()
         .with_recording_network_egress(network_egress)
         // The real Slack and Telegram packages declare `[channel.reply]`;
         // activation fails closed unless the deployment binds their reply

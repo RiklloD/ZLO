@@ -107,9 +107,9 @@ use crate::{
     CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntime, HostRuntimeError,
     HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeAuthGate,
     RuntimeAuthResume, RuntimeBackendHealth, RuntimeBlockedReason, RuntimeCapabilityFailure,
-    RuntimeCapabilityOutcome, RuntimeGateId, RuntimeInvocation, RuntimeStatusRequest,
-    RuntimeWorkId, RuntimeWorkSummary, VisibleCapabilityRequest, VisibleCapabilitySurface,
-    obligations::secret_owner_scope, surface::CapabilityCatalog,
+    RuntimeCapabilityOutcome, RuntimeCredentialAccountResolver, RuntimeGateId, RuntimeInvocation,
+    RuntimeStatusRequest, RuntimeWorkId, RuntimeWorkSummary, VisibleCapabilityRequest,
+    VisibleCapabilitySurface, obligations::secret_owner_scope, surface::CapabilityCatalog,
 };
 
 /// Default production wiring for [`HostRuntime`].
@@ -145,6 +145,12 @@ pub struct DefaultHostRuntime {
     // arch-exempt: optional_arc, credential pre-flight is disabled in minimal/test graphs, plan #4539
     // Those host-runtime graphs do not wire a secret store.
     credential_preflight_store: Option<Arc<dyn SecretStorePort>>,
+    /// Answers "can this install offer the user anything to act on" for a
+    /// missing credential, consulted before an auth gate is raised (see
+    /// `capability_response_processor`). Absent, every gate with a
+    /// requirement is kept.
+    // arch-exempt: optional_arc, minimal/test runtime graphs compose no product-auth resolver; production wires it from HostRuntimeServices, plan #4539
+    credential_setup_probe: Option<Arc<dyn RuntimeCredentialAccountResolver>>,
     surface_version: CapabilitySurfaceVersion,
     runtime_policy: EffectiveRuntimePolicy,
 }
@@ -206,6 +212,7 @@ impl DefaultHostRuntime {
             runtime_health: None,
             obligation_handler: None,
             credential_preflight_store: None,
+            credential_setup_probe: None,
             surface_version,
             runtime_policy,
         }
@@ -357,6 +364,24 @@ impl DefaultHostRuntime {
     ) -> Self {
         self.credential_preflight_store = Some(secret_store);
         self
+    }
+
+    /// Attaches the resolver whose setup probe decides whether an auth gate
+    /// can be served before it is raised. `pub(crate)` for the same reason as
+    /// [`Self::with_credential_preflight_store`]: production wires it from
+    /// `HostRuntimeServices::build_host_runtime()`.
+    pub(crate) fn with_credential_setup_probe(
+        mut self,
+        probe: Arc<dyn RuntimeCredentialAccountResolver>,
+    ) -> Self {
+        self.credential_setup_probe = Some(probe);
+        self
+    }
+
+    pub(crate) fn credential_setup_probe(
+        &self,
+    ) -> Option<&Arc<dyn RuntimeCredentialAccountResolver>> {
+        self.credential_setup_probe.as_ref()
     }
 
     /// Spawns an already-authorized process request through the configured
@@ -1001,11 +1026,26 @@ impl DefaultHostRuntime {
         scope: &ResourceScope,
         invocation_id: InvocationId,
     ) -> Result<(), HostRuntimeError> {
+        self.fail_run(failure, scope, invocation_id, "Dispatch")
+            .await
+    }
+
+    /// Terminalize the invocation record for a failure the host decided after
+    /// the capability host had already settled the record (e.g. parked it as
+    /// `BlockedAuth` for a gate nobody can act on). `error_kind` is a stable
+    /// host token.
+    pub(super) async fn fail_run(
+        &self,
+        failure: &RuntimeCapabilityFailure,
+        scope: &ResourceScope,
+        invocation_id: InvocationId,
+        error_kind: &'static str,
+    ) -> Result<(), HostRuntimeError> {
         let Some(invocation_state) = self.invocation_state.as_ref() else {
             return Ok(());
         };
         let result = invocation_state
-            .fail(scope, invocation_id, "Dispatch".to_string())
+            .fail(scope, invocation_id, error_kind.to_string())
             .await
             .map(|_| ())
             .map_err(unavailable_from_invocation_state);
@@ -1763,13 +1803,12 @@ pub(crate) fn failure_kind_from(error: &CapabilityInvocationError) -> FailureKin
             ironclaw_capabilities::CapabilityObligationFailureKind::Secret => {
                 FailureKind::Authorization
             }
-            // A setup fault the model relays to the user (same kind the
-            // first-party "not configured" handlers use) — never the
+            // A setup fault the model relays to the user — never the
             // `Authorization` kind, which would point the model at a sign-in
-            // that cannot be started.
+            // that cannot be started. `SetupRequired` hints `CompleteSetup`.
             ironclaw_capabilities::CapabilityObligationFailureKind::ProviderNotConfigured {
                 ..
-            } => FailureKind::OperationFailed,
+            } => FailureKind::SetupRequired,
         },
         // The invocation fingerprint could not be computed from the supplied
         // input — model-fixable request-shape fault, same family as an input

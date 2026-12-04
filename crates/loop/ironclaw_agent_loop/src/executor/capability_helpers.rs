@@ -535,7 +535,8 @@ fn generic_failure_recovery(error_kind: FailureKind) -> ToolRecoveryObservation 
         | FailureKind::UnsupportedRunner
         | FailureKind::RuntimeMismatch
         | FailureKind::ExtensionRuntimeMismatch
-        | FailureKind::Manifest => SameCallRetryConstraint::NotUseful,
+        | FailureKind::Manifest
+        | FailureKind::SetupRequired => SameCallRetryConstraint::NotUseful,
         FailureKind::OperationFailed
         | FailureKind::ExitFailure
         | FailureKind::Resource

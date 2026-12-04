@@ -797,6 +797,7 @@ impl HostRuntimeCapabilityHarness {
             extra_first_party_bundles,
             recording_network_egress,
             google_oauth_backend_for_test,
+            oauth_callback_origin_for_test,
             sandboxed_shell,
             workspace_scoped_per_caller,
         } = options;
@@ -925,6 +926,11 @@ impl HostRuntimeCapabilityHarness {
             .map_err(|error| format!("test google oauth client config: {error}"))?;
             input =
                 input.with_vendor_oauth_client(ironclaw_auth::GOOGLE_PROVIDER_ID, google_client);
+        }
+        if oauth_callback_origin_for_test {
+            input = input
+                .with_dcr_oauth_callback("http://127.0.0.1")
+                .map_err(|error| format!("test OAuth callback origin: {error}"))?;
         }
         let mut runtime_input = RebornRuntimeInput::from_build_input(input);
         // The harness's runs execute on the test group's own turn runtime,

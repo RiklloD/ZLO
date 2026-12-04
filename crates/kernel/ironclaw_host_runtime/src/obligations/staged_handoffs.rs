@@ -20,7 +20,7 @@ use ironclaw_host_api::{
     Timestamp,
     action::NetworkPolicy,
     capability::RuntimeCredentialAccountSetup,
-    dispatch::CredentialStageError,
+    dispatch::{CredentialSetupGap, CredentialStageError},
     ids::{CapabilityId, ExtensionId, SecretHandle, VendorId},
     resource::ResourceScope,
 };
@@ -32,7 +32,7 @@ use secrecy::ExposeSecret;
 /// Default maximum lifetime for one-shot runtime secret material staged in memory.
 pub(crate) const DEFAULT_RUNTIME_SECRET_INJECTION_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RuntimeCredentialAccountRequest<'a> {
     pub scope: &'a ResourceScope,
     pub provider: &'a VendorId,
@@ -61,6 +61,25 @@ pub trait RuntimeCredentialAccountResolver: Send + Sync + fmt::Debug {
         &self,
         request: RuntimeCredentialAccountRequest<'_>,
     ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError>;
+
+    /// Whether this install can offer the user anything to act on (a sign-in
+    /// link, a token prompt, a pairing code, a device link) for the credential
+    /// `request` names, should it be missing.
+    ///
+    /// `Ok(Some(gap))` is *confirmed* absence: an auth gate raised for this
+    /// requirement alone would park the run behind a prompt nobody can act
+    /// on, so the host fails the call with the setup step for `gap` instead.
+    /// `Ok(None)` means a prompt can be served (or this resolver cannot tell);
+    /// `Err` is a fault reading the configuration, never evidence of a gap.
+    ///
+    /// The default answers `Ok(None)`: a resolver that knows nothing about
+    /// setup keeps the ordinary gate.
+    async fn credential_setup_gap(
+        &self,
+        _request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+        Ok(None)
+    }
 }
 
 /// Runtime secret material staged after `InjectSecretOnce` lease consumption.

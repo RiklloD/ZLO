@@ -9,9 +9,11 @@
 use ironclaw_capabilities::{CapabilityInvocationError, CapabilityObligationFailureKind};
 use ironclaw_extension_registry::ExtensionRegistry;
 use ironclaw_host_api::{
-    dispatch::{CapabilityDispatchResult, DispatchFailureDetail, OAuthSetupGap},
+    capability::RuntimeCredentialAccountSetup,
+    decision::RuntimeCredentialAuthRequirement,
+    dispatch::{CapabilityDispatchResult, CredentialSetupGap, DispatchFailureDetail},
     host_remediation::HostRemediation,
-    ids::{CapabilityId, InvocationId},
+    ids::{CapabilityId, InvocationId, SecretHandle},
     resource::ResourceScope,
     result_meta::FailureKind,
 };
@@ -21,7 +23,7 @@ use crate::production::{
 };
 use crate::{
     HostRuntimeError, RuntimeApprovalGate, RuntimeBlockedReason, RuntimeCapabilityCompleted,
-    RuntimeCapabilityFailure, RuntimeCapabilityOutcome,
+    RuntimeCapabilityFailure, RuntimeCapabilityOutcome, RuntimeCredentialAccountRequest,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +61,42 @@ pub(super) async fn process_capability_response(
                 credential_requirements,
                 model_visible_cause,
             } = *requirement;
+            if let Some(gap) = unserviceable_auth_gate(
+                runtime,
+                context.scope,
+                &required_secrets,
+                &credential_requirements,
+            )
+            .await
+            {
+                // The capability host already parked the invocation record as
+                // `BlockedAuth`; nothing will ever resume it, so it ends here.
+                // A resumed invocation owns that record, so a failed terminal
+                // transition must propagate (same rule as dispatch failures).
+                let failure = failed_response(
+                    CapabilityInvocationError::ObligationFailed {
+                        capability,
+                        kind: CapabilityObligationFailureKind::ProviderNotConfigured { gap },
+                    },
+                    context.registry,
+                    context.capability_id,
+                );
+                let transition = runtime
+                    .fail_run(
+                        &failure,
+                        context.scope,
+                        context.invocation_id,
+                        "SetupRequired",
+                    )
+                    .await;
+                if matches!(
+                    context.mode,
+                    InlineInvocationMode::ApprovalResume | InlineInvocationMode::AuthResume
+                ) {
+                    transition?;
+                }
+                return Ok(RuntimeCapabilityOutcome::Failed(failure));
+            }
             Ok(auth_required_outcome(
                 capability,
                 required_secrets,
@@ -139,6 +177,71 @@ pub(super) async fn process_capability_response(
     }
 }
 
+/// The gap that makes an auth gate one nobody can act on, or `None` when the
+/// user can be shown something (or the host cannot tell, and keeps the gate).
+///
+/// This is the one place an auth gate is raised, so the rule holds for every
+/// source of `AuthRequired` — a missing product-auth account, a runtime 401, a
+/// first-party handler. A gate is dead when it names no secret the user could
+/// supply AND every credential requirement has a confirmed gap: a retired
+/// setup kind, or the resolver's setup probe confirming the install cannot
+/// offer that setup. The first requirement's gap names the fix.
+///
+/// A gate carrying neither secrets nor requirements is kept: it comes from a
+/// credential obligation whose handle is deliberately not product-visible,
+/// supplied through the extension's credential setup. The truly empty case —
+/// nothing credential-shaped on file at all — never reaches here: the
+/// capability host already turned it into the `UndeclaredCredential` setup
+/// failure (`ironclaw_capabilities` `dispatch_error_to_invocation_error`).
+async fn unserviceable_auth_gate(
+    runtime: &DefaultHostRuntime,
+    scope: &ResourceScope,
+    required_secrets: &[SecretHandle],
+    credential_requirements: &[RuntimeCredentialAuthRequirement],
+) -> Option<CredentialSetupGap> {
+    if !required_secrets.is_empty() {
+        return None;
+    }
+    let (first, rest) = credential_requirements.split_first()?;
+    let first_gap = requirement_setup_gap(runtime, scope, first).await?;
+    for requirement in rest {
+        requirement_setup_gap(runtime, scope, requirement).await?;
+    }
+    Some(first_gap)
+}
+
+async fn requirement_setup_gap(
+    runtime: &DefaultHostRuntime,
+    scope: &ResourceScope,
+    requirement: &RuntimeCredentialAuthRequirement,
+) -> Option<CredentialSetupGap> {
+    if requirement.setup == RuntimeCredentialAccountSetup::Retired {
+        return Some(CredentialSetupGap::RetiredSetup);
+    }
+    let probe = runtime.credential_setup_probe()?;
+    match probe
+        .credential_setup_gap(RuntimeCredentialAccountRequest {
+            scope,
+            provider: &requirement.provider,
+            setup: &requirement.setup,
+            provider_scopes: &requirement.provider_scopes,
+            requester_extension: &requirement.requester_extension,
+        })
+        .await
+    {
+        Ok(gap) => gap,
+        Err(error) => {
+            // An unreadable configuration is not evidence of a gap.
+            tracing::debug!(
+                ?error,
+                provider = %requirement.provider,
+                "credential setup probe failed; keeping the auth gate"
+            );
+            None
+        }
+    }
+}
+
 fn failed_response(
     error: CapabilityInvocationError,
     registry: &ExtensionRegistry,
@@ -156,11 +259,11 @@ fn failed_response(
     failure_from(error, capability_id).with_is_standard_write(is_standard_write)
 }
 
-/// The model-visible failure for a call whose required sign-in can never
-/// start: the credential is missing AND this install lacks a prerequisite
-/// for its sign-in (`gap`). Raising an auth gate here would park the run
-/// behind a prompt with no sign-in link (nothing for the user to click,
-/// ever), so the call ends as a correctable failure the model relays instead.
+/// The model-visible failure for a call whose missing credential the user can
+/// never be offered anything to act on for: no sign-in link, token prompt,
+/// pairing code, or device link can be produced on this install (`gap`).
+/// Raising an auth gate here would park the run behind a prompt nobody can
+/// act on, so the call ends as a correctable failure the model relays instead.
 ///
 /// The remediation rides the host-authored channel, which the loop labels
 /// trusted, so every byte of it is host text: a fixed sentence set per `gap`
@@ -170,38 +273,93 @@ fn failed_response(
 fn provider_not_configured_failure(
     registry: &ExtensionRegistry,
     capability_id: CapabilityId,
-    gap: OAuthSetupGap,
+    gap: CredentialSetupGap,
 ) -> RuntimeCapabilityFailure {
     let extension = registry
         .get_capability(&capability_id)
         .map(|descriptor| format!("extension `{}`", descriptor.provider.as_str()))
         .unwrap_or_else(|| "extension".to_string());
+    const RETRY_FAILS: &str = "Calling this tool again before that will fail the same way.";
     let (remediation, summary) = match gap {
-        OAuthSetupGap::ClientCredentialsMissing => (
+        CredentialSetupGap::ClientCredentialsMissing => (
             format!(
                 "The {extension} isn't connected: no OAuth client is configured on this install \
                  for its sign-in provider, so no sign-in link can be offered. Tell the user an \
                  administrator must add the OAuth client credentials for this extension in \
-                 Settings → Extensions, then try again. Calling this tool again before that \
-                 will fail the same way."
+                 Settings → Extensions, then try again. {RETRY_FAILS}"
             ),
             "extension is not connected because this install has no OAuth client configured for it",
         ),
-        OAuthSetupGap::CallbackOriginMissing => (
+        CredentialSetupGap::CallbackOriginMissing => (
             format!(
                 "The {extension} isn't connected, and sign-in isn't available on this install: \
                  no OAuth callback address is configured, so no sign-in link can be offered for \
                  any extension. Tell the user the operator must run this install as `zlo \
                  serve` with {WEBUI_BASE_URL_ENV} set to its public base URL and restart it \
-                 (a standalone `zlo run` offers no OAuth sign-in), then try again. Calling this \
-                 tool again before that will fail the same way."
+                 (a standalone `zlo run` offers no OAuth sign-in), then try again. {RETRY_FAILS}"
             ),
             "extension is not connected because this install has no OAuth callback address configured",
+        ),
+        CredentialSetupGap::SignInRecipeMissing => (
+            format!(
+                "The {extension} isn't connected: this install has no sign-in method for its \
+                 provider (no sign-in recipe is available for it), so no sign-in link can be \
+                 offered. Tell the user an administrator should check in Settings → Extensions \
+                 that the extension is installed and enabled, reinstalling it if needed, then \
+                 try again. {RETRY_FAILS}"
+            ),
+            "extension is not connected because no sign-in method is available for it",
+        ),
+        CredentialSetupGap::SignInRecipeInvalid => (
+            format!(
+                "The {extension} isn't connected: its sign-in recipe is not a usable OAuth \
+                 sign-in, so no sign-in link can be offered. Tell the user an administrator must \
+                 update or reinstall the extension in Settings → Extensions, then try again. \
+                 {RETRY_FAILS}"
+            ),
+            "extension is not connected because its sign-in recipe is not usable",
+        ),
+        CredentialSetupGap::PairingUnavailable => (
+            format!(
+                "The {extension} isn't connected: it links accounts by pairing, and pairing is \
+                 not available for it on this install, so no pairing code can be offered. Tell \
+                 the user an administrator must install and activate the extension's channel in \
+                 Settings → Extensions, then try again. {RETRY_FAILS}"
+            ),
+            "extension is not connected because account pairing is not available for it",
+        ),
+        CredentialSetupGap::DeviceLinkUnavailable => (
+            format!(
+                "The {extension} isn't connected: it signs in by linking a device, and device \
+                 linking is not available on this install, so no link can be offered. Tell the \
+                 user the operator must enable device linking on this install, then try again. \
+                 {RETRY_FAILS}"
+            ),
+            "extension is not connected because device linking is not available on this install",
+        ),
+        CredentialSetupGap::RetiredSetup => (
+            format!(
+                "The {extension} isn't connected: it asks for a kind of sign-in this version no \
+                 longer supports, so no sign-in can be offered. Tell the user an administrator \
+                 must update or reinstall the extension in Settings → Extensions, then try \
+                 again. {RETRY_FAILS}"
+            ),
+            "extension is not connected because it asks for a sign-in kind this version no longer supports",
+        ),
+        CredentialSetupGap::UndeclaredCredential => (
+            format!(
+                "The {extension} reported that the request needs sign-in, but it declares no \
+                 credential this install could ask the user for, so no sign-in can be offered. \
+                 Tell the user an administrator must configure the extension's credentials in \
+                 Settings → Extensions (or update the extension so it declares them), then try \
+                 again. {RETRY_FAILS}"
+            ),
+            "extension asked for sign-in but declares no credential to sign in with",
         ),
     };
     let failure = RuntimeCapabilityFailure::new(
         capability_id,
-        FailureKind::OperationFailed,
+        FailureKind::SetupRequired,
         Some(summary.to_string()),
     );
     match HostRemediation::new(remediation) {
@@ -211,7 +369,7 @@ fn provider_not_configured_failure(
             // be a host bug. The summary above still names the cause.
             tracing::debug!(
                 %error,
-                "provider-not-configured remediation rejected by the host-remediation guard"
+                "credential-setup remediation rejected by the host-remediation guard"
             );
             failure
         }

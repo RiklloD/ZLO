@@ -792,9 +792,9 @@ fn staged_secret_injection_handles(obligations: &[Obligation]) -> Vec<SecretHand
 /// `InjectCredentialAccountOnce` path and the first-party stager path share
 /// the same AuthRequired/Backend semantics.
 ///
-/// `ProviderNotConfigured` is NOT an auth gate: no sign-in can start for a
-/// provider with no OAuth client, so a gate would park the run with nothing
-/// for the user to click. It fails the obligation with its own category, which
+/// `ProviderNotConfigured` is NOT an auth gate: the install cannot offer the
+/// user anything to act on for the credential (see `CredentialSetupGap`), so a
+/// gate would park the run with nothing for the user to click. It fails the obligation with its own category, which
 /// the response processor turns into a model-visible remediation.
 fn credential_stage_error_to_obligation_error(
     error: CredentialStageError,
