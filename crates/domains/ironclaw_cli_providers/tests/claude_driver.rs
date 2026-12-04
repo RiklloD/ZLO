@@ -130,6 +130,17 @@ fn bridged_runtime(
     configured_runtime(dir, binary, sink, bridge, None)
 }
 
+/// A runtime that asks its binary whether it knows the thinking flag, as
+/// production does.
+fn configured_runtime_probing(
+    dir: &Path,
+    binary: PathBuf,
+    sink: &Arc<Recorder>,
+) -> ClaudeCliRuntime {
+    let sink: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
+    ClaudeCliRuntime::new(claude_config(dir, binary, None), sink, None).unwrap()
+}
+
 fn configured_runtime(
     dir: &Path,
     binary: PathBuf,
@@ -138,7 +149,9 @@ fn configured_runtime(
     autocompact: Option<u64>,
 ) -> ClaudeCliRuntime {
     let sink: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
-    ClaudeCliRuntime::new(claude_config(dir, binary, autocompact), sink, bridge).unwrap()
+    ClaudeCliRuntime::new(claude_config(dir, binary, autocompact), sink, bridge)
+        .unwrap()
+        .with_thinking_summaries(false)
 }
 
 fn claude_config(dir: &Path, binary: PathBuf, autocompact: Option<u64>) -> ClaudeCliConfig {
@@ -206,6 +219,77 @@ async fn wait_for(cond: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     panic!("condition not reached");
+}
+
+/// A CLI that knows `--thinking-display` (it refuses an invalid value and
+/// names the choices) is asked for thinking summaries once the background
+/// probe has answered; one that only exits 0 for `--version` (2.1.70) is
+/// never handed the flag, and its turns still run. No turn waits for the
+/// probe, and each binary is asked once.
+#[tokio::test]
+async fn thinking_summaries_are_asked_for_only_where_the_cli_knows_the_flag() {
+    for knows in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let sink = Arc::new(Recorder::default());
+        let log = dir.path().join("args.log");
+        let probes = dir.path().join("probes.log");
+        let refuse = if knows {
+            "case \"$1\" in --thinking-display=summarized) ;; --thinking-display=*) echo \"error: option '--thinking-display <display>' argument is invalid. Allowed choices are summarized, omitted, highlights.\" >&2; exit 1;; esac; "
+        } else {
+            ""
+        };
+        let body = ANSWER
+            .replacen(
+                "#!/bin/sh\n",
+                &format!(
+                    "#!/bin/sh\nif [ \"$2\" = \"--version\" ]; then echo \"$1\" >> {probes}; {refuse}exit 0; fi\n",
+                    probes = probes.display()
+                ),
+                1,
+            )
+            .replace("\"$ARGS_LOG\"", &log.display().to_string())
+            .replace("mkdir -p \"$TRANSCRIPT_DIR\" && ", "")
+            .replace(
+                "echo '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}' > \"$TRANSCRIPT_DIR/$SESSION.jsonl\"\n",
+                "",
+            );
+        let rt = configured_runtime_probing(dir.path(), script(dir.path(), "claude", &body), &sink);
+        rt.start_thinking_probe();
+        let thread = thread(&rt).await;
+        let flagged = |n: usize| {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .nth(n)
+                .is_some_and(|l| l.contains("--thinking-display=summarized"))
+        };
+        // The probe answers in tens of milliseconds; a turn takes ~0.5 s.
+        let turns = if knows { 10 } else { 4 };
+        for n in 0..turns {
+            rt.start_turn(&thread, input()).await.unwrap();
+            wait_for(|| sink.finished.lock().unwrap().len() == n + 1).await;
+            if knows && flagged(n) {
+                break;
+            }
+        }
+        let args = std::fs::read_to_string(&log).unwrap();
+        let turns: Vec<&str> = args.lines().collect();
+        assert_eq!(
+            turns
+                .last()
+                .is_some_and(|l| l.contains("--thinking-display=summarized")),
+            knows,
+            "knows: {knows}: {args}"
+        );
+        if !knows {
+            assert_eq!(turns.len(), 4, "every turn ran");
+        }
+        let asked = std::fs::read_to_string(&probes).unwrap();
+        assert_eq!(
+            asked.lines().collect::<Vec<_>>(),
+            ["--thinking-display=zlo-probe"]
+        );
+    }
 }
 
 #[tokio::test]
@@ -2100,7 +2184,9 @@ async fn skill_listing_follows_the_shared_store() {
         legacy_state_file: Some(legacy.clone()),
     };
     let weak: Weak<dyn TurnEventSink> = Arc::downgrade(&sink) as Weak<dyn TurnEventSink>;
-    let rt = ClaudeCliRuntime::new(config, weak, None).unwrap();
+    let rt = ClaudeCliRuntime::new(config, weak, None)
+        .unwrap()
+        .with_thinking_summaries(false);
     let thread = thread(&rt).await;
     let turn = || {
         let mut turn = input();
@@ -2224,7 +2310,12 @@ fn skills_runtime(
         legacy_state_file: legacy,
     };
     let weak: Weak<dyn TurnEventSink> = Arc::downgrade(sink) as Weak<dyn TurnEventSink>;
-    (ClaudeCliRuntime::new(config, weak, None).unwrap(), args_log)
+    (
+        ClaudeCliRuntime::new(config, weak, None)
+            .unwrap()
+            .with_thinking_summaries(false),
+        args_log,
+    )
 }
 
 /// A skill the message asks for (`$name`) launches on, even pinned off; the

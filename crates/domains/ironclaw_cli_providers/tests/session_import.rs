@@ -296,7 +296,8 @@ async fn engine(home: &Home) -> Arc<Engine> {
         sink.clone(),
         None,
     )
-    .unwrap();
+    .unwrap()
+    .with_thinking_summaries(false);
     engine.register_runtime(Arc::new(claude));
     let codex_bin = script(
         &home.root,

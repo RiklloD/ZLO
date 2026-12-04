@@ -89,7 +89,7 @@ ironclaw_approvals = { path = "../../kernel/ironclaw_approvals", version = "0.1.
 ironclaw_authorization = { path = "../../kernel/ironclaw_authorization", version = "0.1.0", features = ["test-support"] }
 reqwest = { workspace = true, features = ["json"] }
 rust_decimal_macros = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
 tracing-test = { workspace = true, features = ["no-env-filter"] }
 
 [lints]

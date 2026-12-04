@@ -141,6 +141,8 @@ impl IdleArm {
             write_timeout: rt.write_timeout,
             exit_grace: rt.exit_grace,
             idle_delay: rt.idle_delay,
+            // Compaction never asks for thinking summaries.
+            thinking_summaries: super::thinking::ThinkingSupport::settled(false),
         });
         Self {
             runtime,
@@ -259,6 +261,8 @@ impl IdleArm {
                 self.model.as_deref(),
                 mcp.as_ref().map(|m| m.file.as_path()),
                 &plan,
+                // A compaction's thinking is never shown.
+                false,
             )
             .spawn();
         let mut child = match spawned {
