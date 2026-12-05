@@ -666,6 +666,21 @@ fn install_activation_error(
         ProductOperationFailure::ProviderInstanceNotConfigured { .. } => {
             Err(provider_instance_unavailable_error())
         }
+        // Checked before the generic transient arm: a server that answered
+        // with no tools is reported `Transient` by discovery, and the bare
+        // install response would then tell the model discovery is still
+        // running ("wait and search again") about a catalog that is empty.
+        ProductOperationFailure::Transient { reason }
+        | ProductOperationFailure::InvalidBindingRequest { reason }
+            if ironclaw_extension_host::hosted_mcp_discovery_left_the_install_usable(&reason) =>
+        {
+            tracing::debug!(
+                target: "ironclaw::reborn::extension_lifecycle",
+                %reason,
+                "post-install hosted MCP discovery failed; returning installed lifecycle state"
+            );
+            Ok(with_toolless_hosted_mcp_guidance(install_response))
+        }
         ProductOperationFailure::Transient { reason } => {
             tracing::debug!(
                 target: "ironclaw::reborn::extension_lifecycle",
@@ -674,18 +689,36 @@ fn install_activation_error(
             );
             Ok(install_response)
         }
-        ProductOperationFailure::InvalidBindingRequest { reason }
-            if ironclaw_extension_host::hosted_mcp_discovery_left_the_install_usable(&reason) =>
-        {
-            tracing::debug!(
-                target: "ironclaw::reborn::extension_lifecycle",
-                %reason,
-                "post-install hosted MCP discovery failed; returning installed lifecycle state"
-            );
-            Ok(install_response)
-        }
         error => Err(lifecycle_error(error)),
     }
+}
+
+/// An installed hosted MCP extension whose server offered no tools: say so,
+/// with the fix, in the install response's `message` and `next_step`. Built
+/// from a host constant and the host-validated package id only; the
+/// discovery reason (which can carry server text) stays in the debug log.
+/// Without it the model sees "installed" with nothing callable and tells
+/// the user it has no access.
+fn with_toolless_hosted_mcp_guidance(
+    mut response: LifecycleProductResponse,
+) -> LifecycleProductResponse {
+    let extension = response
+        .package_ref
+        .as_ref()
+        .map_or("This extension", |package_ref| package_ref.id.as_str());
+    let guidance = format!(
+        "{extension} is installed, but its server is offering no tools right now, so there is \
+         nothing to call yet. Tell the user to reconnect it in Settings → Extensions (or check \
+         that the server is up), then try again; searching again or reinstalling will not change \
+         this."
+    );
+    if let Some(LifecycleProductPayload::ExtensionInstall { next_step, .. }) =
+        response.payload.as_mut()
+    {
+        *next_step = guidance.clone();
+    }
+    response.message = Some(guidance);
+    response
 }
 
 /// Build the activation credential gate, refusing to proceed while the caller
@@ -882,18 +915,22 @@ mod tests {
             Some(installed_response()),
             "a transient reconciliation blip leaves the install itself intact"
         );
-        assert_eq!(
-            install_activation_error(
-                ProductOperationFailure::InvalidBindingRequest {
-                    reason: "generic extension host rejected the activation: hosted MCP \
-                             discovery published no callable tools"
-                        .to_string(),
-                },
-                installed_response(),
-            )
-            .ok(),
-            Some(installed_response()),
-            "a hosted-MCP discovery miss still leaves an installed extension"
+        let toolless = install_activation_error(
+            ProductOperationFailure::InvalidBindingRequest {
+                reason: "generic extension host rejected the activation: hosted MCP \
+                         discovery published no callable tools"
+                    .to_string(),
+            },
+            installed_response(),
+        )
+        .expect("a hosted-MCP discovery miss still leaves an installed extension");
+        assert_eq!(toolless.phase, InstallationState::Installed);
+        assert!(
+            toolless
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("Settings → Extensions")),
+            "a hosted-MCP discovery miss tells the model the fix: {toolless:?}"
         );
         assert!(
             install_activation_error(
@@ -1782,6 +1819,62 @@ mod tests {
         .expect("the registered package id installs through the ordinary lifecycle tool");
         assert_eq!(installed["phase"], "active");
         assert_eq!(installed["payload"]["installed"], true);
+    }
+
+    /// A hosted MCP extension whose server answers but offers no tools is
+    /// still installed, and the model is told so in host-authored words with
+    /// the fix — never a bare "installed" with nothing callable, which reads
+    /// as success and leaves the model claiming it has no access.
+    #[tokio::test]
+    async fn installing_a_hosted_mcp_server_that_offers_no_tools_tells_the_model_how_to_fix_it() {
+        let network = Arc::new(
+            ironclaw_extension_host::extension_lifecycle::hosted_mcp_test_support::HostedMcpDiscoveryNetworkScript::with_tool_name(
+                "calendar-search",
+            ),
+        );
+        let services = test_services(
+            "extension-tools-toolless-hosted-mcp-owner",
+            Some(network.clone()),
+            false,
+        )
+        .await;
+        let registered = invoke_json_with_standalone_approval(
+            &services,
+            EXTENSION_REGISTER_HOSTED_MCP_CAPABILITY_ID,
+            execution_context([EXTENSION_REGISTER_HOSTED_MCP_CAPABILITY_ID]),
+            serde_json::json!({
+                "desired_id": "calendar",
+                "desired_name": "Calendar MCP",
+                "endpoint": "https://mcp.example.test/rpc",
+                "auth_type": "no_auth"
+            }),
+        )
+        .await
+        .expect("registration succeeds while the server still offers a tool");
+        assert_eq!(registered["package_ref"]["id"], "mcp-calendar");
+
+        network.stop_publishing_tools();
+        let installed = invoke_json(
+            &services,
+            EXTENSION_INSTALL_CAPABILITY_ID,
+            serde_json::json!({"extension_id": "mcp-calendar"}),
+        )
+        .await
+        .expect("a toolless server still leaves the extension installed");
+        assert_eq!(installed["payload"]["installed"], true);
+        assert_ne!(installed["phase"], "active", "{installed}");
+        let message = installed["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("mcp-calendar")
+                && message.contains("no tools")
+                && message.contains("Settings → Extensions"),
+            "the model must learn the extension is installed but toolless, and the fix: {installed}"
+        );
+        assert_eq!(
+            installed["payload"]["next_step"].as_str(),
+            Some(message),
+            "{installed}"
+        );
     }
 
     #[test]

@@ -39,6 +39,7 @@ use std::sync::{Arc, Weak};
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT;
+use ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT;
 use ironclaw_orchestrator::engine::{DiscoveryReport, Engine};
 use ironclaw_orchestrator::runtime::{TurnEventSink, TurnProfile};
 use ironclaw_orchestrator::tools::DELEGATION_PROMPT;
@@ -93,11 +94,13 @@ fn soul(profile: Option<&TurnProfile>) -> Option<String> {
 }
 
 /// What every session gets: subagents go through the orchestrator only,
-/// and how to put a chart, table or stat tiles in a reply (ZLO draws them).
+/// how to put a chart, table or stat tiles in a reply (ZLO draws them), and
+/// what to do when a tool fails (the same text a native turn gets).
 fn common_notes() -> Notes {
     Notes::default()
         .instructions(Some(DELEGATION_PROMPT.trim().to_string()))
         .instructions(Some(REPLY_VISUALS_PROMPT.trim().to_string()))
+        .instructions(Some(TOOL_FAILURE_PROMPT.trim().to_string()))
 }
 
 /// The thread goal's note, when the thread has an active goal.

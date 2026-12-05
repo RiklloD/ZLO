@@ -84,6 +84,7 @@ pub mod process;
 pub mod product_adapter;
 pub mod product_adapter_error;
 pub mod reply_visuals;
+pub mod tool_failures;
 
 // There is deliberately no flat re-export prelude here. Every contract is
 // reached through the module that owns it — `ironclaw_host_api::scope::

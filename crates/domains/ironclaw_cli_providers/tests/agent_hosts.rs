@@ -1025,6 +1025,8 @@ fn assert_has_zlo_notes(text: &str) {
     let visuals = ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT.trim();
     assert!(text.contains(delegation), "no delegation note: {text}");
     assert!(text.contains(visuals), "no visuals note: {text}");
+    let failures = ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT.trim();
+    assert!(text.contains(failures), "no tool-failure note: {text}");
     assert!(
         text.contains("mcp_ironclaw_t3_delegate") && text.contains("invoke_subagent"),
         "no Antigravity tool note: {text}"

@@ -346,11 +346,12 @@ async fn turns_start_then_resume_fail_closed_and_report_telemetry() {
         "{}",
         lines[1]
     );
-    // Every turn carries the orchestrator's subagent rules; only the second
-    // carries the goal.
+    // Every turn carries the orchestrator's subagent rules and the
+    // tool-failure section; only the second carries the goal.
     assert!(
         lines[0].contains("--append-system-prompt")
-            && lines[0].contains("## Subagents (T3 orchestrator)"),
+            && lines[0].contains("## Subagents (T3 orchestrator)")
+            && lines[0].contains("## When a Tool Fails"),
         "{}",
         lines[0]
     );
