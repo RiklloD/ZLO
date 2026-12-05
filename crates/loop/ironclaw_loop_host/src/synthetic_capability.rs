@@ -241,11 +241,6 @@ pub trait SyntheticCapabilityHandler: Send + Sync {
         invocation: SyntheticCapabilityInvocation,
     ) -> Result<Resolution, AgentLoopHostError>;
 
-    /// The approval gate parked a call of this capability on a person's
-    /// answer. A chance to get ready for the call that may follow (start a
-    /// process it will need); never to act, and it must not block.
-    fn approval_pending(&self, _run_context: &LoopRunContext) {}
-
     /// A refusal this call gets whatever its approval would say, answered
     /// before the approval gate so the person is never asked about a call
     /// that cannot run (computer use acting on a thread set to read-only).
@@ -713,9 +708,6 @@ impl LoopCapabilityPort for SyntheticCapabilityPort {
                 )
                 .await?
             {
-                if resolution.parks() {
-                    handler.approval_pending(&self.run_context);
-                }
                 return Ok(*resolution);
             }
         }

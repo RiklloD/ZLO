@@ -43,9 +43,8 @@ pub struct HttpPeerLinkService {
     access: Arc<dyn EnvironmentAccessService>,
     client: reqwest::Client,
     app_version: String,
-    /// `(url, environment_id) -> when it last answered as that environment,
-    /// and whether its descriptor said it reads the unattended mark`.
-    verified: Mutex<HashMap<(String, String), (Instant, bool)>>,
+    /// `(url, environment_id) -> when it last answered as that environment`.
+    verified: Mutex<HashMap<(String, String), Instant>>,
 }
 
 impl HttpPeerLinkService {
@@ -112,37 +111,29 @@ impl HttpPeerLinkService {
             .map_err(|_| PeerLinkError::Invalid(format!("{base} is not a ZLO backend")))
     }
 
-    /// Whether `base` answers as `environment_id` (cached briefly): `None`
-    /// when it does not, else whether it reads a call's unattended mark
-    /// ([`EnvironmentDescriptor::peer_unattended_mark`]).
-    async fn answers_as(&self, base: &str, environment_id: &str) -> Option<bool> {
+    /// Whether `base` answers as `environment_id` (cached briefly).
+    async fn answers_as(&self, base: &str, environment_id: &str) -> bool {
         let key = (base.to_string(), environment_id.to_string());
         if let Ok(map) = self.verified.lock()
-            && let Some((at, marks)) = map.get(&key)
+            && let Some(at) = map.get(&key)
             && at.elapsed() < VERIFIED_FOR
         {
-            return Some(*marks);
+            return true;
         }
-        let answer = match self.descriptor(base).await {
+        let ok = matches!(
+            self.descriptor(base).await,
             Ok(d)
                 if d.environment_id == environment_id
-                    && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION =>
-            {
-                Some(d.peer_unattended_mark)
-            }
-            _ => None,
-        };
+                    && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION
+        );
         if let Ok(mut map) = self.verified.lock() {
-            match answer {
-                Some(marks) => {
-                    map.insert(key, (Instant::now(), marks));
-                }
-                None => {
-                    map.remove(&key);
-                }
+            if ok {
+                map.insert(key, Instant::now());
+            } else {
+                map.remove(&key);
             }
         }
-        answer
+        ok
     }
 
     async fn mark_revoked(&self, link: &PeerLinkSummary) {
@@ -175,26 +166,8 @@ impl HttpPeerLinkService {
             if !transport_allowed(base) {
                 continue;
             }
-            let Some(reads_mark) = self.answers_as(base, environment_id).await else {
+            if !self.answers_as(base, environment_id).await {
                 continue;
-            };
-            // A receiver that does not read the unattended mark would run an
-            // automation's call as a person's (computer use acting tools,
-            // steering into a person's turn): an unattended run never calls
-            // it. Attended calls still go through, and so does `t3_task`
-            // (status, list, cancel start and steer nothing, so the mark has
-            // nothing to protect there; refusing it would leave a task an
-            // automation launched before an update running forever, its
-            // person's Cancel included).
-            let starts_nothing = path == peer_tool_path("t3_task");
-            if !reads_mark && !starts_nothing && body.is_some_and(PeerToolRequest::reads_unattended)
-            {
-                return Err(PeerLinkError::Refused(format!(
-                    "{} runs an older version that cannot tell an automation's call from a \
-                     person's, so a run nobody started by hand may not call it. Update ZLO \
-                     on {} (or ask the person to run this themselves).",
-                    link.label, link.label
-                )));
             }
             let url = format!("{base}{path}");
             let request = match body {

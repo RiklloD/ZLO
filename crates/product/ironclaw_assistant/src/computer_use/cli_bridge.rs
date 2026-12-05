@@ -140,31 +140,6 @@ fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Threads whose CLI runs called computer use, at most this many (the
-/// oldest forgotten first): a later run of one warms its engine.
-const USED_THREADS: usize = 1024;
-
-/// The sessions (tenant, user, thread) that called computer use from a CLI
-/// run, oldest first.
-type UsedThreads = std::collections::VecDeque<ComputerUseSession>;
-
-fn used_threads() -> std::sync::MutexGuard<'static, UsedThreads> {
-    static USED: std::sync::OnceLock<std::sync::Mutex<UsedThreads>> = std::sync::OnceLock::new();
-    USED.get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Remember that `session`'s thread used computer use.
-fn remember_use(session: &ComputerUseSession) {
-    let mut used = used_threads();
-    used.retain(|known| known != session);
-    if used.len() >= USED_THREADS {
-        used.pop_front();
-    }
-    used.push_back(session.clone());
-}
-
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
     /// The reads the CLI session's run declared, when it was started with
     /// nobody present; `None` for a run a person started.
@@ -367,14 +342,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         if !shown {
             return Vec::new();
         }
-        // The same owner's thread used computer use before: start its
-        // engine now. Matched on the whole session, never the thread id
-        // alone (another tenant or user may hold the same id).
-        if let Some(owner) = owner
-            && used_threads().contains(&owner)
-        {
-            self.sessions.prewarm(&owner, None);
-        }
+        let _ = owner;
         match declared {
             // Nobody is present: only the reads its schedule declared.
             Some(declared) => {
@@ -530,9 +498,6 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
             if let ReadSetting::Refuse(refusal) = self.read_setting(&scope, &spec).await {
                 return text_result(refusal, true);
             }
-        }
-        if let Some(session) = &session {
-            remember_use(session);
         }
         let mut output = self
             .sessions

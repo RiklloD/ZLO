@@ -49,10 +49,6 @@ pub struct ComputerUseConfig {
     pub call_timeout: Duration,
     /// A session unused this long loses its process (it restarts on next use).
     pub idle_reap: Duration,
-    /// A session warmed ahead of a call (an approval, a CLI run) that never
-    /// made one is reaped after this instead, so a denied approval or an
-    /// unused CLI run does not hold a process and a session slot for long.
-    pub warm_idle_reap: Duration,
     /// After Stop, new actions on that thread are refused this long.
     pub stop_hold: Duration,
     /// Largest JSON-RPC line read from the engine (screenshots are inline).
@@ -82,7 +78,6 @@ impl Default for ComputerUseConfig {
             start_timeout: Duration::from_secs(20),
             call_timeout: Duration::from_secs(90),
             idle_reap: Duration::from_secs(15 * 60),
-            warm_idle_reap: Duration::from_secs(2 * 60),
             stop_hold: Duration::from_secs(15),
             max_message_bytes: 32 * 1024 * 1024,
             max_frame_bytes: 16 * 1024 * 1024,

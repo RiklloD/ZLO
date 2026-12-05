@@ -214,16 +214,6 @@ impl SyntheticCapabilityHandler for ToolHandler {
         }
     }
 
-    /// The person is answering this call's approval: start the thread's
-    /// engine meanwhile (the lane does nothing when the call would be
-    /// refused anyway, or no engine is attached).
-    fn approval_pending(&self, run_context: &ironclaw_loop_contracts::LoopRunContext) {
-        let scope = run_context.acting_resource_scope(&self.fallback_user_id);
-        if let Some(session) = ComputerUseSession::from_scope(&scope) {
-            self.sessions.prewarm(&session, Some(&self.tool.name));
-        }
-    }
-
     /// An acting tool on a thread set to read-only: the lane's refusal, as
     /// the call's result, before anyone is asked to approve it. It comes
     /// before the approval gate, so a tool that is also Disabled in the

@@ -518,9 +518,9 @@ struct LiveTurn {
     /// Where in the open segment's text the next approval reason starts:
     /// past the text an earlier call kept open, which explained that call.
     said_from: usize,
-    /// The token and deadline of the trailing flush armed for text or
-    /// thinking held back by the broadcast window (`live_buffer`).
-    flush_armed: Option<(u64, tokio::time::Instant)>,
+    /// Whether a trailing flush is armed for text or thinking held back by
+    /// the broadcast window (`live_buffer`).
+    flush_armed: bool,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -543,7 +543,7 @@ impl LiveTurn {
             stopping: false,
             code_open: false,
             said_from: 0,
-            flush_armed: None,
+            flush_armed: false,
         }
     }
 
@@ -603,8 +603,6 @@ pub struct CliBridge {
     gate_receipt_ms: std::sync::atomic::AtomicU64,
     tokens: Mutex<HashMap<String, TokenEntry>>,
     live: Mutex<HashMap<ThreadId, LiveTurn>>,
-    /// What each thread's turn has broadcast of its text (`live_buffer`).
-    sent: Mutex<HashMap<ThreadId, live_buffer::SentText>>,
     events: broadcast::Sender<LiveEvent>,
     /// The loopback MCP route, known once the gateway listener is bound.
     mcp_url: OnceLock<String>,
@@ -636,7 +634,6 @@ impl CliBridge {
             ),
             tokens: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
-            sent: Mutex::new(HashMap::new()),
             events: broadcast::channel(EVENT_BUFFER).0,
             mcp_url: OnceLock::new(),
             ledger: OnceLock::new(),
@@ -796,7 +793,6 @@ impl CliBridge {
         if let Ok(mut live) = self.live.lock() {
             live.insert(thread.clone(), LiveTurn::new(run_id));
         }
-        self.text_started(thread, run_id);
         self.emit(LiveEvent::Started {
             thread: thread.clone(),
             run_id: run_id.to_string(),
@@ -859,8 +855,28 @@ impl CliBridge {
         self.emit_text(thread, run_id, body);
     }
 
-    fn emit_text(&self, thread: &ThreadId, run_id: &str, unsent: Unsent) {
-        self.publish_text(thread, run_id, unsent);
+    pub(super) fn emit_text(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        (segment, thinking, text): Unsent,
+    ) {
+        if let Some(body) = thinking {
+            self.emit(LiveEvent::Thinking {
+                thread: thread.clone(),
+                run_id: run_id.to_string(),
+                segment,
+                body,
+            });
+        }
+        if let Some(body) = text {
+            self.emit(LiveEvent::Text {
+                thread: thread.clone(),
+                run_id: run_id.to_string(),
+                segment,
+                body,
+            });
+        }
     }
 
     fn emit_tools(&self, thread: &ThreadId, tools: Vec<ToolView>) {
@@ -972,7 +988,6 @@ impl CliBridge {
                 tracing::debug!("turn ended: the question waiter was already gone");
             }
         }
-        self.text_ended(thread, run_id);
         self.emit(LiveEvent::Ended {
             thread: thread.clone(),
             run_id: run_id.to_string(),

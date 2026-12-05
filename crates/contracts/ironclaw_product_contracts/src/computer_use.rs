@@ -177,12 +177,6 @@ pub trait ComputerUseSessions: Send + Sync {
         None
     }
     /// The thread's Stop fired: end its sessions and kill their processes.
-    /// Start `session`'s engine process in the background, ahead of a call
-    /// about to come (`tool`, when the caller knows which), so that call does
-    /// not wait for it. Bounded by the session limit; nothing when no engine
-    /// is attached, or when that call would be refused anyway (Stop, take
-    /// over, a read-only thread). Never fails.
-    fn prewarm(&self, _session: &ComputerUseSession, _tool: Option<&str>) {}
     /// The refusal a call of `tool` in `session` gets now whatever its
     /// approval says (an acting tool on a thread set to read-only), as the
     /// model-visible document [`Self::call_tool`] would answer; `None` when

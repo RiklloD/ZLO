@@ -26,7 +26,6 @@ struct RecordingSessions {
     tools: Mutex<Vec<ComputerUseToolSpec>>,
     calls: Mutex<Vec<RecordedCall>>,
     bound: Mutex<Vec<(ComputerUseSession, u64, String)>>,
-    warmed: Mutex<Vec<ComputerUseSession>>,
     /// Sessions set to read-only: their acting tools are refused.
     read_only: Mutex<Vec<ComputerUseSession>>,
 }
@@ -101,9 +100,6 @@ impl ComputerUseSessions for RecordingSessions {
         _: Option<&str>,
     ) -> Value {
         Value::Null
-    }
-    fn prewarm(&self, session: &ComputerUseSession, _tool: Option<&str>) {
-        self.warmed.lock().unwrap().push(session.clone());
     }
     fn refusal_before_approval(&self, session: &ComputerUseSession, tool: &str) -> Option<Value> {
         (tool != "get_app_state" && self.read_only.lock().unwrap().contains(session))
@@ -511,10 +507,6 @@ async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
         approval(&tools, grant("r1"), "get_app_state").await,
         BridgeCallApproval::Ask
     );
-    assert!(
-        sessions.warmed.lock().unwrap().is_empty(),
-        "a thread that never used computer use is not warmed"
-    );
 
     // Its owner sets the thread to read-only: the click is refused with
     // the lane's answer, nobody asked; reads still run.
@@ -534,21 +526,6 @@ async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
         .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
         .await;
     assert!(!tools.tools_for(&grant("r2"), Some(&record)).is_empty());
-    let warmed = sessions.warmed.lock().unwrap().clone();
-    assert_eq!(warmed, [owner], "the next run warms the owner's engine");
-
-    // Another user's thread with the same id is not that session.
-    assert!(
-        !tools
-            .tools_for(&grant("r3"), Some(&record_of("v")))
-            .is_empty()
-    );
-    assert!(!tools.tools_for(&grant("r4"), None).is_empty());
-    assert_eq!(
-        sessions.warmed.lock().unwrap().len(),
-        1,
-        "never by id alone"
-    );
 
     // Another build attached: run r1 is bound to the old one, so its
     // reads ask again (the lane would refuse them anyway).

@@ -197,10 +197,6 @@ impl ComputerUseSessions for ComputerUse {
         json!({"ok": true, "enabled": enabled, "session": status})
     }
 
-    fn prewarm(&self, session: &ComputerUseSession, tool: Option<&str>) {
-        ComputerUse::prewarm(self, session, tool);
-    }
-
     fn refusal_before_approval(&self, session: &ComputerUseSession, tool: &str) -> Option<Value> {
         let acts = !self.attached()?.tool(tool)?.reads_only();
         (acts && self.read_only(session))

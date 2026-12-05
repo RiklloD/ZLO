@@ -99,10 +99,9 @@ impl ApprovalSettingsProvider for Settings {
     }
 }
 
-/// Counts the calls it runs, and the calls the gate parked on a person.
+/// Counts the calls it runs.
 struct Counting {
     runs: Arc<AtomicUsize>,
-    pending: Arc<AtomicUsize>,
 }
 
 #[async_trait]
@@ -125,10 +124,6 @@ impl SyntheticCapabilityHandler for Counting {
             None,
             None,
         ))
-    }
-
-    fn approval_pending(&self, _run_context: &LoopRunContext) {
-        self.pending.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -175,8 +170,6 @@ struct Fixture {
     gate: Arc<SyntheticApprovalGate>,
     approval: SyntheticApproval,
     runs: Arc<AtomicUsize>,
-    /// Calls the gate parked on a person (the handler was told).
-    pending: Arc<AtomicUsize>,
     run: LoopRunContext,
 }
 
@@ -258,7 +251,6 @@ async fn port_over(
         profile,
     )
     .with_actor(ironclaw_turns::TurnActor::new(user()));
-    let pending = Arc::new(AtomicUsize::new(0));
     let capability = SyntheticCapability::new(
         SyntheticCapabilityDescriptor::new(
             CAPABILITY,
@@ -270,7 +262,6 @@ async fn port_over(
         .unwrap(),
         Arc::new(Counting {
             runs: Arc::clone(&runs),
-            pending: Arc::clone(&pending),
         }),
     );
     let port = wrap_synthetic_capabilities(
@@ -292,7 +283,6 @@ async fn port_over(
         stores,
         settings,
         runs,
-        pending,
         run,
         gate,
         approval,
@@ -422,11 +412,6 @@ async fn mutating_synthetic_parks_until_approved_and_acts_exactly_once() {
     let (first, parked) = gate.call().await;
     assert!(matches!(first, Resolution::Blocked(_)));
     assert_eq!(gate.runs(), 0, "nothing runs before the approval");
-    assert_eq!(
-        gate.pending.load(Ordering::SeqCst),
-        1,
-        "the handler hears its call is parked on a person"
-    );
     let (scope, resume) = gate.pending(&parked).await;
 
     assert_eq!(gate.resume(&parked, resume.clone()).await.kind(), "denied");
@@ -454,11 +439,6 @@ async fn a_disabled_mutating_synthetic_is_refused_even_with_auto_approve_on() {
         .set_override(Some(ToolPermissionOverride::Disabled));
     assert_eq!(gate.call().await.0.kind(), "denied");
     assert_eq!(gate.runs(), 0);
-    assert_eq!(
-        gate.pending.load(Ordering::SeqCst),
-        0,
-        "a denial parks nothing"
-    );
     assert!(
         gate.stores
             .approval_requests
@@ -474,11 +454,6 @@ async fn a_disabled_mutating_synthetic_is_refused_even_with_auto_approve_on() {
         gate.call().await.0.kind(),
         "done",
         "auto-approve on runs it"
-    );
-    assert_eq!(
-        gate.pending.load(Ordering::SeqCst),
-        0,
-        "nor does a call that runs"
     );
 }
 

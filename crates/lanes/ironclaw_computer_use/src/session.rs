@@ -36,7 +36,6 @@ use crate::windows::find_window;
 
 mod agent_cursor;
 mod control;
-mod warm;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -206,13 +205,10 @@ impl Session {
 
     fn idle_for(&self, config: &ComputerUseConfig) -> bool {
         let flags = self.flags();
-        // Never called yet (only warmed): the short limit.
-        let limit = if flags.last_tool.is_none() {
-            config.warm_idle_reap.min(config.idle_reap)
-        } else {
-            config.idle_reap
-        };
-        flags.current_tool.is_none() && flags.last_used.is_none_or(|at| at.elapsed() >= limit)
+        flags.current_tool.is_none()
+            && flags
+                .last_used
+                .is_none_or(|at| at.elapsed() >= config.idle_reap)
     }
 
     /// This session's own variables, as the engine's package names them:

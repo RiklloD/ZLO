@@ -1,17 +1,14 @@
 //! The sidebar's grouping of the visible rows into shelves, and the
 //! ⌘1..⌘9 jump order.
 
-use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-use zlo_client::inbox::{InboxListResponse, InboxState, InboxStatus};
+use zlo_client::inbox::InboxState;
 
 use super::merged::{self, Entry, RowId};
 use super::subagents;
-use crate::remote::peers::{self, PeerConn};
-use crate::state::{Conn, State};
+use crate::state::State;
 
 /// The visible rows, grouped as the sidebar draws them, plus the ⌘1..⌘9
 /// jump order. Shared by the view and the ⌘N shortcut.
@@ -63,118 +60,10 @@ pub(in crate::workspace) struct ShelfSlots {
     pub(in crate::workspace) jump: Vec<RowId>,
 }
 
-/// Everything the shelves are read from (with no search typed): the lists
-/// of every computer, the filters, the folds, the side chats and the sends
-/// still waiting on the backend. Compared against the state on each view
-/// build without copying anything; copied only when it moved.
-#[derive(Default, PartialEq)]
-struct Inputs {
-    conn_ready: bool,
-    focused: (String, String),
-    list: InboxListResponse,
-    /// Every peer in order (the slot numbering counts them all): its key,
-    /// label and, when ready, its list.
-    peers: Vec<(String, String, Option<Option<InboxListResponse>>)>,
-    profile: Option<String>,
-    model: Option<String>,
-    state: Option<InboxState>,
-    imported_only: bool,
-    show_working: bool,
-    side_chats: HashMap<String, Vec<String>>,
-    /// Sends the backend has not listed yet: whether each still claims its
-    /// card (it expires on its own) and the status it went out with.
-    sent: Vec<(String, bool, Option<InboxStatus>)>,
-}
-
-impl Inputs {
-    fn read(s: &State) -> Self {
-        let inbox = &s.workspace.inbox;
-        Inputs {
-            conn_ready: matches!(s.conn, Conn::Ready),
-            focused: (s.onboarding.computer.key(), s.onboarding.computer.label()),
-            list: inbox.list.clone(),
-            peers: peers::list(s)
-                .into_iter()
-                .map(|p| {
-                    let ready = p.conn == PeerConn::Ready;
-                    (
-                        p.computer.key(),
-                        p.computer.label(),
-                        ready.then(|| p.inbox.clone()),
-                    )
-                })
-                .collect(),
-            profile: inbox.profile.clone(),
-            model: inbox.model.clone(),
-            state: inbox.state,
-            imported_only: inbox.imported_only,
-            show_working: inbox.show_working,
-            side_chats: s.prefs.side_chats.clone(),
-            sent: sent_of(&inbox.sent),
-        }
-    }
-
-    /// Whether `s` still reads as these inputs.
-    fn matches(&self, s: &State) -> bool {
-        let inbox = &s.workspace.inbox;
-        let computer = &s.onboarding.computer;
-        let peers = peers::list(s);
-        self.conn_ready == matches!(s.conn, Conn::Ready)
-            && self.list == inbox.list
-            && self.profile == inbox.profile
-            && self.model == inbox.model
-            && self.state == inbox.state
-            && self.imported_only == inbox.imported_only
-            && self.show_working == inbox.show_working
-            && self.side_chats == s.prefs.side_chats
-            && self.focused.0 == computer.key()
-            && self.focused.1 == computer.label()
-            && self.peers.len() == peers.len()
-            && self
-                .peers
-                .iter()
-                .zip(&peers)
-                .all(|((key, label, list), p)| {
-                    let ready = p.conn == PeerConn::Ready;
-                    *key == p.computer.key()
-                        && *label == p.computer.label()
-                        && match list {
-                            Some(list) => ready && *list == p.inbox,
-                            None => !ready,
-                        }
-                })
-            && self.sent.len() == inbox.sent.len()
-            && self
-                .sent
-                .iter()
-                .zip(&inbox.sent)
-                .all(|((id, live, before), (tid, sent))| {
-                    id == tid && *live == sent.live() && *before == sent.before
-                })
-    }
-}
-
-fn sent_of(sent: &BTreeMap<String, super::Sent>) -> Vec<(String, bool, Option<InboxStatus>)> {
-    sent.iter()
-        .map(|(id, s)| (id.clone(), s.live(), s.before))
-        .collect()
-}
-
-/// The shelves the sidebar draws, by slot, read again only when what they
-/// come from changed: the view builds on every frame of any animation (a
-/// streaming reply), and the sidebar rarely moves meanwhile. A typed search
-/// also matches message text, so it always reads afresh.
+/// The shelves the sidebar draws, by slot.
 pub(in crate::workspace) fn shelf_slots(s: &State) -> Rc<ShelfSlots> {
-    let inbox = &s.workspace.inbox;
-    let searching = !inbox.query().is_empty();
-    if !searching
-        && let Some((inputs, slots)) = inbox.shelf_cache.0.borrow().as_ref()
-        && inputs.matches(s)
-    {
-        return Rc::clone(slots);
-    }
     let sh = shelves(s);
-    let slots = Rc::new(ShelfSlots {
+    Rc::new(ShelfSlots {
         pinned: sh.pinned.iter().map(Slot::of).collect(),
         main: sh.main.iter().map(Slot::of).collect(),
         working: sh.working.iter().map(Slot::of).collect(),
@@ -184,14 +73,8 @@ pub(in crate::workspace) fn shelf_slots(s: &State) -> Rc<ShelfSlots> {
         working_open: sh.working_open,
         jump: sh.jump,
         tree: Rc::new(sh.tree),
-    });
-    *inbox.shelf_cache.0.borrow_mut() = (!searching).then(|| (Inputs::read(s), Rc::clone(&slots)));
-    slots
+    })
 }
-
-/// The cache [`shelf_slots`] keeps in the inbox.
-#[derive(Default)]
-pub(in crate::workspace) struct ShelfCache(RefCell<Option<(Inputs, Rc<ShelfSlots>)>>);
 
 pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
     let inbox = &s.workspace.inbox;
