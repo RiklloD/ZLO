@@ -25,6 +25,8 @@ chrono.workspace = true
 tracing.workspace = true
 # `@` file listings honor .gitignore in-process, without running git.
 ignore = "0.4"
+# A pasted sign-in token is zeroed when dropped (`auth_calls.rs`).
+zeroize = "1"
 
 [target.'cfg(unix)'.dependencies]
 # Ignore files are opened no-follow and non-blocking (a FIFO cannot hang).

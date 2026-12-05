@@ -1,5 +1,5 @@
 //! Headless fixture scenes for the chat: `chat`,
-//! `chat-running`, `chat-gate`, `chat-question`, `chat-menu`,
+//! `chat-running`, `chat-gate`, `chat-sign-in`, `chat-question`, `chat-menu`,
 //! `chat-long-draft`, `chat-context-banner`. Each fills the
 //! open chat with rows the way a timeline load would, without a gateway.
 
@@ -507,6 +507,7 @@ pub fn gate(s: &mut State) {
         allow_always: true,
         state: GateState::Open,
         reason: Some("The stale artifacts break the incremental build.".into()),
+        auth: None,
     });
     rows.push(Row::Gate {
         key: "gate:0".into(),
@@ -518,6 +519,7 @@ pub fn gate(s: &mut State) {
         allow_always: false,
         state: GateState::Resolving(GateDecision::Approve { always: false }),
         reason: None,
+        auth: None,
     });
     shell_with(s, rows, true);
 }
@@ -673,4 +675,68 @@ pub fn running_with_group(s: &mut State) {
         ToolStatus::Running,
     ));
     shell_with(s, rows, true);
+}
+
+/// Sign-in cards, one per challenge (browser link, paste field, pairing
+/// code, a device link to scan in the browser), and a failed call's fix-it line, built from the frames and
+/// timeline rows the gateway sends.
+pub fn sign_in(s: &mut State) {
+    const RUN: &str = "6f1c1c0e-0000-4000-8000-0000000000a2";
+    const INV: &str = "6f1c1c0e-0000-4000-8000-0000000000c2";
+    let mut t = zlo_client::transcript::Transcript::default();
+    let gate = |gate_ref: &str, headline: &str, ctx: serde_json::Value| {
+        serde_json::json!({ "gate": { "run_id": RUN, "gate_kind": "auth",
+            "gate_ref": gate_ref, "headline": headline, "auth_context": ctx } })
+    };
+    let items = serde_json::json!([
+        // Parked on sign-in, as the gateway reports it.
+        { "run_status": { "run_id": RUN, "status": "blocked_auth" } },
+        { "capability_activity": { "invocation_id": INV, "turn_run_id": RUN,
+            "thread_id": THREAD, "capability_id": "gmail.send", "status": "failed",
+            "provider": "gmail", "updated_at": "2026-12-04T10:00:00Z" } },
+        gate("g-oauth", "Connect Google to read your mail", serde_json::json!({
+            "challenge_kind": "oauth_url", "provider": "google",
+            "authorization_url": "https://accounts.example/o/oauth2/auth?state=s" })),
+        gate("g-token", "Paste a GitHub token", serde_json::json!({
+            "challenge_kind": "manual_token", "provider": "github",
+            "account_label": "GitHub PAT" })),
+        gate("g-pair", "Pair Telegram", serde_json::json!({
+            "challenge_kind": "pairing",
+            "pairing": { "channel": "telegram", "display_name": "Telegram",
+                "instructions": "Send /start 7KQ2 to the ZLO bot.", "code": "7KQ2",
+                "expires_at": "2026-12-04T12:00:00Z" } })),
+        // As production sends a scan step: the payload and no code.
+        gate("g-link", "Link Signal", serde_json::json!({
+            "challenge_kind": "device_link",
+            "device_link": { "provider": "signal", "display_name": "Signal",
+                "step": "display", "display_kind": "qr_code",
+                "instructions": "Open Signal on your device and scan or open this to link it.",
+                "qr_payload": "sgnl://linkdevice?uuid=fixture", "expires_at": "2026-12-04T12:00:00Z",
+                "revision": 1, "poll_interval_ms": 2000, "extension_id": "signal" } })),
+    ]);
+    let frame = serde_json::json!({ "cursor": "c", "type": "projection_update",
+        "state": { "thread_id": THREAD, "items": items } });
+    if let Ok(frame) = serde_json::from_value::<zlo_client::wire::StreamFrame>(frame) {
+        t.apply(frame.event);
+    }
+    let reference = serde_json::json!({
+        "version": 1, "result_ref": "result:r1", "safe_summary": "failed",
+        "model_observation": { "schema_version": 1, "status": "error",
+            "summary": "The call failed.", "trust": "host_authored",
+            "detail": { "kind": "generic_failure", "failure_kind": "operation_failed",
+                "detail": "Gmail isn't connected. Connect it in Settings, then try again." } }
+    });
+    let page = serde_json::json!({ "thread": { "thread_id": THREAD }, "messages": [
+        { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+          "turn_run_id": RUN, "content": "Email Bo the notes, and set up GitHub and Telegram." },
+        { "message_id": "m3", "sequence": 3, "kind": "tool_result_reference",
+          "status": "finalized", "turn_run_id": RUN, "content": reference.to_string() },
+    ]});
+    if let Ok(page) = serde_json::from_value(page) {
+        t.set_timeline(page);
+    }
+    shell_with(s, t.rows(), true);
+    if let Some(c) = s.chat.as_mut() {
+        c.transcript = t;
+    }
 }

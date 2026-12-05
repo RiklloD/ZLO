@@ -7,6 +7,7 @@
 
 mod api;
 pub mod attachments;
+pub mod auth_calls;
 mod backend;
 pub mod commands;
 pub mod computer_use;

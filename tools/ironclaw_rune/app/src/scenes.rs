@@ -132,6 +132,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("chat", crate::chat::fixtures::chat),
     ("chat-gate", crate::chat::fixtures::gate),
+    ("chat-sign-in", crate::chat::fixtures::sign_in),
     ("chat-long", crate::chat::fixtures::long),
     ("chat-large-type", |s| {
         crate::chat::side::fixtures::activity(s);

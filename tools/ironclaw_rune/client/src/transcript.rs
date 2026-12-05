@@ -33,9 +33,15 @@ use crate::wire::{
 };
 
 mod attached;
+mod auth;
+#[cfg(test)]
+mod auth_tests;
+mod parks;
 mod reason;
+mod remediation;
 mod subagents;
 
+pub use auth::{AuthCard, AuthChallenge};
 pub use subagents::{plain_line, preview as subagent_preview, subagent_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +136,16 @@ pub enum Row {
         state: GateState,
         /// Why the agent asked (see `reason`).
         reason: Option<String>,
+        /// What a sign-in gate asks for: a link, a paste field or a code.
+        auth: Option<Box<AuthCard>>,
+    },
+    /// A failed call's host-authored setup remedy ("connect Gmail first"),
+    /// with the extension it is about when the call named one.
+    FixIt {
+        key: String,
+        run_id: String,
+        text: String,
+        extension: Option<String>,
     },
     RunNotice {
         key: String,
@@ -219,6 +235,7 @@ impl Row {
             | Row::WorkSummary { key, .. }
             | Row::Delegated { key, .. }
             | Row::Gate { key, .. }
+            | Row::FixIt { key, .. }
             | Row::RunNotice { key, .. }
             | Row::SteerNotice { key, .. }
             | Row::Command { key, .. }
@@ -250,6 +267,11 @@ enum Live {
         body: Option<String>,
         allow_always: bool,
         reason: Option<String>,
+        auth: Option<Box<AuthCard>>,
+    },
+    FixIt {
+        text: String,
+        extension: Option<String>,
     },
     Plan(AgentPlan),
     Question {
@@ -341,6 +363,19 @@ pub struct Transcript {
     tasks: Vec<crate::orchestration::TaskView>,
     /// Delegate call rows whose result was seen: the task each named.
     delegate_results: HashMap<String, Option<String>>,
+    /// The extension each tool row's call went to, when the activity said
+    /// (`tool:{invocation}` → extension id): where a fix-it line points.
+    tool_extensions: HashMap<String, String>,
+    /// Gates a resume closed, as (run, gate ref) (see `parks`).
+    closed_gates: HashSet<(String, String)>,
+    /// Each run's park bookkeeping (see `parks`).
+    parks: HashMap<String, parks::Park>,
+    /// Each claimed park's identity, by (run, gate ref); `park_seq` is the
+    /// last one handed out.
+    park_ids: HashMap<(String, String), u64>,
+    park_seq: u64,
+    /// The tick each gate was answered in this view (see `gate_state`).
+    decided_at: HashMap<String, u64>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -608,6 +643,11 @@ impl Transcript {
                 self.seed_tool(m);
             }
         }
+        for m in &messages {
+            if m.kind == MessageKind::ToolResultReference {
+                self.seed_fix(m);
+            }
+        }
         self.durable = messages;
         self.reconcile_pending();
     }
@@ -832,12 +872,28 @@ impl Transcript {
         self.notes.push((anchor, row));
     }
 
+    /// Whether `gate_ref` is a gate still waiting on the person, unanswered:
+    /// the check before anything is sent for it.
+    pub fn gate_open(&self, run: &str, gate_ref: &str) -> bool {
+        self.live
+            .get(&self.gate_key(run, gate_ref))
+            .is_some_and(|entry| match &entry.item {
+                Live::Gate { gate_ref, .. } => {
+                    entry.run.as_deref() == Some(run)
+                        && self.gate_state(gate_ref, entry) == GateState::Open
+                }
+                _ => false,
+            })
+    }
+
     pub fn mark_gate_resolving(&mut self, gate_ref: &str, decision: GateDecision) {
         self.decisions.insert(gate_ref.to_string(), decision);
+        self.decided_at.insert(gate_ref.to_string(), self.tick);
     }
 
     pub fn clear_gate_resolving(&mut self, gate_ref: &str) {
         self.decisions.remove(gate_ref);
+        self.decided_at.remove(gate_ref);
     }
 
     /// A question form was answered (`true`) or dismissed from this view.
@@ -929,9 +985,11 @@ impl Transcript {
         let mut out = Applied::default();
         match event {
             StreamEvent::ProjectionSnapshot { state } | StreamEvent::ProjectionUpdate { state } => {
+                let listed = parks::cli_snapshot(&state.items);
                 for item in state.items {
                     self.apply_item(item, &mut out);
                 }
+                self.close_unlisted_cli_gates(listed);
             }
             StreamEvent::Accepted { ack } => {
                 if let Some(run) = &ack.run_id {
@@ -953,19 +1011,35 @@ impl Transcript {
             }
             StreamEvent::Gate { prompt } => {
                 let run = prompt.turn_run_id.to_string();
+                let key = self.gate_key(&run, &prompt.gate_ref);
+                let gate_ref = prompt.gate_ref.clone();
+                // The bare prompt names no kind: keep what the projection
+                // said this gate is (a sign-in stays a sign-in), and its
+                // challenge and reason.
+                let (kind, reason, auth) = match self.live.get(&key).map(|e| &e.item) {
+                    Some(Live::Gate {
+                        kind, reason, auth, ..
+                    }) => (*kind, reason.clone(), auth.clone()),
+                    _ => (ProductGateKind::Approval, None, None),
+                };
                 self.upsert(
-                    format!("gate:{}", prompt.gate_ref),
-                    Some(run),
+                    key,
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref: prompt.gate_ref,
-                        kind: ProductGateKind::Approval,
+                        kind,
                         headline: prompt.headline,
                         body: Some(prompt.body).filter(|b| !b.trim().is_empty()),
                         allow_always: prompt.allow_always,
-                        reason: None,
+                        reason,
+                        auth,
                     },
                 );
+                self.park_gate(&run, &gate_ref);
                 out.changed = true;
+            }
+            StreamEvent::AuthRequired { prompt } => {
+                out.changed = self.upsert_auth_prompt(prompt);
             }
             StreamEvent::FinalReply { reply } => {
                 let run = reply.turn_run_id.to_string();
@@ -997,7 +1071,7 @@ impl Transcript {
                 out.reload_timeline = true;
                 out.changed = true;
             }
-            StreamEvent::AuthRequired { .. } | StreamEvent::KeepAlive | StreamEvent::Unknown => {}
+            StreamEvent::KeepAlive | StreamEvent::Unknown => {}
         }
         out
     }
@@ -1084,11 +1158,23 @@ impl Transcript {
                 body,
                 allow_always,
                 reason,
+                auth_context,
                 ..
             } => {
+                let run = run_id.to_string();
+                let key = self.gate_key(&run, &gate_ref);
+                let delivered = gate_ref.clone();
+                // An older snapshot without the challenge keeps the one the
+                // live `auth_required` frame gave.
+                let auth = auth_context
+                    .map(|c| Box::new(AuthCard::from_context(&c)))
+                    .or_else(|| match self.live.get(&key).map(|e| &e.item) {
+                        Some(Live::Gate { auth, .. }) => auth.clone(),
+                        _ => None,
+                    });
                 self.upsert(
-                    format!("gate:{gate_ref}"),
-                    Some(run_id.to_string()),
+                    key,
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref,
                         kind: gate_kind,
@@ -1096,8 +1182,10 @@ impl Transcript {
                         body,
                         allow_always,
                         reason: reason.as_deref().and_then(reason::bounded),
+                        auth,
                     },
                 );
+                self.park_gate(&run, &delivered);
             }
             ProductProjectionItem::Plan { id, run_id, plan } => {
                 self.upsert(id, run_id.map(|r| r.to_string()), Live::Plan(plan));
@@ -1135,6 +1223,7 @@ impl Transcript {
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
+                self.park_status(&run, &status);
                 let failure = failure_summary.or_else(|| {
                     failure_category
                         .as_ref()
@@ -1177,6 +1266,81 @@ impl Transcript {
             .map(|(k, _)| k.clone())
     }
 
+    /// The live `auth_required` frame: the one event carrying the sign-in
+    /// link, the paste field or the pairing code. It opens (or fills in) the
+    /// sign-in card keyed by its gate ref. A frame that does not decode is
+    /// dropped; the projection's gate still draws the card.
+    fn upsert_auth_prompt(&mut self, prompt: serde_json::Value) -> bool {
+        let Ok(view) = serde_json::from_value::<
+            ironclaw_extension_contracts::auth_prompt::AuthPromptView,
+        >(prompt) else {
+            return false;
+        };
+        let run = view.turn_run_id.to_string();
+        let key = self.gate_key(&run, &view.auth_request_ref);
+        let gate_ref = view.auth_request_ref.clone();
+        let reason = match self.live.get(&key).map(|e| &e.item) {
+            Some(Live::Gate { reason, .. }) => reason.clone(),
+            _ => None,
+        };
+        let auth = Some(Box::new(AuthCard::from_prompt(&view)));
+        self.upsert(
+            key,
+            Some(run.clone()),
+            Live::Gate {
+                gate_ref: view.auth_request_ref,
+                kind: ProductGateKind::Auth,
+                headline: view.headline,
+                body: Some(view.body).filter(|b| !b.trim().is_empty()),
+                allow_always: false,
+                reason,
+                auth,
+            },
+        );
+        self.park_gate(&run, &gate_ref);
+        true
+    }
+
+    /// A stored tool result carrying a host-authored setup remedy becomes a
+    /// fix-it line among its run's work (after the calls already drawn).
+    ///
+    /// The stored result names no invocation (a failed call's result ref is
+    /// `result:provider-error-{turn}-{call}`), so which call it answers is
+    /// never certain. The line points at a plugin only when it cannot be the
+    /// wrong one: every failed call of the run went to the same, known
+    /// extension. Otherwise it shows the remedy without a button.
+    fn seed_fix(&mut self, m: &TimelineMessage) {
+        let Some(text) = remediation::host_remediation(m) else {
+            return;
+        };
+        let run = m.turn_run_id.as_deref();
+        let mut failed = self.order.iter().filter(|k| {
+            let e = &self.live[k.as_str()];
+            e.run.as_deref() == run
+                && matches!(
+                    e.item,
+                    Live::Tool {
+                        status: ToolStatus::Failed,
+                        ..
+                    }
+                )
+        });
+        let extension = failed
+            .next()
+            .and_then(|first| self.tool_extensions.get(first))
+            .filter(|only| failed.all(|k| self.tool_extensions.get(k) == Some(*only)))
+            .cloned();
+        let key = format!("fix:{}", m.message_id);
+        self.upsert(
+            key.clone(),
+            m.turn_run_id.clone(),
+            Live::FixIt { text, extension },
+        );
+        if let (Some(entry), Some(at)) = (self.live.get_mut(&key), m.created_at) {
+            entry.at = at.timestamp_millis();
+        }
+    }
+
     fn upsert_activity(&mut self, a: &CapabilityActivityView) {
         // A plan update shows as its plan once the preview lands; only a
         // failed one keeps a tool row.
@@ -1192,6 +1356,10 @@ impl Transcript {
             .map(|s| format!("{} {s}", a.capability_id))
             .unwrap_or_else(|| a.capability_id.to_string());
         let detail = a.input_summary.clone().or_else(|| a.error_detail.clone());
+        if let Some(extension) = &a.provider {
+            self.tool_extensions
+                .insert(format!("tool:{}", a.invocation_id), extension.to_string());
+        }
         self.upsert_tool(
             a.invocation_id.to_string(),
             a.turn_run_id.map(|r| r.to_string()),
@@ -1941,6 +2109,7 @@ impl Transcript {
                     body,
                     allow_always,
                     reason,
+                    auth,
                 } => Row::Gate {
                     key: key.to_string(),
                     run_id: entry.run.clone().unwrap_or_default(),
@@ -1957,6 +2126,13 @@ impl Transcript {
                     } else {
                         reason.clone().or_else(said_reason)
                     },
+                    auth: auth.clone(),
+                },
+                Live::FixIt { text, extension } => Row::FixIt {
+                    key: key.to_string(),
+                    run_id: entry.run.clone().unwrap_or_default(),
+                    text: text.clone(),
+                    extension: extension.clone(),
                 },
             };
             rows.push(row);
@@ -2006,11 +2182,23 @@ impl Transcript {
 
     fn gate_state(&self, gate_ref: &str, entry: &LiveEntry) -> GateState {
         let decision = self.decisions.get(gate_ref).copied();
-        let superseded = entry
-            .run
-            .as_deref()
-            .and_then(|r| self.runs.get(r))
-            .is_some_and(|s| s.tick > entry.tick && !s.status.starts_with("blocked"));
+        if self.closed_by_park(entry.run.as_deref(), gate_ref) {
+            return GateState::Closed(decision);
+        }
+        let status = entry.run.as_deref().and_then(|r| self.runs.get(r));
+        let moved_on =
+            |since: u64| status.is_some_and(|s| s.tick > since && !s.status.starts_with("blocked"));
+        let superseded = if entry.run.as_deref().is_some_and(|r| self.ever_parked(r)) {
+            // A native park: a later status other than blocked moved on.
+            moved_on(entry.tick)
+        } else {
+            // A CLI approval: the bridge's run-wide `running` follows any
+            // answered gate, so only the one answered here settles on it;
+            // the others close when a snapshot leaves them out.
+            self.decided_at
+                .get(gate_ref)
+                .is_some_and(|at| moved_on(*at))
+        };
         if superseded
             || entry
                 .run
