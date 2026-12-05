@@ -40,12 +40,13 @@ use ironclaw_host_api::{
     },
     decision::{Decision, DenyReason, Obligations},
     dispatch::{
-        CapabilityDispatchResult, DispatchError, DispatchFailureKind, RuntimeDispatchErrorKind,
+        CapabilityDispatchResult, DispatchAuthRequirement, DispatchError, DispatchFailureDetail,
+        DispatchFailureKind, RuntimeDispatchErrorKind,
     },
     host_port::HostPortCatalog,
     ids::{
         ApprovalRequestId, CapabilityGrantId, CapabilityId, ExtensionId, InvocationId, PackageId,
-        ProcessId, ResourceReservationId, RunId, UserId,
+        ProcessId, ResourceReservationId, RunId, SecretHandle, UserId,
     },
     mount::{MountGrant, MountPermissions, MountView},
     path::{MountAlias, VirtualPath},
@@ -687,6 +688,242 @@ async fn default_runtime_fresh_dispatch_error_preserves_failure_when_fail_transi
     assert_eq!(record.status, ProcessInvocationStatus::Running);
 }
 
+/// A dispatcher whose capability needs a credential the user can be asked
+/// for (a named secret), so the runtime raises an ordinary auth gate.
+fn auth_required_naming_a_secret() -> TestDispatcher {
+    TestDispatcher::responding(|request, _| {
+        Err(DispatchError::AuthRequired {
+            capability: request.invocation.capability.clone(),
+            requirement: Box::new(DispatchAuthRequirement {
+                required_secrets: vec![SecretHandle::new("echo_token").unwrap()],
+                credential_requirements: Vec::new(),
+                model_visible_cause: None,
+            }),
+        })
+    })
+}
+
+/// A runtime that answers "authentication required" for a capability that
+/// declares no credential at all (an MCP server's 401/403 for an extension
+/// with no runtime credentials, a WASM guest's bare `auth-required`) gives the
+/// user nothing to sign in with: the gate would carry no secret and no
+/// requirement and render as a prompt nobody can act on. The call must fail
+/// visibly before parking, with host-authored remediation, and the invocation
+/// record the capability host parked as `BlockedAuth` must end `Failed` rather
+/// than stay parked.
+#[tokio::test]
+async fn default_runtime_auth_required_with_no_declared_credential_fails_before_parking() {
+    let registry = Arc::new(registry_with_echo_capability());
+    let dispatcher = Arc::new(TestDispatcher::auth_required());
+    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
+    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
+    let runtime = DefaultHostRuntime::new(
+        registry,
+        dispatcher.clone(),
+        authorizer,
+        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+        local_test_runtime_policy(),
+    )
+    .with_trust_policy(Arc::new(local_manifest_trust_policy()))
+    .with_invocation_state(run_state.clone());
+
+    let context = execution_context_with_dispatch_grant();
+    let scope = context.resource_scope.clone();
+    let invocation_id = context.invocation_id;
+    let outcome = runtime
+        .invoke_capability((
+            context,
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+        ))
+        .await
+        .unwrap();
+
+    let ironclaw_host_runtime::RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+        panic!("expected a visible failure, not a dead auth gate, got {outcome:?}");
+    };
+    assert_eq!(failure.capability_id, capability_id());
+    assert_eq!(failure.kind, FailureKind::SetupRequired);
+    let Some(DispatchFailureDetail::HostRemediation { text }) = failure.detail.as_ref() else {
+        panic!(
+            "expected host-authored remediation, got {:?}",
+            failure.detail
+        );
+    };
+    assert!(
+        text.as_ref().contains("declares no credential"),
+        "remediation must name the gap: {}",
+        text.as_ref()
+    );
+    assert_eq!(dispatcher.call_count(), 1);
+    let record = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
+    assert_eq!(
+        record.status,
+        ProcessInvocationStatus::Failed,
+        "the invocation must not stay parked on a gate nobody can act on"
+    );
+}
+
+/// A blocked-auth prompt shows one challenge: an OAuth sign-in link for any
+/// OAuth requirement in the set, but a pasted-token form only when the token
+/// is the gate's sole requirement. A hosted MCP server answering 401 for an
+/// extension that declares two manual tokens reports both — every one
+/// serviceable alone, yet the prompt could render nothing but Cancel. That
+/// gate fails before parking and points at the extension's setup page; a set
+/// that includes an OAuth requirement keeps its gate (the link is offered).
+#[tokio::test]
+async fn default_runtime_auth_required_for_several_tokens_fails_before_parking() {
+    use ironclaw_host_api::capability::RuntimeCredentialAccountSetup;
+    use ironclaw_host_api::decision::RuntimeCredentialAuthRequirement;
+    use ironclaw_host_api::ids::VendorId;
+
+    fn requirement(
+        provider: &str,
+        setup: RuntimeCredentialAccountSetup,
+    ) -> RuntimeCredentialAuthRequirement {
+        RuntimeCredentialAuthRequirement {
+            provider: VendorId::new(provider).unwrap(),
+            setup,
+            requester_extension: ExtensionId::new("echo").unwrap(),
+            provider_scopes: Vec::new(),
+        }
+    }
+    fn runtime_reporting(
+        requirements: Vec<RuntimeCredentialAuthRequirement>,
+    ) -> DefaultHostRuntime {
+        let dispatcher = TestDispatcher::responding(move |request, _| {
+            Err(DispatchError::AuthRequired {
+                capability: request.invocation.capability.clone(),
+                requirement: Box::new(DispatchAuthRequirement {
+                    required_secrets: Vec::new(),
+                    credential_requirements: requirements.clone(),
+                    model_visible_cause: None,
+                }),
+            })
+        });
+        let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
+        DefaultHostRuntime::new(
+            Arc::new(registry_with_echo_capability()),
+            Arc::new(dispatcher),
+            authorizer,
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+            local_test_runtime_policy(),
+        )
+        .with_trust_policy(Arc::new(local_manifest_trust_policy()))
+    }
+
+    let two_tokens = runtime_reporting(vec![
+        requirement("alpha", RuntimeCredentialAccountSetup::ManualToken),
+        requirement("beta", RuntimeCredentialAccountSetup::ManualToken),
+    ]);
+    let outcome = two_tokens
+        .invoke_capability((
+            execution_context_with_dispatch_grant(),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+        ))
+        .await
+        .unwrap();
+    let ironclaw_host_runtime::RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+        panic!("two token prompts cannot be rendered at once; expected a failure, got {outcome:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::SetupRequired);
+    let Some(DispatchFailureDetail::HostRemediation { text }) = failure.detail.as_ref() else {
+        panic!(
+            "expected host-authored remediation, got {:?}",
+            failure.detail
+        );
+    };
+    assert!(
+        text.as_ref().contains("several credentials")
+            && text.as_ref().contains("Settings → Extensions"),
+        "remediation must send the user to the extension's setup: {}",
+        text.as_ref()
+    );
+
+    let with_oauth = runtime_reporting(vec![
+        requirement("alpha", RuntimeCredentialAccountSetup::ManualToken),
+        requirement(
+            "beta",
+            RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() },
+        ),
+    ]);
+    let outcome = with_oauth
+        .invoke_capability((
+            execution_context_with_dispatch_grant(),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            ironclaw_host_runtime::RuntimeCapabilityOutcome::AuthRequired(_)
+        ),
+        "an OAuth requirement in the set can be offered as a sign-in link, got {outcome:?}"
+    );
+}
+
+/// Same rule on the auth-resume path: a parked run resumed against a runtime
+/// that still answers "authentication required" with nothing declared must
+/// not re-park on a dead gate — it fails visibly and its `BlockedAuth`
+/// record ends `Failed`.
+#[tokio::test]
+async fn default_runtime_auth_resume_with_no_declared_credential_fails_instead_of_reparking() {
+    let registry = Arc::new(registry_with_echo_capability());
+    let dispatcher = Arc::new(TestDispatcher::auth_required());
+    let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
+    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
+    let runtime = DefaultHostRuntime::new(
+        registry,
+        dispatcher,
+        authorizer,
+        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+        local_test_runtime_policy(),
+    )
+    .with_trust_policy(Arc::new(local_manifest_trust_policy()))
+    .with_invocation_state(run_state.clone());
+
+    let context = execution_context_with_dispatch_grant();
+    let scope = context.resource_scope.clone();
+    let invocation_id = context.invocation_id;
+    run_state
+        .start(ProcessInvocationStart {
+            invocation_id,
+            capability_id: capability_id(),
+            scope: scope.clone(),
+            authenticated_actor_user_id: None,
+        })
+        .await
+        .expect("seed running invocation");
+    run_state
+        .block_auth(&scope, invocation_id, "AuthRequired".to_string())
+        .await
+        .expect("park invocation in BlockedAuth");
+
+    let outcome = runtime
+        .auth_resume_capability((
+            context,
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({"n": 1}),
+            None,
+        ))
+        .await
+        .unwrap();
+
+    let ironclaw_host_runtime::RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+        panic!("expected a visible failure, not a re-parked dead gate, got {outcome:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::SetupRequired);
+    let record = run_state.get(&scope, invocation_id).await.unwrap().unwrap();
+    assert_eq!(record.status, ProcessInvocationStatus::Failed);
+}
+
 #[tokio::test]
 async fn default_runtime_fresh_auth_required_gate_is_stable_across_calls() {
     // Fresh-invocation pin for the processor's `AuthorizationRequiresAuth` arm:
@@ -695,7 +932,7 @@ async fn default_runtime_fresh_auth_required_gate_is_stable_across_calls() {
     // deterministically from capability + secrets + credential requirements
     // (production.rs::stable_auth_gate_id), not from invocation identity.
     let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::auth_required());
+    let dispatcher = Arc::new(auth_required_naming_a_secret());
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
     let runtime = DefaultHostRuntime::new(
         registry,
@@ -990,7 +1227,7 @@ async fn default_runtime_auth_resume_repeated_auth_requirement_reuses_stable_gat
     // produced — the gate id is a deterministic function of capability +
     // secrets + credential requirements, not invocation or mode identity.
     let registry = Arc::new(registry_with_echo_capability());
-    let dispatcher = Arc::new(TestDispatcher::auth_required());
+    let dispatcher = Arc::new(auth_required_naming_a_secret());
     let authorizer: Arc<dyn TrustAwareCapabilityDispatchAuthorizer> = Arc::new(GrantAuthorizer);
     let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
 

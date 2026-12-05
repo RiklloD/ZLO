@@ -63,12 +63,12 @@ pub enum CapabilityObligationFailureKind {
     Resource,
     Secret,
     /// A required product-auth credential is missing and this install cannot
-    /// start its sign-in (`CredentialStageError::ProviderNotConfigured`);
-    /// `gap` names the missing prerequisite. Model-visible: the model relays
-    /// the setup step for `gap` instead of the run parking on an auth gate
-    /// nobody can resolve.
+    /// offer the user anything to act on for it
+    /// (`CredentialStageError::ProviderNotConfigured`); `gap` names why.
+    /// Model-visible: the model relays the setup step for `gap` instead of the
+    /// run parking on an auth gate nobody can resolve.
     ProviderNotConfigured {
-        gap: ironclaw_host_api::dispatch::OAuthSetupGap,
+        gap: ironclaw_host_api::dispatch::CredentialSetupGap,
     },
 }
 

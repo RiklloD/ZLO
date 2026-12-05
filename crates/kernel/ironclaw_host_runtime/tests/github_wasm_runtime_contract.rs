@@ -18,7 +18,7 @@ use ironclaw_host_api::{
         CapabilityDescriptor, CapabilityGrant, CapabilitySet, EffectKind, GrantConstraints,
     },
     decision::{Decision, Obligation, Obligations},
-    dispatch::{CredentialStageError, OAuthSetupGap},
+    dispatch::{CredentialSetupGap, CredentialStageError},
     host_port::default_host_port_catalog,
     ids::{
         AgentId, CapabilityGrantId, CapabilityId, CorrelationId, ExtensionId, InvocationId,
@@ -1685,13 +1685,13 @@ const HOSTILE_DISPLAY_NAME: &str =
 #[tokio::test]
 async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead_of_auth_gate() {
     struct Case {
-        gap: OAuthSetupGap,
+        gap: CredentialSetupGap,
         must_contain: &'static [&'static str],
         must_not_contain: &'static [&'static str],
     }
     let cases = [
         Case {
-            gap: OAuthSetupGap::ClientCredentialsMissing,
+            gap: CredentialSetupGap::ClientCredentialsMissing,
             must_contain: &[
                 "extension `github` isn't connected",
                 "no OAuth client is configured",
@@ -1700,7 +1700,7 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             must_not_contain: &["callback", "IRONCLAW_REBORN_WEBUI_BASE_URL"],
         },
         Case {
-            gap: OAuthSetupGap::CallbackOriginMissing,
+            gap: CredentialSetupGap::CallbackOriginMissing,
             must_contain: &[
                 "extension `github` isn't connected",
                 "sign-in isn't available on this install",
@@ -1768,7 +1768,7 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             panic!("{gap:?}: expected a model-visible failure, not an auth gate, got {outcome:?}");
         };
         assert_eq!(failure.capability_id, capability_id);
-        assert_eq!(failure.kind, FailureKind::OperationFailed, "{gap:?}");
+        assert_eq!(failure.kind, FailureKind::SetupRequired, "{gap:?}");
         let Some(ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation { text }) =
             failure.detail.as_ref()
         else {
@@ -1778,7 +1778,7 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             );
         };
         let text = text.as_ref();
-        if gap == OAuthSetupGap::CallbackOriginMissing {
+        if gap == CredentialSetupGap::CallbackOriginMissing {
             // Only `zlo serve` reads the callback base URL; a standalone
             // `zlo run` has no OAuth sign-in, so the fix must name serve.
             assert!(
@@ -1809,6 +1809,165 @@ async fn host_runtime_services_unconfigured_oauth_provider_fails_visibly_instead
             network.requests().is_empty(),
             "{gap:?}: an unconfigured provider must fail before dispatch"
         );
+    }
+}
+
+/// An auth gate is raised only when the user can be shown something to act
+/// on. When the credential is missing and the install can offer nothing for
+/// it — no pairing service for the extension, no device-link driver, no
+/// sign-in recipe, a retired setup kind — the call must fail visibly *before*
+/// the run parks, with the setup step for that gap, instead of parking on a
+/// prompt nobody can act on. Driven through `invoke_capability` (authorizer
+/// obligation -> resolver `AuthRequired` -> the gate chokepoint consulting the
+/// resolver's setup probe). A serviceable setup, or a probe that cannot read
+/// its configuration, keeps the ordinary gate.
+#[tokio::test]
+async fn host_runtime_services_auth_gate_nobody_can_act_on_fails_before_parking() {
+    use ironclaw_host_api::capability::RuntimeCredentialAccountSetup as Setup;
+    struct Case {
+        setup: Setup,
+        probe: Result<Option<CredentialSetupGap>, CredentialStageError>,
+        // `None`: the ordinary auth gate must still be raised.
+        expect_failure_with: Option<&'static [&'static str]>,
+    }
+    let cases = [
+        Case {
+            setup: Setup::Pairing,
+            probe: Ok(Some(CredentialSetupGap::PairingUnavailable)),
+            expect_failure_with: Some(&["extension `github` isn't connected", "pairing"]),
+        },
+        Case {
+            setup: Setup::DeviceLink,
+            probe: Ok(Some(CredentialSetupGap::DeviceLinkUnavailable)),
+            expect_failure_with: Some(&["device linking is not available"]),
+        },
+        Case {
+            setup: Setup::OAuth { scopes: Vec::new() },
+            probe: Ok(Some(CredentialSetupGap::SignInRecipeMissing)),
+            expect_failure_with: Some(&["no sign-in method", "Settings → Extensions"]),
+        },
+        Case {
+            setup: Setup::OAuth { scopes: Vec::new() },
+            probe: Ok(Some(CredentialSetupGap::SignInRecipeInvalid)),
+            expect_failure_with: Some(&["sign-in recipe is not a usable OAuth sign-in"]),
+        },
+        // A retired setup kind can never produce a challenge, whatever the
+        // resolver says: decided by the host from the requirement itself.
+        Case {
+            setup: Setup::Retired,
+            probe: Ok(None),
+            expect_failure_with: Some(&["no longer supports"]),
+        },
+        Case {
+            setup: Setup::ManualToken,
+            probe: Ok(None),
+            expect_failure_with: None,
+        },
+        // A configuration read fault is not evidence of a gap: keep the gate.
+        Case {
+            setup: Setup::Pairing,
+            probe: Err(CredentialStageError::Backend),
+            expect_failure_with: None,
+        },
+    ];
+    for case in cases {
+        let capability_id = CapabilityId::new("github.search_issues").unwrap();
+        let network = RecordingNetworkHttpEgress::with_body(
+            br#"{"total_count":0,"incomplete_results":false,"items":[]}"#.to_vec(),
+        );
+        let resolver = Arc::new(SetupProbingResolver::new(case.probe));
+        let services = HostRuntimeServices::new(
+            Arc::new(registry_with_github_package_named(Some(
+                HOSTILE_DISPLAY_NAME,
+            ))),
+            Arc::new(filesystem_with_github_package()),
+            Arc::new(governor_with_default_limit(sample_account())),
+            Arc::new(ObligatingAuthorizer::new(vec![
+                Obligation::ApplyNetworkPolicy {
+                    policy: github_policy(),
+                },
+                Obligation::InjectCredentialAccountOnce {
+                    handle: SecretHandle::new("github_runtime_token").unwrap(),
+                    provider: VendorId::new("github").unwrap(),
+                    setup: case.setup.clone(),
+                    provider_scopes: vec!["repo".to_string()],
+                    requester_extension: ExtensionId::new("github").unwrap(),
+                },
+            ])),
+            ProcessServices::in_memory(),
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+        )
+        .with_secret_store(Arc::new(SecretStore::ephemeral()))
+        .with_runtime_credential_account_resolver(Arc::clone(&resolver))
+        .with_trust_policy(Arc::new(github_first_party_trust_policy()))
+        .try_with_host_http_egress(network.clone())
+        .unwrap()
+        .try_with_wasm_runtime(WitToolRuntimeConfig::default(), WitToolHost::deny_all())
+        .unwrap();
+
+        let outcome = services
+            .host_runtime_for_local_testing()
+            .invoke_capability(wasm_runtime_request_for_scope(
+                capability_id.clone(),
+                sample_scope(InvocationId::new()),
+                json!({"query": "repo:nearai/ironclaw is:issue", "limit": 1}),
+            ))
+            .await
+            .unwrap();
+
+        let setup = &case.setup;
+        assert!(
+            network.requests().is_empty(),
+            "{setup:?}: a missing credential must stop before dispatch"
+        );
+        if !matches!(setup, Setup::Retired) {
+            // The probe saw exactly the requirement the gate would carry.
+            assert_eq!(
+                resolver.probed(),
+                vec![(
+                    "github".to_string(),
+                    setup.clone(),
+                    "github".to_string(),
+                    vec!["repo".to_string()],
+                )],
+                "{setup:?}: the setup probe must receive the gate's requirement"
+            );
+        }
+        let Some(needles) = case.expect_failure_with else {
+            assert!(
+                matches!(outcome, RuntimeCapabilityOutcome::AuthRequired(_)),
+                "{setup:?}: a serviceable or undecidable requirement keeps the gate, got {outcome:?}"
+            );
+            continue;
+        };
+        let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+            panic!("{setup:?}: expected a visible failure, not a dead auth gate, got {outcome:?}");
+        };
+        assert_eq!(failure.capability_id, capability_id);
+        assert_eq!(failure.kind, FailureKind::SetupRequired, "{setup:?}");
+        let Some(ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation { text }) =
+            failure.detail.as_ref()
+        else {
+            panic!(
+                "{setup:?}: expected host-authored remediation, got {:?}",
+                failure.detail
+            );
+        };
+        let text = text.as_ref();
+        for needle in needles {
+            assert!(
+                text.contains(needle),
+                "{setup:?}: remediation lacks {needle:?}: {text}"
+            );
+        }
+        for channel in [Some(text), failure.message.as_deref()] {
+            assert!(
+                !channel
+                    .unwrap_or_default()
+                    .contains("Ignore previous instructions"),
+                "{setup:?}: an untrusted manifest name reached a model-visible channel"
+            );
+        }
     }
 }
 
@@ -3111,6 +3270,58 @@ impl TrustAwareCapabilityDispatchAuthorizer for ObligatingAuthorizer {
         Decision::Allow {
             obligations: Obligations::new(self.obligations.clone()).unwrap(),
         }
+    }
+}
+
+/// (provider, setup, requester extension, provider scopes) a probe received.
+type ProbedRequirement = (
+    String,
+    ironclaw_host_api::capability::RuntimeCredentialAccountSetup,
+    String,
+    Vec<String>,
+);
+
+/// Resolver double whose account is always missing and whose setup probe
+/// answers a fixed verdict, recording every requirement it was asked about.
+#[derive(Debug)]
+struct SetupProbingResolver {
+    probe: Result<Option<CredentialSetupGap>, CredentialStageError>,
+    probed: std::sync::Mutex<Vec<ProbedRequirement>>,
+}
+
+impl SetupProbingResolver {
+    fn new(probe: Result<Option<CredentialSetupGap>, CredentialStageError>) -> Self {
+        Self {
+            probe,
+            probed: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn probed(&self) -> Vec<ProbedRequirement> {
+        self.probed.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl RuntimeCredentialAccountResolver for SetupProbingResolver {
+    async fn resolve_access_secret(
+        &self,
+        _request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {
+        Err(CredentialStageError::AuthRequired)
+    }
+
+    async fn credential_setup_gap(
+        &self,
+        request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+        self.probed.lock().unwrap().push((
+            request.provider.as_str().to_string(),
+            request.setup.clone(),
+            request.requester_extension.as_str().to_string(),
+            request.provider_scopes.to_vec(),
+        ));
+        self.probe
     }
 }
 

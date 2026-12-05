@@ -13,9 +13,7 @@ use ironclaw_host_api::{
 };
 use tracing::debug;
 
-use super::error_mapping::{
-    enrich_dispatch_error_credential_requirements, obligation_invocation_error_kind,
-};
+use super::error_mapping::{dispatch_error_to_invocation_error, obligation_invocation_error_kind};
 use super::{
     AuthorizeFold, AuthorizedFold, CapabilityHost, InvocationInput, authorized_dispatch_witness,
 };
@@ -144,9 +142,8 @@ where
                     &obligation_outcome,
                 )
                 .await;
-                let error =
-                    enrich_dispatch_error_credential_requirements(error, obligations.as_slice());
-                let invocation_error = CapabilityInvocationError::from(error);
+                let invocation_error =
+                    dispatch_error_to_invocation_error(error, obligations.as_slice());
                 apply_invocation_state_transition_if_configured(
                     self.invocation_state,
                     &scope,

@@ -266,7 +266,10 @@ fn auth_prompt_from_credential_requirement(
     mut view: AuthPromptView,
     credential_requirements: &[RuntimeCredentialAuthRequirement],
 ) -> AuthPromptView {
-    let [requirement] = credential_requirements else {
+    // One shared rule (also the host's pre-gate check): a card is drawn only
+    // for a gate's sole, non-retired requirement.
+    let Some(requirement) = RuntimeCredentialAuthRequirement::sole_prompt(credential_requirements)
+    else {
         return view;
     };
     let provider = requirement.provider.as_str().to_string();
@@ -278,8 +281,8 @@ fn auth_prompt_from_credential_requirement(
         RuntimeCredentialAccountSetup::OAuth { .. } => {
             view.challenge_kind = Some(AuthPromptChallengeKind::OAuthUrl);
         }
-        // A retired setup kind (legacy persisted record) has no serviceable
-        // challenge; keep the generic requirement-derived prompt.
+        // Unreachable through `sole_prompt` (a retired setup kind has no
+        // serviceable challenge); kept so the match stays exhaustive.
         RuntimeCredentialAccountSetup::Retired => {}
         // A pairing setup IS a serviceable challenge: the product surface
         // renders the pairing panel. Leaving the kind unset drops the caller
@@ -755,6 +758,52 @@ mod tests {
         );
         assert_eq!(view.error_code, Some(DeviceLinkErrorCode::NotConfigured));
         assert_eq!(view.restartable, Some(false));
+    }
+
+    /// The requirement-derived card and the host's pre-gate check read one
+    /// rule: the card is drawn for the requirement
+    /// `RuntimeCredentialAuthRequirement::sole_prompt` names and for nothing
+    /// else. Two pasted tokens (a hosted MCP server's 401 over two declared
+    /// tokens) leave the card with nothing to draw — which is why the host
+    /// fails that gate instead of parking it.
+    #[test]
+    fn requirement_card_is_drawn_only_for_the_sole_prompt_requirement() {
+        let sets: Vec<Vec<RuntimeCredentialAuthRequirement>> = vec![
+            vec![requirement(RuntimeCredentialAccountSetup::ManualToken)],
+            vec![requirement(RuntimeCredentialAccountSetup::Pairing)],
+            vec![requirement(RuntimeCredentialAccountSetup::DeviceLink)],
+            vec![requirement(RuntimeCredentialAccountSetup::OAuth {
+                scopes: Vec::new(),
+            })],
+            vec![
+                requirement(RuntimeCredentialAccountSetup::ManualToken),
+                requirement(RuntimeCredentialAccountSetup::ManualToken),
+            ],
+            vec![
+                requirement(RuntimeCredentialAccountSetup::ManualToken),
+                requirement(RuntimeCredentialAccountSetup::Pairing),
+            ],
+            vec![requirement(RuntimeCredentialAccountSetup::Retired)],
+        ];
+        for set in sets {
+            let view = auth_prompt_from_credential_requirement(base_view(), &set);
+            let sole = RuntimeCredentialAuthRequirement::sole_prompt(&set);
+            assert_eq!(
+                view.challenge_kind.is_some(),
+                sole.is_some(),
+                "card and shared rule disagree for {set:?}: {:?}",
+                view.challenge_kind
+            );
+        }
+        let two_tokens = [
+            requirement(RuntimeCredentialAccountSetup::ManualToken),
+            requirement(RuntimeCredentialAccountSetup::ManualToken),
+        ];
+        assert_eq!(
+            RuntimeCredentialAuthRequirement::promptable(&two_tokens).count(),
+            0,
+            "no prompt can offer two pasted tokens at once"
+        );
     }
 
     /// A pairing credential requirement MUST set `challenge_kind = Pairing`.

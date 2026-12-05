@@ -328,6 +328,7 @@ pub(super) fn capability_error_failure_category(
         | FailureKind::MissingRuntimeBackend
         | FailureKind::UnsupportedRunner
         | FailureKind::MissingRuntime
+        | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Unclassified => "capability_operation_failed",

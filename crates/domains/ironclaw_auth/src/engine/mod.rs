@@ -126,6 +126,19 @@ pub trait AuthRecipeResolver: Send + Sync + fmt::Debug {
         caller: Option<&UserId>,
         vendor: &str,
     ) -> Option<ResolvedVendorAuthRecipe>;
+
+    /// [`Self::resolve`], telling "no recipe" (`Ok(None)`) from "the recipe
+    /// source could not be read" (`Err`). A resolver backed by a store that
+    /// can fail overrides this; the default answers from `resolve`, which for
+    /// an in-memory resolver cannot fail.
+    async fn resolve_checked(
+        &self,
+        requester_extension: Option<&ExtensionId>,
+        caller: Option<&UserId>,
+        vendor: &str,
+    ) -> Result<Option<ResolvedVendorAuthRecipe>, AuthProductError> {
+        Ok(self.resolve(requester_extension, caller, vendor).await)
+    }
 }
 
 /// Static in-memory recipe resolver for composition and tests.
@@ -199,8 +212,17 @@ pub enum OAuthClientAvailability {
     /// configured: no sign-in link can be produced until an operator adds
     /// them.
     NotConfigured,
-    /// No OAuth recipe resolved, so the engine cannot tell either way.
-    Undetermined,
+    /// No recipe resolved for the vendor: no sign-in link can be built for
+    /// it right now. (An installed-recipe resolver may report a store fault
+    /// as "no recipe", so this is not proof the vendor is unknown — only that
+    /// no flow could start at this moment.)
+    NoRecipe,
+    /// A recipe resolved but it cannot start an OAuth sign-in: it is not an
+    /// authorization-code recipe, or it fails validation.
+    InvalidRecipe,
+    /// The recipe source could not be read, so whether a sign-in can start
+    /// is unknown. Not evidence of a missing recipe.
+    RecipeUnreadable,
 }
 
 /// Port resolving the deployment client credentials a recipe names by handle.
@@ -450,8 +472,12 @@ impl AuthEngine {
     ///   client-credential source says (`MalformedConfig` is that port's
     ///   documented "the operator has not configured them");
     /// - the recipe registers its client dynamically → available;
-    /// - no OAuth recipe resolves → [`OAuthClientAvailability::Undetermined`],
-    ///   because a resolver may report a store fault as "no recipe".
+    /// - no recipe resolves → [`OAuthClientAvailability::NoRecipe`]; a
+    ///   recipe source that cannot be read →
+    ///   [`OAuthClientAvailability::RecipeUnreadable`];
+    /// - the recipe is not a valid authorization-code recipe →
+    ///   [`OAuthClientAvailability::InvalidRecipe`] (the same check
+    ///   [`Self::prepare_oauth_flow`] applies before it would fail).
     ///
     /// A source that cannot be READ is returned as an error, never as
     /// `NotConfigured`: an outage is not evidence of a missing client.
@@ -461,16 +487,25 @@ impl AuthEngine {
         caller: Option<&UserId>,
         vendor: &str,
     ) -> Result<OAuthClientAvailability, AuthProductError> {
-        let Some(resolved) = self
+        let resolved = match self
             .recipes
-            .resolve(requester_extension, caller, vendor)
+            .resolve_checked(requester_extension, caller, vendor)
             .await
-        else {
-            return Ok(OAuthClientAvailability::Undetermined);
+        {
+            Ok(Some(resolved)) => resolved,
+            Ok(None) => return Ok(OAuthClientAvailability::NoRecipe),
+            Err(error) => {
+                tracing::debug!(vendor, %error, "OAuth recipe source could not be read");
+                return Ok(OAuthClientAvailability::RecipeUnreadable);
+            }
         };
         let VendorAuthRecipe::Oauth2Code(recipe) = &resolved.recipe else {
-            return Ok(OAuthClientAvailability::Undetermined);
+            return Ok(OAuthClientAvailability::InvalidRecipe);
         };
+        if let Err(error) = recipe.validate() {
+            tracing::debug!(vendor, %error, "OAuth recipe fails validation");
+            return Ok(OAuthClientAvailability::InvalidRecipe);
+        }
         let Some(credentials) = &recipe.client_credentials else {
             return Ok(OAuthClientAvailability::Available);
         };

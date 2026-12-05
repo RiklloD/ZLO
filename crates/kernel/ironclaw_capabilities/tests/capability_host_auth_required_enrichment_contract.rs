@@ -443,3 +443,95 @@ async fn invoke_json_preserves_required_secrets_from_dispatcher() {
          — enrichment from obligations must be suppressed"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Test: a runtime "authentication required" for an invocation that carries no
+// credential-shaped obligation at all is a setup gap, not an auth gate.
+//
+// With nothing injected (no secret, no product-auth account, no first-party
+// staged credential), the gate would name no secret and no requirement: the
+// user could never be shown anything to sign in with (an MCP server's 401/403
+// for an extension with no runtime credentials). It fails as the typed
+// `ProviderNotConfigured { UndeclaredCredential }` obligation failure the host
+// words host-side, and the invocation record ends `Failed` instead of parking.
+// An invocation that *does* carry a credential obligation — even a secret
+// handle the gate deliberately does not list — keeps the ordinary gate.
+// ---------------------------------------------------------------------------
+
+struct FixedObligationsAuthorizer(Vec<Obligation>);
+
+#[async_trait]
+impl TrustAwareCapabilityDispatchAuthorizer for FixedObligationsAuthorizer {
+    async fn authorize_dispatch_with_trust(
+        &self,
+        _context: &ExecutionContext,
+        _descriptor: &CapabilityDescriptor,
+        _estimate: &ResourceEstimate,
+        _trust_decision: &TrustDecision,
+    ) -> Decision {
+        Decision::Allow {
+            obligations: Obligations::new(self.0.clone()).unwrap(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn invoke_json_auth_required_with_no_credential_obligation_is_a_setup_gap() {
+    use ironclaw_host_api::dispatch::CredentialSetupGap;
+
+    let registry = registry_with_echo_capability();
+    let dispatcher = TestDispatcher::auth_required();
+    let handler = PassthroughObligationHandler;
+    let context = execution_context(CapabilitySet {
+        grants: vec![dispatch_grant()],
+    });
+
+    let nothing_to_inject = FixedObligationsAuthorizer(Vec::new());
+    let host = capability_host(&registry, &dispatcher, &nothing_to_inject)
+        .with_obligation_handler(&handler);
+    let err = host
+        .invoke_json(
+            context.clone(),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CapabilityInvocationError::ObligationFailed {
+                kind: CapabilityObligationFailureKind::ProviderNotConfigured {
+                    gap: CredentialSetupGap::UndeclaredCredential
+                },
+                ..
+            }
+        ),
+        "nothing to sign in with must not park on an auth gate, got {err:?}"
+    );
+
+    let secret_handle_only = FixedObligationsAuthorizer(vec![Obligation::InjectSecretOnce {
+        handle: SecretHandle::new("declared_token").unwrap(),
+    }]);
+    let host = capability_host(&registry, &dispatcher, &secret_handle_only)
+        .with_obligation_handler(&handler);
+    let err = host
+        .invoke_json(
+            execution_context(CapabilitySet {
+                grants: vec![dispatch_grant()],
+            }),
+            capability_id(),
+            ResourceEstimate::default(),
+            json!({}),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CapabilityInvocationError::AuthorizationRequiresAuth { .. }
+        ),
+        "a credential obligation on file keeps the ordinary gate, got {err:?}"
+    );
+}

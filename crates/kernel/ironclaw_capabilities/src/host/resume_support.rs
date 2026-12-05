@@ -20,7 +20,7 @@ use ironclaw_runtime_policy::plan_capability;
 use tracing::warn;
 
 use super::error_mapping::{
-    cleanup_claimed_lease_after_resume_error, enrich_dispatch_error_credential_requirements,
+    cleanup_claimed_lease_after_resume_error, dispatch_error_to_invocation_error,
     obligation_invocation_error_kind, planner_error_kind, runtime_policy_error_to_invocation_error,
 };
 use super::{
@@ -489,9 +489,8 @@ where
                     &obligation_outcome,
                 )
                 .await;
-                let error =
-                    enrich_dispatch_error_credential_requirements(error, obligations.as_slice());
-                let invocation_error = CapabilityInvocationError::from(error);
+                let invocation_error =
+                    dispatch_error_to_invocation_error(error, obligations.as_slice());
                 apply_invocation_state_transition_if_configured(
                     Some(invocation_state),
                     &scope,

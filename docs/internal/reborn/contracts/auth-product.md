@@ -416,6 +416,31 @@ secret material. Composition resolves this boundary as follows:
   `reauthorize_required`, or `account_selection_required`) so product-surface orchestration
   can surface `AuthRequired` and resume the blocked turn. Non-recoverable
   backend failures return stable fail-closed errors.
+- An auth gate is raised only when the user can be shown something to act on
+  (2026-12-04). A missing credential whose setup this install cannot offer —
+  no OAuth callback address, no OAuth client, no or an invalid sign-in recipe,
+  no pairing service for the requesting extension, no device-link driver, a
+  retired setup kind, or a 401/403 from a capability that declares no
+  credential — fails the call with `FailureKind::SetupRequired` (recovery hint
+  `CompleteSetup`) and a host-authored remediation per
+  `CredentialSetupGap`, before the run parks. The decision is made once, at
+  the host-runtime gate chokepoint
+  (`ironclaw_host_runtime::capability_response_processor`), from the
+  composition resolver's `RuntimeCredentialAccountResolver::credential_setup_gap`
+  probe; the resolver's own `ProviderNotConfigured` answer uses the same
+  probe. An unreadable configuration — the client store or the installed
+  sign-in recipe source — is never a gap (the gate is kept). The gate is
+  judged against what its prompt can draw, by the one rule the prompt builder
+  uses (`RuntimeCredentialAuthRequirement::sole_prompt` / `promptable` in
+  `ironclaw_host_api::decision`): a pasted token, pairing code or device link
+  only for a gate's sole requirement, OAuth links for any OAuth requirement;
+  a gate needing several non-OAuth credentials at once fails with
+  `SeveralCredentialsRequired` (add them together in Settings → Extensions).
+  A gate that turns terminal on an approved resume settles the run record and
+  revokes the claimed one-shot capability lease together.
+  Residual: a dynamic-client-registration failure is only discoverable when
+  the prompt renders (registration is a side effect), so that gate still parks
+  until steering denies it or it expires.
 - Refresh-on-use is provider-specific behind
   `CredentialAccountService::refresh_account` and provider clients. Runtime
   egress and MCP/WASM/first-party consumers must not implement generic token

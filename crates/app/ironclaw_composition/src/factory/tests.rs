@@ -33,7 +33,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_api::{
     capability::{RuntimeCredentialAccountSetup, RuntimeCredentialRequirementSource},
-    dispatch::OAuthSetupGap,
+    dispatch::CredentialSetupGap,
     ids::VendorId,
 };
 use ironclaw_host_runtime::{
@@ -2361,14 +2361,10 @@ async fn standalone_nearai_mcp_auto_bootstraps_from_injected_config() {
         .clone()
         .expect("NEAR AI product-auth access secret");
     let nearai_account_scope = nearai_account.scope.resource.clone();
-    let resolver = ProductAuthRuntimeCredentialResolver::new_with_refresh(
-        services
-            .product_auth
-            .runtime_credential_account_selection_service(),
-        services
-            .product_auth
-            .runtime_credential_account_refresh_service(),
+    let resolver = ProductAuthRuntimeCredentialResolver::new(
+        Arc::clone(&services.product_auth),
         None,
+        Arc::default(),
     );
     let sso_scope = ResourceScope {
         tenant_id: nearai_account_scope.tenant_id.clone(),
@@ -2424,37 +2420,55 @@ impl ironclaw_auth::EngineClientCredentialsSource for UnreadableClientCredential
     }
 }
 
-/// A missing OAuth account whose sign-in cannot start on this install
-/// resolves to `ProviderNotConfigured` naming the missing prerequisite (no
-/// OAuth client for the provider, or no OAuth callback address at all) — the
-/// call fails visibly — instead of
-/// `AuthRequired` (an auth gate with no sign-in link, which parks the run
+/// A missing account whose setup this install cannot offer resolves to
+/// `ProviderNotConfigured` naming the gap — the call fails visibly — instead
+/// of `AuthRequired` (an auth gate with nothing to act on, which parks the run
 /// forever). The answer comes from the production pieces — the bundled
-/// recipes and composition's own client-credential chain — for every vendor
-/// whose recipe names client credentials, not a per-vendor list. A configured
-/// provider, a dynamically registered client, and a pasted-token sign-in keep
-/// the ordinary gate; an unreadable credential store is a backend fault, never
-/// "configure the client".
+/// recipes, composition's own client-credential chain, the composed pairing
+/// registry, and the product-auth bundle's device-link driver — for every
+/// setup kind, not a per-vendor list:
+/// - OAuth: no client for the provider, no callback address at all, no
+///   sign-in recipe, or a recipe that cannot start an OAuth sign-in;
+/// - pairing: no pairing service registered for the requesting extension;
+/// - device link: no device-link driver composed;
+/// - a retired setup kind.
+/// A configured provider, a dynamically registered client, a pasted-token
+/// sign-in, a registered pairing service, and a composed device-link driver
+/// keep the ordinary gate; an unreadable credential store is a backend
+/// fault, never "configure the client". The host's pre-gate probe
+/// (`credential_setup_gap`) gives the same answers.
 #[tokio::test]
 async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead_of_auth_gate() {
     let dir = tempfile::tempdir().expect("tempdir");
     let owner = "unconfigured-oauth-provider-owner";
-    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
-        owner,
-        dir.path().join("standalone"),
-    ))
+    let services = build_runtime_substrate(
+        crate::deployment::local_filesystem_build_input(owner, dir.path().join("standalone"))
+            .with_bundled_first_party_for_test()
+            .with_account_setup_descriptors(vec![pairing_account_setup_descriptor(
+                "pairing-fixture",
+            )]),
+    )
     .await
     .expect("standalone services build");
-    let resolver_with = |engine: Option<Arc<ironclaw_auth::AuthEngine>>| {
-        ProductAuthRuntimeCredentialResolver::new_with_refresh(
+    let composed_pairing: super::auth_engine_assembly::PairingRegistrySlot = Arc::default();
+    composed_pairing
+        .set(
             services
-                .product_auth
-                .runtime_credential_account_selection_service(),
-            services
-                .product_auth
-                .runtime_credential_account_refresh_service(),
-            engine,
+                .channel_pairing
+                .clone()
+                .expect("standalone build composes the channel pairing registry"),
         )
+        .expect("fresh slot");
+    let resolver_over = |product_auth: Arc<RebornProductAuthServices>,
+                         engine: Option<Arc<ironclaw_auth::AuthEngine>>| {
+        ProductAuthRuntimeCredentialResolver::new(
+            product_auth,
+            engine,
+            Arc::clone(&composed_pairing),
+        )
+    };
+    let resolver_with = |engine: Option<Arc<ironclaw_auth::AuthEngine>>| {
+        resolver_over(Arc::clone(&services.product_auth), engine)
     };
     let unconfigured = resolver_with(Some(bundled_recipe_engine(Arc::new(
         CompositionClientCredentials::default(),
@@ -2471,8 +2485,23 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     // No OAuth callback base: composition builds no engine and no gate
     // driver, so no OAuth sign-in can start for any vendor.
     let no_engine = resolver_with(None);
+    // A product-auth bundle with no device-link driver attached and no
+    // pairing registry composed.
+    let bare = ProductAuthRuntimeCredentialResolver::new(
+        Arc::new(RebornProductAuthServices::in_memory_for_test(Arc::new(
+            NoopSetupContinuationDispatcher,
+        ))),
+        None,
+        Arc::default(),
+    );
     let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
     let oauth = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
+    let request = |vendor: &'static str, requester: &'static str| {
+        (
+            VendorId::new(vendor).unwrap(),
+            ExtensionId::new(requester).unwrap(),
+        )
+    };
     let resolve = |resolver: &ProductAuthRuntimeCredentialResolver,
                    vendor: &'static str,
                    requester: &'static str,
@@ -2480,24 +2509,40 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
         let resolver = resolver.clone();
         let scope = scope.clone();
         async move {
-            resolver
-                .resolve_access_secret(RuntimeCredentialAccountRequest {
-                    scope: &scope,
-                    provider: &VendorId::new(vendor).unwrap(),
-                    setup: &setup,
-                    provider_scopes: &[],
-                    requester_extension: &ExtensionId::new(requester).unwrap(),
-                })
-                .await
+            let (provider, requester) = request(vendor, requester);
+            let request = RuntimeCredentialAccountRequest {
+                scope: &scope,
+                provider: &provider,
+                setup: &setup,
+                provider_scopes: &[],
+                requester_extension: &requester,
+            };
+            let resolved = resolver.resolve_access_secret(request).await;
+            // The host's pre-gate probe must agree with the resolver.
+            let probed = resolver.credential_setup_gap(request).await;
+            match (&resolved, probed) {
+                (Err(CredentialStageError::ProviderNotConfigured { gap }), Ok(Some(probed))) => {
+                    assert_eq!(*gap, probed, "{vendor}: probe and resolver disagree");
+                }
+                (Err(CredentialStageError::AuthRequired), Ok(None))
+                | (Err(CredentialStageError::Backend), Err(CredentialStageError::Backend)) => {}
+                (resolved, probed) => {
+                    panic!("{vendor}: resolver {resolved:?} disagrees with probe {probed:?}")
+                }
+            }
+            resolved
         }
+    };
+    let not_configured = |gap| {
+        Err::<ironclaw_host_runtime::RuntimeCredentialAccessSecret, _>(
+            CredentialStageError::ProviderNotConfigured { gap },
+        )
     };
 
     for (vendor, requester) in [("slack", "slack"), ("google", "gmail")] {
         assert_eq!(
             resolve(&unconfigured, vendor, requester, oauth.clone()).await,
-            Err(CredentialStageError::ProviderNotConfigured {
-                gap: OAuthSetupGap::ClientCredentialsMissing
-            }),
+            not_configured(CredentialSetupGap::ClientCredentialsMissing),
             "{vendor}: no account and no OAuth client, so no sign-in can ever start"
         );
     }
@@ -2510,6 +2555,16 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
         resolve(&unconfigured, "notion", "notion", oauth.clone()).await,
         Err(CredentialStageError::AuthRequired),
         "a dynamically registered client needs no deployment credentials"
+    );
+    assert_eq!(
+        resolve(&unconfigured, "no-such-vendor", "notion", oauth.clone()).await,
+        not_configured(CredentialSetupGap::SignInRecipeMissing),
+        "no sign-in recipe resolves, so the gate driver could never build a link"
+    );
+    assert_eq!(
+        resolve(&unconfigured, "nearai", "nearai", oauth.clone()).await,
+        not_configured(CredentialSetupGap::SignInRecipeInvalid),
+        "an api-key recipe can never start an OAuth sign-in"
     );
     assert_eq!(
         resolve(
@@ -2530,9 +2585,7 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
     for (vendor, requester) in [("slack", "slack"), ("notion", "notion")] {
         assert_eq!(
             resolve(&no_engine, vendor, requester, oauth.clone()).await,
-            Err(CredentialStageError::ProviderNotConfigured {
-                gap: OAuthSetupGap::CallbackOriginMissing
-            }),
+            not_configured(CredentialSetupGap::CallbackOriginMissing),
             "{vendor}: with no auth engine no OAuth sign-in can ever start, and the \
              missing piece is the callback address — not client credentials, which \
              a dynamically registered vendor like notion never needs"
@@ -2549,6 +2602,250 @@ async fn runtime_credential_resolver_reports_unconfigured_oauth_provider_instead
         Err(CredentialStageError::AuthRequired),
         "a pasted token needs no auth engine, so its gate stays"
     );
+
+    // Pairing: only a requester with a registered pairing service can be
+    // offered a code.
+    let pairing = RuntimeCredentialAccountSetup::Pairing;
+    assert_eq!(
+        resolve(
+            &no_engine,
+            "pairing-fixture",
+            "pairing-fixture",
+            pairing.clone()
+        )
+        .await,
+        Err(CredentialStageError::AuthRequired),
+        "a registered pairing service can offer a code, so the gate stays"
+    );
+    assert_eq!(
+        resolve(&no_engine, "unpaired", "unpaired", pairing.clone()).await,
+        not_configured(CredentialSetupGap::PairingUnavailable),
+        "no pairing service for the requester: no code can ever be offered"
+    );
+    assert_eq!(
+        resolve(&bare, "pairing-fixture", "pairing-fixture", pairing).await,
+        not_configured(CredentialSetupGap::PairingUnavailable),
+        "no pairing registry composed at all"
+    );
+
+    // Device link: the composed bundle carries the driver; a bare bundle
+    // does not.
+    let device_link = RuntimeCredentialAccountSetup::DeviceLink;
+    assert_eq!(
+        resolve(&no_engine, "telegram", "telegram", device_link.clone()).await,
+        Err(CredentialStageError::AuthRequired),
+        "the composed device-link driver can offer a link, so the gate stays"
+    );
+    assert_eq!(
+        resolve(&bare, "telegram", "telegram", device_link).await,
+        not_configured(CredentialSetupGap::DeviceLinkUnavailable),
+        "no device-link driver composed: no link can ever be offered"
+    );
+
+    assert_eq!(
+        resolve(
+            &no_engine,
+            "slack",
+            "slack",
+            RuntimeCredentialAccountSetup::Retired
+        )
+        .await,
+        not_configured(CredentialSetupGap::RetiredSetup),
+        "a retired setup kind can never produce a challenge"
+    );
+}
+
+/// An installed-extension recipe source that cannot be read says nothing
+/// about whether a sign-in exists: the gate is undecidable, so it is kept.
+/// Composition's real recipe resolver (installed-manifest half over an
+/// unreadable installation store) feeds the engine; neither the resolver nor
+/// the host's pre-gate probe may turn the read failure into "no sign-in
+/// recipe" setup text.
+#[tokio::test]
+async fn unreadable_installed_recipe_source_keeps_the_auth_gate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let owner = "unreadable-recipe-source-owner";
+    let services = build_runtime_substrate(crate::deployment::local_filesystem_build_input(
+        owner,
+        dir.path().join("standalone"),
+    ))
+    .await
+    .expect("standalone services build");
+    let engine = Arc::new(ironclaw_auth::AuthEngine::new(
+        ironclaw_auth::AuthEngineDeps {
+            recipes: Arc::new(super::auth_engine_assembly::CompositionAuthRecipeResolver {
+                static_recipes: Arc::new(ironclaw_auth::StaticAuthRecipeResolver::new(Vec::new())),
+                installed_recipes:
+                    ironclaw_extension_host::InstalledManifestAuthRecipeResolver::new(Arc::new(
+                        UnreadableInstallationStore,
+                    )),
+            }),
+            client_credentials: Arc::new(CompositionClientCredentials::default()),
+            egress: Arc::new(UnreachableVendorEgress),
+            secret_store: Arc::new(ironclaw_secrets::SecretStore::ephemeral()),
+            callback_base: ironclaw_auth::EngineCallbackBase::new(
+                "https://app.example/api/reborn/product-auth/oauth",
+            )
+            .expect("callback base"),
+            dcr_client_name: "Ironclaw".to_string(),
+        },
+    ));
+    let resolver = ProductAuthRuntimeCredentialResolver::new(
+        Arc::clone(&services.product_auth),
+        Some(engine),
+        Arc::default(),
+    );
+    let scope = default_runtime_owner_scope(UserId::new(owner).unwrap()).expect("owner scope");
+    let provider = VendorId::new("notion").unwrap();
+    let requester = ExtensionId::new("notion").unwrap();
+    let setup = RuntimeCredentialAccountSetup::OAuth { scopes: Vec::new() };
+    let request = RuntimeCredentialAccountRequest {
+        scope: &scope,
+        provider: &provider,
+        setup: &setup,
+        provider_scopes: &[],
+        requester_extension: &requester,
+    };
+
+    assert_eq!(
+        resolver.credential_setup_gap(request).await,
+        Ok(None),
+        "an unreadable recipe source is undecidable, never a confirmed gap"
+    );
+    assert_eq!(
+        resolver.resolve_access_secret(request).await,
+        Err(CredentialStageError::AuthRequired),
+        "the missing account keeps its ordinary gate"
+    );
+}
+
+/// An installation store that cannot serve a read.
+struct UnreadableInstallationStore;
+
+impl UnreadableInstallationStore {
+    fn error() -> ironclaw_extension_registry::ExtensionInstallationError {
+        ironclaw_extension_registry::ExtensionInstallationError::StoreUnavailable {
+            reason: "installation store offline".to_string(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl ironclaw_extension_registry::ExtensionInstallationStorePort for UnreadableInstallationStore {
+    async fn list_manifests(
+        &self,
+    ) -> Result<
+        Vec<ironclaw_extension_registry::ExtensionManifestRecord>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn get_manifest(
+        &self,
+        _extension_id: &ExtensionId,
+    ) -> Result<
+        Option<ironclaw_extension_registry::ExtensionManifestRecord>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn persist_removal_tombstone(
+        &self,
+        _manifest: ironclaw_extension_registry::ExtensionManifestRecord,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn upsert_manifest_and_installation(
+        &self,
+        _manifest: ironclaw_extension_registry::ExtensionManifestRecord,
+        _installation: ironclaw_extension_registry::ExtensionInstallation,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn list_installations(
+        &self,
+    ) -> Result<
+        Vec<ironclaw_extension_registry::ExtensionInstallation>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn get_installation(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+    ) -> Result<
+        Option<ironclaw_extension_registry::ExtensionInstallation>,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn upsert_installation(
+        &self,
+        _installation: ironclaw_extension_registry::ExtensionInstallation,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn activate_membership(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+        _user_id: &UserId,
+    ) -> Result<
+        ironclaw_extension_registry::ExtensionInstallation,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn deactivate_membership(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+        _user_id: &UserId,
+    ) -> Result<
+        ironclaw_extension_registry::MembershipDeactivation,
+        ironclaw_extension_registry::ExtensionInstallationError,
+    > {
+        Err(Self::error())
+    }
+
+    async fn delete_installation(
+        &self,
+        _installation_id: &ironclaw_extension_registry::ExtensionInstallationId,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+
+    async fn delete_manifest(
+        &self,
+        _extension_id: &ExtensionId,
+    ) -> Result<(), ironclaw_extension_registry::ExtensionInstallationError> {
+        Err(Self::error())
+    }
+}
+
+#[derive(Debug)]
+struct NoopSetupContinuationDispatcher;
+
+#[async_trait::async_trait]
+impl RebornAuthContinuationDispatcher for NoopSetupContinuationDispatcher {
+    async fn dispatch_auth_continuation(
+        &self,
+        _event: ironclaw_auth::AuthContinuationEvent,
+    ) -> Result<(), AuthProductError> {
+        Ok(())
+    }
+    async fn dispatch_canceled_auth_continuation(
+        &self,
+        _event: ironclaw_auth::AuthContinuationEvent,
+    ) -> Result<(), AuthProductError> {
+        Ok(())
+    }
 }
 
 /// The real auth engine over the bundled recipes and the given client

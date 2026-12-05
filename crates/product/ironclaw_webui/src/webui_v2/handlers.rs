@@ -2392,6 +2392,7 @@ fn capability_failure_http_class(kind: FailureKind) -> CapabilityFailureHttpClas
         | FailureKind::MissingRuntimeBackend
         | FailureKind::UnsupportedRunner
         | FailureKind::MissingRuntime
+        | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Internal

@@ -819,6 +819,12 @@ where
         if let Some(secret_store) = &self.secret_store {
             runtime = runtime.with_credential_preflight_store(Arc::clone(secret_store));
         }
+        // The same resolver the obligation handler stages accounts through
+        // answers whether a missing credential can be offered to the user at
+        // all, so an auth gate and the account it waits for cannot disagree.
+        if let Some(resolver) = &self.runtime_credential_account_resolver {
+            runtime = runtime.with_credential_setup_probe(Arc::clone(resolver));
+        }
         runtime.with_obligation_handler(Arc::new(self.builtin_obligation_handler()))
     }
 

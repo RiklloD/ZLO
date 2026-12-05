@@ -744,9 +744,14 @@ mod tests {
         // google-family activation below fails closed with
         // `ProviderInstanceNotConfigured` before it ever reaches the
         // per-account gate these tests target.
+        // The redirect follows the product-auth callback route shape, so it
+        // anchors the auth engine's callback base: with no engine there is no
+        // gate driver, no sign-in link could ever be offered, and a missing
+        // account fails the call instead of raising the auth gate these tests
+        // target.
         let google_oauth_backend = crate::OAuthClientConfig::new(
             "itest-google-client-id.apps.googleusercontent.com",
-            "http://127.0.0.1/oauth/callback/google",
+            "http://127.0.0.1/api/reborn/product-auth/oauth/google/callback",
             None,
         )
         .expect("valid test google oauth client config");
