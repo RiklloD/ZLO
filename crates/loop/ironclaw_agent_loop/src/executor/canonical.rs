@@ -160,6 +160,11 @@ impl DefaultExecutorPipeline {
                     };
 
                     let turn_iteration = state.iteration;
+                    // Reply completion signals describe only the current turn's
+                    // admitted assistant reply; clear any prior turn's flags so
+                    // capability-only turns and rejected replies cannot inherit
+                    // stale signals on a later graceful stop or exit check.
+                    state.clear_last_reply_completion_signals();
                     let completed = match model_response.output {
                         ParentLoopOutput::AssistantReply(reply) => {
                             match latency::stage!(
@@ -261,6 +266,7 @@ impl DefaultExecutorPipeline {
                                         iteration = next_state.iteration,
                                         "agent loop continuing after queued follow-up input"
                                     );
+                                    next_state.clear_last_reply_completion_signals();
                                     next_state.iteration = next_state.iteration.saturating_add(1);
                                     state = next_state;
                                     continue;
@@ -327,7 +333,8 @@ impl DefaultExecutorPipeline {
                 PromptStep::ResumeApproval(resume)
                 | PromptStep::ResumeAuth(resume)
                 | PromptStep::ResumeExternalTool(resume) => {
-                    let resume = *resume;
+                    let mut resume = *resume;
+                    resume.state.clear_last_reply_completion_signals();
                     let resume_iteration = resume.state.iteration;
                     let completed = latency::stage!(
                         "capabilities_resume",
@@ -429,7 +436,8 @@ impl DefaultExecutorPipeline {
                     // through stop.observe + stop.decide so noprogress detection
                     // sees the turn (without counting it as AfterCapabilityBatch
                     // evidence).
-                    let skipped_state = *skipped_state;
+                    let mut skipped_state = *skipped_state;
+                    skipped_state.clear_last_reply_completion_signals();
                     let summary = crate::strategies::TurnSummary::compaction_only();
 
                     let (mut next_state, summary) = match latency::stage!(
@@ -548,6 +556,7 @@ impl DefaultExecutorPipeline {
                     "agent loop continuing with steering read before a graceful stop"
                 );
                 let mut next = *next;
+                next.clear_last_reply_completion_signals();
                 next.iteration = next.iteration.saturating_add(1);
                 Ok(BeforeStop::Continue(next))
             }
