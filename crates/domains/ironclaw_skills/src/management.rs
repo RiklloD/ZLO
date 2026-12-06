@@ -943,17 +943,21 @@ async fn read_skill_summary(
     let Some(content) = read_skill_file(context, path).await? else {
         return Ok(None);
     };
-    let parsed = parse_skill_md(&content).map_err(|error| {
-        tracing::debug!(
-            scoped_path = %path,
-            %error,
-            "skill management failed to parse skill summary"
-        );
-        SkillManagementError::with_reason(
-            SkillManagementErrorKind::InvalidSkill,
-            format!("skill summary failed to parse: {error}"),
-        )
-    })?;
+    // One broken SKILL.md is skipped, not fatal: failing here emptied every listing (Settings →
+    // Skills, the chat `/` menu, `skill_list`) for all skills because of one bad frontmatter.
+    // Filesystem errors above and below still propagate. The loop host's bundle source skips
+    // unparseable bundles the same way.
+    let parsed = match parse_skill_md(&content) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            tracing::debug!(
+                scoped_path = %path,
+                %error,
+                "skipping skill: its SKILL.md frontmatter does not parse"
+            );
+            return Ok(None);
+        }
+    };
     tracing::debug!(
         scoped_path = %path,
         skill_name = %parsed.manifest.name,
