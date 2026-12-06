@@ -147,7 +147,7 @@ RFC 3339 UTC strings. Error bodies are `{"error": "<code>", "message": "<text>"}
   "server_version": "0.41.0",
   "protocol_version": 1,
   "pairing": ["one_time_code", "tailnet_identity"],
-  "tailnet_url": "https://studio.tail9915dd.ts.net",
+  "tailnet_url": "https://studio.tailabc123.ts.net",
   "build_commit": "94172fa26c1f0e5d4b3a2918f7e6d5c4b3a29180",
   "self_update": true
 }
@@ -301,9 +301,9 @@ branch = "rune-port"          # optional; default: the checkout's current branch
 [remote]
 enabled = true
 identity_port = 3001          # loopback port that `tailscale serve` targets
-owner_logins = ["rikllodal@gmail.com"]
+owner_logins = ["you@example.com"]
 trust_local_users = false
-tailnet_url = "https://loriks-macbook-pro.tail9915dd.ts.net"
+tailnet_url = "https://loriks-macbook-pro.tailabc123.ts.net"
 https_port = 443
 ```
 

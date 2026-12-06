@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(
             outcome,
             EnableOutcome {
-                tailnet_url: "https://studio.tail9915dd.ts.net".into(),
+                tailnet_url: "https://studio.tailabc123.ts.net".into(),
                 one_click: true,
                 restart_required: true,
             }
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn enable_refuses_funnel_a_foreign_port_and_a_stopped_tailscale() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let funnel = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}},"AllowFunnel":{"studio.tail9915dd.ts.net:443":true}}"#;
+        let funnel = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}},"AllowFunnel":{"studio.tailabc123.ts.net:443":true}}"#;
         let error = enable(
             &FakeTailscale::new(STATUS_RUNNING, funnel),
             &config(&dir),
@@ -458,7 +458,7 @@ mod tests {
         .expect_err("funnel");
         assert!(error.to_string().contains("Funnel"), "{error}");
 
-        let foreign = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}"#;
+        let foreign = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, foreign);
         let error = enable(&fake, &config(&dir), options(), &[], |_| false).expect_err("foreign");
         assert!(error.to_string().contains("already served"), "{error}");
@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn enable_is_idempotent_when_the_port_already_serves_us() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
+        let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, ours);
         enable(&fake, &config(&dir), options(), &[], |_| false).expect("enable");
         assert!(
@@ -511,7 +511,7 @@ mod tests {
             |_| false,
         )
         .expect("enable");
-        let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
+        let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, ours);
         assert!(disable(&fake, &config(&dir)).expect("disable"));
         assert!(

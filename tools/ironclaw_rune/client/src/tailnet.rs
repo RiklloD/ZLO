@@ -19,7 +19,7 @@ const MAC_APP_CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 /// One machine on the tailnet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Peer {
-    /// MagicDNS name without the trailing dot (`studio.tail9915dd.ts.net`).
+    /// MagicDNS name without the trailing dot (`studio.tailabc123.ts.net`).
     pub dns_name: String,
     pub host_name: String,
     pub online: bool,
@@ -182,16 +182,16 @@ mod tests {
     const STATUS: &str = r#"{
       "Version": "1.104.1",
       "BackendState": "Running",
-      "MagicDNSSuffix": "tail9915dd.ts.net",
-      "CertDomains": ["loriks-macbook-pro.tail9915dd.ts.net"],
-      "Self": {"DNSName": "loriks-macbook-pro.tail9915dd.ts.net.", "HostName": "Loriks-MacBook-Pro",
+      "MagicDNSSuffix": "tailabc123.ts.net",
+      "CertDomains": ["loriks-macbook-pro.tailabc123.ts.net"],
+      "Self": {"DNSName": "loriks-macbook-pro.tailabc123.ts.net.", "HostName": "Loriks-MacBook-Pro",
                "OS": "macOS", "Online": true, "UserID": 1, "TailscaleIPs": ["100.101.2.3"]},
       "Peer": {
-        "nodekey:aa": {"DNSName": "studio.tail9915dd.ts.net.", "HostName": "studio", "OS": "macOS", "Online": true, "UserID": 1},
-        "nodekey:bb": {"DNSName": "mini.tail9915dd.ts.net.", "HostName": "mini", "OS": "linux", "Online": false, "UserID": 1},
+        "nodekey:aa": {"DNSName": "studio.tailabc123.ts.net.", "HostName": "studio", "OS": "macOS", "Online": true, "UserID": 1},
+        "nodekey:bb": {"DNSName": "mini.tailabc123.ts.net.", "HostName": "mini", "OS": "linux", "Online": false, "UserID": 1},
         "nodekey:cc": {"DNSName": "", "HostName": "phone", "OS": "iOS", "Online": true, "UserID": 1}
       },
-      "User": {"1": {"LoginName": "rikllodal@gmail.com"}}
+      "User": {"1": {"LoginName": "you@example.com"}}
     }"#;
 
     #[test]
@@ -201,20 +201,20 @@ mod tests {
             peers,
             vec![
                 Peer {
-                    dns_name: "mini.tail9915dd.ts.net".into(),
+                    dns_name: "mini.tailabc123.ts.net".into(),
                     host_name: "mini".into(),
                     online: false,
                     addresses: Vec::new(),
                 },
                 Peer {
-                    dns_name: "studio.tail9915dd.ts.net".into(),
+                    dns_name: "studio.tailabc123.ts.net".into(),
                     host_name: "studio".into(),
                     online: true,
                     addresses: Vec::new(),
                 },
             ]
         );
-        assert_eq!(peers[1].origin(), "https://studio.tail9915dd.ts.net");
+        assert_eq!(peers[1].origin(), "https://studio.tailabc123.ts.net");
     }
 
     #[test]

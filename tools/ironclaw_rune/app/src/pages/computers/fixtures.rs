@@ -82,9 +82,9 @@ fn device(
 pub(crate) fn base(s: &mut State) {
     let r = &mut s.remote;
     r.registry.environments = vec![
-        env(STUDIO, "Studio", "studio.tail9915dd.ts.net", false),
-        env(MINI, "Mac mini", "mini.tail9915dd.ts.net", false),
-        env(OLD, "Old laptop", "old.tail9915dd.ts.net", true),
+        env(STUDIO, "Studio", "studio.tailabc123.ts.net", false),
+        env(MINI, "Mac mini", "mini.tailabc123.ts.net", false),
+        env(OLD, "Old laptop", "old.tailabc123.ts.net", true),
     ];
     r.problems.insert(
         OLD.into(),
@@ -94,16 +94,16 @@ pub(crate) fn base(s: &mut State) {
     r.page.tailscale = Some(true);
     r.page.discovery = Some(Discovery {
         peers: vec![
-            peer("studio.tail9915dd.ts.net", true),
-            peer("mini.tail9915dd.ts.net", false),
-            peer("office.tail9915dd.ts.net", true),
+            peer("studio.tailabc123.ts.net", true),
+            peer("mini.tailabc123.ts.net", false),
+            peer("office.tailabc123.ts.net", true),
         ],
         found: vec![Found {
-            peer: peer("office.tail9915dd.ts.net", true),
+            peer: peer("office.tailabc123.ts.net", true),
             descriptor: descriptor(
                 "9c3f5e6d-0000-4a51-9b7e-6b1c8f1f2a13",
                 "Office",
-                Some("https://office.tail9915dd.ts.net"),
+                Some("https://office.tailabc123.ts.net"),
             ),
         }],
     });
@@ -131,7 +131,7 @@ pub fn computers(s: &mut State) {
     s.remote.descriptor = Some(descriptor(
         "11111111-2222-4333-8444-555555555555",
         "Lorik's MacBook Pro",
-        Some("https://loriks-macbook-pro.tail9915dd.ts.net"),
+        Some("https://loriks-macbook-pro.tailabc123.ts.net"),
     ));
 }
 
@@ -144,7 +144,7 @@ pub fn remote(s: &mut State) {
     s.remote.descriptor = Some(descriptor(
         STUDIO,
         "Studio",
-        Some("https://studio.tail9915dd.ts.net"),
+        Some("https://studio.tailabc123.ts.net"),
     ));
     if let Some(Ok(devices)) = &mut s.remote.page.devices {
         devices[0].current = true;
@@ -152,7 +152,7 @@ pub fn remote(s: &mut State) {
     s.remote.page.issued = Some(Issued {
         code: "7KQ2-M9XD-4TRA".into(),
         expires_at: Utc::now() + Duration::minutes(5),
-        link: "https://studio.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
+        link: "https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
     });
 }
 
@@ -160,7 +160,7 @@ pub fn remote(s: &mut State) {
 pub fn pairing(s: &mut State) {
     computers(s);
     let page = &mut s.remote.page;
-    page.pair_target = Some(("https://office.tail9915dd.ts.net".into(), "Office".into()));
+    page.pair_target = Some(("https://office.tailabc123.ts.net".into(), "Office".into()));
     page.input = rune::TextEdit::new("7KQ2-M9XD");
     page.error = Some(
         "Office belongs to someone else on your tailnet. Ask its owner for a pairing code.".into(),

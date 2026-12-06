@@ -26,7 +26,7 @@ pub fn connect(s: &mut State) {
         label: "Studio".into(),
         routes: vec![zlo_client::environments::Route {
             kind: zlo_client::environments::RouteKind::Tailnet,
-            url: "https://studio.tail9915dd.ts.net".into(),
+            url: "https://studio.tailabc123.ts.net".into(),
             remote_port: None,
             learned: false,
         }],
@@ -39,7 +39,7 @@ pub fn pairing(s: &mut State) {
     s.onboarding.connect.pairing_open = true;
     let page = &mut s.remote.page;
     page.tailscale = Some(false);
-    page.input = rune::TextEdit::new("https://studio.tail9915dd.ts.net/pair");
+    page.input = rune::TextEdit::new("https://studio.tailabc123.ts.net/pair");
     page.error = Some("The link has no code. It ends in #code=…".into());
 }
 

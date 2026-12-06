@@ -7,7 +7,7 @@
 //! identity_port = 3001          # loopback port that `tailscale serve` targets
 //! owner_logins = ["owner@example.com"]
 //! trust_local_users = false
-//! tailnet_url = "https://studio.tail9915dd.ts.net"
+//! tailnet_url = "https://studio.tailabc123.ts.net"
 //! https_port = 443
 //! private_port = 3774          # optional: also listen on tailnet/LAN peers
 //! ```
@@ -207,7 +207,7 @@ mod tests {
 [remote]
 enabled = true
 owner_logins = ["owner@example.com"]
-tailnet_url = "https://studio.tail9915dd.ts.net"
+tailnet_url = "https://studio.tailabc123.ts.net"
 "#,
         )
         .expect("parses");
@@ -281,7 +281,7 @@ tailnet_url = "https://studio.tail9915dd.ts.net"
             identity_port: Some(3001),
             owner_logins: Some(vec!["owner@example.com".into()]),
             trust_local_users: Some(false),
-            tailnet_url: Some("https://studio.tail9915dd.ts.net".into()),
+            tailnet_url: Some("https://studio.tailabc123.ts.net".into()),
             https_port: Some(443),
             private_port: Some(3774),
         };

@@ -126,7 +126,7 @@ async fn listeners(
 
 fn one_click(one_click: bool) -> Option<RemoteAccessPolicy> {
     Some(RemoteAccessPolicy {
-        tailnet_url: "https://studio.tail9915dd.ts.net".to_string(),
+        tailnet_url: "https://studio.tailabc123.ts.net".to_string(),
         owner_logins: vec![OWNER.to_string()],
         one_click,
     })
@@ -283,7 +283,7 @@ async fn descriptor_is_public_and_carries_no_secrets() {
     );
     assert_eq!(
         remote_body["tailnet_url"],
-        "https://studio.tail9915dd.ts.net"
+        "https://studio.tailabc123.ts.net"
     );
     assert_eq!(remote_body["environment_id"], body["environment_id"]);
 

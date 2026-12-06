@@ -522,7 +522,7 @@ pub fn machines(s: &mut State) {
     s.remote.linked.links = Some(Ok(vec![zlo_client::peer::PeerLinkSummary {
         environment_id: "verpin-cloud".into(),
         label: "Verpin cloud".into(),
-        urls: vec!["https://verpin-cloud.tail9915dd.ts.net".into()],
+        urls: vec!["https://verpin-cloud.tailabc123.ts.net".into()],
         access: zlo_client::environment_access::PeerLinkAccess::Full,
         linked_at: chrono::Utc::now(),
         expires_at: chrono::Utc::now() + chrono::Duration::days(30),
