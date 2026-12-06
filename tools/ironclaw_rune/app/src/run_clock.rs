@@ -1,6 +1,6 @@
-//! When each thread's current run started, for the "Weaving… 2m 33s" line and
-//! the sidebar's Working timer. Lives for the app run, outside any chat state,
-//! so leaving a thread and coming back keeps counting.
+//! When each thread's current run started, for the "Weaving… 2m 33s" line.
+//! Lives for the app run, outside any chat state, so leaving a thread and
+//! coming back keeps counting.
 //!
 //! The backend's turn start (inbox `working_since`) wins when it has one;
 //! otherwise the first chat that saw the run remembers it, keyed by run id
@@ -71,14 +71,4 @@ pub fn end(s: &mut State, thread_id: &str) {
     let clock = &mut s.workspace.run_clock;
     clock.seen.remove(thread_id);
     clock.backend.remove(thread_id);
-}
-
-/// Seconds `thread_id` has been working, when known.
-pub fn elapsed(s: &State, thread_id: &str) -> Option<u64> {
-    let clock = &s.workspace.run_clock;
-    clock
-        .backend
-        .get(thread_id)
-        .or_else(|| clock.seen.get(thread_id).map(|(_, at)| at))
-        .map(|at| at.elapsed().as_secs())
 }

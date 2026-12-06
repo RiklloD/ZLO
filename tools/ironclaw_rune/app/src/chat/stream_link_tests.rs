@@ -1,5 +1,5 @@
 //! The chat's live stream from the app's side: which streams reopen when
-//! the route changes, and what the reconnect band does when a stream stops
+//! the route changes, and what happens when a stream stops
 //! for good.
 
 use rune::{Env, Runtime};
@@ -48,9 +48,9 @@ fn a_route_refresh_moves_the_open_chats_streams() {
 }
 
 /// A stream that stops for good (401, a non-retryable error) shows its
-/// error, not a reconnect band that promises retries that never come.
+/// error and drops the Reconnecting status (no retries are coming).
 #[test]
-fn a_terminal_close_replaces_the_reconnect_band() {
+fn a_terminal_close_ends_reconnecting() {
     let mut s = super::fixtures::test_state();
     s.page = crate::state::Page::Chat;
     s.conn = crate::state::Conn::Ready;
@@ -71,6 +71,9 @@ fn a_terminal_close_replaces_the_reconnect_band() {
         )
     });
     assert_eq!(rt.state.chat.as_ref().map(|c| c.status), Some(reconnecting));
+    // No band, ever: an idle CLI looks just like a lost connection.
+    rt.frame(1. / 60.);
+    assert!(rt.find("reconnect-banner").is_none(), "no reconnect band");
     rt.update_if(move |s, tx| {
         super::on_stream(
             s,

@@ -9,8 +9,6 @@
 //! at the top of the viewport, so following the end shows the prompt at the
 //! top while its answer streams into the room below.
 
-use zlo_client::StreamStatus;
-
 use rune::{Cx, El, Tx, col, el, icon, row, text};
 use rune_kit::Kit;
 
@@ -148,25 +146,6 @@ pub(crate) fn column(
                 c.drop_over = over;
             }
         });
-
-    // The stream reports Reconnecting only after a minute without a break
-    // (`zlo_client::OUTAGE_GRACE`); routine reconnects never show.
-    if let StreamStatus::Reconnecting { .. } = chat.status {
-        main = main.child(
-            row()
-                .key("reconnect-banner")
-                .w_full()
-                .transition(banner())
-                .px(16.)
-                .py(4.)
-                .fill(p.warning)
-                .child(
-                    text("Connection lost. Reconnecting…")
-                        .font(flow::type_at(s, 12., 16., 400.))
-                        .color(p.on_solid),
-                ),
-        );
-    }
 
     // Secrets and machine links this thread's agent waits for.
     let requests = crate::pages::agent_requests::cards(s, k, Some(id.as_str()));

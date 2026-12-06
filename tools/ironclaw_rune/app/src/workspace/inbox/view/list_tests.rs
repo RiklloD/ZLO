@@ -93,3 +93,26 @@ fn a_short_list_seats_its_shelves_at_the_bottom() {
         "and sits on the footer: fold {fold}, footer {footer}"
     );
 }
+
+/// A working row shows only the pulsing dots: a "Working 2m 33s" label
+/// crowded the profile name, and the row already sits on the Working shelf.
+#[test]
+fn a_working_row_shows_dots_not_a_label() {
+    let mut rt = runtime(crate::workspace::fixtures::fixture_inbox_statuses);
+    rt.frame(1. / 60.);
+    let widths: Vec<f32> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("status-") && k.ends_with("Some(Working)"))
+        })
+        .map(|e| e.rect[2])
+        .collect();
+    assert!(!widths.is_empty(), "the working row's status shows");
+    for w in widths {
+        assert!(w < 24., "three dots, no label: {w}px wide");
+    }
+}
