@@ -750,7 +750,7 @@ fn on_stream(
                 tracing::debug!(%event, %error, "skipped an undecodable stream frame");
             }
             StreamMessage::Closed { reason } => {
-                // Stopped for good: its error replaces any reconnect band.
+                // Stopped for good: show its error; no longer reconnecting.
                 if matches!(c.status, StreamStatus::Reconnecting { .. }) {
                     c.status = StreamStatus::Connecting;
                 }
