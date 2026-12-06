@@ -119,7 +119,7 @@ mod tests {
         PeerLinkSummary {
             environment_id: id.to_string(),
             label: "vps".into(),
-            urls: vec!["https://vps.tail9915dd.ts.net".into()],
+            urls: vec!["https://vps.tailabc123.ts.net".into()],
             access: PeerLinkAccess::Operate,
             linked_at: Utc::now(),
             expires_at: Utc::now(),

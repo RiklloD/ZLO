@@ -27,7 +27,7 @@ pub const THIS_MAC: &str = "this-mac";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteKind {
-    /// The `tailscale serve` HTTPS name (`https://studio.tail9915dd.ts.net`).
+    /// The `tailscale serve` HTTPS name (`https://studio.tailabc123.ts.net`).
     Tailnet,
     /// Any other https origin, or this Mac's loopback.
     Direct,
@@ -616,8 +616,8 @@ mod tests {
     #[test]
     fn the_transport_rule_allows_https_anywhere_and_http_only_to_loopback() {
         assert_eq!(
-            check_transport("https://studio.tail9915dd.ts.net/"),
-            Ok("https://studio.tail9915dd.ts.net".into())
+            check_transport("https://studio.tailabc123.ts.net/"),
+            Ok("https://studio.tailabc123.ts.net".into())
         );
         assert_eq!(
             check_transport("HTTPS://box.example:8443/pair?x#y"),
@@ -651,9 +651,9 @@ mod tests {
     #[test]
     fn pairing_links_codes_and_legacy_tokens_parse() {
         assert_eq!(
-            parse_pairing_input(" https://studio.tail9915dd.ts.net/pair#code=7kq2-m9xd-4tra "),
+            parse_pairing_input(" https://studio.tailabc123.ts.net/pair#code=7kq2-m9xd-4tra "),
             Ok(PairingInput::Code {
-                origin: Some("https://studio.tail9915dd.ts.net".into()),
+                origin: Some("https://studio.tailabc123.ts.net".into()),
                 code: "7KQ2-M9XD-4TRA".into()
             })
         );
@@ -742,7 +742,7 @@ mod tests {
                 "environment_id": "env-1",
                 "label": "Studio",
                 "routes": [
-                    {"kind": "tailnet", "url": "https://studio.tail9915dd.ts.net"},
+                    {"kind": "tailnet", "url": "https://studio.tailabc123.ts.net"},
                     {"kind": "direct", "url": "https://studio.example"}
                 ]
             }]
@@ -808,12 +808,12 @@ mod tests {
 
     #[test]
     fn migrated_routes_prefer_the_tailnet_url_and_drop_plain_http() {
-        let d = descriptor("e", 1, Some("https://studio.tail9915dd.ts.net"));
+        let d = descriptor("e", 1, Some("https://studio.tailabc123.ts.net"));
         assert_eq!(
             routes_for("http://100.101.2.3:3000", &d),
             vec![Route {
                 kind: RouteKind::Tailnet,
-                url: "https://studio.tail9915dd.ts.net".into(),
+                url: "https://studio.tailabc123.ts.net".into(),
                 remote_port: None,
                 learned: false,
             }]
@@ -850,7 +850,7 @@ mod tests {
     #[test]
     fn an_ssh_route_round_trips_and_old_files_still_read() {
         // A file written before SSH routes: no `remote_port` anywhere.
-        let old = br#"{"run_local_backend":true,"active":"this-mac","environments":[{"environment_id":"e","label":"Studio","routes":[{"kind":"tailnet","url":"https://studio.tail9915dd.ts.net"}]}]}"#;
+        let old = br#"{"run_local_backend":true,"active":"this-mac","environments":[{"environment_id":"e","label":"Studio","routes":[{"kind":"tailnet","url":"https://studio.tailabc123.ts.net"}]}]}"#;
         let registry = Registry::from_json(old).unwrap();
         assert_eq!(registry.environments[0].routes[0].remote_port, None);
         let back: serde_json::Value = serde_json::from_slice(&registry.to_json().unwrap()).unwrap();
@@ -894,7 +894,7 @@ mod tests {
             remote_port: None,
             learned: false,
         };
-        let tailnet = Route::for_origin("https://studio.tail9915dd.ts.net");
+        let tailnet = Route::for_origin("https://studio.tailabc123.ts.net");
         let direct = Route::for_origin("https://studio.example");
         let saved = vec![ssh.clone(), tailnet.clone(), direct.clone()];
         let order: Vec<RouteKind> = preferred_routes(&saved).iter().map(|r| r.kind).collect();

@@ -262,18 +262,18 @@ pub(crate) mod tests {
       "Version": "1.104.1",
       "BackendState": "Running",
       "Self": {
-        "ID": "nX1", "HostName": "Studio", "DNSName": "studio.tail9915dd.ts.net.",
+        "ID": "nX1", "HostName": "Studio", "DNSName": "studio.tailabc123.ts.net.",
         "OS": "macOS", "UserID": 1234567, "Online": true,
         "TailscaleIPs": ["100.101.102.103", "fd7a:115c:a1e0::1"]
       },
       "Peer": {
-        "nodekey:abc": { "DNSName": "air.tail9915dd.ts.net.", "OS": "macOS", "Online": false, "UserID": 1234567 }
+        "nodekey:abc": { "DNSName": "air.tailabc123.ts.net.", "OS": "macOS", "Online": false, "UserID": 1234567 }
       },
       "User": {
         "1234567": { "ID": 1234567, "LoginName": "owner@example.com", "DisplayName": "Owner" }
       },
-      "MagicDNSSuffix": "tail9915dd.ts.net",
-      "CertDomains": ["studio.tail9915dd.ts.net"]
+      "MagicDNSSuffix": "tailabc123.ts.net",
+      "CertDomains": ["studio.tailabc123.ts.net"]
     }"#;
 
     pub(crate) const SERVE_EMPTY: &str = "{}";
@@ -324,7 +324,7 @@ pub(crate) mod tests {
             parsed,
             TailnetSelf {
                 backend_state: "Running".into(),
-                dns_name: "studio.tail9915dd.ts.net".into(),
+                dns_name: "studio.tailabc123.ts.net".into(),
                 login_name: Some("owner@example.com".into()),
             }
         );
@@ -343,7 +343,7 @@ pub(crate) mod tests {
             ServePort::default()
         );
         let ours = r#"{"TCP":{"443":{"HTTPS":true}},
-            "Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
+            "Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
         let port = parse_serve_port(ours, 443).expect("ours");
         assert!(port.in_use && !port.funnel);
         assert!(port.serves_only(&identity_target(3001)));
@@ -351,8 +351,8 @@ pub(crate) mod tests {
         assert!(!parse_serve_port(ours, 8443).expect("other").in_use);
 
         let funnel = r#"{"TCP":{"443":{"HTTPS":true}},
-            "Web":{"studio.tail9915dd.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}},
-            "AllowFunnel":{"studio.tail9915dd.ts.net:443":true}}"#;
+            "Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}},
+            "AllowFunnel":{"studio.tailabc123.ts.net:443":true}}"#;
         let port = parse_serve_port(funnel, 443).expect("funnel");
         assert!(port.funnel && port.in_use);
         assert!(!port.serves_only(&identity_target(3001)));

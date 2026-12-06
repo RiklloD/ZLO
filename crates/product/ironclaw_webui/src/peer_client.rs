@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn tokens_only_travel_encrypted_or_to_this_machine() {
-        assert!(transport_allowed("https://vps.tail9915dd.ts.net"));
+        assert!(transport_allowed("https://vps.tailabc123.ts.net"));
         assert!(transport_allowed("http://127.0.0.1:3000"));
         assert!(transport_allowed("http://localhost:3000"));
         assert!(!transport_allowed("http://100.101.102.103:3000"));

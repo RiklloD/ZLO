@@ -633,7 +633,7 @@ mod tests {
             "server_version": "0.41.0",
             "protocol_version": 1,
             "pairing": ["one_time_code", "tailnet_identity"],
-            "tailnet_url": "https://studio.tail9915dd.ts.net",
+            "tailnet_url": "https://studio.tailabc123.ts.net",
             "build_commit": "94172fa26",
             "self_update": true,
             "addresses": ["http://100.101.102.103:3000"],
