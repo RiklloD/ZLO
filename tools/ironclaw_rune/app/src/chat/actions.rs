@@ -106,8 +106,9 @@ pub(crate) fn paste(s: &mut State, id: &str, pasted: inline_files::Pasted) {
     match pasted {
         inline_files::Pasted::Paths(paths) => attach(s, id, paths),
         inline_files::Pasted::Image { bytes, mime } => {
+            let backend = crate::remote::attachment_backend(s);
             let Some(c) = chat_for(s, id) else { return };
-            match inline_files::pasted_image(bytes, mime, &c.staged, &c.limits) {
+            match inline_files::pasted_image(bytes, mime, &c.staged, &c.limits, backend) {
                 Ok(file) => place(s, id, vec![file]),
                 Err(problem) => c.error = Some(problem),
             }

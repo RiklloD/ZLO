@@ -30,6 +30,7 @@ mod glyphs;
 pub mod goals;
 mod hooks;
 pub mod inline_files;
+pub mod thumbs;
 pub mod menu;
 pub mod model_picker;
 pub mod orchestration;

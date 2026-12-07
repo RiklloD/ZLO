@@ -41,6 +41,8 @@ struct Landed {
     name: String,
     path: PathBuf,
     image: bool,
+    /// A folder named in place, not copied.
+    folder: bool,
     /// The window text of a SnapShot companion file.
     snapshot: Option<String>,
 }
@@ -52,10 +54,12 @@ pub(super) struct PathAttachment {
     mime: String,
     source: PathBuf,
     size: u64,
+    /// A folder: the agent reads it where it is; nothing is copied.
+    folder: bool,
 }
 
 /// Takes the path attachments out of `body`. Each must name an existing
-/// regular file by absolute path.
+/// file or folder by absolute path.
 pub(super) async fn take_local(
     body: &mut ProductSubmitTurnRequest,
 ) -> Result<Vec<PathAttachment>, ProductSurfaceError> {
@@ -80,7 +84,7 @@ pub(super) async fn take_local(
             tracing::debug!(%error, "attached path is unreadable");
             invalid()
         })?;
-        if !meta.is_file() {
+        if !meta.is_file() && !meta.is_dir() {
             return Err(invalid());
         }
         let name = attachment
@@ -94,6 +98,7 @@ pub(super) async fn take_local(
             mime: ironclaw_common::normalize_mime_type(&attachment.mime_type),
             source,
             size: meta.len(),
+            folder: meta.is_dir(),
         });
     }
     Ok(out)
@@ -170,7 +175,8 @@ pub(super) async fn resolve_for_loop(
     let mut by_path = Vec::new();
     for file in local {
         let size = usize::try_from(file.size).unwrap_or(usize::MAX);
-        let fits = ironclaw_common::is_supported_mime(&file.mime)
+        let fits = !file.folder
+            && ironclaw_common::is_supported_mime(&file.mime)
             && body.attachments.len() < budgets.max_count
             && size <= budgets.max_file_bytes
             && total.saturating_add(size) <= budgets.max_total_bytes;
@@ -212,7 +218,12 @@ pub(super) async fn prompt_with_files(
 ) -> std::io::Result<Prompt> {
     let landed = land(root, thread, files, local).await?;
     let mut prompt = prompt_text(text, &landed, &HashMap::new(), room);
-    prompt.landed = landed.into_iter().map(|f| f.path).collect();
+    // A folder is the person's own, never a copy: never discard it.
+    prompt.landed = landed
+        .into_iter()
+        .filter(|f| !f.folder)
+        .map(|f| f.path)
+        .collect();
     Ok(prompt)
 }
 
@@ -231,6 +242,17 @@ async fn land(
     tokio::fs::create_dir_all(&dir).await?;
     let mut landed = Vec::with_capacity(files.len() + local.len());
     for file in local {
+        if file.folder {
+            landed.push(Landed {
+                slot: file.slot,
+                image: false,
+                folder: true,
+                name: file.name,
+                path: file.source,
+                snapshot: None,
+            });
+            continue;
+        }
         let path = dir.join(format!(
             "{}-{}",
             uuid::Uuid::new_v4(),
@@ -239,6 +261,7 @@ async fn land(
         tokio::fs::copy(&file.source, &path).await?;
         landed.push(Landed {
             slot: file.slot,
+            folder: false,
             image: file.mime.starts_with("image/"),
             name: file.name,
             path,
@@ -259,6 +282,7 @@ async fn land(
         landed.push(Landed {
             slot,
             image: file.mime_type.starts_with("image/"),
+            folder: false,
             name,
             path,
             snapshot,
@@ -284,7 +308,13 @@ fn prompt_text(
     let lines: HashMap<usize, String> = landed
         .iter()
         .map(|f| {
-            let kind = if f.image { "image/" } else { "" };
+            let kind = if f.folder {
+                "inode/directory"
+            } else if f.image {
+                "image/"
+            } else {
+                ""
+            };
             (f.slot, reference(&f.name, kind, Some(&f.path)))
         })
         .collect();
@@ -335,6 +365,8 @@ fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
     let name = &crate::orchestration::mentions::defuse_attachment_text(name);
     let kind = if mime.starts_with("image/") {
         "image"
+    } else if mime == "inode/directory" {
+        "folder"
     } else {
         "file"
     };
