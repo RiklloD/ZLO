@@ -459,8 +459,8 @@ fn pick_files(s: &mut State, tx: &mut Tx) {
         title: "Attach".into(),
         ..Default::default()
     };
-    tx.open_file(options, |s: &mut State, result, _| match result {
-        Ok(Some(path)) => attach(s, vec![path]),
+    tx.open_files(options, |s: &mut State, result, _| match result {
+        Ok(Some(paths)) => attach(s, paths),
         Ok(None) => {}
         Err(e) => {
             if let Some(d) = s.workspace.draft.as_mut() {
