@@ -203,10 +203,24 @@ pub async fn stage(
     let meta = tokio::fs::metadata(path)
         .await
         .map_err(|e| format!("{filename}: {e}"))?;
+    if meta.is_dir() {
+        // The agent reads a folder where it is, so only this Mac's backend
+        // can take one.
+        if backend == Backend::Remote {
+            return Err(format!(
+                "{filename} is a folder; another computer can't open this Mac's folders."
+            ));
+        }
+        return Ok(StagedFile {
+            key: next_key(),
+            filename,
+            mime_type: "inode/directory".into(),
+            size: 0,
+            body: Body::Path(path.to_path_buf()),
+        });
+    }
     if !meta.is_file() {
-        return Err(format!(
-            "{filename} is a folder; attach the files inside it."
-        ));
+        return Err(format!("{filename} is not a file."));
     }
     // Any type goes: the agent reads the file with its own tools.
     let mime_type =

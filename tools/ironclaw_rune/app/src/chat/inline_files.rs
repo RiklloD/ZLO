@@ -128,17 +128,35 @@ pub fn pasted(content: &ClipboardContent) -> Option<Pasted> {
     })
 }
 
-/// A pasted picture as a file to upload, within the gateway's limits.
+/// A pasted picture as a file. For this Mac's backend it is saved to a
+/// temporary file and goes by path, like a file from Finder, so no upload
+/// limit applies; for another computer it uploads within the gateway's
+/// limits.
 pub fn pasted_image(
     bytes: Vec<u8>,
     mime: &str,
     staged: &[StagedFile],
     limits: &zlo_client::wire::AttachmentLimits,
+    backend: attachments::Backend,
 ) -> Result<StagedFile, String> {
     let ext = mime.rsplit('/').next().unwrap_or("png");
     let filename = format!("Pasted image.{ext}");
-    let mime = attachments::mime_for(&filename, limits)
-        .ok_or("This gateway does not accept pasted pictures of this type.")?;
+    let mime = attachments::mime_for(&filename, limits).unwrap_or_else(|| mime.to_string());
+    if backend == attachments::Backend::Local {
+        let key = attachments::next_key();
+        let dir = std::env::temp_dir().join("zlo-pasted");
+        let path = dir.join(format!("{}-{key}.{ext}", std::process::id()));
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, &bytes))
+            .map_err(|e| format!("The pasted picture could not be saved: {e}"))?;
+        return Ok(StagedFile {
+            key,
+            filename,
+            mime_type: mime,
+            size: bytes.len() as u64,
+            body: attachments::Body::Path(path),
+        });
+    }
     let file = StagedFile::from_bytes(filename, mime, bytes);
     attachments::check(&file, staged, limits)?;
     Ok(file)
