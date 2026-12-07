@@ -37,15 +37,15 @@ pub(crate) fn load_commands(s: &mut State, id: &str) {
     );
 }
 
-/// The paperclip: pick a file to attach.
+/// The paperclip: pick files to attach.
 pub(crate) fn pick_files(id: &str, tx: &mut Tx) {
     let thread = id.to_string();
     let options = rune::FileDialogOptions {
         title: "Attach".into(),
         ..Default::default()
     };
-    tx.open_file(options, move |s: &mut State, result, _tx| match result {
-        Ok(Some(path)) => attach(s, &thread, vec![path]),
+    tx.open_files(options, move |s: &mut State, result, _tx| match result {
+        Ok(Some(paths)) => attach(s, &thread, paths),
         Ok(None) => {}
         Err(e) => set_error(s, &thread, e.to_string()),
     });
