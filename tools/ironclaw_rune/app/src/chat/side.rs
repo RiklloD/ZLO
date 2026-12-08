@@ -555,6 +555,7 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The Agents tab keeps itself fresh while shown, however it came up
     // (a tab click, a thread switch, the pane reopened).
     agents::sync_trail(s);
+    agents::observe(s);
     agents::ensure_poll(s);
     let open = [dock_open(s, Dock::Work), dock_open(s, Dock::Side)];
     let Some(x) = side_mut(s) else { return false };
@@ -1074,7 +1075,7 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, w
         Tab::Activity => activity::view(s, k),
         Tab::Outputs => outputs::view(s, k, width),
         Tab::Browser => browser::view(s, k),
-        Tab::Agents => agents::view(s, k),
+        Tab::Agents => agents::view(s, k, width),
         Tab::Routines => routines::view(s, k),
         Tab::Files => project::view(s, k),
         Tab::Changes => changes::view(s, k),

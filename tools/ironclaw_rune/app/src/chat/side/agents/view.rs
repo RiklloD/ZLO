@@ -1,5 +1,7 @@
 //! Drawing the Agents tab: how each agent stands (its group, mark and
-//! words), the bar and filter chips over the list, and the rows.
+//! words), the strip over the list (progress, filter chips, what the
+//! fan-out bought), and the tab itself. The lanes are in `lane`, the
+//! finished agents' results and the empty state in `results`.
 
 use chrono::Utc;
 use rune::{Color, El, col, el, icon, row};
@@ -8,9 +10,12 @@ use zlo_client::inbox::{InboxRow, InboxStatus};
 use zlo_client::orchestration::{TaskStatus, TaskView};
 
 use super::super::bridge;
-use super::super::ui::{self, sm, sm_med, tiny, xs};
-use super::{CHILD_PROMPT_TITLE, Member, back, back_target, cancel, family, open_id, open_tracked};
+use super::super::ui::{self, sm, xs};
+use super::scale::Scale;
+use super::{CHILD_PROMPT_TITLE, Member, back, back_target, family, open_id, open_tracked};
+use super::{lane, results};
 use crate::design::Palette;
+use crate::design::motion;
 use crate::icons;
 use crate::state::State;
 
@@ -36,7 +41,7 @@ impl Group {
         Group::Stopped,
     ];
 
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Group::Needs => "Needs you",
             Group::Working => "Working",
@@ -46,7 +51,7 @@ impl Group {
         }
     }
 
-    fn id(self) -> &'static str {
+    pub(super) fn id(self) -> &'static str {
         match self {
             Group::Needs => "needs",
             Group::Working => "working",
@@ -56,7 +61,7 @@ impl Group {
         }
     }
 
-    fn color(self, p: &Palette) -> Color {
+    pub(super) fn color(self, p: &Palette) -> Color {
         match self {
             Group::Needs => p.warning,
             Group::Working => p.accent,
@@ -110,7 +115,7 @@ pub(in crate::chat::side) fn elapsed(task: &TaskView) -> Option<String> {
     Some(span((end - start) / 1000))
 }
 
-fn span(secs: i64) -> String {
+pub(super) fn span(secs: i64) -> String {
     match secs.max(0) {
         s if s < 60 => format!("{s} s"),
         s if s < 3600 => format!("{} min", s / 60),
@@ -163,7 +168,7 @@ pub(in crate::chat::side) fn actions(k: &Kit) -> Vec<El> {
 
 /// The mark at a row's start: what the agent is doing, readable without
 /// its colour. A live agent's dot pulses.
-fn mark(p: &Palette, key: &str, group: Group, idle: bool) -> El {
+pub(super) fn mark(p: &Palette, key: &str, group: Group, idle: bool) -> El {
     let color = group.color(p);
     let inner = match group {
         Group::Needs | Group::Working => {
@@ -179,7 +184,7 @@ fn mark(p: &Palette, key: &str, group: Group, idle: bool) -> El {
 }
 
 /// The model an agent runs on: its provider's logo and the model's name.
-fn engine(s: &State, m: &Member<'_>) -> Option<(El, String)> {
+pub(super) fn engine(s: &State, m: &Member<'_>) -> Option<(El, String)> {
     let (runtime, provider, model) = match (m.task, m.row.and_then(|r| r.engines.first())) {
         (Some(t), _) => (
             t.runtime.as_str(),
@@ -204,188 +209,28 @@ fn engine(s: &State, m: &Member<'_>) -> Option<(El, String)> {
     ))
 }
 
-/// A note worth a "More" button: longer than two lines can hold.
-pub(super) fn long_note(note: &str) -> bool {
-    note.chars().count() > 96 || note.trim().contains('\n')
-}
-
-/// One agent's row. The whole row opens its conversation.
-fn agent(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, flat: bool) -> El {
-    let p = &s.palette;
-    let (word, group) = status(s, m.row, m.task);
-    let live = matches!(group, Group::Needs | Group::Working);
-    let here = m.thread.as_deref().is_some_and(|t| Some(t) == open);
-    let name = title(s, m);
-    let time = match m.task {
-        Some(task) => elapsed(task),
-        None if live => m
+/// When an agent ran: its start and end (now, while it runs) in Unix
+/// milliseconds. `None` for one that never started.
+pub(super) fn run_of(s: &State, m: &Member<'_>, now: i64) -> Option<(i64, i64)> {
+    let live = matches!(status(s, m.row, m.task).1, Group::Needs | Group::Working);
+    match m.task {
+        Some(task) => {
+            let start = task.started_at.unwrap_or(task.created_at);
+            // A run that ended without a finish time (it failed before
+            // its first turn) has no length to draw.
+            let end = if live {
+                now
+            } else {
+                task.finished_at.unwrap_or(start)
+            };
+            (start > 0).then_some((start, end.max(start)))
+        }
+        None => m
             .row
             .and_then(|r| r.working_since)
-            .map(|ms| span((Utc::now().timestamp_millis() - ms) / 1000)),
-        None => None,
-    };
-
-    let mut head = row().w_full().gap(6.).items_center().child(
-        ui::line(
-            name.clone(),
-            if m.depth == 0 { sm_med() } else { sm() },
-            p.text,
-        )
-        .shrink()
-        .min_w(0.)
-        .help_when_truncated(name.clone()),
-    );
-    if m.depth == 0 {
-        head = head.child(ui::line("Main", tiny(), p.text_faint));
+            .filter(|_| live)
+            .map(|start| (start, now.max(start))),
     }
-    head = head.child(ui::grow());
-    if here {
-        head = head.child(row().child(ui::line("Viewing", tiny(), p.text_faint)));
-    } else if let Some(time) = time {
-        // In a row of its own, so a long title shortens and the time stays whole.
-        head = head.child(row().child(ui::line(time, xs(), p.text_faint)));
-    }
-    if let Some(task) = m.task
-        && task.status.is_live()
-        && !task.cancel_requested
-    {
-        let (parent, id) = (task.parent_thread_id.clone(), task.task_id.clone());
-        head = head.child(
-            ui::ibtn(&icons::SQUARE, "Stop this subagent")
-                .on_press(move |s: &mut State| cancel(s, parent.clone(), id.clone()))
-                .build(k)
-                .key(format!("agent-cancel-{}", task.task_id)),
-        );
-    }
-
-    let mut meta = row().w_full().gap(5.).items_center().min_h(16.);
-    if let Some((logo, model)) = engine(s, m) {
-        meta = meta
-            .child(logo)
-            .child(ui::line(model, xs(), p.text_muted).shrink().min_w(0.))
-            .child(ui::line("·", xs(), p.text_faint));
-    }
-    meta = meta.child(
-        ui::line(
-            word,
-            xs(),
-            match group {
-                Group::Needs | Group::Failed => group.color(p),
-                _ => p.text_faint,
-            },
-        )
-        .shrink()
-        .min_w(0.),
-    );
-
-    let mut body = col().grow(1.).min_w(0.).gap(1.).child(head).child(meta);
-    // A live agent says what it is on; a finished one what came of it.
-    let progress = m.task.filter(|_| live).and_then(|t| t.progress.as_ref());
-    let note = m.task.and_then(|t| {
-        t.error
-            .clone()
-            .or_else(|| progress.and_then(|g| g.latest_output.clone().or(g.last_tool.clone())))
-            .or_else(|| t.summary.clone())
-            .filter(|n| !n.trim().is_empty())
-            .map(|n| (n, t.error.is_some()))
-    });
-    if let Some((note, failed)) = note {
-        let unfolded = s.workspace.agents.unfolded.contains(&m.key);
-        let ink = if failed { p.danger } else { p.text_muted };
-        let lines = match (progress.is_some(), unfolded) {
-            (true, _) => 1,
-            (false, true) => 24,
-            (false, false) => 2,
-        };
-        body = body.child(
-            ui::para(note.trim().to_string(), xs(), ink)
-                .max_lines(lines)
-                .pt(3.),
-        );
-        if progress.is_none() && long_note(&note) {
-            let key = m.key.clone();
-            body = body.child(
-                row().pt(2.).child(
-                    row()
-                        .key(format!("agent-more-{}", m.key))
-                        .role("button")
-                        .label(if unfolded { "Show less" } else { "Show more" })
-                        .gap(3.)
-                        .items_center()
-                        .cursor(rune::Cursor::Pointer)
-                        .hover_group()
-                        .child(
-                            ui::line(if unfolded { "Less" } else { "More" }, xs(), p.text_faint)
-                                .group_color(p.text),
-                        )
-                        .child(crate::design::kit::chevron(
-                            "chevron",
-                            unfolded,
-                            crate::design::kit::Turn::Flip,
-                            10.,
-                            p.text_faint,
-                        ))
-                        .on_press(move |s: &mut State| {
-                            let set = &mut s.workspace.agents.unfolded;
-                            if !set.remove(&key) {
-                                set.insert(key.clone());
-                            }
-                        }),
-                ),
-            );
-        }
-    }
-
-    // A subagent's own subagents hang under it on a rail.
-    let rails = if flat {
-        0
-    } else {
-        m.depth.saturating_sub(1).min(4)
-    };
-    let mut line = row()
-        .key(format!("agent-{}", m.key))
-        // Live-sorted: a resort glides, an arrival wipes in, in commits
-        // that animate.
-        .motion(crate::design::motion::ROW_RESORT)
-        .transition(rune::Transition::reveal(rune::Edge::Top))
-        .w_full()
-        .pl(8.)
-        .pr(8.)
-        .py(7.)
-        .gap(8.)
-        .radius(8.)
-        .fill(if here { p.active } else { Color::TRANSPARENT });
-    for _ in 0..rails {
-        line = line.child(
-            el().w(8.)
-                .self_stretch()
-                // Through the row's own padding, so rails of rows in a run meet.
-                .child(
-                    el().pin(Some(7.), Some(-7.), None, Some(-7.))
-                        .w(1.)
-                        .fill(p.border),
-                ),
-        );
-    }
-    line = line
-        .child(mark(p, &m.key, group, m.task.is_none() && word == "Idle"))
-        .child(body);
-    let opens = m.thread.clone().filter(|_| !here);
-    let line = match opens {
-        Some(thread) => line
-            .role("button")
-            .label(format!("Open {name}"))
-            .focusable(true)
-            .focus_ring(2., -2., crate::design::kit(p).c.border_focus)
-            .hover(p.hover)
-            .press(p.hover)
-            .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
-            .press_scale(crate::design::motion::PRESS_CARD)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut State| open_tracked(s, thread.clone())),
-        None => line,
-    };
-    el().w_full().px(6.).child(line)
 }
 
 /// One filter chip: a group's name and how many agents are in it.
@@ -408,9 +253,9 @@ fn chip(s: &State, root: &str, group: Option<Group>, count: usize, on: bool) -> 
         .border(1., if on { p.border_strong } else { p.border })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
-        .press_scale(crate::design::motion::PRESS)
-        .motion(crate::design::motion::SLIDE)
+        .hover_motion(motion::HOVER, motion::HOVER)
+        .press_scale(motion::PRESS)
+        .motion(motion::SLIDE)
         .cursor(rune::Cursor::Pointer);
     if let Some(group) = group {
         chip = chip.child(ui::dot(group.color(p), 6.));
@@ -438,22 +283,50 @@ pub(super) fn tally(s: &State, fam: &[Member<'_>]) -> [usize; 5] {
     out
 }
 
+fn count_of(counts: &[usize; 5], group: Group) -> usize {
+    Group::ALL
+        .iter()
+        .position(|g| *g == group)
+        .map_or(0, |ix| counts[ix])
+}
+
 /// The filter in force: the picked group, in the family it was picked in,
 /// while any agent is in it.
 pub(super) fn filter_of(s: &State, root: &str, counts: &[usize; 5]) -> Option<Group> {
     let (picked_in, group) = s.workspace.agents.filter.as_ref()?;
-    (picked_in == root
-        && Group::ALL
-            .iter()
-            .position(|g| g == group)
-            .is_some_and(|ix| counts[ix] > 0))
-    .then_some(*group)
+    (picked_in == root && count_of(counts, *group) > 0).then_some(*group)
 }
 
-/// The strip over the subagents: how the work stands as one bar, and a
-/// chip per group to narrow the list to it.
-fn overview(s: &State, root: &str, counts: &[usize; 5], filter: Option<Group>) -> El {
+/// "38 min of agent work in 9 min": what the fan-out bought. Only said
+/// when agents overlapped enough for the two to differ.
+pub(super) fn tempo(runs: &[(i64, i64)]) -> Option<String> {
+    if runs.len() < 2 {
+        return None;
+    }
+    let work: i64 = runs.iter().map(|(start, end)| end - start).sum();
+    let mut sorted = runs.to_vec();
+    sorted.sort();
+    let mut wall = 0;
+    let mut edge = i64::MIN;
+    for (start, end) in sorted {
+        wall += (end - start.max(edge)).max(0);
+        edge = edge.max(end);
+    }
+    (wall >= 60_000 && work * 10 >= wall * 13).then(|| {
+        format!(
+            "{} of agent work in {}",
+            span(work / 1000),
+            span(wall / 1000)
+        )
+    })
+}
+
+/// The strip over the lanes: how the work stands as one bar, a chip per
+/// group to narrow the list to it, then what the fan-out bought, Stop all
+/// and the switch to the finished agents' results.
+fn overview(s: &State, k: &Kit, plan: &Plan<'_>) -> El {
     let p = &s.palette;
+    let counts = &plan.counts;
     let total: usize = counts.iter().sum();
     let mut bar = row()
         .key("agents-progress")
@@ -469,10 +342,7 @@ fn overview(s: &State, root: &str, counts: &[usize; 5], filter: Option<Group>) -
         Group::Failed,
         Group::Stopped,
     ] {
-        let n = Group::ALL
-            .iter()
-            .position(|g| *g == group)
-            .map_or(0, |ix| counts[ix]);
+        let n = count_of(counts, group);
         if n > 0 {
             bar = bar.child(
                 el().key(format!("agents-progress-{}", group.id()))
@@ -484,32 +354,97 @@ fn overview(s: &State, root: &str, counts: &[usize; 5], filter: Option<Group>) -
                         Group::Stopped => p.border_strong,
                         other => other.color(p),
                     })
-                    .motion(crate::design::motion::SLIDE),
+                    .motion(motion::SLIDE),
             );
         }
     }
-    let mut chips =
-        row()
-            .w_full()
-            .gap(6.)
-            .flex_wrap()
-            .child(chip(s, root, None, total, filter.is_none()));
+    let mut chips = row().w_full().gap(6.).flex_wrap().child(chip(
+        s,
+        plan.root,
+        None,
+        total,
+        plan.filter.is_none(),
+    ));
     for (group, n) in Group::ALL.iter().zip(counts) {
         if *n > 0 {
-            chips = chips.child(chip(s, root, Some(*group), *n, filter == Some(*group)));
+            chips = chips.child(chip(
+                s,
+                plan.root,
+                Some(*group),
+                *n,
+                plan.filter == Some(*group),
+            ));
         }
     }
-    col()
+    let mut out = col()
         .w_full()
         .px(14.)
         .pt(12.)
-        .pb(6.)
+        .pb(4.)
         .gap(10.)
         .child(bar)
-        .child(chips)
+        .child(chips);
+
+    // What it bought, and the controls over the whole family.
+    let finished = count_of(counts, Group::Done) + count_of(counts, Group::Failed);
+    let stoppable = super::stoppable(s).len();
+    // The line wraps under a narrow pane: the words first, the controls
+    // on a row of their own at the right.
+    let mut tools = row().w_full().gap(8.).items_center().min_h(24.).flex_wrap();
+    tools = tools.child(match &plan.tempo {
+        Some(tempo) => row()
+            .grow(1.)
+            .child(ui::line(tempo.clone(), xs(), p.text_faint)),
+        None => ui::grow(),
+    });
+    if stoppable >= 2 && !plan.results {
+        let armed = s
+            .workspace
+            .agents
+            .stop_armed
+            .is_some_and(|at| at.elapsed() < super::STOP_ARMED_FOR);
+        tools = tools.child(
+            if armed {
+                ui::outline(format!("Stop {stoppable} agents?"))
+            } else {
+                ui::btn("Stop all")
+            }
+            .on_press_tx(super::stop_all)
+            .build(k)
+            .key("agents-stop-all"),
+        );
+    }
+    if finished > 0 && total >= 2 {
+        tools = tools.child(crate::design::kit::segmented(
+            s,
+            "agents-mode",
+            &["Live", "Results"],
+            usize::from(plan.results),
+            false,
+            |s: &mut State, ix| s.workspace.agents.results = ix == 1,
+        ));
+    }
+    if plan.tempo.is_some() || stoppable >= 2 || (finished > 0 && total >= 2) {
+        out = out.child(tools);
+    }
+    out
 }
 
-pub(in crate::chat::side) fn view(s: &State, k: &Kit) -> El {
+/// What one draw of the tab works out once and hands to its parts.
+pub(super) struct Plan<'a> {
+    pub root: &'a str,
+    pub counts: [usize; 5],
+    pub filter: Option<Group>,
+    /// Finished agents' results show instead of the live lanes.
+    pub results: bool,
+    pub tempo: Option<String>,
+    pub scale: Scale,
+    /// A lane's track width.
+    pub track_w: f32,
+    pub now: i64,
+}
+
+pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
     let p = &s.palette;
     let open = open_id(s);
     let mut list = col().w_full().pt(4.);
@@ -535,31 +470,41 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit) -> El {
 
     let fam = family(s);
     if fam.is_empty() {
-        list = list.child(ui::blank(
-            s,
-            &icons::BOT,
-            "No subagents",
-            "When this conversation hands work to other agents they show up here, each with what it is doing. Type @ in a message to bring in another profile.",
-            Some(
-                ui::outline("Fork this conversation")
-                    .icon(&icons::GIT_FORK)
-                    .on_press(bridge::fork)
-                    .build(k)
-                    .key("agents-fork-empty"),
-            ),
-        ));
+        list = list.child(results::empty(s, k));
     } else {
+        let now = Utc::now().timestamp_millis();
         let counts = tally(s, &fam);
         let root = fam[0].key.clone();
-        let filter = filter_of(s, &root, &counts);
-        let mut members = fam.iter();
-        if let Some(root) = members.next() {
-            list = list.child(agent(s, k, root, open, false));
-        }
-        list = list.child(overview(s, &root, &counts, filter));
-        for m in members {
-            if filter.is_none_or(|g| status(s, m.row, m.task).1 == g) {
-                list = list.child(agent(s, k, m, open, filter.is_some()));
+        let runs: Vec<(i64, i64)> = fam
+            .iter()
+            .filter(|m| m.depth > 0)
+            .filter_map(|m| run_of(s, m, now))
+            .collect();
+        // The lane's own padding on both sides of its track.
+        let track_w = (width - 2. * (lane::OUTER + lane::INNER)).max(60.);
+        let finished = count_of(&counts, Group::Done) + count_of(&counts, Group::Failed);
+        let plan = Plan {
+            root: &root,
+            filter: filter_of(s, &root, &counts),
+            results: s.workspace.agents.results && finished > 0,
+            tempo: tempo(&runs),
+            scale: Scale::new(&runs, track_w),
+            track_w,
+            counts,
+            now,
+        };
+        list = list
+            .child(lane::lane(s, k, &fam[0], open, &plan))
+            .child(lane::waiting(s, &fam, open))
+            .child(overview(s, k, &plan));
+        if plan.results {
+            list = list.child(results::results(s, k, &fam));
+        } else {
+            list = list.child(lane::axis(s, &plan));
+            for m in fam.iter().skip(1) {
+                if plan.filter.is_none_or(|g| status(s, m.row, m.task).1 == g) {
+                    list = list.child(lane::lane(s, k, m, open, &plan));
+                }
             }
         }
     }

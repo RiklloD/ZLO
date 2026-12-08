@@ -118,15 +118,38 @@ fn an_agents_chip_narrows_the_list_to_its_group() {
 }
 
 #[test]
-fn a_long_summary_unfolds_in_place() {
+fn pressing_a_lane_opens_its_drawer_in_place() {
     let mut rt = runtime(fixtures::agents, (1280., 820.));
     let before = rt.presented("agent-c2").expect("listed").0[3];
-    click(&mut rt, "agent-more-c2");
+    click(&mut rt, "agent-c2-head");
     let after = rt.presented("agent-c2").expect("still listed").0[3];
-    assert!(after > before, "the row grew to hold the whole summary");
-    // Unfolding is not opening: the conversation stays where it was.
+    assert!(after > before, "the lane grew to hold its drawer");
+    assert!(
+        rt.presented("agent-reply-c2").is_some(),
+        "with a line to write to the agent"
+    );
+    // Looking is not leaving: the conversation stays where it was.
     assert_eq!(
         rt.state.chat.as_ref().map(|c| c.thread_id.as_str()),
         Some("t1")
     );
+    // One drawer at a time.
+    click(&mut rt, "agent-c4-head");
+    assert!(rt.presented("agent-reply-c2").is_none());
+    assert!(rt.presented("agent-reply-c4").is_some());
+    click(&mut rt, "agent-c4-head");
+    assert!(
+        rt.presented("agent-reply-c4").is_none(),
+        "a second press shuts it"
+    );
+}
+
+#[test]
+fn every_lane_shares_one_time_axis() {
+    let rt = runtime(fixtures::agents, (1280., 820.));
+    let bar = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} drawn")).0;
+    // c2 finished five minutes ago; c1 still runs: its bar ends further right.
+    let (done, live) = (bar("c2-track"), bar("c1-track"));
+    assert_eq!(done[0], live[0], "tracks start at the same edge");
+    assert_eq!(done[2], live[2], "and are as wide as each other");
 }

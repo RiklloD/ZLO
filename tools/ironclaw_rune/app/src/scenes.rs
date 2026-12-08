@@ -362,6 +362,14 @@ pub const SCENES: &[Scene] = &[
         light_theme(s);
     }),
     (
+        "side-agents-drawer",
+        crate::chat::side::fixtures::agents_drawer,
+    ),
+    (
+        "side-agents-results",
+        crate::chat::side::fixtures::agents_results,
+    ),
+    (
         "side-agents-empty",
         crate::chat::side::fixtures::agents_empty,
     ),

@@ -425,6 +425,49 @@ pub fn agents(s: &mut State) {
         .collect(),
     );
     crate::design::brands::preload(s, &["anthropic", "openai", "google"], 12.);
+    super::agents::fixture_beats(
+        s,
+        "a1",
+        &[
+            (
+                380,
+                "Read",
+                "Reading side.rs to see how the docks are laid out.",
+            ),
+            (310, "Grep", "Looking for every caller of the tab switcher."),
+            (240, "Edit", "Moved the tab actions into the title row."),
+            (150, "Bash", "cargo check: two errors in dock/header.rs."),
+            (
+                40,
+                "Edit",
+                "Reworking the dock header so the tabs keep their place while it slides.",
+            ),
+        ],
+    );
+    super::agents::fixture_beats(
+        s,
+        "a4",
+        &[
+            (170, "Read", "Reading composer.rs."),
+            (
+                130,
+                "Read",
+                "Reading the attachment strip before touching the send button.",
+            ),
+        ],
+    );
+}
+
+/// A lane's drawer open: its result or steps, and the line to write to it.
+pub fn agents_drawer(s: &mut State) {
+    agents(s);
+    super::agents::fixture_open(s, Some("c1"), false);
+}
+
+/// The finished agents' results as one readout.
+pub fn agents_results(s: &mut State) {
+    agents(s);
+    super::agents::fixture_open(s, None, true);
 }
 
 /// A conversation that delegated nothing.
