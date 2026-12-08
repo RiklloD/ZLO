@@ -1558,18 +1558,22 @@ impl Transcript {
     /// this view, or the newest stored message of the person's belongs to
     /// the run (or has no run yet). False while a run started elsewhere
     /// waits for its prompt to load, so the turn before it is not taken
-    /// for the live one.
+    /// for the live one. Any stored message of the run counts, not just the
+    /// newest: a CLI steer is stored under the steer's own id, and taking
+    /// it for another run's prompt dropped the working line below the live
+    /// work.
     pub fn shows_running_prompt(&self) -> bool {
         let Some(run) = self.active_run() else {
             return true;
         };
+        let mut users = self
+            .durable
+            .iter()
+            .rev()
+            .filter(|m| m.kind == MessageKind::User && m.is_visible());
         self.pending_user.iter().any(|p| p.steer.is_none())
-            || self
-                .durable
-                .iter()
-                .rev()
-                .find(|m| m.kind == MessageKind::User && m.is_visible())
-                .is_none_or(|m| m.turn_run_id.as_deref().is_none_or(|r| r == run))
+            || users.clone().next().is_none_or(|m| m.turn_run_id.is_none())
+            || users.any(|m| m.turn_run_id.as_deref() == Some(run))
     }
 
     /// The text of stored message `message_id`, for finding the row it
@@ -2504,6 +2508,27 @@ mod tests {
               "turn_run_id": RUN, "content": "now" },
         ])));
         assert!(t.shows_running_prompt());
+        // A CLI steer is stored under the steer's own id, not the run's:
+        // the run's prompt is still the one shown, so the working line
+        // stays under it instead of dropping below the live work.
+        for steer in [
+            serde_json::Value::Null,
+            serde_json::json!({"id": "s1", "state": "read", "waiting_to_be_read": false}),
+        ] {
+            t.set_timeline(page(serde_json::json!([
+                { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+                  "turn_run_id": "6f1c1c0e-0000-4000-8000-0000000000ff", "content": "earlier" },
+                { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+                  "turn_run_id": RUN, "content": "now" },
+                { "message_id": "m3", "sequence": 3, "kind": "user", "status": "accepted",
+                  "turn_run_id": "6ae81bd1-125e-4fe9-ab70-4957567b1484",
+                  "content": "a steer", "steer": steer },
+            ])));
+            assert!(
+                t.shows_running_prompt(),
+                "a steer is not another run's prompt"
+            );
+        }
     }
 
     /// A settled turn is timed from its prompt to its run's last row; the
