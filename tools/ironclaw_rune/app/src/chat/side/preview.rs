@@ -246,16 +246,23 @@ pub(super) fn land(opened: &mut Opened, preview: Preview, tx: &mut rune::Tx) {
 /// The body below the toolbar: a native view fills it edge to edge,
 /// everything else scrolls with padding.
 pub(super) fn body(s: &State, k: &Kit, opened: &Opened, key: &str) -> El {
+    measured(s, k, opened, key, None)
+}
+
+/// [`body`] with text set no wider than `measure`: a wide pane reads as a
+/// page, not as lines running its whole width. Pictures and native views
+/// keep the room.
+pub(super) fn measured(s: &State, k: &Kit, opened: &Opened, key: &str, measure: Option<f32>) -> El {
     let file = opened.path.display().to_string();
     if matches!(opened.preview, Preview::Native) {
         return ui::fill_col().child(render(s, k, opened, &file));
     }
-    ui::scroll(
-        key.to_string(),
-        el().w_full()
-            .padding(12.)
-            .child(render(s, k, opened, &file)),
-    )
+    let content = render(s, k, opened, &file);
+    let content = match measure.filter(|_| matches!(opened.preview, Preview::Text { .. })) {
+        Some(measure) => el().w_full().max_w(measure).child(content),
+        None => content,
+    };
+    ui::scroll(key.to_string(), el().w_full().padding(12.).child(content))
 }
 
 /// Back, the file name, then Open and Reveal for the local copy.

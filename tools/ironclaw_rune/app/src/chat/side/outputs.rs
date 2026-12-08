@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use chrono::{DateTime, Local, TimeZone, Utc};
+use chrono::Utc;
 use rune::{TextEdit, Tx};
 use zlo_client::ClientError;
 use zlo_client::workspace_views::{ProjectFsEntry, ProjectFsEntryKind};
@@ -27,6 +27,7 @@ use crate::jobs::{self, Generation};
 use crate::state::State;
 
 mod cards;
+mod delta;
 mod peek;
 mod shelf;
 mod view;
@@ -94,15 +95,6 @@ const PEEKS: usize = 24;
 /// While a turn runs and the tab shows, the workspace is read this often.
 const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-enum Sort {
-    /// Newest first, under day headings.
-    #[default]
-    Recent,
-    /// Folders first, by name.
-    Name,
-}
-
 pub(super) struct OutputsState {
     /// Listings by folder path ([`TOP`] is the root), as the gateway sent
     /// them. Replaced whole by a refresh.
@@ -113,7 +105,6 @@ pub(super) struct OutputsState {
     refreshing: bool,
     /// Folders open in place.
     expanded: HashSet<String>,
-    sort: Sort,
     filter: TextEdit,
     /// The whole workspace by path, for the filter. Read when the filter is
     /// first typed in, dropped by a refresh.
@@ -150,6 +141,11 @@ pub(super) struct OutputsState {
     lead: Option<Opened>,
     lead_at: Option<(String, Option<i64>)>,
     lead_gen: Generation,
+    /// The text a staged file held before the agent rewrote it, by path:
+    /// what its diff is against. Only for files the stage showed twice.
+    befores: HashMap<String, String>,
+    /// The stage shows the staged file's changes, not the file.
+    diffing: bool,
     /// The watch timer is set ([`watch`]).
     watching: bool,
     /// Scenes: the prompts the shelf is arranged by, in place of the
@@ -169,7 +165,6 @@ impl Default for OutputsState {
             error: None,
             refreshing: false,
             expanded: HashSet::new(),
-            sort: Sort::default(),
             filter: TextEdit::new(""),
             index: None,
             index_partial: false,
@@ -187,6 +182,8 @@ impl Default for OutputsState {
             lead: None,
             lead_at: None,
             lead_gen: Generation::default(),
+            befores: HashMap::new(),
+            diffing: false,
             watching: false,
             scene_prompts: None,
             turn_started: None,
@@ -219,14 +216,6 @@ impl OutputsState {
             (Some(since), Some(at)) => at >= since - FRESH_SLACK_MS,
             _ => false,
         }
-    }
-
-    /// Whether any listed entry carries a time: without one (an older
-    /// backend) the list sorts by name and offers no other order.
-    fn dated(&self) -> bool {
-        self.children
-            .get(TOP)
-            .is_some_and(|top| top.iter().any(|n| n.modified.is_some()))
     }
 
     /// Every file listed, folders left out.
@@ -326,25 +315,20 @@ fn toggle_pin(s: &mut State, path: String) {
     });
 }
 
-// ── the rows the list shows ──
+// ── the rows the Files tree and the filter show ──
 
+/// One row: a file or folder, how deep it sits, and (for a filter's
+/// match) the folder it is in.
 #[derive(Clone, Debug, PartialEq)]
-enum Row {
-    Heading(&'static str),
-    Entry {
-        node: Node,
-        depth: usize,
-        /// A match's folder, shown beside its name.
-        within: Option<String>,
-    },
+struct Row {
+    node: Node,
+    depth: usize,
+    within: Option<String>,
 }
 
 impl Row {
     fn key(&self) -> String {
-        match self {
-            Row::Heading(label) => format!("outputs-heading-{label}"),
-            Row::Entry { node, .. } => format!("output-{}", node.path),
-        }
+        format!("output-{}", self.node.path)
     }
 }
 
@@ -355,36 +339,11 @@ fn by_name(a: &Node, b: &Node) -> std::cmp::Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
-fn sorted(nodes: &[Node], sort: Sort) -> Vec<&Node> {
+/// Folders first, then by name.
+fn sorted(nodes: &[Node]) -> Vec<&Node> {
     let mut out: Vec<&Node> = nodes.iter().collect();
-    match sort {
-        Sort::Recent => out.sort_by(|a, b| {
-            // Undated entries go last.
-            b.modified
-                .is_some()
-                .cmp(&a.modified.is_some())
-                .then_with(|| b.modified.cmp(&a.modified))
-                .then_with(|| by_name(a, b))
-        }),
-        Sort::Name => out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| by_name(a, b))),
-    }
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| by_name(a, b)));
     out
-}
-
-/// The day heading a change at `at` falls under.
-fn bucket(at: Option<i64>, now: DateTime<Local>) -> &'static str {
-    let Some(day) = at
-        .and_then(|ms| Local.timestamp_millis_opt(ms).single())
-        .map(|t| t.date_naive())
-    else {
-        return "Earlier";
-    };
-    match (now.date_naive() - day).num_days() {
-        d if d <= 0 => "Today",
-        1 => "Yesterday",
-        d if d < 7 => "This week",
-        _ => "Earlier",
-    }
 }
 
 /// The parent folder of a scoped path, relative to the workspace root
@@ -394,9 +353,8 @@ fn within(path: &str) -> Option<String> {
     rel.rsplit_once('/').map(|(dir, _)| dir.to_string())
 }
 
-/// What the list shows now: the matches of a filter, else the tree in the
-/// picked order.
-fn rows(o: &OutputsState, now: DateTime<Local>) -> Vec<Row> {
+/// The rows now: a filter's matches, else the folders as a tree.
+fn rows(o: &OutputsState) -> Vec<Row> {
     let query = o.needle();
     if !query.is_empty() {
         return matches(o, &query);
@@ -404,24 +362,15 @@ fn rows(o: &OutputsState, now: DateTime<Local>) -> Vec<Row> {
     let Some(top) = o.children.get(TOP) else {
         return Vec::new();
     };
-    let sort = if o.dated() { o.sort } else { Sort::Name };
     let mut out = Vec::new();
-    let mut heading = None;
-    for node in sorted(top, sort) {
-        if sort == Sort::Recent {
-            let label = bucket(node.modified, now);
-            if heading != Some(label) {
-                heading = Some(label);
-                out.push(Row::Heading(label));
-            }
-        }
-        push_tree(o, node, 0, sort, &mut out);
+    for node in sorted(top) {
+        push_tree(o, node, 0, &mut out);
     }
     out
 }
 
-fn push_tree(o: &OutputsState, node: &Node, depth: usize, sort: Sort, out: &mut Vec<Row>) {
-    out.push(Row::Entry {
+fn push_tree(o: &OutputsState, node: &Node, depth: usize, out: &mut Vec<Row>) {
+    out.push(Row {
         node: node.clone(),
         depth,
         within: None,
@@ -430,8 +379,8 @@ fn push_tree(o: &OutputsState, node: &Node, depth: usize, sort: Sort, out: &mut 
         return;
     }
     if let Some(children) = o.children.get(&node.path) {
-        for child in sorted(children, sort) {
-            push_tree(o, child, depth + 1, sort, out);
+        for child in sorted(children) {
+            push_tree(o, child, depth + 1, out);
         }
     }
 }
@@ -468,7 +417,7 @@ fn matches(o: &OutputsState, query: &str) -> Vec<Row> {
     hits.dedup_by(|(_, a), (_, b)| a.path == b.path);
     hits.into_iter()
         .take(MATCH_LIMIT)
-        .map(|(_, n)| Row::Entry {
+        .map(|(_, n)| Row {
             node: n.clone(),
             depth: 0,
             within: within(&n.path),
@@ -476,12 +425,9 @@ fn matches(o: &OutputsState, query: &str) -> Vec<Row> {
         .collect()
 }
 
-/// The entries among `rows`, in order: what the cursor counts over.
+/// The rows' files and folders, in order: what the cursor counts over.
 fn entries(rows: &[Row]) -> impl Iterator<Item = &Node> {
-    rows.iter().filter_map(|r| match r {
-        Row::Entry { node, .. } => Some(node),
-        Row::Heading(_) => None,
-    })
+    rows.iter().map(|r| &r.node)
 }
 
 // ── reading ──
@@ -676,13 +622,46 @@ fn settle(s: &mut State, thread: &str) {
     }
 }
 
+/// Where a workspace file's copy lands on this computer once fetched (a
+/// card's peek, the stage): what Open, Reveal and a drag out hand over.
+fn local_copy(s: &State, path: &str) -> Option<PathBuf> {
+    let thread = thread_id(s)?;
+    let file = crate::chat::downloads::file_name(path);
+    Some(crate::chat::downloads::dir_for("output", &[&thread, path]).join(file))
+}
+
+/// Take the conversation to one of its messages.
+fn show_message(s: &mut State, message_id: String) {
+    if let Some(thread) = thread_id(s) {
+        crate::workspace::open_thread_at(s, thread, message_id);
+    }
+}
+
+/// The turn that last changed `path`: its prompt's message id and words.
+fn turn_of(s: &State, o: &OutputsState, path: &str) -> Option<(String, String)> {
+    let changed = o.node(path)?.modified?;
+    let (prompts, _) = story(s);
+    let prompt = prompts.iter().rev().find(|p| p.sent_ms <= changed)?;
+    let line = prompt.text.trim().lines().next().unwrap_or_default().trim();
+    (!line.is_empty()).then(|| (prompt.message_id.clone(), line.to_string()))
+}
+
 /// Fetch one card's file and keep its peek.
 fn read_peek(s: &mut State, thread: String, node: Node) {
     let (asked, path) = (thread.clone(), node.path.clone());
     jobs::run(
         s,
         "outputs",
-        move |c| async move { c.thread_file_bytes(&asked, &path).await },
+        move |c| async move {
+            let bytes = c.thread_file_bytes(&asked, &path).await?;
+            // Kept on disk too, so the card drags out as a file.
+            let file = crate::chat::downloads::file_name(&path);
+            let dir = crate::chat::downloads::dir_for("output", &[&asked, &path]);
+            if let Err(e) = crate::chat::downloads::save_async(dir, file, bytes.clone()).await {
+                tracing::debug!(error = %e, "output copy not saved");
+            }
+            Ok::<_, ClientError>(bytes)
+        },
         move |s, result, _| {
             let peek = match result {
                 Ok(bytes) => peek::read(s, &node, bytes),
@@ -744,7 +723,14 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
                     else {
                         return;
                     };
-                    x.outputs.lead = Some(Opened {
+                    let o = &mut x.outputs;
+                    // The same lead, rewritten: keep what it held.
+                    if let (Some(was), Some((path, _))) = (o.lead.as_ref(), o.lead_at.clone())
+                        && was.path == local
+                    {
+                        keep_before(&mut o.befores, &path, &was.preview, &read);
+                    }
+                    o.lead = Some(Opened {
                         title: name,
                         path: local,
                         preview: read,
@@ -894,6 +880,9 @@ pub(super) fn open(s: &mut State, path: String) {
     if o.opened_path.as_deref() != Some(path.as_str()) || o.opened.is_none() {
         o.opened = Some(Opened::loading(name, local));
     }
+    if o.opened_path.as_deref() != Some(path.as_str()) {
+        o.diffing = false;
+    }
     o.opened_stamp = o.node(&path).and_then(|n| n.modified);
     o.opened_path = Some(path.clone());
     o.lead = None;
@@ -954,10 +943,34 @@ fn read_into(s: &State, thread: String, generation: Generation, local: PathBuf, 
 }
 
 fn land(s: &mut State, thread: &str, generation: Generation, read: preview::Preview, tx: &mut Tx) {
-    if let Some(x) = side_of(s, thread).filter(|x| x.outputs.open_gen == generation)
-        && let Some(opened) = x.outputs.opened.as_mut()
+    if let Some(x) = side_of(s, thread).filter(|x| x.outputs.open_gen == generation) {
+        let o = &mut x.outputs;
+        if let (Some(opened), Some(path)) = (o.opened.as_ref(), o.opened_path.clone()) {
+            keep_before(&mut o.befores, &path, &opened.preview, &read);
+        }
+        if let Some(opened) = o.opened.as_mut() {
+            preview::land(opened, read, tx);
+        }
+    }
+}
+
+/// A staged text file is about to show new text: keep what it held, to
+/// diff against. Bounded: a long session starts the memory over.
+fn keep_before(
+    befores: &mut HashMap<String, String>,
+    path: &str,
+    was: &preview::Preview,
+    now: &preview::Preview,
+) {
+    const KEPT: usize = 12;
+    if let (preview::Preview::Text { text: old, .. }, preview::Preview::Text { text: new, .. }) =
+        (was, now)
+        && old != new
     {
-        preview::land(opened, read, tx);
+        if befores.len() >= KEPT && !befores.contains_key(path) {
+            befores.clear();
+        }
+        befores.insert(path.to_string(), old.clone());
     }
 }
 
@@ -967,6 +980,7 @@ fn close_preview(s: &mut State) {
         x.outputs.opened = None;
         x.outputs.opened_path = None;
         x.outputs.opened_stamp = None;
+        x.outputs.diffing = false;
         // A read still in flight must not reopen it.
         x.outputs.open_gen.bump();
     }
@@ -987,7 +1001,7 @@ fn neighbours(s: &State, o: &OutputsState) -> (Option<String>, Option<String>) {
             .map(|n| n.path.clone())
             .collect()
     } else {
-        let rows = rows(o, Local::now());
+        let rows = rows(o);
         entries(&rows)
             .filter(|n| !n.dir)
             .map(|n| n.path.clone())
@@ -1018,7 +1032,7 @@ fn open_cursor(s: &mut State) {
     if x.outputs.needle().is_empty() {
         return;
     }
-    let rows = rows(&x.outputs, Local::now());
+    let rows = rows(&x.outputs);
     let Some(node) = entries(&rows).nth(x.outputs.cursor).cloned() else {
         return;
     };
@@ -1134,7 +1148,13 @@ pub(super) fn fixture_lead(x: &mut SideState, path: &str, text: &str) {
 /// Scenes: the folders as a tree, not the shelf.
 pub(super) fn fixture_files_mode(x: &mut SideState) {
     x.outputs.mode = Mode::Files;
-    x.outputs.sort = Sort::Name;
+}
+
+/// Scenes: the text a file held before the agent rewrote it, and whether
+/// the stage shows the changes.
+pub(super) fn fixture_before(x: &mut SideState, path: &str, old: &str, diffing: bool) {
+    x.outputs.befores.insert(path.into(), old.into());
+    x.outputs.diffing = diffing;
 }
 
 /// Scenes: the filter as typed.

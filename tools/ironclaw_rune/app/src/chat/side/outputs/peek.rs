@@ -33,12 +33,21 @@ pub(super) enum Peek {
     Image(Image),
     Text {
         title: Option<String>,
-        lines: Vec<String>,
+        lines: Vec<(Line, String)>,
         mono: bool,
     },
     Table(Vec<Vec<String>>),
     /// Nothing to show small: the card draws its kind.
     Plain,
+}
+
+/// What a peeked line is in its document, so a card can set a subheading
+/// or a list item apart from running text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Line {
+    Body,
+    Head,
+    Bullet,
 }
 
 /// Every peek read, by file path, with the modified time it was read at.
@@ -95,7 +104,7 @@ pub(super) fn wanted(node: &Node) -> bool {
 }
 
 /// Text-kind extensions whose bytes are not text.
-fn opaque(name: &str) -> bool {
+pub(super) fn opaque(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
         ".pdf", ".doc", ".docx", ".rtf", ".pages", ".odt", ".ppt", ".pptx", ".key", ".odp", ".xls",
@@ -186,20 +195,27 @@ pub(super) fn text(name: &str, head: &str) -> Peek {
                 {
                     continue;
                 }
-                let heading = line.starts_with('#');
+                let kind = if line.starts_with('#') {
+                    Line::Head
+                } else if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+                {
+                    Line::Bullet
+                } else {
+                    Line::Body
+                };
                 let plain = line
                     .trim_start_matches('#')
-                    .trim_start_matches(['-', '*', '>'])
+                    .trim_start_matches(['-', '*', '+', '>'])
                     .trim()
                     .replace("**", "")
                     .replace('`', "");
                 if plain.is_empty() {
                     continue;
                 }
-                if title.is_none() && (heading || lines.is_empty()) {
+                if title.is_none() && (kind == Line::Head || lines.is_empty()) {
                     title = Some(short(&plain));
                 } else if lines.len() < LINES {
-                    lines.push(short(&plain));
+                    lines.push((kind, short(&plain)));
                 }
             }
             if title.is_none() && lines.is_empty() {
@@ -232,11 +248,11 @@ pub(super) fn text(name: &str, head: &str) -> Peek {
             }
         }
         _ => {
-            let lines: Vec<String> = head
+            let lines: Vec<(Line, String)> = head
                 .lines()
                 .filter(|l| !l.trim().is_empty())
                 .take(LINES)
-                .map(|l| short(l.trim_end()))
+                .map(|l| (Line::Body, short(l.trim_end())))
                 .collect();
             if lines.is_empty() {
                 Peek::Plain
@@ -266,7 +282,11 @@ mod tests {
         assert_eq!(title.as_deref(), Some("Launch report"));
         assert_eq!(
             lines,
-            ["Sign-ups rose 18%.", "What changed", "The annual plan"]
+            [
+                (Line::Body, "Sign-ups rose 18%.".to_string()),
+                (Line::Head, "What changed".to_string()),
+                (Line::Bullet, "The annual plan".to_string()),
+            ]
         );
         assert!(!mono);
     }

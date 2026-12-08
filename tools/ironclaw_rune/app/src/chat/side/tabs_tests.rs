@@ -102,7 +102,7 @@ fn a_narrow_outputs_pane_keeps_every_card_inside_it() {
     let rt = runtime(fixtures::outputs_narrow, (1100., 1400.));
     let (pane, _) = rt.presented("side-work-pane").expect("pane drawn");
     let right = pane[0] + pane[2];
-    for key in [REPORT, TABLE, "outputs-lens", "outputs-turn-m3"] {
+    for key in [REPORT, TABLE, "outputs-lens-strip", "outputs-turn-m3"] {
         let (card, _) = rt.presented(key).expect("drawn");
         assert!(
             card[0] >= pane[0] && card[0] + card[2] <= right + 0.5,
@@ -211,4 +211,17 @@ fn a_wide_agents_pane_keeps_an_inspector_beside_the_lanes() {
         before,
         "and the lanes keep their height"
     );
+}
+
+#[test]
+fn a_rewritten_file_shows_what_changed_on_request() {
+    let mut rt = runtime(fixtures::outputs_diff, (1440., 900.));
+    // The fixture opens on the changes: an added line is marked.
+    assert!(rt.presented("outputs-changes").is_some());
+    let marked = |rt: &Runtime<State>| rt.presented("line-2").is_some();
+    assert!(marked(&rt), "the changed lines show");
+    click(&mut rt, "outputs-changes");
+    assert!(!marked(&rt), "a second press shows the file again");
+    // The prompt that made it is one press away.
+    assert!(rt.presented("outputs-staged-turn").is_some());
 }

@@ -790,6 +790,19 @@ pub fn outputs_wide(s: &mut State) {
     output_chart(s);
 }
 
+/// The report on stage after the agent rewrote it, showing what changed.
+pub fn outputs_diff(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+        outputs::fixture_before(x, "/workspace/launch_report.md", OUTPUT_REPORT_BEFORE, true);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+}
+
+const OUTPUT_REPORT_BEFORE: &str = "# Launch report\n\nSign-ups rose **12%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again next month.\n";
+
 const OUTPUT_REPORT: &str = "# Launch report\n\nSign-ups rose **18%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- The comparison table moved above the fold\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again on Friday and compare retention at day 7.\n";
 
 /// Scene `side-session`: the session card over a side chat that has its

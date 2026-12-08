@@ -1,4 +1,4 @@
-use chrono::Duration;
+use chrono::{DateTime, Local};
 
 use super::view::age;
 use super::*;
@@ -38,45 +38,10 @@ fn state(top: Vec<Node>) -> OutputsState {
 }
 
 fn shown(o: &OutputsState) -> Vec<String> {
-    rows(o, noon())
+    rows(o)
         .into_iter()
-        .map(|r| match r {
-            Row::Heading(label) => format!("# {label}"),
-            Row::Entry { node, depth, .. } => format!("{}{}", "  ".repeat(depth), node.name),
-        })
+        .map(|r| format!("{}{}", "  ".repeat(r.depth), r.node.name))
         .collect()
-}
-
-#[test]
-fn files_list_newest_first_under_day_headings() {
-    let o = state(vec![
-        file("old.md", Some(40 * 24 * HOUR)),
-        file("b.md", Some(HOUR)),
-        file("a.md", Some(2 * HOUR)),
-        file("yesterday.md", Some(26 * HOUR)),
-    ]);
-    assert_eq!(
-        shown(&o),
-        [
-            "# Today",
-            "b.md",
-            "a.md",
-            "# Yesterday",
-            "yesterday.md",
-            "# Earlier",
-            "old.md"
-        ]
-    );
-}
-
-#[test]
-fn an_older_backend_without_times_lists_by_name_with_no_headings() {
-    let o = state(vec![
-        file("b.md", None),
-        node("zeta", true, None),
-        file("A.md", None),
-    ]);
-    assert_eq!(shown(&o), ["zeta", "A.md", "b.md"]);
 }
 
 #[test]
@@ -90,10 +55,10 @@ fn an_open_folder_lists_its_files_under_it() {
         format!("{ROOT}/reports"),
         vec![file("reports/q3.md", Some(3 * HOUR))],
     );
-    assert_eq!(shown(&o), ["# Today", "reports", "  q3.md", "a.md"]);
+    assert_eq!(shown(&o), ["reports", "  q3.md", "a.md"]);
     // Shut, its files leave the list.
     o.expanded.clear();
-    assert_eq!(shown(&o), ["# Today", "reports", "a.md"]);
+    assert_eq!(shown(&o), ["reports", "a.md"]);
 }
 
 #[test]
@@ -106,13 +71,10 @@ fn the_filter_searches_every_folder_and_ranks_names_that_start_with_it() {
         file("other.txt", None),
     ]);
     o.filter = TextEdit::new("  SUM ");
-    let rows = rows(&o, noon());
+    let rows = rows(&o);
     let found: Vec<(&str, Option<&str>)> = rows
         .iter()
-        .filter_map(|r| match r {
-            Row::Entry { node, within, .. } => Some((node.name.as_str(), within.as_deref())),
-            Row::Heading(_) => None,
-        })
+        .map(|r| (r.node.name.as_str(), r.within.as_deref()))
         .collect();
     assert_eq!(
         found,
@@ -172,17 +134,6 @@ fn only_files_changed_since_the_latest_turn_began_are_fresh() {
         !o.fresh(&file("new.md", Some(0))),
         "no turn yet, nothing is new"
     );
-}
-
-#[test]
-fn a_change_falls_under_its_own_day() {
-    let now = noon();
-    let at = |days: i64| Some((now - Duration::days(days)).timestamp_millis());
-    assert_eq!(bucket(at(0), now), "Today");
-    assert_eq!(bucket(at(1), now), "Yesterday");
-    assert_eq!(bucket(at(3), now), "This week");
-    assert_eq!(bucket(at(9), now), "Earlier");
-    assert_eq!(bucket(None, now), "Earlier");
 }
 
 #[test]
