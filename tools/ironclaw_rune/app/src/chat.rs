@@ -40,7 +40,6 @@ mod outline;
 mod pace;
 mod pending;
 pub mod place_bar;
-pub mod plan_strip;
 pub mod prewarm;
 mod question_form;
 pub(crate) mod reject_feedback;
@@ -48,6 +47,7 @@ mod rows;
 pub mod side;
 pub mod snapshot;
 pub(crate) mod steer;
+mod tasks;
 mod view;
 mod visual;
 
@@ -283,8 +283,6 @@ pub struct ChatState {
     pub menu: menu::ComposerMenu,
     /// The profile's approval-mode pill after the model pill.
     pub approval: approval_mode::ApprovalPill,
-    /// The agent's live checklist above the composer.
-    pub plan_strip: plan_strip::PlanStrip,
     /// What the person has filled in on open question forms.
     pub(crate) questions: question_form::Drafts,
     /// A side chat drawn inside its parent's right pane.
@@ -389,7 +387,6 @@ impl ChatState {
             error: None,
             menu: Default::default(),
             approval: Default::default(),
-            plan_strip: Default::default(),
             questions: Default::default(),
             embedded: false,
             stream: None,

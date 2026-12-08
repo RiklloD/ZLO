@@ -26,10 +26,9 @@ fn content_width(s: &State) -> f32 {
 
 /// What stays on the composer: notices that change what a send does (the
 /// strip), the queued messages (t3code's QueuedRunsControl), and the goal
-/// editor while open. `plan` is
-/// the chat's plan strip, drawn first. Work, goals and queued turns live at
-/// the transcript's end ([`tail`]), as in T3 Code's timeline pass.
-pub fn composer(s: &State, chat: &ChatState, k: &Kit, plan: Option<El>) -> Option<El> {
+/// editor while open. Work, the task list, goals and queued turns live in
+/// the transcript ([`tail`]), as in T3 Code's timeline pass.
+pub fn composer(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     let goal = chat
         .goals
         .editing()
@@ -37,14 +36,13 @@ pub fn composer(s: &State, chat: &ChatState, k: &Kit, plan: Option<El>) -> Optio
         .flatten();
     let strip = strip(s, chat, k);
     let queue = queue_panel(s, chat, k);
-    if goal.is_none() && strip.is_none() && queue.is_none() && plan.is_none() {
+    if goal.is_none() && strip.is_none() && queue.is_none() {
         return None;
     }
     let inner = col()
         .w_full()
         .max_w(content_width(s))
         .gap(8.)
-        .children(plan)
         .children(goal)
         .children(queue)
         .children(strip);
