@@ -542,6 +542,7 @@ async fn project_and_filesystem_reads_are_available_as_product_views() {
                     RebornProjectFsListRequest {
                         thread_id: "thread-product-surface".to_string(),
                         path: "/workspace".to_string(),
+                        details: false,
                     },
                     None,
                 )

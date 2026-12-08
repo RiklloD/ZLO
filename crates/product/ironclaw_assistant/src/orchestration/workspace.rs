@@ -166,6 +166,7 @@ async fn list(
         RebornProjectFsListRequest {
             thread_id: thread_id.to_string(),
             path: path.to_string(),
+            details: false,
         },
         None,
     )?;

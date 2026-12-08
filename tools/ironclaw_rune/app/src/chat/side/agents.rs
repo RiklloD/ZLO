@@ -67,8 +67,10 @@ pub struct AgentsNav {
     polling: bool,
     /// Turns the bounded parent reads so every parent gets read in time.
     turn: usize,
-    /// The group the list is narrowed to (`None` shows every agent).
-    filter: Option<Group>,
+    /// The group the list is narrowed to, and the main agent of the family
+    /// it was picked in: another conversation's agents are never narrowed
+    /// by it.
+    filter: Option<(String, Group)>,
     /// Agents whose summary is shown in full, by member key.
     unfolded: HashSet<String>,
 }
@@ -334,6 +336,17 @@ pub(crate) fn sync_trail(s: &mut State) {
     if nav.landed.is_some() && nav.landed != open {
         nav.landed = None;
         nav.trail.clear();
+    }
+    // A filter ends with its group or its conversation: it never comes
+    // back by itself when a later agent lands in that group.
+    if s.workspace.agents.filter.is_some() {
+        let fam = family(s);
+        let holds = fam
+            .first()
+            .is_some_and(|root| view::filter_of(s, &root.key, &view::tally(s, &fam)).is_some());
+        if !holds {
+            s.workspace.agents.filter = None;
+        }
     }
 }
 
@@ -649,14 +662,22 @@ mod tests {
         assert_eq!(fam[1].key, "a");
 
         // A filter holds only while an agent is in its group.
-        s.workspace.agents.filter = Some(Group::Done);
-        assert_eq!(filter_of(&s, &counts), Some(Group::Done));
-        s.workspace.agents.filter = Some(Group::Failed);
+        s.workspace.agents.filter = Some(("main".into(), Group::Done));
+        assert_eq!(filter_of(&s, "main", &counts), Some(Group::Done));
         assert_eq!(
-            filter_of(&s, &counts),
+            filter_of(&s, "other", &counts),
+            None,
+            "another conversation's agents are not narrowed"
+        );
+        s.workspace.agents.filter = Some(("main".into(), Group::Failed));
+        assert_eq!(
+            filter_of(&s, "main", &counts),
             None,
             "an emptied group shows everyone"
         );
+        // And it is dropped, so a later failure does not narrow the list.
+        sync_trail(&mut s);
+        assert_eq!(s.workspace.agents.filter, None);
     }
 
     #[test]

@@ -211,9 +211,11 @@ impl Client {
         thread_id: &str,
         path: Option<&str>,
     ) -> Result<RebornProjectFsListResponse, ClientError> {
-        let mut url = format!("{V2}/threads/{}/files", seg(thread_id));
+        // `details`: each entry's size and modified time (an older backend
+        // ignores it and answers without them).
+        let mut url = format!("{V2}/threads/{}/files?details=true", seg(thread_id));
         if let Some(path) = path {
-            url.push_str(&format!("?path={}", seg(path)));
+            url.push_str(&format!("&path={}", seg(path)));
         }
         self.get(&url).await
     }

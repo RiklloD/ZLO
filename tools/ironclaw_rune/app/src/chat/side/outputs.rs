@@ -421,7 +421,12 @@ pub(super) fn refresh(s: &mut State) {
                     }
                     o.loaded = true;
                     o.error = None;
+                    // The index is of the old listing: drop it, and any read
+                    // of it still on its way.
                     o.index = None;
+                    o.index_gen.bump();
+                    o.index_loading = false;
+                    o.index_partial = false;
                     if !shown {
                         o.unseen = o.children.values().flatten().any(|n| !n.dir && o.fresh(n));
                     }
@@ -646,6 +651,10 @@ fn step(s: &mut State, by: isize) {
 /// the tree (the filter clears to show it).
 fn open_cursor(s: &mut State) {
     let Some(x) = side(s) else { return };
+    // Without a filter no row is highlighted, so Return has nothing to open.
+    if x.outputs.needle().is_empty() {
+        return;
+    }
     let rows = rows(&x.outputs, Local::now());
     let Some(node) = entries(&rows).nth(x.outputs.cursor).cloned() else {
         return;
@@ -675,7 +684,7 @@ fn press(s: &mut State, node: &Node) {
         at = parent;
     }
     if let Some(x) = side_mut(s) {
-        x.outputs.filter = TextEdit::new("");
+        x.outputs.filter.clear();
         x.outputs.cursor = 0;
         x.outputs.expanded.extend(above);
         x.outputs.expanded.insert(node.path.clone());

@@ -114,11 +114,21 @@ impl<F: RootFilesystem> ProjectFilesystemReader for ProjectScopedFilesystemReade
                 ))
             })
             .collect();
+        Ok(listed)
+    }
+
+    async fn list_dir_detailed(
+        &self,
+        thread_scope: &ThreadScope,
+        path: &str,
+    ) -> Result<Vec<ProjectFsEntry>, ProjectFsError> {
+        let listed = self.list_dir(thread_scope, path).await?;
         // Size and time are best effort: a listing never fails because one
         // entry could not be read, and a very large folder skips them.
         if listed.len() > LIST_STAT_LIMIT {
             return Ok(listed);
         }
+        let scope = thread_scope.to_resource_scope();
         let filesystem = &self.filesystem;
         let scope = &scope;
         Ok(futures::stream::iter(listed)
@@ -339,7 +349,16 @@ mod tests {
             .expect("seeded file appears in listing");
         assert_eq!(report.path, "/workspace/report.csv");
         assert_eq!(report.kind, ProjectFsEntryKind::File);
-        assert_eq!(report.size_bytes, Some(5), "a listed file carries its size");
+        assert_eq!(report.size_bytes, None, "a plain listing does not stat");
+        let detailed = reader
+            .list_dir_detailed(&thread_scope(), "/workspace")
+            .await
+            .expect("a detailed listing succeeds");
+        assert_eq!(
+            detailed[0].size_bytes,
+            Some(5),
+            "a detailed listing carries each file's size"
+        );
 
         let file = reader
             .read_file(&thread_scope(), "/workspace/report.csv")

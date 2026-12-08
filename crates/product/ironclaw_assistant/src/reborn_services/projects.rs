@@ -148,10 +148,12 @@ where
         // dispatch-exempt: read-only, already-authorized workspace listing through
         // the service's own port — not an in-turn mutating tool call, so it does
         // not route through ToolDispatcher.
-        let entries = reader
-            .list_dir(&thread_scope, &request.path)
-            .await
-            .map_err(map_project_fs_error)?;
+        let entries = if request.details {
+            reader.list_dir_detailed(&thread_scope, &request.path).await
+        } else {
+            reader.list_dir(&thread_scope, &request.path).await
+        }
+        .map_err(map_project_fs_error)?;
         Ok(RebornProjectFsListResponse { entries })
     }
 

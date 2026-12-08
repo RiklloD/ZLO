@@ -359,7 +359,12 @@ fn agent(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, flat: bool) -> 
         line = line.child(
             el().w(8.)
                 .self_stretch()
-                .child(el().absolute(7., -7.).w(1.).h_full().fill(p.border)),
+                // Through the row's own padding, so rails of rows in a run meet.
+                .child(
+                    el().pin(Some(7.), Some(-7.), None, Some(-7.))
+                        .w(1.)
+                        .fill(p.border),
+                ),
         );
     }
     line = line
@@ -384,7 +389,8 @@ fn agent(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, flat: bool) -> 
 }
 
 /// One filter chip: a group's name and how many agents are in it.
-fn chip(s: &State, group: Option<Group>, count: usize, on: bool) -> El {
+fn chip(s: &State, root: &str, group: Option<Group>, count: usize, on: bool) -> El {
+    let root = root.to_string();
     let p = &s.palette;
     let label = group.map_or("All", Group::label);
     let mut chip = row()
@@ -415,7 +421,9 @@ fn chip(s: &State, group: Option<Group>, count: usize, on: bool) -> El {
         if on { p.text } else { p.text_muted },
     ))
     .child(ui::line(count.to_string(), xs(), p.text_faint))
-    .on_press(move |s: &mut State| s.workspace.agents.filter = group)
+    .on_press(move |s: &mut State| {
+        s.workspace.agents.filter = group.map(|g| (root.clone(), g));
+    })
 }
 
 /// How many subagents are in each group, in [`Group::ALL`]'s order.
@@ -430,19 +438,21 @@ pub(super) fn tally(s: &State, fam: &[Member<'_>]) -> [usize; 5] {
     out
 }
 
-/// The filter in force: the picked group while any agent is in it.
-pub(super) fn filter_of(s: &State, counts: &[usize; 5]) -> Option<Group> {
-    s.workspace.agents.filter.filter(|g| {
-        Group::ALL
+/// The filter in force: the picked group, in the family it was picked in,
+/// while any agent is in it.
+pub(super) fn filter_of(s: &State, root: &str, counts: &[usize; 5]) -> Option<Group> {
+    let (picked_in, group) = s.workspace.agents.filter.as_ref()?;
+    (picked_in == root
+        && Group::ALL
             .iter()
-            .position(|x| x == g)
-            .is_some_and(|ix| counts[ix] > 0)
-    })
+            .position(|g| g == group)
+            .is_some_and(|ix| counts[ix] > 0))
+    .then_some(*group)
 }
 
 /// The strip over the subagents: how the work stands as one bar, and a
 /// chip per group to narrow the list to it.
-fn overview(s: &State, counts: &[usize; 5], filter: Option<Group>) -> El {
+fn overview(s: &State, root: &str, counts: &[usize; 5], filter: Option<Group>) -> El {
     let p = &s.palette;
     let total: usize = counts.iter().sum();
     let mut bar = row()
@@ -483,10 +493,10 @@ fn overview(s: &State, counts: &[usize; 5], filter: Option<Group>) -> El {
             .w_full()
             .gap(6.)
             .flex_wrap()
-            .child(chip(s, None, total, filter.is_none()));
+            .child(chip(s, root, None, total, filter.is_none()));
     for (group, n) in Group::ALL.iter().zip(counts) {
         if *n > 0 {
-            chips = chips.child(chip(s, Some(*group), *n, filter == Some(*group)));
+            chips = chips.child(chip(s, root, Some(*group), *n, filter == Some(*group)));
         }
     }
     col()
@@ -540,12 +550,13 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit) -> El {
         ));
     } else {
         let counts = tally(s, &fam);
-        let filter = filter_of(s, &counts);
+        let root = fam[0].key.clone();
+        let filter = filter_of(s, &root, &counts);
         let mut members = fam.iter();
         if let Some(root) = members.next() {
             list = list.child(agent(s, k, root, open, false));
         }
-        list = list.child(overview(s, &counts, filter));
+        list = list.child(overview(s, &root, &counts, filter));
         for m in members {
             if filter.is_none_or(|g| status(s, m.row, m.task).1 == g) {
                 list = list.child(agent(s, k, m, open, filter.is_some()));

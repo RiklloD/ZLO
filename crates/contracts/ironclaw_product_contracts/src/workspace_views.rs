@@ -350,6 +350,11 @@ pub enum ProjectFsError {
 pub struct RebornProjectFsListRequest {
     pub thread_id: String,
     pub path: String,
+    /// Also report each entry's size and modified time. Off by default: it
+    /// costs one stat per entry, which a walk over many folders (the file
+    /// index) must not pay.
+    #[serde(default)]
+    pub details: bool,
 }
 
 /// Directory listing response.

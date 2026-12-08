@@ -2,7 +2,7 @@
 //! the open file's bar, and the split beside a wide pane's preview.
 
 use chrono::{DateTime, Local, TimeZone, Utc};
-use rune::{El, Icon, Key, KeyEvent, TextEdit, col, el, icon, row};
+use rune::{El, Icon, Key, KeyEvent, col, el, icon, row};
 use rune_kit::{Kit, TextInput};
 
 use super::super::drill::{self, Level};
@@ -36,6 +36,9 @@ pub(in crate::chat::side) fn status(s: &State) -> (String, Tone) {
     let Some(top) = o.children.get(TOP).filter(|_| o.loaded) else {
         return ("Outputs".into(), Tone::Quiet);
     };
+    if top.is_empty() {
+        return ("No files yet".into(), Tone::Quiet);
+    }
     let plural = |n: usize, one: &str, many: &str| match n {
         1 => format!("1 {one}"),
         n => format!("{n} {many}"),
@@ -49,14 +52,11 @@ pub(in crate::chat::side) fn status(s: &State) -> (String, Tone) {
         .filter(|n| !n.dir && o.fresh(n))
         .count();
     let mut parts = Vec::new();
-    if files > 0 || folders == 0 {
+    if files > 0 {
         parts.push(plural(files, "file", "files"));
     }
     if folders > 0 {
         parts.push(plural(folders, "folder", "folders"));
-    }
-    if top.is_empty() {
-        return ("No files yet".into(), Tone::Quiet);
     }
     if fresh > 0 {
         parts.push(format!("{fresh} new"));
@@ -69,7 +69,10 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
         return ui::loading(k);
     };
     let o = &x.outputs;
-    if width >= SPLIT_MIN {
+    // Beside the list only once there is a list: an empty, loading or
+    // failed workspace keeps the whole pane.
+    let listed = o.children.get(TOP).is_some_and(|top| !top.is_empty());
+    if width >= SPLIT_MIN && (listed || o.opened.is_some()) {
         let list_w = (width * 0.36).clamp(250., 340.).round();
         let right = match o.opened.as_ref() {
             Some(opened) => ui::fill_col()
@@ -163,23 +166,23 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
                 .on_submit(|s: &mut State, _| open_cursor(s))
                 .on_key(|s: &mut State, ev: &KeyEvent, tx| {
                     let o = &mut side_total(s).outputs;
-                    let count = entries(&rows(o, Local::now())).count();
-                    let to = match ev.key {
-                        Key::Down => (o.cursor + 1).min(count.saturating_sub(1)),
-                        Key::Up => o.cursor.saturating_sub(1),
+                    let by: isize = match ev.key {
+                        // `clear` keeps the field focused for the next search.
                         Key::Escape if !o.filter.text.is_empty() => {
-                            o.filter = TextEdit::new("");
+                            o.filter.clear();
                             o.cursor = 0;
                             return true;
                         }
+                        // The highlight only shows among a filter's matches.
+                        Key::Down if !o.needle().is_empty() => 1,
+                        Key::Up if !o.needle().is_empty() => -1,
                         _ => return false,
                     };
-                    o.cursor = to;
-                    let key = entries(&rows(o, Local::now()))
-                        .nth(to)
-                        .map(|n| format!("output-{}", n.path));
-                    if let Some(key) = key {
-                        tx.scroll_into_view(key);
+                    let rows = rows(o, Local::now());
+                    let last = entries(&rows).count().saturating_sub(1);
+                    o.cursor = o.cursor.saturating_add_signed(by).min(last);
+                    if let Some(node) = entries(&rows).nth(o.cursor) {
+                        tx.scroll_into_view(format!("output-{}", node.path));
                     }
                     true
                 })
