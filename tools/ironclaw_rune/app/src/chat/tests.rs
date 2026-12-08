@@ -43,6 +43,19 @@ fn ctx<'a>(
     }
 }
 
+/// A run's task list: never summed into a group ("Ran 3 commands …").
+fn tasks(key: &str) -> Row {
+    use ironclaw_host_api::agent_plan::{AgentPlan, PlanEntry, PlanEntryStatus};
+    Row::Plan {
+        key: key.into(),
+        plan: AgentPlan::new(
+            [PlanEntry::new("Look", PlanEntryStatus::InProgress)],
+            None,
+            chrono::Utc::now(),
+        ),
+    }
+}
+
 fn user(key: &str) -> Row {
     Row::User {
         key: key.into(),
@@ -160,12 +173,14 @@ fn settled_gates_fold_into_the_work_and_open_ones_do_not() {
 
 /// The auto-battler turn that drew every commentary line twice: settled,
 /// it is the prompt, one "Worked for" line and the answer; opened, the
-/// words and tool groups come back in arrival order, each once.
+/// words and tool groups come back in arrival order, each once. The task
+/// list folds with the work but splits the group it landed in.
 #[test]
 fn a_settled_turn_folds_its_work_above_the_answer() {
     let rows = vec![
         user("p"),
         tool("t1", "cli.bash"),
+        tasks("plan"),
         tool("t2", "cli.read"),
         said("s1"),
         tool("t3", "cli.write"),
@@ -187,6 +202,10 @@ fn a_settled_turn_folds_its_work_above_the_answer() {
         panic!("a fold");
     };
     assert!(hidden.iter().any(|k| k == "s1") && hidden.iter().any(|k| k == "t3"));
+    assert!(
+        hidden.iter().any(|k| k == "plan"),
+        "the task list folds too"
+    );
     let toggles = HashMap::from([("fold-p".to_string(), true)]);
     let open = super::flow::fold(&rows, false, false, false, false, &ctx(&spans, &toggles));
     assert_eq!(
@@ -195,6 +214,8 @@ fn a_settled_turn_folds_its_work_above_the_answer() {
             "p",
             "fold:Worked for 31m 12s:open",
             "act:t1",
+            "plan",
+            "act:t2",
             "s1",
             "act:t3",
             "s2",
@@ -216,8 +237,11 @@ fn the_live_turn_works_in_the_open() {
         user("p2"),
         said("s1"),
         tool("t2", "cli.bash"),
+        tasks("plan"),
+        tool("t3", "cli.bash"),
     ];
     let items = fold(&rows, true, false, false, false);
+    // The task list stands on its own line between the groups.
     assert_eq!(
         shape(&items),
         [
@@ -227,7 +251,9 @@ fn the_live_turn_works_in_the_open() {
             "p2",
             "working",
             "s1",
-            "act:t2:live"
+            "act:t2",
+            "plan",
+            "act:t3:live"
         ]
     );
     // Text last: the thinking line closes the turn.
@@ -776,4 +802,45 @@ fn a_subagent_row_stays_in_view_above_a_shut_turn() {
         shape(&live),
         ["p", "working", "act:t1", "subagent:a", "act:t2:live"]
     );
+}
+
+/// Scene `chat-running`: the live turn's task list is one line in the
+/// transcript (no strip over the composer), shut until its chevron opens
+/// it to every step.
+#[test]
+fn the_running_scene_shows_the_task_list_in_the_transcript() {
+    use rune::{App, AppSpec, Env, Runtime};
+    fn no_init() -> crate::state::State {
+        unreachable!("tests build the state themselves")
+    }
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1280., 820.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = crate::state::State::new(crate::jobs::Rt::new(app.handle()));
+    super::fixtures::running(&mut s);
+    let mut rt = Runtime::new(s, crate::view, (1280., 820.), Env::new(true, 1.));
+    let mut t = 0.;
+    let mut frames = |rt: &mut Runtime<crate::state::State>| {
+        for _ in 0..30 {
+            t += 1. / 60.;
+            rt.frame(t);
+        }
+    };
+    frames(&mut rt);
+    assert!(
+        rt.find("plan-strip").is_none(),
+        "no strip over the composer"
+    );
+    let (x, y) = rt.find("plan:9-tasks").expect("the Tasks line");
+    assert!(rt.find("plan-entry-0").is_none(), "shut by default");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(&mut rt);
+    for ix in 0..3 {
+        assert!(rt.find(&format!("plan-entry-{ix}")).is_some(), "step {ix}");
+    }
 }

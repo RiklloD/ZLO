@@ -1,6 +1,6 @@
 //! The chat's main column: the reconnect banner, the transcript list with its
 //! outline and jump button, computer use, the error line, the orchestration
-//! panel (with the plan strip), the `/` `@` menu and the composer; the right
+//! panel, the `/` `@` menu and the composer; the right
 //! pane's docks beside it.
 //!
 //! The transcript is a virtualized growth stack in a scroll viewport that
@@ -220,9 +220,8 @@ pub(crate) fn column(
             .transition(banner()),
         );
     }
-    // The orchestration panel centres itself and puts the plan first.
-    let plan = super::plan_strip::view(s, chat);
-    if let Some(panel) = super::orchestration::composer(s, chat, k, plan) {
+    // The orchestration panel centres itself.
+    if let Some(panel) = super::orchestration::composer(s, chat, k) {
         main = main.child(panel);
     }
     let items = chat.menu.items(&chat.composer.text);

@@ -22,8 +22,8 @@
 //! - `fork(s, id, at_run: Option<u32>)`, `cancel_task(s, id, task_id)`.
 //! - `running_run(s, id)`, `thread_runtime(s, id)`, `tail_summary(s, id)`
 //!   (the jump-to-end button).
-//! - Views: `composer(s, chat, k, plan) -> Option<El>` above the composer
-//!   (pass the plan strip in), `tail(s, chat, k) -> Option<El>` as the
+//! - Views: `composer(s, chat, k) -> Option<El>` above the composer,
+//!   `tail(s, chat, k) -> Option<El>` as the
 //!   transcript's last row.
 
 mod view;
