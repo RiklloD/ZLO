@@ -829,6 +829,10 @@ pub(super) fn fixture_beats(s: &mut State, task: &str, steps: &[(i64, &str, &str
 
 /// Scenes: the lane whose drawer is open, and the results view.
 pub(super) fn fixture_open(s: &mut State, drawer: Option<&str>, results: bool) {
+    // As after the family first showed: what is set up here is this
+    // family's, and stays.
+    s.workspace.agents.root =
+        open_id(s).map(|open| ancestry(s, open).pop().unwrap_or_else(|| open.to_string()));
     s.workspace.agents.drawer = drawer.map(Into::into);
     s.workspace.agents.results = results;
 }
