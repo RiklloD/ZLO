@@ -142,6 +142,15 @@ mod tests {
         }
     }
 
+    /// Native runs show a Tasks row only when the model calls `plan_update`;
+    /// the tool description alone did not get it called on multi-step work.
+    #[test]
+    fn progress_updates_protocol_asks_for_a_plan_on_multi_step_work() {
+        assert!(PROGRESS_UPDATES_PROTOCOL_PROMPT.contains("`plan_update`"));
+        assert!(PROGRESS_UPDATES_PROTOCOL_PROMPT.contains("three or more distinct steps"));
+        assert!(PROGRESS_UPDATES_PROTOCOL_PROMPT.contains("exactly one step `in_progress`"));
+    }
+
     #[test]
     fn tool_disclosure_protocol_makes_describe_conditional() {
         assert!(TOOL_DISCLOSURE_PROTOCOL_PROMPT.contains("schema_complete=true"));
