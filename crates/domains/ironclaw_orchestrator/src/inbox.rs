@@ -468,6 +468,21 @@ impl Store {
         self.tx(statements).await
     }
 
+    /// Someone wrote into `thread`: a settle or snooze on it ends, for
+    /// every owner, so the thread shows under Working while the turn runs
+    /// and comes back to the inbox (Done) when it ends. A pin stays.
+    pub async fn inbox_unpark(&self, thread: &ThreadId, now: Millis) -> Result<()> {
+        self.exec(
+            "UPDATE orch_inbox SET settled_at = NULL, snooze_until = NULL, \
+               snoozed_at = NULL, updated_at = ?2 \
+             WHERE thread_id = ?1 \
+               AND (settled_at IS NOT NULL OR snooze_until IS NOT NULL)",
+            vec![s(thread.as_str()), Value::Integer(now)],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// A subagent finished its task and handed its result back: settle its
     /// thread unless the person pinned it. A snooze does not hold it: the
     /// finished turn wakes a snooze anyway (see `classify`), so the settle

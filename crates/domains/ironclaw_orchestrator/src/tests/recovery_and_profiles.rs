@@ -447,3 +447,100 @@ async fn profiles_own_threads_for_life_and_steer_delegation() {
     let protected = store.archive_profile(&owner, &default).await.unwrap_err();
     assert_eq!(protected.code(), "profile_protected");
 }
+
+#[tokio::test]
+async fn a_message_brings_a_settled_or_snoozed_thread_back() {
+    use crate::inbox::classify;
+    use crate::profiles::ProfileOwner;
+    use ironclaw_product_contracts::inbox::{InboxAction, InboxState, InboxStatus};
+
+    let h = harness().await;
+    let owner = ProfileOwner::from(&scope());
+    let section = |thread: ThreadId| {
+        let h = &h;
+        let owner = owner.clone();
+        async move {
+            let threads = h.engine.store().inbox_threads(&owner).await.unwrap();
+            let facts = &threads
+                .iter()
+                .find(|t| t.thread_id == thread)
+                .unwrap()
+                .facts;
+            let records = h.engine.store().inbox_records(&owner).await.unwrap();
+            let epoch = h.engine.store().inbox_epoch().await.unwrap();
+            classify(facts, records.get(thread.as_str()), epoch, now_ms())
+        }
+    };
+    let park = |thread: ThreadId, action: InboxAction, until: Option<Millis>| {
+        let h = &h;
+        let owner = owner.clone();
+        async move {
+            h.engine
+                .store()
+                .inbox_mark(&owner, &thread, action, until, now_ms())
+                .await
+                .unwrap();
+        }
+    };
+
+    for (name, action, until) in [
+        ("settled", InboxAction::Settle, None),
+        ("snoozed", InboxAction::Snooze, Some(now_ms() + 3_600_000)),
+    ] {
+        let t = tid(name);
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        park(t.clone(), action, until).await;
+        let parked = section(t.clone()).await.0;
+        assert_ne!(parked, InboxState::Inbox, "{name}");
+
+        // Releasing a Stop hold alone (a submit not yet taken) keeps it
+        // where it is.
+        h.engine.on_user_prompt(&t).await.unwrap();
+        assert_eq!(section(t.clone()).await.0, parked, "{name}");
+
+        // The person's message is taken: Working while the turn runs...
+        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
+        let first = h
+            .engine
+            .user_turn_once(&record, "go on", Some("act"))
+            .await
+            .unwrap();
+        assert_eq!(
+            section(t.clone()).await,
+            (InboxState::Working, Some(InboxStatus::Working)),
+            "{name}"
+        );
+
+        // ...and back in the inbox, Done, when it ends.
+        finish(
+            &h.engine,
+            &t,
+            TurnOutcome::ended(TurnEndStatus::Completed, None),
+        )
+        .await;
+        assert_eq!(
+            section(t.clone()).await,
+            (InboxState::Inbox, Some(InboxStatus::Done)),
+            "{name}"
+        );
+
+        // Parked again, a retry of that same submit leaves it parked.
+        park(t.clone(), action, until).await;
+        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
+        let again = h
+            .engine
+            .user_turn_once(&record, "go on", Some("act"))
+            .await
+            .unwrap();
+        assert_eq!(first, again, "{name}");
+        assert_eq!(section(t.clone()).await.0, parked, "{name}: a replay");
+    }
+
+    // A pin survives a message.
+    let p = tid("pinned");
+    h.engine.ensure_thread(&p, &scope(), None).await.unwrap();
+    park(p.clone(), InboxAction::Pin, None).await;
+    let record = h.engine.store().thread(&p).await.unwrap().unwrap();
+    h.engine.user_turn(&record, "hi").await.unwrap();
+    assert_eq!(section(p).await.0, InboxState::Pinned);
+}

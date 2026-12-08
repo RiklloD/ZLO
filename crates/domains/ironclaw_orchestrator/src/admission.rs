@@ -276,6 +276,7 @@ impl Engine {
                 .put_submission(thread_id, key, &serde_json::to_string(&turn)?)
                 .await?;
         }
+        self.on_user_turn_accepted(thread_id).await?;
         Ok(turn)
     }
 
