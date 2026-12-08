@@ -149,7 +149,7 @@ mod tests {
 
     #[test]
     fn a_short_pause_between_runs_stays_time() {
-        let scale = Scale::new(&[(0 + MIN, 5 * MIN), (6 * MIN, 10 * MIN)], 180.);
+        let scale = Scale::new(&[(MIN, 5 * MIN), (6 * MIN, 10 * MIN)], 180.);
         assert_eq!(scale.bursts.len(), 1, "a minute's pause is not a break");
     }
 

@@ -492,6 +492,17 @@ fn send_reply(s: &mut State, thread: String, task: Option<String>) {
     );
 }
 
+/// Put an agent's result into the open conversation's message as a quote,
+/// ready to be answered.
+fn quote(s: &mut State, text: &str) {
+    let quoted: String = text
+        .trim()
+        .lines()
+        .map(|line| format!("> {line}\n"))
+        .collect();
+    bridge::composer_insert(s, &format!("{quoted}\n"));
+}
+
 /// The running agents Stop can reach: their parent and task ids.
 fn stoppable(s: &State) -> Vec<(String, String)> {
     family(s)
@@ -945,7 +956,7 @@ mod tests {
         const MIN: i64 = 60_000;
         assert_eq!(
             tempo(&[(0, 10 * MIN), (0, 10 * MIN), (MIN, 9 * MIN)]).as_deref(),
-            Some("28 min of agent work in 10 min")
+            Some("28 min of work in 10 min · 2.8×")
         );
         assert_eq!(
             tempo(&[(0, 5 * MIN), (5 * MIN, 10 * MIN)]),

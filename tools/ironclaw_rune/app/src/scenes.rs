@@ -369,6 +369,7 @@ pub const SCENES: &[Scene] = &[
         "side-agents-results",
         crate::chat::side::fixtures::agents_results,
     ),
+    ("side-agents-wide", crate::chat::side::fixtures::agents_wide),
     (
         "side-agents-empty",
         crate::chat::side::fixtures::agents_empty,

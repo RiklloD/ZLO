@@ -464,6 +464,14 @@ pub fn agents_drawer(s: &mut State) {
     super::agents::fixture_open(s, Some("c1"), false);
 }
 
+/// The right pane expanded on Agents: lanes with the inspector beside them.
+pub fn agents_wide(s: &mut State) {
+    agents(s);
+    if let Some(c) = s.chat.as_mut() {
+        c.side.wide[Dock::Side.ix()] = true;
+    }
+}
+
 /// The finished agents' results as one readout.
 pub fn agents_results(s: &mut State) {
     agents(s);

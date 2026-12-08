@@ -5,7 +5,7 @@ use rune_kit::Kit;
 
 use super::super::bridge;
 use super::super::flash;
-use super::super::ui::{self, sm, sm_med, xs};
+use super::super::ui::{self, sm_med, xs};
 use super::Member;
 use super::view::{Group, elapsed, engine, mark, status, title};
 use crate::icons;
@@ -22,11 +22,77 @@ fn outcome(m: &Member<'_>) -> Option<(String, bool)> {
         .filter(|(text, _)| !text.is_empty())
 }
 
+/// One finished agent's result: who, how long, what came of it, and the
+/// two things to do with it.
+fn card(s: &State, k: &Kit, m: &Member<'_>, width: f32) -> El {
+    let p = &s.palette;
+    let (_, group) = status(s, m.row, m.task);
+    let mut head = row()
+        .w_full()
+        .gap(6.)
+        .items_center()
+        .child(mark(p, &format!("result-{}", m.key), group, false))
+        .child(ui::line(title(s, m), sm_med(), p.text).shrink().min_w(0.))
+        .child(ui::grow());
+    if let Some((logo, model)) = engine(s, m) {
+        head = head.child(logo.help(model));
+    }
+    if let Some(time) = m.task.and_then(elapsed) {
+        head = head.child(row().child(ui::line(time, xs(), p.text_faint)));
+    }
+    let mut card = col()
+        .key(format!("agents-result-{}", m.key))
+        .w(width)
+        .padding(12.)
+        .gap(8.)
+        .radius(10.)
+        .border(1., p.border)
+        .child(head);
+    match outcome(m) {
+        Some((text, failed)) => {
+            card = card.child(
+                crate::design::kit::selectable(k, text.clone())
+                    .font(xs())
+                    .color(if failed { p.danger } else { p.text_muted })
+                    .wrap()
+                    .w_full()
+                    .max_lines(18),
+            );
+            let (copy, quote) = (text.clone(), text);
+            card = card.child(
+                row()
+                    .w_full()
+                    .gap(4.)
+                    .child(
+                        ui::btn("Copy")
+                            .icon(&icons::COPY)
+                            .on_press_tx(move |s: &mut State, tx| {
+                                tx.copy(copy.clone());
+                                flash::flash(s, "agents-copy-all", tx);
+                            })
+                            .build(k)
+                            .key("copy"),
+                    )
+                    .child(
+                        ui::btn("Quote in reply")
+                            .icon(&icons::CORNER_UP_RIGHT)
+                            .on_press(move |s: &mut State| super::quote(s, &quote))
+                            .build(k)
+                            .key("quote"),
+                    ),
+            );
+        }
+        None => card = card.child(ui::line("It left no summary.", xs(), p.text_faint)),
+    }
+    card
+}
+
 /// Every finished agent's result, to read in one pass and take away: a
 /// fan-out of reviewers or researchers is harvested here, not by opening
-/// each lane.
-pub(super) fn results(s: &State, k: &Kit, fam: &[Member<'_>]) -> El {
-    let p = &s.palette;
+/// each lane. A wide pane sets them side by side, to compare.
+pub(super) fn results(s: &State, k: &Kit, fam: &[Member<'_>], width: f32) -> El {
+    const PAD: f32 = 14.;
+    const GAP: f32 = 10.;
     let finished: Vec<&Member<'_>> = fam
         .iter()
         .filter(|m| m.depth > 0)
@@ -38,7 +104,7 @@ pub(super) fn results(s: &State, k: &Kit, fam: &[Member<'_>]) -> El {
         .collect::<Vec<_>>()
         .join("\n\n");
     let copied = flash::shows(s, "agents-copy-all");
-    let mut out = col().key("agents-results").w_full().px(14.).pt(8.).gap(14.);
+    let mut out = col().key("agents-results").w_full().px(PAD).pt(4.).gap(GAP);
     if !all.is_empty() {
         out = out.child(
             row().w_full().child(ui::grow()).child(
@@ -53,39 +119,24 @@ pub(super) fn results(s: &State, k: &Kit, fam: &[Member<'_>]) -> El {
             ),
         );
     }
-    for m in finished {
-        let (_, group) = status(s, m.row, m.task);
-        let mut head = row()
-            .w_full()
-            .gap(6.)
-            .items_center()
-            .child(mark(p, &m.key, group, false))
-            .child(ui::line(title(s, m), sm_med(), p.text).shrink().min_w(0.))
-            .child(ui::grow());
-        if let Some((logo, model)) = engine(s, m) {
-            head = head.child(logo.help(model));
-        }
-        if let Some(time) = m.task.and_then(elapsed) {
-            head = head.child(row().child(ui::line(time, xs(), p.text_faint)));
-        }
-        let mut item = col()
-            .key(format!("agents-result-{}", m.key))
-            .w_full()
-            .gap(4.)
-            .child(head);
-        item = item.child(match outcome(m) {
-            Some((text, failed)) => crate::design::kit::selectable(k, text)
-                .font(xs())
-                .color(if failed { p.danger } else { p.text_muted })
-                .wrap()
-                .w_full()
-                .max_lines(14)
-                .pl(22.),
-            None => ui::line("It left no summary.", xs(), p.text_faint).pl(22.),
-        });
-        out = out.child(item);
+    let columns = match width {
+        w if w >= 1040. => 3,
+        w if w >= 620. => 2,
+        _ => 1,
+    };
+    let inner = width - 2. * PAD;
+    let card_w = ((inner - GAP * (columns - 1) as f32) / columns as f32).floor();
+    // Columns fill top to bottom, so cards of uneven height pack close.
+    let mut stacks: Vec<El> = (0..columns).map(|_| col().w(card_w).gap(GAP)).collect();
+    for (ix, m) in finished.into_iter().enumerate() {
+        let at = ix % columns;
+        stacks[at] = std::mem::replace(&mut stacks[at], el()).child(card(s, k, m, card_w));
     }
-    out
+    let mut grid = row().w_full().gap(GAP).items_start();
+    for stack in stacks {
+        grid = grid.child(stack);
+    }
+    out.child(grid)
 }
 
 /// A conversation with no subagents: a still of what the tab shows once
@@ -143,5 +194,4 @@ pub(super) fn empty(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key("agents-fork-empty"),
         )
-        .child(el().h(0.).child(ui::line("", sm(), p.text)))
 }

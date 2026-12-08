@@ -110,8 +110,8 @@ fn an_agents_chip_narrows_the_list_to_its_group() {
     click(&mut rt, "agents-chip-failed");
     assert!(rt.presented("agent-task-a3").is_some());
     assert!(rt.presented("agent-c1").is_none(), "working agents leave");
-    // The main agent stays above the filter.
-    assert!(rt.presented("agent-t1").is_some());
+    // In its own chat the main agent has no lane: it would only say so.
+    assert!(rt.presented("agent-t1").is_none());
 
     click(&mut rt, "agents-chip-all");
     assert!(rt.presented("agent-c1").is_some(), "All brings them back");
@@ -152,4 +152,27 @@ fn every_lane_shares_one_time_axis() {
     let (done, live) = (bar("c2-track"), bar("c1-track"));
     assert_eq!(done[0], live[0], "tracks start at the same edge");
     assert_eq!(done[2], live[2], "and are as wide as each other");
+}
+
+#[test]
+fn a_wide_agents_pane_keeps_an_inspector_beside_the_lanes() {
+    let mut rt = runtime(fixtures::agents_wide, (1440., 900.));
+    let (lane, _) = rt.presented("agent-c1").expect("lanes listed");
+    // Nobody was picked: the first working agent (the newest) is inspected.
+    let (reply, _) = rt.presented("agent-reply-c4").expect("its drawer shows");
+    assert!(
+        reply[0] >= lane[0] + lane[2],
+        "the inspector sits to the right of the lanes"
+    );
+    let before = lane[3];
+    click(&mut rt, "agent-c2-head");
+    assert!(
+        rt.presented("agent-reply-c2").is_some(),
+        "the pick moves it"
+    );
+    assert_eq!(
+        rt.presented("agent-c1").expect("still listed").0[3],
+        before,
+        "and the lanes keep their height"
+    );
 }

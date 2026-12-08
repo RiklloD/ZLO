@@ -26,6 +26,7 @@ use super::{SideState, Tab, side, side_mut, side_of, tab_shown, thread_id};
 use crate::jobs::{self, Generation};
 use crate::state::State;
 
+mod shelf;
 mod view;
 pub(super) use view::{actions, status, view};
 

@@ -109,9 +109,13 @@ pub(in crate::chat::side) fn elapsed(task: &TaskView) -> Option<String> {
     if start <= 0 {
         return None;
     }
-    let end = task
-        .finished_at
-        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    // A run that ended without a finish time (it failed before its first
+    // turn) has no length to tell.
+    let end = match task.finished_at {
+        Some(end) => end,
+        None if task.status.is_live() => Utc::now().timestamp_millis(),
+        None => return None,
+    };
     Some(span((end - start) / 1000))
 }
 
@@ -312,11 +316,13 @@ pub(super) fn tempo(runs: &[(i64, i64)]) -> Option<String> {
         wall += (end - start.max(edge)).max(0);
         edge = edge.max(end);
     }
+    // "41 min of work in 20 min · 2.1×": short enough for the narrowest pane.
     (wall >= 60_000 && work * 10 >= wall * 13).then(|| {
         format!(
-            "{} of agent work in {}",
+            "{} of work in {} · {:.1}×",
             span(work / 1000),
-            span(wall / 1000)
+            span(wall / 1000),
+            work as f64 / wall as f64
         )
     })
 }
@@ -376,14 +382,11 @@ fn overview(s: &State, k: &Kit, plan: &Plan<'_>) -> El {
             ));
         }
     }
-    let mut out = col()
-        .w_full()
-        .px(14.)
-        .pt(12.)
-        .pb(4.)
-        .gap(10.)
-        .child(bar)
-        .child(chips);
+    let mut out = col().w_full().px(14.).pt(12.).pb(4.).gap(10.).child(bar);
+    // The results are of finished agents only: the groups do not apply.
+    if !plan.results {
+        out = out.child(chips);
+    }
 
     // What it bought, and the controls over the whole family.
     let finished = count_of(counts, Group::Done) + count_of(counts, Group::Failed);
@@ -442,7 +445,15 @@ pub(super) struct Plan<'a> {
     /// A lane's track width.
     pub track_w: f32,
     pub now: i64,
+    /// The lane whose drawer shows.
+    pub selected: Option<&'a str>,
+    /// The drawer opens under its lane (a narrow pane), not in the
+    /// inspector beside the lanes.
+    pub inline: bool,
 }
+
+/// From this pane width the lanes keep an inspector beside them.
+const SPLIT_MIN: f32 = 720.;
 
 pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
     let p = &s.palette;
@@ -469,6 +480,7 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
     }
 
     let fam = family(s);
+    let mut beside = None;
     if fam.is_empty() {
         list = list.child(results::empty(s, k));
     } else {
@@ -480,25 +492,51 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             .filter(|m| m.depth > 0)
             .filter_map(|m| run_of(s, m, now))
             .collect();
-        // The lane's own padding on both sides of its track.
-        let track_w = (width - 2. * (lane::OUTER + lane::INNER)).max(60.);
         let finished = count_of(&counts, Group::Done) + count_of(&counts, Group::Failed);
+        let results = s.workspace.agents.results && finished > 0;
+        let split = width >= SPLIT_MIN && !results;
+        let lanes_w = if split { (width * 0.56).round() } else { width };
+        // The lane's own padding on both sides of its track.
+        let track_w = (lanes_w - 2. * (lane::OUTER + lane::INNER)).max(60.);
+        // A wide pane always inspects someone: the picked agent, else the
+        // first that needs the person or works, else the first.
+        let picked = s
+            .workspace
+            .agents
+            .drawer
+            .as_deref()
+            .filter(|key| fam.iter().any(|m| m.key == *key));
+        let lead = fam
+            .iter()
+            .skip(1)
+            .min_by_key(|m| match status(s, m.row, m.task).1 {
+                Group::Needs => 0,
+                Group::Working => 1,
+                _ => 2,
+            })
+            .map(|m| m.key.as_str());
         let plan = Plan {
             root: &root,
             filter: filter_of(s, &root, &counts),
-            results: s.workspace.agents.results && finished > 0,
+            results,
             tempo: tempo(&runs),
             scale: Scale::new(&runs, track_w),
             track_w,
             counts,
             now,
+            selected: if split { picked.or(lead) } else { picked },
+            inline: !split,
         };
+        // The main agent's lane leads only from a subagent's chat, where
+        // it is the way back up; in its own chat it would only say so.
+        if open != Some(root.as_str()) {
+            list = list.child(lane::lane(s, k, &fam[0], open, &plan));
+        }
         list = list
-            .child(lane::lane(s, k, &fam[0], open, &plan))
             .child(lane::waiting(s, &fam, open))
             .child(overview(s, k, &plan));
         if plan.results {
-            list = list.child(results::results(s, k, &fam));
+            list = list.child(results::results(s, k, &fam, width));
         } else {
             list = list.child(lane::axis(s, &plan));
             for m in fam.iter().skip(1) {
@@ -506,6 +544,12 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
                     list = list.child(lane::lane(s, k, m, open, &plan));
                 }
             }
+        }
+        if split {
+            beside = plan
+                .selected
+                .and_then(|key| fam.iter().find(|m| m.key == key))
+                .map(|m| (lanes_w, lane::inspector(s, k, m, open)));
         }
     }
 
@@ -535,5 +579,29 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             );
         }
     }
-    ui::scroll("agents-list", list)
+    match beside {
+        Some((lanes_w, inspector)) => row()
+            .w_full()
+            .grow(1.)
+            .min_h(0.)
+            .child(
+                col()
+                    .w(lanes_w)
+                    .h_full()
+                    .child(ui::scroll("agents-list", list))
+                    .child(
+                        el().pin(None, Some(0.), Some(0.), Some(0.))
+                            .w(1.)
+                            .fill(p.border),
+                    ),
+            )
+            .child(
+                col()
+                    .grow(1.)
+                    .min_w(0.)
+                    .h_full()
+                    .child(ui::scroll("agents-inspector", inspector)),
+            ),
+        None => ui::scroll("agents-list", list),
+    }
 }
