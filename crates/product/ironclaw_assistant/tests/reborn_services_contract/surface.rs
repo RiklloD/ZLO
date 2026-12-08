@@ -280,6 +280,8 @@ impl ProjectFilesystemReader for StaticProjectFilesystemReader {
             name: "report.md".to_string(),
             path: format!("{}/report.md", path.trim_end_matches('/')),
             kind: ProjectFsEntryKind::File,
+            size_bytes: None,
+            modified_at: None,
         }])
     }
 
@@ -323,6 +325,8 @@ impl FilesystemBrowseReader for StaticFilesystemBrowser {
             name: "today.md".to_string(),
             path: format!("{}/today.md", path.trim_end_matches('/')),
             kind: ProjectFsEntryKind::File,
+            size_bytes: None,
+            modified_at: None,
         }])
     }
 

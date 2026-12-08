@@ -16,6 +16,7 @@ use crate::{
     ProjectFilesystemReader, ProjectFsEntry, ProjectFsEntryKind, ProjectFsError, ProjectFsStat,
 };
 use async_trait::async_trait;
+use futures::StreamExt;
 use ironclaw_attachments::DEFAULT_MAX_ATTACHMENT_BYTES;
 use ironclaw_filesystem::{
     DirEntry, FileStat, FileType, FilesystemError, RootFilesystem, ScopedFilesystem,
@@ -26,6 +27,10 @@ use ironclaw_threads::ThreadScope;
 use ironclaw_attachments::WORKSPACE_ALIAS;
 
 const DEFAULT_OCTET_STREAM: &str = "application/octet-stream";
+/// Folders with more entries than this list names and kinds only.
+const LIST_STAT_LIMIT: usize = 2_000;
+/// Entries of one listing stat-ed at a time.
+const LIST_STAT_CONCURRENCY: usize = 16;
 
 /// Reads directory listings and file bytes from a project-scoped workspace
 /// filesystem on behalf of an already-authorized caller.
@@ -90,7 +95,7 @@ impl<F: RootFilesystem> ProjectFilesystemReader for ProjectScopedFilesystemReade
             .await
             .map_err(map_filesystem_error)?;
         let base = dir.as_str().trim_end_matches('/');
-        Ok(entries
+        let listed: Vec<ProjectFsEntry> = entries
             .into_iter()
             // `DirEntry` carries no `sensitive` flag (only `stat`/`read_file`
             // see it), so listing must filter sensitive names itself — otherwise
@@ -102,13 +107,38 @@ impl<F: RootFilesystem> ProjectFilesystemReader for ProjectScopedFilesystemReade
                 if ironclaw_safety::sensitive_paths::is_sensitive_path_str(&path) {
                     return None;
                 }
-                Some(ProjectFsEntry {
+                Some(ProjectFsEntry::new(
+                    entry.name,
                     path,
-                    name: entry.name,
-                    kind: map_kind(entry.file_type),
-                })
+                    map_kind(entry.file_type),
+                ))
             })
-            .collect())
+            .collect();
+        // Size and time are best effort: a listing never fails because one
+        // entry could not be read, and a very large folder skips them.
+        if listed.len() > LIST_STAT_LIMIT {
+            return Ok(listed);
+        }
+        let filesystem = &self.filesystem;
+        let scope = &scope;
+        Ok(futures::stream::iter(listed)
+            .map(|mut entry| async move {
+                if let Ok(path) = ScopedPath::new(&entry.path)
+                    && let Ok(stat) = filesystem.stat(scope, &path).await
+                {
+                    if entry.kind == ProjectFsEntryKind::File {
+                        entry.size_bytes = Some(stat.len);
+                    }
+                    entry.modified_at = stat
+                        .modified
+                        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                        .and_then(|since| i64::try_from(since.as_millis()).ok());
+                }
+                entry
+            })
+            .buffered(LIST_STAT_CONCURRENCY)
+            .collect()
+            .await)
     }
 
     async fn read_file(
@@ -309,6 +339,7 @@ mod tests {
             .expect("seeded file appears in listing");
         assert_eq!(report.path, "/workspace/report.csv");
         assert_eq!(report.kind, ProjectFsEntryKind::File);
+        assert_eq!(report.size_bytes, Some(5), "a listed file carries its size");
 
         let file = reader
             .read_file(&thread_scope(), "/workspace/report.csv")

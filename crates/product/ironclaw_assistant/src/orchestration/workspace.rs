@@ -253,6 +253,8 @@ mod tests {
                     name: name.to_string(),
                     path: format!("{path}/{name}"),
                     kind: *kind,
+                    size_bytes: None,
+                    modified_at: None,
                 })
                 .collect();
             Ok(ProductSurfaceQueryPage {

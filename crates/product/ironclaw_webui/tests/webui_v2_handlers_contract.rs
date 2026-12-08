@@ -1385,6 +1385,8 @@ impl StubServices {
                             name: "report.md".to_string(),
                             path: format!("{}/report.md", request.path.trim_end_matches('/')),
                             kind: ProjectFsEntryKind::File,
+                            size_bytes: None,
+                            modified_at: None,
                         }],
                     })
                     .expect("project fs list payload"),
@@ -1443,6 +1445,8 @@ impl StubServices {
                             name: "today.md".to_string(),
                             path: entry_path,
                             kind: ProjectFsEntryKind::File,
+                            size_bytes: None,
+                            modified_at: None,
                         }],
                     })
                     .expect("fs list payload"),

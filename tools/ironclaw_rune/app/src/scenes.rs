@@ -357,6 +357,14 @@ pub const SCENES: &[Scene] = &[
         crate::chat::side::fixtures::worktree_place,
     ),
     ("side-agents", crate::chat::side::fixtures::agents),
+    ("side-agents-light", |s| {
+        crate::chat::side::fixtures::agents(s);
+        light_theme(s);
+    }),
+    (
+        "side-agents-empty",
+        crate::chat::side::fixtures::agents_empty,
+    ),
     ("side-browser", crate::chat::side::fixtures::browser),
     ("side-changes", crate::chat::side::fixtures::changes),
     (
@@ -390,6 +398,30 @@ pub const SCENES: &[Scene] = &[
     ("side-history", crate::chat::side::fixtures::history),
     ("side-no-folder", crate::chat::side::fixtures::no_folder),
     ("side-outputs", crate::chat::side::fixtures::outputs),
+    (
+        "side-outputs-empty",
+        crate::chat::side::fixtures::outputs_empty,
+    ),
+    (
+        "side-outputs-filter",
+        crate::chat::side::fixtures::outputs_filter,
+    ),
+    (
+        "side-outputs-narrow",
+        crate::chat::side::fixtures::outputs_narrow,
+    ),
+    ("side-outputs-light", |s| {
+        crate::chat::side::fixtures::outputs_wide(s);
+        light_theme(s);
+    }),
+    (
+        "side-outputs-open",
+        crate::chat::side::fixtures::outputs_open,
+    ),
+    (
+        "side-outputs-wide",
+        crate::chat::side::fixtures::outputs_wide,
+    ),
     ("side-remote", crate::chat::side::fixtures::remote),
     ("side-routines", crate::chat::side::fixtures::routines),
     ("side-session", crate::chat::side::fixtures::session),

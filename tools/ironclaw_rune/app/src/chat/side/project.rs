@@ -574,14 +574,16 @@ fn walk(x: &SideState, dir: &Path, depth: usize, rows: &mut Vec<(Entry, usize)>)
 pub(super) fn fixture_remote(x: &mut SideState, entries: &[(&str, bool)]) {
     let list = entries
         .iter()
-        .map(|(name, dir)| ProjectFsEntry {
-            name: (*name).to_string(),
-            path: format!("{REMOTE_ROOT}/{name}"),
-            kind: if *dir {
-                ProjectFsEntryKind::Directory
-            } else {
-                ProjectFsEntryKind::File
-            },
+        .map(|(name, dir)| {
+            ProjectFsEntry::new(
+                *name,
+                format!("{REMOTE_ROOT}/{name}"),
+                if *dir {
+                    ProjectFsEntryKind::Directory
+                } else {
+                    ProjectFsEntryKind::File
+                },
+            )
         })
         .collect();
     x.project

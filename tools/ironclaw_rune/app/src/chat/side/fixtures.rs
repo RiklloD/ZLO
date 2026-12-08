@@ -384,15 +384,25 @@ pub fn agents(s: &mut State) {
             task(serde_json::json!({
                 "taskId": "a1", "title": "Port the side pane", "status": "running",
                 "provider": "anthropic", "model": "claude-opus-5-5", "childThreadId": "c1",
-                "createdAt": now - 420_000, "startedAt": now - 400_000
+                "createdAt": now - 420_000, "startedAt": now - 400_000,
+                "progress": {"lastTool": "Edit", "latestOutput": "Reworking the dock header so the tabs keep their place while it slides."}
+            })),
+            task(serde_json::json!({
+                "taskId": "a4", "title": "Port the composer", "status": "running",
+                "provider": "openai", "model": "gpt-6.1", "childThreadId": "c4",
+                "createdAt": now - 200_000, "startedAt": now - 190_000,
+                "progress": {"latestOutput": "Reading the attachment strip before touching the send button."}
             })),
             task(serde_json::json!({
                 "taskId": "a2", "title": "Port the settings pages", "status": "completed",
-                "model": "claude-sonnet-5-5", "createdAt": now - 900_000, "startedAt": now - 880_000,
-                "finishedAt": now - 300_000, "summary": "All twelve pages ported; scenes render."
+                "provider": "anthropic", "model": "claude-sonnet-5-5", "childThreadId": "c2",
+                "createdAt": now - 900_000, "startedAt": now - 880_000,
+                "finishedAt": now - 300_000,
+                "summary": "All twelve pages ported and their scenes render. Appearance keeps its live preview; Keys and Memory moved under one group. Two follow-ups are left: the search field loses focus after a page change, and the Threads page still needs its empty state."
             })),
             task(serde_json::json!({
                 "taskId": "a3", "title": "Port voice", "status": "failed",
+                "provider": "google", "model": "gemini-4-neon",
                 "createdAt": now - 1_200_000, "error": "Usage limit reached before the first turn."
             })),
         ]
@@ -400,6 +410,25 @@ pub fn agents(s: &mut State) {
         .flatten()
         .collect(),
     });
+    base(s, Some(Tab::Agents), None, |_| {});
+    // The side pane's own helper, under it on a rail.
+    super::agents::fixture_tasks(
+        s,
+        "c1",
+        task(serde_json::json!({
+            "taskId": "a5", "title": "Check the tab switcher at narrow widths", "status": "completed",
+            "provider": "anthropic", "model": "claude-haiku-5-5", "parentThreadId": "c1",
+            "childThreadId": "c5", "createdAt": now - 300_000, "startedAt": now - 290_000,
+            "finishedAt": now - 200_000, "summary": "Pills keep their labels down to 260 pt."
+        }))
+        .into_iter()
+        .collect(),
+    );
+    crate::design::brands::preload(s, &["anthropic", "openai", "google"], 12.);
+}
+
+/// A conversation that delegated nothing.
+pub fn agents_empty(s: &mut State) {
     base(s, Some(Tab::Agents), None, |_| {});
 }
 
@@ -532,25 +561,90 @@ pub fn machines(s: &mut State) {
     }]));
 }
 
-pub fn outputs(s: &mut State) {
+/// The conversation's files as the gateway lists them: two written by the
+/// latest turn, older ones under their day headings, one folder open.
+fn output_files(x: &mut SideState) {
     use zlo_client::workspace_views::{ProjectFsEntry, ProjectFsEntryKind};
-    let entry = |name: &str, kind| ProjectFsEntry {
+    let now = chrono::Utc::now().timestamp_millis();
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    let entry = |dir: &str, name: &str, size: u64, ago: i64| ProjectFsEntry {
         name: name.into(),
-        path: format!("/workspace/{name}"),
-        kind,
+        path: format!("/workspace/{dir}{name}"),
+        kind: if size == 0 {
+            ProjectFsEntryKind::Directory
+        } else {
+            ProjectFsEntryKind::File
+        },
+        size_bytes: (size > 0).then_some(size),
+        modified_at: Some(now - ago),
     };
-    base(s, Some(Tab::Browser), Some(Tab::Outputs), |x| {
-        outputs::fixture(
-            x,
+    outputs::fixture(
+        x,
+        vec![
+            entry("", "launch_report.md", 18_400, 2 * MIN),
+            entry("", "signups_by_week.png", 412_000, 3 * MIN),
+            entry("", "reports", 0, 40 * MIN),
+            entry("", "cohort_export.csv", 2_300_000, 5 * 60 * MIN),
+            entry("", "pricing_page.html", 9_100, DAY + 2 * 60 * MIN),
+            entry("", "scratch", 0, 3 * DAY),
+            entry("", "build_charts.py", 3_200, 3 * DAY),
+            entry("", "interview_notes.docx", 61_000, 12 * DAY),
+            entry("", "ten_words.pdf", 148_000, 30 * DAY),
+        ],
+        vec![(
+            "/workspace/reports",
             vec![
-                entry("reports", ProjectFsEntryKind::Directory),
-                entry("chart.png", ProjectFsEntryKind::File),
-                entry("summary.md", ProjectFsEntryKind::File),
-                entry("ten_words.pdf", ProjectFsEntryKind::File),
+                entry("reports/", "q3_summary.md", 7_800, 40 * MIN),
+                entry("reports/", "q3_tables.xlsx", 96_000, 2 * 60 * MIN),
             ],
-        );
+        )],
+        4 * MIN,
+    );
+}
+
+pub fn outputs(s: &mut State) {
+    base(s, Some(Tab::Browser), Some(Tab::Outputs), output_files);
+}
+
+/// Outputs alone and narrow, as beside a long conversation.
+pub fn outputs_narrow(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), output_files);
+    s.prefs.work_width = 280.;
+}
+
+/// Outputs with nothing written yet.
+pub fn outputs_empty(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), outputs::fixture_empty);
+}
+
+/// The filter typed in: matches from every folder, the first one ready
+/// for Return.
+pub fn outputs_filter(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_files(x);
+        outputs::fixture_filter(x, "q3");
     });
 }
+
+/// A file open in a narrow pane: the preview takes the list's place.
+pub fn outputs_open(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_files(x);
+        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+    });
+}
+
+/// The work panel expanded: the list stays beside the open file.
+pub fn outputs_wide(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_files(x);
+        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+        x.wide[Dock::Work.ix()] = true;
+    });
+}
+
+const OUTPUT_REPORT: &str = "# Launch report\n\nSign-ups rose **18%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- The comparison table moved above the fold\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again on Friday and compare retention at day 7.\n";
 
 /// Scene `side-session`: the session card over a side chat that has its
 /// own extras: the compact model pill, a goal and a queued follow-up.

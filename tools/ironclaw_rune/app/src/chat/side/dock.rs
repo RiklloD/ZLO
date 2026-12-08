@@ -208,7 +208,7 @@ fn dock(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, dock: Dock)
     }
     let p = &s.palette;
     let tab = dock_tab(s, dock);
-    let body = super::body(s, cx, k, layer, tab);
+    let body = super::body(s, cx, k, layer, tab, w);
     let dragging = side(s).and_then(|x| x.drag).is_some_and(|(d, _)| d == dock);
     let pane = col()
         .key(format!("side-{}-pane", dock.key()))

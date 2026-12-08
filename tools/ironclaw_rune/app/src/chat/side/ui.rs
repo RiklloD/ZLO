@@ -114,6 +114,40 @@ pub fn empty_card(
         .child(card)
 }
 
+/// A tab with nothing in it yet: a quiet glyph, one line saying so, one
+/// saying what will show up, and an optional way to start. Centred and
+/// flat (no card, no accent), so an empty tab reads as resting, not as an
+/// alert.
+pub fn blank(
+    s: &State,
+    glyph: &'static Icon,
+    title: impl Into<String>,
+    body: impl Into<String>,
+    action: Option<El>,
+) -> El {
+    let p = &s.palette;
+    let mut column = col()
+        .w_full()
+        .max_w(300.)
+        .items_center()
+        .gap(6.)
+        .child(icon(glyph, 22.).color(p.text_faint))
+        .child(el().h(4.))
+        .child(line(title, sm_med(), p.text))
+        .child(para(body, xs(), p.text_muted).align(rune::Align::Center));
+    if let Some(action) = action {
+        column = column.child(el().h(8.)).child(action);
+    }
+    row()
+        .w_full()
+        .justify_center()
+        .px(24.)
+        .pt(56.)
+        .pb(24.)
+        .transition(motion::fade())
+        .child(column)
+}
+
 /// Compact uppercase section label used inside side-pane launchpads.
 pub fn section_label(s: &State, content: impl Into<String>) -> El {
     el().w_full().px(4.).pt(6.).pb(2.).child(line(
