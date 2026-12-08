@@ -93,6 +93,12 @@ pub struct AgentsNav {
     beats: HashMap<String, Vec<Beat>>,
     /// The list shows finished agents' results instead of the live lanes.
     results: bool,
+    /// The main agent of the family the tab last showed: what the person
+    /// set up for one family (its filter, drawer, message, results view,
+    /// an armed Stop all) ends when another conversation's family shows.
+    root: Option<String>,
+    /// The result card whose Copy was last pressed, for its own check.
+    copied: Option<String>,
     /// When Stop all was pressed once: a second press within
     /// [`STOP_ARMED_FOR`] stops every running agent.
     stop_armed: Option<Instant>,
@@ -372,6 +378,21 @@ pub(crate) fn sync_trail(s: &mut State) {
         nav.landed = None;
         nav.trail.clear();
     }
+    // Another conversation's family: what was set up for the last one
+    // does not carry over.
+    let root = open
+        .as_deref()
+        .map(|open| ancestry(s, open).pop().unwrap_or_else(|| open.to_string()));
+    let nav = &mut s.workspace.agents;
+    if nav.root != root {
+        nav.root = root;
+        nav.filter = None;
+        nav.drawer = None;
+        nav.reply.clear();
+        nav.results = false;
+        nav.stop_armed = None;
+        nav.copied = None;
+    }
     // A filter ends with its group or its conversation: it never comes
     // back by itself when a later agent lands in that group.
     if s.workspace.agents.filter.is_some() {
@@ -391,9 +412,19 @@ pub(crate) fn sync_trail(s: &mut State) {
 /// tab shows.
 pub(crate) fn observe(s: &mut State) {
     let now = Utc::now().timestamp_millis();
+    // The open thread's tasks come from its chat; a copy the tab read while
+    // another thread was open is stale and would speak over them.
+    let open = open_id(s);
     let seen: Vec<(String, Option<String>, String)> = bridge::tasks(s)
         .iter()
-        .chain(s.workspace.agents.tasks.values().flatten())
+        .chain(
+            s.workspace
+                .agents
+                .tasks
+                .iter()
+                .filter(|(parent, _)| Some(parent.as_str()) != open)
+                .flat_map(|(_, tasks)| tasks),
+        )
         .filter(|t| t.status.is_live())
         .filter_map(|t| {
             let progress = t.progress.as_ref()?;
@@ -441,6 +472,8 @@ fn push_beat(nav: &mut AgentsNav, task: String, beat: Beat) {
 /// typed there would be: it steers the agent if it is working, and starts
 /// a turn if it is not.
 fn send_reply(s: &mut State, thread: String, task: Option<String>) {
+    // The message belongs to the drawer it was written in.
+    let drawer = s.workspace.agents.drawer.clone();
     let text = s.workspace.agents.reply.text.trim().to_string();
     let Some(channel) = s.chat.as_ref().and_then(|c| c.channel.clone()) else {
         return;
@@ -461,7 +494,10 @@ fn send_reply(s: &mut State, thread: String, task: Option<String>) {
             nav.sending = false;
             match result {
                 Ok(_) => {
-                    nav.reply.clear();
+                    // Words written meanwhile to another agent stay.
+                    if nav.drawer == drawer {
+                        nav.reply.clear();
+                    }
                     if let Some(task) = task {
                         push_beat(
                             nav,

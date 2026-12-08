@@ -181,7 +181,10 @@ impl Shelf {
     /// The file a wide pane shows without being asked: the newest turn's
     /// first card.
     pub(super) fn lead(&self) -> Option<&Node> {
-        self.sections.iter().find_map(|s| s.delivered.first())
+        self.sections
+            .iter()
+            .find_map(|s| s.delivered.first())
+            .or_else(|| self.pinned.first())
     }
 
     /// Every card's file, in shelf order: what next and previous step over.
@@ -193,7 +196,7 @@ impl Shelf {
 }
 
 /// A prompt as a heading: its first line, without the attachment marks.
-fn heading(text: &str) -> String {
+pub(super) fn heading(text: &str) -> String {
     let mut line = text.trim().lines().next().unwrap_or_default().to_string();
     while let Some(from) = line.find("{{attachment:") {
         match line[from..].find("}}") {

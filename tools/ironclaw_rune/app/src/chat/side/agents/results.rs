@@ -59,16 +59,21 @@ fn card(s: &State, k: &Kit, m: &Member<'_>, width: f32) -> El {
                     .max_lines(18),
             );
             let (copy, quote) = (text.clone(), text);
+            let card_key = m.key.clone();
+            // This card's own check, not every card's.
+            let copied = flash::shows(s, "agents-copy-card")
+                && s.workspace.agents.copied.as_deref() == Some(m.key.as_str());
             card = card.child(
                 row()
                     .w_full()
                     .gap(4.)
                     .child(
-                        ui::btn("Copy")
-                            .icon(&icons::COPY)
+                        ui::btn(if copied { "Copied" } else { "Copy" })
+                            .icon(if copied { &icons::CHECK } else { &icons::COPY })
                             .on_press_tx(move |s: &mut State, tx| {
                                 tx.copy(copy.clone());
-                                flash::flash(s, "agents-copy-all", tx);
+                                s.workspace.agents.copied = Some(card_key.clone());
+                                flash::flash(s, "agents-copy-card", tx);
                             })
                             .build(k)
                             .key("copy"),

@@ -194,12 +194,14 @@ fn every_lane_shares_one_time_axis() {
 fn a_wide_agents_pane_keeps_an_inspector_beside_the_lanes() {
     let mut rt = runtime(fixtures::agents_wide, (1440., 900.));
     let (lane, _) = rt.presented("agent-c1").expect("lanes listed");
-    // Nobody was picked: the first working agent (the newest) is inspected.
-    let (reply, _) = rt.presented("agent-reply-c4").expect("its drawer shows");
+    // Nobody was picked: the first working agent (the newest) is inspected,
+    // with a way to write to it but no half-open message.
+    let (write, _) = rt.presented("agent-write-c4").expect("its drawer shows");
     assert!(
-        reply[0] >= lane[0] + lane[2],
+        write[0] >= lane[0] + lane[2],
         "the inspector sits to the right of the lanes"
     );
+    assert!(rt.presented("agent-reply-c4").is_none());
     let before = lane[3];
     click(&mut rt, "agent-c2-head");
     assert!(
@@ -224,4 +226,19 @@ fn a_rewritten_file_shows_what_changed_on_request() {
     assert!(!marked(&rt), "a second press shows the file again");
     // The prompt that made it is one press away.
     assert!(rt.presented("outputs-staged-turn").is_some());
+}
+
+#[test]
+fn a_table_file_opens_as_a_table() {
+    let rt = runtime(fixtures::outputs_table, (1440., 900.));
+    // Its columns are the header's, left to right.
+    let column = |ix: usize| rt.presented(&ix.to_string()).expect("a header cell").0;
+    assert!(column(0)[0] < column(1)[0] && column(1)[0] < column(4)[0]);
+    // And every row of the file has its line under them.
+    let (rows, _) = rt.presented("rows").expect("the rows");
+    assert!(
+        rows[3] >= 8. * 20.,
+        "eight rows take eight lines' room: {rows:?}"
+    );
+    assert!(rows[1] >= column(0)[1] + column(0)[3] - 0.5);
 }

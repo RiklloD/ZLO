@@ -801,6 +801,18 @@ pub fn outputs_diff(s: &mut State) {
     output_chart(s);
 }
 
+/// The cohort export on stage: a table file as a table.
+pub fn outputs_table(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_open(x, "/workspace/cohort_export.csv", OUTPUT_COHORTS);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+}
+
+const OUTPUT_COHORTS: &str = "cohort,users,day_7,day_30,plan\n2026-W40,301,54%,31%,monthly\n2026-W41,340,57%,33%,monthly\n2026-W42,362,58%,35%,monthly\n2026-W43,389,60%,36%,annual\n2026-W44,412,61%,38%,annual\n2026-W45,455,63%,41%,annual\n2026-W46,538,66%,44%,annual\n2026-W47,\"1,204\",68%,,annual\n";
+
 const OUTPUT_REPORT_BEFORE: &str = "# Launch report\n\nSign-ups rose **12%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again next month.\n";
 
 const OUTPUT_REPORT: &str = "# Launch report\n\nSign-ups rose **18%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- The comparison table moved above the fold\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again on Friday and compare retention at day 7.\n";

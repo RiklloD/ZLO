@@ -437,7 +437,7 @@ fn drawer(s: &State, k: &Kit, m: &Member<'_>, here: bool) -> El {
             );
             trail = trail.child(
                 row()
-                    .key(format!("beat-{}", beat.at))
+                    .key(format!("beat-{}-{ix}", beat.at))
                     // A step the person's own press brought wipes in.
                     .transition(motion::reveal())
                     .w_full()
@@ -509,8 +509,32 @@ fn drawer(s: &State, k: &Kit, m: &Member<'_>, here: bool) -> El {
     }
     out = out.child(actions);
 
-    // A line to the agent: a message in its own conversation, sent from here.
-    if let Some(thread) = m.thread.clone().filter(|_| !here) {
+    // A line to the agent: a message in its own conversation, sent from
+    // here. Only in the drawer the person opened: an agent a wide pane
+    // shows by itself can change under a half-written message.
+    let picked = s.workspace.agents.drawer.as_deref() == Some(m.key.as_str());
+    if !picked && !here && m.thread.is_some() {
+        let key = m.key.clone();
+        out = out.child(
+            row().w_full().child(
+                ui::btn(match group {
+                    Group::Needs => "Answer it",
+                    Group::Working => "Steer it",
+                    _ => "Ask a follow-up",
+                })
+                .icon(&icons::CORNER_UP_RIGHT)
+                .on_press(move |s: &mut State| {
+                    let nav = &mut s.workspace.agents;
+                    nav.drawer = Some(key.clone());
+                    nav.reply.clear();
+                    nav.reply.focused = true;
+                })
+                .build(k)
+                .key(format!("agent-write-{}", m.key)),
+            ),
+        );
+    }
+    if let Some(thread) = m.thread.clone().filter(|_| !here && picked) {
         let task = m.task.map(|t| t.task_id.clone());
         let sending = s.workspace.agents.sending;
         let (to, about) = (thread.clone(), task.clone());

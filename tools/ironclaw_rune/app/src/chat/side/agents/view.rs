@@ -493,7 +493,9 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             .filter_map(|m| run_of(s, m, now))
             .collect();
         let finished = count_of(&counts, Group::Done) + count_of(&counts, Group::Failed);
-        let results = s.workspace.agents.results && finished > 0;
+        let total: usize = counts.iter().sum();
+        // The switch back to Live only shows for two agents or more.
+        let results = s.workspace.agents.results && finished > 0 && total >= 2;
         let split = width >= SPLIT_MIN && !results;
         let lanes_w = if split { (width * 0.56).round() } else { width };
         // The lane's own padding on both sides of its track.

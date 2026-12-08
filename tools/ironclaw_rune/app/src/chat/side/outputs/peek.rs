@@ -93,7 +93,10 @@ impl Peeks {
 /// Whether a peek is worth a fetch: the kinds a card can show small,
 /// within the size caps.
 pub(super) fn wanted(node: &Node) -> bool {
-    let size = node.size.unwrap_or(0);
+    // Without a size (an older backend) nothing says it is small enough.
+    let Some(size) = node.size else {
+        return false;
+    };
     match Kind::of(&node.name) {
         Kind::Image => size <= IMAGE_LIMIT && !node.name.to_ascii_lowercase().ends_with(".heic"),
         Kind::Doc | Kind::Data | Kind::Code | Kind::Web | Kind::Other => {
@@ -229,11 +232,11 @@ pub(super) fn text(name: &str, head: &str) -> Peek {
             }
         }
         "html" | "htm" => {
-            let lower = head.to_lowercase();
+            // ASCII lowercasing keeps every byte where it was.
+            let lower = head.to_ascii_lowercase();
             let title = lower.find("<title>").and_then(|from| {
                 let from = from + "<title>".len();
                 let len = lower[from..].find("</title>")?;
-                // Lowercasing kept every byte offset: the tag is ASCII.
                 head.get(from..from + len)
                     .map(|t| short(t.trim()))
                     .filter(|t| !t.is_empty())

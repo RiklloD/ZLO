@@ -1516,7 +1516,9 @@ impl Transcript {
             .filter_map(|m| {
                 Some(Prompt {
                     message_id: m.message_id.clone(),
-                    text: m.content.clone().unwrap_or_default(),
+                    // As the transcript shows it: without the context the
+                    // backend expanded from mentions.
+                    text: shown_text(m),
                     sent_ms: m.created_at?.timestamp_millis(),
                 })
             })

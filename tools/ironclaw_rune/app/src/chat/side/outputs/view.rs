@@ -11,8 +11,9 @@ use super::super::preview::{self, Opened};
 use super::super::ui::{self, sm, sm_med, xs};
 use super::super::{SideState, Tone, side, side_mut, side_total};
 use super::{
-    Mode, Node, OutputsState, Row, TOP, cards, close_preview, delta, entries, neighbours,
-    open_cursor, press, read_index, refresh, rows, show_message, step, toggle_pin, turn_of,
+    Mode, Node, OutputsState, Row, SPLIT_MIN, TOP, cards, close_preview, delta, entries,
+    neighbours, open_cursor, press, read_index, refresh, rows, sheet, show_message, step,
+    toggle_pin, turn_of,
 };
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
@@ -24,8 +25,7 @@ use crate::state::State;
 const ROW_H: f32 = 30.;
 /// A folder level's indent.
 const INDENT: f32 = 14.;
-/// From this pane width the list stays beside the preview.
-const SPLIT_MIN: f32 = 620.;
+
 /// The widest a staged document's text sets beside the shelf.
 const MEASURE: f32 = 720.;
 /// From this list width a file's size shows beside its age.
@@ -60,6 +60,8 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
         return ui::loading(k);
     };
     let o = &x.outputs;
+    // What the stage's follow logic goes by, outside the view.
+    o.pane_w.set(width);
     // Beside the list only once there is a list: an empty, loading or
     // failed workspace keeps the whole pane.
     let listed = o.children.get(TOP).is_some_and(|top| !top.is_empty());
@@ -81,7 +83,7 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
                     .key(format!("outputs-pane-{}", opened.path.display()))
                     .transition(motion::fade())
                     .child(toolbar(s, k, o, opened, stage, stage_w))
-                    .child(stage_body(s, k, o, opened, stage))
+                    .child(stage_body(s, k, o, opened, stage, stage_w))
             }
             None => ui::fill_col()
                 .key("outputs-pane-none")
@@ -117,7 +119,7 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             Level::Detail,
             ui::fill_col()
                 .child(toolbar(s, k, o, opened, Stage::Alone, width))
-                .child(stage_body(s, k, o, opened, Stage::Alone)),
+                .child(stage_body(s, k, o, opened, Stage::Alone, width)),
         ),
         None => drill::level("outputs", Level::List, listing(s, k, x, width)),
     }
@@ -139,25 +141,43 @@ fn staged_path(o: &OutputsState, stage: Stage) -> Option<String> {
     }
 }
 
-/// The text the staged file held before the agent rewrote it, and now.
-fn rewritten<'a>(
-    o: &'a OutputsState,
-    opened: &'a Opened,
-    stage: Stage,
-) -> Option<(&'a str, &'a str)> {
-    let preview::Preview::Text { text, .. } = &opened.preview else {
-        return None;
-    };
-    let before = o.befores.get(&staged_path(o, stage)?)?;
-    (before != text).then_some((before.as_str(), text.as_str()))
+/// The staged file's difference from what it held before the agent
+/// rewrote it.
+fn rewritten(o: &OutputsState, stage: Stage) -> Option<&super::Before> {
+    o.befores.get(&staged_path(o, stage)?)
 }
 
 /// The stage under its bar: the file, or what changed in it.
-fn stage_body(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage) -> El {
+fn stage_body(
+    s: &State,
+    k: &Kit,
+    o: &OutputsState,
+    opened: &Opened,
+    stage: Stage,
+    width: f32,
+) -> El {
     if o.diffing
-        && let Some((before, now)) = rewritten(o, opened, stage)
+        && let Some(before) = rewritten(o, stage)
     {
-        return changes(s, before, now, &preview_key(opened));
+        return changes(s, before, &preview_key(opened));
+    }
+    // A table file reads as a table.
+    if let Some(sheet) = o
+        .sheet
+        .as_ref()
+        .filter(|sheet| staged_path(o, stage).as_deref() == Some(sheet.path.as_str()))
+    {
+        let mut out = ui::fill_col()
+            .key(format!("{}-sheet", preview_key(opened)))
+            .child(sheet::view(s, k, sheet, width));
+        if sheet.cut {
+            out = out.child(el().w_full().px(12.).py(6.).child(ui::line(
+                format!("Showing the first {} rows.", sheet.len()),
+                xs(),
+                s.palette.text_faint,
+            )));
+        }
+        return out;
     }
     // A page's measure beside the shelf; the whole of a narrow pane.
     let measure = (stage != Stage::Alone).then_some(MEASURE);
@@ -166,10 +186,10 @@ fn stage_body(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stag
 
 /// What changed in the staged file: added lines marked down their side,
 /// removed ones dimmed and marked, long unchanged stretches folded.
-fn changes(s: &State, before: &str, now: &str, key: &str) -> El {
+fn changes(s: &State, before: &super::Before, key: &str) -> El {
     let p = &s.palette;
     let mut out = col().w_full().max_w(MEASURE).gap(1.);
-    for (ix, line) in delta::rows(before, now).into_iter().enumerate() {
+    for (ix, line) in before.rows.iter().cloned().enumerate() {
         out = out.child(match line {
             delta::Row::Skipped(n) => row()
                 .key(format!("skip-{ix}"))
@@ -241,7 +261,6 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
         );
     }
     let query = o.needle();
-    let list = std::rc::Rc::new(rows(o));
 
     let mut bar = row().w_full().px(8.).pt(2.).pb(6.).gap(6.).items_center();
     bar = bar.child(
@@ -316,6 +335,7 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
                 .child(cards::shelf(s, k, x, width)),
         );
     }
+    let list = std::rc::Rc::new(rows(o));
     if list.is_empty() {
         let note = if o.index_loading {
             "Searching…".to_string()
@@ -594,6 +614,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
         });
     // The prompt that made it, as the way back to that message.
     let made_by = scoped.as_deref().and_then(|path| turn_of(o, path));
+    let has_turn = made_by.is_some();
     let mut under = row().w_full().gap(5.).items_center();
     if let Some((message, words)) = made_by {
         under = under.child(
@@ -619,8 +640,8 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
         );
     }
     if !facts.is_empty() {
-        under = under.child(row().child(ui::line(
-            if under_has_turn(&scoped, o) {
+        under = under.child(row().shrink().min_w(0.).child(ui::line(
+            if has_turn {
                 format!("· {}", facts.join(" · "))
             } else {
                 facts.join(" · ")
@@ -650,8 +671,12 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
     };
     bar = bar.child(el().w(4.)).child(title);
     // Only where there is a file to go to: a lone file has neither.
-    let (before, after) = neighbours(o);
-    if !following && (before.is_some() || after.is_some()) {
+    let (before, after) = if following {
+        (None, None)
+    } else {
+        neighbours(o)
+    };
+    if before.is_some() || after.is_some() {
         for (to, glyph, tip, key) in [
             (before, &icons::CHEVRON_UP, "Previous file", "outputs-prev"),
             (after, &icons::CHEVRON_DOWN, "Next file", "outputs-next"),
@@ -668,12 +693,20 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
     }
 
     let (open, reveal) = (opened.path.clone(), opened.path.clone());
-    let mut acts = row().w_full().pl(10.).pr(6.).pb(6.).gap(2.).items_center();
+    // Wraps under a narrow pane rather than running off its edge.
+    let mut acts = row()
+        .w_full()
+        .pl(10.)
+        .pr(6.)
+        .pb(6.)
+        .gap(2.)
+        .items_center()
+        .flex_wrap();
     if let Some(path) = scoped.clone() {
         let ask = path.clone();
         acts = acts.child(
             // A narrow pane keeps the word short.
-            ui::outline(if width < 300. {
+            ui::outline(if width < 340. {
                 "Ask"
             } else {
                 "Ask about this"
@@ -688,8 +721,8 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
         );
     }
     // The agent rewrote it while it was on stage: what changed.
-    if let Some((before, now)) = rewritten(o, opened, stage) {
-        let (added, removed) = delta::count(before, now);
+    if let Some(before) = rewritten(o, stage) {
+        let (added, removed) = (before.added, before.removed);
         acts = acts.child(el().w(4.)).child(
             row()
                 .key("outputs-changes")
@@ -777,13 +810,6 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
         .child(bar)
         .child(acts)
         .child(el().w_full().h(1.).fill(p.border))
-}
-
-/// Whether the staged file's facts follow a prompt on their line.
-fn under_has_turn(scoped: &Option<String>, o: &OutputsState) -> bool {
-    scoped
-        .as_deref()
-        .is_some_and(|path| turn_of(o, path).is_some())
 }
 
 /// The Outputs tab's refresh button, for the dock's title row.

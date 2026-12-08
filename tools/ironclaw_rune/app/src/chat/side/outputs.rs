@@ -29,6 +29,7 @@ use crate::state::State;
 mod cards;
 mod delta;
 mod peek;
+mod sheet;
 mod shelf;
 mod view;
 pub(super) use view::{actions, status, view};
@@ -133,7 +134,7 @@ pub(super) struct OutputsState {
     peeks: peek::Peeks,
     /// Every file's modified time when the latest turn began: a file that
     /// changed since was edited, one that was not there is new.
-    before_turn: Option<HashMap<String, i64>>,
+    before_turn: Option<HashSet<String>>,
     /// The modified time `opened` was read at: a later one reloads it.
     opened_stamp: Option<i64>,
     /// The shelf's lead file, kept loaded for a wide pane's stage while
@@ -150,9 +151,19 @@ pub(super) struct OutputsState {
     fresh_total: usize,
     /// The conversation's prompts the shelf was arranged by.
     prompts: Vec<zlo_client::transcript::Prompt>,
-    /// The text a staged file held before the agent rewrote it, by path:
-    /// what its diff is against. Only for files the stage showed twice.
-    befores: HashMap<String, String>,
+    /// What a staged file held before the agent rewrote it, by path, as
+    /// its diff against what it holds now (worked out once, when the new
+    /// text lands). Only for files the stage showed twice.
+    befores: HashMap<String, Before>,
+    /// The lead being loaded: its path and modified time.
+    lead_want: Option<(String, Option<i64>)>,
+    /// The pane's width when last drawn: the stage follows the shelf's
+    /// lead only in a pane wide enough to show both.
+    pane_w: std::cell::Cell<f32>,
+    /// Bumped per watch timer; an older one ends itself.
+    watch_gen: Generation,
+    /// The staged file as a table, when it is one ([`sheet`]).
+    sheet: Option<sheet::Sheet>,
     /// The stage shows the staged file's changes, not the file.
     diffing: bool,
     /// The watch timer is set ([`watch`]).
@@ -197,6 +208,10 @@ impl Default for OutputsState {
             fresh_total: 0,
             prompts: Vec::new(),
             befores: HashMap::new(),
+            lead_want: None,
+            pane_w: std::cell::Cell::new(0.),
+            watch_gen: Generation::default(),
+            sheet: None,
             diffing: false,
             watching: false,
             scene_prompts: None,
@@ -270,11 +285,7 @@ impl OutputsState {
             return None;
         }
         Some(
-            match self
-                .before_turn
-                .as_ref()
-                .map(|b| b.contains_key(&node.path))
-            {
+            match self.before_turn.as_ref().map(|b| b.contains(&node.path)) {
                 Some(true) => Change::Edited,
                 _ => Change::New,
             },
@@ -287,6 +298,31 @@ impl OutputsState {
             .flatten()
             .chain(self.index.iter().flatten())
             .find(|n| n.path == path)
+    }
+}
+
+/// A staged file's difference from what it held before it was rewritten.
+struct Before {
+    added: usize,
+    removed: usize,
+    rows: Vec<delta::Row>,
+}
+
+/// From this pane width the shelf stays beside the stage.
+pub(super) const SPLIT_MIN: f32 = 620.;
+
+impl OutputsState {
+    /// The pane is wide enough to show the shelf and the stage together.
+    fn wide(&self) -> bool {
+        self.pane_w.get() >= SPLIT_MIN
+    }
+
+    /// The file a wide pane's stage shows: the person's pick, else the
+    /// lead it follows.
+    pub(super) fn staged(&self) -> Option<&Opened> {
+        self.opened
+            .as_ref()
+            .or_else(|| self.lead.as_ref().filter(|_| self.wide()))
     }
 }
 
@@ -499,11 +535,10 @@ pub(super) fn on_turn_started(s: &mut State) {
                 .values()
                 .flatten()
                 .filter(|n| !n.dir)
-                .map(|n| (n.path.clone(), n.modified.unwrap_or(0)))
+                .map(|n| n.path.clone())
                 .collect()
         });
     }
-    watch(s);
 }
 
 /// A turn ended: read the workspace again, whether or not the tab shows or
@@ -652,13 +687,20 @@ fn settle(s: &mut State, thread: &str) {
         o.node(path)
             .is_some_and(|n| n.modified.is_some() && n.modified != o.opened_stamp)
     });
-    let lead = shelf.lead().cloned();
-    let follow = lead
-        .filter(|n| o.lead_at != Some((n.path.clone(), n.modified)))
-        .filter(|_| o.opened.is_none());
-    if o.opened.is_some() || shelf.lead().is_none() {
+    // Only a pane wide enough for shelf and stage keeps the lead loaded;
+    // a narrow one fetches nothing it will not show.
+    let lead = shelf
+        .lead()
+        .cloned()
+        .filter(|_| o.wide() && o.opened.is_none());
+    let follow = lead.filter(|n| {
+        let at = Some((n.path.clone(), n.modified));
+        o.lead_at != at && o.lead_want != at
+    });
+    if o.opened.is_some() || shelf.lead().is_none() || !o.wide() {
         o.lead = None;
         o.lead_at = None;
+        o.lead_want = None;
     }
     for node in cards {
         read_peek(s, thread.to_string(), node);
@@ -690,8 +732,7 @@ fn show_message(s: &mut State, message_id: String) {
 fn turn_of(o: &OutputsState, path: &str) -> Option<(String, String)> {
     let changed = o.node(path)?.modified?;
     let prompt = o.prompts.iter().rev().find(|p| p.sent_ms <= changed)?;
-    let line = prompt.text.trim().lines().next().unwrap_or_default().trim();
-    (!line.is_empty()).then(|| (prompt.message_id.clone(), line.to_string()))
+    Some((prompt.message_id.clone(), shelf::heading(&prompt.text)))
 }
 
 /// Fetch one card's file and keep its peek.
@@ -733,11 +774,14 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
     let dir = crate::chat::downloads::dir_for("output", &[&thread, &node.path]);
     let Some(x) = side_mut(s) else { return };
     let o = &mut x.outputs;
-    // A lead already on stage stays until its successor has loaded.
+    // A lead already on stage stays, with its own facts, until its
+    // successor has loaded.
     if o.lead.is_none() {
         o.lead = Some(Opened::loading(name.clone(), dir.join(&file)));
+        o.lead_at = Some((node.path.clone(), node.modified));
     }
-    o.lead_at = Some((node.path.clone(), node.modified));
+    let want = (node.path.clone(), node.modified);
+    o.lead_want = Some(want.clone());
     let generation = o.lead_gen.bump();
     let (asked, path) = (thread.clone(), node.path.clone());
     jobs::run(
@@ -753,6 +797,20 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
             let local = match result {
                 Ok(local) => local,
                 Err(e) => {
+                    // The next listing asks again.
+                    if let Some(x) =
+                        side_of(s, &thread).filter(|x| x.outputs.lead_gen == generation)
+                    {
+                        let o = &mut x.outputs;
+                        o.lead_want = None;
+                        if o.lead
+                            .as_ref()
+                            .is_some_and(|lead| matches!(lead.preview, preview::Preview::Loading))
+                        {
+                            o.lead = None;
+                            o.lead_at = None;
+                        }
+                    }
                     tracing::debug!(error = %e, "output lead not read");
                     return;
                 }
@@ -772,12 +830,18 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
                         return;
                     };
                     let o = &mut x.outputs;
-                    // The same lead, rewritten: keep what it held.
-                    if let (Some(was), Some((path, _))) = (o.lead.as_ref(), o.lead_at.clone())
-                        && was.path == local
-                    {
-                        keep_before(&mut o.befores, &path, &was.preview, &read);
+                    let same = o.lead_at.as_ref().is_some_and(|(path, _)| *path == want.0);
+                    match (o.lead.as_ref(), same) {
+                        // The same lead, rewritten: keep what it held.
+                        (Some(was), true) => {
+                            keep_before(&mut o.befores, &want.0, &was.preview, &read)
+                        }
+                        // Another file took the stage: its own view.
+                        _ => o.diffing = false,
                     }
+                    o.sheet = sheet_of(&want.0, &read);
+                    o.lead_at = Some(want);
+                    o.lead_want = None;
                     o.lead = Some(Opened {
                         title: name,
                         path: local,
@@ -789,30 +853,66 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
     );
 }
 
-/// While a turn runs and the tab shows, read the workspace every few
-/// seconds, so files appear and the open one reloads as the agent writes.
-/// One timer at a time; it ends with the turn or when the tab hides.
-fn watch(s: &mut State) {
+/// The tab is where the person can see it: shown, in a window in front,
+/// with the battery saver off.
+fn in_view(s: &State) -> bool {
+    tab_shown(s, Tab::Outputs)
+        && s.page == crate::state::Page::Chat
+        && crate::workspace::window_active(s)
+        && !crate::design::look::saving(s)
+}
+
+/// The app's poll: while a turn runs and the tab is in view, read the
+/// workspace every few seconds, so files appear and the staged one
+/// reloads as the agent writes; and give a pane that just became wide the
+/// lead its stage follows. One timer at a time: it ends with the turn or
+/// when the tab leaves view, and this starts it again.
+pub(super) fn poll(s: &mut State) {
     let Some(thread) = thread_id(s) else { return };
+    let Some(o) = side(s).map(|x| &x.outputs) else {
+        return;
+    };
+    if !o.loaded || !in_view(s) {
+        return;
+    }
+    // Widened since the last listing: the stage has nothing to follow yet.
+    if o.wide()
+        && o.opened.is_none()
+        && o.lead.is_none()
+        && o.lead_want.is_none()
+        && o.arranged.lead().is_some()
+    {
+        settle(s, &thread);
+    }
+    if !super::bridge::running(s) {
+        return;
+    }
     let Some(x) = side_mut(s) else { return };
     if std::mem::replace(&mut x.outputs.watching, true) {
         return;
     }
+    let generation = x.outputs.watch_gen.bump();
     jobs::after_if(s, WATCH_EVERY, move |s, _| {
-        if let Some(x) = side_of(s, &thread) {
-            x.outputs.watching = false;
-        }
-        if thread_id(s).as_deref() != Some(thread.as_str()) || !super::bridge::running(s) {
+        // Another conversation's side, or a newer timer: not this one's.
+        let Some(x) = side_of(s, &thread).filter(|x| x.outputs.watch_gen == generation) else {
             return false;
-        }
-        if tab_shown(s, Tab::Outputs)
-            && side(s).is_some_and(|x| x.outputs.loaded && !x.outputs.refreshing)
+        };
+        x.outputs.watching = false;
+        if in_view(s) && super::bridge::running(s) && side(s).is_some_and(|x| !x.outputs.refreshing)
         {
             refresh(s);
         }
-        watch(s);
-        false
+        // The app's next poll starts the next timer, if it still should.
+        true
     });
+}
+
+/// The conversation's messages loaded: the files its replies named can
+/// be told now (a listing that landed first had no replies to read).
+pub(super) fn on_timeline(s: &mut State) {
+    if let Some(thread) = thread_id(s) {
+        settle(s, &thread);
+    }
 }
 
 /// Read the whole workspace's paths for the filter, once per listing.
@@ -995,6 +1095,7 @@ fn land(s: &mut State, thread: &str, generation: Generation, read: preview::Prev
         let o = &mut x.outputs;
         if let (Some(opened), Some(path)) = (o.opened.as_ref(), o.opened_path.clone()) {
             keep_before(&mut o.befores, &path, &opened.preview, &read);
+            o.sheet = sheet_of(&path, &read);
         }
         if let Some(opened) = o.opened.as_mut() {
             preview::land(opened, read, tx);
@@ -1002,10 +1103,20 @@ fn land(s: &mut State, thread: &str, generation: Generation, read: preview::Prev
     }
 }
 
+/// The staged file's table, when `read` is the text of a table file.
+fn sheet_of(path: &str, read: &preview::Preview) -> Option<sheet::Sheet> {
+    match read {
+        preview::Preview::Text { text, .. } if sheet::is_table(path) => {
+            sheet::Sheet::parse(path, text)
+        }
+        _ => None,
+    }
+}
+
 /// A staged text file is about to show new text: keep what it held, to
 /// diff against. Bounded: a long session starts the memory over.
 fn keep_before(
-    befores: &mut HashMap<String, String>,
+    befores: &mut HashMap<String, Before>,
     path: &str,
     was: &preview::Preview,
     now: &preview::Preview,
@@ -1018,7 +1129,15 @@ fn keep_before(
         if befores.len() >= KEPT && !befores.contains_key(path) {
             befores.clear();
         }
-        befores.insert(path.to_string(), old.clone());
+        let (added, removed) = delta::count(old, new);
+        befores.insert(
+            path.to_string(),
+            Before {
+                added,
+                removed,
+                rows: delta::rows(old, new),
+            },
+        );
     }
 }
 
@@ -1029,6 +1148,7 @@ fn close_preview(s: &mut State) {
         x.outputs.opened_path = None;
         x.outputs.opened_stamp = None;
         x.outputs.diffing = false;
+        x.outputs.sheet = None;
         // A read still in flight must not reopen it.
         x.outputs.open_gen.bump();
     }
@@ -1107,6 +1227,8 @@ fn press(s: &mut State, node: &Node) {
     if let Some(x) = side_mut(s) {
         x.outputs.filter.clear();
         x.outputs.cursor = 0;
+        // The folder shows in the tree, not on the shelf.
+        x.outputs.mode = Mode::Files;
         x.outputs.expanded.extend(above);
         x.outputs.expanded.insert(node.path.clone());
     }
@@ -1199,8 +1321,16 @@ pub(super) fn fixture_files_mode(x: &mut SideState) {
 /// Scenes: the text a file held before the agent rewrote it, and whether
 /// the stage shows the changes.
 pub(super) fn fixture_before(x: &mut SideState, path: &str, old: &str, diffing: bool) {
-    x.outputs.befores.insert(path.into(), old.into());
-    x.outputs.diffing = diffing;
+    let o = &mut x.outputs;
+    if let Some(now) = o.opened.as_ref().map(|opened| &opened.preview) {
+        let was = preview::Preview::Text {
+            text: old.into(),
+            lang: None,
+            cut: false,
+        };
+        keep_before(&mut o.befores, path, &was, now);
+    }
+    o.diffing = diffing;
 }
 
 /// Scenes: the filter as typed.
@@ -1227,6 +1357,11 @@ pub(super) fn fixture_open(x: &mut SideState, path: &str, text: &str) {
         },
     });
     x.outputs.opened_path = Some(path.into());
+    x.outputs.sheet = x
+        .outputs
+        .opened
+        .as_ref()
+        .and_then(|opened| sheet_of(path, &opened.preview));
 }
 
 #[cfg(test)]
