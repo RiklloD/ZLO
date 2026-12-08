@@ -166,6 +166,7 @@ async fn list(
         RebornProjectFsListRequest {
             thread_id: thread_id.to_string(),
             path: path.to_string(),
+            details: false,
         },
         None,
     )?;
@@ -253,6 +254,8 @@ mod tests {
                     name: name.to_string(),
                     path: format!("{path}/{name}"),
                     kind: *kind,
+                    size_bytes: None,
+                    modified_at: None,
                 })
                 .collect();
             Ok(ProductSurfaceQueryPage {

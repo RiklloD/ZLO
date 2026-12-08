@@ -40,6 +40,17 @@ pub trait ProjectFilesystemReader: Send + Sync {
         path: &str,
     ) -> Result<Vec<ProjectFsEntry>, ProjectFsError>;
 
+    /// [`Self::list_dir`] with each entry's size and modified time where
+    /// the reader can tell them. Costs a stat per entry; readers that
+    /// cannot tell answer as `list_dir`.
+    async fn list_dir_detailed(
+        &self,
+        thread_scope: &ThreadScope,
+        path: &str,
+    ) -> Result<Vec<ProjectFsEntry>, ProjectFsError> {
+        self.list_dir(thread_scope, path).await
+    }
+
     /// Read the bytes of the regular file at `path`, with its metadata.
     async fn read_file(
         &self,

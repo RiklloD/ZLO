@@ -632,11 +632,7 @@ fn load(s: &mut State, tab: Tab) {
         }
         Tab::Console => console::load(s),
         Tab::Browser => browser::start(s),
-        Tab::Outputs => {
-            if side(s).is_some_and(|x| x.outputs.files.is_none()) {
-                outputs::browse(s, None);
-            }
-        }
+        Tab::Outputs => outputs::ensure(s),
         Tab::Routines => routines::load(s),
         Tab::Machines => machines::load(s),
         Tab::Files => project::refresh(s),
@@ -827,6 +823,7 @@ fn pick_project_folder(tx: &mut Tx) {
 
 /// A turn is about to start: remember the working tree for its card.
 pub fn on_turn_started(s: &mut State) {
+    outputs::on_turn_started(s);
     changes::checkpoint(s);
 }
 
@@ -834,13 +831,10 @@ pub fn on_turn_started(s: &mut State) {
 pub fn on_turn_ended(s: &mut State) {
     let Some(x) = side(s) else { return };
     let has_repo = x.repo.is_some();
-    let browsed = x.outputs.files.as_ref().map(|f| f.path.clone());
     if has_repo {
         changes::refresh(s);
     }
-    if let Some(path) = browsed {
-        outputs::browse(s, path);
-    }
+    outputs::on_turn_ended(s);
     if tab_shown(s, Tab::Files) {
         project::refresh(s);
     }
@@ -936,6 +930,7 @@ fn badge(s: &State, tab: Tab) -> bool {
         Tab::Activity => activity::waiting(s) > 0 || bridge::running(s),
         Tab::Agents => agents::summary(s).0 > 0,
         Tab::Changes => side(s).is_some_and(|x| x.changes.has_turn()),
+        Tab::Outputs => side(s).is_some_and(|x| x.outputs.unseen()),
         Tab::Browser => browser::page().is_some(),
         Tab::Console => console::is_running(s),
         Tab::SideChat => bridge::side_chat_running(s),
@@ -1041,11 +1036,7 @@ fn tab_status(s: &State, tab: Tab) -> Option<(String, Tone)> {
             plugin_tab(s).map_or_else(|| tab.label().into(), |x| x.title.clone()),
             Tone::Quiet,
         ),
-        Tab::Outputs => match side(s).and_then(|x| x.outputs.count()) {
-            None => ("Workspace files".into(), Tone::Quiet),
-            Some(0) => ("No files yet".into(), Tone::Quiet),
-            Some(n) => (plural(n, "file", "files"), Tone::Good),
-        },
+        Tab::Outputs => outputs::status(s),
         _ => return None,
     })
 }
@@ -1070,7 +1061,7 @@ fn tab_count(s: &State, tab: Tab) -> Option<usize> {
 }
 
 /// The dock's body for its tab.
-fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab) -> El {
+fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, width: f32) -> El {
     let _ = cx;
     if crate::remote::backend_is_remote(s) {
         if tab.local_only() && !side(s).is_some_and(|x| remote_repo::offered(x, tab)) {
@@ -1081,7 +1072,7 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab) -
     }
     match tab {
         Tab::Activity => activity::view(s, k),
-        Tab::Outputs => outputs::view(s, k),
+        Tab::Outputs => outputs::view(s, k, width),
         Tab::Browser => browser::view(s, k),
         Tab::Agents => agents::view(s, k),
         Tab::Routines => routines::view(s, k),
@@ -1185,6 +1176,9 @@ pub(crate) fn short_path(path: &Path) -> String {
 #[cfg(test)]
 #[cfg(target_os = "macos")] // the native views exist on macOS only
 mod native_tests;
+
+#[cfg(test)]
+mod tabs_tests;
 
 #[cfg(test)]
 mod tests {

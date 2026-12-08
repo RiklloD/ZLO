@@ -126,6 +126,8 @@ impl<F: RootFilesystem> FilesystemBrowseReader for MountScopedFilesystemReader<F
                     path,
                     name: entry.name,
                     kind: map_kind(entry.file_type),
+                    size_bytes: None,
+                    modified_at: None,
                 })
             })
             .collect())

@@ -21,20 +21,19 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use chrono::Utc;
-use rune::{Color, El, col, el, icon, row};
-use rune_kit::Kit;
 use zlo_client::ClientError;
 use zlo_client::inbox::{InboxRow, InboxStatus};
-use zlo_client::orchestration::{TaskStatus, TaskView};
+use zlo_client::orchestration::TaskView;
 
 use super::bridge;
-use super::ui::{self, sm, sm_med, tiny, xs};
 use super::{Dock, Tab};
-use crate::design::Palette;
-use crate::icons;
 use crate::jobs;
 use crate::state::State;
+
+mod view;
+pub(crate) use view::Group;
+use view::status;
+pub(super) use view::{actions, elapsed, view};
 
 /// Refresh period while a family member works.
 const LIVE_POLL: Duration = Duration::from_secs(3);
@@ -68,6 +67,12 @@ pub struct AgentsNav {
     polling: bool,
     /// Turns the bounded parent reads so every parent gets read in time.
     turn: usize,
+    /// The group the list is narrowed to, and the main agent of the family
+    /// it was picked in: another conversation's agents are never narrowed
+    /// by it.
+    filter: Option<(String, Group)>,
+    /// Agents whose summary is shown in full, by member key.
+    unfolded: HashSet<String>,
 }
 
 impl AgentsNav {
@@ -195,7 +200,13 @@ fn children_of<'a>(s: &'a State, parent: &str) -> Vec<Child<'a>> {
             .or_else(|| row.map(|r| r.last_activity_at))
             .unwrap_or(0)
     };
-    out.sort_by_key(|(_, row, task)| (!is_live(s, *row, *task), -born(*row, *task)));
+    // Agents waiting on the person lead, then the working ones.
+    let rank = |row: Option<&InboxRow>, task: Option<&TaskView>| match status(s, row, task).1 {
+        Group::Needs => 0,
+        _ if is_live(s, row, task) => 1,
+        _ => 2,
+    };
+    out.sort_by_key(|(_, row, task)| (rank(*row, *task), -born(*row, *task)));
     out
 }
 
@@ -325,6 +336,17 @@ pub(crate) fn sync_trail(s: &mut State) {
     if nav.landed.is_some() && nav.landed != open {
         nav.landed = None;
         nav.trail.clear();
+    }
+    // A filter ends with its group or its conversation: it never comes
+    // back by itself when a later agent lands in that group.
+    if s.workspace.agents.filter.is_some() {
+        let fam = family(s);
+        let holds = fam
+            .first()
+            .is_some_and(|root| view::filter_of(s, &root.key, &view::tally(s, &fam)).is_some());
+        if !holds {
+            s.workspace.agents.filter = None;
+        }
     }
 }
 
@@ -513,320 +535,16 @@ fn cancel(s: &mut State, parent: String, task_id: String) {
     );
 }
 
-// ── view ──
-
-fn task_color(status: TaskStatus, p: &Palette) -> Color {
-    match status {
-        TaskStatus::Completed => p.success,
-        TaskStatus::Failed | TaskStatus::Interrupted => p.danger,
-        TaskStatus::Cancelled | TaskStatus::Unknown => p.text_faint,
-        _ => p.accent,
-    }
-}
-
-/// What an agent is doing now: label, dot colour, and whether it breathes.
-/// The inbox wins while it says the thread runs (it is the fresher of the
-/// two); otherwise the task's outcome; otherwise the inbox's.
-fn status(
-    s: &State,
-    row: Option<&InboxRow>,
-    task: Option<&TaskView>,
-) -> (&'static str, Color, bool) {
-    let p = &s.palette;
-    // The inbox says what the thread is doing now (a follow-up in a
-    // subagent's chat can fail after its task completed); the task's
-    // outcome speaks only while the inbox has nothing to say.
-    let shown = row.and_then(|r| s.workspace.inbox.shown_status(r));
-    match (shown, task) {
-        (Some(InboxStatus::NeedsInput), _) => ("Needs you", p.warning, true),
-        (Some(InboxStatus::Working), _) => ("Working", p.accent, true),
-        (Some(InboxStatus::Background), _) => ("Waiting on its subagents", p.accent, true),
-        (Some(InboxStatus::Limited), _) => ("Usage limit", p.warning, false),
-        (Some(InboxStatus::Interrupted), _) => ("Interrupted", p.danger, false),
-        (Some(InboxStatus::Failed), _) => ("Failed", p.danger, false),
-        (Some(InboxStatus::Stopped), _) => ("Stopped", p.text_faint, false),
-        (_, Some(t)) => (
-            t.status.label(),
-            task_color(t.status, p),
-            t.status.is_live(),
-        ),
-        _ => ("Idle", p.text_faint, false),
-    }
-}
-
-/// "3 min" from Unix milliseconds to now (or to the finish).
-pub(super) fn elapsed(task: &TaskView) -> Option<String> {
-    let start = task.started_at.unwrap_or(task.created_at);
-    if start <= 0 {
-        return None;
-    }
-    let end = task
-        .finished_at
-        .unwrap_or_else(|| Utc::now().timestamp_millis());
-    Some(span((end - start) / 1000))
-}
-
-fn span(secs: i64) -> String {
-    match secs.max(0) {
-        s if s < 60 => format!("{s} s"),
-        s if s < 3600 => format!("{} min", s / 60),
-        s => format!("{} h {} min", s / 3600, (s % 3600) / 60),
-    }
-}
-
-/// A row's own title, unless it is still the delegation prompt.
-fn row_title(row: Option<&InboxRow>) -> Option<String> {
-    row.and_then(|r| r.title.clone())
-        .filter(|t| !t.trim().is_empty() && !t.starts_with(CHILD_PROMPT_TITLE))
-}
-
-fn title(s: &State, m: &Member<'_>) -> String {
-    let task_title = m
-        .task
-        .map(|t| t.title.trim().to_string())
-        .filter(|t| !t.is_empty() && !t.starts_with(CHILD_PROMPT_TITLE));
-    let fallback = if m.depth == 0 {
-        "Main agent"
-    } else {
-        "Subagent"
-    };
-    // A subagent's task title says what it was asked; the main agent's
-    // conversation title says what the thread is about.
-    let picked = if m.depth == 0 {
-        row_title(m.row).or(task_title)
-    } else {
-        task_title.or_else(|| row_title(m.row))
-    };
-    picked
-        .or_else(|| {
-            m.thread
-                .as_deref()
-                .and_then(|t| crate::workspace::title_of(s, t))
-                .filter(|t| !t.starts_with(CHILD_PROMPT_TITLE))
-        })
-        .unwrap_or_else(|| fallback.into())
-}
-
-/// The status dot: a soft pulse while the agent is live.
-fn status_dot(color: Color, live: bool) -> El {
-    let d = ui::dot(color, 8.);
-    if live {
-        d.cycle(crate::design::kit::loops::breathe(
-            1.2,
-            0.,
-            &crate::design::kit::loops::BREATH_45,
-        ))
-    } else {
-        d
-    }
-}
-
-fn pill(s: &State, label: &str) -> El {
-    let p = &s.palette;
-    el().h(16.)
-        .px(5.)
-        .radius(5.)
-        .center()
-        .fill(p.accent_wash)
-        .child(ui::line(label.to_string(), tiny(), p.accent))
-}
-
-/// The Agents tab's fork button, for the dock's title row.
-pub(super) fn actions(k: &Kit) -> Vec<El> {
-    vec![
-        ui::ibtn(&icons::GIT_FORK, "Fork this conversation")
-            .on_press(bridge::fork)
-            .build(k)
-            .key("agents-fork"),
-    ]
-}
-
-/// One agent's card. The whole card opens its conversation.
-fn card(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>) -> El {
-    let p = &s.palette;
-    let (word, color, live) = status(s, m.row, m.task);
-    let here = m.thread.as_deref().is_some_and(|t| Some(t) == open);
-    let mut meta = vec![word.to_string()];
-    if let Some(task) = m.task {
-        meta.extend(Some(task.engine_label()).filter(|e| !e.is_empty()));
-        meta.extend(elapsed(task));
-    } else if live && let Some(ms) = m.row.and_then(|r| r.working_since) {
-        meta.push(span((Utc::now().timestamp_millis() - ms) / 1000));
-    }
-    let name = title(s, m);
-    let mut head = row()
-        .gap(8.)
-        .items_center()
-        .child(status_dot(color, live))
-        .child(
-            ui::line(
-                name.clone(),
-                if m.depth == 0 { sm_med() } else { sm() },
-                p.text,
-            )
-            .shrink()
-            .min_w(0.),
-        );
-    if m.depth == 0 {
-        head = head.child(pill(s, "Main"));
-    }
-    if here {
-        head = head.child(pill(s, "Viewing"));
-    }
-    head = head.child(ui::grow());
-    if let Some(task) = m.task
-        && task.status.is_live()
-        && !task.cancel_requested
-    {
-        let (parent, id) = (task.parent_thread_id.clone(), task.task_id.clone());
-        head = head.child(
-            ui::ibtn(&icons::SQUARE, "Cancel")
-                .label("Cancel this subagent")
-                .on_press(move |s: &mut State| cancel(s, parent.clone(), id.clone()))
-                .build(k)
-                .key(format!("agent-cancel-{}", task.task_id)),
-        );
-    }
-    let opens = m.thread.clone().filter(|_| !here);
-    if opens.is_some() {
-        head = head.child(icon(&icons::ARROW_RIGHT, 13.).color(p.text_faint));
-    }
-    // Live-sorted: a resort glides, an arrival wipes in, in commits that
-    // animate.
-    let indent = 8. + 14. * (m.depth.saturating_sub(1).min(4) as f32);
-    let mut card = col()
-        .key(format!("agent-{}", m.key))
-        .motion(crate::design::motion::ROW_RESORT)
-        .transition(rune::Transition::reveal(rune::Edge::Top))
-        .ml(indent)
-        .mr(8.)
-        .px(8.)
-        .py(8.)
-        .gap(4.)
-        .radius(8.)
-        .child(head)
-        .child(ui::line(meta.join(" · "), xs(), p.text_faint).pl(16.));
-    if here {
-        card = card.fill(p.hover).border(1., p.border_strong);
-    }
-    if let Some(task) = m.task
-        && let Some(note) = task
-            .error
-            .clone()
-            .or(task.summary.clone())
-            .filter(|n| !n.trim().is_empty())
-    {
-        let ink = if task.status == TaskStatus::Failed {
-            p.danger
-        } else {
-            p.text_muted
-        };
-        card = card.child(ui::para(note, xs(), ink).max_lines(3).pl(16.));
-    }
-    match opens {
-        Some(thread) => card
-            .role("button")
-            .label(format!("Open {name}"))
-            .focusable(true)
-            .hover(p.hover)
-            .press(p.hover)
-            .press_scale(crate::design::motion::PRESS_CARD)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(move |s: &mut State| open_tracked(s, thread.clone())),
-        None => card,
-    }
-}
-
-pub(super) fn view(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let open = open_id(s);
-    let mut list = col().w_full().pt(4.).gap(2.);
-
-    if let Some(prev) = back_target(s) {
-        let name = crate::workspace::title_of(s, prev)
-            .or_else(|| row_title(s.workspace.inbox.row(prev)))
-            .filter(|t| !t.starts_with(CHILD_PROMPT_TITLE))
-            .unwrap_or_else(|| "previous agent".into());
-        list = list.child(
-            ui::hover_row(s, "agents-back")
-                .mx(8.)
-                .child(icon(&icons::ARROW_LEFT, 13.).color(p.text_muted))
-                .child(
-                    ui::line(format!("Back to {name}"), sm(), p.text_muted)
-                        .grow(1.)
-                        .min_w(0.),
-                )
-                .on_press(back),
-        );
-    }
-
-    let fam = family(s);
-    if fam.is_empty() {
-        list = list.child(ui::empty_card(
-            s,
-            &icons::BOT,
-            "No subagents yet",
-            // Forking lives on the dock's title row (`actions`); side chats
-            // open from their own place, not here.
-            "Delegated agents and conversation forks show up here with live status and summaries.",
-            None,
-        ));
-    } else {
-        let (live, total) = summary_of(s, &fam);
-        let mut members = fam.iter();
-        if let Some(root) = members.next() {
-            list = list.child(card(s, k, root, open));
-        }
-        let label = match (live, total) {
-            (_, 0) => "Subagents".to_string(),
-            (0, n) => format!("Subagents · {n}"),
-            (l, n) => format!("Subagents · {l} of {n} working"),
-        };
-        list = list.child(ui::heading(s, label));
-        if total == 0 {
-            list = list.child(el().w_full().px(16.).py(4.).child(ui::line(
-                "Nothing delegated yet.",
-                xs(),
-                p.text_faint,
-            )));
-        }
-        for m in members {
-            list = list.child(card(s, k, m, open));
-        }
-    }
-
-    let mut related: Vec<(&'static str, String)> = Vec::new();
-    if let Some(lineage) = bridge::lineage(s) {
-        if let Some(from) = &lineage.forked_from {
-            related.push(("Forked from", from.source_thread.clone()));
-        }
-        for fork in &lineage.forks {
-            if let Some(target) = &fork.target_thread {
-                related.push(("Fork", target.clone()));
-            }
-        }
-    }
-    if !related.is_empty() {
-        list = list.child(ui::heading(s, "Forks"));
-        for (label, thread) in related {
-            let title = bridge::title(s, &thread).unwrap_or_else(|| "Conversation".into());
-            list = list.child(
-                ui::hover_row(s, format!("agent-fork-{thread}"))
-                    .mx(8.)
-                    .child(icon(&icons::GIT_FORK, 12.).color(p.text_faint))
-                    .child(ui::line(label, xs(), p.text_faint))
-                    .child(ui::line(title, sm(), p.text).grow(1.).min_w(0.))
-                    .on_press(move |s: &mut State| open_tracked(s, thread.clone())),
-            );
-        }
-    }
-    ui::scroll("agents-list", list)
+/// Scenes: tasks `parent` delegated, as the tab would have read them.
+pub(super) fn fixture_tasks(s: &mut State, parent: &str, tasks: Vec<TaskView>) {
+    s.workspace.agents.tasks.insert(parent.into(), tasks);
 }
 
 #[cfg(test)]
 mod tests {
     use zlo_client::inbox::{InboxState, InboxStatus};
 
+    use super::view::{filter_of, long_note, tally, title};
     use super::*;
     use crate::state::State;
 
@@ -921,11 +639,52 @@ mod tests {
         let mut s = state("main");
         s.workspace.inbox.list.rows[1].status = None;
         let t = task("t1", "main", Some("a"), "completed", "Done thing");
-        let (word, _, live) = status(&s, s.workspace.inbox.row("a"), Some(&t));
-        assert_eq!((word, live), ("Done", false));
+        let (word, group) = status(&s, s.workspace.inbox.row("a"), Some(&t));
+        assert_eq!((word, group), ("Done", Group::Done));
         // While the inbox says it works, that wins over a stale task.
-        let (word, _, live) = status(&s, s.workspace.inbox.row("b"), Some(&t));
-        assert_eq!((word, live), ("Working", true));
+        let (word, group) = status(&s, s.workspace.inbox.row("b"), Some(&t));
+        assert_eq!((word, group), ("Working", Group::Working));
+    }
+
+    #[test]
+    fn subagents_are_counted_by_what_they_are_doing() {
+        let mut s = state("main");
+        s.workspace.inbox.list.rows[1].status = Some(InboxStatus::NeedsInput);
+        s.workspace.inbox.list.rows[2].status = None;
+        s.workspace.agents.tasks.clear();
+        let done = task("t2", "main", Some("b"), "completed", "Done thing");
+        s.chat.as_mut().expect("chat").orchestration.tasks = vec![done];
+        let fam = family(&s);
+        let counts = tally(&s, &fam);
+        // [needs, working, done, failed, stopped]; the main agent is not counted.
+        assert_eq!(counts, [1, 0, 1, 0, 0]);
+        // The agent waiting on the person leads the list.
+        assert_eq!(fam[1].key, "a");
+
+        // A filter holds only while an agent is in its group.
+        s.workspace.agents.filter = Some(("main".into(), Group::Done));
+        assert_eq!(filter_of(&s, "main", &counts), Some(Group::Done));
+        assert_eq!(
+            filter_of(&s, "other", &counts),
+            None,
+            "another conversation's agents are not narrowed"
+        );
+        s.workspace.agents.filter = Some(("main".into(), Group::Failed));
+        assert_eq!(
+            filter_of(&s, "main", &counts),
+            None,
+            "an emptied group shows everyone"
+        );
+        // And it is dropped, so a later failure does not narrow the list.
+        sync_trail(&mut s);
+        assert_eq!(s.workspace.agents.filter, None);
+    }
+
+    #[test]
+    fn only_long_summaries_offer_more() {
+        assert!(!long_note("All twelve pages ported; scenes render."));
+        assert!(long_note("one\ntwo"));
+        assert!(long_note(&"word ".repeat(30)));
     }
 
     #[test]
@@ -978,8 +737,8 @@ mod tests {
         let mut s = state("main");
         s.workspace.inbox.list.rows[1].status = Some(InboxStatus::Failed);
         let t = task("t1", "main", Some("a"), "completed", "Done thing");
-        let (word, _, live) = status(&s, s.workspace.inbox.row("a"), Some(&t));
-        assert_eq!((word, live), ("Failed", false));
+        let (word, group) = status(&s, s.workspace.inbox.row("a"), Some(&t));
+        assert_eq!((word, group), ("Failed", Group::Failed));
     }
 
     #[test]
