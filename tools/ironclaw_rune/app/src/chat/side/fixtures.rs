@@ -801,6 +801,19 @@ pub fn outputs_diff(s: &mut State) {
     output_chart(s);
 }
 
+/// The chart on stage: a picture that zooms and pans where it stands.
+pub fn outputs_picture(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+    let (w, h, px) = chart_pixels(false);
+    if let Some(c) = s.chat.as_mut() {
+        outputs::fixture_picture(&mut c.side, "/workspace/signups_by_week.png", w, h, px);
+    }
+}
+
 /// The cohort export on stage: a table file as a table.
 pub fn outputs_table(s: &mut State) {
     base(s, None, Some(Tab::Outputs), |x| {

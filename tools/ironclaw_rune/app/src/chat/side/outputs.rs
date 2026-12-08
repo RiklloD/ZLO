@@ -157,11 +157,16 @@ pub(super) struct OutputsState {
     befores: HashMap<String, Before>,
     /// The lead being loaded: its path and modified time.
     lead_want: Option<(String, Option<i64>)>,
+    /// The lead whose load failed: not asked for again until it changes
+    /// or the person refreshes.
+    lead_failed: Option<(String, Option<i64>)>,
     /// The pane's width when last drawn: the stage follows the shelf's
     /// lead only in a pane wide enough to show both.
     pane_w: std::cell::Cell<f32>,
     /// Bumped per watch timer; an older one ends itself.
     watch_gen: Generation,
+    /// How far the staged picture is zoomed and where it is panned to.
+    zoom: rune_kit::StageZoom,
     /// The staged file as a table, when it is one ([`sheet`]).
     sheet: Option<sheet::Sheet>,
     /// The stage shows the staged file's changes, not the file.
@@ -209,8 +214,10 @@ impl Default for OutputsState {
             prompts: Vec::new(),
             befores: HashMap::new(),
             lead_want: None,
+            lead_failed: None,
             pane_w: std::cell::Cell::new(0.),
             watch_gen: Generation::default(),
+            zoom: rune_kit::StageZoom::default(),
             sheet: None,
             diffing: false,
             watching: false,
@@ -695,7 +702,7 @@ fn settle(s: &mut State, thread: &str) {
         .filter(|_| o.wide() && o.opened.is_none());
     let follow = lead.filter(|n| {
         let at = Some((n.path.clone(), n.modified));
-        o.lead_at != at && o.lead_want != at
+        o.lead_at != at && o.lead_want != at && o.lead_failed != at
     });
     if o.opened.is_some() || shelf.lead().is_none() || !o.wide() {
         o.lead = None;
@@ -719,6 +726,65 @@ fn local_copy(s: &State, path: &str) -> Option<PathBuf> {
     let thread = thread_id(s)?;
     let file = crate::chat::downloads::file_name(path);
     Some(crate::chat::downloads::dir_for("output", &[&thread, path]).join(file))
+}
+
+/// Put a file into the message being written, as the agent knows it (its
+/// workspace path), under any passage the person selected in it.
+fn ask_about(s: &mut State, path: &str, passage: Option<String>) {
+    let quoted: String = passage
+        .iter()
+        .flat_map(|text| text.trim().lines())
+        .map(|line| format!("> {line}\n"))
+        .collect();
+    let text = if quoted.is_empty() {
+        format!("`{path}` ")
+    } else {
+        format!("In `{path}`:\n{quoted}\n")
+    };
+    super::bridge::composer_insert(s, &text);
+}
+
+/// A file's right-click menu: what its card and its stage offer, where
+/// the pointer is.
+fn file_menu(s: &State, path: &str, at: rune::PointerPress, tx: &mut Tx) {
+    use rune::{PopupItem, PopupMenu};
+    let pinned = s
+        .chat
+        .as_ref()
+        .and_then(|c| s.prefs.output_pins.get(&c.thread_id))
+        .is_some_and(|pins| pins.iter().any(|p| p == path));
+    let on_disk = local_copy(s, path).filter(|local| local.exists());
+    let mut menu = PopupMenu::new()
+        .item(PopupItem::new("open", "Open"))
+        .item(PopupItem::new("ask", "Ask about this"))
+        .item(PopupItem::new(
+            "pin",
+            if pinned { "Unpin" } else { "Pin to the top" },
+        ))
+        .item(PopupItem::new("copy", "Copy path"));
+    if on_disk.is_some() {
+        menu = menu
+            .item(PopupItem::new("app", "Open in its app"))
+            .item(PopupItem::new("reveal", "Show in Finder"));
+    }
+    let path = path.to_string();
+    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+        Some("open") => open(s, path),
+        Some("ask") => ask_about(s, &path, None),
+        Some("pin") => toggle_pin(s, path),
+        Some("copy") => tx.copy(path),
+        Some("app") => {
+            if let Some(local) = &on_disk {
+                super::ui::open_path(local, false);
+            }
+        }
+        Some("reveal") => {
+            if let Some(local) = &on_disk {
+                super::ui::open_path(local, true);
+            }
+        }
+        _ => {}
+    });
 }
 
 /// Take the conversation to one of its messages.
@@ -802,7 +868,7 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
                         side_of(s, &thread).filter(|x| x.outputs.lead_gen == generation)
                     {
                         let o = &mut x.outputs;
-                        o.lead_want = None;
+                        o.lead_failed = o.lead_want.take();
                         if o.lead
                             .as_ref()
                             .is_some_and(|lead| matches!(lead.preview, preview::Preview::Loading))
@@ -880,6 +946,7 @@ pub(super) fn poll(s: &mut State) {
         && o.opened.is_none()
         && o.lead.is_none()
         && o.lead_want.is_none()
+        && o.lead_failed.is_none()
         && o.arranged.lead().is_some()
     {
         settle(s, &thread);
@@ -1030,6 +1097,8 @@ pub(super) fn open(s: &mut State, path: String) {
     }
     if o.opened_path.as_deref() != Some(path.as_str()) {
         o.diffing = false;
+        // Another picture starts fitted.
+        o.zoom = rune_kit::StageZoom::default();
     }
     o.opened_stamp = o.node(&path).and_then(|n| n.modified);
     o.opened_path = Some(path.clone());
@@ -1311,6 +1380,24 @@ pub(super) fn fixture_lead(x: &mut SideState, path: &str, text: &str) {
         },
     });
     x.outputs.lead_at = Some((path.into(), modified));
+}
+
+/// Scenes: a picture open on the stage, from raw pixels.
+pub(super) fn fixture_picture(
+    x: &mut SideState,
+    path: &str,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) {
+    let pixels = rune::Pixels::new();
+    pixels.set(width, height, rgba);
+    x.outputs.opened = Some(Opened {
+        title: path.rsplit('/').next().unwrap_or(path).to_string(),
+        path: PathBuf::from(path),
+        preview: preview::Preview::Image(pixels, width as f32 / height.max(1) as f32),
+    });
+    x.outputs.opened_path = Some(path.into());
 }
 
 /// Scenes: the folders as a tree, not the shelf.

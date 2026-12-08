@@ -11,9 +11,9 @@ use super::super::preview::{self, Opened};
 use super::super::ui::{self, sm, sm_med, xs};
 use super::super::{SideState, Tone, side, side_mut, side_total};
 use super::{
-    Mode, Node, OutputsState, Row, SPLIT_MIN, TOP, cards, close_preview, delta, entries,
-    neighbours, open_cursor, press, read_index, refresh, rows, sheet, show_message, step,
-    toggle_pin, turn_of,
+    Mode, Node, OutputsState, Row, SPLIT_MIN, TOP, ask_about, cards, close_preview, delta, entries,
+    file_menu, neighbours, open_cursor, press, read_index, refresh, rows, sheet, show_message,
+    step, toggle_pin, turn_of,
 };
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
@@ -178,6 +178,28 @@ fn stage_body(
             )));
         }
         return out;
+    }
+    // A picture zooms and pans where it stands (pinch or ⌘-scroll about
+    // the pointer, drag, the − + fit controls at its corner).
+    if let preview::Preview::Image(pixels, aspect) = &opened.preview {
+        let key = format!("{}-picture", preview_key(opened));
+        // The stage's own room, as last laid out; a first frame fits the
+        // picture to the pane's width.
+        let size = rune::memo::layout(&key)
+            .map(|r| [r[2], r[3]])
+            .filter(|size| size[0] > 1. && size[1] > 1.)
+            .unwrap_or([width, (width / aspect.max(0.05)).min(width * 1.5)]);
+        // Its proportions are what the fit needs; the scale is nominal.
+        let natural = [aspect.max(0.05) * 1200., 1200.];
+        return ui::fill_col().key(key).child(
+            rune_kit::Stage::new(
+                |s: &mut State| &mut side_total(s).outputs.zoom,
+                natural,
+                el().pixels(pixels),
+            )
+            .labels("Zoom in", "Zoom out", "Fit", "Zoom")
+            .build(&o.zoom, k, size),
+        );
     }
     // A page's measure beside the shelf; the whole of a narrow pane.
     let measure = (stage != Stage::Alone).then_some(MEASURE);
@@ -562,6 +584,11 @@ pub(super) fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) 
             ));
         }
     }
+    // A file's row offers what its card does.
+    if !node.dir {
+        let path = node.path.clone();
+        line = line.on_secondary_press(move |s: &mut State, at, tx| file_menu(s, &path, at, tx));
+    }
     let node = node.clone();
     el().w_full()
         .h(ROW_H)
@@ -712,9 +739,14 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
                 "Ask about this"
             })
             .icon(&icons::CORNER_UP_RIGHT)
-            .on_press(move |s: &mut State| {
-                // The agent reads its workspace by these paths.
-                super::super::bridge::composer_insert(s, &format!("`{ask}` "));
+            // With a passage selected on the stage, the question is
+            // about that passage.
+            .on_press_tx(move |s: &mut State, tx| {
+                let passage = tx
+                    .text_selection()
+                    .map(|sel| sel.text().to_string())
+                    .filter(|text| !text.trim().is_empty());
+                ask_about(s, &ask, passage);
             })
             .build(k)
             .key("outputs-ask"),
@@ -831,6 +863,13 @@ pub(in crate::chat::side) fn actions(s: &State, k: &Kit) -> Vec<El> {
             16.,
             ink,
         ),
-        |s: &mut State, _| refresh(s),
+        |s: &mut State, _| {
+            // The person asks again: a lead that failed to load gets
+            // another try.
+            if let Some(x) = side_mut(s) {
+                x.outputs.lead_failed = None;
+            }
+            refresh(s)
+        },
     )]
 }

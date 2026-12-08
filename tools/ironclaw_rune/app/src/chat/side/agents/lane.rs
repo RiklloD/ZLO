@@ -284,7 +284,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
     if here && m.task.is_none() {
         return el().w_full().px(OUTER).child(plate.child(press));
     }
-    let key = m.key.clone();
+    let (key, menu_key) = (m.key.clone(), m.key.clone());
     let press = press
         .role("button")
         .label(format!("{name}: {word}"))
@@ -295,6 +295,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
         .press(p.hover)
         .hover_motion(motion::HOVER, motion::HOVER)
         .cursor(rune::Cursor::Pointer)
+        .on_secondary_press(move |s: &mut State, at, tx| super::lane_menu(s, &menu_key, at, tx))
         .on_press(move |s: &mut State| {
             let nav = &mut s.workspace.agents;
             if nav.drawer.as_deref() == Some(key.as_str()) {

@@ -11,7 +11,9 @@ use super::super::{SideState, side_mut};
 use super::peek::{Line, Peek};
 use super::shelf::{Kind, Section, Shelf};
 use super::view::{Shape, age, entry, glyph};
-use super::{Change, Node, OutputsState, local_copy, open, set_lens, toggle_pin, within};
+use super::{
+    Change, Node, OutputsState, file_menu, local_copy, open, set_lens, toggle_pin, within,
+};
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
 use crate::icons;
@@ -277,7 +279,7 @@ fn card(s: &State, k: &Kit, o: &OutputsState, node: &Node, width: f32, pinned: b
                         .min_w(0.),
                 ),
         );
-    let (path, drag) = (node.path.clone(), node.path.clone());
+    let (path, drag, menu) = (node.path.clone(), node.path.clone(), node.path.clone());
     let mut card = col()
         .key(format!("output-card-{}", node.path))
         .role("button")
@@ -314,6 +316,7 @@ fn card(s: &State, k: &Kit, o: &OutputsState, node: &Node, width: f32, pinned: b
             let local = local_copy(s, &drag)?;
             local.exists().then(|| rune::DragItem::new().file(local))
         })
+        .on_secondary_press(move |s: &mut State, at, tx| file_menu(s, &menu, at, tx))
         .on_press(move |s: &mut State| open(s, path.clone()))
 }
 

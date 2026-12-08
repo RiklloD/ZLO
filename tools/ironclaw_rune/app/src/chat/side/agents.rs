@@ -539,6 +539,56 @@ fn quote(s: &mut State, text: &str) {
     bridge::composer_insert(s, &format!("{quoted}\n"));
 }
 
+/// A lane's right-click menu: go to its conversation, take its result,
+/// stop it.
+fn lane_menu(s: &State, key: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
+    use rune::{PopupItem, PopupMenu};
+    let fam = family(s);
+    let Some(m) = fam.iter().find(|m| m.key == key) else {
+        return;
+    };
+    let thread = m.thread.clone().filter(|t| open_id(s) != Some(t.as_str()));
+    let result = m
+        .task
+        .and_then(|t| t.error.clone().or_else(|| t.summary.clone()))
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let stop = m
+        .task
+        .filter(|t| t.status.is_live() && !t.cancel_requested)
+        .map(|t| (t.parent_thread_id.clone(), t.task_id.clone()));
+    let mut menu = PopupMenu::new();
+    if thread.is_some() {
+        menu = menu.item(PopupItem::new("open", "Open conversation"));
+    }
+    if result.is_some() {
+        menu = menu
+            .item(PopupItem::new("copy", "Copy result"))
+            .item(PopupItem::new("quote", "Quote in reply"));
+    }
+    if stop.is_some() {
+        menu = menu.item(PopupItem::new("stop", "Stop"));
+    }
+    if thread.is_none() && result.is_none() && stop.is_none() {
+        return;
+    }
+    tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
+        Some("open") => {
+            if let Some(thread) = thread {
+                open_tracked(s, thread);
+            }
+        }
+        Some("copy") => tx.copy(result.unwrap_or_default()),
+        Some("quote") => quote(s, &result.unwrap_or_default()),
+        Some("stop") => {
+            if let Some((parent, task)) = stop {
+                cancel(s, parent, task);
+            }
+        }
+        _ => {}
+    });
+}
+
 /// The running agents Stop can reach: their parent and task ids.
 fn stoppable(s: &State) -> Vec<(String, String)> {
     family(s)

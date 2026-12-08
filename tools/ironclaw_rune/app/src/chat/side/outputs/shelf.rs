@@ -127,9 +127,35 @@ fn scrap(name: &str) -> bool {
 }
 
 /// The files among `files` the replies named: by path under the workspace
-/// (`reports/q3.md`) or, for a name no other file shares, by name alone.
-/// `said` is every reply's text, lowercased.
+/// (`reports/q3.md`, with or without the workspace root) or, for a name no
+/// other file shares, by name alone. `said` is every reply's text,
+/// lowercased. One pass over the text and one over the files, so a long
+/// conversation over a large workspace stays cheap.
 pub(super) fn mentioned(files: &[Node], said: &str) -> HashSet<String> {
+    // Every word of the replies that could be a file: it has a dot or a
+    // slash. Kept whole, without the workspace root, and as its last part.
+    let mut words: HashSet<&str> = HashSet::new();
+    for word in said.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '(' | ')' | '[' | ']' | '<' | '>' | '"' | '\'' | '`' | ',' | ';' | '*'
+            )
+    }) {
+        let word = word.trim_end_matches(['.', ':', '!', '?']);
+        if !word.contains(['.', '/']) {
+            continue;
+        }
+        let rel = word
+            .strip_prefix(super::ROOT)
+            .unwrap_or(word)
+            .trim_start_matches("./")
+            .trim_start_matches('/');
+        words.insert(rel);
+        if let Some((_, name)) = rel.rsplit_once('/') {
+            words.insert(name);
+        }
+    }
     let mut names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for f in files {
         *names.entry(f.name.to_lowercase()).or_default() += 1;
@@ -144,9 +170,9 @@ pub(super) fn mentioned(files: &[Node], said: &str) -> HashSet<String> {
                 .unwrap_or(&f.path)
                 .trim_start_matches('/')
                 .to_lowercase();
-            // A bare short name ("a.md") would match by accident.
-            let alone = names.get(&name) == Some(&1) && name.chars().count() >= 5;
-            (rel.contains('/') && said.contains(&rel)) || (alone && said.contains(&name))
+            // A name two files share needs its folder to tell which.
+            let alone = names.get(&name) == Some(&1);
+            words.contains(rel.as_str()) || (alone && words.contains(name.as_str()))
         })
         .map(|f| f.path.clone())
         .collect()
