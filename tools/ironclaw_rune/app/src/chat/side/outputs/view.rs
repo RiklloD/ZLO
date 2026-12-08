@@ -6,12 +6,14 @@ use rune::{El, Icon, Key, KeyEvent, col, el, icon, row};
 use rune_kit::{Kit, TextInput};
 
 use super::super::drill::{self, Level};
+use super::super::flash;
 use super::super::preview::{self, Opened};
 use super::super::ui::{self, sm, sm_med, xs};
 use super::super::{SideState, Tone, side, side_mut, side_total};
 use super::{
-    Node, OutputsState, Row, Sort, TOP, close_preview, entries, neighbours, open_cursor, press,
-    read_index, refresh, rows, step, within,
+    Mode, Node, OutputsState, Row, SPLIT_MIN, TOP, ask_about, cards, close_preview, delta, entries,
+    file_menu, neighbours, open_cursor, press, read_index, refresh, rows, sheet, show_message,
+    step, toggle_pin, turn_of,
 };
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
@@ -23,8 +25,9 @@ use crate::state::State;
 const ROW_H: f32 = 30.;
 /// A folder level's indent.
 const INDENT: f32 = 14.;
-/// From this pane width the list stays beside the preview.
-const SPLIT_MIN: f32 = 620.;
+
+/// The widest a staged document's text sets beside the shelf.
+const MEASURE: f32 = 720.;
 /// From this list width a file's size shows beside its age.
 const SIZE_MIN: f32 = 330.;
 
@@ -43,21 +46,9 @@ pub(in crate::chat::side) fn status(s: &State) -> (String, Tone) {
         1 => format!("1 {one}"),
         n => format!("{n} {many}"),
     };
-    let folders = top.iter().filter(|n| n.dir).count();
-    let files = top.len() - folders;
-    let fresh = o
-        .children
-        .values()
-        .flatten()
-        .filter(|n| !n.dir && o.fresh(n))
-        .count();
-    let mut parts = Vec::new();
-    if files > 0 {
-        parts.push(plural(files, "file", "files"));
-    }
-    if folders > 0 {
-        parts.push(plural(folders, "folder", "folders"));
-    }
+    // Every file the shelf holds, wherever it sits.
+    let fresh = o.fresh_total;
+    let mut parts = vec![plural(o.total, "file", "files")];
     if fresh > 0 {
         parts.push(format!("{fresh} new"));
     }
@@ -69,24 +60,38 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
         return ui::loading(k);
     };
     let o = &x.outputs;
+    // What the stage's follow logic goes by, outside the view.
+    o.pane_w.set(width);
     // Beside the list only once there is a list: an empty, loading or
     // failed workspace keeps the whole pane.
     let listed = o.children.get(TOP).is_some_and(|top| !top.is_empty());
     if width >= SPLIT_MIN && (listed || o.opened.is_some()) {
-        let list_w = (width * 0.36).clamp(250., 340.).round();
-        let right = match o.opened.as_ref() {
-            Some(opened) => ui::fill_col()
-                .key(format!("outputs-pane-{}", opened.path.display()))
-                .transition(motion::fade())
-                .child(toolbar(s, k, o, opened, true))
-                .child(preview::body(s, k, opened, &preview_key(opened))),
+        // The shelf is a rail: the stage is what a wide pane is for.
+        let list_w = (width * 0.32).clamp(264., 340.).round();
+        let stage_w = width - list_w;
+        // The stage: the file the person picked, else the shelf's lead,
+        // which follows what the conversation makes.
+        let staged = o
+            .opened
+            .as_ref()
+            .map(|opened| (opened, false))
+            .or(o.lead.as_ref().map(|lead| (lead, true)));
+        let right = match staged {
+            Some((opened, following)) => {
+                let stage = Stage::Beside { following };
+                ui::fill_col()
+                    .key(format!("outputs-pane-{}", opened.path.display()))
+                    .transition(motion::fade())
+                    .child(toolbar(s, k, o, opened, stage, stage_w))
+                    .child(stage_body(s, k, o, opened, stage, stage_w))
+            }
             None => ui::fill_col()
                 .key("outputs-pane-none")
                 .transition(motion::fade())
                 .child(ui::blank(
                     s,
                     &icons::FILE_TEXT,
-                    "Nothing open",
+                    "Nothing on stage",
                     "Pick a file to read it here.",
                     None,
                 )),
@@ -113,11 +118,143 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             "outputs",
             Level::Detail,
             ui::fill_col()
-                .child(toolbar(s, k, o, opened, false))
-                .child(preview::body(s, k, opened, &preview_key(opened))),
+                .child(toolbar(s, k, o, opened, Stage::Alone, width))
+                .child(stage_body(s, k, o, opened, Stage::Alone, width)),
         ),
         None => drill::level("outputs", Level::List, listing(s, k, x, width)),
     }
+}
+
+/// Where the stage stands: in the list's place (a narrow pane), or beside
+/// it, showing either the person's pick or the lead it follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Alone,
+    Beside { following: bool },
+}
+
+/// The scoped path of the file on stage: the pick's, or the lead's.
+fn staged_path(o: &OutputsState, stage: Stage) -> Option<String> {
+    match stage {
+        Stage::Beside { following: true } => o.lead_at.as_ref().map(|(path, _)| path.clone()),
+        _ => o.opened_path.clone(),
+    }
+}
+
+/// The staged file's difference from what it held before the agent
+/// rewrote it.
+fn rewritten(o: &OutputsState, stage: Stage) -> Option<&super::Before> {
+    o.befores.get(&staged_path(o, stage)?)
+}
+
+/// The stage under its bar: the file, or what changed in it.
+fn stage_body(
+    s: &State,
+    k: &Kit,
+    o: &OutputsState,
+    opened: &Opened,
+    stage: Stage,
+    width: f32,
+) -> El {
+    if o.diffing
+        && let Some(before) = rewritten(o, stage)
+    {
+        return changes(s, before, &preview_key(opened));
+    }
+    // A table file reads as a table.
+    if let Some(sheet) = o
+        .sheet
+        .as_ref()
+        .filter(|sheet| staged_path(o, stage).as_deref() == Some(sheet.path.as_str()))
+    {
+        let mut out = ui::fill_col()
+            .key(format!("{}-sheet", preview_key(opened)))
+            .child(sheet::view(s, k, sheet, width));
+        if sheet.cut {
+            out = out.child(el().w_full().px(12.).py(6.).child(ui::line(
+                format!("Showing the first {} rows.", sheet.len()),
+                xs(),
+                s.palette.text_faint,
+            )));
+        }
+        return out;
+    }
+    // A picture zooms and pans where it stands (pinch or ⌘-scroll about
+    // the pointer, drag, the − + fit controls at its corner).
+    if let preview::Preview::Image(pixels, aspect) = &opened.preview {
+        let key = format!("{}-picture", preview_key(opened));
+        // The stage's own room, as last laid out; a first frame fits the
+        // picture to the pane's width.
+        let size = rune::memo::layout(&key)
+            .map(|r| [r[2], r[3]])
+            .filter(|size| size[0] > 1. && size[1] > 1.)
+            .unwrap_or([width, (width / aspect.max(0.05)).min(width * 1.5)]);
+        // Its proportions are what the fit needs; the scale is nominal.
+        let natural = [aspect.max(0.05) * 1200., 1200.];
+        return ui::fill_col().key(key).child(
+            rune_kit::Stage::new(
+                |s: &mut State| &mut side_total(s).outputs.zoom,
+                natural,
+                el().pixels(pixels),
+            )
+            .labels("Zoom in", "Zoom out", "Fit", "Zoom")
+            .build(&o.zoom, k, size),
+        );
+    }
+    // A page's measure beside the shelf; the whole of a narrow pane.
+    let measure = (stage != Stage::Alone).then_some(MEASURE);
+    preview::measured(s, k, opened, &preview_key(opened), measure)
+}
+
+/// What changed in the staged file: added lines marked down their side,
+/// removed ones dimmed and marked, long unchanged stretches folded.
+fn changes(s: &State, before: &super::Before, key: &str) -> El {
+    let p = &s.palette;
+    let mut out = col().w_full().max_w(MEASURE).gap(1.);
+    for (ix, line) in before.rows.iter().cloned().enumerate() {
+        out = out.child(match line {
+            delta::Row::Skipped(n) => row()
+                .key(format!("skip-{ix}"))
+                .w_full()
+                .py(6.)
+                .pl(12.)
+                .child(ui::line(
+                    if n == 1 {
+                        "1 unchanged line".to_string()
+                    } else {
+                        format!("{n} unchanged lines")
+                    },
+                    ui::tiny(),
+                    p.text_faint,
+                )),
+            delta::Row::Line(op, text) => {
+                let (rule, ink) = match op {
+                    delta::Op::Added => (p.success, p.text),
+                    delta::Op::Removed => (p.danger, p.text_faint),
+                    delta::Op::Same => (rune::Color::TRANSPARENT, p.text_muted),
+                };
+                row()
+                    .key(format!("line-{ix}"))
+                    .w_full()
+                    .gap(10.)
+                    .child(el().w(2.).self_stretch().radius(1.).fill(rule))
+                    .child(col().grow(1.).min_w(0.).py(1.).child(ui::para(
+                        // An empty line still takes a line's room.
+                        if text.is_empty() {
+                            " ".to_string()
+                        } else {
+                            text
+                        },
+                        sm(),
+                        ink,
+                    )))
+            }
+        });
+    }
+    ui::scroll(
+        format!("{key}-changes"),
+        el().w_full().padding(12.).child(out),
+    )
 }
 
 /// The preview's scroll key: one per file, so each file opens at its own
@@ -146,7 +283,6 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
         );
     }
     let query = o.needle();
-    let list = std::rc::Rc::new(rows(o, Local::now()));
 
     let mut bar = row().w_full().px(8.).pt(2.).pb(6.).gap(6.).items_center();
     bar = bar.child(
@@ -178,7 +314,7 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
                         Key::Up if !o.needle().is_empty() => -1,
                         _ => return false,
                     };
-                    let rows = rows(o, Local::now());
+                    let rows = rows(o);
                     let last = entries(&rows).count().saturating_sub(1);
                     o.cursor = o.cursor.saturating_add_signed(by).min(last);
                     if let Some(node) = entries(&rows).nth(o.cursor) {
@@ -190,20 +326,20 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
                 .key("outputs-filter"),
         ),
     );
-    // Sizes and times come from the backend; without them there is one order.
-    if o.dated() && query.is_empty() {
+    // The shelf (what was made, turn by turn) or the folders as they are.
+    if query.is_empty() {
         bar = bar.child(kit::segmented(
             s,
-            "outputs-sort",
-            &["Recent", "Name"],
-            match o.sort {
-                Sort::Recent => 0,
-                Sort::Name => 1,
+            "outputs-mode",
+            &["Shelf", "Folders"],
+            match o.mode {
+                Mode::Shelf => 0,
+                Mode::Files => 1,
             },
             false,
             |s: &mut State, ix| {
                 if let Some(x) = side_mut(s) {
-                    x.outputs.sort = if ix == 0 { Sort::Recent } else { Sort::Name };
+                    x.outputs.mode = if ix == 0 { Mode::Shelf } else { Mode::Files };
                 }
             },
         ));
@@ -213,6 +349,15 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
     if let Some(e) = &o.error {
         out = out.child(ui::error_line(s, e.clone()).key("outputs-error"));
     }
+    if query.is_empty() && o.mode == Mode::Shelf {
+        return out.child(
+            ui::fill_col()
+                .key("outputs-shelf-body")
+                .transition(motion::fade())
+                .child(cards::shelf(s, k, x, width)),
+        );
+    }
+    let list = std::rc::Rc::new(rows(o));
     if list.is_empty() {
         let note = if o.index_loading {
             "Searching…".to_string()
@@ -230,10 +375,9 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
         ROW_H,
         move |_, i| keys.get(i).map(Row::key).unwrap_or_default(),
         move |s, i| match (side(s), list.get(i)) {
-            (Some(_), Some(Row::Heading(label))) => heading(s, label, i == 0),
             (
                 Some(x),
-                Some(Row::Entry {
+                Some(Row {
                     node,
                     depth,
                     within,
@@ -283,34 +427,19 @@ fn failed(s: &State, k: &Kit, error: &str) -> El {
     )
 }
 
-/// A day heading. The first one sits tight under the filter.
-fn heading(s: &State, label: &str, first: bool) -> El {
-    row()
-        .w_full()
-        .h(ROW_H)
-        .px(16.)
-        .pb(if first { 8. } else { 5. })
-        .items_end()
-        .child(ui::line(
-            label.to_string(),
-            ui::micro_semi(),
-            s.palette.text_faint,
-        ))
-}
-
 /// How one entry's row is laid out.
-struct Shape<'a> {
-    depth: usize,
-    within: Option<&'a str>,
+pub(super) struct Shape<'a> {
+    pub depth: usize,
+    pub within: Option<&'a str>,
     /// The listing has folders, so every row keeps the chevron's column.
-    has_dirs: bool,
-    width: f32,
+    pub has_dirs: bool,
+    pub width: f32,
     /// The filter's Return opens this row.
-    cursor: bool,
+    pub cursor: bool,
 }
 
 /// The glyph a file's extension earns.
-fn glyph(node: &Node, open: bool) -> &'static Icon {
+pub(super) fn glyph(node: &Node, open: bool) -> &'static Icon {
     if node.dir {
         return if open {
             &icons::FOLDER_OPEN
@@ -358,7 +487,7 @@ pub(super) fn age(at: i64, now: DateTime<Local>) -> String {
     }
 }
 
-fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
+pub(super) fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
     let p = &s.palette;
     let open = node.dir && o.expanded.contains(&node.path);
     let showing = o.opened_path.as_deref() == Some(node.path.as_str());
@@ -455,6 +584,11 @@ fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
             ));
         }
     }
+    // A file's row offers what its card does.
+    if !node.dir {
+        let path = node.path.clone();
+        line = line.on_secondary_press(move |s: &mut State, at, tx| file_menu(s, &path, at, tx));
+    }
     let node = node.clone();
     el().w_full()
         .h(ROW_H)
@@ -462,14 +596,24 @@ fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
         .child(line.on_press(move |s: &mut State| press(s, &node)))
 }
 
-/// The open file's bar: back (or close, beside the list), its name with
-/// size and age, the previous and next file, then Open and Reveal.
-fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) -> El {
+/// The staged file's bar. Over: the way back, its name (which drags out
+/// as the file) with the prompt that made it, its size and age, and the
+/// previous and next card. Under: ask about it, see what changed, pin it,
+/// copy its path, open or reveal it.
+fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, width: f32) -> El {
     let p = &s.palette;
-    let node = o.opened_path.as_deref().and_then(|path| o.node(path));
+    let following = stage == Stage::Beside { following: true };
+    let scoped = staged_path(o, stage);
+    let node = scoped.as_deref().and_then(|path| o.node(path));
     let mut facts = Vec::new();
-    if let Some(dir) = o.opened_path.as_deref().and_then(within) {
-        facts.push(dir);
+    if following {
+        facts.push("Latest".to_string());
+    }
+    if let Some(path) = scoped.as_deref()
+        && !o.named.contains(path)
+        && node.is_some()
+    {
+        facts.push("Working file".to_string());
     }
     if let Some(size) = node.and_then(|n| n.size) {
         facts.push(zlo_client::attachments::format_bytes(size));
@@ -480,26 +624,85 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
     {
         facts.push(jobs::ago(at));
     }
-    let mut title = col().grow(1.).min_w(0.).child(
-        ui::line(opened.title.clone(), sm_med(), p.text).help_when_truncated(opened.title.clone()),
-    );
-    if !facts.is_empty() {
-        title = title.child(ui::line(facts.join(" · "), xs(), p.text_faint));
+    let local = opened.path.clone();
+    let mut title = col()
+        .key("outputs-staged-name")
+        .grow(1.)
+        .min_w(0.)
+        .child(
+            ui::line(opened.title.clone(), sm_med(), p.text)
+                .help_when_truncated(opened.title.clone()),
+        )
+        // The name is the file: it drags out to Finder or another app.
+        .drag_out(move |_: &State| {
+            local
+                .exists()
+                .then(|| rune::DragItem::new().file(local.clone()))
+        });
+    // The prompt that made it, as the way back to that message.
+    let made_by = scoped.as_deref().and_then(|path| turn_of(o, path));
+    let has_turn = made_by.is_some();
+    let mut under = row().w_full().gap(5.).items_center();
+    if let Some((message, words)) = made_by {
+        under = under.child(
+            row()
+                .key("outputs-staged-turn")
+                .role("button")
+                .label(format!("Go to “{words}”"))
+                .help("Show the message that made this")
+                .shrink()
+                .min_w(0.)
+                .gap(3.)
+                .items_center()
+                .cursor(rune::Cursor::Pointer)
+                .hover_group()
+                .child(icon(&icons::CORNER_LEFT_UP, 11.).color(p.text_faint))
+                .child(
+                    ui::line(words, xs(), p.text_muted)
+                        .shrink()
+                        .min_w(0.)
+                        .group_color(p.text),
+                )
+                .on_press(move |s: &mut State| show_message(s, message.clone())),
+        );
     }
-    let (open, reveal) = (opened.path.clone(), opened.path.clone());
-    let mut bar = row().w_full().px(8.).h(44.).gap(2.).items_center().child(
-        if beside {
-            ui::ibtn(&icons::CLOSE, "Close")
-        } else {
-            ui::ibtn(&icons::ARROW_LEFT, "Back to the files")
-        }
-        .on_press(close_preview)
-        .build(k)
-        .key("outputs-back"),
-    );
+    if !facts.is_empty() {
+        under = under.child(row().shrink().min_w(0.).child(ui::line(
+            if has_turn {
+                format!("· {}", facts.join(" · "))
+            } else {
+                facts.join(" · ")
+            },
+            xs(),
+            p.text_faint,
+        )));
+    }
+    title = title.child(under);
+
+    let mut bar = row().w_full().pl(8.).pr(6.).h(44.).gap(2.).items_center();
+    bar = match stage {
+        Stage::Alone => bar.child(
+            ui::ibtn(&icons::ARROW_LEFT, "Back to the shelf")
+                .on_press(close_preview)
+                .build(k)
+                .key("outputs-back"),
+        ),
+        Stage::Beside { following: false } => bar.child(
+            ui::ibtn(&icons::CLOSE, "Back to the latest")
+                .on_press(close_preview)
+                .build(k)
+                .key("outputs-back"),
+        ),
+        // Nothing to close: the stage follows the shelf.
+        Stage::Beside { following: true } => bar.child(el().w(4.)),
+    };
     bar = bar.child(el().w(4.)).child(title);
     // Only where there is a file to go to: a lone file has neither.
-    let (before, after) = neighbours(o);
+    let (before, after) = if following {
+        (None, None)
+    } else {
+        neighbours(o)
+    };
     if before.is_some() || after.is_some() {
         for (to, glyph, tip, key) in [
             (before, &icons::CHEVRON_UP, "Previous file", "outputs-prev"),
@@ -515,7 +718,113 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
             );
         }
     }
-    bar = bar
+
+    let (open, reveal) = (opened.path.clone(), opened.path.clone());
+    // Wraps under a narrow pane rather than running off its edge.
+    let mut acts = row()
+        .w_full()
+        .pl(10.)
+        .pr(6.)
+        .pb(6.)
+        .gap(2.)
+        .items_center()
+        .flex_wrap();
+    if let Some(path) = scoped.clone() {
+        let ask = path.clone();
+        acts = acts.child(
+            // A narrow pane keeps the word short.
+            ui::outline(if width < 340. {
+                "Ask"
+            } else {
+                "Ask about this"
+            })
+            .icon(&icons::CORNER_UP_RIGHT)
+            // With a passage selected on the stage, the question is
+            // about that passage.
+            .on_press_tx(move |s: &mut State, tx| {
+                let passage = tx
+                    .text_selection()
+                    .map(|sel| sel.text().to_string())
+                    .filter(|text| !text.trim().is_empty());
+                ask_about(s, &ask, passage);
+            })
+            .build(k)
+            .key("outputs-ask"),
+        );
+    }
+    // The agent rewrote it while it was on stage: what changed.
+    if let Some(before) = rewritten(o, stage) {
+        let (added, removed) = (before.added, before.removed);
+        acts = acts.child(el().w(4.)).child(
+            row()
+                .key("outputs-changes")
+                .role("button")
+                .label(format!("{added} lines added, {removed} removed"))
+                .help(if o.diffing {
+                    "Show the file"
+                } else {
+                    "Show what changed"
+                })
+                .h(24.)
+                .px(8.)
+                .gap(6.)
+                .items_center()
+                .radius(crate::design::CONTROL_RADIUS)
+                .fill(if o.diffing {
+                    p.active
+                } else {
+                    rune::Color::TRANSPARENT
+                })
+                .border(1., if o.diffing { p.border_strong } else { p.border })
+                .hover(p.hover)
+                .hover_motion(motion::HOVER, motion::HOVER)
+                .press_scale(motion::PRESS)
+                .cursor(rune::Cursor::Pointer)
+                .child(row().child(ui::line(format!("+{added}"), ui::xs_med(), p.success)))
+                .child(row().child(ui::line(format!("−{removed}"), ui::xs_med(), p.danger)))
+                .on_press(|s: &mut State| {
+                    if let Some(x) = side_mut(s) {
+                        x.outputs.diffing = !x.outputs.diffing;
+                    }
+                }),
+        );
+    }
+    acts = acts.child(ui::grow());
+    if let Some(path) = scoped {
+        let pinned = s
+            .chat
+            .as_ref()
+            .and_then(|c| s.prefs.output_pins.get(&c.thread_id))
+            .is_some_and(|pins| pins.contains(&path));
+        let pin = path.clone();
+        acts = acts.child(
+            ui::ibtn(
+                if pinned { &icons::PIN_OFF } else { &icons::PIN },
+                if pinned {
+                    "Unpin"
+                } else {
+                    "Pin to the top of the shelf"
+                },
+            )
+            .on_press(move |s: &mut State| toggle_pin(s, pin.clone()))
+            .build(k)
+            .key("outputs-pin"),
+        );
+        let copied = flash::shows(s, "outputs-copy-path");
+        let ink = kit::icon_ink(k, rune_kit::IconButtonVariant::GhostMuted);
+        acts = acts.child(kit::glyph_button(
+            k,
+            "outputs-copy-path",
+            rune_kit::IconButtonVariant::GhostMuted,
+            if copied { "Copied" } else { "Copy its path" },
+            kit::copy_glyph("glyph", copied, 16., ink),
+            move |s: &mut State, tx| {
+                tx.copy(path.clone());
+                flash::flash(s, "outputs-copy-path", tx);
+            },
+        ));
+    }
+    acts = acts
         .child(
             ui::ibtn(&icons::EXTERNAL_LINK, "Open in its app")
                 .on_press(move |_: &mut State| ui::open_path(&open, false))
@@ -531,6 +840,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
     col()
         .w_full()
         .child(bar)
+        .child(acts)
         .child(el().w_full().h(1.).fill(p.border))
 }
 
@@ -553,6 +863,13 @@ pub(in crate::chat::side) fn actions(s: &State, k: &Kit) -> Vec<El> {
             16.,
             ink,
         ),
-        |s: &mut State, _| refresh(s),
+        |s: &mut State, _| {
+            // The person asks again: a lead that failed to load gets
+            // another try.
+            if let Some(x) = side_mut(s) {
+                x.outputs.lead_failed = None;
+            }
+            refresh(s)
+        },
     )]
 }

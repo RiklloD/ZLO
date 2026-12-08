@@ -362,6 +362,15 @@ pub const SCENES: &[Scene] = &[
         light_theme(s);
     }),
     (
+        "side-agents-drawer",
+        crate::chat::side::fixtures::agents_drawer,
+    ),
+    (
+        "side-agents-results",
+        crate::chat::side::fixtures::agents_results,
+    ),
+    ("side-agents-wide", crate::chat::side::fixtures::agents_wide),
+    (
         "side-agents-empty",
         crate::chat::side::fixtures::agents_empty,
     ),
@@ -401,6 +410,22 @@ pub const SCENES: &[Scene] = &[
     (
         "side-outputs-empty",
         crate::chat::side::fixtures::outputs_empty,
+    ),
+    (
+        "side-outputs-diff",
+        crate::chat::side::fixtures::outputs_diff,
+    ),
+    (
+        "side-outputs-picture",
+        crate::chat::side::fixtures::outputs_picture,
+    ),
+    (
+        "side-outputs-table",
+        crate::chat::side::fixtures::outputs_table,
+    ),
+    (
+        "side-outputs-files",
+        crate::chat::side::fixtures::outputs_files,
     ),
     (
         "side-outputs-filter",

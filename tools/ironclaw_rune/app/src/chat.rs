@@ -705,6 +705,11 @@ pub(crate) fn load_timeline(s: &mut State, id: &str) {
                 Ok(page) => {
                     c.transcript.set_timeline(page);
                     refresh_rows(s, &thread_id, tx);
+                    // The open conversation's replies are in hand: Outputs
+                    // can tell which files they named.
+                    if s.chat.as_ref().is_some_and(|c| c.thread_id == thread_id) {
+                        side::on_timeline(s);
+                    }
                     // Server-set titles reach the sidebar.
                     crate::workspace::thread_updated(s);
                 }

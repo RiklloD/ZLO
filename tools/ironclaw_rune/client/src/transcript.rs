@@ -300,6 +300,14 @@ struct RunStatus {
     retryable: bool,
 }
 
+/// A prompt that started a turn ([`Transcript::prompts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub message_id: String,
+    pub text: String,
+    pub sent_ms: i64,
+}
+
 /// What the app should do after applying a frame.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Applied {
@@ -1495,6 +1503,28 @@ impl Transcript {
 
     /// The run whose end `apply` reported last, so a caller can tell which
     /// run a `run_ended` belongs to.
+    /// The prompts that started the stored turns, oldest first: their
+    /// message id, words and when they were sent (Unix milliseconds). A
+    /// run's later messages are steers and are left out, as are prompts
+    /// with no stored time.
+    pub fn prompts(&self) -> Vec<Prompt> {
+        let mut started: HashSet<&str> = HashSet::new();
+        self.durable
+            .iter()
+            .filter(|m| m.kind == MessageKind::User && m.is_visible())
+            .filter(|m| m.turn_run_id.as_deref().is_none_or(|run| started.insert(run)))
+            .filter_map(|m| {
+                Some(Prompt {
+                    message_id: m.message_id.clone(),
+                    // As the transcript shows it: without the context the
+                    // backend expanded from mentions.
+                    text: shown_text(m),
+                    sent_ms: m.created_at?.timestamp_millis(),
+                })
+            })
+            .collect()
+    }
+
     pub fn last_settled_run(&self) -> Option<&str> {
         self.last_settled.as_deref()
     }

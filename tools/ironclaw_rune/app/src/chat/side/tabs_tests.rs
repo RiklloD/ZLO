@@ -41,59 +41,95 @@ fn top(rt: &Runtime<State>, key: &str) -> f32 {
         .0[1]
 }
 
-const REPORT: &str = "output-/workspace/launch_report.md";
-const OLDEST: &str = "output-/workspace/ten_words.pdf";
+const REPORT: &str = "output-card-/workspace/launch_report.md";
+const TABLE: &str = "output-card-/workspace/cohort_export.csv";
 
 #[test]
-fn outputs_lists_the_newest_file_first_and_opens_one_in_place() {
-    let mut rt = runtime(fixtures::outputs_narrow, (1280., 820.));
+fn the_shelf_leads_with_the_latest_turn_and_stages_a_card_in_place() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
     assert!(
-        top(&rt, REPORT) < top(&rt, OLDEST),
-        "the file the turn just wrote leads the list"
+        top(&rt, REPORT) < top(&rt, TABLE),
+        "what the latest turn made comes first"
     );
-    // An open folder's files sit under it.
     assert!(
-        top(&rt, "output-/workspace/reports") < top(&rt, "output-/workspace/reports/q3_summary.md")
+        top(&rt, "outputs-turn-m3") < top(&rt, REPORT)
+            && top(&rt, REPORT) < top(&rt, "outputs-turn-m2"),
+        "each card sits under the prompt that made it"
     );
 
     click(&mut rt, REPORT);
     assert!(
         rt.presented("outputs-back").is_some(),
-        "the preview took the list's place"
+        "the stage took the shelf's place"
     );
-    assert!(rt.presented(OLDEST).is_none(), "the list left");
+    assert!(rt.presented(TABLE).is_none(), "the shelf left");
+    assert!(rt.presented("outputs-ask").is_some());
     assert!(
         rt.presented("outputs-next").is_some(),
-        "more files follow: the preview steps to them"
+        "more cards follow: the stage steps to them"
     );
 
     click(&mut rt, "outputs-back");
-    assert!(rt.presented(REPORT).is_some(), "Back returns to the list");
+    assert!(rt.presented(REPORT).is_some(), "Back returns to the shelf");
 }
 
 #[test]
-fn a_narrow_outputs_pane_keeps_every_row_inside_it() {
-    let rt = runtime(fixtures::outputs_narrow, (1100., 700.));
+fn a_turns_working_files_unfold_under_its_cards() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
+    let row = "output-/workspace/reports/q3_summary.md";
+    assert!(rt.presented(row).is_none(), "never named: folded away");
+    click(&mut rt, "outputs-working-m2");
+    assert!(rt.presented(row).is_some());
+    click(&mut rt, "outputs-working-m2");
+    assert!(rt.presented(row).is_none());
+}
+
+#[test]
+fn a_lens_keeps_one_kind_of_file() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
+    click(&mut rt, "outputs-lens-image");
+    assert!(
+        rt.presented("output-card-/workspace/signups_by_week.png")
+            .is_some()
+    );
+    assert!(rt.presented(REPORT).is_none());
+    click(&mut rt, "outputs-lens-all");
+    assert!(rt.presented(REPORT).is_some());
+}
+
+#[test]
+fn a_narrow_outputs_pane_keeps_every_card_inside_it() {
+    let rt = runtime(fixtures::outputs_narrow, (1100., 1400.));
     let (pane, _) = rt.presented("side-work-pane").expect("pane drawn");
     let right = pane[0] + pane[2];
-    for key in [REPORT, OLDEST, "output-/workspace/reports/q3_tables.xlsx"] {
-        let (row, _) = rt.presented(key).expect("row drawn");
+    for key in [REPORT, TABLE, "outputs-lens-strip", "outputs-turn-m3"] {
+        let (card, _) = rt.presented(key).expect("drawn");
         assert!(
-            row[0] >= pane[0] && row[0] + row[2] <= right + 0.5,
-            "{key} spills out of the pane: {row:?} in {pane:?}"
+            card[0] >= pane[0] && card[0] + card[2] <= right + 0.5,
+            "{key} spills out of the pane: {card:?} in {pane:?}"
         );
     }
 }
 
 #[test]
-fn a_wide_outputs_pane_keeps_the_list_beside_the_open_file() {
-    let rt = runtime(fixtures::outputs_wide, (1440., 900.));
-    let (row, _) = rt.presented(REPORT).expect("the list stays");
-    let (close, _) = rt.presented("outputs-back").expect("the preview shows");
+fn a_wide_outputs_pane_stages_the_latest_file_beside_the_shelf() {
+    let mut rt = runtime(fixtures::outputs_wide, (1440., 900.));
+    let (card, _) = rt.presented(REPORT).expect("the shelf shows");
+    let (ask, _) = rt
+        .presented("outputs-ask")
+        .expect("the stage shows the lead");
     assert!(
-        row[0] + row[2] <= close[0],
-        "the preview sits to the right of the list"
+        card[0] + card[2] <= ask[0],
+        "the stage sits to the right of the shelf"
     );
+    assert!(
+        rt.presented("outputs-back").is_none(),
+        "nothing was picked: there is nothing to close"
+    );
+    // The files' tree is one switch away, and keeps the stage.
+    click(&mut rt, "outputs-mode-seg-1");
+    assert!(rt.presented("output-/workspace/launch_report.md").is_some());
+    assert!(rt.presented("outputs-ask").is_some());
 }
 
 #[test]
@@ -110,23 +146,99 @@ fn an_agents_chip_narrows_the_list_to_its_group() {
     click(&mut rt, "agents-chip-failed");
     assert!(rt.presented("agent-task-a3").is_some());
     assert!(rt.presented("agent-c1").is_none(), "working agents leave");
-    // The main agent stays above the filter.
-    assert!(rt.presented("agent-t1").is_some());
+    // In its own chat the main agent has no lane: it would only say so.
+    assert!(rt.presented("agent-t1").is_none());
 
     click(&mut rt, "agents-chip-all");
     assert!(rt.presented("agent-c1").is_some(), "All brings them back");
 }
 
 #[test]
-fn a_long_summary_unfolds_in_place() {
+fn pressing_a_lane_opens_its_drawer_in_place() {
     let mut rt = runtime(fixtures::agents, (1280., 820.));
     let before = rt.presented("agent-c2").expect("listed").0[3];
-    click(&mut rt, "agent-more-c2");
+    click(&mut rt, "agent-c2-head");
     let after = rt.presented("agent-c2").expect("still listed").0[3];
-    assert!(after > before, "the row grew to hold the whole summary");
-    // Unfolding is not opening: the conversation stays where it was.
+    assert!(after > before, "the lane grew to hold its drawer");
+    assert!(
+        rt.presented("agent-reply-c2").is_some(),
+        "with a line to write to the agent"
+    );
+    // Looking is not leaving: the conversation stays where it was.
     assert_eq!(
         rt.state.chat.as_ref().map(|c| c.thread_id.as_str()),
         Some("t1")
     );
+    // One drawer at a time.
+    click(&mut rt, "agent-c4-head");
+    assert!(rt.presented("agent-reply-c2").is_none());
+    assert!(rt.presented("agent-reply-c4").is_some());
+    click(&mut rt, "agent-c4-head");
+    assert!(
+        rt.presented("agent-reply-c4").is_none(),
+        "a second press shuts it"
+    );
+}
+
+#[test]
+fn every_lane_shares_one_time_axis() {
+    let rt = runtime(fixtures::agents, (1280., 820.));
+    let bar = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("{key} drawn")).0;
+    // c2 finished five minutes ago; c1 still runs: its bar ends further right.
+    let (done, live) = (bar("c2-track"), bar("c1-track"));
+    assert_eq!(done[0], live[0], "tracks start at the same edge");
+    assert_eq!(done[2], live[2], "and are as wide as each other");
+}
+
+#[test]
+fn a_wide_agents_pane_keeps_an_inspector_beside_the_lanes() {
+    let mut rt = runtime(fixtures::agents_wide, (1440., 900.));
+    let (lane, _) = rt.presented("agent-c1").expect("lanes listed");
+    // Nobody was picked: the first working agent (the newest) is inspected,
+    // with a way to write to it but no half-open message.
+    let (write, _) = rt.presented("agent-write-c4").expect("its drawer shows");
+    assert!(
+        write[0] >= lane[0] + lane[2],
+        "the inspector sits to the right of the lanes"
+    );
+    assert!(rt.presented("agent-reply-c4").is_none());
+    let before = lane[3];
+    click(&mut rt, "agent-c2-head");
+    assert!(
+        rt.presented("agent-reply-c2").is_some(),
+        "the pick moves it"
+    );
+    assert_eq!(
+        rt.presented("agent-c1").expect("still listed").0[3],
+        before,
+        "and the lanes keep their height"
+    );
+}
+
+#[test]
+fn a_rewritten_file_shows_what_changed_on_request() {
+    let mut rt = runtime(fixtures::outputs_diff, (1440., 900.));
+    // The fixture opens on the changes: an added line is marked.
+    assert!(rt.presented("outputs-changes").is_some());
+    let marked = |rt: &Runtime<State>| rt.presented("line-2").is_some();
+    assert!(marked(&rt), "the changed lines show");
+    click(&mut rt, "outputs-changes");
+    assert!(!marked(&rt), "a second press shows the file again");
+    // The prompt that made it is one press away.
+    assert!(rt.presented("outputs-staged-turn").is_some());
+}
+
+#[test]
+fn a_table_file_opens_as_a_table() {
+    let rt = runtime(fixtures::outputs_table, (1440., 900.));
+    // Its columns are the header's, left to right.
+    let column = |ix: usize| rt.presented(&ix.to_string()).expect("a header cell").0;
+    assert!(column(0)[0] < column(1)[0] && column(1)[0] < column(4)[0]);
+    // And every row of the file has its line under them.
+    let (rows, _) = rt.presented("rows").expect("the rows");
+    assert!(
+        rows[3] >= 8. * 20.,
+        "eight rows take eight lines' room: {rows:?}"
+    );
+    assert!(rows[1] >= column(0)[1] + column(0)[3] - 0.5);
 }

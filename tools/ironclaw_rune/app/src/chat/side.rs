@@ -555,6 +555,8 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The Agents tab keeps itself fresh while shown, however it came up
     // (a tab click, a thread switch, the pane reopened).
     agents::sync_trail(s);
+    agents::observe(s);
+    outputs::poll(s);
     agents::ensure_poll(s);
     let open = [dock_open(s, Dock::Work), dock_open(s, Dock::Side)];
     let Some(x) = side_mut(s) else { return false };
@@ -821,6 +823,11 @@ fn pick_project_folder(tx: &mut Tx) {
     });
 }
 
+/// The open conversation's messages loaded.
+pub fn on_timeline(s: &mut State) {
+    outputs::on_timeline(s);
+}
+
 /// A turn is about to start: remember the working tree for its card.
 pub fn on_turn_started(s: &mut State) {
     outputs::on_turn_started(s);
@@ -911,7 +918,8 @@ pub fn native_wanted(s: &State) -> [Option<crate::native_view::Source>; 2] {
     }
     if settled(Dock::Work) {
         let opened = if tab_shown(s, Tab::Outputs) {
-            x.outputs.opened.as_ref()
+            // The pick, or in a wide pane the lead the stage follows.
+            x.outputs.staged()
         } else if tab_shown(s, Tab::Files) {
             x.project.opened.as_ref()
         } else {
@@ -1074,7 +1082,7 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, w
         Tab::Activity => activity::view(s, k),
         Tab::Outputs => outputs::view(s, k, width),
         Tab::Browser => browser::view(s, k),
-        Tab::Agents => agents::view(s, k),
+        Tab::Agents => agents::view(s, k, width),
         Tab::Routines => routines::view(s, k),
         Tab::Files => project::view(s, k),
         Tab::Changes => changes::view(s, k),
