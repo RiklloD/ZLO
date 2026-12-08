@@ -133,6 +133,9 @@ pub struct Prefs {
     /// pinned projects), as `computer/profile_id`: they follow the current
     /// profile at the top.
     pub pinned_profiles: Vec<String>,
+    /// Files pinned on each thread's Outputs shelf (thread id → scoped
+    /// paths), newest pin last.
+    pub output_pins: std::collections::HashMap<String, Vec<String>>,
     /// Sections made in the picker ("+ New section") before any profile is
     /// in them; a section a profile names needs no entry here.
     pub profile_sections: Vec<String>,
@@ -179,6 +182,7 @@ impl Default for Prefs {
             default_computer: None,
             config_sync_off: Vec::new(),
             pinned_profiles: Vec::new(),
+            output_pins: std::collections::HashMap::new(),
             profile_sections: Vec::new(),
         }
     }

@@ -26,6 +26,8 @@ use super::{SideState, Tab, side, side_mut, side_of, tab_shown, thread_id};
 use crate::jobs::{self, Generation};
 use crate::state::State;
 
+mod cards;
+mod peek;
 mod shelf;
 mod view;
 pub(super) use view::{actions, status, view};
@@ -73,6 +75,25 @@ fn nodes(entries: Vec<ProjectFsEntry>) -> Vec<Node> {
         .collect()
 }
 
+/// What the tab shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Mode {
+    /// What the conversation made, turn by turn, as cards.
+    #[default]
+    Shelf,
+    /// The workspace's folders, as a tree.
+    Files,
+}
+
+/// Folders one listing reads into, and entries it holds, at most: the
+/// shelf is of what a conversation made, not of a whole checkout.
+const CRAWL_DIRS: usize = 30;
+const CRAWL_ENTRIES: usize = 2_500;
+/// Cards whose peeks are read after a listing.
+const PEEKS: usize = 24;
+/// While a turn runs and the tab shows, the workspace is read this often.
+const WATCH_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Sort {
     /// Newest first, under day headings.
@@ -109,6 +130,31 @@ pub(super) struct OutputsState {
     turn_started: Option<i64>,
     /// The latest turn made files nobody has looked at yet.
     unseen: bool,
+    /// Shelf (what was made, turn by turn) or Files (the folders).
+    mode: Mode,
+    /// The one kind of file the shelf shows, when narrowed.
+    lens: Option<shelf::Kind>,
+    /// Files a reply named: the shelf's deliverables ([`shelf::mentioned`]).
+    named: HashSet<String>,
+    /// Turns whose working files are unfolded, by section key.
+    unfolded: HashSet<String>,
+    /// What the shelf's cards show of their files.
+    peeks: peek::Peeks,
+    /// Every file's modified time when the latest turn began: a file that
+    /// changed since was edited, one that was not there is new.
+    before_turn: Option<HashMap<String, i64>>,
+    /// The modified time `opened` was read at: a later one reloads it.
+    opened_stamp: Option<i64>,
+    /// The shelf's lead file, kept loaded for a wide pane's stage while
+    /// nothing is picked, and the path and time it was read at.
+    lead: Option<Opened>,
+    lead_at: Option<(String, Option<i64>)>,
+    lead_gen: Generation,
+    /// The watch timer is set ([`watch`]).
+    watching: bool,
+    /// Scenes: the prompts the shelf is arranged by, in place of the
+    /// transcript's (a fixture chat has rows but no stored timeline).
+    scene_prompts: Option<Vec<zlo_client::transcript::Prompt>>,
     /// Bumped per listing, index read and opened file; late answers drop.
     list_gen: Generation,
     index_gen: Generation,
@@ -131,6 +177,18 @@ impl Default for OutputsState {
             cursor: 0,
             opened: None,
             opened_path: None,
+            mode: Mode::default(),
+            lens: None,
+            named: HashSet::new(),
+            unfolded: HashSet::new(),
+            peeks: peek::Peeks::default(),
+            before_turn: None,
+            opened_stamp: None,
+            lead: None,
+            lead_at: None,
+            lead_gen: Generation::default(),
+            watching: false,
+            scene_prompts: None,
             turn_started: None,
             unseen: false,
             list_gen: Generation::default(),
@@ -171,6 +229,39 @@ impl OutputsState {
             .is_some_and(|top| top.iter().any(|n| n.modified.is_some()))
     }
 
+    /// Every file listed, folders left out.
+    fn files(&self) -> Vec<Node> {
+        let mut seen = HashSet::new();
+        self.children
+            .values()
+            .flatten()
+            .filter(|n| !n.dir && seen.insert(n.path.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// The shelf as it stands, for `pins` and the conversation's `prompts`.
+    fn shelf(&self, prompts: &[zlo_client::transcript::Prompt], pins: &[String]) -> shelf::Shelf {
+        shelf::arrange(&self.files(), prompts, &self.named, pins, self.lens)
+    }
+
+    /// What the latest turn did to `node`, if anything.
+    fn change(&self, node: &Node) -> Option<Change> {
+        if !self.fresh(node) {
+            return None;
+        }
+        Some(
+            match self
+                .before_turn
+                .as_ref()
+                .map(|b| b.contains_key(&node.path))
+            {
+                Some(true) => Change::Edited,
+                _ => Change::New,
+            },
+        )
+    }
+
     fn node(&self, path: &str) -> Option<&Node> {
         self.children
             .values()
@@ -178,6 +269,61 @@ impl OutputsState {
             .chain(self.index.iter().flatten())
             .find(|n| n.path == path)
     }
+}
+
+/// What the latest turn did to a file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Change {
+    New,
+    Edited,
+}
+
+/// The open thread's prompts and pins: what the shelf is arranged by.
+fn story(s: &State) -> (Vec<zlo_client::transcript::Prompt>, Vec<String>) {
+    let Some(c) = s.chat.as_ref() else {
+        return (Vec::new(), Vec::new());
+    };
+    (
+        c.side
+            .outputs
+            .scene_prompts
+            .clone()
+            .unwrap_or_else(|| c.transcript.prompts()),
+        s.prefs
+            .output_pins
+            .get(&c.thread_id)
+            .cloned()
+            .unwrap_or_default(),
+    )
+}
+
+/// Everything the agent said in the open conversation, lowercased: where
+/// the shelf looks for the files it named.
+fn said(s: &State) -> String {
+    use zlo_client::transcript::Row as Line;
+    let mut out = String::new();
+    for row in super::bridge::rows(s) {
+        if let Line::Assistant { text, .. } | Line::WorkSummary { text, .. } = &**row {
+            out.push_str(&text.to_lowercase());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Pin or unpin a file on the open thread's shelf.
+fn toggle_pin(s: &mut State, path: String) {
+    let Some(thread) = thread_id(s) else { return };
+    s.update_prefs(|p| {
+        let pins = p.output_pins.entry(thread).or_default();
+        match pins.iter().position(|x| *x == path) {
+            Some(ix) => {
+                pins.remove(ix);
+            }
+            None => pins.push(path),
+        }
+        p.output_pins.retain(|_, pins| !pins.is_empty());
+    });
 }
 
 // ── the rows the list shows ──
@@ -353,8 +499,18 @@ pub(super) fn ensure(s: &mut State) {
 /// A turn is about to start: files changed from now on are its own.
 pub(super) fn on_turn_started(s: &mut State) {
     if let Some(x) = side_mut(s) {
-        x.outputs.turn_started = Some(Utc::now().timestamp_millis());
+        let o = &mut x.outputs;
+        o.turn_started = Some(Utc::now().timestamp_millis());
+        o.before_turn = o.loaded.then(|| {
+            o.children
+                .values()
+                .flatten()
+                .filter(|n| !n.dir)
+                .map(|n| (n.path.clone(), n.modified.unwrap_or(0)))
+                .collect()
+        });
     }
+    watch(s);
 }
 
 /// A turn ended: read the workspace again, whether or not the tab shows or
@@ -380,9 +536,34 @@ pub(super) fn refresh(s: &mut State) {
         "outputs",
         move |c| async move {
             let top = c.thread_files(&asked, None).await?;
-            let mut folders = Vec::with_capacity(dirs.len());
-            for dir in dirs {
+            // The open folders first, then the rest breadth first, within
+            // the crawl's bounds: the shelf wants every file's time, and a
+            // conversation's own folders are few.
+            let mut queue: std::collections::VecDeque<String> = dirs.into_iter().collect();
+            let below = |entries: &[ProjectFsEntry]| -> Vec<String> {
+                entries
+                    .iter()
+                    .filter(|e| matches!(e.kind, ProjectFsEntryKind::Directory))
+                    .filter(|e| !shelf::bulk_dir(&e.name))
+                    .map(|e| e.path.clone())
+                    .collect()
+            };
+            queue.extend(below(&top.entries));
+            let mut asked_for = HashSet::new();
+            let mut held = top.entries.len();
+            let mut folders = Vec::new();
+            while let Some(dir) = queue.pop_front() {
+                if folders.len() >= CRAWL_DIRS || held >= CRAWL_ENTRIES {
+                    break;
+                }
+                if !asked_for.insert(dir.clone()) {
+                    continue;
+                }
                 let listed = c.thread_files(&asked, Some(&dir)).await;
+                if let Ok(list) = &listed {
+                    held += list.entries.len();
+                    queue.extend(below(&list.entries));
+                }
                 folders.push((dir, listed));
             }
             Ok::<_, ClientError>((top.entries, folders))
@@ -437,8 +618,167 @@ pub(super) fn refresh(s: &mut State) {
             if !o.needle().is_empty() {
                 read_index(s);
             }
+            settle(s, &thread);
         },
     );
+}
+
+/// A listing landed: work out which files the replies named, read the
+/// cards' peeks, keep the stage's lead loaded, and reload the open file if
+/// the agent rewrote it.
+fn settle(s: &mut State, thread: &str) {
+    if thread_id(s).as_deref() != Some(thread) {
+        return;
+    }
+    let spoken = said(s);
+    let (prompts, pins) = story(s);
+    let Some(x) = side_mut(s) else { return };
+    let o = &mut x.outputs;
+    if !o.loaded {
+        return;
+    }
+    let files = o.files();
+    o.named = shelf::mentioned(&files, &spoken);
+    let live: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    o.peeks.keep(&|path| live.contains(path));
+    let shelf = shelf::arrange(&files, &prompts, &o.named, &pins, None);
+    let cards: Vec<Node> = shelf
+        .cards()
+        .filter(|n| peek::wanted(n) && o.peeks.stale(n))
+        .take(PEEKS)
+        .cloned()
+        .collect();
+    for node in &cards {
+        o.peeks.begin(node);
+    }
+    // The file on stage, rewritten since it was read: load it again in
+    // place (its preview stays until the new one lands).
+    let reopen = o.opened_path.clone().filter(|path| {
+        o.node(path)
+            .is_some_and(|n| n.modified.is_some() && n.modified != o.opened_stamp)
+    });
+    let lead = shelf.lead().cloned();
+    let follow = lead
+        .filter(|n| o.lead_at != Some((n.path.clone(), n.modified)))
+        .filter(|_| o.opened.is_none());
+    if o.opened.is_some() || shelf.lead().is_none() {
+        o.lead = None;
+        o.lead_at = None;
+    }
+    for node in cards {
+        read_peek(s, thread.to_string(), node);
+    }
+    if let Some(path) = reopen {
+        open(s, path);
+    }
+    if let Some(node) = follow {
+        follow_lead(s, thread.to_string(), node);
+    }
+}
+
+/// Fetch one card's file and keep its peek.
+fn read_peek(s: &mut State, thread: String, node: Node) {
+    let (asked, path) = (thread.clone(), node.path.clone());
+    jobs::run(
+        s,
+        "outputs",
+        move |c| async move { c.thread_file_bytes(&asked, &path).await },
+        move |s, result, _| {
+            let peek = match result {
+                Ok(bytes) => peek::read(s, &node, bytes),
+                // The card shows its kind instead.
+                Err(e) => {
+                    tracing::debug!(error = %e, "output peek not read");
+                    peek::Peek::Plain
+                }
+            };
+            if let Some(x) = side_of(s, &thread) {
+                x.outputs.peeks.land(&node.path, node.modified, peek);
+            }
+        },
+    );
+}
+
+/// Load the shelf's lead file for a wide pane's stage.
+fn follow_lead(s: &mut State, thread: String, node: Node) {
+    let file = crate::chat::downloads::file_name(&node.path);
+    let name = file.to_string_lossy().into_owned();
+    let dir = crate::chat::downloads::dir_for("output", &[&thread, &node.path]);
+    let Some(x) = side_mut(s) else { return };
+    let o = &mut x.outputs;
+    // A lead already on stage stays until its successor has loaded.
+    if o.lead.is_none() {
+        o.lead = Some(Opened::loading(name.clone(), dir.join(&file)));
+    }
+    o.lead_at = Some((node.path.clone(), node.modified));
+    let generation = o.lead_gen.bump();
+    let (asked, path) = (thread.clone(), node.path.clone());
+    jobs::run(
+        s,
+        "outputs",
+        move |c| async move {
+            let bytes = c.thread_file_bytes(&asked, &path).await?;
+            crate::chat::downloads::save_async(dir, file, bytes)
+                .await
+                .map_err(|e| ClientError::Decode(format!("Couldn't save the file: {e}")))
+        },
+        move |s, result, _| {
+            let local = match result {
+                Ok(local) => local,
+                Err(e) => {
+                    tracing::debug!(error = %e, "output lead not read");
+                    return;
+                }
+            };
+            jobs::blocking(
+                s,
+                move || (preview::read(&local), local),
+                move |s, (read, local), _| {
+                    if matches!(read, preview::Preview::Native) {
+                        crate::native_view::refresh(&crate::native_view::Source::File(
+                            local.clone(),
+                        ));
+                    }
+                    let Some(x) = side_of(s, &thread)
+                        .filter(|x| x.outputs.lead_gen == generation && x.outputs.opened.is_none())
+                    else {
+                        return;
+                    };
+                    x.outputs.lead = Some(Opened {
+                        title: name,
+                        path: local,
+                        preview: read,
+                    });
+                },
+            );
+        },
+    );
+}
+
+/// While a turn runs and the tab shows, read the workspace every few
+/// seconds, so files appear and the open one reloads as the agent writes.
+/// One timer at a time; it ends with the turn or when the tab hides.
+fn watch(s: &mut State) {
+    let Some(thread) = thread_id(s) else { return };
+    let Some(x) = side_mut(s) else { return };
+    if std::mem::replace(&mut x.outputs.watching, true) {
+        return;
+    }
+    jobs::after_if(s, WATCH_EVERY, move |s, _| {
+        if let Some(x) = side_of(s, &thread) {
+            x.outputs.watching = false;
+        }
+        if thread_id(s).as_deref() != Some(thread.as_str()) || !super::bridge::running(s) {
+            return false;
+        }
+        if tab_shown(s, Tab::Outputs)
+            && side(s).is_some_and(|x| x.outputs.loaded && !x.outputs.refreshing)
+        {
+            refresh(s);
+        }
+        watch(s);
+        false
+    });
 }
 
 /// Read the whole workspace's paths for the filter, once per listing.
@@ -548,9 +888,17 @@ pub(super) fn open(s: &mut State, path: String) {
     let dir = crate::chat::downloads::dir_for("output", &[&thread, &path]);
     let local = dir.join(&file);
     let Some(x) = side_mut(s) else { return };
-    x.outputs.opened = Some(Opened::loading(name, local));
-    x.outputs.opened_path = Some(path.clone());
-    let generation = x.outputs.open_gen.bump();
+    let o = &mut x.outputs;
+    // The same file again (the agent rewrote it): what shows stays until
+    // the new copy has loaded.
+    if o.opened_path.as_deref() != Some(path.as_str()) || o.opened.is_none() {
+        o.opened = Some(Opened::loading(name, local));
+    }
+    o.opened_stamp = o.node(&path).and_then(|n| n.modified);
+    o.opened_path = Some(path.clone());
+    o.lead = None;
+    o.lead_at = None;
+    let generation = o.open_gen.bump();
     let asked = thread.clone();
     jobs::run(
         s,
@@ -614,36 +962,50 @@ fn land(s: &mut State, thread: &str, generation: Generation, read: preview::Prev
 }
 
 fn close_preview(s: &mut State) {
+    let Some(thread) = thread_id(s) else { return };
     if let Some(x) = side_mut(s) {
         x.outputs.opened = None;
         x.outputs.opened_path = None;
+        x.outputs.opened_stamp = None;
         // A read still in flight must not reopen it.
         x.outputs.open_gen.bump();
     }
+    // The stage goes back to following the shelf's lead.
+    settle(s, &thread);
 }
 
-/// The files before and after the open one in the list, if it is listed.
-fn neighbours(o: &OutputsState) -> (Option<String>, Option<String>) {
+/// The files before and after the open one, if it is among those the tab
+/// lists: the shelf's cards in shelf order, else the rows' files.
+fn neighbours(s: &State, o: &OutputsState) -> (Option<String>, Option<String>) {
     let Some(open) = o.opened_path.as_deref() else {
         return (None, None);
     };
-    let rows = rows(o, Local::now());
-    let files: Vec<&Node> = entries(&rows).filter(|n| !n.dir).collect();
-    let Some(at) = files.iter().position(|n| n.path == open) else {
+    let order: Vec<String> = if o.mode == Mode::Shelf && o.needle().is_empty() {
+        let (prompts, pins) = story(s);
+        o.shelf(&prompts, &pins)
+            .cards()
+            .map(|n| n.path.clone())
+            .collect()
+    } else {
+        let rows = rows(o, Local::now());
+        entries(&rows)
+            .filter(|n| !n.dir)
+            .map(|n| n.path.clone())
+            .collect()
+    };
+    let Some(at) = order.iter().position(|path| path == open) else {
         return (None, None);
     };
-    let path = |ix: Option<usize>| ix.and_then(|ix| files.get(ix)).map(|n| n.path.clone());
+    let path = |ix: Option<usize>| ix.and_then(|ix| order.get(ix)).cloned();
     (path(at.checked_sub(1)), path(at.checked_add(1)))
 }
 
-/// The file `by` places after (or before) the open one in the list.
-fn neighbour(o: &OutputsState, by: isize) -> Option<String> {
-    let (before, after) = neighbours(o);
-    if by < 0 { before } else { after }
-}
-
 fn step(s: &mut State, by: isize) {
-    if let Some(path) = side(s).and_then(|x| neighbour(&x.outputs, by)) {
+    let to = side(s).and_then(|x| {
+        let (before, after) = neighbours(s, &x.outputs);
+        if by < 0 { before } else { after }
+    });
+    if let Some(path) = to {
         open(s, path);
     }
 }
@@ -709,6 +1071,70 @@ pub(super) fn fixture(
     }
     o.loaded = true;
     o.turn_started = Some(Utc::now().timestamp_millis() - turn_ago_ms);
+}
+
+/// Scenes: the conversation's prompts as (id, words, milliseconds ago),
+/// oldest first, and the files its replies named.
+pub(super) fn fixture_story(x: &mut SideState, prompts: &[(&str, &str, i64)], named: &[&str]) {
+    let now = Utc::now().timestamp_millis();
+    x.outputs.scene_prompts = Some(
+        prompts
+            .iter()
+            .map(|(id, text, ago)| zlo_client::transcript::Prompt {
+                message_id: (*id).into(),
+                text: (*text).into(),
+                sent_ms: now - ago,
+            })
+            .collect(),
+    );
+    x.outputs.named = named.iter().map(|path| (*path).to_string()).collect();
+}
+
+/// Scenes: a text file's peek from its first lines.
+pub(super) fn fixture_peek(x: &mut SideState, path: &str, head: &str) {
+    let o = &mut x.outputs;
+    let Some(node) = o.node(path).cloned() else {
+        return;
+    };
+    o.peeks.begin(&node);
+    o.peeks
+        .land(path, node.modified, peek::text(&node.name, head));
+}
+
+/// Scenes: an image file's peek from raw pixels.
+pub(super) fn fixture_image(s: &mut State, path: &str, width: u32, height: u32, rgba: Vec<u8>) {
+    let Some(node) = side(s).and_then(|x| x.outputs.node(path).cloned()) else {
+        return;
+    };
+    let image = peek::raw(s, width, height, rgba);
+    if let Some(x) = side_mut(s) {
+        x.outputs.peeks.begin(&node);
+        x.outputs
+            .peeks
+            .land(path, node.modified, peek::Peek::Image(image));
+    }
+}
+
+/// Scenes: the lead file loaded for a wide pane's stage.
+pub(super) fn fixture_lead(x: &mut SideState, path: &str, text: &str) {
+    let name = path.rsplit('/').next().unwrap_or(path).to_string();
+    let modified = x.outputs.node(path).and_then(|n| n.modified);
+    x.outputs.lead = Some(Opened {
+        title: name,
+        path: PathBuf::from(path),
+        preview: preview::Preview::Text {
+            text: text.into(),
+            lang: None,
+            cut: false,
+        },
+    });
+    x.outputs.lead_at = Some((path.into(), modified));
+}
+
+/// Scenes: the folders as a tree, not the shelf.
+pub(super) fn fixture_files_mode(x: &mut SideState) {
+    x.outputs.mode = Mode::Files;
+    x.outputs.sort = Sort::Name;
 }
 
 /// Scenes: the filter as typed.

@@ -6,12 +6,13 @@ use rune::{El, Icon, Key, KeyEvent, col, el, icon, row};
 use rune_kit::{Kit, TextInput};
 
 use super::super::drill::{self, Level};
+use super::super::flash;
 use super::super::preview::{self, Opened};
 use super::super::ui::{self, sm, sm_med, xs};
 use super::super::{SideState, Tone, side, side_mut, side_total};
 use super::{
-    Node, OutputsState, Row, Sort, TOP, close_preview, entries, neighbours, open_cursor, press,
-    read_index, refresh, rows, step, within,
+    Mode, Node, OutputsState, Row, Sort, TOP, cards, close_preview, entries, neighbours,
+    open_cursor, press, read_index, refresh, rows, step, toggle_pin, within,
 };
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
@@ -43,21 +44,10 @@ pub(in crate::chat::side) fn status(s: &State) -> (String, Tone) {
         1 => format!("1 {one}"),
         n => format!("{n} {many}"),
     };
-    let folders = top.iter().filter(|n| n.dir).count();
-    let files = top.len() - folders;
-    let fresh = o
-        .children
-        .values()
-        .flatten()
-        .filter(|n| !n.dir && o.fresh(n))
-        .count();
-    let mut parts = Vec::new();
-    if files > 0 {
-        parts.push(plural(files, "file", "files"));
-    }
-    if folders > 0 {
-        parts.push(plural(folders, "folder", "folders"));
-    }
+    // Every file the shelf holds, wherever it sits.
+    let files = o.files();
+    let fresh = files.iter().filter(|n| o.fresh(n)).count();
+    let mut parts = vec![plural(files.len(), "file", "files")];
     if fresh > 0 {
         parts.push(format!("{fresh} new"));
     }
@@ -73,12 +63,19 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
     // failed workspace keeps the whole pane.
     let listed = o.children.get(TOP).is_some_and(|top| !top.is_empty());
     if width >= SPLIT_MIN && (listed || o.opened.is_some()) {
-        let list_w = (width * 0.36).clamp(250., 340.).round();
-        let right = match o.opened.as_ref() {
-            Some(opened) => ui::fill_col()
+        let list_w = (width * 0.4).clamp(280., 520.).round();
+        // The stage: the file the person picked, else the shelf's lead,
+        // which follows what the conversation makes.
+        let staged = o
+            .opened
+            .as_ref()
+            .map(|opened| (opened, false))
+            .or(o.lead.as_ref().map(|lead| (lead, true)));
+        let right = match staged {
+            Some((opened, following)) => ui::fill_col()
                 .key(format!("outputs-pane-{}", opened.path.display()))
                 .transition(motion::fade())
-                .child(toolbar(s, k, o, opened, true))
+                .child(toolbar(s, k, o, opened, Stage::Beside { following }))
                 .child(preview::body(s, k, opened, &preview_key(opened))),
             None => ui::fill_col()
                 .key("outputs-pane-none")
@@ -86,7 +83,7 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
                 .child(ui::blank(
                     s,
                     &icons::FILE_TEXT,
-                    "Nothing open",
+                    "Nothing on stage",
                     "Pick a file to read it here.",
                     None,
                 )),
@@ -113,11 +110,19 @@ pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
             "outputs",
             Level::Detail,
             ui::fill_col()
-                .child(toolbar(s, k, o, opened, false))
+                .child(toolbar(s, k, o, opened, Stage::Alone))
                 .child(preview::body(s, k, opened, &preview_key(opened))),
         ),
         None => drill::level("outputs", Level::List, listing(s, k, x, width)),
     }
+}
+
+/// Where the stage stands: in the list's place (a narrow pane), or beside
+/// it, showing either the person's pick or the lead it follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    Alone,
+    Beside { following: bool },
 }
 
 /// The preview's scroll key: one per file, so each file opens at its own
@@ -190,20 +195,22 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
                 .key("outputs-filter"),
         ),
     );
-    // Sizes and times come from the backend; without them there is one order.
-    if o.dated() && query.is_empty() {
+    // The shelf (what was made, turn by turn) or the folders as they are.
+    if query.is_empty() {
         bar = bar.child(kit::segmented(
             s,
-            "outputs-sort",
-            &["Recent", "Name"],
-            match o.sort {
-                Sort::Recent => 0,
-                Sort::Name => 1,
+            "outputs-mode",
+            &["Shelf", "Files"],
+            match o.mode {
+                Mode::Shelf => 0,
+                Mode::Files => 1,
             },
             false,
             |s: &mut State, ix| {
                 if let Some(x) = side_mut(s) {
-                    x.outputs.sort = if ix == 0 { Sort::Recent } else { Sort::Name };
+                    x.outputs.mode = if ix == 0 { Mode::Shelf } else { Mode::Files };
+                    // The folders list by name.
+                    x.outputs.sort = Sort::Name;
                 }
             },
         ));
@@ -212,6 +219,14 @@ fn listing(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
     let mut out = ui::fill_col().child(bar);
     if let Some(e) = &o.error {
         out = out.child(ui::error_line(s, e.clone()).key("outputs-error"));
+    }
+    if query.is_empty() && o.mode == Mode::Shelf {
+        return out.child(
+            ui::fill_col()
+                .key("outputs-shelf-body")
+                .transition(motion::fade())
+                .child(cards::shelf(s, k, x, width)),
+        );
     }
     if list.is_empty() {
         let note = if o.index_loading {
@@ -299,18 +314,18 @@ fn heading(s: &State, label: &str, first: bool) -> El {
 }
 
 /// How one entry's row is laid out.
-struct Shape<'a> {
-    depth: usize,
-    within: Option<&'a str>,
+pub(super) struct Shape<'a> {
+    pub depth: usize,
+    pub within: Option<&'a str>,
     /// The listing has folders, so every row keeps the chevron's column.
-    has_dirs: bool,
-    width: f32,
+    pub has_dirs: bool,
+    pub width: f32,
     /// The filter's Return opens this row.
-    cursor: bool,
+    pub cursor: bool,
 }
 
 /// The glyph a file's extension earns.
-fn glyph(node: &Node, open: bool) -> &'static Icon {
+pub(super) fn glyph(node: &Node, open: bool) -> &'static Icon {
     if node.dir {
         return if open {
             &icons::FOLDER_OPEN
@@ -358,7 +373,7 @@ pub(super) fn age(at: i64, now: DateTime<Local>) -> String {
     }
 }
 
-fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
+pub(super) fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
     let p = &s.palette;
     let open = node.dir && o.expanded.contains(&node.path);
     let showing = o.opened_path.as_deref() == Some(node.path.as_str());
@@ -462,13 +477,24 @@ fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) -> El {
         .child(line.on_press(move |s: &mut State| press(s, &node)))
 }
 
-/// The open file's bar: back (or close, beside the list), its name with
-/// size and age, the previous and next file, then Open and Reveal.
-fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) -> El {
+/// The staged file's bar: back (or close, beside the list), its name with
+/// folder, size and age, the previous and next file; under it, what to do
+/// with the file: ask about it, pin it, copy its path, open or reveal it.
+fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage) -> El {
     let p = &s.palette;
-    let node = o.opened_path.as_deref().and_then(|path| o.node(path));
+    let following = stage == Stage::Beside { following: true };
+    // The file's scoped path: the pick's, or the lead's.
+    let scoped = if following {
+        o.lead_at.as_ref().map(|(path, _)| path.clone())
+    } else {
+        o.opened_path.clone()
+    };
+    let node = scoped.as_deref().and_then(|path| o.node(path));
     let mut facts = Vec::new();
-    if let Some(dir) = o.opened_path.as_deref().and_then(within) {
+    if following {
+        facts.push("Latest".to_string());
+    }
+    if let Some(dir) = scoped.as_deref().and_then(within) {
         facts.push(dir);
     }
     if let Some(size) = node.and_then(|n| n.size) {
@@ -486,21 +512,27 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
     if !facts.is_empty() {
         title = title.child(ui::line(facts.join(" · "), xs(), p.text_faint));
     }
-    let (open, reveal) = (opened.path.clone(), opened.path.clone());
-    let mut bar = row().w_full().px(8.).h(44.).gap(2.).items_center().child(
-        if beside {
-            ui::ibtn(&icons::CLOSE, "Close")
-        } else {
+    let mut bar = row().w_full().pl(8.).pr(6.).h(44.).gap(2.).items_center();
+    bar = match stage {
+        Stage::Alone => bar.child(
             ui::ibtn(&icons::ARROW_LEFT, "Back to the files")
-        }
-        .on_press(close_preview)
-        .build(k)
-        .key("outputs-back"),
-    );
+                .on_press(close_preview)
+                .build(k)
+                .key("outputs-back"),
+        ),
+        Stage::Beside { following: false } => bar.child(
+            ui::ibtn(&icons::CLOSE, "Back to the latest")
+                .on_press(close_preview)
+                .build(k)
+                .key("outputs-back"),
+        ),
+        // Nothing to close: the stage follows the shelf.
+        Stage::Beside { following: true } => bar.child(el().w(4.)),
+    };
     bar = bar.child(el().w(4.)).child(title);
     // Only where there is a file to go to: a lone file has neither.
-    let (before, after) = neighbours(o);
-    if before.is_some() || after.is_some() {
+    let (before, after) = neighbours(s, o);
+    if !following && (before.is_some() || after.is_some()) {
         for (to, glyph, tip, key) in [
             (before, &icons::CHEVRON_UP, "Previous file", "outputs-prev"),
             (after, &icons::CHEVRON_DOWN, "Next file", "outputs-next"),
@@ -515,7 +547,58 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
             );
         }
     }
-    bar = bar
+
+    let (open, reveal) = (opened.path.clone(), opened.path.clone());
+    let mut acts = row().w_full().pl(10.).pr(6.).pb(6.).gap(2.).items_center();
+    if let Some(path) = scoped.clone() {
+        let ask = path.clone();
+        acts = acts.child(
+            ui::outline("Ask about this")
+                .icon(&icons::CORNER_UP_RIGHT)
+                .on_press(move |s: &mut State| {
+                    // The agent reads its workspace by these paths.
+                    super::super::bridge::composer_insert(s, &format!("`{ask}` "));
+                })
+                .build(k)
+                .key("outputs-ask"),
+        );
+        acts = acts.child(ui::grow());
+        let pinned = s
+            .chat
+            .as_ref()
+            .and_then(|c| s.prefs.output_pins.get(&c.thread_id))
+            .is_some_and(|pins| pins.contains(&path));
+        let pin = path.clone();
+        acts = acts.child(
+            ui::ibtn(
+                if pinned { &icons::PIN_OFF } else { &icons::PIN },
+                if pinned {
+                    "Unpin"
+                } else {
+                    "Pin to the top of the shelf"
+                },
+            )
+            .on_press(move |s: &mut State| toggle_pin(s, pin.clone()))
+            .build(k)
+            .key("outputs-pin"),
+        );
+        let copied = flash::shows(s, "outputs-copy-path");
+        let ink = kit::icon_ink(k, rune_kit::IconButtonVariant::GhostMuted);
+        acts = acts.child(kit::glyph_button(
+            k,
+            "outputs-copy-path",
+            rune_kit::IconButtonVariant::GhostMuted,
+            if copied { "Copied" } else { "Copy its path" },
+            kit::copy_glyph("glyph", copied, 16., ink),
+            move |s: &mut State, tx| {
+                tx.copy(path.clone());
+                flash::flash(s, "outputs-copy-path", tx);
+            },
+        ));
+    } else {
+        acts = acts.child(ui::grow());
+    }
+    acts = acts
         .child(
             ui::ibtn(&icons::EXTERNAL_LINK, "Open in its app")
                 .on_press(move |_: &mut State| ui::open_path(&open, false))
@@ -531,6 +614,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, beside: bool) 
     col()
         .w_full()
         .child(bar)
+        .child(acts)
         .child(el().w_full().h(1.).fill(p.border))
 }
 

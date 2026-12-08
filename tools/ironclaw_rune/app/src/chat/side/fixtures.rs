@@ -654,14 +654,107 @@ fn output_files(x: &mut SideState) {
     );
 }
 
+/// The story around [`output_files`]: three prompts, the files the replies
+/// named, and what the cards show of them.
+fn output_story(x: &mut SideState) {
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    output_files(x);
+    outputs::fixture_story(
+        x,
+        &[
+            (
+                "m1",
+                "Draft interview notes from the three calls",
+                12 * DAY + MIN,
+            ),
+            (
+                "m2",
+                "Build the pricing page and export the cohorts",
+                DAY + 3 * 60 * MIN,
+            ),
+            (
+                "m3",
+                "Write the launch report with a chart of sign-ups by week",
+                4 * MIN,
+            ),
+        ],
+        &[
+            "/workspace/launch_report.md",
+            "/workspace/signups_by_week.png",
+            "/workspace/pricing_page.html",
+            "/workspace/cohort_export.csv",
+            "/workspace/interview_notes.docx",
+        ],
+    );
+    outputs::fixture_peek(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+    outputs::fixture_peek(
+        x,
+        "/workspace/cohort_export.csv",
+        "cohort,users,day_7,day_30\n2026-W44,412,61%,38%\n2026-W45,455,63%,41%\n2026-W46,538,66%,44%\n",
+    );
+    outputs::fixture_peek(
+        x,
+        "/workspace/pricing_page.html",
+        "<html><head><title>Pricing — annual by default</title></head>",
+    );
+}
+
+/// A bar chart as raw pixels, for the image card.
+fn chart_pixels(light: bool) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (480u32, 280u32);
+    let (bg, bar, axis) = if light {
+        ([250u8, 250, 250], [60u8, 110, 220], [200u8, 200, 200])
+    } else {
+        ([18u8, 18, 18], [90u8, 140, 245], [60u8, 60, 60])
+    };
+    let heights = [0.32f32, 0.4, 0.38, 0.52, 0.61, 0.58, 0.74, 0.88];
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let slot = (x as f32 - 40.) / 52.;
+            let ix = slot.floor() as i32;
+            let within = slot - slot.floor() < 0.62;
+            let color = if y == h - 36 && x >= 32 {
+                axis
+            } else if (0..heights.len() as i32).contains(&ix)
+                && within
+                && y < h - 36
+                && (h - 36 - y) as f32 <= heights[ix as usize] * (h - 76) as f32
+            {
+                bar
+            } else {
+                bg
+            };
+            px.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    (w, h, px)
+}
+
+fn output_chart(s: &mut State) {
+    let (w, h, px) = chart_pixels(false);
+    outputs::fixture_image(s, "/workspace/signups_by_week.png", w, h, px);
+}
+
 pub fn outputs(s: &mut State) {
-    base(s, Some(Tab::Browser), Some(Tab::Outputs), output_files);
+    base(s, Some(Tab::Browser), Some(Tab::Outputs), output_story);
+    output_chart(s);
 }
 
 /// Outputs alone and narrow, as beside a long conversation.
 pub fn outputs_narrow(s: &mut State) {
-    base(s, None, Some(Tab::Outputs), output_files);
+    base(s, None, Some(Tab::Outputs), output_story);
     s.prefs.work_width = 280.;
+    output_chart(s);
+}
+
+/// The folders as a tree.
+pub fn outputs_files(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_files_mode(x);
+    });
 }
 
 /// Outputs with nothing written yet.
@@ -673,26 +766,28 @@ pub fn outputs_empty(s: &mut State) {
 /// for Return.
 pub fn outputs_filter(s: &mut State) {
     base(s, None, Some(Tab::Outputs), |x| {
-        output_files(x);
+        output_story(x);
         outputs::fixture_filter(x, "q3");
     });
 }
 
-/// A file open in a narrow pane: the preview takes the list's place.
+/// A file open in a narrow pane: the stage takes the shelf's place.
 pub fn outputs_open(s: &mut State) {
     base(s, None, Some(Tab::Outputs), |x| {
-        output_files(x);
+        output_story(x);
         outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
     });
 }
 
-/// The work panel expanded: the list stays beside the open file.
+/// The work panel expanded: the shelf beside the stage, which shows the
+/// latest deliverable without being asked.
 pub fn outputs_wide(s: &mut State) {
     base(s, None, Some(Tab::Outputs), |x| {
-        output_files(x);
-        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+        output_story(x);
+        outputs::fixture_lead(x, "/workspace/launch_report.md", OUTPUT_REPORT);
         x.wide[Dock::Work.ix()] = true;
     });
+    output_chart(s);
 }
 
 const OUTPUT_REPORT: &str = "# Launch report\n\nSign-ups rose **18%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- The comparison table moved above the fold\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again on Friday and compare retention at day 7.\n";

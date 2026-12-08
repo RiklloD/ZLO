@@ -41,59 +41,95 @@ fn top(rt: &Runtime<State>, key: &str) -> f32 {
         .0[1]
 }
 
-const REPORT: &str = "output-/workspace/launch_report.md";
-const OLDEST: &str = "output-/workspace/ten_words.pdf";
+const REPORT: &str = "output-card-/workspace/launch_report.md";
+const TABLE: &str = "output-card-/workspace/cohort_export.csv";
 
 #[test]
-fn outputs_lists_the_newest_file_first_and_opens_one_in_place() {
-    let mut rt = runtime(fixtures::outputs_narrow, (1280., 820.));
+fn the_shelf_leads_with_the_latest_turn_and_stages_a_card_in_place() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
     assert!(
-        top(&rt, REPORT) < top(&rt, OLDEST),
-        "the file the turn just wrote leads the list"
+        top(&rt, REPORT) < top(&rt, TABLE),
+        "what the latest turn made comes first"
     );
-    // An open folder's files sit under it.
     assert!(
-        top(&rt, "output-/workspace/reports") < top(&rt, "output-/workspace/reports/q3_summary.md")
+        top(&rt, "outputs-turn-m3") < top(&rt, REPORT)
+            && top(&rt, REPORT) < top(&rt, "outputs-turn-m2"),
+        "each card sits under the prompt that made it"
     );
 
     click(&mut rt, REPORT);
     assert!(
         rt.presented("outputs-back").is_some(),
-        "the preview took the list's place"
+        "the stage took the shelf's place"
     );
-    assert!(rt.presented(OLDEST).is_none(), "the list left");
+    assert!(rt.presented(TABLE).is_none(), "the shelf left");
+    assert!(rt.presented("outputs-ask").is_some());
     assert!(
         rt.presented("outputs-next").is_some(),
-        "more files follow: the preview steps to them"
+        "more cards follow: the stage steps to them"
     );
 
     click(&mut rt, "outputs-back");
-    assert!(rt.presented(REPORT).is_some(), "Back returns to the list");
+    assert!(rt.presented(REPORT).is_some(), "Back returns to the shelf");
 }
 
 #[test]
-fn a_narrow_outputs_pane_keeps_every_row_inside_it() {
-    let rt = runtime(fixtures::outputs_narrow, (1100., 700.));
+fn a_turns_working_files_unfold_under_its_cards() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
+    let row = "output-/workspace/reports/q3_summary.md";
+    assert!(rt.presented(row).is_none(), "never named: folded away");
+    click(&mut rt, "outputs-working-m2");
+    assert!(rt.presented(row).is_some());
+    click(&mut rt, "outputs-working-m2");
+    assert!(rt.presented(row).is_none());
+}
+
+#[test]
+fn a_lens_keeps_one_kind_of_file() {
+    let mut rt = runtime(fixtures::outputs_narrow, (1280., 1400.));
+    click(&mut rt, "outputs-lens-image");
+    assert!(
+        rt.presented("output-card-/workspace/signups_by_week.png")
+            .is_some()
+    );
+    assert!(rt.presented(REPORT).is_none());
+    click(&mut rt, "outputs-lens-all");
+    assert!(rt.presented(REPORT).is_some());
+}
+
+#[test]
+fn a_narrow_outputs_pane_keeps_every_card_inside_it() {
+    let rt = runtime(fixtures::outputs_narrow, (1100., 1400.));
     let (pane, _) = rt.presented("side-work-pane").expect("pane drawn");
     let right = pane[0] + pane[2];
-    for key in [REPORT, OLDEST, "output-/workspace/reports/q3_tables.xlsx"] {
-        let (row, _) = rt.presented(key).expect("row drawn");
+    for key in [REPORT, TABLE, "outputs-lens", "outputs-turn-m3"] {
+        let (card, _) = rt.presented(key).expect("drawn");
         assert!(
-            row[0] >= pane[0] && row[0] + row[2] <= right + 0.5,
-            "{key} spills out of the pane: {row:?} in {pane:?}"
+            card[0] >= pane[0] && card[0] + card[2] <= right + 0.5,
+            "{key} spills out of the pane: {card:?} in {pane:?}"
         );
     }
 }
 
 #[test]
-fn a_wide_outputs_pane_keeps_the_list_beside_the_open_file() {
-    let rt = runtime(fixtures::outputs_wide, (1440., 900.));
-    let (row, _) = rt.presented(REPORT).expect("the list stays");
-    let (close, _) = rt.presented("outputs-back").expect("the preview shows");
+fn a_wide_outputs_pane_stages_the_latest_file_beside_the_shelf() {
+    let mut rt = runtime(fixtures::outputs_wide, (1440., 900.));
+    let (card, _) = rt.presented(REPORT).expect("the shelf shows");
+    let (ask, _) = rt
+        .presented("outputs-ask")
+        .expect("the stage shows the lead");
     assert!(
-        row[0] + row[2] <= close[0],
-        "the preview sits to the right of the list"
+        card[0] + card[2] <= ask[0],
+        "the stage sits to the right of the shelf"
     );
+    assert!(
+        rt.presented("outputs-back").is_none(),
+        "nothing was picked: there is nothing to close"
+    );
+    // The files' tree is one switch away, and keeps the stage.
+    click(&mut rt, "outputs-mode-seg-1");
+    assert!(rt.presented("output-/workspace/launch_report.md").is_some());
+    assert!(rt.presented("outputs-ask").is_some());
 }
 
 #[test]

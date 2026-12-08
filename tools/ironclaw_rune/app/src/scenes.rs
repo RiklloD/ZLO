@@ -412,6 +412,10 @@ pub const SCENES: &[Scene] = &[
         crate::chat::side::fixtures::outputs_empty,
     ),
     (
+        "side-outputs-files",
+        crate::chat::side::fixtures::outputs_files,
+    ),
+    (
         "side-outputs-filter",
         crate::chat::side::fixtures::outputs_filter,
     ),
