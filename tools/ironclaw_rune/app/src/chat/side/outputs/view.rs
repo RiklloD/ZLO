@@ -47,9 +47,8 @@ pub(in crate::chat::side) fn status(s: &State) -> (String, Tone) {
         n => format!("{n} {many}"),
     };
     // Every file the shelf holds, wherever it sits.
-    let files = o.files();
-    let fresh = files.iter().filter(|n| o.fresh(n)).count();
-    let mut parts = vec![plural(files.len(), "file", "files")];
+    let fresh = o.fresh_total;
+    let mut parts = vec![plural(o.total, "file", "files")];
     if fresh > 0 {
         parts.push(format!("{fresh} new"));
     }
@@ -594,7 +593,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
                 .then(|| rune::DragItem::new().file(local.clone()))
         });
     // The prompt that made it, as the way back to that message.
-    let made_by = scoped.as_deref().and_then(|path| turn_of(s, o, path));
+    let made_by = scoped.as_deref().and_then(|path| turn_of(o, path));
     let mut under = row().w_full().gap(5.).items_center();
     if let Some((message, words)) = made_by {
         under = under.child(
@@ -621,7 +620,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
     }
     if !facts.is_empty() {
         under = under.child(row().child(ui::line(
-            if under_has_turn(&scoped, s, o) {
+            if under_has_turn(&scoped, o) {
                 format!("· {}", facts.join(" · "))
             } else {
                 facts.join(" · ")
@@ -651,7 +650,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
     };
     bar = bar.child(el().w(4.)).child(title);
     // Only where there is a file to go to: a lone file has neither.
-    let (before, after) = neighbours(s, o);
+    let (before, after) = neighbours(o);
     if !following && (before.is_some() || after.is_some()) {
         for (to, glyph, tip, key) in [
             (before, &icons::CHEVRON_UP, "Previous file", "outputs-prev"),
@@ -781,10 +780,10 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
 }
 
 /// Whether the staged file's facts follow a prompt on their line.
-fn under_has_turn(scoped: &Option<String>, s: &State, o: &OutputsState) -> bool {
+fn under_has_turn(scoped: &Option<String>, o: &OutputsState) -> bool {
     scoped
         .as_deref()
-        .is_some_and(|path| turn_of(s, o, path).is_some())
+        .is_some_and(|path| turn_of(o, path).is_some())
 }
 
 /// The Outputs tab's refresh button, for the dock's title row.

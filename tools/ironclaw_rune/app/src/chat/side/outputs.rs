@@ -141,6 +141,15 @@ pub(super) struct OutputsState {
     lead: Option<Opened>,
     lead_at: Option<(String, Option<i64>)>,
     lead_gen: Generation,
+    /// The shelf as arranged, with what its header and lens say, worked
+    /// out when a listing lands or a pin or the lens changes
+    /// ([`rearrange`]), never per frame.
+    arranged: shelf::Shelf,
+    kinds: Vec<(shelf::Kind, usize)>,
+    total: usize,
+    fresh_total: usize,
+    /// The conversation's prompts the shelf was arranged by.
+    prompts: Vec<zlo_client::transcript::Prompt>,
     /// The text a staged file held before the agent rewrote it, by path:
     /// what its diff is against. Only for files the stage showed twice.
     befores: HashMap<String, String>,
@@ -182,6 +191,11 @@ impl Default for OutputsState {
             lead: None,
             lead_at: None,
             lead_gen: Generation::default(),
+            arranged: shelf::Shelf::default(),
+            kinds: Vec::new(),
+            total: 0,
+            fresh_total: 0,
+            prompts: Vec::new(),
             befores: HashMap::new(),
             diffing: false,
             watching: false,
@@ -229,9 +243,25 @@ impl OutputsState {
             .collect()
     }
 
-    /// The shelf as it stands, for `pins` and the conversation's `prompts`.
-    fn shelf(&self, prompts: &[zlo_client::transcript::Prompt], pins: &[String]) -> shelf::Shelf {
-        shelf::arrange(&self.files(), prompts, &self.named, pins, self.lens)
+    /// Arrange the shelf again from what is listed: after a listing, a
+    /// pin, or a change of lens.
+    fn rearrange(&mut self, prompts: Vec<zlo_client::transcript::Prompt>, pins: &[String]) {
+        let files = self.files();
+        self.total = files.len();
+        self.fresh_total = files.iter().filter(|f| self.fresh(f)).count();
+        self.kinds = shelf::Kind::ALL
+            .iter()
+            .map(|k| {
+                let n = files
+                    .iter()
+                    .filter(|f| shelf::Kind::of(&f.name) == *k)
+                    .count();
+                (*k, n)
+            })
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        self.arranged = shelf::arrange(&files, &prompts, &self.named, pins, self.lens);
+        self.prompts = prompts;
     }
 
     /// What the latest turn did to `node`, if anything.
@@ -300,6 +330,22 @@ fn said(s: &State) -> String {
     out
 }
 
+/// Arrange the open thread's shelf again ([`OutputsState::rearrange`]).
+fn rearrange(s: &mut State) {
+    let (prompts, pins) = story(s);
+    if let Some(x) = side_mut(s) {
+        x.outputs.rearrange(prompts, &pins);
+    }
+}
+
+/// Narrow the shelf to one kind of file, or show them all.
+fn set_lens(s: &mut State, lens: Option<shelf::Kind>) {
+    if let Some(x) = side_mut(s) {
+        x.outputs.lens = lens;
+    }
+    rearrange(s);
+}
+
 /// Pin or unpin a file on the open thread's shelf.
 fn toggle_pin(s: &mut State, path: String) {
     let Some(thread) = thread_id(s) else { return };
@@ -313,6 +359,7 @@ fn toggle_pin(s: &mut State, path: String) {
         }
         p.output_pins.retain(|_, pins| !pins.is_empty());
     });
+    rearrange(s);
 }
 
 // ── the rows the Files tree and the filter show ──
@@ -587,7 +634,9 @@ fn settle(s: &mut State, thread: &str) {
     o.named = shelf::mentioned(&files, &spoken);
     let live: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     o.peeks.keep(&|path| live.contains(path));
+    // Peeks and the lead are of the whole shelf, whatever the lens shows.
     let shelf = shelf::arrange(&files, &prompts, &o.named, &pins, None);
+    o.rearrange(prompts, &pins);
     let cards: Vec<Node> = shelf
         .cards()
         .filter(|n| peek::wanted(n) && o.peeks.stale(n))
@@ -638,10 +687,9 @@ fn show_message(s: &mut State, message_id: String) {
 }
 
 /// The turn that last changed `path`: its prompt's message id and words.
-fn turn_of(s: &State, o: &OutputsState, path: &str) -> Option<(String, String)> {
+fn turn_of(o: &OutputsState, path: &str) -> Option<(String, String)> {
     let changed = o.node(path)?.modified?;
-    let (prompts, _) = story(s);
-    let prompt = prompts.iter().rev().find(|p| p.sent_ms <= changed)?;
+    let prompt = o.prompts.iter().rev().find(|p| p.sent_ms <= changed)?;
     let line = prompt.text.trim().lines().next().unwrap_or_default().trim();
     (!line.is_empty()).then(|| (prompt.message_id.clone(), line.to_string()))
 }
@@ -990,16 +1038,12 @@ fn close_preview(s: &mut State) {
 
 /// The files before and after the open one, if it is among those the tab
 /// lists: the shelf's cards in shelf order, else the rows' files.
-fn neighbours(s: &State, o: &OutputsState) -> (Option<String>, Option<String>) {
+fn neighbours(o: &OutputsState) -> (Option<String>, Option<String>) {
     let Some(open) = o.opened_path.as_deref() else {
         return (None, None);
     };
     let order: Vec<String> = if o.mode == Mode::Shelf && o.needle().is_empty() {
-        let (prompts, pins) = story(s);
-        o.shelf(&prompts, &pins)
-            .cards()
-            .map(|n| n.path.clone())
-            .collect()
+        o.arranged.cards().map(|n| n.path.clone()).collect()
     } else {
         let rows = rows(o);
         entries(&rows)
@@ -1016,7 +1060,7 @@ fn neighbours(s: &State, o: &OutputsState) -> (Option<String>, Option<String>) {
 
 fn step(s: &mut State, by: isize) {
     let to = side(s).and_then(|x| {
-        let (before, after) = neighbours(s, &x.outputs);
+        let (before, after) = neighbours(&x.outputs);
         if by < 0 { before } else { after }
     });
     if let Some(path) = to {
@@ -1102,6 +1146,8 @@ pub(super) fn fixture_story(x: &mut SideState, prompts: &[(&str, &str, i64)], na
             .collect(),
     );
     x.outputs.named = named.iter().map(|path| (*path).to_string()).collect();
+    let prompts = x.outputs.scene_prompts.clone().unwrap_or_default();
+    x.outputs.rearrange(prompts, &[]);
 }
 
 /// Scenes: a text file's peek from its first lines.

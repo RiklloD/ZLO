@@ -98,7 +98,6 @@ fn the_filter_searches_what_is_listed_until_the_index_lands() {
 
 #[test]
 fn next_and_previous_step_through_the_listed_files_only() {
-    let s = crate::chat::fixtures::test_state();
     let mut o = state(vec![
         file("a.md", Some(HOUR)),
         node("dir", true, Some(2 * HOUR)),
@@ -108,17 +107,18 @@ fn next_and_previous_step_through_the_listed_files_only() {
     o.mode = Mode::Files;
     o.opened_path = Some(format!("{ROOT}/a.md"));
     assert_eq!(
-        neighbours(&s, &o),
+        neighbours(&o),
         (None, Some(format!("{ROOT}/b.md"))),
         "folders are skipped, and the first file has none before it"
     );
     // A file opened from a link, not in the list, has no neighbours.
     o.opened_path = Some(format!("{ROOT}/elsewhere.md"));
-    assert_eq!(neighbours(&s, &o), (None, None));
+    assert_eq!(neighbours(&o), (None, None));
     // The shelf: its cards' order, newest first.
     o.mode = Mode::Shelf;
+    o.rearrange(Vec::new(), &[]);
     o.opened_path = Some(format!("{ROOT}/b.md"));
-    assert_eq!(neighbours(&s, &o), (Some(format!("{ROOT}/a.md")), None));
+    assert_eq!(neighbours(&o), (Some(format!("{ROOT}/a.md")), None));
 }
 
 #[test]

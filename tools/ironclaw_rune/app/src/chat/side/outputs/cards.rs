@@ -11,7 +11,7 @@ use super::super::{SideState, side_mut};
 use super::peek::{Line, Peek};
 use super::shelf::{Kind, Section, Shelf};
 use super::view::{Shape, age, entry, glyph};
-use super::{Change, Node, OutputsState, local_copy, open, story, toggle_pin, within};
+use super::{Change, Node, OutputsState, local_copy, open, set_lens, toggle_pin, within};
 use crate::design::kit::{self, Turn};
 use crate::design::motion;
 use crate::icons;
@@ -60,34 +60,25 @@ fn lens_chip(s: &State, kind: Option<Kind>, count: usize, on: bool) -> El {
             if on { p.text } else { p.text_muted },
         )))
         .child(row().child(ui::line(count.to_string(), xs(), p.text_faint)))
-        .on_press(move |s: &mut State| {
-            if let Some(x) = side_mut(s) {
-                x.outputs.lens = kind;
-            }
-        })
+        .on_press(move |s: &mut State| set_lens(s, kind))
 }
 
 /// The lens: one chip per kind of file, in one row that scrolls sideways.
 /// Only for a workspace with enough files of enough kinds to want
 /// narrowing; a handful reads faster whole.
 fn lens(s: &State, o: &OutputsState) -> Option<El> {
-    let files = o.files();
-    let counts: Vec<(Kind, usize)> = Kind::ALL
-        .iter()
-        .map(|k| (*k, files.iter().filter(|f| Kind::of(&f.name) == *k).count()))
-        .filter(|(_, n)| *n > 0)
-        .collect();
-    if o.lens.is_none() && (files.len() <= LENS_FROM || counts.len() < 3) {
+    let counts = &o.kinds;
+    if o.lens.is_none() && (o.total <= LENS_FROM || counts.len() < 3) {
         return None;
     }
     let mut chips = row().key("outputs-lens").px(PAD).gap(6.).child(lens_chip(
         s,
         None,
-        files.len(),
+        o.total,
         o.lens.is_none(),
     ));
     for (kind, n) in counts {
-        chips = chips.child(lens_chip(s, Some(kind), n, o.lens == Some(kind)));
+        chips = chips.child(lens_chip(s, Some(*kind), *n, o.lens == Some(*kind)));
     }
     Some(
         row()
@@ -474,8 +465,7 @@ fn working(s: &State, o: &OutputsState, section: &Section, width: f32) -> El {
 pub(super) fn shelf(s: &State, k: &Kit, x: &SideState, width: f32) -> El {
     let p = &s.palette;
     let o = &x.outputs;
-    let (prompts, pins) = story(s);
-    let shelf: Shelf = o.shelf(&prompts, &pins);
+    let shelf: &Shelf = &o.arranged;
     let mut out = col().w_full().pb(8.);
     if let Some(lens) = lens(s, o) {
         out = out.child(lens);
