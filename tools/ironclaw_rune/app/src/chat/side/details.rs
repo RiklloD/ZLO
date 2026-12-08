@@ -87,6 +87,8 @@ pub(super) struct DetailsState {
     stopping: Option<u32>,
     pr: Option<git::PullRequest>,
     initializing: bool,
+    /// Worktree merge or remove in flight (`"merge"` or `"remove"`).
+    worktree_busy: Option<&'static str>,
     /// The folder's path was just copied: the copy button shows a check.
     copied: bool,
 }
@@ -484,14 +486,24 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
             .unwrap_or_else(|| short_path(path))
     };
     // The folder's name leads; where it lives (or the computer) follows.
+    let bound_wt = x.worktree.as_ref().filter(|w| w.bound());
     let (lead, text, sub, path): (&'static rune::Icon, String, String, Option<String>) = if remote {
-        (
-            &icons::MONITOR,
-            computer.clone(),
-            "Remote computer".into(),
-            None,
-        )
-    } else if let Some(wt) = &x.worktree {
+        if let Some(wt) = bound_wt {
+            (
+                &icons::FOLDER_GIT_2,
+                computer.clone(),
+                format!("Worktree · {}", wt.branch),
+                None,
+            )
+        } else {
+            (
+                &icons::MONITOR,
+                computer.clone(),
+                "Remote computer".into(),
+                None,
+            )
+        }
+    } else if let Some(wt) = bound_wt {
         let at = std::path::Path::new(&wt.path);
         (
             &icons::FOLDER_GIT_2,
@@ -588,7 +600,7 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
     menu.item(
         MenuItem::new("Choose folder…")
             .icon(&icons::FOLDER_OPEN)
-            .disabled(remote)
+            .disabled(remote || bound_wt.is_some())
             .on_select_tx(|s: &mut State, tx| {
                 close(s);
                 pick_project_folder(tx);
@@ -733,10 +745,12 @@ fn version_control(c: &Ctx, menus: &mut Vec<El>) -> Option<Section> {
         sec.row(r);
     }
     if let Some(sum) = summary.as_ref().filter(|_| c.v.get(Item::GitActions)) {
-        let running = sum.busy.map(|b| match b {
+        let running = x.details.worktree_busy.or(sum.busy).map(|b| match b {
             "pull" => "Pulling…",
             "push" => "Pushing…",
             "commit" => "Committing…",
+            "merge" => "Merging worktree…",
+            "remove" => "Removing worktree…",
             _ => "Working…",
         });
         // Compact cards keep the quick action only while it works.
@@ -787,7 +801,7 @@ fn version_control(c: &Ctx, menus: &mut Vec<El>) -> Option<Section> {
             }
             let open = chevron_menu_open(x, Dropdown::Git);
             let can_sync = !remote && running.is_none();
-            let row = dropdown(
+            let mut git_menu = dropdown(
                 "thread-details-git",
                 rows::split(s, "thread-details-git-row", primary, Dropdown::Git, open),
                 open,
@@ -814,8 +828,33 @@ fn version_control(c: &Ctx, menus: &mut Vec<El>) -> Option<Section> {
                         close_menus(s);
                         changes::pull(s);
                     }),
-            )
-            .build(c.k, menus);
+            );
+            if x.worktree.as_ref().is_some_and(|w| w.bound()) {
+                let merge_thread = c.thread.clone();
+                let remove_thread = c.thread.clone();
+                let busy = running.is_some();
+                git_menu = git_menu
+                    .separator()
+                    .item(
+                        MenuItem::new("Merge worktree")
+                            .icon(&icons::GIT_BRANCH)
+                            .disabled(busy)
+                            .on_select(move |s: &mut State| {
+                                close_menus(s);
+                                merge_worktree(s, merge_thread.clone());
+                            }),
+                    )
+                    .item(
+                        MenuItem::new("Remove worktree")
+                            .icon(&icons::DELETE)
+                            .disabled(busy)
+                            .on_select(move |s: &mut State| {
+                                close_menus(s);
+                                remove_worktree(s, remove_thread.clone());
+                            }),
+                    );
+            }
+            let row = git_menu.build(c.k, menus);
             sec.row(row);
         }
     }
@@ -853,6 +892,67 @@ fn init_git(s: &mut State, thread: String, folder: std::path::PathBuf) {
                 // Re-reading the folder finds the new repository.
                 Ok(()) => super::set_folder(s, folder.clone(), false),
                 Err(e) => bridge::set_error(s, e),
+            }
+        },
+    );
+}
+
+fn merge_worktree(s: &mut State, thread: String) {
+    let Some(x) = side_of(s, &thread) else { return };
+    if x.details.worktree_busy.is_some() {
+        return;
+    }
+    x.details.worktree_busy = Some("merge");
+    let asked = thread.clone();
+    jobs::run(
+        s,
+        "worktree merge",
+        move |c| async move {
+            c.merge_thread_worktree(&asked, Some("merge"), Some("abort"))
+                .await
+        },
+        move |s, result, tx| {
+            tx.animated();
+            if let Some(x) = side_of(s, &thread) {
+                x.details.worktree_busy = None;
+            }
+            match result {
+                Ok(_) => {
+                    if thread_id(s).as_deref() == Some(thread.as_str()) {
+                        super::worktree_load(s);
+                        changes::refresh(s);
+                    }
+                    crate::workspace::thread_updated(s);
+                }
+                Err(e) => bridge::set_error(s, e.to_string()),
+            }
+        },
+    );
+}
+
+fn remove_worktree(s: &mut State, thread: String) {
+    let Some(x) = side_of(s, &thread) else { return };
+    if x.details.worktree_busy.is_some() {
+        return;
+    }
+    let source_dir = x
+        .worktree
+        .as_ref()
+        .map(|w| std::path::PathBuf::from(&w.source_dir));
+    x.details.worktree_busy = Some("remove");
+    let asked = thread.clone();
+    jobs::run(
+        s,
+        "worktree remove",
+        move |c| async move { c.remove_thread_worktree(&asked).await },
+        move |s, result, tx| {
+            tx.animated();
+            if let Some(x) = side_of(s, &thread) {
+                x.details.worktree_busy = None;
+            }
+            match result {
+                Ok(_) => super::worktree_removed(s, &thread, source_dir),
+                Err(e) => bridge::set_error(s, e.to_string()),
             }
         },
     );

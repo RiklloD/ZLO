@@ -2588,3 +2588,85 @@ async fn a_failed_legacy_import_is_retried_on_the_next_turn() {
     assert!(legacy.with_extension("json.imported").exists());
     assert_eq!(hot_count().await, Some(3));
 }
+
+/// A side chat branches its parent's session natively: the fork owns a copy
+/// of the parent's transcript under its own session id (cut back past a tool
+/// call still running), reads the parent's history from it, and its first
+/// turn resumes that copy, so the CLI replays the same prefix. A parent
+/// with nothing on disk yet is `Unsupported`, which the engine answers with
+/// a portable handoff.
+#[tokio::test]
+async fn a_native_fork_resumes_a_copy_of_its_parents_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let log = dir.path().join("fork-args.log");
+    let body = ANSWER
+        .replace("\"$ARGS_LOG\"", &log.display().to_string())
+        .replace("mkdir -p \"$TRANSCRIPT_DIR\" && ", "")
+        .replace(
+            "echo '{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}' > \"$TRANSCRIPT_DIR/$SESSION.jsonl\"\n",
+            "",
+        );
+    let rt = runtime(dir.path(), script(dir.path(), "claude", &body), &sink);
+    let parent = thread(&rt).await;
+    let request = || CreateThread {
+        scope: parent.scope.clone(),
+        title: Some("Side chat".into()),
+        provider: None,
+        model: parent.model.clone(),
+        idempotency_key: "fork".into(),
+    };
+    assert!(matches!(
+        rt.fork_native(&parent, request()).await,
+        Err(RuntimeError::Unsupported(_))
+    ));
+
+    let session = parent.native_session_id.clone().unwrap();
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let project = dir
+        .path()
+        .join("projects")
+        .join(claude_codes::transcript::encode_project_dir(&work));
+    std::fs::create_dir_all(&project).unwrap();
+    let cwd = work.display();
+    let rows = [
+        format!(
+            r#"{{"type":"user","sessionId":"{session}","cwd":"{cwd}","message":{{"role":"user","content":"parent question"}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","sessionId":"{session}","cwd":"{cwd}","message":{{"id":"m1","role":"assistant","content":[{{"type":"text","text":"parent answer"}}]}}}}"#
+        ),
+        format!(
+            r#"{{"type":"assistant","sessionId":"{session}","cwd":"{cwd}","message":{{"id":"m2","role":"assistant","content":[{{"type":"tool_use","id":"t1","name":"Bash","input":{{}}}}]}}}}"#
+        ),
+    ];
+    std::fs::write(project.join(format!("{session}.jsonl")), rows.join("\n")).unwrap();
+
+    let created = rt.fork_native(&parent, request()).await.unwrap();
+    let fork_session = created.native_session_id.clone().unwrap();
+    assert_ne!(fork_session, session);
+    let mut fork = ThreadRecord::new(
+        created.thread_id,
+        parent.scope.clone(),
+        RuntimeId::new("claude-cli").unwrap(),
+    );
+    fork.native_session_id = Some(fork_session.clone());
+    fork.model = created.model;
+
+    let history = rt.history(&fork, 50).await.unwrap();
+    let texts: Vec<&str> = history.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["parent question", "parent answer"]);
+    let copy = std::fs::read_to_string(project.join(format!("{fork_session}.jsonl"))).unwrap();
+    assert!(
+        !copy.contains(&session) && !copy.contains("tool_use"),
+        "{copy}"
+    );
+    // The parent's own transcript is untouched.
+    assert_eq!(rt.history(&parent, 50).await.unwrap().len(), 3);
+
+    rt.start_turn(&fork, input()).await.unwrap();
+    wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(args.contains(&format!("--resume {fork_session}")), "{args}");
+}

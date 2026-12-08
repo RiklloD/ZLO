@@ -220,6 +220,7 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     let mut reload_timeline = false;
     let mut edit_gone = false;
     let (mut load_prefix, mut load_merge_list) = (false, false);
+    let mut hide_before_ms: Option<Option<i64>> = None;
     o.loading = false;
     // silent-ok: a thread the orchestrator has not seen yet (no message
     // sent) answers 404, as does an older gateway; both mean "nothing".
@@ -248,11 +249,25 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     match snap.lineage {
         Some(Ok(lineage)) => {
             let forked = lineage.forked_from.is_some();
+            let native_fork = lineage
+                .forked_from
+                .as_ref()
+                .is_some_and(zlo_client::orchestration::Transfer::is_native_fork);
+            if embedded && native_fork {
+                hide_before_ms = Some(
+                    lineage
+                        .forked_from
+                        .as_ref()
+                        .map(|f| f.created_at)
+                        .filter(|&at| at > 0),
+                );
+            }
             let merged = !lineage.merges_in.is_empty();
             o.lineage = lineage;
             o.lineage_loaded = true;
             // A side chat shows only its own messages; its parent is beside it.
-            load_prefix = forked && !embedded;
+            // A native fork already carries its parent's messages in its own timeline.
+            load_prefix = forked && !embedded && !native_fork;
             load_merge_list = merged;
         }
         Some(Err(e)) => tracing::debug!(error = %e, "thread lineage refresh failed"),
@@ -280,6 +295,9 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     let tasks = o.tasks.clone();
     crate::chat::set_tasks(s, asked, tasks);
     crate::workspace::titles_ensure(s, related);
+    if let Some(cutoff) = hide_before_ms {
+        crate::chat::set_hide_before_ms(s, asked, cutoff);
+    }
     if load_prefix {
         load_fork_prefix(s, asked);
     }

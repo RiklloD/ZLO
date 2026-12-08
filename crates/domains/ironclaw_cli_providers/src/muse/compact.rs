@@ -56,7 +56,7 @@ impl MuseRuntime {
         if claim.is_cancelled() {
             return Ok(ThreadActionOutcome::Busy);
         }
-        let (mut child, pgid) = self.spawn_host(false)?;
+        let (mut child, pgid) = self.spawn_host(false, &self.config.work_dir)?;
         let mut group = crate::slot::GroupGuard::new(pgid, "muse: dropped host group");
         let (client, inbound) = connect(&mut child, pgid)?;
         let cancelled = claim.cancel_flag();

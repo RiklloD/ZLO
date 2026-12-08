@@ -342,9 +342,25 @@ pub struct Transfer {
     #[serde(default)]
     pub base_point: Option<Value>,
     #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub created_at: Millis,
+}
+
+impl Transfer {
+    /// Whether this fork natively branched the source session (its own
+    /// timeline already carries the parent's history).
+    pub fn is_native_fork(&self) -> bool {
+        self.strategy == "native_fork"
+            || self
+                .source_point
+                .as_ref()
+                .and_then(|p| p.get("copiedVisible"))
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -410,6 +426,30 @@ pub struct WorktreeView {
     pub dirty_count: Option<u64>,
     #[serde(default)]
     pub setup_log: Option<String>,
+}
+
+/// Outcome of `POST /threads/{id}/worktree` with `action: "merge"`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeResult {
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub commits: u64,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Outcome of `POST /threads/{id}/worktree` with `action: "remove"`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemoveResult {
+    #[serde(default)]
+    pub branch_kept: bool,
+    #[serde(default)]
+    pub message: String,
 }
 
 impl WorktreeView {
@@ -643,6 +683,38 @@ impl Client {
             .await
     }
 
+    /// Merge the thread's worktree branch into the checkout it came from.
+    /// Nothing is ever forced or committed on the user's behalf.
+    pub async fn merge_thread_worktree(
+        &self,
+        thread_id: &str,
+        strategy: Option<&str>,
+        on_conflict: Option<&str>,
+    ) -> Result<WorktreeMergeResult, ClientError> {
+        let mut body = json!({"action": "merge"});
+        if let Some(s) = strategy {
+            body["strategy"] = json!(s);
+        }
+        if let Some(c) = on_conflict {
+            body["on_conflict"] = json!(c);
+        }
+        self.orch_post(format!("{V2}/threads/{}/worktree", seg(thread_id)), body)
+            .await
+    }
+
+    /// Remove the thread's worktree folder; refused when dirty, and unmerged
+    /// commits keep their branch and archive ref.
+    pub async fn remove_thread_worktree(
+        &self,
+        thread_id: &str,
+    ) -> Result<WorktreeRemoveResult, ClientError> {
+        self.orch_post(
+            format!("{V2}/threads/{}/worktree", seg(thread_id)),
+            json!({"action": "remove"}),
+        )
+        .await
+    }
+
     /// Merge a fork back; the target defaults to the thread it came from.
     pub async fn merge_back(
         &self,
@@ -684,6 +756,31 @@ mod tests {
     }
 
     use super::*;
+
+    /// The backend's `native_fork` strategy (or, from an older lineage row,
+    /// a copied-message count) marks a fork that carries its parent's history.
+    #[test]
+    fn a_transfer_knows_a_native_fork() {
+        let transfer = |json: serde_json::Value| -> Transfer {
+            serde_json::from_value(json).expect("transfer decodes")
+        };
+        assert!(
+            transfer(
+                serde_json::json!({"id": "x", "sourceThread": "p", "strategy": "native_fork"})
+            )
+            .is_native_fork()
+        );
+        assert!(
+            transfer(serde_json::json!({"id": "x", "sourceThread": "p", "sourcePoint": {"copiedVisible": 4}}))
+                .is_native_fork()
+        );
+        assert!(
+            !transfer(serde_json::json!({
+                "id": "x", "sourceThread": "p", "strategy": "portable_context", "sourcePoint": {"copiedVisible": 0}
+            }))
+            .is_native_fork()
+        );
+    }
 
     #[test]
     fn a_task_reads_its_anchor_and_progress_and_older_engines_default() {

@@ -24,6 +24,7 @@
 
 mod compact;
 mod control;
+mod fork;
 pub(crate) mod import;
 mod input;
 mod login;
@@ -1106,7 +1107,7 @@ impl TurnRuntime for ClaudeCliRuntime {
 
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
-            native_fork: false,
+            native_fork: true,
             // A bridged turn keeps stdin open until every command written
             // is done, and the CLI takes a user message sent mid-turn at its
             // next step (checked against 2.1.328, see `steer.rs`). Without
@@ -1136,6 +1137,14 @@ impl TurnRuntime for ClaudeCliRuntime {
             provider: Some(self.config.runtime_id.clone()),
             model: request.model,
         })
+    }
+
+    async fn fork_native(
+        &self,
+        source: &ThreadRecord,
+        request: CreateThread,
+    ) -> Result<CreatedThread, RuntimeError> {
+        self.fork_session(source, request).await
     }
 
     async fn start_turn(

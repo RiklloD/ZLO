@@ -3124,3 +3124,66 @@ async fn antigravity_cli_a_silent_prompt_fails_with_its_logged_502() {
         "the silent prompt is cancelled"
     );
 }
+
+/// Antigravity and Muse run a turn where its thread works (the bound
+/// worktree, else the profile's folder), and say so on the wire.
+#[tokio::test]
+async fn antigravity_and_muse_run_in_the_threads_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let canonical = |name: &str| {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::canonicalize(path).unwrap()
+    };
+    let (worktree, folder) = (canonical("worktree"), canonical("profile-folder"));
+    let turns = |profile_only: bool| {
+        let mut turn = input();
+        turn.profile = Some(TurnProfile {
+            soul: String::new(),
+            folder: Some(folder.clone()),
+            skills: None,
+        });
+        if !profile_only {
+            turn.work_dir = Some(worktree.clone());
+        }
+        turn
+    };
+
+    let recorder = Arc::new(Recorder::default());
+    let agy_dir = dir.path().join("agy");
+    std::fs::create_dir_all(&agy_dir).unwrap();
+    let agy = antigravity_cli(&agy_dir, "pong", &recorder, None);
+    let thread_a = thread(&agy, "default").await;
+    agy.start_turn(&thread_a, turns(false)).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+    agy.start_turn(&thread_a, turns(true)).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 2).await;
+    let log = agy_log(&agy_dir);
+    let opened: Vec<serde_json::Value> = frames(&log, "session/new")
+        .into_iter()
+        .chain(frames(&log, "session/resume"))
+        .collect();
+    assert_eq!(opened.len(), 2, "{log}");
+    assert_eq!(opened[0]["params"]["cwd"], worktree.display().to_string());
+    assert_eq!(opened[1]["params"]["cwd"], folder.display().to_string());
+
+    let recorder = Arc::new(Recorder::default());
+    let muse_dir = dir.path().join("muse");
+    std::fs::create_dir_all(&muse_dir).unwrap();
+    let muse = muse(&muse_dir, None, &recorder, None);
+    let thread_m = thread(&muse, "muse-wonder-1.0").await;
+    muse.start_turn(&thread_m, turns(false)).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+    let log = std::fs::read_to_string(muse_dir.join("muse.log")).unwrap();
+    let started = frames(&log, "session/start");
+    assert_eq!(started.len(), 1, "{log}");
+    assert_eq!(
+        started[0]["params"]["workspaceRoot"],
+        worktree.display().to_string()
+    );
+    let turn = frames(&log, "turn/start");
+    assert_eq!(
+        turn[0]["params"]["workspaceRoots"][0],
+        worktree.display().to_string()
+    );
+}

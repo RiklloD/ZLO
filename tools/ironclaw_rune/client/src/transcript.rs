@@ -353,6 +353,9 @@ pub struct Transcript {
     tick: u64,
     /// A fork's source conversation, shown read-only above its own messages.
     prefix: Vec<TimelineMessage>,
+    /// Durable messages older than this unix-ms timestamp are hidden (used by
+    /// embedded native-fork side chats whose parent sits beside them).
+    hide_before_ms: Option<i64>,
     /// Forks merged back into this thread, each shown where it arrived.
     merges: Vec<MergedFork>,
     /// Live detail a CLI agent reported (Codex): output tails by tool
@@ -725,6 +728,12 @@ impl Transcript {
     pub fn set_prefix(&mut self, mut messages: Vec<TimelineMessage>) {
         messages.retain(TimelineMessage::is_visible);
         self.prefix = messages;
+    }
+
+    /// Hide durable messages older than `cutoff_ms` (for embedded native-fork
+    /// side chats whose parent conversation is already visible beside them).
+    pub fn set_hide_before_ms(&mut self, cutoff_ms: Option<i64>) {
+        self.hide_before_ms = cutoff_ms;
     }
 
     pub fn set_merges(&mut self, mut merges: Vec<MergedFork>) {
@@ -1719,6 +1728,13 @@ impl Transcript {
             }
         };
         for message in &self.durable {
+            if let Some(cutoff) = self.hide_before_ms
+                && message
+                    .created_at
+                    .is_some_and(|t| t.timestamp_millis() < cutoff)
+            {
+                continue;
+            }
             if !message.is_visible() {
                 owed.extend(notice_rows(message));
                 continue;
@@ -3391,6 +3407,45 @@ mod tests {
             "thread": { "thread_id": "t1" }, "messages": messages
         }))
         .expect("timeline decodes")
+    }
+
+    /// A side chat that natively forked its parent carries the parent's
+    /// messages in its own timeline; beside the parent it shows only what
+    /// came after the fork, and opened on its own it shows everything.
+    #[test]
+    fn a_native_fork_side_chat_hides_what_it_copied_from_its_parent() {
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "parent question",
+              "created_at": "2026-12-08T10:00:00Z" },
+            { "message_id": "m2", "sequence": 2, "kind": "assistant", "status": "finalized",
+              "turn_run_id": RUN, "content": "parent answer",
+              "created_at": "2026-12-08T10:00:05Z" },
+            { "message_id": "m3", "sequence": 3, "kind": "user", "status": "accepted",
+              "turn_run_id": "6f1c1c0e-0000-4000-8000-000000000002", "content": "side question",
+              "created_at": "2026-12-08T10:05:00Z" },
+        ])));
+        let texts = |t: &Transcript| -> Vec<String> {
+            steers(&t.rows())
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect()
+        };
+        assert_eq!(texts(&t), ["parent question", "side question"]);
+
+        let forked_at = chrono::DateTime::parse_from_rfc3339("2026-12-08T10:01:00Z")
+            .unwrap()
+            .timestamp_millis();
+        t.set_hide_before_ms(Some(forked_at));
+        assert_eq!(texts(&t), ["side question"]);
+        assert!(
+            !format!("{:?}", t.rows()).contains("parent answer"),
+            "the copied reply is hidden too"
+        );
+
+        t.set_hide_before_ms(None);
+        assert_eq!(texts(&t), ["parent question", "side question"]);
     }
 
     fn steers(rows: &[Row]) -> Vec<(String, Option<SteerMark>)> {

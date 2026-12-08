@@ -32,7 +32,6 @@ mod glyphs;
 pub mod goals;
 mod hooks;
 pub mod inline_files;
-pub mod thumbs;
 pub mod menu;
 pub mod model_picker;
 pub mod orchestration;
@@ -48,6 +47,7 @@ pub mod side;
 pub mod snapshot;
 pub(crate) mod steer;
 mod tasks;
+pub mod thumbs;
 mod view;
 mod visual;
 
@@ -83,8 +83,8 @@ use crate::state::State;
 pub use flow::Item;
 pub use hooks::{
     active_run, approval_mode_changed, embedded, focus_composer, focus_composer_of, open_error,
-    reload_timeline, set_composer_text, set_fork_prefix, set_merges, set_tasks, stage_snapshot,
-    stop_run, voice_composer, voice_composer_mut, voice_press_enter, with_tx,
+    reload_timeline, set_composer_text, set_fork_prefix, set_hide_before_ms, set_merges, set_tasks,
+    stage_snapshot, stop_run, voice_composer, voice_composer_mut, voice_press_enter, with_tx,
 };
 pub use view::view;
 
@@ -279,6 +279,10 @@ pub struct ChatState {
     pub composer: TextEdit,
     pub status: StreamStatus,
     pub error: Option<String>,
+    /// Whether `error` came from a failed timeline load (cleared once a
+    /// subsequent timeline load succeeds or the live stream delivers frames,
+    /// without wiping send/action errors).
+    timeline_error: bool,
     /// Commands, skills and extensions for the `/` and `@` menu.
     pub menu: menu::ComposerMenu,
     /// The profile's approval-mode pill after the model pill.
@@ -385,6 +389,7 @@ impl ChatState {
             composer,
             status: StreamStatus::Connecting,
             error: None,
+            timeline_error: false,
             menu: Default::default(),
             approval: Default::default(),
             questions: Default::default(),
@@ -700,6 +705,10 @@ pub(crate) fn load_timeline(s: &mut State, id: &str) {
                     tracing::debug!(thread_id = %thread_id, "dropped a superseded timeline page");
                 }
                 Ok(page) => {
+                    if c.timeline_error {
+                        c.error = None;
+                        c.timeline_error = false;
+                    }
                     c.transcript.set_timeline(page);
                     refresh_rows(s, &thread_id, tx);
                     // Server-set titles reach the sidebar.
@@ -708,7 +717,21 @@ pub(crate) fn load_timeline(s: &mut State, id: &str) {
                 Err(e) if superseded_timeline(c, asked, loaded_floor.as_deref()) => {
                     tracing::debug!(thread_id = %thread_id, error = %e, "dropped a superseded timeline error");
                 }
-                Err(e) => set_error(s, &thread_id, e.to_string()),
+                Err(e)
+                    if e.is_not_found()
+                        && c.embedded
+                        && c.rows.is_empty()
+                        && c.running_run().is_none() =>
+                {
+                    tracing::debug!(thread_id = %thread_id, "pruning missing side chat after 404");
+                    side::prune_missing_side_chat(s, &thread_id);
+                }
+                Err(e) => {
+                    set_error(s, &thread_id, e.to_string());
+                    if let Some(c) = chat_for(s, &thread_id) {
+                        c.timeline_error = true;
+                    }
+                }
             }
         },
     );
@@ -794,6 +817,13 @@ fn on_stream(
         visible = true;
     }
     if changed {
+        if let Some(c) = chat_for(s, id)
+            && c.timeline_error
+        {
+            c.error = None;
+            c.timeline_error = false;
+            visible = true;
+        }
         if ended.is_some() {
             // The run's end reads the settled rows (voice, alerts) now.
             visible |= !refresh_rows(s, id, tx);
@@ -1107,6 +1137,7 @@ pub(crate) fn set_error(s: &mut State, id: &str, message: impl Into<String>) {
     let message = message.into();
     let Some(c) = chat_for(s, id) else { return };
     tracing::warn!(thread_id = %id, error = %message, "chat action failed");
+    c.timeline_error = false;
     c.error = Some(message);
 }
 

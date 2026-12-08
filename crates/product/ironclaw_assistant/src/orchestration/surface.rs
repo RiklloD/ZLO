@@ -1233,17 +1233,20 @@ impl ProductSurface for OrchestratedProductSurface {
                 self.inner.invoke(caller, request).await
             }
             THREAD_DELETE_CAPABILITY_ID => {
-                // A CLI thread may have background work (idle compaction)
-                // even when no turn runs; end it before the thread goes.
+                // End a CLI thread's background work (idle compaction) and
+                // remove its worktree when that holds no work.
                 if let Some(id) = request
                     .input
                     .get("thread_id")
                     .and_then(Value::as_str)
                     .and_then(|raw| ThreadId::new(raw).ok())
-                    && self.engine.owned_thread(&id, &scope).await.is_ok()
-                    && let Some(thread) = self.external(&id, &scope).await
+                    && let Ok(owned) = self.engine.owned_thread(&id, &scope).await
                 {
-                    soft("delete cleanup", self.engine.forget_external(&thread).await);
+                    if let Some(thread) = self.external(&id, &scope).await {
+                        soft("delete cleanup", self.engine.forget_external(&thread).await);
+                    }
+                    let cleaned = self.engine.clean_worktree(&owned).await;
+                    soft("worktree delete cleanup", cleaned);
                 }
                 self.inner.invoke(caller, request).await
             }
@@ -1449,10 +1452,11 @@ impl ProductSurface for OrchestratedProductSurface {
             // stands in, for a caller in the thread's project. (Not the
             // agent: one person's threads span their own agent profiles.)
             let in_scope = caller.project_id == thread.scope.project_id;
+            let caller_agent_id = caller.agent_id.clone();
             let mut result = match self.inner.query(caller, request).await {
                 Ok(result) => result,
                 Err(e) if e.code == ProductSurfaceErrorCode::NotFound && in_scope => {
-                    external::bare_timeline(&thread).ok_or(e)?
+                    external::bare_timeline(&thread, caller_agent_id.as_ref()).ok_or(e)?
                 }
                 Err(e) => return Err(e),
             };

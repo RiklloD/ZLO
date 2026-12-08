@@ -51,13 +51,12 @@ fn thumbnail(file: &StagedFile) -> Option<Image> {
     Some(image)
 }
 
+/// Takes the staged file with this key out of its composer.
+pub type RemoveStaged = Rc<dyn Fn(&mut State, u64)>;
+
 /// The strip for `staged`, or `None` when no picture is staged. `remove`
 /// takes the file's key out of the composer.
-pub fn strip(
-    s: &State,
-    staged: &[StagedFile],
-    remove: Rc<dyn Fn(&mut State, u64)>,
-) -> Option<El> {
+pub fn strip(s: &State, staged: &[StagedFile], remove: RemoveStaged) -> Option<El> {
     let images: Vec<&StagedFile> = staged
         .iter()
         .filter(|f| f.mime_type.starts_with("image/") && !crate::snapshot::is_companion(f, staged))

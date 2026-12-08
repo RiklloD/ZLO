@@ -360,13 +360,12 @@ pub(crate) fn view(
         });
     let input = crate::workspace::ui::grow_box(field, style.line_px(), 1, 8);
     let remove_id = id.clone();
-    let remove: std::rc::Rc<dyn Fn(&mut State, u64)> =
-        std::rc::Rc::new(move |s: &mut State, key| {
-            if let Some(c) = chat_for(s, &remove_id) {
-                super::thumbs::remove_pill(&mut c.composer, key);
-            }
-            on_change(s, &remove_id);
-        });
+    let remove: crate::chat::thumbs::RemoveStaged = std::rc::Rc::new(move |s: &mut State, key| {
+        if let Some(c) = chat_for(s, &remove_id) {
+            super::thumbs::remove_pill(&mut c.composer, key);
+        }
+        on_change(s, &remove_id);
+    });
     let input = match super::thumbs::strip(s, &chat.staged, remove) {
         Some(strip) => col().w_full().child(strip).child(input),
         None => input,
