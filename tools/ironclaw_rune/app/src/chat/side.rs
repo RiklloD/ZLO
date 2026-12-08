@@ -1178,6 +1178,9 @@ pub(crate) fn short_path(path: &Path) -> String {
 mod native_tests;
 
 #[cfg(test)]
+mod tabs_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{Link, link_target};
 
