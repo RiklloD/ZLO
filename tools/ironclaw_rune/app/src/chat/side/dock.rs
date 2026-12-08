@@ -9,9 +9,9 @@
 //!   single context/actions strip for each open dock (project folder chip,
 //!   active branch/host, tab actions, widen). That eliminates the old duplicate
 //!   title row and frees the titlebar from tiny unlabeled tab icons.
-//! - Each dock opens directly with a full-width, tactile segmented tab switcher
-//!   (five labeled pills with live counts per dock, 3 + 2 or one row when
-//!   wide), giving 1-click direct access with zero wasted space.
+//! - Each dock opens with its tab rail (`switcher`): one slim row where the
+//!   tab in use spells its name and the others rest as icons, until the dock
+//!   is wide enough to name them all.
 //! - Each dock slides via a clipped width animation (`panels::REVEAL`) while
 //!   its inner column keeps its full width so nothing rewraps mid-slide.
 
@@ -40,8 +40,6 @@ const CLUSTER: f32 = CAPSULE_W + 2. * CLUSTER_PAD;
 /// Minimum width of the right pane when the window has room, keeping all 3
 /// labeled pills per row crisp without truncation.
 const SIDE_MIN: f32 = 300.;
-/// Width above which a dock's five tool tabs flow onto a single row.
-const WIDE_TABS_MIN: f32 = 560.;
 
 /// The widest column a window gives: an expanded dock on a 2560 pt screen.
 pub(super) const WIDEST: f32 = 2560.;

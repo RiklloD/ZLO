@@ -120,80 +120,85 @@ fn the_titlebar_toggles_never_move() {
     }
 }
 
-/// Both docks' segmented tab switchers draw every tab pill with generous
-/// width inside their own dock bounds and with zero overlap.
+/// Each dock's tab rail is one row inside its dock: the tab in use spells
+/// its name and is the widest, the others rest as icons of one width, and
+/// none overlap. Widened, every tab is named and they share the room.
 #[test]
-fn both_docks_draw_non_overlapping_labeled_tab_pills() {
+fn each_dock_draws_its_tabs_as_one_rail() {
     let mut s = crate::chat::fixtures::test_state();
     crate::scenes::chat(&mut s);
     s.prefs.work_open = true;
     s.prefs.side_open = true;
     let mut rt = Runtime::new(s, crate::view, (1440., 900.), Env::new(true, 1.));
     let mut t = 0.;
-    for _ in 0..90 {
-        t += 1. / 60.;
-        rt.frame(t);
-        rt.update(|s, tx| {
-            poll(s, t, tx);
-        });
-    }
-    let (work_box, _) = rt.presented("side-work-pane").expect("work pane drawn");
-    let (side_box, _) = rt.presented("side-side-pane").expect("side pane drawn");
-    // Each dock: five pills, three on the first row and two below.
-    let docks = [
+    let mut settle = |rt: &mut Runtime<State>| {
+        for _ in 0..90 {
+            t += 1. / 60.;
+            rt.frame(t);
+            rt.update(|s, tx| {
+                poll(s, t, tx);
+            });
+        }
+    };
+    settle(&mut rt);
+    let rails = [
         (
-            work_box,
-            ["side-tab-changes", "side-tab-files", "side-tab-outputs"],
-            ["side-tab-history", "side-tab-console"],
+            "side-work-pane",
+            Dock::Work,
+            [
+                "side-tab-changes",
+                "side-tab-files",
+                "side-tab-outputs",
+                "side-tab-history",
+                "side-tab-console",
+            ],
         ),
         (
-            side_box,
-            ["side-tab-activity", "side-tab-browser", "side-tab-agents"],
-            ["side-tab-routines", "side-tab-machines"],
+            "side-side-pane",
+            Dock::Side,
+            [
+                "side-tab-activity",
+                "side-tab-browser",
+                "side-tab-agents",
+                "side-tab-routines",
+                "side-tab-machines",
+            ],
         ),
     ];
-    for (pane, top, bottom) in docks {
-        let row1: Vec<[f32; 4]> = top.iter().map(|k| rt.presented(k).expect(k).0).collect();
-        let row2: Vec<[f32; 4]> = bottom.iter().map(|k| rt.presented(k).expect(k).0).collect();
-        for row in [&row1, &row2] {
-            for r in row.iter() {
-                assert!(r[2] >= 70., "pill should be generously wide: {r:?}");
-                assert!(
-                    r[0] >= pane[0] && r[0] + r[2] <= pane[0] + pane[2] + 0.5,
-                    "pill {r:?} escapes its pane {pane:?}"
-                );
-                assert!(
-                    (r[2] - row[0][2]).abs() <= 1.0 && (r[1] - row[0][1]).abs() <= 0.5,
-                    "a row's pills share width and line: {row:?}"
-                );
-            }
-            for pair in row.windows(2) {
-                assert!(
-                    pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
-                    "pills overlap: {row:?}"
-                );
+    for (pane, dock, keys) in rails {
+        let (pane, _) = rt.presented(pane).expect("pane drawn");
+        let tabs: Vec<[f32; 4]> = keys.iter().map(|k| rt.presented(k).expect(k).0).collect();
+        let active = format!("side-tab-{}", super::super::dock_tab(&rt.state, dock).id());
+        let lead = rt.presented(&active).expect("the tab in use").0;
+        for (key, r) in keys.iter().zip(&tabs) {
+            assert!(
+                r[0] >= pane[0] && r[0] + r[2] <= pane[0] + pane[2] + 0.5,
+                "{key} {r:?} escapes its pane {pane:?}"
+            );
+            assert!(
+                (r[1] - tabs[0][1]).abs() <= 0.5,
+                "the rail is one row: {tabs:?}"
+            );
+            if **key != active {
+                assert!(r[2] < lead[2], "{key} rests narrower than the tab in use");
             }
         }
-        assert!(
-            row1[0][1] + row1[0][3] <= row2[0][1] + 0.5,
-            "the 2 rows do not overlap"
-        );
+        for pair in tabs.windows(2) {
+            assert!(
+                pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
+                "tabs overlap: {tabs:?}"
+            );
+        }
     }
 
-    // Widening the side dock collapses its 5 tool pills onto a single row.
+    // Widened, the side dock names every tab: they share the row evenly.
     rt.update(|s, _| {
         if let Some(x) = super::side_mut(s) {
             x.wide[Dock::Side.ix()] = true;
         }
     });
-    for _ in 0..90 {
-        t += 1. / 60.;
-        rt.frame(t);
-        rt.update(|s, tx| {
-            poll(s, t, tx);
-        });
-    }
-    let wide_pills: Vec<[f32; 4]> = [
+    settle(&mut rt);
+    let wide: Vec<[f32; 4]> = [
         "side-tab-activity",
         "side-tab-browser",
         "side-tab-agents",
@@ -203,14 +208,14 @@ fn both_docks_draw_non_overlapping_labeled_tab_pills() {
     .into_iter()
     .map(|k| rt.presented(k).expect(k).0)
     .collect();
-    for pair in wide_pills.windows(2) {
+    for pair in wide.windows(2) {
         assert!(
-            (pair[0][1] - pair[1][1]).abs() <= 0.5,
-            "wide pills should share one row: {wide_pills:?}"
+            (pair[0][2] - pair[1][2]).abs() <= 1.0 && pair[0][2] >= 90.,
+            "named tabs share the room: {wide:?}"
         );
         assert!(
             pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
-            "wide pills overlap: {wide_pills:?}"
+            "tabs overlap: {wide:?}"
         );
     }
 }
@@ -253,13 +258,13 @@ fn the_active_tab_highlight_sits_on_its_pill_and_glides_on_a_switch() {
             "{key}: the highlight is off {tab:?}"
         );
     }
-    // Switch the right pane to a pill on the other row.
+    // Switch the right pane to the tab at the rail's far end.
     rt.update(|s, _| super::super::show(s, Tab::Machines));
     run(&mut rt, 4);
     let (mid, _) = rt.presented("side-side-tab-glide").expect("drawn");
     let (to, _) = rt.presented("side-tab-machines").expect("drawn");
     assert!(
-        (mid[1] - to[1]).abs() > 1.,
+        (mid[0] - to[0]).abs() > 1.,
         "a few frames in, the highlight is still on its way: {mid:?} vs {to:?}"
     );
     run(&mut rt, 60);
