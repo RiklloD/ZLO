@@ -13,7 +13,7 @@ use crate::workspace::inbox::merged::{Entry, RowId};
 use crate::workspace::inbox::subagents::Tree;
 use crate::workspace::inbox::{
     branch_tail, delete_row, mark_row, open_row, settle_blocker, settle_row, short_age,
-    snooze_presets, subagents, title_of, wake_label,
+    snooze_picker, subagents, title_of, wake_label,
 };
 use crate::workspace::ui::{self, SEMIBOLD, XS, t};
 
@@ -85,16 +85,12 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
                     ControlSize::Mini,
                     move |s| {
                         details::close(s);
-                        let menu = &mut s.workspace.inbox.snooze_menu;
-                        *menu = match menu {
-                            Some(open) if *open == snooze_id => None,
-                            _ => Some(snooze_id.clone()),
-                        };
+                        snooze_picker::toggle(s, snooze_id.clone());
                     },
                 ),
             )
-            // The snooze menu (`snooze_menu`) hangs off this button.
-            .key(format!("{}-trigger", snooze_key(&row_id))),
+            // The snooze popover (`snooze_picker`) hangs off this button.
+            .key(format!("{}-trigger", snooze_picker::key(&row_id))),
         )
         .child(
             rune_kit::Button::new("Settle")
@@ -328,55 +324,6 @@ fn message_snippet(s: &State, row_id: &RowId, row_data: &InboxRow) -> Option<El>
                 crate::workspace::open_thread_at(s, thread_id.clone(), message_id.clone())
             }),
     )
-}
-
-/// The snooze menu's key; its button is keyed `{key}-trigger`.
-fn snooze_key(id: &RowId) -> String {
-    format!("snooze-{}", id.key())
-}
-
-/// The open snooze menu as rune-kit's `Menu`, under its card's alarm
-/// button: one item per preset; Escape or a press outside closes it. Built
-/// from the inbox view (the rows are built lazily, without the overlay
-/// layer); the button keyed `{key}-trigger` anchors it.
-pub(super) fn snooze_menu(s: &State, k: &Kit, layer: &mut Vec<El>) {
-    let Some(id) = s.workspace.inbox.snooze_menu.clone() else {
-        return;
-    };
-    let p = &s.palette;
-    // Dark liquid glass: a deep translucent tint over a strong blur, so the
-    // sidebar shows through as a soft smear.
-    let fill = if p.light {
-        Color::WHITE.alpha(0.62)
-    } else {
-        Color::BLACK.mix(p.bg, 0.35).alpha(0.66)
-    };
-    let mut menu = rune_kit::Menu::new(snooze_key(&id))
-        .open(true)
-        .placement(rune_kit::Placement::BottomEnd)
-        .min_width(200.)
-        .padding(5.)
-        .backdrop_blur(28.)
-        .surface_fill(fill)
-        .on_close(|s: &mut State| s.workspace.inbox.snooze_menu = None);
-    for (label, until) in snooze_presets() {
-        let id = id.clone();
-        menu = menu.item(
-            rune_kit::MenuItem::new(label).on_select(move |s: &mut State| {
-                mark_row(s, id.clone(), InboxAction::Snooze, Some(until))
-            }),
-        );
-    }
-    let custom_id = id.clone();
-    menu = menu
-        .separator()
-        .item(
-            rune_kit::MenuItem::new("Custom…").on_select(move |s: &mut State| {
-                crate::workspace::inbox::custom_snooze::open(s, custom_id.clone())
-            }),
-        );
-    // The trigger it returns is a stand-in; the card's button anchors it.
-    let _ = menu.build(k, layer);
 }
 
 /// Slim row for Snoozed and Settled: dimmed mark, title, wake or age.

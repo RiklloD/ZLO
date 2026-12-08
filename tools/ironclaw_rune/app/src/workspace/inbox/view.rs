@@ -28,7 +28,7 @@ pub(in crate::workspace) use rows::{branch_label, draft_mark, status_label};
 /// menu, which floats over the list so no row moves.
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     let inbox = &s.workspace.inbox;
-    rows::snooze_menu(s, k, layer);
+    super::snooze_picker::view(s, k, layer);
     details::card(s, k, layer);
     let mut column = col()
         .key("inbox")

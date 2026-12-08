@@ -32,6 +32,7 @@ pub(in crate::workspace) mod merged;
 pub(super) mod picker;
 mod row_menu;
 mod shelves;
+pub(super) mod snooze_picker;
 pub(super) mod subagents;
 pub(super) mod view;
 
@@ -72,7 +73,10 @@ pub struct Inbox {
     pub show_snoozed: bool,
     pub show_settled: bool,
     pub settled_limit: usize,
+    /// The card whose snooze popover is open (`snooze_picker`), and the wake
+    /// time picked in it (None until a day or the slider is touched).
     pub snooze_menu: Option<RowId>,
+    pub(in crate::workspace) snooze_pick: Option<custom_snooze::Pick>,
     /// The card under the pointer and the details card resting on it
     /// shows (t3code's sidebar hover card, `view::details`).
     pub(in crate::workspace) hover: view::details::Hover,
@@ -166,6 +170,7 @@ impl Inbox {
             show_settled: false,
             settled_limit: SETTLED_PAGE,
             snooze_menu: None,
+            snooze_pick: None,
             hover: Default::default(),
             custom_snooze: Default::default(),
             unread: BTreeSet::new(),
