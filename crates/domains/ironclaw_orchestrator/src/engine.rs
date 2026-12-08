@@ -539,14 +539,19 @@ impl Engine {
     }
 
     /// A user typed into `thread` (through the product surface): lift the
-    /// Stop hold, bring a settled or snoozed thread back (Working while the
-    /// turn runs, the inbox once it ends), and stamp user activity, which
-    /// supersedes pending automatic resumes.
+    /// Stop hold and stamp user activity, which supersedes pending
+    /// automatic resumes.
     pub async fn on_user_prompt(&self, thread_id: &ThreadId) -> Result<()> {
-        let now = now_ms();
         self.store.set_hold(thread_id, None).await?;
-        self.store.inbox_unpark(thread_id, now).await?;
-        self.store.set_last_user(thread_id, now).await
+        self.store.set_last_user(thread_id, now_ms()).await
+    }
+
+    /// The person's message into `thread` was taken (a new turn, a steer or
+    /// a queued message; not a replayed or refused submit): a settled or
+    /// snoozed thread comes back, under Working while the turn runs and in
+    /// the inbox once it ends.
+    pub async fn on_user_turn_accepted(&self, thread_id: &ThreadId) -> Result<()> {
+        self.store.inbox_unpark(thread_id, now_ms()).await
     }
 
     /// Pending next-message context for `thread` (consumed once). Runtimes

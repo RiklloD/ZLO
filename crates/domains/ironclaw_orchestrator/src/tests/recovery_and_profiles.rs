@@ -471,6 +471,17 @@ async fn a_message_brings_a_settled_or_snoozed_thread_back() {
             classify(facts, records.get(thread.as_str()), epoch, now_ms())
         }
     };
+    let park = |thread: ThreadId, action: InboxAction, until: Option<Millis>| {
+        let h = &h;
+        let owner = owner.clone();
+        async move {
+            h.engine
+                .store()
+                .inbox_mark(&owner, &thread, action, until, now_ms())
+                .await
+                .unwrap();
+        }
+    };
 
     for (name, action, until) in [
         ("settled", InboxAction::Settle, None),
@@ -478,18 +489,20 @@ async fn a_message_brings_a_settled_or_snoozed_thread_back() {
     ] {
         let t = tid(name);
         h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
-        h.engine
-            .store()
-            .inbox_mark(&owner, &t, action, until, now_ms())
-            .await
-            .unwrap();
-        assert_ne!(section(t.clone()).await.0, InboxState::Inbox, "{name}");
+        park(t.clone(), action, until).await;
+        let parked = section(t.clone()).await.0;
+        assert_ne!(parked, InboxState::Inbox, "{name}");
 
-        // The person types into it: Working while the turn runs...
+        // Releasing a Stop hold alone (a submit not yet taken) keeps it
+        // where it is.
         h.engine.on_user_prompt(&t).await.unwrap();
-        h.engine
-            .store()
-            .set_turn_running(&t, Some("r"), now_ms())
+        assert_eq!(section(t.clone()).await.0, parked, "{name}");
+
+        // The person's message is taken: Working while the turn runs...
+        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
+        let first = h
+            .engine
+            .user_turn_once(&record, "go on", Some("act"))
             .await
             .unwrap();
         assert_eq!(
@@ -499,29 +512,35 @@ async fn a_message_brings_a_settled_or_snoozed_thread_back() {
         );
 
         // ...and back in the inbox, Done, when it ends.
-        h.engine
-            .turn_finished(
-                &t,
-                Some("r".into()),
-                TurnOutcome::ended(TurnEndStatus::Completed, None),
-                now_ms() + 2_000,
-            )
-            .await;
+        finish(
+            &h.engine,
+            &t,
+            TurnOutcome::ended(TurnEndStatus::Completed, None),
+        )
+        .await;
         assert_eq!(
             section(t.clone()).await,
             (InboxState::Inbox, Some(InboxStatus::Done)),
             "{name}"
         );
+
+        // Parked again, a retry of that same submit leaves it parked.
+        park(t.clone(), action, until).await;
+        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
+        let again = h
+            .engine
+            .user_turn_once(&record, "go on", Some("act"))
+            .await
+            .unwrap();
+        assert_eq!(first, again, "{name}");
+        assert_eq!(section(t.clone()).await.0, parked, "{name}: a replay");
     }
 
     // A pin survives a message.
     let p = tid("pinned");
     h.engine.ensure_thread(&p, &scope(), None).await.unwrap();
-    h.engine
-        .store()
-        .inbox_mark(&owner, &p, InboxAction::Pin, None, now_ms())
-        .await
-        .unwrap();
-    h.engine.on_user_prompt(&p).await.unwrap();
+    park(p.clone(), InboxAction::Pin, None).await;
+    let record = h.engine.store().thread(&p).await.unwrap().unwrap();
+    h.engine.user_turn(&record, "hi").await.unwrap();
     assert_eq!(section(p).await.0, InboxState::Pinned);
 }

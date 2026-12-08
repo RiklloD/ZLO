@@ -38,6 +38,7 @@ use ironclaw_product_contracts::mention::{
     CARRIED_CONTEXT_ENDS, MENTION_CONTEXT_END_LABEL, MENTION_CONTEXT_LABEL, mention_context_range,
 };
 use ironclaw_product_contracts::orchestration::*;
+use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::*;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode,
@@ -45,6 +46,7 @@ use ironclaw_product_contracts::surface::{
     ProductSurfaceQueryRequest, ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
     ProductSurfaceValidationCode,
 };
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -1216,6 +1218,17 @@ impl ProductSurface for OrchestratedProductSurface {
                     if changed && let Ok(input) = serde_json::to_value(&body) {
                         request.input = input;
                     }
+                    let response = self.inner.invoke(caller, request).await?;
+                    // Taken (not a replay or a refusal): a settled or
+                    // snoozed thread comes back.
+                    if matches!(
+                        RebornSubmitTurnResponse::deserialize(&response.output),
+                        Ok(RebornSubmitTurnResponse::Submitted { .. }
+                            | RebornSubmitTurnResponse::DeferredBusy { .. })
+                    ) {
+                        soft("unpark", self.engine.on_user_turn_accepted(&id).await);
+                    }
+                    return Ok(response);
                 }
                 self.inner.invoke(caller, request).await
             }
