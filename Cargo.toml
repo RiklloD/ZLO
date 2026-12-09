@@ -151,6 +151,7 @@ libc = "0.2"
 # hyper-rustls 0.25 → rustls 0.22) is still pinned by `remote` + `tls` in
 # every published libsql release up to and including 0.10.0 — see deny.toml.
 libsql = { version = "0.10", default-features = false, features = ["core"] }
+nix = { version = "0.32", default-features = false }
 parking_lot = "0.13"
 percent-encoding = "2"
 proptest = "1"
