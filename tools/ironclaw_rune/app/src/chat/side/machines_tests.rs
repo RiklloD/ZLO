@@ -166,4 +166,24 @@ mod tab {
             assert!(rt.presented(key).is_some(), "{key} is drawn");
         }
     }
+
+    #[test]
+    fn a_thread_stamped_by_a_clock_ahead_of_this_one_counts_as_now() {
+        let mut s = fleet_state();
+        let now = chrono::Utc::now().timestamp_millis();
+        s.workspace.inbox.list.rows[0].last_activity_at = now + 90_000;
+        let fleet = fleet(&s);
+        let total: usize = fleet[0].pulse(now).iter().sum();
+        assert_eq!(total, 16, "none of This Mac's threads is dropped");
+    }
+
+    #[test]
+    fn links_read_from_one_computer_do_not_follow_a_switch_to_another() {
+        let mut s = fleet_state();
+        assert!(s.remote.linked.links.is_some());
+        s.remote.linked.loading = true;
+        crate::remote::connect::reset_for_switch(&mut s);
+        assert!(s.remote.linked.links.is_none());
+        assert!(!s.remote.linked.loading, "the next load is not held back");
+    }
 }

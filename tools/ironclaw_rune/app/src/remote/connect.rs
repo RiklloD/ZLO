@@ -763,6 +763,9 @@ pub(crate) fn reset_for_switch(s: &mut State) {
     s.remote.focused_computer_readiness = None;
     s.remote.page.devices = None;
     s.remote.page.issued = None;
+    // Links belong to the computer they were read from.
+    s.remote.linked.links = None;
+    s.remote.linked.loading = false;
     crate::onboarding::computer_switched(s);
 }
 

@@ -205,7 +205,7 @@ pub(super) fn head(s: &State, k: &Kit, m: &Machine<'_>, open: bool, wide: bool) 
                     .child(meta(s, m)),
             );
     // Folded, the running threads' models stand in for the list.
-    if !open && !wide {
+    if !open && !wide && step_of(m).is_none() {
         let running = m.running();
         let roots: Vec<&InboxRow> = nested(&running)
             .into_iter()
@@ -443,7 +443,15 @@ fn running(s: &State, m: &Machine<'_>) -> Vec<El> {
         if child {
             // A rail down from the main thread's logo, with a tick into each
             // subagent's: ├ for one with siblings below it, └ for the last.
-            let last = tree.get(ix + 1).is_none_or(|(_, d)| *d < depth);
+            // Whether a later row hangs on the rail at `level`: the next row
+            // at that level or above it is a sibling, not an ancestor's.
+            let goes_on = |level: usize| {
+                tree[ix + 1..]
+                    .iter()
+                    .find(|(_, d)| *d <= level)
+                    .is_some_and(|(_, d)| *d == level)
+            };
+            let last = !goes_on(depth);
             let (rail_x, indent) = rail(depth);
             // Under the main thread, reach up to its logo; under a sibling,
             // only over the list's gap (an overlap would paint the
@@ -470,6 +478,12 @@ fn running(s: &State, m: &Machine<'_>) -> Vec<El> {
                         .w(indent)
                         .self_stretch()
                         .items_center()
+                        // The rails of the levels above pass through.
+                        .children((1..depth).filter(|level| goes_on(*level)).map(|level| {
+                            el().pin(Some(rail(level).0), Some(-ROW_GAP), None, Some(0.))
+                                .w(RAIL_W)
+                                .fill(p.border_strong)
+                        }))
                         .child(if last {
                             rail_line.h(-reach + 16.)
                         } else {
@@ -532,7 +546,7 @@ fn reach(s: &State, m: &Machine<'_>) -> Vec<El> {
             remote::linked::access_label(link.access).to_string(),
             remote::linked::preference_label(link.preference).to_string(),
         ];
-        let (dot, ink) = if link.revoked {
+        let (dot, ink) = if link.revoked || link.expires_at <= now {
             words = vec!["Link revoked or expired".to_string()];
             (p.danger, p.danger)
         } else if days < 7 {
