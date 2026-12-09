@@ -487,6 +487,25 @@ async fn cli_threads_become_searchable_and_navigable() {
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
     let via_mcp: HistorySearchResponse = serde_json::from_str(text).unwrap();
     assert_eq!(via_mcp.threads[0].thread_id, "cli-short");
+    // `history_search` is a pure owner-scoped read, so it is auto-allowed
+    // on both ZLO-started and outside MCP sessions.
+    let grant = ironclaw_cli_providers::bridge::SessionGrant {
+        thread_id: short.clone(),
+        run_id: "r".into(),
+    };
+    let provider = super::history::HistoryBridgeTool {
+        engine: Arc::downgrade(&engine),
+        threads: Arc::clone(&threads),
+    };
+    assert_eq!(
+        ironclaw_cli_providers::bridge_tools::BridgeToolProvider::call_approval(
+            &provider,
+            &grant,
+            "history_search",
+        )
+        .await,
+        ironclaw_cli_providers::bridge_tools::BridgeCallApproval::Allow,
+    );
 
     // A completed turn re-indexes the thread.
     let mut grown = cli.history.lock().unwrap().get(&short).cloned().unwrap();

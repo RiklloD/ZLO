@@ -282,3 +282,26 @@ async fn cli_supermemory_stays_out_of_the_native_loop_and_is_quiet_when_off() {
     assert_eq!(memory.recall(&native, "anything").await, None);
     memory.capture(&native, "q", "a").await;
 }
+
+#[tokio::test]
+async fn read_only_memory_tools_are_auto_allowed_and_writes_still_ask() {
+    let tools = tools();
+    let grant = SessionGrant {
+        thread_id: ThreadId::new("t-approval").unwrap(),
+        run_id: "r-1".into(),
+    };
+    for read_tool in [TREE, READ, SEARCH, SUPERMEMORY_SEARCH_TOOL_NAME] {
+        assert_eq!(
+            tools.call_approval(&grant, read_tool).await,
+            BridgeCallApproval::Allow,
+            "{read_tool} is a pure owner-scoped read"
+        );
+    }
+    for write_tool in [WRITE, SUPERMEMORY_WRITE_TOOL_NAME] {
+        assert_eq!(
+            tools.call_approval(&grant, write_tool).await,
+            BridgeCallApproval::Ask,
+            "{write_tool} mutates memory and must ask"
+        );
+    }
+}
