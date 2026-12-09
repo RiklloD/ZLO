@@ -260,6 +260,7 @@ fn production_ships_the_migrated_vertical_modules_in_boot_order() {
         registry.ids(),
         vec![
             "history_and_plugins",
+            "host_management",
             "config_sync",
             "computer_use",
             "usage",

@@ -4,6 +4,8 @@
 //! that reports turn lifecycle, the per-model-call telemetry tap, and the `t3_*` model tools.
 
 mod cli_attachments;
+mod cli_manager_bridge;
+mod environments_bridge;
 mod external;
 #[cfg(test)]
 mod external_tests;
@@ -36,6 +38,12 @@ mod telemetry;
 mod tools;
 mod workspace;
 
+pub use cli_manager_bridge::{
+    CLI_MANAGER_CHANGE_TOOL_NAME, CLI_MANAGER_TOOL_NAME, register_cli_manager_bridge_tool,
+};
+pub use environments_bridge::{
+    ENVIRONMENTS_FORGET_TOOL_NAME, ENVIRONMENTS_TOOL_NAME, register_environments_bridge_tool,
+};
 pub use hermes_keys::HermesKeySource;
 pub use history::{
     HISTORY_SEARCH_CAPABILITY_ID, HISTORY_SEARCH_TOOL_NAME, HistorySearchSurface,
