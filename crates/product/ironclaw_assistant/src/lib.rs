@@ -149,7 +149,7 @@ pub use auth_interaction::{
     AuthInteractionDecision, AuthInteractionReadModel, AuthInteractionRejectionKind,
     AuthInteractionScope, AuthInteractionService, AuthInteractionStatus,
     DefaultAuthInteractionService, ListPendingAuthInteractionsRequest,
-    ListPendingAuthInteractionsResponse, ParkedGateAuthChallenges, PendingAuthInteractionView,
+    ListPendingAuthInteractionsResponse, PendingAuthInteractionView,
     ResolveAuthInteractionRequest, ResolveAuthInteractionResponse, is_auth_gate_ref,
 };
 pub use automation_product_service::RebornAutomationProductService;
