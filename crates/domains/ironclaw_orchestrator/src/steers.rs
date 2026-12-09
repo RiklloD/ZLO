@@ -192,7 +192,7 @@ impl Settle {
 
 /// The queue's columns, as [`queue_row`] reads them.
 pub(crate) const QUEUE_COLS: &str = "id, thread_id, position, text, status, created_by, created_at, updated_at, sent_at, \
-     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, prepared_for, \
+     COALESCE(kind, 'message'), steer_run, COALESCE(seq, 0), claim, claimed_at, claim_run, prepared, \
      COALESCE(unattended, 0), declared_reads, COALESCE(send_next, 0)";
 
 pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
@@ -214,7 +214,6 @@ pub(crate) fn queue_row(row: &libsql::Row) -> Result<QueueItem> {
         claimed_at: c.oint()?,
         claim_run: c.otext()?,
         prepared: c.otext()?,
-        prepared_for: c.otext()?,
         unattended: c.int()? != 0,
         declared_reads: crate::schedule_reads::decode(c.otext()?)?,
         send_next: c.int()? != 0,
@@ -235,9 +234,9 @@ impl Store {
         unattended: bool,
     ) -> Result<()> {
         self.exec(
-            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, prepared_for, unattended) \
+            "INSERT INTO orch_queue (id, thread_id, position, text, status, created_by, created_at, updated_at, seq, prepared, unattended) \
              VALUES (?1, ?2, (SELECT COALESCE(MAX(position), 0) + 1 FROM orch_queue WHERE thread_id = ?2), \
-             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?3, ?7)",
+             ?3, 'pending', ?4, ?5, ?5, (SELECT COALESCE(MAX(seq), 0) + 1 FROM orch_queue), ?6, ?7)",
             vec![
                 s(id.as_str()),
                 s(thread.as_str()),
@@ -264,7 +263,7 @@ impl Store {
     ) -> Result<bool> {
         let n = self
             .exec(
-                "UPDATE orch_queue SET text = ?2, prepared = ?4, prepared_for = ?2, updated_at = ?3, \
+                "UPDATE orch_queue SET text = ?2, prepared = ?4, updated_at = ?3, \
                  declared_reads = CASE WHEN ?5 THEN declared_reads ELSE NULL END \
                  WHERE id = ?1 AND status = 'pending'",
                 vec![
@@ -319,7 +318,6 @@ impl Store {
             ("claimed_at", "INTEGER"),
             ("claim_run", "TEXT"),
             ("prepared", "TEXT"),
-            ("prepared_for", "TEXT"),
             ("unattended", "INTEGER NOT NULL DEFAULT 0"),
             ("declared_reads", "TEXT"),
             ("send_next", "INTEGER NOT NULL DEFAULT 0"),
@@ -338,16 +336,8 @@ impl Store {
             vec![],
         )
         .await?;
-        // A text edit that does not prepare the item again (an older
-        // backend sharing this database writes the text alone) drops what
-        // was prepared, so an old expansion never comes back, not even when
-        // the text is edited back to what it was.
         self.exec(
-            "CREATE TRIGGER IF NOT EXISTS orch_queue_text_unprepares \
-             AFTER UPDATE OF text ON orch_queue \
-             WHEN NEW.text IS NOT OLD.text AND NEW.prepared_for IS OLD.prepared_for \
-             AND OLD.prepared IS NOT NULL \
-             BEGIN UPDATE orch_queue SET prepared = NULL, prepared_for = NULL WHERE id = NEW.id; END",
+            "DROP TRIGGER IF EXISTS orch_queue_text_unprepares",
             vec![],
         )
         .await?;
