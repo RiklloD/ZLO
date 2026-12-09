@@ -44,8 +44,6 @@ pub(crate) trait JobSpawner: Send + Sync {
 /// Launches `<running binary> update --run-job --install-path <running binary>`.
 struct DetachedSpawner {
     exe: PathBuf,
-    /// This backend's own binary, kept at start (`job::keep_updater`).
-    kept: Option<PathBuf>,
     reborn_home: PathBuf,
 }
 
@@ -65,7 +63,6 @@ impl JobSpawner for DetachedSpawner {
             },
             paths,
             &self.exe,
-            self.kept.as_deref(),
             &self.reborn_home,
         )
     }
@@ -128,7 +125,6 @@ impl SourceSelfUpdate {
             build_checkout,
             spawner: Some(Arc::new(DetachedSpawner {
                 exe: exe.clone(),
-                kept: keep_updater(reborn_home, &exe),
                 reborn_home: reborn_home.to_path_buf(),
             })),
             ..Self::new(reborn_home, None, build, job::InstallKind::scope_of(&exe))
@@ -294,12 +290,8 @@ impl SourceSelfUpdate {
         };
         if let Err(error) = spawner.spawn(job, expect, Some(&run_id), &self.paths) {
             tracing::error!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "update job did not start");
-            // What the person can do about it, when there is something.
-            let message = match error.downcast_ref::<job::NeedsRestart>() {
-                Some(restart) => restart.to_string(),
-                None => "The update job could not be started. See the backend log.".to_string(),
-            };
-            records::reservation_failed(&self.paths, &run_id, &message).map_err(unavailable)?;
+            let message = "The update job could not be started. See the backend log.";
+            records::reservation_failed(&self.paths, &run_id, message).map_err(unavailable)?;
         }
         self.status_blocking().map_err(unavailable)
     }
@@ -334,18 +326,6 @@ impl SourceSelfUpdate {
                 Err(other) => unavailable(other),
             })?;
         self.status_blocking().map_err(unavailable)
-    }
-}
-
-/// [`job::keep_updater`] for `serve`; without it, jobs copy the installed
-/// binary when they start (as before).
-fn keep_updater(reborn_home: &Path, exe: &Path) -> Option<PathBuf> {
-    match job::keep_updater(&UpdatePaths::new(reborn_home), exe) {
-        Ok(kept) => Some(kept),
-        Err(error) => {
-            tracing::debug!(target: "ironclaw::reborn::cli::update", error = %format!("{error:#}"), "could not keep the updater binary");
-            None
-        }
     }
 }
 
@@ -500,8 +480,6 @@ mod tests {
         spawned: Mutex<u32>,
         jobs: Mutex<Vec<UpdateJob>>,
         fail: bool,
-        /// Fail the way a backend without its own updater does.
-        needs_restart: bool,
     }
 
     impl JobSpawner for RecordingSpawner {
@@ -514,9 +492,6 @@ mod tests {
         ) -> anyhow::Result<()> {
             *self.spawned.lock().expect("lock") += 1;
             self.jobs.lock().expect("lock").push(job);
-            if self.needs_restart {
-                return Err(job::NeedsRestart.into());
-            }
             if self.fail {
                 anyhow::bail!("exec failed");
             }
@@ -1016,32 +991,6 @@ mod tests {
         assert!(
             routes.start().await.is_ok(),
             "a failed start does not block the next"
-        );
-
-        // A download a backend cannot run says what to do about it.
-        let home = tempfile::tempdir().expect("home");
-        let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
-            home.path(),
-            Some(SourceUpdateSettings {
-                repo: home.path().to_path_buf(),
-                branch: None,
-            }),
-            build(Some("a".repeat(40))),
-            Arc::new(RecordingSpawner {
-                needs_restart: true,
-                ..Default::default()
-            }),
-        )));
-        let status = routes.download().await.expect("answered");
-        assert_eq!(status.last_run.state, UpdateRunState::Failed);
-        assert!(
-            status
-                .last_run
-                .message
-                .as_deref()
-                .is_some_and(|m| m.contains("Restart ZLO")),
-            "{:?}",
-            status.last_run.message
         );
     }
 }

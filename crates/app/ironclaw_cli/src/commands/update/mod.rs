@@ -307,34 +307,21 @@ impl UpdateCommand {
                 return Ok(());
             };
             let job = self.job.map_or(UpdateJob::Update, UpdateJob::from);
-            // A job started without an id (by hand) is nobody's
-            // reservation: it never runs over a fresh one.
-            let claim = match &self.run_id {
-                Some(id) => records::Claim::Reserved(id.clone()),
-                None => records::Claim::Unreserved,
-            };
-            // Not this job's reservation (any more): touch nothing.
-            let reserved = match records::claim(&paths, job, &claim)? {
-                records::Claimed::Refused => {
-                    eprintln!("zlo update: another update took over; this one did not run");
-                    return Ok(());
-                }
-                records::Claimed::Run(id) => id,
-            };
             let config_file = RebornConfigFile::load(&config_path)
                 .with_context(|| format!("read {}", config_path.display()))?;
             let Some(settings) = source_settings(config_file.as_ref()) else {
-                if let Some(id) = &reserved {
-                    records::reservation_failed_locked(&lock, &paths, id, ENABLE_HINT)?;
+                drop(lock);
+                if let Some(id) = &self.run_id {
+                    records::reservation_failed(&paths, id, ENABLE_HINT)?;
                 }
                 anyhow::bail!("{ENABLE_HINT}");
             };
             let install = job::InstallKind::detect(&install_path);
-            let outcome = job::run_locked(
+            job::run_locked(
                 &lock,
                 job::JobInput {
                     job,
-                    claim,
+                    run_id: self.run_id.clone(),
                     expect: self.expect.clone(),
                     paths: &paths,
                     settings: &settings,
@@ -344,11 +331,6 @@ impl UpdateCommand {
                 &job::SystemUpdateHost,
                 &mut |_| {},
             )?;
-            if outcome.is_err() {
-                // Not this job's reservation any more: another start
-                // owns run.json now.
-                eprintln!("zlo update: another update took over; this one did not run");
-            }
             return Ok(());
         }
 
@@ -420,8 +402,7 @@ impl UpdateCommand {
         let outcome = job::run_job(
             job::JobInput {
                 job: UpdateJob::Update,
-                // Never over a start's fresh reservation.
-                claim: records::Claim::Unreserved,
+                run_id: None,
                 expect: self.expect.clone(),
                 paths: &paths,
                 settings: &settings,
@@ -476,9 +457,6 @@ impl UpdateCommand {
             }
             records::Reservation::Reserved(id) => id,
         };
-        // This binary is the one running: keep it so the job is surely as
-        // new as this command (and knows `--run-id`).
-        let kept = job::keep_updater(paths, exe).ok();
         if let Err(error) = job::spawn_detached(
             job::JobOrder {
                 run_id: Some(&run_id),
@@ -486,7 +464,6 @@ impl UpdateCommand {
             },
             paths,
             exe,
-            kept.as_deref(),
             home,
         ) {
             records::reservation_failed(

@@ -187,7 +187,7 @@ fn a_job_fast_forwards_builds_and_records_success() {
     let record = run_job(
         JobInput {
             job: UpdateJob::Update,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths: &paths,
             settings: &settings,
@@ -244,7 +244,7 @@ fn a_download_builds_without_installing_and_install_swaps_it_in() {
         run_job(
             JobInput {
                 job,
-                claim: records::Claim::Unreserved,
+                run_id: None,
                 expect: None,
                 paths: &paths,
                 settings: &settings,
@@ -297,7 +297,7 @@ fn a_download_builds_without_installing_and_install_swaps_it_in() {
     let refused = run_job(
         JobInput {
             job: UpdateJob::Install,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: Some(other),
             paths: &paths,
             settings: &settings,
@@ -349,7 +349,7 @@ fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
     ) -> JobInput<'a> {
         JobInput {
             job: UpdateJob::Download,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths,
             settings,
@@ -423,7 +423,7 @@ fn a_download_over_another_build_is_never_installed() {
     let refused = run_job(
         JobInput {
             job: UpdateJob::Install,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths: &paths,
             settings: &settings,
@@ -461,11 +461,11 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
     else {
         panic!("reserved");
     };
-    let run = |claim: records::Claim| {
+    let run = |run_id: Option<String>| {
         run_job(
             JobInput {
                 job: UpdateJob::Download,
-                claim,
+                run_id,
                 expect: None,
                 paths: &paths,
                 settings: &settings,
@@ -477,17 +477,7 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
         )
         .expect("runs")
     };
-    // While the reservation stands, only its own job runs: not the CLI's
-    // own run, not a job told another id.
-    assert_eq!(
-        run(records::Claim::Unreserved),
-        Err(JobRefused::AlreadyRunning)
-    );
-    assert_eq!(
-        run(records::Claim::Reserved("someone-else".into())),
-        Err(JobRefused::AlreadyRunning)
-    );
-    let done = run(records::Claim::Reserved(reserved.clone())).expect("its own");
+    let done = run(Some(reserved.clone())).expect("its own");
     assert_eq!(done.id.as_deref(), Some(reserved.as_str()));
     assert_eq!(
         records::last_run(&paths, false, chrono::Utc::now())
@@ -497,26 +487,10 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
         Some(reserved.as_str()),
         "the wire names it"
     );
-    // Its reservation spent, a late copy of it does not run again.
-    assert_eq!(
-        run(records::Claim::Reserved(reserved.clone())),
-        Err(JobRefused::AlreadyRunning)
-    );
     // A job nobody reserved gets one of its own.
-    let unreserved = run(records::Claim::Unreserved).expect("free now");
+    let unreserved = run(None).expect("free now");
     assert!(unreserved.id.is_some());
     assert_ne!(unreserved.id.as_deref(), Some(reserved.as_str()));
-    // The kind must match too: a reserved id of another kind is refused.
-    let records::Reservation::Reserved(other) =
-        records::reserve(&paths, UpdateJob::Update).expect("reserve")
-    else {
-        panic!("reserved");
-    };
-    assert_eq!(
-        run(records::Claim::Reserved(other)),
-        Err(JobRefused::AlreadyRunning),
-        "a download never runs on a whole update's reservation"
-    );
 }
 
 #[test]
@@ -534,7 +508,7 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
         run_job(
             JobInput {
                 job: UpdateJob::Download,
-                claim: records::Claim::Unreserved,
+                run_id: None,
                 expect: None,
                 paths: &paths,
                 settings: &settings,
@@ -607,7 +581,7 @@ fn an_up_to_date_build_is_not_rebuilt() {
     let record = run_job(
         JobInput {
             job: UpdateJob::Update,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths: &paths,
             settings: &settings,
@@ -651,7 +625,7 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
         run_job(
             JobInput {
                 job: UpdateJob::Update,
-                claim: records::Claim::Unreserved,
+                run_id: None,
                 expect: None,
                 paths: &paths,
                 settings: &settings,
@@ -726,7 +700,7 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
     let host = RecordingHost::default();
     let input = || JobInput {
         job: UpdateJob::Update,
-        claim: records::Claim::Unreserved,
+        run_id: None,
         expect: None,
         paths: &paths,
         settings: &settings,
@@ -779,7 +753,7 @@ fn a_status_probe_holding_the_lock_does_not_refuse_a_starting_job() {
     let record = run_job(
         JobInput {
             job: UpdateJob::Update,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths: &paths,
             settings: &settings,
@@ -809,7 +783,7 @@ fn one_job_at_a_time() {
     let refused = run_job(
         JobInput {
             job: UpdateJob::Update,
-            claim: records::Claim::Unreserved,
+            run_id: None,
             expect: None,
             paths: &paths,
             settings: &settings,
@@ -950,66 +924,6 @@ fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
         .split_whitespace()
         .count();
     assert!(pids > 2, "without it the walk climbs on: {climbed}");
-}
-
-#[test]
-fn the_kept_updater_stays_the_running_build_after_an_install() {
-    let home = tempfile::tempdir().expect("home");
-    let paths = UpdatePaths::new(home.path());
-    let bin = home.path().join("bin");
-    std::fs::create_dir_all(&bin).expect("bin");
-    let installed = bin.join("zlo");
-    std::fs::write(&installed, b"running build").expect("installed");
-    std::fs::create_dir_all(paths.dir()).expect("dir");
-    // A backend long gone (no such pid), and one still running (this test's
-    // parent, alive for as long as the test runs).
-    let gone = paths.dir().join(format!("zlo-updater-{}", u32::MAX - 1));
-    std::fs::write(&gone, b"an earlier backend's").expect("old");
-    let live = paths.dir().join(format!(
-        "zlo-updater-{}",
-        std::os::unix::process::parent_id()
-    ));
-    std::fs::write(&live, b"a running backend's").expect("live");
-    let kept = keep_updater(&paths, &installed).expect("kept");
-    assert!(!gone.exists(), "a gone backend's goes");
-    assert!(live.exists(), "a running backend's stays");
-    // An install (or a rollback) swaps another file in.
-    let next = bin.join("zlo.next");
-    std::fs::write(&next, b"another build").expect("next");
-    std::fs::rename(&next, &installed).expect("swap");
-    assert_eq!(std::fs::read(&kept).expect("kept"), b"running build");
-}
-
-#[test]
-fn a_download_or_install_never_runs_on_an_updater_that_may_be_older() {
-    let home = tempfile::tempdir().expect("home");
-    let paths = UpdatePaths::new(home.path());
-    let installed = home.path().join("zlo");
-    std::fs::write(&installed, b"whatever is installed").expect("installed");
-    let commit = UpdateCommit::new("b".repeat(40)).expect("commit");
-    for job in [UpdateJob::Download, UpdateJob::Install] {
-        let refused = spawn_detached(
-            JobOrder {
-                job,
-                expect: Some(&commit),
-                run_id: Some("run-1"),
-            },
-            &paths,
-            &installed,
-            None,
-            home.path(),
-        )
-        .expect_err("no kept updater");
-        assert!(
-            refused.downcast_ref::<NeedsRestart>().is_some(),
-            "{refused}"
-        );
-        assert!(refused.to_string().contains("Restart ZLO"), "{refused}");
-        assert!(
-            !paths.dir().join("zlo-updater").exists(),
-            "nothing was copied"
-        );
-    }
 }
 
 #[test]

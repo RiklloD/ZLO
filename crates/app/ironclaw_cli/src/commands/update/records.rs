@@ -365,57 +365,6 @@ pub(crate) fn reserve(paths: &UpdatePaths, job: UpdateJob) -> anyhow::Result<Res
 /// The message of a reserved, not yet started job.
 pub(crate) const STARTING: &str = "Starting the update";
 
-/// Who a starting job is.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Claim {
-    /// The detached job a start reserved, by the id it was answered with.
-    Reserved(String),
-    /// A job nobody reserved (the CLI's own run).
-    Unreserved,
-}
-
-/// What a starting job may do, decided under the lock.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Claimed {
-    /// Run, under this id (`None`: a new one).
-    Run(Option<String>),
-    /// Not this job's turn: another start holds the reservation (or took
-    /// over from this one). Nothing is written.
-    Refused,
-}
-
-/// Decide, holding the lock, whether a starting job is the one `run.json`
-/// was reserved for: a reserved job only by its own id, never a newer
-/// reservation's; an unreserved one never over a fresh reservation.
-pub(crate) fn claim(paths: &UpdatePaths, job: UpdateJob, who: &Claim) -> anyhow::Result<Claimed> {
-    let reservation = read_run(paths)?.filter(|run| {
-        run.state == UpdateRunState::Running && run.message.as_deref() == Some(STARTING)
-    });
-    let fresh = reservation
-        .as_ref()
-        .is_some_and(|run| run.just_started(Utc::now()));
-    Ok(match who {
-        // Its own reservation: the id and the kind both.
-        Claim::Reserved(id) => match reservation {
-            Some(run) if run.id.as_deref() == Some(id.as_str()) && run.job == job => {
-                Claimed::Run(Some(id.clone()))
-            }
-            _ => Claimed::Refused,
-        },
-        Claim::Unreserved if fresh => Claimed::Refused,
-        Claim::Unreserved => Claimed::Run(None),
-    })
-}
-
-/// The reservation `id`, if `run.json` still holds it (still starting).
-fn still_reserved(paths: &UpdatePaths, id: &str) -> anyhow::Result<Option<RunRecord>> {
-    Ok(read_run(paths)?.filter(|run| {
-        run.state == UpdateRunState::Running
-            && run.message.as_deref() == Some(STARTING)
-            && run.id.as_deref() == Some(id)
-    }))
-}
-
 /// Mark reservation `id`, whose job could not be started, as failed. Only
 /// that reservation: a newer one, or a job already holding the lock, is
 /// left alone.
@@ -424,23 +373,16 @@ pub(crate) fn reservation_failed(
     id: &str,
     message: &str,
 ) -> anyhow::Result<()> {
-    let Some(lock) = lock_for_job(paths)? else {
+    let Some(_lock) = lock_for_job(paths)? else {
         return Ok(());
     };
-    reservation_failed_locked(&lock, paths, id, message)
-}
-
-/// [`reservation_failed`] for a caller holding the lock.
-pub(crate) fn reservation_failed_locked(
-    _lock: &UpdateLock,
-    paths: &UpdatePaths,
-    id: &str,
-    message: &str,
-) -> anyhow::Result<()> {
-    let Some(reserved) = still_reserved(paths, id)? else {
+    let Some(reserved) = read_run(paths)?.filter(|run| {
+        run.state == UpdateRunState::Running
+            && run.message.as_deref() == Some(STARTING)
+            && run.id.as_deref() == Some(id)
+    }) else {
         return Ok(());
     };
-    // The reservation's job and id carry on: a client follows that id.
     let mut failed = RunRecord::running(STARTING)
         .for_job(reserved.job)
         .finish(UpdateRunState::Failed, message.to_string());
