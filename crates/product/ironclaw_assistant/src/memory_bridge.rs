@@ -21,8 +21,8 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ironclaw_cli_providers::bridge::CliBridge;
-use ironclaw_cli_providers::bridge_tools::BridgeToolProvider;
+use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
+use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
 use ironclaw_host_api::ids::ActivityId;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_product_contracts::memory_page::*;
@@ -361,6 +361,14 @@ impl BridgeToolProvider for MemoryBridgeTools {
                     name,
                     SUPERMEMORY_SEARCH_TOOL_NAME | SUPERMEMORY_WRITE_TOOL_NAME
                 ))
+    }
+
+    async fn call_approval(&self, _grant: &SessionGrant, name: &str) -> BridgeCallApproval {
+        if matches!(name, TREE | READ | SEARCH | SUPERMEMORY_SEARCH_TOOL_NAME) {
+            BridgeCallApproval::Allow
+        } else {
+            BridgeCallApproval::Ask
+        }
     }
 
     async fn call(&self, thread: &ThreadRecord, name: &str, arguments: &Value) -> Value {

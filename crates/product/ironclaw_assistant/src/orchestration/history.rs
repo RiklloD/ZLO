@@ -458,9 +458,9 @@ impl ProductSurface for HistorySearchSurface {
 /// `history_search` for CLI runs (Claude, Codex) on the loopback MCP route,
 /// beside the orchestrator tools. Same pure-read answer as the model tool,
 /// as the session thread's owner; never indexes.
-struct HistoryBridgeTool {
-    engine: std::sync::Weak<Engine>,
-    threads: Arc<dyn SessionThreadService>,
+pub(super) struct HistoryBridgeTool {
+    pub(super) engine: std::sync::Weak<Engine>,
+    pub(super) threads: Arc<dyn SessionThreadService>,
 }
 
 fn bridge_result(text: String, is_error: bool) -> serde_json::Value {
@@ -479,6 +479,18 @@ impl ironclaw_cli_providers::bridge_tools::BridgeToolProvider for HistoryBridgeT
 
     fn handles(&self, name: &str) -> bool {
         name == HISTORY_SEARCH_TOOL_NAME
+    }
+
+    async fn call_approval(
+        &self,
+        _grant: &ironclaw_cli_providers::bridge::SessionGrant,
+        name: &str,
+    ) -> ironclaw_cli_providers::bridge_tools::BridgeCallApproval {
+        if name == HISTORY_SEARCH_TOOL_NAME {
+            ironclaw_cli_providers::bridge_tools::BridgeCallApproval::Allow
+        } else {
+            ironclaw_cli_providers::bridge_tools::BridgeCallApproval::Ask
+        }
     }
 
     async fn call(

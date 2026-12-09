@@ -25,6 +25,7 @@ pub mod interaction;
 mod journal;
 pub mod muse;
 mod open_code;
+pub mod outside_agent;
 pub mod permissions;
 mod rpc;
 pub mod session_import;

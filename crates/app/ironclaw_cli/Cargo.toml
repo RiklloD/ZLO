@@ -89,6 +89,10 @@ tempfile = { workspace = true }
 # `zlo doctor --bundle`: reads only `id`/`version` from on-disk extension
 # manifests. Already a dev-dependency here and in the lockfile.
 toml = { workspace = true }
+# `zlo mcp install` edits `~/.codex/config.toml` in place, keeping the user's
+# comments, order and other tables. Same version ironclaw_config uses; no new
+# crate enters Cargo.lock.
+toml_edit = "0.25"
 thiserror = { workspace = true }
 # `process` + `fs`: `zlo triage`'s background source fetch (`src/triage/source.rs`).
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal", "io-util", "io-std", "sync", "time", "process", "fs"] }
@@ -111,6 +115,8 @@ zip = { workspace = true, features = ["deflate"] }
 libc = { workspace = true }
 
 [dev-dependencies]
+# In-process mock of `POST /api/mcp` for the `zlo mcp` stdio bridge tests.
+axum = { workspace = true }
 # Binds the process-global Trace Commons base to a temp dir in tests
 # (`location::bind_isolated_base_dir_for_tests`) so they never read or write
 # the developer's real `~/.ironclaw/trace_contributions`.

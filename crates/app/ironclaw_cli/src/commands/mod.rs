@@ -9,6 +9,7 @@ pub(crate) mod export;
 pub(crate) mod extension;
 pub(crate) mod import;
 pub(crate) mod ironhub;
+pub(crate) mod mcp;
 pub(crate) mod memory;
 pub(crate) mod models;
 pub(crate) mod onboard;
@@ -52,6 +53,9 @@ pub(crate) enum Command {
     /// Search and install signed registry packages from IronHub.
     #[command(name = "ironhub", visible_alias = "iron-hub", visible_alias = "hub")]
     IronHub(ironhub::IronHubCommand),
+    /// Connect Claude Code, Codex or any stdio MCP client to the running
+    /// backend (`zlo mcp`), and register it with `zlo mcp install`.
+    Mcp(mcp::McpCommand),
     /// Maintain native memory (re-embed chunks for the configured embedding model).
     Memory(memory::MemoryCommand),
     /// Inspect Reborn model slots and route status.
@@ -126,6 +130,9 @@ impl Command {
             Self::IronHub(command) => {
                 command.execute(crate::context::RebornCliContext::resolve_from_env()?)
             }
+            // Resolves the home lazily: `install`/`uninstall` and a remote
+            // `--url --token` bridge need no ZLO home.
+            Self::Mcp(command) => command.execute(),
             Self::Memory(command) => {
                 command.execute(crate::context::RebornCliContext::resolve_from_env()?)
             }
