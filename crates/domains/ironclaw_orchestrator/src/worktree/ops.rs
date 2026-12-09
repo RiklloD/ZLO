@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use super::git::Git;
 use super::hooks::read_hooks;
 use super::{
-    CommitId, WorktreeBinding, WorktreeBranch, WorktreeHost, WorktreeState, repo_hash, slug, tail,
+    CommitId, WorktreeBinding, WorktreeBranch, WorktreeHost, WorktreeState, is_placeholder_branch,
+    repo_hash, slug, tail,
 };
 use crate::engine::{Engine, Result};
 use crate::error::OrchestratorError;
@@ -372,11 +373,78 @@ impl Engine {
         if let Some((_, commit)) = git.default_branch(&plan.repo_root).await? {
             plan.base = commit;
         }
-        let label = thread.title.as_deref().unwrap_or("thread");
+        let label = thread.title.as_deref().unwrap_or(super::PLACEHOLDER_LABEL);
         let binding = self
             .create_worktree(&thread.thread_id, &plan, label, None, None)
             .await?;
         self.worktree_view(&binding).await
+    }
+}
+
+/// Suffixes tried after a taken branch name (`-2` … `-50`).
+const BRANCH_NAME_TRIES: u32 = 50;
+
+impl Engine {
+    /// Give `thread`'s placeholder worktree branch (`zlo/thread-<hex>`, made
+    /// before its first message) a real name, `zlo/<slug of name>`; a taken
+    /// name gets `-2`, `-3`, …. t3code names its temporary worktree branches
+    /// the same way, in the background, from the first message. The folder
+    /// keeps its name: an agent may already be working in it. Answers the
+    /// new branch, or `None` when there is no active worktree, its branch
+    /// already has a real name, or `name` has nothing to name it by.
+    pub async fn name_worktree_branch(
+        &self,
+        thread: &ThreadId,
+        name: &str,
+    ) -> Result<Option<WorktreeBranch>> {
+        let host = self.worktree_host()?;
+        if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
+            return Ok(None);
+        }
+        // Merge, settle, clean and remove read the branch under this lock.
+        // Not `reserve_worktree`: the thread's first turn is running.
+        let _dispatch = self.dispatch.lock().await;
+        let Some(binding) = self.store.worktree(thread).await? else {
+            return Ok(None);
+        };
+        if binding.state != WorktreeState::Active || !is_placeholder_branch(binding.branch.as_str())
+        {
+            return Ok(None);
+        }
+        let git = Git::new(host.runner.as_ref());
+        let base = slug(name);
+        let mut free = None;
+        for n in 1..=BRANCH_NAME_TRIES {
+            let candidate = if n == 1 {
+                WorktreeBranch::new(format!("zlo/{base}"))?
+            } else {
+                WorktreeBranch::new(format!("zlo/{base}-{n}"))?
+            };
+            if !git.branch_exists(&binding.repo_root, &candidate).await? {
+                free = Some(candidate);
+                break;
+            }
+        }
+        let Some(next) = free else {
+            return Ok(None);
+        };
+        git.branch_rename(&binding.repo_root, &binding.branch, &next)
+            .await?;
+        let recorded = self
+            .store
+            .set_worktree_branch(thread, &binding.branch, &next, now_ms())
+            .await;
+        if !matches!(recorded, Ok(true)) {
+            // Keep git and the record in step: the old name goes back.
+            if let Err(error) = git
+                .branch_rename(&binding.repo_root, &next, &binding.branch)
+                .await
+            {
+                tracing::debug!(%error, %thread, "worktree branch rename not undone");
+            }
+            return recorded.map(|_| None);
+        }
+        Ok(Some(next))
     }
 }
 

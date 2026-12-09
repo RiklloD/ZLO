@@ -426,6 +426,24 @@ pub struct WorktreeBinding {
 }
 
 /// A folder- and branch-safe slug: lowercase ASCII words joined by `-`.
+/// The label a user thread's worktree is made under while the thread has
+/// no title: its branch `zlo/thread-<8 hex>` is a placeholder that
+/// [`crate::engine::Engine::name_worktree_branch`] renames from the first
+/// message (t3code's temporary `t3/<hex>` branches).
+pub(crate) const PLACEHOLDER_LABEL: &str = "thread";
+
+/// `branch` is a placeholder name ([`PLACEHOLDER_LABEL`]) still waiting to
+/// be named.
+pub fn is_placeholder_branch(branch: &str) -> bool {
+    branch
+        .strip_prefix("zlo/")
+        .and_then(|rest| rest.strip_prefix(PLACEHOLDER_LABEL))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|hex| {
+            hex.len() == 8 && hex.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+        })
+}
+
 pub(crate) fn slug(raw: &str) -> String {
     let mut out = String::new();
     for c in raw.chars() {

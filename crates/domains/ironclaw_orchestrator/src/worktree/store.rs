@@ -165,6 +165,31 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// Record a renamed branch on the thread's current worktree, only while
+    /// it still has `from` (a guard against a concurrent change).
+    pub(crate) async fn set_worktree_branch(
+        &self,
+        thread: &ThreadId,
+        from: &WorktreeBranch,
+        to: &WorktreeBranch,
+        now: Millis,
+    ) -> Result<bool> {
+        let changed = self
+            .exec(
+                "UPDATE orch_worktrees SET branch = ?3, updated_at = ?4 \
+                 WHERE id = (SELECT MAX(id) FROM orch_worktrees WHERE thread_id = ?1) \
+                 AND branch = ?2",
+                vec![
+                    s(thread.as_str()),
+                    s(from.as_str()),
+                    s(to.as_str()),
+                    Value::Integer(now),
+                ],
+            )
+            .await?;
+        Ok(changed > 0)
+    }
+
     /// Append setup output to the thread's current worktree (bounded tail).
     pub(crate) async fn append_worktree_log(
         &self,

@@ -483,6 +483,18 @@ impl<'a> Git<'a> {
             .map(drop)
     }
 
+    /// Rename a branch; a worktree that has it checked out follows.
+    pub(crate) async fn branch_rename(
+        &self,
+        repo: &Path,
+        from: &WorktreeBranch,
+        to: &WorktreeBranch,
+    ) -> Result<()> {
+        self.run(repo, &["branch", "-m", from.as_str(), to.as_str()])
+            .await
+            .map(drop)
+    }
+
     pub(crate) async fn branch_exists(&self, repo: &Path, branch: &WorktreeBranch) -> Result<bool> {
         let name = format!("refs/heads/{branch}");
         Ok(self

@@ -1039,6 +1039,19 @@ impl ProductSurface for OrchestratedProductSurface {
                         profiles::bind_default_route(&self.engine, &id).await,
                     );
                     soft("user prompt", self.engine.on_user_prompt(&id).await);
+                    // A worktree made before this first message waits on a
+                    // placeholder branch; it is named from the message
+                    // while the turn runs.
+                    if let Some(text) = body.content.as_deref() {
+                        super::branch_names::name_soon(
+                            &self.engine,
+                            &self.inner,
+                            &self.inbox_hints,
+                            &caller,
+                            &id,
+                            text,
+                        );
+                    }
                     let mut changed = false;
                     let roots = std::mem::take(&mut body.mention_roots);
                     changed |= !roots.is_empty();

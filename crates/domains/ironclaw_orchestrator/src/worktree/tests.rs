@@ -1013,6 +1013,39 @@ async fn a_user_thread_can_start_in_a_new_worktree() {
         dir.as_deref().map(|d| d.to_string_lossy().into_owned()),
         view["path"].as_str().map(str::to_string)
     );
+
+    // An untitled thread's branch is a placeholder, named from its first
+    // message while the turn runs; a taken name gets a suffix.
+    let path = PathBuf::from(view["path"].as_str().unwrap());
+    let placeholder = view["branch"].as_str().unwrap().to_string();
+    assert!(super::is_placeholder_branch(&placeholder), "{placeholder}");
+    sh(&r.repo, "git branch zlo/fix-login-redirect");
+    let named = r
+        .engine
+        .name_worktree_branch(&parent, "Fix login redirect!")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(named.as_str(), "zlo/fix-login-redirect-2");
+    assert_eq!(
+        sh(&path, "git branch --show-current"),
+        "zlo/fix-login-redirect-2"
+    );
+    let stored = r.engine.store().worktree(&parent).await.unwrap().unwrap();
+    assert_eq!(stored.branch, named);
+    assert_eq!(stored.path, path, "the folder keeps its name");
+    assert_eq!(
+        r.engine.worktree_status(&thread).await.unwrap()["branch"],
+        "zlo/fix-login-redirect-2"
+    );
+    // Named once: a later message leaves it.
+    assert!(
+        r.engine
+            .name_worktree_branch(&parent, "Something else")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// A user thread's new worktree starts from the repository's default

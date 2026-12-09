@@ -15,10 +15,14 @@ use ironclaw_orchestrator::worktree::{
     HookApproval, HookApprover, HookDecision, HostCommand, HostCommandEvent, HostCommandOutput,
     HostCommandProcess, HostCommandRunner, WorktreeHost,
 };
+use ironclaw_product_contracts::orchestration::ORCHESTRATOR_WORKTREE_COMMAND_ID;
 use ironclaw_product_contracts::surface::{
     ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
     ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
     ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
+};
+use ironclaw_product_contracts::task_models::{
+    BackgroundTask, TASK_COMPLETE_COMMAND, TaskCompletionRequest,
 };
 use ironclaw_product_contracts::thread_repo::*;
 use serde_json::{Value, json};
@@ -32,9 +36,22 @@ impl ProductSurface for Inner {
     async fn invoke(
         &self,
         _: ProductSurfaceCaller,
-        _: ProductSurfaceInvokeRequest,
+        request: ProductSurfaceInvokeRequest,
     ) -> Result<ProductSurfaceInvokeResponse, ProductSurfaceError> {
-        Err(ProductSurfaceError::not_found())
+        if request.operation_id.as_str() != TASK_COMPLETE_COMMAND.id {
+            return Err(ProductSurfaceError::not_found());
+        }
+        // The worktree branch namer, the one task model call here.
+        let asked: TaskCompletionRequest = serde_json::from_value(request.input).unwrap();
+        assert_eq!(asked.task, BackgroundTask::ThreadTitles);
+        assert!(
+            asked.prompt.contains("the login page loops"),
+            "{}",
+            asked.prompt
+        );
+        Ok(ProductSurfaceInvokeResponse {
+            output: json!({"text": "`fix/login-redirect-loop`"}),
+        })
     }
     async fn query(
         &self,
@@ -121,6 +138,9 @@ impl TurnRuntime for HomeRuntime {
     fn default_work_dir(&self) -> Option<PathBuf> {
         Some(self.0.clone())
     }
+    fn supports_work_dir(&self) -> bool {
+        true
+    }
     async fn create_thread(&self, _: CreateThread) -> Result<CreatedThread, RuntimeError> {
         Err(RuntimeError::Unsupported("create"))
     }
@@ -174,6 +194,7 @@ fn sh(dir: &Path, line: &str) {
 struct Fixture {
     _dir: tempfile::TempDir,
     repo: PathBuf,
+    engine: Arc<Engine>,
     surface: OrchestratedProductSurface,
 }
 
@@ -220,6 +241,7 @@ async fn fixture(console: bool) -> Fixture {
     Fixture {
         _dir: dir,
         repo,
+        engine: Arc::clone(&engine),
         surface: OrchestratedProductSurface::new(Arc::new(Inner), engine, None),
     }
 }
@@ -405,4 +427,51 @@ async fn the_console_runs_a_command_in_the_thread_folder() {
     assert!(view.lines.iter().any(|l| l.text == "made"), "{view:?}");
     assert_eq!(view.exit_code, Some(0));
     assert!(f.repo.join("ran").exists());
+}
+
+/// A thread started in its own worktree waits on a placeholder branch; its
+/// first message names it on the task model while the turn goes on, like
+/// t3code's temporary worktree branches.
+#[tokio::test]
+async fn a_new_worktree_branch_is_named_from_the_first_message() {
+    let f = fixture(false).await;
+    let created = f
+        .invoke(
+            caller("owner", true),
+            ORCHESTRATOR_WORKTREE_COMMAND_ID,
+            json!({"thread_id": "mine", "action": "create"}),
+        )
+        .await
+        .unwrap();
+    let placeholder = created["branch"].as_str().unwrap().to_string();
+    assert!(placeholder.starts_with("zlo/thread-"), "{created}");
+    let path = PathBuf::from(created["path"].as_str().unwrap());
+
+    // The turn itself fails on this runtime; the naming does not wait on it.
+    let submitted = f
+        .invoke(
+            caller("owner", true),
+            crate::reborn_services::SUBMIT_TURN_COMMAND_ID,
+            json!({"thread_id": "mine", "content": "the login page loops back to itself"}),
+        )
+        .await;
+    drop(submitted);
+
+    let thread = ThreadId::new("mine").unwrap();
+    let mut branch = placeholder.clone();
+    for _ in 0..100 {
+        let binding = f.engine.store().worktree(&thread).await.unwrap();
+        branch = binding.unwrap().branch.as_str().to_string();
+        if branch != placeholder {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(branch, "zlo/login-redirect-loop");
+    let head = std::process::Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&path)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), branch);
 }

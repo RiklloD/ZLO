@@ -454,7 +454,7 @@ struct TitleTimeline {
     next_cursor: Option<String>,
 }
 
-fn clip_chars(text: &str, max: usize) -> &str {
+pub(super) fn clip_chars(text: &str, max: usize) -> &str {
     text.char_indices()
         .nth(max)
         .map_or(text, |(at, _)| &text[..at])
