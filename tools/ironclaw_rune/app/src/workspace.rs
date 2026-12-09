@@ -12,7 +12,7 @@
 //! Files: `shell.rs` draws the window, `keys.rs` holds shortcuts and the
 //! native menu, `status.rs` the bottom bar, `inbox*` the sidebar list,
 //! `command.rs` ⌘K, `context.rs` the context meter, `draft.rs` the
-//! new-thread screen, `message_search.rs` past-chat search and `quick.rs`
+//! new-thread screen, `rooms.rs` the rooms (draft tabs and the Main Bot), `message_search.rs` past-chat search and `quick.rs`
 //! the ⇧⌘Space composer.
 
 use std::time::{Duration, Instant};
@@ -37,6 +37,7 @@ mod message_search;
 mod motion_tests;
 pub mod profile_icons;
 pub mod quick;
+pub(crate) mod rooms;
 pub mod settings_nav;
 mod shell;
 mod sidebar_pane;
@@ -143,6 +144,8 @@ pub struct WorkspaceState {
     /// Message-text search shared by ⌘K and the inbox field.
     pub message_search: message_search::MessageSearch,
     pub quick: quick::Quick,
+    /// Rooms: the list, the open room and its Main Bot chat (`rooms`).
+    pub rooms: rooms::RoomsState,
     /// The open thread's telemetry for the status bar (`None` until known,
     /// or when the gateway lacks the route).
     pub telemetry: Option<ThreadTelemetry>,
@@ -206,6 +209,7 @@ impl Default for WorkspaceState {
             started: None,
             message_search: Default::default(),
             quick: Default::default(),
+            rooms: Default::default(),
             telemetry: None,
             context: Default::default(),
             sidebar: rune_kit::shell::PaneState::new(crate::design::SIDEBAR_WIDTH),
@@ -337,6 +341,10 @@ pub fn open_thread(s: &mut State, thread_id: String) {
     // A newer navigation: a thread click still waiting on a switch no
     // longer decides what opens when that switch lands.
     s.remote.pending_thread = None;
+    // A room's Main Bot opens its room; a draft brings its room along.
+    if rooms::thread_opening(s, &thread_id) {
+        return;
+    }
     // A docked composer is in the tree (shown, or kept under a settings page).
     let docked = s.chat.is_some() && s.page != Page::Draft;
     s.page = Page::Chat;
@@ -417,6 +425,8 @@ pub fn show(s: &mut State, page: Page) {
 pub fn back_to_threads(s: &mut State) {
     match active_id(s).map(str::to_string) {
         Some(id) => open_thread(s, id),
+        // A room with no drafts is still the place to come back to.
+        None if s.workspace.rooms.open.is_some() => s.page = Page::Chat,
         None => draft::open(s),
     }
 }

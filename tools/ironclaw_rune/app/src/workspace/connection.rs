@@ -29,6 +29,7 @@ pub(crate) fn connected(
     }
     s.session = Some(session);
     inbox::apply(s, list);
+    super::rooms::connected(s);
     s.conn = Conn::Ready;
     // First-run setup decides before the launch import.
     crate::onboarding::decide(s);

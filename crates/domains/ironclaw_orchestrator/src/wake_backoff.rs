@@ -34,6 +34,7 @@ pub(crate) enum WakePath {
     DeferredSteers,
     GoalCheck,
     ChildSettle,
+    RoomReplies,
 }
 
 impl WakePath {
@@ -49,6 +50,7 @@ impl WakePath {
             Self::DeferredSteers => "deferred steers",
             Self::GoalCheck => "goal checks",
             Self::ChildSettle => "child settles",
+            Self::RoomReplies => "room replies",
         }
     }
 }

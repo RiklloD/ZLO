@@ -190,6 +190,10 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    // In a room ⌘1..⌘9 pick a draft tab and ⌘0 the Main Bot pane.
+    if super::rooms::on_key(s, ev, tx) {
+        return true;
+    }
     // ⌘1..⌘9 open the Nth sidebar thread.
     if let Key::Command(c) = &ev.key
         && !ev.mods.shift

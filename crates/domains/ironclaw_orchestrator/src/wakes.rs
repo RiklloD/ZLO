@@ -39,6 +39,8 @@ pub(crate) enum Ack {
         claim: String,
         settle: Settle,
     },
+    /// Delivered room draft replies.
+    RoomDispatches(Vec<i64>),
 }
 
 #[derive(Default)]
@@ -130,6 +132,10 @@ impl AckLedger {
     pub(crate) fn holds_transfer(&self, id: &TransferId) -> bool {
         self.any(|a| matches!(a, Ack::Transfer(t) if t == id))
     }
+
+    pub(crate) fn holds_room_dispatch(&self, id: i64) -> bool {
+        self.any(|a| matches!(a, Ack::RoomDispatches(ids) if ids.contains(&id)))
+    }
 }
 
 impl Engine {
@@ -182,6 +188,9 @@ impl Engine {
                 settle,
             } => {
                 self.store.queue_settle(item, claim, settle).await?;
+            }
+            Ack::RoomDispatches(ids) => {
+                self.store.mark_room_dispatches_delivered(ids).await?;
             }
         }
         Ok(())

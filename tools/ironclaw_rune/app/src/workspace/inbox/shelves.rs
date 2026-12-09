@@ -81,6 +81,9 @@ struct Inputs {
     imported_only: bool,
     show_working: bool,
     side_chats: HashMap<String, Vec<String>>,
+    /// The rooms' revision (`rooms::RoomsState::rev`): their threads stay
+    /// out of the list.
+    rooms_rev: u64,
     /// Sends the backend has not listed yet: whether each still claims its
     /// card (it expires on its own) and the status it went out with.
     sent: Vec<(String, bool, Option<InboxStatus>)>,
@@ -110,6 +113,7 @@ impl Inputs {
             imported_only: inbox.imported_only,
             show_working: inbox.show_working,
             side_chats: s.prefs.side_chats.clone(),
+            rooms_rev: s.workspace.rooms.rev,
             sent: sent_of(&inbox.sent),
         }
     }
@@ -127,6 +131,7 @@ impl Inputs {
             && self.imported_only == inbox.imported_only
             && self.show_working == inbox.show_working
             && self.side_chats == s.prefs.side_chats
+            && self.rooms_rev == s.workspace.rooms.rev
             && self.focused.0 == computer.key()
             && self.focused.1 == computer.label()
             && self.peers.len() == peers.len()
@@ -225,6 +230,11 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
         .filter(|e| {
             !query.is_empty()
                 || !side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str()))
+        })
+        // A room's drafts and its Main Bot are grouped in their room (the
+        // focused computer's rooms); a search still finds them.
+        .filter(|e| {
+            !query.is_empty() || !e.focused || !crate::workspace::rooms::holds(s, &e.row.thread_id)
         })
         .collect();
     // Subagents fold under their parent on the same computer; the rest of the

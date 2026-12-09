@@ -19,6 +19,9 @@ mod orchestrator;
 mod usage;
 pub use orchestrator::{
     orchestrator_providers, orchestrator_providers_rescan, orchestrator_queue_mutate,
+    orchestrator_room_create, orchestrator_room_detail, orchestrator_room_draft_add,
+    orchestrator_room_draft_update, orchestrator_room_lead_start, orchestrator_room_update,
+    orchestrator_rooms_list,
     orchestrator_task, orchestrator_task_cancel, orchestrator_thread_action,
     orchestrator_thread_context, orchestrator_thread_fork, orchestrator_thread_lineage,
     orchestrator_thread_merge_back, orchestrator_thread_queue, orchestrator_thread_route,

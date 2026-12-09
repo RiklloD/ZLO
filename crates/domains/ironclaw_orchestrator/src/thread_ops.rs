@@ -373,12 +373,16 @@ impl Engine {
             ));
         }
         let record = self.owned_thread(thread, &ctx.scope).await?;
+        self.ensure_not_excluded_from_lead(&ctx.thread_id, thread)
+            .await?;
         // From a run nobody started by hand, the turn this starts (now or
         // from the queue) runs unattended too.
         let unattended = self.caller_unattended(ctx);
         let intent = match mode {
             SendMode::Queue => {
                 let mut view = self.queue_add_from_agent(thread, &text, unattended).await?;
+                self.record_room_dispatch_if_lead(&ctx.thread_id, thread)
+                    .await?;
                 view["delivery"] = json!("queued");
                 return Ok(view);
             }
@@ -398,8 +402,13 @@ impl Engine {
             }
         };
         let auto = intent == SendIntent::Auto;
+        let admitted = self.agent_send(thread, &text, intent, unattended).await?;
+        if !matches!(admitted, Admitted::Refused) {
+            self.record_room_dispatch_if_lead(&ctx.thread_id, thread)
+                .await?;
+        }
         Ok(
-            match self.agent_send(thread, &text, intent, unattended).await? {
+            match admitted {
                 Admitted::Refused => json!({"ok": false, "status": "rejected"}),
                 Admitted::Turn(UserTurn::Started { .. }) => {
                     json!({"ok": true, "status": "started", "delivery": "started"})

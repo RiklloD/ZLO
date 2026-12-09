@@ -445,6 +445,7 @@ impl Engine {
         failed |= !log_step("child settles", self.pay_owed_child_settles().await);
         failed |= !log_step("lost child settles", self.sweep_lost_child_settles().await);
         failed |= !log_step("results", self.deliver_results().await);
+        failed |= !log_step("room replies", self.deliver_room_replies().await);
         failed |= !log_step("transfers", self.deliver_transfers_now().await);
         failed |= !log_step("usage limits", self.fire_usage_limits().await);
         failed |= !log_step("goal checks", self.run_goal_checks().await);
@@ -735,6 +736,24 @@ impl Engine {
             }
         };
         let effort = self.store.thread_effort(thread_id).await?;
+        let profile = match self.store.room_by_lead_thread(thread_id).await? {
+            Some(room) => {
+                let lead_note = format!(
+                    "{}\n\nActive Room: \"{}\" ({})",
+                    crate::rooms::ROOM_LEAD_PROMPT.trim(),
+                    room.title,
+                    room.room_id
+                );
+                let mut p = profile.unwrap_or_default();
+                if p.soul.trim().is_empty() {
+                    p.soul = lead_note;
+                } else {
+                    p.soul = format!("{}\n\n{lead_note}", p.soul.trim());
+                }
+                Some(p)
+            }
+            None => profile,
+        };
         // Marked before the runtime starts it: its first tool call can never
         // come before the mark.
         let starting =
@@ -1367,6 +1386,10 @@ impl TurnEventSink for Engine {
             log_step(
                 "child settle",
                 self.settle_child_task_in_turn_event(child).await,
+            );
+            log_step(
+                "room dispatches",
+                self.settle_room_dispatches(&thread, &outcome, at).await,
             );
             if completed {
                 // A verified goal checks itself once the turn is done.
