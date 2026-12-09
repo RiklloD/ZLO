@@ -190,7 +190,12 @@ fn describe(update: &Value) -> (String, Option<String>) {
             .iter()
             .find_map(|k| s(input, k))
             .map(str::to_string);
-        return ("subagent".into(), subject);
+        let label = if super::image_gen::is_image_generator_input(input) {
+            super::image_gen::IMAGE_GEN_TOOL
+        } else {
+            "subagent"
+        };
+        return (label.into(), subject);
     }
     let tool = s(update, "name")
         .or_else(|| s(update, "kind"))

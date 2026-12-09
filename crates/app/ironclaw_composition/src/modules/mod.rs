@@ -25,6 +25,7 @@ mod context;
 mod extensions_ui;
 mod history_and_plugins;
 mod hooks;
+mod image_gen;
 mod memory;
 mod skills;
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
         Box::new(history_and_plugins::HistoryAndPluginsModule),
         Box::new(config_sync::ConfigSyncModule),
         Box::new(computer_use::ComputerUseModule),
+        Box::new(image_gen::ImageGenModule),
         Box::new(usage::UsageModule),
         Box::new(extensions_ui::ExtensionsUiModule),
         Box::new(hooks::HooksModule),

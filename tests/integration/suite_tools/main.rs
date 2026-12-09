@@ -25,6 +25,8 @@ mod extension_visibility;
 mod external_tool_gate_denied_resume;
 #[path = "../hosted_mcp_registration.rs"]
 mod hosted_mcp_registration;
+#[path = "../image_gen_bridge.rs"]
+mod image_gen_bridge;
 #[path = "../http_matcher.rs"]
 mod http_matcher;
 #[path = "../lease_wedge.rs"]

@@ -43,6 +43,7 @@
 
 mod context;
 mod fold;
+pub mod image_gen;
 pub mod launch;
 mod live;
 mod locked;
@@ -1829,6 +1830,15 @@ async fn permission_answer(
         // ACP tool calls carry no justification; the bridge falls back to
         // what the model said before the call.
         reason: None,
+    };
+    // agy's image generator is the one built-in subagent asked about.
+    let request = match image_gen::gate_subject(call) {
+        Some(subject) => PermissionRequest {
+            tool: image_gen::IMAGE_GEN_TOOL.to_string(),
+            subject,
+            ..request
+        },
+        None => request,
     };
     // No exemption for ZLO's self-gated `plugin_call` here: ACP names the
     // MCP server only in display metadata, which a third-party server's call
