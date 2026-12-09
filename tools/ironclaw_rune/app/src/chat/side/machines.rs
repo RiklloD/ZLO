@@ -177,7 +177,8 @@ impl<'a> Machine<'a> {
     pub fn pulse(&self, now: i64) -> [usize; DAY_HOURS] {
         let mut out = [0; DAY_HOURS];
         for (r, _) in self.all() {
-            let ago = now - r.last_activity_at;
+            // A peer's clock may run a little ahead of this one.
+            let ago = (now - r.last_activity_at).max(0);
             if (0..DAY_HOURS as i64 * HOUR_MS).contains(&ago) {
                 out[DAY_HOURS - 1 - (ago / HOUR_MS) as usize] += 1;
             }
@@ -209,11 +210,12 @@ impl<'a> Machine<'a> {
 pub(super) fn fleet(s: &State) -> Vec<Machine<'_>> {
     let mut out = Vec::new();
     if !s.remote.app_only {
-        let shared = s
-            .remote
-            .descriptor
-            .as_ref()
-            .filter(|_| s.onboarding.computer.key() == THIS_MAC)
+        let own = if s.onboarding.computer.key() == THIS_MAC {
+            s.remote.descriptor.as_ref()
+        } else {
+            peers::get(s, THIS_MAC).and_then(|peer| peer.descriptor())
+        };
+        let shared = own
             .and_then(|d| d.tailnet_url.as_deref())
             .map(|url| zlo_client::environments::host_of(url).to_string());
         out.push(Machine::new(s, THIS_MAC, "This Mac".into(), shared));
