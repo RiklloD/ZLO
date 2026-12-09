@@ -418,6 +418,14 @@ pub(super) fn apply(s: &mut State, list: InboxListResponse) {
     // subagent of it) works, even when its own stream went quiet.
     if let Some(open) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
         crate::chat::orchestration::ensure_poll(s, &open);
+        let branch = s
+            .workspace
+            .inbox
+            .row(&open)
+            .and_then(|r| r.worktree_branch.clone());
+        if let Some(branch) = branch {
+            crate::chat::side::follow_worktree_branch(s, &open, &branch);
+        }
     }
     schedule_wake(s);
     ensure_tick(s);

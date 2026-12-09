@@ -1020,6 +1020,16 @@ async fn a_user_thread_can_start_in_a_new_worktree() {
     let placeholder = view["branch"].as_str().unwrap().to_string();
     assert!(super::is_placeholder_branch(&placeholder), "{placeholder}");
     sh(&r.repo, "git branch zlo/fix-login-redirect");
+    // Another step holding the worktree (a merge, a clean) keeps it.
+    let held = r.engine.hold_worktree_for_rename(&parent).unwrap().unwrap();
+    assert!(
+        r.engine
+            .name_worktree_branch(&parent, "Fix login redirect")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    drop(held);
     let named = r
         .engine
         .name_worktree_branch(&parent, "Fix login redirect!")

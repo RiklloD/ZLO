@@ -234,6 +234,23 @@ impl Engine {
         })
     }
 
+    /// Hold `owner`'s worktree for a branch rename while its turn runs: no
+    /// running check, so `None` only when another step holds it. Lifecycle
+    /// steps then answer busy, and a new turn waits until the guard drops.
+    pub(crate) fn hold_worktree_for_rename(
+        &self,
+        owner: &ThreadId,
+    ) -> Result<Option<WorktreeOp<'_>>> {
+        let mut set = self
+            .worktree_ops
+            .lock()
+            .map_err(|e| OrchestratorError::Store(format!("worktree reservations: {e}")))?;
+        Ok(set.insert(owner.clone()).then(|| WorktreeOp {
+            reserved: &self.worktree_ops,
+            owner: owner.clone(),
+        }))
+    }
+
     /// Hold the checkout at `target` (a merge into it): no turn starts in a
     /// folder inside it until the guard drops, and the threads known to
     /// work there — the worktree's owner and its sharers when `target` is a

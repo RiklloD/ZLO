@@ -666,6 +666,23 @@ fn worktree_load(s: &mut State) {
     );
 }
 
+/// The open chat's worktree branch was renamed (a new thread's placeholder
+/// branch is named from its first message): its title and place bar follow
+/// the inbox's `branch` instead of the name read when the chat opened.
+pub(crate) fn follow_worktree_branch(s: &mut State, thread: &str, branch: &str) {
+    let Some(x) = side_of(s, thread) else { return };
+    let Some(wt) = x.worktree.as_mut().filter(|w| w.bound()) else {
+        return;
+    };
+    if branch.is_empty() || wt.branch == branch {
+        return;
+    }
+    if x.head.as_deref() == Some(wt.branch.as_str()) {
+        x.head = Some(branch.to_string());
+    }
+    wt.branch = branch.to_string();
+}
+
 /// Point the coding tabs at `folder`. `remember` saves it for this thread.
 pub(crate) fn set_folder(s: &mut State, folder: PathBuf, remember: bool) {
     // A folder on this Mac means nothing to a backend on another computer
@@ -1242,6 +1259,34 @@ mod tests {
         }
         super::adopt_profile_folder(&mut s, "t1");
         assert_eq!(super::folder(&s), Some(own), "the thread's own folder wins");
+    }
+
+    /// A new thread's placeholder branch is renamed during its first turn:
+    /// the open chat's title and place bar follow the new name.
+    #[test]
+    fn the_open_chat_follows_a_renamed_worktree_branch() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.chat = Some(crate::chat::ChatState::new("t1".into()));
+        let c = s.chat.as_mut().expect("chat");
+        c.side.worktree = Some(
+            serde_json::from_value(serde_json::json!({
+                "path": "/tmp/wt/thread-02738641",
+                "branch": "zlo/thread-02738641",
+                "state": "active",
+                "exists": true,
+            }))
+            .expect("view"),
+        );
+        c.side.head = Some("zlo/thread-02738641".into());
+
+        super::follow_worktree_branch(&mut s, "t2", "zlo/other");
+        super::follow_worktree_branch(&mut s, "t1", "zlo/fix-login-redirect");
+        let c = s.chat.as_ref().expect("chat");
+        let wt = c.side.worktree.as_ref().expect("worktree");
+        assert_eq!(wt.branch, "zlo/fix-login-redirect");
+        assert_eq!(c.side.head.as_deref(), Some("zlo/fix-login-redirect"));
+        let place = super::place(&s).expect("place");
+        assert_eq!(place.branch.as_deref(), Some("zlo/fix-login-redirect"));
     }
 
     #[test]

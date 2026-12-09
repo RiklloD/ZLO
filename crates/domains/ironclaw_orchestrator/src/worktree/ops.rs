@@ -401,9 +401,11 @@ impl Engine {
         if !name.chars().any(|c| c.is_ascii_alphanumeric()) {
             return Ok(None);
         }
-        // Merge, settle, clean and remove read the branch under this lock.
-        // Not `reserve_worktree`: the thread's first turn is running.
-        let _dispatch = self.dispatch.lock().await;
+        // Merge, settle, clean and remove hold the same slot. Not
+        // `reserve_worktree`: the thread's first turn is running.
+        let Some(_op) = self.hold_worktree_for_rename(thread)? else {
+            return Ok(None);
+        };
         let Some(binding) = self.store.worktree(thread).await? else {
             return Ok(None);
         };
