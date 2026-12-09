@@ -447,6 +447,11 @@ impl Engine {
         let _ = self.peer_links.set(links);
     }
 
+    /// The host's peer links, when they are wired.
+    pub fn peer_links(&self) -> Option<Arc<dyn PeerLinkService>> {
+        self.peer_links.get().cloned()
+    }
+
     pub(crate) fn peers(&self) -> Result<&Arc<dyn PeerLinkService>> {
         self.peer_links.get().ok_or_else(|| {
             OrchestratorError::request(
@@ -462,7 +467,7 @@ impl Engine {
     }
 
     /// The link `raw` names: an id, or a label (ignoring case).
-    async fn resolve_link(&self, raw: &str) -> Result<PeerLinkSummary> {
+    pub async fn resolve_link(&self, raw: &str) -> Result<PeerLinkSummary> {
         let links = self.peers()?.links().await.map_err(peer_error)?;
         let lower = raw.to_ascii_lowercase();
         links
