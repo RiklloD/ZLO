@@ -230,8 +230,6 @@ pub struct Engine {
     pub(crate) session_env: SessionEnvNames,
     /// The plugin generation folder it was installed as, if it was.
     pub(crate) generation: Option<String>,
-    /// Held while the engine is in use, so no sweep deletes its folder.
-    pub(crate) lease: Option<crate::plugin::EngineLease>,
 }
 
 impl Engine {
@@ -347,7 +345,6 @@ impl Engine {
             dialect: manifest.result_dialect,
             session_env: manifest.session_env,
             generation: None,
-            lease: None,
         })
     }
 

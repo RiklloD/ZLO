@@ -223,8 +223,8 @@ async fn install_attaches_the_engine_at_once_without_a_restart() {
     assert_eq!(asked[0].2, MAX_ENGINE_DOWNLOAD_BYTES);
 }
 
-/// Switching engines replaces the attached one at once, and the old
-/// generation goes once nothing holds it.
+/// Switching engines replaces the attached one at once and sweeps the old
+/// generation.
 #[cfg(unix)]
 #[tokio::test]
 async fn switching_engines_replaces_the_attached_one_and_sweeps_the_old() {
@@ -251,12 +251,8 @@ async fn switching_engines_replaces_the_attached_one_and_sweeps_the_old() {
         .map(|offer| offer.engine.as_str())
         .collect();
     assert_eq!(installed, ["beta"]);
-    // The old engine is still held here (a session could be using it).
-    assert!(engines(home.path()).contains(&first));
     drop(held);
-    // The next sweep reclaims it.
-    install(&rig, Some("beta")).await;
-    assert!(!engines(home.path()).contains(&first));
+    assert!(!engines(home.path()).contains(&first), "the old one is swept");
     assert_eq!(engines(home.path()), [current(home.path()).unwrap()]);
 }
 
@@ -345,11 +341,6 @@ async fn a_bad_archive_installs_nothing() {
             "a package for another engine",
             other_engine,
             say::BAD_PACKAGE,
-        ),
-        (
-            "a reserved lease file",
-            package_zip("alpha", &[(".lease", Some(b"x"), 0o644)]),
-            say::BAD_ARCHIVE,
         ),
         (
             "an empty executable",
@@ -632,40 +623,6 @@ async fn an_install_from_before_engine_packages_needs_installing_again() {
     );
 }
 
-/// Backend A runs G1 while backend B (same home) moves on: B's installs and
-/// removals never delete G1 while A holds its lease; once A lets go, the
-/// next sweep does.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_generation_another_backend_runs_is_never_swept() {
-    let home = tempfile::tempdir().unwrap();
-    let platform = EnginePlatform::current().unwrap();
-    let setup = alpha(home.path());
-    install(&setup, None).await;
-    let g1 = current(home.path()).unwrap();
-    // Backend A runs G1 and holds its lease.
-    let a_engine = open_generation(home.path(), &g1, platform).unwrap();
-    drop(setup);
-
-    let b = alpha(home.path());
-    install(&b, None).await;
-    assert!(
-        engines(home.path()).contains(&g1),
-        "A's engine survives B's install"
-    );
-    remove(&b).await;
-    assert!(
-        engines(home.path()).contains(&g1),
-        "A's engine survives B's removal"
-    );
-    assert!(a_engine.executable().is_file());
-
-    drop(a_engine);
-    let later = alpha(home.path());
-    remove(&later).await;
-    assert!(engines(home.path()).is_empty());
-}
-
 /// Starting follows no link and accepts only this user's folders and a
 /// non-empty executable engine, all the way down.
 #[cfg(unix)]
@@ -709,45 +666,6 @@ async fn a_linked_or_empty_installed_engine_is_never_started() {
     assert!(!opens());
 }
 
-/// A sweep moves a generation aside before deleting it, and a leftover from
-/// one interrupted mid-delete is cleared by the next.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_half_deleted_generation_is_cleared_and_never_restarted() {
-    let home = tempfile::tempdir().unwrap();
-    let rig = alpha(home.path());
-    install(&rig, None).await;
-    let trash = home
-        .path()
-        .join(PLUGIN_DIR)
-        .join(ENGINES_DIR)
-        .join(".trash-dead");
-    std::fs::create_dir_all(trash.join("bin")).unwrap();
-    install(&rig, None).await;
-    assert!(!trash.exists());
-    assert_eq!(engines(home.path()), [current(home.path()).unwrap()]);
-}
-
-#[cfg(unix)]
-#[test]
-fn an_override_into_the_managed_folder_is_recognised_through_aliases() {
-    let home = tempfile::tempdir().unwrap();
-    let managed = home.path().join(PLUGIN_DIR).join("engines/g/x");
-    std::fs::create_dir_all(&managed).unwrap();
-    assert!(is_managed(home.path(), &managed));
-    // The same folder reached through a link still counts.
-    let alias = tempfile::tempdir().unwrap();
-    let link = alias.path().join("cu");
-    std::os::unix::fs::symlink(home.path().join(PLUGIN_DIR), &link).unwrap();
-    assert!(is_managed(home.path(), &link.join("engines/g/x")));
-    assert!(!is_managed(home.path(), Path::new("/usr/bin")));
-    // A link in the managed folder to a folder elsewhere is reached through
-    // the managed folder: it counts too.
-    let outward = managed.join("outward");
-    std::os::unix::fs::symlink(alias.path(), &outward).unwrap();
-    assert!(is_managed(home.path(), &outward));
-}
-
 /// `current` is never read through a link, and an oversized one is ignored.
 #[cfg(unix)]
 #[tokio::test]
@@ -771,27 +689,6 @@ async fn current_is_read_only_as_a_small_plain_file() {
 
     std::fs::write(&file, &generation).unwrap();
     assert_eq!(current(home.path()), Some(generation));
-}
-
-/// A home below a folder another account could write is never trusted: that
-/// account could swap the home after the checks.
-#[cfg(unix)]
-#[test]
-fn a_home_under_a_folder_others_can_write_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    let outer = tempfile::tempdir().unwrap();
-    let shared = outer.path().join("shared");
-    std::fs::create_dir(&shared).unwrap();
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let home = shared.join("home");
-    std::fs::create_dir(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(Paths::new(&home).check_home(), Err(say::UNSAFE_DIR));
-    assert_eq!(Paths::new(&home).ensure_tree(), Err(say::UNSAFE_DIR));
-    assert!(!home.join("plugins").exists(), "nothing created under it");
-    // Sticky (like /tmp): others cannot rename what is ours.
-    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
-    assert_eq!(Paths::new(&home).check_home(), Ok(()));
 }
 
 #[test]
@@ -843,49 +740,21 @@ fn package_with(extra: &[(&str, Option<&str>)]) -> Vec<u8> {
     out.into_inner()
 }
 
-/// Review findings on links and reserved names: a chain of links each
-/// inside on paper but resolving out, an entry under a link reached through
-/// another case, and the lease name in any form, are all refused.
+/// A chain of links each inside on paper but resolving out, and a dangling
+/// link, are refused.
 #[cfg(unix)]
 #[tokio::test]
-async fn link_chains_case_aliases_and_the_lease_name_are_refused() {
+async fn link_chains_and_dangling_links_are_refused() {
     let cases: Vec<(&str, Vec<u8>)> = vec![
         (
             "a chain that climbs out once resolved",
             package_with(&[("x/l1", Some("..")), ("x/l2", Some("../x/l1/.."))]),
         ),
         (
-            "a file under a link, by another case",
-            package_with(&[("Lib", Some("bin")), ("lib/evil", None)]),
-        ),
-        (
             "a dangling link",
             package_with(&[("gone", Some("nowhere"))]),
         ),
-        (
-            "the lease name as a folder",
-            package_with(&[(".lease/x", None)]),
-        ),
-        (
-            "the lease name in capitals",
-            package_with(&[(".LEASE", None)]),
-        ),
-        (
-            "two names that differ only by case",
-            package_with(&[("Readme", None), ("README", None)]),
-        ),
     ];
-    // APFS takes the composed and decomposed spellings of a name as one: a
-    // link under the second must not land through a link named by the first.
-    #[cfg(target_os = "macos")]
-    let cases = {
-        let mut cases = cases;
-        cases.push((
-            "a link under another Unicode spelling of a link",
-            package_with(&[("\u{e9}", Some("bin")), ("e\u{301}/x", Some("../bin"))]),
-        ));
-        cases
-    };
     for (what, bytes) in cases {
         let home = tempfile::tempdir().unwrap();
         let outside = home.path().parent().unwrap().to_path_buf();

@@ -5,7 +5,7 @@
 //! Use plugin installed in the ZLO data folder. `COMPUTER_USE_ENABLED=false`
 //! turns computer use off. Nothing about the engine comes from a tool call.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::engine::{Engine, EnginePlatform};
@@ -144,12 +144,11 @@ pub(crate) enum EngineSource {
     Plugin,
 }
 
-/// Decide [`EngineSource`] from `lookup` (the environment), the bundled
-/// package folder if there is one, and the ZLO home.
+/// Decide [`EngineSource`] from `lookup` (the environment) and the bundled
+/// package folder if there is one.
 pub(crate) fn engine_source(
     lookup: impl Fn(&str) -> Option<String>,
     bundled: Option<PathBuf>,
-    zlo_home: Option<&Path>,
     platform: Option<EnginePlatform>,
 ) -> Result<EngineSource, ComputerUseError> {
     let invalid = |reason: String| ComputerUseError::InvalidConfig { reason };
@@ -175,16 +174,6 @@ pub(crate) fn engine_source(
         if !dir.is_absolute() || !dir.is_dir() {
             return Err(invalid(
                 "COMPUTER_USE_ENGINE_DIR must be an absolute path to an engine package folder"
-                    .to_string(),
-            ));
-        }
-        // An override never points into the plugin's managed engines: those
-        // are leased and swept by generation, which an override bypasses.
-        if let Some(home) = zlo_home
-            && crate::plugin::is_managed(home, &dir)
-        {
-            return Err(invalid(
-                "COMPUTER_USE_ENGINE_DIR must not point into the Computer Use plugin's folder; install or switch engines from Settings → Plugins instead"
                     .to_string(),
             ));
         }

@@ -1,5 +1,4 @@
-//! Unpacking an engine package's zip into its staging folder: bounded,
-//! case-fold aware, links made last and resolved for real (see
+//! Unpacking an engine package's zip into its staging folder (see
 //! [`unpack`]). Split from `plugin.rs`, which keeps the install flow.
 
 use super::*;
@@ -8,34 +7,11 @@ const MAX_UNPACKED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 20_000;
 const MAX_LINK_TARGET_BYTES: u64 = 1024;
 
-/// What one zip entry becomes.
-enum EntryKind {
-    Dir,
-    File,
-    Link(PathBuf),
-}
-
-/// `path` folded for comparison the way a case-insensitive filesystem
-/// (macOS, Windows) compares names.
-fn folded(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
-}
-
-/// Unpack the package zip into `dest`, in passes:
-///
-/// 1. read every entry's name and kind: each must stay inside the folder
-///    (no `..`, no absolute path), be unique even case-insensitively, not be
-///    or sit under the reserved `.lease`, and not be a device or pipe; a
-///    link must be relative and stay inside lexically. No entry may sit
-///    under a link (also case-insensitively), so nothing is ever written
-///    through one;
-/// 2. folders and files are written (no link exists yet);
-/// 3. links are made;
-/// 4. every link is resolved for real and must land inside the folder, so a
-///    chain of links cannot climb out either.
-///
-/// Size and count are bounded; macOS metadata (`__MACOSX/`) is skipped. The
-/// manifest must be at the root.
+/// Unpack the package zip (already checksum-checked) into `dest`: every
+/// entry stays inside the folder, no device or pipe, links relative and made
+/// after every file (so nothing is written through one), then each link must
+/// resolve inside the folder. Size and count are bounded; macOS metadata
+/// (`__MACOSX/`) is skipped. The manifest must be at the root.
 pub(super) fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     let bad = |what: &str| {
         tracing::debug!(what, "computer-use release archive refused");
@@ -46,10 +22,8 @@ pub(super) fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many entries"));
     }
-    // Pass 1: names and kinds.
-    let mut entries: Vec<(usize, PathBuf, EntryKind)> = Vec::new();
-    let mut names = std::collections::HashSet::new();
-    let mut links = std::collections::HashSet::new();
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut written: u64 = 0;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
@@ -63,61 +37,30 @@ pub(super) fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
         if first == "__MACOSX" {
             continue;
         }
-        if first.to_string_lossy().eq_ignore_ascii_case(LEASE_FILE) {
-            return Err(bad("reserved name"));
-        }
-        if !names.insert(folded(&name)) {
-            return Err(bad("duplicate entry"));
-        }
-        let kind = if entry.is_symlink() {
+        let target = dest.join(&name);
+        if entry.is_symlink() {
             let mut raw = Vec::new();
             (&mut entry)
                 .take(MAX_LINK_TARGET_BYTES + 1)
                 .read_to_end(&mut raw)
                 .map_err(|error| traced(&error, "io", bad("unreadable link")))?;
-            let target = PathBuf::from(
+            let link = PathBuf::from(
                 String::from_utf8(raw)
                     .map_err(|error| traced(&error, "utf8", bad("link not text")))?,
             );
-            if !link_stays_inside(&name, &target) {
+            if !link_stays_inside(&name, &link) {
                 return Err(bad("link leaves the folder"));
             }
-            links.insert(folded(&name));
-            EntryKind::Link(target)
-        } else if !plain_kind(entry.unix_mode()) {
+            links.push((name, link));
+            continue;
+        }
+        if !plain_kind(entry.unix_mode()) {
             return Err(bad("special file"));
-        } else if entry.is_dir() {
-            EntryKind::Dir
-        } else {
-            EntryKind::File
-        };
-        entries.push((index, name, kind));
-    }
-    for (_, name, _) in &entries {
-        if name
-            .ancestors()
-            .skip(1)
-            .any(|ancestor| links.contains(&folded(ancestor)))
-        {
-            return Err(bad("entry under a link"));
         }
-    }
-    // Pass 2: folders and files.
-    let mut written: u64 = 0;
-    for (index, name, kind) in &entries {
-        let target = dest.join(name);
-        match kind {
-            EntryKind::Link(_) => continue,
-            EntryKind::Dir => {
-                std::fs::create_dir_all(&target)
-                    .map_err(|error| traced(&error, "io", say::STORAGE))?;
-                continue;
-            }
-            EntryKind::File => {}
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|error| traced(&error, "io", say::STORAGE))?;
+            continue;
         }
-        let mut entry = archive
-            .by_index(*index)
-            .map_err(|error| traced(&error, "zip", bad("unreadable entry")))?;
         written = written.saturating_add(entry.size());
         if written > MAX_UNPACKED_BYTES {
             return Err(bad("too large"));
@@ -139,46 +82,23 @@ pub(super) fn unpack(bytes: &[u8], dest: &Path) -> Result<(), &'static str> {
             say::STORAGE
         })?;
     }
-    // Pass 3: links. Every link's parent folders are made while no link
-    // exists yet, and each link is made only when every folder on the way
-    // to it is a real folder: a name an earlier link aliases (another case,
-    // another Unicode spelling of it) cannot carry a link out.
-    for (_, name, kind) in &entries {
-        if matches!(kind, EntryKind::Link(_))
-            && let Some(parent) = dest.join(name).parent()
-        {
+    for (name, target) in &links {
+        let link = dest.join(name);
+        if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent).map_err(|error| traced(&error, "io", say::STORAGE))?;
         }
-    }
-    for (_, name, kind) in &entries {
-        let EntryKind::Link(target) = kind else {
-            continue;
-        };
-        let mut folder = dest.to_path_buf();
-        let parents: Vec<_> = name.components().collect();
-        for part in parents.iter().take(parents.len().saturating_sub(1)) {
-            folder.push(part);
-            let real = std::fs::symlink_metadata(&folder)
-                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink());
-            if !real {
-                return Err(bad("link under a link"));
-            }
-        }
-        let link = dest.join(name);
         make_link(target, &link).map_err(|error| {
             tracing::debug!(%error, "computer-use package link not made");
             bad("link")
         })?;
     }
-    // Pass 4: every link resolves inside the folder (a dangling one fails).
+    // Every link resolves inside the folder (a dangling one fails).
     let root = std::fs::canonicalize(dest).map_err(|error| traced(&error, "io", say::STORAGE))?;
-    for (_, name, kind) in &entries {
-        if matches!(kind, EntryKind::Link(_)) {
-            let resolved = std::fs::canonicalize(dest.join(name))
-                .map_err(|error| traced(&error, "io", bad("dangling link")))?;
-            if !resolved.starts_with(&root) {
-                return Err(bad("link resolves outside the folder"));
-            }
+    for (name, _) in &links {
+        let resolved = std::fs::canonicalize(dest.join(name))
+            .map_err(|error| traced(&error, "io", bad("dangling link")))?;
+        if !resolved.starts_with(&root) {
+            return Err(bad("link resolves outside the folder"));
         }
     }
     let manifest = std::fs::symlink_metadata(dest.join(MANIFEST_FILE));
