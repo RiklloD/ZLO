@@ -1,6 +1,4 @@
-//! A wake the runtime accepted is delivered: a store write that fails
-//! afterwards is retried, never a reason to send the wake again, and never
-//! leaves a queue row stuck in `sending`.
+//! Per-item wake isolation, continuations, steer refusal, and boot recovery.
 
 use serde_json::json;
 
@@ -34,64 +32,6 @@ async fn heal(h: &crate::tests::Harness) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_delivered_result_whose_ack_fails_is_acknowledged_later_never_resent() {
-    let h = harness().await;
-    let (id, child) = delegate_from(&h, "p", "work").await;
-    finish(
-        &h.engine,
-        &child,
-        TurnOutcome::completed(Some("done".into())),
-    )
-    .await;
-    break_writes(&h, "orch_tasks", "NEW.delivery = 'delivered'").await;
-    h.engine.tick().await;
-    h.engine.tick().await;
-    assert_eq!(
-        h.rt.starts_on(&tid("p")).len(),
-        1,
-        "started once, not again"
-    );
-    heal(&h).await;
-    h.engine.tick().await;
-    assert_eq!(delivery_of(&h, &id).await, Delivery::Delivered);
-    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&tid("p")).len(), 1, "never resent");
-}
-
-#[tokio::test]
-async fn a_started_queue_item_whose_settle_fails_is_settled_later_never_resent() {
-    let h = harness().await;
-    let q = tid("q");
-    h.engine.ensure_thread(&q, &scope(), None).await.unwrap();
-    let item = h
-        .engine
-        .store()
-        .queue_insert(
-            &q,
-            "hello",
-            &crate::admission::Sender::of(Author::User),
-            QueueKind::Message,
-            None,
-            None,
-        )
-        .await
-        .unwrap();
-    break_writes(&h, "orch_queue", "NEW.status = 'sent'").await;
-    h.engine.tick().await;
-    finish(&h.engine, &q, TurnOutcome::completed(None)).await;
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&q), vec!["hello".to_string()]);
-    heal(&h).await;
-    h.engine.tick().await;
-    let row = h.engine.store().queue(&q, true).await.unwrap();
-    let row = row.iter().find(|r| r.id == item).unwrap();
-    assert_eq!(row.status, QueueStatus::Sent, "not stuck in sending");
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&q).len(), 1, "never resent");
-}
-
 async fn usage_limited(h: &crate::tests::Harness, name: &str) -> ThreadId {
     h.engine
         .store()
@@ -102,27 +42,6 @@ async fn usage_limited(h: &crate::tests::Harness, name: &str) -> ThreadId {
     h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
     assert!(h.engine.arm_usage_limit(&t, now_ms(), None).await.unwrap());
     t
-}
-
-/// A continuation is marked fired before its turn starts: one that cannot
-/// be marked never starts (so it can never start twice), and one whose
-/// turn does not start goes back to armed with its attempt returned.
-#[tokio::test]
-async fn a_continuation_is_claimed_before_it_starts_and_released_when_it_does_not() {
-    let h = harness().await;
-    let t = usage_limited(&h, "t").await;
-    break_writes(&h, "orch_recoveries", "NEW.status = 'firing'").await;
-    h.engine.tick().await;
-    assert!(h.rt.starts_on(&t).is_empty(), "never started unmarked");
-    heal(&h).await;
-
-    let u = usage_limited(&h, "u").await;
-    h.rt.unknown.lock().unwrap().push(u.clone());
-    h.engine.tick().await;
-    let rows = h.engine.store().recoveries_for(&u).await.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, RecoveryStatus::Armed, "{rows:?}");
-    assert_eq!(rows[0].attempts, 0, "{rows:?}");
 }
 
 /// One cancel that cannot be finalized never keeps the others running.
@@ -174,41 +93,7 @@ async fn running(h: &crate::tests::Harness, name: &str) -> ThreadRecord {
     h.engine.store().thread(&thread).await.unwrap().unwrap()
 }
 
-/// A steer the runtime took whose settle fails is settled later: its row
-/// never stays `sending`, so the queue behind it drains.
-#[tokio::test]
-async fn a_steer_whose_settle_fails_never_blocks_the_queue() {
-    let h = harness().await;
-    let a = running(&h, "a").await;
-    h.engine.tick().await; // boot (and its restart-only repair) is behind us
-    break_writes(&h, "orch_queue", "NEW.status = 'sent'").await;
-    h.engine.user_turn(&a, "steer it").await.unwrap();
-    assert_eq!(h.rt.steered_on(&a.thread_id), vec!["steer it".to_string()]);
-    heal(&h).await;
-    h.engine.tick().await;
-    // Settled while the turn still runs, not only once it ends.
-    let rows = h.engine.store().queue(&a.thread_id, true).await.unwrap();
-    let steer = rows.iter().find(|r| r.text == "steer it").unwrap();
-    assert_eq!(steer.status, QueueStatus::Sent, "{rows:?}");
-    finish(&h.engine, &a.thread_id, TurnOutcome::completed(None)).await;
-    h.engine
-        .queue_add(&a.thread_id, "next", Author::User)
-        .await
-        .unwrap();
-    h.engine.tick().await;
-    assert_eq!(
-        h.rt.starts_on(&a.thread_id),
-        vec!["next".to_string()],
-        "the queue drains, and the steer is never sent again"
-    );
-    let rows = h.engine.store().queue(&a.thread_id, true).await.unwrap();
-    let steer = rows.iter().find(|r| r.text == "steer it").unwrap();
-    assert_eq!(steer.status, QueueStatus::Sent, "{rows:?}");
-}
-
-/// A resumed turn that hits the usage limit again is armed and resumed
-/// again: the first resume's mark was written before it started, so it
-/// never lands on the second attempt.
+/// A resumed turn that hits the usage limit again is armed and resumed again.
 #[tokio::test]
 async fn a_continuation_cut_again_is_resumed_again() {
     let h = harness().await;
@@ -221,77 +106,6 @@ async fn a_continuation_cut_again_is_resumed_again() {
     h.engine.tick().await;
     let rows = h.engine.store().recoveries_for(&t).await.unwrap();
     assert_eq!(h.rt.starts_on(&t).len(), 2, "resumed again: {rows:?}");
-}
-
-/// A started turn whose running state cannot be saved keeps its thread
-/// busy: nothing else starts beside it.
-#[tokio::test]
-async fn a_turn_whose_running_state_is_owed_keeps_its_thread_busy() {
-    let h = harness().await;
-    let q = tid("q");
-    h.engine.ensure_thread(&q, &scope(), None).await.unwrap();
-    for text in ["one", "two"] {
-        h.engine
-            .store()
-            .queue_insert(
-                &q,
-                text,
-                &crate::admission::Sender::of(Author::User),
-                QueueKind::Message,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-    }
-    break_writes(&h, "orch_threads", "NEW.turn_state = 'running'").await;
-    h.engine.tick().await;
-    h.engine.tick().await;
-    assert_eq!(
-        h.rt.starts_on(&q),
-        vec!["one".to_string()],
-        "one turn at a time"
-    );
-    heal(&h).await;
-    // The run's end frees the thread (its id was never saved, so any run
-    // end on it counts); the next message then starts.
-    finish(&h.engine, &q, TurnOutcome::completed(None)).await;
-    h.engine.tick().await;
-    assert_eq!(
-        h.rt.starts_on(&q),
-        vec!["one".to_string(), "two".to_string()]
-    );
-}
-
-/// A child's late reply while its result's ack is owed reaches the parent
-/// alone: the result it already got is not sent again.
-#[tokio::test]
-async fn a_late_reply_during_an_owed_ack_is_delivered_alone() {
-    let h = harness().await;
-    let (_, child) = delegate_from(&h, "p", "work").await;
-    finish(
-        &h.engine,
-        &child,
-        TurnOutcome::completed(Some("first answer".into())),
-    )
-    .await;
-    break_writes(&h, "orch_tasks", "NEW.delivery = 'delivered'").await;
-    h.engine.tick().await;
-    for late in ["late answer", "later answer"] {
-        finish(&h.engine, &child, TurnOutcome::completed(Some(late.into()))).await;
-    }
-    heal(&h).await;
-    finish(&h.engine, &tid("p"), TurnOutcome::completed(None)).await;
-    h.engine.tick().await;
-    h.engine.tick().await;
-    let cards = h.rt.starts_on(&tid("p"));
-    assert_eq!(cards.len(), 2, "{cards:?}");
-    assert!(
-        cards[1].contains("late answer")
-            && cards[1].contains("later answer")
-            && !cards[1].contains("first answer"),
-        "{cards:?}"
-    );
 }
 
 /// An explicit steer refused during a compaction leaves no delivery row
@@ -339,53 +153,6 @@ async fn boot_counts_a_claim_with_a_taken_steer_as_sent() {
     assert_eq!(rows[0].status, QueueStatus::Sent, "{rows:?}");
 }
 
-#[test]
-fn a_busy_reservation_is_released_only_by_its_own_run() {
-    let ledger = crate::wakes::AckLedger::default();
-    let t = tid("t");
-    ledger.reserve_running(&t, Some("r2".into()));
-    ledger.release_running(&t, Some("r1"));
-    assert!(ledger.holds_running(&t), "an older run's end keeps it");
-    ledger.release_running(&t, Some("r2"));
-    assert!(!ledger.holds_running(&t));
-}
-
-/// Boot settles a continuation left `firing`: fired when its thread
-/// recorded a turn start after the claim, armed again (attempt returned)
-/// when the process ended before the turn started.
-#[tokio::test]
-async fn boot_settles_firing_continuations_by_whether_a_turn_started() {
-    let h = harness().await;
-    let started = usage_limited(&h, "started").await;
-    break_writes(&h, "orch_recoveries", "NEW.status = 'fired'").await;
-    h.engine.tick().await;
-    assert_eq!(h.rt.starts_on(&started).len(), 1);
-    heal(&h).await;
-    let never = usage_limited(&h, "never").await;
-    h.db.connect()
-        .unwrap()
-        .execute(
-            "UPDATE orch_recoveries SET status = 'firing', attempts = 1, fired_at = 1 \
-             WHERE thread_id = 'never'", // safety: one test-only statement
-            (),
-        )
-        .await
-        .unwrap();
-    let reborn = crate::tests::open_engine(&h.db).await;
-    reborn.register_runtime(h.rt.clone());
-    reborn.tick().await;
-    let row = |t: ThreadId| {
-        let engine = reborn.clone();
-        async move { engine.store().recoveries_for(&t).await.unwrap().remove(0) }
-    };
-    assert_eq!(row(started).await.status, RecoveryStatus::Fired);
-    // Armed again at boot, so the same tick resumed it: one attempt.
-    let never_row = row(never.clone()).await;
-    assert_eq!(h.rt.starts_on(&never).len(), 1, "{never_row:?}");
-    assert_eq!(never_row.status, RecoveryStatus::Fired);
-    assert_eq!(never_row.attempts, 1, "{never_row:?}");
-}
-
 /// A steer requeued because its run never read it keeps its queue row: a
 /// later claim of that row is not "taken" by the old steer at boot.
 #[tokio::test]
@@ -420,27 +187,6 @@ async fn boot_never_counts_an_old_requeued_steer_as_this_claims() {
             .any(|t| t.contains("steer it")),
         "run, not dropped: {:?}",
         h.rt.starts_on(&a.thread_id)
-    );
-}
-
-/// Cancelling a child whose running state could not be saved stops its
-/// run instead of finalizing it as idle.
-#[tokio::test]
-async fn cancelling_a_child_with_a_reserved_run_stops_it() {
-    let h = harness().await;
-    break_writes(&h, "orch_threads", "NEW.turn_state = 'running'").await;
-    let (id, child) = delegate_from(&h, "p", "work").await;
-    heal(&h).await;
-    h.engine
-        .cancel_task(&crate::tests::ctx("p"), &id, "stop")
-        .await
-        .unwrap();
-    assert!(h.rt.cancelled.lock().unwrap().contains(&child));
-    let task = h.engine.store().task(&id).await.unwrap().unwrap();
-    assert_ne!(
-        task.status,
-        TaskStatus::Cancelled,
-        "waits for the run's end"
     );
 }
 

@@ -300,10 +300,7 @@ impl Engine {
 
     /// Idle, unheld, and not already checking.
     async fn goal_check_may_start(&self, thread: &ThreadId) -> Result<bool> {
-        if self.goal_check_running(thread)
-            || self.acks.holds_running(thread)
-            || self.store.hold(thread).await?.is_some()
-        {
+        if self.goal_check_running(thread) || self.store.hold(thread).await?.is_some() {
             return Ok(false);
         }
         Ok(self

@@ -1168,8 +1168,7 @@ impl Engine {
             None => None,
         };
         match child {
-            // A reserved run (its running state unsaved) is running too.
-            Some(child) if child.is_running() || self.acks.holds_running(&child.thread_id) => {
+            Some(child) if child.is_running() => {
                 let reason = task.error.clone().unwrap_or_else(|| "cancelled".into());
                 if let Err(error) = self
                     .runtime(&child.runtime_id)?

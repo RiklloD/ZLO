@@ -140,30 +140,18 @@ fn new_claim() -> String {
 }
 
 impl Engine {
-    /// Settle a claimed delivery row. A failed write is retried by the tick
-    /// (`crate::wakes`); the row stays `sending` meanwhile, so it is never
-    /// sent twice and nothing drains past it.
+    /// Settle a claimed delivery row.
     async fn settle_delivery(&self, item: &QueueItemId, claim: &str, settle: &Settle) {
-        self.settle_ack(crate::wakes::Ack::Queue {
-            item: item.clone(),
-            claim: claim.to_string(),
-            settle: settle.clone(),
-        })
-        .await;
+        if let Err(error) = self.store.queue_settle(item, claim, settle).await {
+            tracing::warn!(%error, item = %item, "claimed delivery row settle failed");
+        }
     }
 
-    /// Record a refused send. A refusal that cannot be recorded is an
-    /// error, never a silent "refused" (the row is still retried).
+    /// Record a refused send.
     async fn settle_refusal(&self, item: &QueueItemId, claim: &str) -> Result<()> {
-        let settle = Settle::to(QueueStatus::Cancelled);
-        if let Err(error) = self.store.queue_settle(item, claim, &settle).await {
-            self.acks.push(crate::wakes::Ack::Queue {
-                item: item.clone(),
-                claim: claim.to_string(),
-                settle,
-            });
-            return Err(error);
-        }
+        self.store
+            .queue_settle(item, claim, &Settle::to(QueueStatus::Cancelled))
+            .await?;
         Ok(())
     }
 
@@ -698,15 +686,9 @@ impl Engine {
                 } else {
                     SteerState::Read
                 };
-                // Delivered: a failed write must not turn into a resend (boot
-                // settles the claim as unconfirmed).
-                // Retried by the tick until written (`crate::wakes`).
-                self.settle_ack(crate::wakes::Ack::Steered {
-                    steer: Box::new(steer.clone()),
-                    state,
-                    claim: claim.to_string(),
-                })
-                .await;
+                if let Err(error) = self.store.settle_steered(&steer, state, claim).await {
+                    tracing::warn!(%error, steer = %steer.id, "delivered steer settle failed");
+                }
                 // The run ended (or was stopped) while the call was out:
                 // nobody else recovers a steer settled after that end. The
                 // steer landed, so an unreadable thread is not an error:

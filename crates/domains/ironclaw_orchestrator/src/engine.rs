@@ -94,8 +94,6 @@ pub struct Engine {
     pub(crate) enforced: StdMutex<HashMap<TaskId, Millis>>,
     /// Threads whose automatic wake failed lately (t3code's back-off).
     pub(crate) wake_backoff: crate::wake_backoff::WakeBackoff,
-    /// Writes owed for wakes a runtime already accepted.
-    pub(crate) acks: crate::wakes::AckLedger,
     pub(crate) instance_id: String,
     pub(crate) started_at: Millis,
     started: AtomicBool,
@@ -213,7 +211,6 @@ impl Engine {
             waiters: StdMutex::new(HashMap::new()),
             enforced: StdMutex::new(HashMap::new()),
             wake_backoff: Default::default(),
-            acks: Default::default(),
             instance_id: format!("{}-{started_at}", std::process::id()),
             started_at,
             started: AtomicBool::new(false),
@@ -433,7 +430,6 @@ impl Engine {
             tracing::warn!(%error, "orchestrator boot recovery failed");
             failed = true;
         }
-        failed |= !log_step("acks", self.retry_acks().await);
         // Marks a refused or folded start put back, and writes that failed.
         failed |= !log_step("unattended marks", self.save_unattended().await);
         failed |= !log_step("cancels", self.process_cancels().await);
@@ -690,10 +686,7 @@ impl Engine {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
-        if thread.is_running()
-            || self.goal_check_running(thread_id)
-            || self.acks.holds_running(thread_id)
-        {
+        if thread.is_running() || self.goal_check_running(thread_id) {
             return Ok(false);
         }
         // A worktree lifecycle step (merge, removal, settle) holds the
@@ -792,10 +785,7 @@ impl Engine {
             .mark_running(&thread, run_id.as_deref(), at, maintenance)
             .await
         {
-            // The thread stays busy (`AckLedger::holds_running`) until
-            // this run ends or the runtime's start event saves it.
             tracing::warn!(%error, "turn started; running state not saved");
-            self.acks.reserve_running(thread_id, run_id.clone());
         }
         if !maintenance && remember {
             self.turn_memory
@@ -853,7 +843,6 @@ impl Engine {
             return Ok(());
         }
         self.wake_backoff.clear(&thread.thread_id);
-        self.acks.release_running(&thread.thread_id, run_id);
         self.store
             .put_live_work(
                 &thread.thread_id,
@@ -889,7 +878,6 @@ impl Engine {
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
         self.skip_link_parent_results().await?;
-        self.settle_firing_continuations().await?;
         // Live work another engine instance left behind was cut by its exit.
         for work in self.store.live_work().await? {
             if work.instance_id == self.instance_id {
@@ -1104,11 +1092,8 @@ impl Engine {
         }
         let reply = format!("Reply from the child chat after the task ended:\n\n{text}");
         // Replies the parent has not seen yet are kept, the new one appended.
-        // Text the parent already got (its ack still owed) is not resent;
-        // replies after it accumulate.
-        let delivered = self.acks.owed_result(&task.id);
         let result = match (&task.delivery, &task.result) {
-            (Delivery::Pending, Some(earlier)) if delivered != Some(Some(earlier.clone())) => {
+            (Delivery::Pending, Some(earlier)) => {
                 format!("{earlier}\n\n---\n\n{reply}")
             }
             _ => reply,
@@ -1285,8 +1270,6 @@ impl TurnEventSink for Engine {
         if self.shutting_down.load(Ordering::SeqCst) {
             return;
         }
-        // This run is over: a busy reservation for it goes.
-        self.acks.release_running(thread_id, run_id.as_deref());
         // Its unattended mark no longer counts for a run-less caller.
         self.unattended.finished(thread_id, run_id.as_deref());
         self.save_unattended_later().await;

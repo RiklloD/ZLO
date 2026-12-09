@@ -435,7 +435,7 @@ impl Store {
              AND NOT EXISTS (SELECT 1 FROM orch_child_settles c \
                WHERE c.thread_id = t.child_thread AND c.paid_at IS NULL) \
              AND NOT EXISTS (SELECT 1 FROM orch_recoveries r \
-               WHERE r.thread_id = t.child_thread AND r.status IN ('armed', 'firing')) \
+               WHERE r.thread_id = t.child_thread AND r.status = 'armed') \
              ORDER BY th.turn_ended_at LIMIT ?2",
             vec![ended_before.into(), SWEEP_BATCH.into()],
             |r| Cols::new(r).thread(),
@@ -630,7 +630,6 @@ impl Engine {
         for child in self.store.lost_child_settles(ended_before).await? {
             let busy = self.child_settle_retries.pending(&child)
                 || self.turn_ends_in_flight.contains(&child)
-                || self.acks.holds_running(&child)
                 || self
                     .child_settle_drains
                     .lock()

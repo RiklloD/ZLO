@@ -652,9 +652,6 @@ impl Engine {
             let run = thread.active_run_id.as_deref();
             return Ok(self.unattended.run_surely_unattended(id, run));
         }
-        if self.acks.holds_running(id) {
-            return Ok(false);
-        }
         let last = self.store.last_turn_run(id).await?;
         Ok(self
             .unattended
