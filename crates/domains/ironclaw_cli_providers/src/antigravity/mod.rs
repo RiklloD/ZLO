@@ -47,10 +47,10 @@ pub mod launch;
 mod live;
 mod locked;
 mod outcome;
-mod ownership;
+pub(crate) mod ownership;
 mod paths;
 pub mod signin;
-mod sqlite;
+pub(crate) mod sqlite;
 mod steer;
 mod store;
 mod superseded;
@@ -177,13 +177,11 @@ pub struct AntigravityConfig {
 
 impl AntigravityConfig {
     fn session_file(&self, key: &str) -> PathBuf {
-        self.state_dir.join("sessions").join(key)
+        session_file_in(&self.state_dir, key)
     }
 
     fn transcript(&self, key: &str) -> PathBuf {
-        self.state_dir
-            .join("transcripts")
-            .join(format!("{key}.jsonl"))
+        transcript_in(&self.state_dir, key)
     }
 
     fn models_file(&self) -> PathBuf {
@@ -308,6 +306,17 @@ impl AntigravityRuntime {
         launch::prepare_dirs(&self.config)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("antigravity dirs: {}", e.kind())))?;
+        // An imported terminal session runs in the folder it ran in (the
+        // folder still there and the same one), every other in the work
+        // folder.
+        let config =
+            match crate::workspace::resolve(&cwd_file_in(&self.config.state_dir, &key)).await? {
+                Some(dir) => Arc::new(AntigravityConfig {
+                    work_dir: dir,
+                    ..(*self.config).clone()
+                }),
+                None => Arc::clone(&self.config),
+            };
         #[cfg(test)]
         crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -324,7 +333,7 @@ impl AntigravityRuntime {
         // started with no one present (a delegated brief, an auto-continue,
         // a result delivery) gets the browser stubs: a sign-in that needs a
         // browser fails the turn instead of opening one unattended.
-        let mut command = launch::agent_command(&self.config);
+        let mut command = launch::agent_command(&config);
         if !attended {
             let stubs = launch::browser_stubs(&self.config)
                 .await
@@ -398,7 +407,7 @@ impl AntigravityRuntime {
         let turn = Turn {
             mcp,
             delivery,
-            config: Arc::clone(&self.config),
+            config,
             key,
             model: thread.model.clone(),
             effort,
@@ -2053,6 +2062,23 @@ impl TurnRuntime for AntigravityRuntime {
             }),
         }])
     }
+}
+
+/// `<state_dir>/sessions/<key>`: the agent's session id for a thread key.
+pub(crate) fn session_file_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("sessions").join(key)
+}
+
+/// `<state_dir>/transcripts/<key>.jsonl`: the thread's journal.
+pub(crate) fn transcript_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("transcripts").join(format!("{key}.jsonl"))
+}
+
+/// `<state_dir>/sessions/<key>.cwd`: the folder an imported terminal
+/// session ran in ([`crate::workspace`]); its turns run there. Threads
+/// started here have none and run in the work folder.
+pub(crate) fn cwd_file_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("sessions").join(format!("{key}.cwd"))
 }
 
 /// ZLO's own Antigravity folder: its profile (unless Hermes's is used),

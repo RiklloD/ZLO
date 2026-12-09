@@ -507,8 +507,8 @@ short real turn per agent host:
 
 ## Terminal session import (`session_import`)
 
-Claude Code and Codex sessions the person ran in a terminal become ordinary
-threads on `claude-cli` / `codex`, keyed by the CLI's native session id
+Claude Code, Codex and Antigravity (`agy`) sessions the person ran in a
+terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keyed by the CLI's native session id
 (Goose's `session/import_formats/{claude_code,codex}.rs` in spirit).
 
 - **Claude Code** (`~/.claude/projects/<dir>/<session>.jsonl`,
@@ -523,7 +523,20 @@ threads on `claude-cli` / `codex`, keyed by the CLI's native session id
   turn (prompts; one reply per turn with `name()` tool labels; injected
   context blocks kept hidden), with `threads/<id>.id` (for `thread/resume`)
   and `threads/<id>.cwd` (the session's folder, read by `open`).
-- **Skipped:** native ids already on a thread, Codex `originator: ironclaw`,
+- **Antigravity** (`~/.gemini/antigravity-cli/conversations/<id>.db`,
+  `session_import/antigravity.rs`): agy's SQLite log, read read-only through
+  the system `sqlite3` (nothing is imported without it). Prompts (step type
+  14) and replies (15) fold into the driver's journal (`transcripts/<id>.jsonl`)
+  in batches of 64 steps; tool steps stay in the log, and a reply still being
+  written (the last step, not done) waits for the next run. The log's record
+  (`trajectory_metadata_blob`) gives the folder, kept as `sessions/<id>.cwd`
+  (turns of the thread run there); `sessions/<id>` names the conversation,
+  which the driver's profile does not hold, so the first turn starts a fresh
+  agy session with a recap of the journal. The checkpoint is a step index
+  plus a digest of the step before it; a WAL's size and time count as the
+  log's.
+- **Skipped:** native ids already on a thread, agy session ids a ZLO thread
+  points at, Codex `originator: ironclaw`,
   subagent sessions, sessions without a prompt, anything under `~/.ironclaw`.
 - **Incremental and crash-safe:** the ledger keeps a checkpoint per file:
   the offset after the last complete line, the file's identity (device and
@@ -547,7 +560,7 @@ threads on `claude-cli` / `codex`, keyed by the CLI's native session id
   files per source) and counts the rest `deferred` for the next run.
 - **Folder:** an imported session records its folder and that folder's
   identity (`workspace.rs`; Claude under `<work dir>-imports/`, Codex as
-  `threads/<id>.cwd`). Both drivers check it before a turn: a missing or
+  `threads/<id>.cwd`, Antigravity as `sessions/<id>.cwd`). Each driver checks it before a turn: a missing or
   replaced folder fails the turn with a correctable error naming the folder,
   instead of resuming elsewhere.
 - **Runs:** `SessionImporter::request` applies settings and starts a single

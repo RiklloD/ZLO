@@ -13,6 +13,11 @@
 //!   driver's own transcript (the history of every Codex thread), and the
 //!   saved thread id makes the next turn `thread/resume` it, in its folder.
 //!
+//! - **Antigravity** (`~/.gemini/antigravity-cli/conversations/<id>.db`):
+//!   the session key is agy's conversation id; the log's prompts and replies
+//!   are folded into the driver's journal, the folder it ran in recorded
+//!   (`antigravity`).
+//!
 //! Sessions this app started are skipped (their native ids are already on a
 //! thread, or Codex names this app as their originator), as are subagent
 //! sessions, empty ones and anything under the app's own home. Every new
@@ -63,6 +68,7 @@ use ironclaw_product_contracts::session_import::{
 /// Source ids (persisted in the ledger and settings, and on inbox rows).
 pub const CLAUDE_CODE: &str = "claude_code";
 pub const CODEX: &str = "codex";
+pub const ANTIGRAVITY: &str = "antigravity";
 
 const TITLE_CHARS: usize = 80;
 
@@ -73,7 +79,7 @@ struct SourceSpec {
     runtime: &'static str,
 }
 
-const SOURCES: [SourceSpec; 2] = [
+const SOURCES: [SourceSpec; 3] = [
     SourceSpec {
         id: CLAUDE_CODE,
         label: "Claude Code",
@@ -83,6 +89,11 @@ const SOURCES: [SourceSpec; 2] = [
         id: CODEX,
         label: "Codex",
         runtime: "codex",
+    },
+    SourceSpec {
+        id: ANTIGRAVITY,
+        label: "Antigravity",
+        runtime: "antigravity",
     },
 ];
 
@@ -102,6 +113,10 @@ pub struct ImportPaths {
     pub own_roots: Vec<PathBuf>,
     /// T3 Code's home (`~/.t3`): sessions that ran under it are T3 Code's.
     pub t3_home: PathBuf,
+    /// agy's own conversation logs (`~/.gemini/antigravity-cli/conversations`).
+    pub antigravity_conversations: PathBuf,
+    /// The Antigravity driver's state folder (`antigravity::state_dir`).
+    pub antigravity_state: PathBuf,
 }
 
 impl ImportPaths {
@@ -122,6 +137,11 @@ impl ImportPaths {
                     .map(PathBuf::from),
             ),
             t3_home: home.join(".t3"),
+            antigravity_conversations: home
+                .join(".gemini")
+                .join("antigravity-cli")
+                .join("conversations"),
+            antigravity_state: crate::antigravity::state_dir(home),
         }
     }
 }
@@ -518,9 +538,7 @@ impl SessionImporter {
             let mut own = store
                 .native_sessions(std::slice::from_ref(&runtime))
                 .await?;
-            if spec.id == CODEX {
-                own.extend(self.codex_thread_ids().await);
-            }
+            own.extend(self.own_session_ids(spec.id).await);
             let mut pass = Pass {
                 store,
                 scope,
@@ -533,10 +551,7 @@ impl SessionImporter {
                 counts: SessionImportCounts::default(),
                 backfilled: 0,
             };
-            let candidates = match spec.id {
-                CLAUDE_CODE => self.claude_candidates().await,
-                _ => self.codex_candidates().await,
-            };
+            let candidates = self.candidates(spec.id).await;
             for candidate in candidates {
                 pass.counts.found += 1;
                 if budget.spent() {
@@ -545,6 +560,7 @@ impl SessionImporter {
                 }
                 let outcome = match spec.id {
                     CLAUDE_CODE => self.claude(&mut pass, &candidate, &mut budget).await,
+                    ANTIGRAVITY => self.antigravity(&mut pass, &candidate, &mut budget).await,
                     _ => self.codex(&mut pass, &candidate, &mut budget).await,
                 };
                 if let Err(error) = outcome {
@@ -563,6 +579,38 @@ impl SessionImporter {
     }
 
     // ── shared steps ────────────────────────────────────────────────────
+
+    async fn candidates(&self, source: &str) -> Vec<Candidate> {
+        match source {
+            CLAUDE_CODE => self.claude_candidates().await,
+            ANTIGRAVITY => self.antigravity_candidates().await,
+            _ => self.codex_candidates().await,
+        }
+    }
+
+    /// Native ids of this app's own sessions a driver keeps beside the
+    /// threads' keys (Codex thread ids, agy session ids).
+    async fn own_session_ids(&self, source: &str) -> HashSet<String> {
+        match source {
+            CODEX => self.codex_thread_ids().await,
+            ANTIGRAVITY => self.antigravity_session_ids().await,
+            _ => HashSet::new(),
+        }
+    }
+
+    /// The checkpoint's proof that a file still holds what was read up to
+    /// `offset`: a byte digest, or for an agy log a step digest.
+    async fn checkpoint(
+        &self,
+        source: &str,
+        c: &Candidate,
+        offset: u64,
+    ) -> Result<String, ImportError> {
+        if source == ANTIGRAVITY {
+            return self.antigravity_checkpoint(c, offset).await;
+        }
+        self.fingerprint(c, offset).await
+    }
 
     /// A failure injected at `step` (tests); nothing otherwise.
     fn step(&self, step: Step) -> Result<(), ImportError> {
@@ -647,7 +695,7 @@ impl SessionImporter {
             if entry.app.is_none()
                 && wm.file_id == c.file.id
                 && self
-                    .fingerprint(c, wm.offset)
+                    .checkpoint(pass.source, c, wm.offset)
                     .await
                     .is_ok_and(|f| f == wm.fingerprint)
             {
@@ -678,19 +726,21 @@ impl SessionImporter {
             pass.counts.unchanged += 1;
             return Ok(Known::Done);
         }
-        if wm.file_id != c.file.id || c.file.size < wm.offset {
+        // An agy log's offset counts steps, not bytes.
+        let by_bytes = pass.source != ANTIGRAVITY;
+        if wm.file_id != c.file.id || (by_bytes && c.file.size < wm.offset) {
             return Ok(Known::Rewritten(entry));
         }
         // A checkpoint check reads one small window; the byte budget is for
         // reading sessions, so it is not charged (time still is).
-        if self.fingerprint(c, wm.offset).await? != wm.fingerprint {
+        if self.checkpoint(pass.source, c, wm.offset).await? != wm.fingerprint {
             return Ok(Known::Rewritten(entry));
         }
         // The file that was imported: note its app if that predates the column.
         if entry.app.is_none() {
             self.backfill_app(pass, c, budget).await;
         }
-        if same_meta || c.file.size == wm.offset {
+        if same_meta || (by_bytes && c.file.size == wm.offset) {
             pass.counts.unchanged += 1;
             return Ok(Known::Done);
         }
@@ -900,6 +950,8 @@ enum ImportError {
     Store(#[from] OrchestratorError),
     #[error("encode: {0}")]
     Encode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Sqlite(#[from] crate::antigravity::sqlite::QueryError),
     #[cfg(test)]
     #[error("injected failure at {0:?}")]
     Injected(Step),
@@ -915,6 +967,7 @@ fn jsonl(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "jsonl")
 }
 
+mod antigravity;
 mod claude;
 mod codex;
 #[cfg(test)]

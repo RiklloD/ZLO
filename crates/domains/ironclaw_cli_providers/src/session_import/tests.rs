@@ -158,6 +158,8 @@ async fn harness_without_runtimes() -> Harness {
         claude_imports: crate::claude::imports_dir(&work),
         own_roots: vec![root.join(".ironclaw")],
         t3_home: root.join(".t3"),
+        antigravity_conversations: root.join(".gemini/antigravity-cli/conversations"),
+        antigravity_state: root.join(".ironclaw/antigravity"),
     });
     Harness {
         _dir: dir,
@@ -841,4 +843,355 @@ async fn earlier_imports_get_their_app_from_the_file_that_was_imported() {
     let rescan = h.run().await;
     assert_eq!(rescan[CLAUDE_CODE].updated, 1, "{rescan:?}");
     assert_eq!(app_of(&h, CLAUDE_CODE, "c1").await, None);
+}
+
+// ── Antigravity terminal sessions ──────────────────────────────────────
+
+const AGY_ID: &str = "0b7c3e2a-6f41-4d2e-9a55-1c0de0a1b2c3";
+
+/// Minimal protobuf encoding for synthetic agy steps.
+mod pb {
+    pub(super) fn varint(mut n: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                return out;
+            }
+            out.push(b | 0x80);
+        }
+    }
+    pub(super) fn num(field: u64, n: u64) -> Vec<u8> {
+        [varint(field << 3), varint(n)].concat()
+    }
+    pub(super) fn bytes(field: u64, b: &[u8]) -> Vec<u8> {
+        [varint((field << 3) | 2), varint(b.len() as u64), b.to_vec()].concat()
+    }
+    pub(super) fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+}
+
+/// A `CortexStep`: a prompt (14) or a reply (15) written at `secs`.
+fn agy_step(step_type: u64, secs: u64, text: &str) -> Vec<u8> {
+    let at = pb::bytes(
+        5,
+        &pb::bytes(1, &[pb::num(1, secs), pb::num(2, 0)].concat()),
+    );
+    let body = if step_type == 14 {
+        pb::bytes(
+            19,
+            &[
+                pb::bytes(2, text.as_bytes()),
+                pb::bytes(3, &pb::bytes(1, text.as_bytes())),
+            ]
+            .concat(),
+        )
+    } else {
+        pb::bytes(
+            20,
+            &[pb::bytes(1, text.as_bytes()), pb::bytes(8, text.as_bytes())].concat(),
+        )
+    };
+    [pb::num(1, step_type), pb::num(4, 3), at, body].concat()
+}
+
+/// `(idx, step_type, status, payload)`.
+type AgyRow = (u64, u64, u64, Vec<u8>);
+
+fn sqlite_tool() -> Option<PathBuf> {
+    crate::antigravity::sqlite::tool()
+}
+
+fn sql(db: &Path, statements: &str) {
+    let tool = sqlite_tool().unwrap();
+    let out = std::process::Command::new(tool)
+        .arg(db)
+        .arg(statements)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// An agy conversation log for `id`, run in `cwd`, holding `rows`.
+fn agy_db(db: &Path, id: &str, cwd: &Path, rows: &[AgyRow]) {
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let meta = [
+        pb::bytes(
+            1,
+            &pb::bytes(1, format!("file://{}", cwd.display()).as_bytes()),
+        ),
+        pb::bytes(6, id.as_bytes()),
+    ]
+    .concat();
+    let mut statements = format!(
+        "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, \
+         status integer NOT NULL DEFAULT 0, step_payload blob); \
+         CREATE TABLE trajectory_metadata_blob (id text DEFAULT 'main', data blob, PRIMARY KEY (id)); \
+         INSERT INTO trajectory_metadata_blob VALUES ('main', X'{}');",
+        pb::hex(&meta)
+    );
+    statements.push_str(&agy_inserts(rows));
+    sql(db, &statements);
+}
+
+fn agy_inserts(rows: &[AgyRow]) -> String {
+    rows.iter()
+        .map(|(idx, ty, status, payload)| {
+            format!(
+                "INSERT INTO steps VALUES ({idx}, {ty}, {status}, X'{}');",
+                pb::hex(payload)
+            )
+        })
+        .collect()
+}
+
+fn agy_turn(first: u64, secs: u64, prompt: &str, reply: &str) -> Vec<AgyRow> {
+    vec![
+        (first, 14, 3, agy_step(14, secs, prompt)),
+        // A tool step between prompt and reply is left in the log.
+        (first + 1, 21, 3, vec![8, 21]),
+        (first + 2, 15, 3, agy_step(15, secs + 1, reply)),
+    ]
+}
+
+impl Harness {
+    fn agy_log(&self) -> PathBuf {
+        self.root
+            .join(".gemini/antigravity-cli/conversations")
+            .join(format!("{AGY_ID}.db"))
+    }
+
+    fn agy_state(&self) -> PathBuf {
+        self.root.join(".ironclaw/antigravity")
+    }
+
+    fn install_antigravity(&self) {
+        let state = self.agy_state();
+        let mut config = crate::antigravity::config_for(
+            &self.root,
+            crate::antigravity::launch::AgentLaunch::Cli {
+                agy: self.root.join("agy"),
+            },
+        );
+        config.state_dir = state.clone();
+        config.work_dir = state.join("work");
+        config.keyring = None;
+        let sink = Arc::downgrade(&self.engine) as Weak<dyn TurnEventSink>;
+        let runtime = crate::antigravity::AntigravityRuntime::new(config, sink, None).unwrap();
+        self.engine.register_runtime(Arc::new(runtime));
+    }
+
+    async fn agy_history(&self) -> Vec<String> {
+        let owner = ProfileOwner::from(&scope());
+        let ledger = self
+            .engine
+            .store()
+            .import_ledger(&owner, ANTIGRAVITY)
+            .await
+            .unwrap();
+        let thread = self
+            .engine
+            .store()
+            .thread(&ledger[AGY_ID].thread_id)
+            .await
+            .unwrap()
+            .unwrap();
+        self.engine
+            .external_history(&thread)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .collect()
+    }
+}
+
+/// An agy harness, or `None` on a host without `sqlite3`.
+async fn agy_harness() -> Option<Harness> {
+    sqlite_tool()?;
+    let h = harness().await;
+    h.install_antigravity();
+    Some(h)
+}
+
+/// A terminal agy session becomes an Antigravity thread: its prompts and
+/// replies (no tool steps) in the driver's journal, the conversation id as
+/// its agent session, its folder recorded, all private.
+#[tokio::test]
+async fn an_agy_terminal_session_becomes_an_antigravity_thread() {
+    let Some(h) = agy_harness().await else {
+        return; // no sqlite3 on this host
+    };
+    agy_db(
+        &h.agy_log(),
+        AGY_ID,
+        &h.app,
+        &agy_turn(
+            0,
+            1_790_000_000,
+            "Why is the build slow?",
+            "The cache is cold.",
+        ),
+    );
+    let counts = h.run().await;
+    assert_eq!(counts[ANTIGRAVITY].imported, 1, "{counts:?}");
+    assert_eq!(
+        h.agy_history().await,
+        ["Why is the build slow?", "The cache is cold."]
+    );
+    let owner = ProfileOwner::from(&scope());
+    let ledger = h
+        .engine
+        .store()
+        .import_ledger(&owner, ANTIGRAVITY)
+        .await
+        .unwrap();
+    let thread = h
+        .engine
+        .store()
+        .thread(&ledger[AGY_ID].thread_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(thread.title.as_deref(), Some("Why is the build slow?"));
+    assert_eq!(thread.native_session_id.as_deref(), Some(AGY_ID));
+    assert_eq!(thread.created_at, 1_790_000_000_000);
+    assert_eq!(ledger[AGY_ID].app, Some(ImportedApp::Terminal));
+
+    let state = h.agy_state();
+    let session = crate::antigravity::session_file_in(&state, AGY_ID);
+    assert_eq!(std::fs::read_to_string(&session).unwrap(), AGY_ID);
+    let cwd = crate::antigravity::cwd_file_in(&state, AGY_ID);
+    assert_eq!(
+        crate::workspace::resolve(&cwd).await.unwrap(),
+        Some(h.app.clone()),
+        "turns run in the session's folder"
+    );
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let journal = crate::antigravity::transcript_in(&state, AGY_ID);
+    for file in [&journal, &session, &cwd] {
+        assert_eq!(mode(file), 0o600, "{}", file.display());
+    }
+    for dir in [state.join("transcripts"), state.join("sessions")] {
+        assert_eq!(mode(&dir), 0o700, "{}", dir.display());
+    }
+    // Nothing new: nothing written again.
+    let again = h.run().await;
+    assert_eq!(
+        (again[ANTIGRAVITY].imported, again[ANTIGRAVITY].unchanged),
+        (0, 1)
+    );
+}
+
+/// A conversation that went on in the terminal adds only its new turns;
+/// a reply still being written waits for the next run; an append the
+/// ledger never recorded is not written twice.
+#[tokio::test]
+async fn a_continued_agy_session_adds_only_its_new_messages() {
+    let Some(h) = agy_harness().await else {
+        return;
+    };
+    let log = h.agy_log();
+    agy_db(
+        &log,
+        AGY_ID,
+        &h.app,
+        &agy_turn(0, 1_790_000_000, "one", "uno"),
+    );
+    h.run().await;
+    // A new prompt, and its reply mid-write.
+    sql(
+        &log,
+        &agy_inserts(&[
+            (3, 14, 3, agy_step(14, 1_790_000_100, "two")),
+            (4, 15, 1, agy_step(15, 1_790_000_101, "do")),
+        ]),
+    );
+    let counts = h.run().await;
+    assert_eq!(counts[ANTIGRAVITY].updated, 1, "{counts:?}");
+    assert_eq!(h.agy_history().await, ["one", "uno", "two"]);
+    // The reply finishes; the ledger move after the append fails once.
+    sql(
+        &log,
+        &format!(
+            "UPDATE steps SET status = 3, step_payload = X'{}' WHERE idx = 4;",
+            pb::hex(&agy_step(15, 1_790_000_101, "dos"))
+        ),
+    );
+    h.importer.fail_at(Some(Step::Appended));
+    h.run().await;
+    h.importer.fail_at(None);
+    h.run().await;
+    assert_eq!(h.agy_history().await, ["one", "uno", "two", "dos"]);
+}
+
+/// A log replaced by another file (agy compacted or rewrote it) is folded
+/// again into a new generation, keeping what the journal holds and adding
+/// only what it lacks.
+#[tokio::test]
+async fn a_rewritten_agy_log_is_reconciled_without_duplicates() {
+    let Some(h) = agy_harness().await else {
+        return;
+    };
+    let log = h.agy_log();
+    agy_db(
+        &log,
+        AGY_ID,
+        &h.app,
+        &agy_turn(0, 1_790_000_000, "one", "uno"),
+    );
+    h.run().await;
+    std::fs::remove_file(&log).unwrap();
+    let mut rows = agy_turn(0, 1_790_000_000, "one", "uno");
+    rows.extend(agy_turn(3, 1_790_000_100, "two", "dos"));
+    agy_db(&log, AGY_ID, &h.app, &rows);
+    let counts = h.run().await;
+    assert_eq!(counts[ANTIGRAVITY].updated, 1, "{counts:?}");
+    assert_eq!(h.agy_history().await, ["one", "uno", "two", "dos"]);
+}
+
+/// ZLO's own sessions (by agent id, or run under its home), empty ones,
+/// odd names and links are never imported.
+#[tokio::test]
+async fn agy_sessions_of_this_app_empty_ones_and_links_are_skipped() {
+    let Some(h) = agy_harness().await else {
+        return;
+    };
+    let dir = h.agy_log().parent().unwrap().to_path_buf();
+    let turn = agy_turn(0, 1_790_000_000, "hi", "hello");
+    // Under ZLO's home (a probe or a ZLO thread).
+    let own_home = "1a1a1a1a-0000-4000-8000-000000000001";
+    agy_db(
+        &dir.join(format!("{own_home}.db")),
+        own_home,
+        &h.root.join(".ironclaw/antigravity/work"),
+        &turn,
+    );
+    // A session id a ZLO thread's key points at.
+    let own_id = "2b2b2b2b-0000-4000-8000-000000000002";
+    agy_db(&dir.join(format!("{own_id}.db")), own_id, &h.app, &turn);
+    let sessions = h.agy_state().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(sessions.join("zlo-key"), own_id).unwrap();
+    // No prompt at all.
+    let empty = "3c3c3c3c-0000-4000-8000-000000000003";
+    agy_db(&dir.join(format!("{empty}.db")), empty, &h.app, &[]);
+    // A name that is not a conversation id, and a link to a real log.
+    agy_db(&dir.join("not.an.id.db"), "not.an.id", &h.app, &turn);
+    let elsewhere = h.root.join("elsewhere.db");
+    agy_db(&elsewhere, AGY_ID, &h.app, &turn);
+    std::os::unix::fs::symlink(&elsewhere, h.agy_log()).unwrap();
+
+    let counts = h.run().await;
+    let agy = counts[ANTIGRAVITY];
+    assert_eq!(agy.imported, 0, "{agy:?}");
+    assert_eq!(agy.found, 3, "the odd name and the link are not listed");
+    assert_eq!(agy.skipped, 3, "{agy:?}");
 }

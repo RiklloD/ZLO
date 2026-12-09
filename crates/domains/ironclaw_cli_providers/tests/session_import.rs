@@ -333,6 +333,8 @@ fn importer(home: &Home) -> Arc<SessionImporter> {
         ),
         own_roots: vec![home.root.join(".ironclaw")],
         t3_home: home.root.join(".t3"),
+        antigravity_conversations: home.root.join(".gemini/antigravity-cli/conversations"),
+        antigravity_state: home.root.join(".ironclaw").join("antigravity"),
     }))
 }
 
