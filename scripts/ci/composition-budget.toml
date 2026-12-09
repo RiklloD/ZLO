@@ -552,7 +552,9 @@ observed_date = "2026-12-01"
 # +36 module boilerplate moving history/plugin wiring from product_surface.rs
 # into src/modules/history_and_plugins.rs). loc_tolerance widened 150 -> 300 so
 # parallel module migrations do not contend on this file.
-loc_ceiling = 31146
+# ✎ 2026-12-09 (merge t3/audit-cli-feature-parity + t3/antigravity-image-generation-plan):
+# 31146 -> 31531 for host_management + image_gen module wiring.
+loc_ceiling = 31531
 # Working slack for in-flight PRs. Sized so routine parallel module migrations
 # don't collide on this file while large unreviewed inflow still trips the gate.
 loc_tolerance = 300

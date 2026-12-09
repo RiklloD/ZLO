@@ -212,6 +212,9 @@ pub struct RebornHostBindings {
     /// uses. A named binding that already carries its own reply is refused.
     /// `None` for a deployment without a session channel.
     pub(crate) session_reply_channel: Option<ironclaw_host_api::ids::ExtensionId>,
+    /// The backend of `builtin.generate_image`. `None` leaves the choice to
+    /// the image-generation module (the host's own generator when installed).
+    pub(crate) image_generator: Option<crate::modules::ImageBackend>,
     /// Whether the build's channel-host start also starts the delivery
     /// coordinator's reply publication. Always `true` for production
     /// assemblies; an integration harness whose runs execute on its own turn
@@ -889,6 +892,12 @@ impl RebornHostBindings {
         self
     }
 
+    /// Back `builtin.generate_image` with `generator` (see the field doc).
+    pub fn with_image_generator(mut self, generator: crate::modules::ImageBackend) -> Self {
+        self.image_generator = Some(generator);
+        self
+    }
+
     /// Binary-assembled account-setup descriptors (see the field doc).
     pub fn with_account_setup_descriptors(
         mut self,
@@ -1023,6 +1032,7 @@ impl RebornHostBindings {
             native_extension_factories: Vec::new(),
             channel_extension_bindings: Vec::new(),
             session_reply_channel: None,
+            image_generator: None,
             start_reply_publication_at_build: true,
             first_party_registrars: Vec::new(),
             credential_account_visibility_policy: None,

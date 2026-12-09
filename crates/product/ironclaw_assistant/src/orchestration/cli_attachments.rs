@@ -385,7 +385,7 @@ fn quoted(name: &str) -> String {
 }
 
 /// Folder name for a thread id: letters, digits, `-` and `_` only.
-fn safe_segment(raw: &str) -> String {
+pub(crate) fn safe_segment(raw: &str) -> String {
     let s: String = raw
         .chars()
         .map(|c| {

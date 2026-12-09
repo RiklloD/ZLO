@@ -40,32 +40,13 @@ pub(super) async fn owned_by(profile: &Path, id: &str, cwd: &Path) -> bool {
     else {
         return false;
     };
-    // Rows are counted before the size filter: an oversized second row
-    // still makes the record ambiguous. Exactly one row, small enough to
-    // read, comes back as `1|<hex>`.
-    let sql = format!(
-        "SELECT count(*), \
-         (SELECT hex(data) FROM trajectory_metadata_blob \
-          WHERE length(data) <= {MAX_METADATA_BYTES} LIMIT 1) \
-         FROM trajectory_metadata_blob;"
-    );
-    let rows = match sqlite::query(&path, &sql).await {
-        Ok(out) => out,
+    let record = match session_record(&path).await {
+        Ok(Some(record)) => record,
+        Ok(None) => return false,
         Err(error) => {
             tracing::debug!(%error, "antigravity: probe session record unreadable");
             return false;
         }
-    };
-    let Some(row) = rows
-        .trim()
-        .split_once('|')
-        .and_then(|(count, hex)| (count == "1").then_some(hex))
-        .filter(|hex| !hex.is_empty())
-    else {
-        return false;
-    };
-    let Some(record) = unhex(row.trim()).and_then(|blob| trajectory(&blob)) else {
-        return false;
     };
     if record.workspaces.is_empty() || record.session_id.as_deref().is_some_and(|s| s != id) {
         return false;
@@ -99,10 +80,35 @@ async fn meta_cwd(path: &Path) -> Option<PathBuf> {
     Some(canonical(&cwd).await)
 }
 
+/// A session log's own record (`trajectory_metadata_blob`): exactly one
+/// row, small enough to read and well formed; `Ok(None)` otherwise.
+pub(crate) async fn session_record(db: &Path) -> Result<Option<Trajectory>, sqlite::QueryError> {
+    // Rows are counted before the size filter: an oversized second row
+    // still makes the record ambiguous. Exactly one row, small enough to
+    // read, comes back as `1|<hex>`.
+    let sql = format!(
+        "SELECT count(*), \
+         (SELECT hex(data) FROM trajectory_metadata_blob \
+          WHERE length(data) <= {MAX_METADATA_BYTES} LIMIT 1) \
+         FROM trajectory_metadata_blob;"
+    );
+    let rows = sqlite::query(db, &sql).await?;
+    let Some(row) = rows
+        .trim()
+        .split_once('|')
+        .and_then(|(count, hex)| (count == "1").then_some(hex))
+        .filter(|hex| !hex.is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(unhex(row.trim()).and_then(|blob| trajectory(&blob)))
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Trajectory {
-    session_id: Option<String>,
-    workspaces: Vec<String>,
+pub(crate) struct Trajectory {
+    pub(crate) session_id: Option<String>,
+    /// `file://` URIs of the folders the session ran in.
+    pub(crate) workspaces: Vec<String>,
 }
 
 fn trajectory(blob: &[u8]) -> Option<Trajectory> {
@@ -179,7 +185,7 @@ fn fields(bytes: &[u8]) -> Option<Vec<(u64, &[u8])>> {
 }
 
 /// `file:///a%20b` as `/a b`; `None` for any other URI.
-fn file_uri_path(uri: &str) -> Option<PathBuf> {
+pub(crate) fn file_uri_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     if !rest.starts_with('/') {
@@ -202,7 +208,7 @@ fn file_uri_path(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
 }
 
-fn unhex(hex: &str) -> Option<Vec<u8>> {
+pub(crate) fn unhex(hex: &str) -> Option<Vec<u8>> {
     if !hex.len().is_multiple_of(2) {
         return None;
     }

@@ -263,6 +263,7 @@ fn production_ships_the_migrated_vertical_modules_in_boot_order() {
             "host_management",
             "config_sync",
             "computer_use",
+            "image_gen",
             "usage",
             "extensions_ui",
             "hooks",

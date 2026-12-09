@@ -26,6 +26,7 @@ mod extensions_ui;
 mod history_and_plugins;
 mod hooks;
 mod host_management;
+mod image_gen;
 mod memory;
 mod skills;
 #[cfg(test)]
@@ -34,6 +35,8 @@ mod usage;
 // `cfg(test)`, not `test-support`: the harness has no in-crate non-test caller.
 #[cfg(test)]
 pub(crate) mod test_support;
+
+pub(crate) use image_gen::{ImageBackend, image_backend};
 
 pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext};
 
@@ -45,6 +48,7 @@ pub(crate) fn runtime_modules() -> Vec<Box<dyn RuntimeModule>> {
         Box::new(host_management::HostManagementModule),
         Box::new(config_sync::ConfigSyncModule),
         Box::new(computer_use::ComputerUseModule),
+        Box::new(image_gen::ImageGenModule),
         Box::new(usage::UsageModule),
         Box::new(extensions_ui::ExtensionsUiModule),
         Box::new(hooks::HooksModule),

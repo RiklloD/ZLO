@@ -95,7 +95,7 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Memory & workspace | 13 | 2 | — | ✓ |
 | Skills | 1 | 1 | — | ✓ |
 | Multi-user / scope isolation | 5 | 4 | 9 | ✓ |
-| Tools & tool dispatch | — | 11 | ✓ | ✓ |
+| Tools & tool dispatch | — | 12 | ✓ | ✓ |
 | Turn lifecycle (cancel/steer/retry/restart) | — | 8 | ✓ | ✓ |
 | WebUI surfaces & APIs | 2 | 3 | — | ✓ (largest) |
 | Durability & restart | 4 | 6 | ✓ | ✓ |
@@ -103,7 +103,7 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Providers (Google/Slack/GitHub contracts) | — | — | ✓ | ✓ |
 | Coverage/meta gates | — | 2 | ✓ | ✓ |
 
-Totals: **66** group scenarios · **70** flat integration files (63 in
+Totals: **66** group scenarios · **71** flat integration files (64 in
 `tests/integration/`, 7 in `tests/integration/auth/` including the shared
 `auth/common.rs`; built as 4 suite
 binaries plus 5 standalone targets) · **39** top-level Rust bins ·
@@ -231,7 +231,7 @@ ones speak MTProto over a raw socket with no injectable seam.
 
 ---
 
-## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (70)
+## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (71)
 
 One thread, whole real turn. Grouped by what the user experiences.
 
@@ -320,6 +320,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | Creating a project through chat persists it | `project_create.rs` |
 | Profile writes reach the real profile source | `profile.rs` |
 | Delivery-target tools resolve through the real outbound service | `outbound_target.rs` |
+| A CLI agent (Claude, Codex, Antigravity) asks ZLO's bridge to `generate_image`: the route lists the tool, a one-shot `agy acp` session runs with its other tool calls refused, and only a magic-byte-checked PNG lands in the calling thread's attachments folder with its path and storage key in the result, while an SVG-as-PNG output is refused with a path-free error — a new file because no existing scenario drives the CLI bridge's MCP route | `image_gen_bridge.rs` |
 
 **Auth** (`tests/integration/auth/`)
 | Behavior | Evidence |
@@ -378,7 +379,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | A canonical 10-tool-call agent turn's database write volume is measured and reported (for tracking, not gated) on both libSQL and Postgres, and custom-actor group threads are rejected from canonical durable milestones | `db_write_canonical.rs` |
 | A downloaded run artifact carries per-iteration model-call timing evidence for a completed run, and still carries durable per-message timestamps (with an explicit `run_not_resident` reason) when the process-local timing buffer was evicted or the process restarted | `run_artifact_timings.rs` |
 
-One of the 70 flat files, `delivery_user_journeys.rs`, holds the explicit
+One of the 71 flat files, `delivery_user_journeys.rs`, holds the explicit
 channel-delivery journeys (two-lane model):
 
 | A user can… | Scenario |

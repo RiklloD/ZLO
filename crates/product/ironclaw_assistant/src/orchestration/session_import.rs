@@ -249,6 +249,8 @@ mod tests {
                 claude_imports: ironclaw_cli_providers::claude::imports_dir(&root.join("work")),
                 own_roots: vec![root.join(".ironclaw")],
                 t3_home: root.join(".t3"),
+                antigravity_conversations: root.join(".gemini/antigravity-cli/conversations"),
+                antigravity_state: root.join(".ironclaw").join("antigravity"),
             })),
         );
 

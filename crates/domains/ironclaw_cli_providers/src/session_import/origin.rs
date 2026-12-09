@@ -29,6 +29,10 @@ impl SessionImporter {
         source: &str,
         c: &Candidate,
     ) -> Result<(ImportedApp, u64), ImportError> {
+        if source == super::ANTIGRAVITY {
+            let cwd = self.antigravity_cwd(c).await?;
+            return Ok((self.antigravity_app(cwd.as_deref()), 0));
+        }
         let file = self.open(c).await?;
         let limit = c.file.size.min(HEAD_BYTES);
         let mut lines = Lines::from_file(file, 0, limit, HEAD_BYTES as usize).await?;

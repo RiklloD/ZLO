@@ -16,6 +16,7 @@ pub(super) async fn build_production_shaped(
         native_extension_factories,
         channel_extension_bindings,
         session_reply_channel,
+        image_generator,
         start_reply_publication_at_build,
         first_party_registrars,
         credential_account_visibility_policy,
@@ -95,6 +96,7 @@ pub(super) async fn build_production_shaped(
         native_extension_factories,
         channel_extension_bindings,
         session_reply_channel,
+        image_generator: crate::modules::image_backend(image_generator),
         start_reply_publication_at_build,
         first_party_bundles,
         first_party_registrars,
@@ -456,6 +458,7 @@ pub(super) struct RebornProductionBuildContext {
         Vec<Arc<dyn ironclaw_extension_host::NativeExtensionFactory>>,
     pub(super) channel_extension_bindings: Vec<crate::input::ChannelExtensionBinding>,
     pub(super) session_reply_channel: Option<ironclaw_host_api::ids::ExtensionId>,
+    pub(super) image_generator: Option<crate::modules::ImageBackend>,
     pub(super) start_reply_publication_at_build: bool,
     pub(super) first_party_bundles: Vec<ironclaw_extension_host::FirstPartyPackageBundle>,
     pub(super) first_party_registrars:

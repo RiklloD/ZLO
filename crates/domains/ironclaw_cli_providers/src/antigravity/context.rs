@@ -14,9 +14,35 @@ use crate::bridge::{CliBridge, MCP_SERVER_NAME, SESSION_TOKEN_TTL, SessionGrant}
 use crate::context_meter::Notes;
 
 /// What every Antigravity session is told about the T3 tools' names here
-/// and its own subagent tools.
-pub(super) const ANTIGRAVITY_TOOLS_PROMPT: &str =
-    include_str!("../../prompts/antigravity_tools.md");
+/// and its own subagent tools; `{server}` is the runtime's MCP server name
+/// ([`mcp_server_name`]).
+const ANTIGRAVITY_TOOLS_PROMPT: &str = include_str!("../../prompts/antigravity_tools.md");
+
+/// The tools note for the MCP server named `server`.
+pub(super) fn tools_prompt(server: &str) -> String {
+    ANTIGRAVITY_TOOLS_PROMPT.trim().replace("{server}", server)
+}
+
+/// The name ZLO's MCP server goes by in this runtime's sessions:
+/// `ironclaw_` and a random suffix, minted once per runtime (so the session
+/// notes, which name it, stay the same turn to turn).
+///
+/// ACP names the server of an MCP call only by the name the agent was
+/// given, and agy also loads servers from the profile's own settings. A
+/// server configured there under ZLO's fixed name could pass for ZLO's
+/// route; nothing configured ahead of time can know this name, so a call
+/// that names it is a call agy routes to ZLO's own server, and only then
+/// is it decided like one of the route's calls
+/// ([`super::approve`]).
+pub(super) fn mcp_server_name() -> String {
+    let suffix: String = uuid::Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(12)
+        .collect();
+    format!("{MCP_SERVER_NAME}_{suffix}")
+}
 
 /// `agy`'s own subagent and fan-out tools. Subagents are orchestrator
 /// threads (`t3_delegate`); `agy` runs these without asking today, so this
@@ -25,8 +51,12 @@ pub(super) const ANTIGRAVITY_TOOLS_PROMPT: &str =
 pub(super) const AGY_SUBAGENT_TOOLS: [&str; 3] =
     ["invoke_subagent", "start_subagent", "run_workflow"];
 /// What the agent reads when it reaches for one of them.
-pub(super) const AGY_SUBAGENT_DENIAL: &str = "Built-in subagents and workflows are switched off here. \
-     Start a subagent with mcp_ironclaw_t3_delegate instead, which opens a thread the user can see and steer.";
+pub(super) fn subagent_denial(server: &str) -> String {
+    format!(
+        "Built-in subagents and workflows are switched off here. Start a subagent with \
+         mcp_{server}_t3_delegate instead, which opens a thread the user can see and steer."
+    )
+}
 
 /// Which session notes each thread's agent already got ahead of a prompt in
 /// this process (a hash of the notes). Committed only once the prompt that
@@ -85,15 +115,15 @@ impl TurnContext {
     /// there is a profile, the delegation and visuals notes always, and the
     /// Antigravity tool note; `requested` (the skills this message asks
     /// for) joins them for this turn only.
+    /// `server` is the MCP server name the tools note gives.
     pub(super) fn new(
         primed: &Arc<InlinePrimed>,
-        thread: &ThreadId,
+        (thread, server): (&ThreadId, &str),
         profile: Option<&TurnProfile>,
         requested: Option<&str>,
         (goal, memory): (Option<&str>, Option<&str>),
     ) -> Self {
-        let notes = crate::session_context(profile)
-            .instructions(Some(ANTIGRAVITY_TOOLS_PROMPT.trim().to_string()));
+        let notes = crate::session_context(profile).instructions(Some(tools_prompt(server)));
         let ticket = notes.text().as_deref().map(stamp).and_then(|stamp| {
             (primed.delivered(thread) != Some(stamp)).then(|| PrimeTicket {
                 primed: Arc::clone(primed),
@@ -132,6 +162,8 @@ pub(super) struct McpToken {
     bridge: Arc<CliBridge>,
     url: String,
     token: String,
+    /// The runtime's server name ([`mcp_server_name`]).
+    name: String,
 }
 
 impl McpToken {
@@ -141,8 +173,8 @@ impl McpToken {
     pub(super) fn mint(
         launch: &AgentLaunch,
         bridge: Option<&Arc<CliBridge>>,
-        thread: &ThreadId,
-        run_id: &str,
+        (thread, run_id): (&ThreadId, &str),
+        name: &str,
     ) -> Option<Self> {
         if !Self::available(launch, bridge) {
             return None;
@@ -160,7 +192,13 @@ impl McpToken {
             bridge: Arc::clone(bridge),
             url,
             token,
+            name: name.to_string(),
         })
+    }
+
+    /// The name agy knows this server by.
+    pub(super) fn name(&self) -> &str {
+        &self.name
     }
 
     /// Whether a turn would get a token now.
@@ -172,7 +210,7 @@ impl McpToken {
     pub(super) fn server(&self) -> Value {
         json!({
             "type": "http",
-            "name": MCP_SERVER_NAME,
+            "name": self.name,
             "url": self.url,
             "headers": [{"name": "Authorization", "value": format!("Bearer {}", self.token)}],
         })
@@ -189,29 +227,48 @@ impl Drop for McpToken {
 mod tests {
     use super::*;
 
+    const SERVER: &str = "ironclaw_0123456789ab";
+
     fn thread() -> ThreadId {
         ThreadId::new("thread-1").unwrap()
     }
 
     #[test]
+    fn the_server_name_is_unguessable_and_the_notes_name_it() {
+        let (a, b) = (mcp_server_name(), mcp_server_name());
+        assert_ne!(a, b);
+        assert!(
+            a.starts_with("ironclaw_") && a.len() == "ironclaw_".len() + 12,
+            "{a}"
+        );
+        let notes = tools_prompt(&a);
+        assert!(notes.contains(&format!("mcp_{a}_t3_delegate")), "{notes}");
+        assert!(!notes.contains("{server}"), "{notes}");
+        assert!(subagent_denial(&a).contains(&format!("mcp_{a}_t3_delegate")));
+    }
+
+    #[test]
     fn inline_notes_repeat_until_a_prompt_carried_them() {
         let primed = Arc::new(InlinePrimed::default());
-        let first = TurnContext::new(&primed, &thread(), None, None, (None, None));
+        let first = TurnContext::new(&primed, (&thread(), SERVER), None, None, (None, None));
         assert!(first.inline.is_some());
         // The launch failed before the prompt went out: the retry carries them.
-        let retry = TurnContext::new(&primed, &thread(), None, None, (None, None));
+        let retry = TurnContext::new(&primed, (&thread(), SERVER), None, None, (None, None));
         assert_eq!(retry.inline, first.inline);
         retry.inline_delivered();
-        let next = TurnContext::new(&primed, &thread(), None, None, (Some("ship it"), None));
+        let next = TurnContext::new(
+            &primed,
+            (&thread(), SERVER),
+            None,
+            None,
+            (Some("ship it"), None),
+        );
         assert_eq!(
             next.inline.as_deref().map(|i| i.contains("ship it")),
             Some(true)
         );
         assert!(
-            !next
-                .inline
-                .unwrap()
-                .contains(ANTIGRAVITY_TOOLS_PROMPT.trim()),
+            !next.inline.unwrap().contains(&tools_prompt(SERVER)),
             "notes went once; the goal still rides along"
         );
     }
@@ -219,12 +276,18 @@ mod tests {
     #[test]
     fn a_profile_picked_later_still_reaches_the_agent() {
         let primed = Arc::new(InlinePrimed::default());
-        TurnContext::new(&primed, &thread(), None, None, (None, None)).inline_delivered();
+        TurnContext::new(&primed, (&thread(), SERVER), None, None, (None, None)).inline_delivered();
         let profile = TurnProfile {
             soul: "You are the release captain.".into(),
             ..TurnProfile::default()
         };
-        let with_profile = TurnContext::new(&primed, &thread(), Some(&profile), None, (None, None));
+        let with_profile = TurnContext::new(
+            &primed,
+            (&thread(), SERVER),
+            Some(&profile),
+            None,
+            (None, None),
+        );
         assert!(
             with_profile
                 .inline

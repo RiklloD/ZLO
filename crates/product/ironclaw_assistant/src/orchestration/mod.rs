@@ -4,7 +4,7 @@
 //! that reports turn lifecycle, the per-model-call telemetry tap, and the `t3_*` model tools.
 
 mod branch_names;
-mod cli_attachments;
+pub(crate) mod cli_attachments;
 mod cli_manager_bridge;
 mod environments_bridge;
 mod external;

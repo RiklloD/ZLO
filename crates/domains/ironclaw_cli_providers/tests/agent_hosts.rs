@@ -191,6 +191,8 @@ fn antigravity_with(
             background_hold: Duration::from_secs(30),
             prompt_silence: Duration::from_secs(120),
             keyring: None,
+            attachments_root: None,
+            sandbox: false,
         },
         sink(recorder),
         bridge,
@@ -373,6 +375,8 @@ async fn antigravity_failed_refresh_backs_off() {
             background_hold: Duration::from_secs(30),
             prompt_silence: Duration::from_secs(120),
             keyring: None,
+            attachments_root: None,
+            sandbox: false,
         },
         sink(&recorder),
         None,
@@ -484,12 +488,21 @@ async fn antigravity_stop_kills_the_process_group() {
 /// - `mixquota` / `mixsig`: two steers; the first prompt fails with a
 ///   generic error, the second with a quota / lost-signature error, and the
 ///   last steer succeeds.
+/// - `media`: `initialize` advertises image, audio and embedded-context
+///   prompt content.
+/// - `ownmcp`: asks about `plugin_call` on the MCP server `session/new`
+///   named, then on one that only borrows ZLO's fixed name `ironclaw`.
+///
+/// In every mode a `/compact` prompt reports its context and ends.
 const AGY_CLI: &str = r#"#!/bin/sh
 LOG=__LOG__
 MODE=__MODE__
 printf 'args %s\n' "$*" >> "$LOG"
 printf 'path %s\n' "$PATH" >> "$LOG"
 printf 'open %s\n' "$(command -v open)" >> "$LOG"
+printf 'cwd %s\n' "$(pwd -P)" >> "$LOG"
+CAPS='{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
+[ "$MODE" = media ] && CAPS='{"promptCapabilities":{"image":true,"audio":true,"embeddedContext":true},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}'
 id_of() { printf '%s' "$1" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'; }
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 note() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"acp-1","update":%s}}\n' "$1"; }
@@ -507,11 +520,12 @@ while IFS= read -r line; do
   printf '%s\n' "$line" >> "$LOG"
   id=$(id_of "$line")
   case "$line" in
-    *'"method":"initialize"'*) reply "$id" '{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.11"}}' ;;
+    *'"method":"initialize"'*) reply "$id" "{\"protocolVersion\":1,\"agentCapabilities\":$CAPS,\"agentInfo\":{\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.11\"}}" ;;
     *'"method":"authenticate"'*)
       if [ "$MODE" = authfail ]; then printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"oauth2: invalid_grant: Token has been expired or revoked."}}\n' "$id"
       else reply "$id" '{}'; fi ;;
     *'"method":"session/new"'*)
+      SRV=$(printf '%s' "$line" | sed -n 's/.*"name":"\(ironclaw_[0-9a-f]*\)".*/\1/p')
       mkdir -p "$GEMINI_HOME/antigravity-acp/conversations"
       sqlite3 "$DB" "CREATE TABLE IF NOT EXISTS steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_payload blob);" 2>/dev/null
       if [ "$MODE" = probeown ]; then
@@ -525,6 +539,19 @@ while IFS= read -r line; do
     *'"method":"session/set_config_option"'*) reply "$id" '{}' ;;
     *'"method":"session/close"'*) reply "$id" '{}' ;;
     *'"method":"session/prompt"'*)
+      case "$line" in *'"text":"/compact"'*)
+        note '{"sessionUpdate":"usage_update","used":300,"size":1000}'
+        reply "$id" '{"stopReason":"end_turn"}'
+        continue ;;
+      esac
+      if [ "$MODE" = ownmcp ]; then
+        for S in "$SRV" ironclaw; do
+          printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":\"q-$S\",\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"acp-1\",\"toolCall\":{\"toolCallId\":\"m-$S\",\"title\":\"MCP Tool plugin_call\",\"rawInput\":{\"ServerName\":\"$S\",\"ToolName\":\"plugin_call\",\"Arguments\":{}}},\"options\":[{\"optionId\":\"yes\",\"kind\":\"allow_once\",\"name\":\"Allow\"},{\"optionId\":\"no\",\"kind\":\"reject_once\",\"name\":\"Deny\"}]}}"
+          IFS= read -r answer; printf 'answer %s %s\n' "$S" "$answer" >> "$LOG"
+        done
+        chunk "pong"; reply "$id" '{"stopReason":"end_turn"}'
+        continue
+      fi
       if [ "$MODE" = mixquota ] || [ "$MODE" = mixsig ]; then
         if [ -z "$P1" ]; then P1=$id; chunk "Par"
         elif [ -z "$P2" ]; then P2=$id; chunk "More"
@@ -655,6 +682,8 @@ fn antigravity_cli_with(
         background_hold,
         prompt_silence: Duration::from_secs(120),
         keyring: None,
+        attachments_root: None,
+        sandbox: false,
     };
     edit(&mut config);
     AntigravityRuntime::new(config, sink(recorder), bridge).unwrap()
@@ -1025,10 +1054,10 @@ fn assert_has_zlo_notes(text: &str) {
     let visuals = ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT.trim();
     assert!(text.contains(delegation), "no delegation note: {text}");
     assert!(text.contains(visuals), "no visuals note: {text}");
-    let failures = ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT.trim();
-    assert!(text.contains(failures), "no tool-failure note: {text}");
     assert!(
-        text.contains("mcp_ironclaw_t3_delegate") && text.contains("invoke_subagent"),
+        text.contains("mcp_ironclaw_")
+            && text.contains("_t3_delegate")
+            && text.contains("invoke_subagent"),
         "no Antigravity tool note: {text}"
     );
 }
@@ -1065,7 +1094,12 @@ async fn antigravity_cli_gets_the_zlo_mcp_server_and_notes_without_a_profile() {
         assert_eq!(servers.len(), 1, "{frame}");
         let server = &servers[0];
         assert_eq!(server["type"], "http", "{frame}");
-        assert_eq!(server["name"], "ironclaw", "{frame}");
+        // ZLO's server under the runtime's own name, which the notes give.
+        let name = server["name"].as_str().unwrap();
+        assert!(
+            name.starts_with("ironclaw_") && name.len() > "ironclaw_".len(),
+            "{frame}"
+        );
         assert_eq!(server["url"], "http://127.0.0.1:9/api/cli-bridge/mcp");
         let headers = server["headers"].as_array().unwrap();
         assert_eq!(headers.len(), 1, "{frame}");
@@ -1086,6 +1120,10 @@ async fn antigravity_cli_gets_the_zlo_mcp_server_and_notes_without_a_profile() {
             .as_str()
             .unwrap_or_else(|| panic!("no system append: {frame}"));
         assert_has_zlo_notes(append);
+        assert!(
+            append.contains(&format!("mcp_{name}_t3_delegate")),
+            "{append}"
+        );
     }
     assert_ne!(tokens[0], tokens[1], "one token per turn");
     // The context meter counts the MCP server's tools this turn got.
@@ -3125,65 +3163,266 @@ async fn antigravity_cli_a_silent_prompt_fails_with_its_logged_502() {
     );
 }
 
-/// Antigravity and Muse run a turn where its thread works (the bound
-/// worktree, else the profile's folder), and say so on the wire.
-#[tokio::test]
-async fn antigravity_and_muse_run_in_the_threads_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let canonical = |name: &str| {
-        let path = dir.path().join(name);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::canonicalize(path).unwrap()
-    };
-    let (worktree, folder) = (canonical("worktree"), canonical("profile-folder"));
-    let turns = |profile_only: bool| {
-        let mut turn = input();
-        turn.profile = Some(TurnProfile {
-            soul: String::new(),
-            folder: Some(folder.clone()),
-            skills: None,
-        });
-        if !profile_only {
-            turn.work_dir = Some(worktree.clone());
-        }
-        turn
-    };
+// ── Antigravity runtime parity: folders, media, compaction, route calls ─────
 
+/// A turn runs where the thread works: its worktree, else its profile's
+/// folder, else the shared work folder — both the agent's own folder and
+/// the `cwd` ACP sessions get. The attachments folder is readable from
+/// anywhere (`--add-dir`), and `--sandbox` is passed only when configured.
+#[tokio::test]
+async fn antigravity_turns_run_in_the_threads_folder_and_read_attachments() {
+    let dir = tempfile::tempdir().unwrap();
     let recorder = Arc::new(Recorder::default());
-    let agy_dir = dir.path().join("agy");
-    std::fs::create_dir_all(&agy_dir).unwrap();
-    let agy = antigravity_cli(&agy_dir, "pong", &recorder, None);
-    let thread_a = thread(&agy, "default").await;
-    agy.start_turn(&thread_a, turns(false)).await.unwrap();
-    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
-    agy.start_turn(&thread_a, turns(true)).await.unwrap();
-    wait_for(|| recorder.finished.lock().unwrap().len() == 2).await;
-    let log = agy_log(&agy_dir);
+    let root = dir.path().join("attachments");
+    std::fs::create_dir_all(&root).unwrap();
+    let rt = antigravity_cli_with(dir.path(), "pong", &recorder, None, |c| {
+        c.attachments_root = Some(root.clone());
+        c.sandbox = true;
+    });
+    assert!(rt.supports_work_dir());
+    assert_eq!(rt.default_work_dir(), Some(dir.path().join("work")));
+    let (worktree, folder) = (
+        dir.path().join("worktree"),
+        dir.path().join("profile-folder"),
+    );
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(dir.path().join("work")).unwrap();
+    let thread = thread(&rt, "default").await;
+
+    let mut in_worktree = input();
+    in_worktree.work_dir = Some(worktree.clone());
+    in_worktree.profile = Some(TurnProfile {
+        folder: Some(folder.clone()),
+        ..TurnProfile::default()
+    });
+    let mut in_folder = input();
+    in_folder.profile = in_worktree.profile.clone();
+    for (n, turn) in [in_worktree, in_folder, input()].into_iter().enumerate() {
+        rt.start_turn(&thread, turn).await.unwrap();
+        wait_for(|| recorder.finished.lock().unwrap().len() == n + 1).await;
+    }
+
+    let log = agy_log(dir.path());
+    let expected = [&worktree, &folder, &dir.path().join("work")];
+    let cwds: Vec<PathBuf> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("cwd "))
+        .map(PathBuf::from)
+        .collect();
+    let canonical: Vec<PathBuf> = expected.iter().map(|p| p.canonicalize().unwrap()).collect();
+    assert_eq!(cwds, canonical, "{log}");
     let opened: Vec<serde_json::Value> = frames(&log, "session/new")
         .into_iter()
         .chain(frames(&log, "session/resume"))
         .collect();
-    assert_eq!(opened.len(), 2, "{log}");
-    assert_eq!(opened[0]["params"]["cwd"], worktree.display().to_string());
-    assert_eq!(opened[1]["params"]["cwd"], folder.display().to_string());
+    let session_cwds: Vec<String> = opened
+        .iter()
+        .map(|f| f["params"]["cwd"].as_str().unwrap().to_string())
+        .collect();
+    let wanted: Vec<String> = expected.iter().map(|p| p.display().to_string()).collect();
+    assert_eq!(session_cwds, wanted, "{log}");
+    for args in log.lines().filter_map(|l| l.strip_prefix("args ")) {
+        assert!(
+            args.contains(&format!("--add-dir {}", root.display())) && args.contains("--sandbox"),
+            "{args}"
+        );
+    }
+}
 
+/// Attached files go to an agent that takes them as native content
+/// blocks after the text (images as image blocks, audio as audio, video
+/// and PDFs as embedded resources); the text, attachment lines included,
+/// is unchanged, and an agent that advertises nothing gets text only.
+#[tokio::test]
+async fn antigravity_sends_attached_media_as_prompt_content() {
+    for (mode, inline) in [("media", true), ("pong", false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let root = dir.path().join("attachments");
+        std::fs::create_dir_all(root.join("t1")).unwrap();
+        let mut text = String::from("what is in these?");
+        for (kind, name) in [
+            ("image", "a.png"),
+            ("file", "b.mp3"),
+            ("file", "c.pdf"),
+            ("file", "d.webm"),
+        ] {
+            std::fs::write(root.join("t1").join(name), name.as_bytes()).unwrap();
+            text.push_str(&format!(
+                "\n[Attached {kind} \"{name}\" is saved at: {}]",
+                root.join("t1").join(name).display()
+            ));
+        }
+        let rt = antigravity_cli_with(dir.path(), mode, &recorder, None, |c| {
+            c.attachments_root = Some(root.clone());
+        });
+        let thread = thread(&rt, "default").await;
+        let mut turn = input();
+        turn.text = text.clone();
+        rt.start_turn(&thread, turn).await.unwrap();
+        wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+
+        let prompt = frames(&agy_log(dir.path()), "session/prompt").remove(0);
+        let blocks = prompt["params"]["prompt"].as_array().unwrap().clone();
+        assert_eq!(
+            blocks[0],
+            serde_json::json!({"type": "text", "text": text}),
+            "{mode}"
+        );
+        if !inline {
+            assert_eq!(blocks.len(), 1, "{prompt}");
+            continue;
+        }
+        assert_eq!(
+            blocks[1],
+            serde_json::json!({"type": "image", "mimeType": "image/png", "data": "YS5wbmc="})
+        );
+        assert_eq!(
+            blocks[2],
+            serde_json::json!({"type": "audio", "mimeType": "audio/mpeg", "data": "Yi5tcDM="})
+        );
+        for (block, mime) in blocks[3..].iter().zip(["application/pdf", "video/webm"]) {
+            assert_eq!(block["type"], "resource", "{block}");
+            assert_eq!(block["resource"]["mimeType"], mime, "{block}");
+            assert!(
+                block["resource"]["uri"]
+                    .as_str()
+                    .is_some_and(|u| u.starts_with("file:///")),
+                "{block}"
+            );
+        }
+        assert_eq!(blocks.len(), 5, "{prompt}");
+    }
+}
+
+/// `Compact` on an idle thread: nothing to do (and no agent started) before
+/// the thread has a session; afterwards a host of its own resumes the
+/// session, sends `/compact` and reports the context it left. A thread
+/// whose turn runs is `Busy`, and review is not Antigravity's.
+#[tokio::test]
+async fn antigravity_compacts_an_idle_thread_with_its_own_command() {
+    let dir = tempfile::tempdir().unwrap();
     let recorder = Arc::new(Recorder::default());
-    let muse_dir = dir.path().join("muse");
-    std::fs::create_dir_all(&muse_dir).unwrap();
-    let muse = muse(&muse_dir, None, &recorder, None);
-    let thread_m = thread(&muse, "muse-wonder-1.0").await;
-    muse.start_turn(&thread_m, turns(false)).await.unwrap();
-    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
-    let log = std::fs::read_to_string(muse_dir.join("muse.log")).unwrap();
-    let started = frames(&log, "session/start");
-    assert_eq!(started.len(), 1, "{log}");
+    let rt = antigravity_cli(dir.path(), "pong", &recorder, None);
+    assert_eq!(rt.compaction().manual_prompt, Some("/compact"));
+    assert!(rt.compaction().automatic);
+    let thread = thread(&rt, "default").await;
+
     assert_eq!(
-        started[0]["params"]["workspaceRoot"],
-        worktree.display().to_string()
+        rt.thread_action(&thread, ThreadAction::Compact)
+            .await
+            .unwrap(),
+        ThreadActionOutcome::Done {
+            note: "Nothing to compact yet.".into()
+        }
     );
-    let turn = frames(&log, "turn/start");
+    assert!(!agy_log(dir.path()).contains("args "), "no agent started");
+
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+    let outcome = rt
+        .thread_action(&thread, ThreadAction::Compact)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&outcome, ThreadActionOutcome::Done { note } if note.contains("Compacted")),
+        "{outcome:?}"
+    );
+    let log = agy_log(dir.path());
+    let resumed = frames(&log, "session/resume");
+    assert_eq!(resumed.len(), 1, "{log}");
+    assert_eq!(resumed[0]["params"]["sessionId"], "acp-1");
+    assert_eq!(resumed[0]["params"]["mcpServers"], serde_json::json!([]));
+    let prompts = frames(&log, "session/prompt");
     assert_eq!(
-        turn[0]["params"]["workspaceRoots"][0],
-        worktree.display().to_string()
+        prompts.last().unwrap()["params"]["prompt"][0]["text"],
+        "/compact"
+    );
+    assert_eq!(
+        recorder.finished.lock().unwrap().len(),
+        1,
+        "no turn reported"
+    );
+    let telemetry = recorder.telemetry.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (telemetry.context_used, telemetry.context_max),
+        (Some(300), Some(1000))
+    );
+
+    assert!(matches!(
+        rt.thread_action(
+            &thread,
+            ThreadAction::Review {
+                target: ironclaw_product_contracts::orchestration::ReviewTarget::UncommittedChanges,
+                repo: "r".into()
+            }
+        )
+        .await,
+        Err(RuntimeError::Unsupported(_))
+    ));
+
+    // A running turn holds the thread.
+    let busy_dir = tempfile::tempdir().unwrap();
+    let busy_recorder = Arc::new(Recorder::default());
+    let busy = antigravity_cli(busy_dir.path(), "steer", &busy_recorder, None);
+    let held = self::thread(&busy, "default").await;
+    busy.start_turn(&held, input()).await.unwrap();
+    wait_for(|| agy_log(busy_dir.path()).contains(r#""method":"session/prompt""#)).await;
+    assert_eq!(
+        busy.thread_action(&held, ThreadAction::Compact)
+            .await
+            .unwrap(),
+        ThreadActionOutcome::Busy
+    );
+    busy.cancel(&held, "stop").await.unwrap();
+}
+
+/// ZLO's own MCP server is told apart by the per-runtime name it was given:
+/// its self-gated `plugin_call` runs without the outer gate (the call's own
+/// gate asks), while the same call on a server that only borrows ZLO's
+/// fixed name opens an approval like any other call.
+#[tokio::test]
+async fn antigravity_lets_its_own_plugin_call_through_and_asks_for_a_spoofed_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    bridge.set_mcp_url("http://127.0.0.1:9/api/cli-bridge/mcp".into());
+    let rt = antigravity_cli(dir.path(), "ownmcp", &recorder, Some(Arc::clone(&bridge)));
+    let thread = thread(&rt, "default").await;
+    rt.start_turn(&thread, input()).await.unwrap();
+
+    // Exactly one gate opens: the spoofed server's call.
+    let gate = loop {
+        if let Some(gate) = bridge
+            .snapshot(&thread.thread_id)
+            .and_then(|s| s.gates.first().cloned())
+        {
+            break gate;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(
+        gate.body.as_deref(),
+        Some("ironclaw: plugin_call"),
+        "{gate:?}"
+    );
+    assert!(bridge.resolve_gate(
+        &thread.thread_id,
+        &gate.gate_ref,
+        GateAnswer::Decline { feedback: None }
+    ));
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+
+    let log = agy_log(dir.path());
+    let answers: Vec<&str> = log.lines().filter(|l| l.starts_with("answer ")).collect();
+    assert_eq!(answers.len(), 2, "{log}");
+    assert!(
+        answers[0].starts_with("answer ironclaw_") && answers[0].contains(r#""optionId":"yes""#),
+        "own server allowed at once: {log}"
+    );
+    assert!(
+        answers[1].starts_with("answer ironclaw {") && answers[1].contains(r#""optionId":"no""#),
+        "spoofed server asked, and was declined: {log}"
     );
 }

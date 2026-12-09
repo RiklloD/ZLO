@@ -8,6 +8,7 @@
 mod echo;
 mod http;
 mod http_output;
+mod image_generation;
 mod json;
 mod memory;
 mod model_visible_output;
@@ -60,6 +61,10 @@ pub(crate) use self::schemas::{
 
 pub use echo::ECHO_CAPABILITY_ID;
 pub use http::{HTTP_CAPABILITY_ID, HTTP_SAVE_CAPABILITY_ID};
+pub use image_generation::{
+    GENERATE_IMAGE_CAPABILITY_ID, extend_builtin_package_with_image_generation,
+    register_image_generation_first_party_handler,
+};
 pub use ironclaw_memory::{
     MEMORY_READ_CAPABILITY_ID, MEMORY_SEARCH_CAPABILITY_ID, MEMORY_TREE_CAPABILITY_ID,
     MEMORY_WRITE_CAPABILITY_ID, PROFILE_SET_CAPABILITY_ID,

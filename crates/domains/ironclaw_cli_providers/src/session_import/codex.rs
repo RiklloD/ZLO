@@ -33,7 +33,7 @@ use crate::codex::{cwd_file_in, thread_file_in, transcript_in};
 const OWN_ORIGINATOR: &str = "ironclaw";
 
 /// Which folded messages a batch still has to write.
-enum Dedupe {
+pub(super) enum Dedupe {
     /// Same file, same generation: those after the highest source offset
     /// the transcript already holds for it.
     After(Option<u64>),
@@ -43,7 +43,7 @@ enum Dedupe {
 }
 
 impl Dedupe {
-    fn keep(&mut self, f: &Folded) -> bool {
+    pub(super) fn keep(&mut self, f: &Folded) -> bool {
         match self {
             Self::After(done) => done.is_none_or(|d| f.end > d),
             Self::Content(held) => match held.get_mut(&message_key(&f.message)) {
@@ -74,21 +74,21 @@ fn message_key(m: &HistoryMessage) -> String {
 }
 
 /// Where a batch run starts and what it may still write.
-struct Cursor {
-    from: u64,
-    generation: i64,
-    dedupe: Dedupe,
+pub(super) struct Cursor {
+    pub(super) from: u64,
+    pub(super) generation: i64,
+    pub(super) dedupe: Dedupe,
 }
 
 /// What the transcript already holds from imports.
 #[derive(Default)]
-struct Held {
+pub(super) struct Held {
     /// Highest source offset per generation.
-    ends: HashMap<i64, u64>,
-    keys: HashMap<String, u32>,
+    pub(super) ends: HashMap<i64, u64>,
+    pub(super) keys: HashMap<String, u32>,
 }
 
-async fn held(path: &Path) -> Result<Held, ImportError> {
+pub(super) async fn held(path: &Path) -> Result<Held, ImportError> {
     let mut out = Held::default();
     let mut lines = match lines::Lines::open(path, 0).await {
         Ok(lines) => lines,
@@ -113,7 +113,7 @@ async fn held(path: &Path) -> Result<Held, ImportError> {
 }
 
 /// Close off a torn last line, so the next append starts on a line of its own.
-async fn close_torn_line(path: &Path) -> Result<(), ImportError> {
+pub(super) async fn close_torn_line(path: &Path) -> Result<(), ImportError> {
     let mut file = match tokio::fs::File::open(path).await {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -135,7 +135,7 @@ async fn close_torn_line(path: &Path) -> Result<(), ImportError> {
 }
 
 /// Write `messages` to the transcript, each marked with its source offset.
-async fn write_batch(
+pub(super) async fn write_batch(
     path: &Path,
     messages: &[&Folded],
     generation: i64,

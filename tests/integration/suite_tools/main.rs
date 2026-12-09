@@ -27,6 +27,8 @@ mod external_tool_gate_denied_resume;
 mod hosted_mcp_registration;
 #[path = "../http_matcher.rs"]
 mod http_matcher;
+#[path = "../image_gen_bridge.rs"]
+mod image_gen_bridge;
 #[path = "../lease_wedge.rs"]
 mod lease_wedge;
 #[path = "../mcp.rs"]

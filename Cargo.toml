@@ -151,6 +151,7 @@ libc = "0.2"
 # hyper-rustls 0.25 → rustls 0.22) is still pinned by `remote` + `tls` in
 # every published libsql release up to and including 0.10.0 — see deny.toml.
 libsql = { version = "0.10", default-features = false, features = ["core"] }
+nix = { version = "0.32", default-features = false }
 parking_lot = "0.13"
 percent-encoding = "2"
 proptest = "1"
@@ -445,6 +446,11 @@ ironclaw_triggers = { path = "crates/domains/ironclaw_triggers", version = "0.1.
 ironclaw_conversations = { path = "crates/domains/ironclaw_conversations", version = "0.1.0" }
 ironclaw_supermemory = { path = "crates/domains/ironclaw_supermemory", version = "0.1.0" }
 ironclaw_computer_use = { path = "crates/lanes/ironclaw_computer_use", version = "0.1.0" }
+# The CLI MCP bridge, the orchestrator engine behind it and its libSQL store,
+# for the `generate_image` bridge-route scenario (image_gen_bridge.rs).
+ironclaw_cli_providers = { path = "crates/domains/ironclaw_cli_providers", version = "0.1.0" }
+ironclaw_orchestrator = { path = "crates/domains/ironclaw_orchestrator", version = "0.1.0" }
+ironclaw_libsql_runtime = { path = "crates/substrates/ironclaw_libsql_runtime", version = "0.1.0" }
 ironclaw_trust = { path = "crates/kernel/ironclaw_trust", version = "0.1.0" }
 ironclaw_wasm = { path = "crates/lanes/ironclaw_wasm", version = "0.1.0" }
 # Reusable before/after database probe used by dedicated measured workloads.

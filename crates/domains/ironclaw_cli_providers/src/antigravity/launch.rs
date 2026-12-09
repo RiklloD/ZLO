@@ -15,7 +15,7 @@ use tokio::process::Command;
 use super::AntigravityConfig;
 
 /// The `agy` release the native launch was checked against.
-pub const EXPECTED_CLI_VERSION: &str = "1.5.11";
+pub const EXPECTED_CLI_VERSION: &str = "1.5.23";
 
 /// The first `agy` release with an ACP server (`agy acp`); it also steers a
 /// running turn with the next `session/prompt`.
@@ -62,9 +62,12 @@ impl AgentLaunch {
     }
 }
 
-/// The agent process: allowlisted environment, its own profile, its own
-/// process group, no browser.
-pub(super) fn agent_command(c: &AntigravityConfig) -> Command {
+/// The agent process, working in `cwd`: allowlisted environment, its own
+/// profile, its own process group, no browser. The native CLI may also
+/// read the attachments folder (`--add-dir`, when it exists: a turn in a
+/// project folder still reads what the person attached) and runs under
+/// its own sandbox when the config asks.
+pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
     let mut cmd = match &c.launch {
         AgentLaunch::Cli { agy } => {
             let mut cmd = Command::new(agy);
@@ -75,6 +78,12 @@ pub(super) fn agent_command(c: &AntigravityConfig) -> Command {
                 .arg("--app-data-dir")
                 .arg(APP_DATA_DIR)
                 .arg("--disable-telemetry");
+            if let Some(root) = c.attachments_root.as_ref().filter(|r| r.is_dir()) {
+                cmd.arg("--add-dir").arg(root);
+            }
+            if c.sandbox {
+                cmd.arg("--sandbox");
+            }
             cmd
         }
         AgentLaunch::Runtime { server, .. } => Command::new(server),
@@ -111,7 +120,7 @@ pub(super) fn agent_command(c: &AntigravityConfig) -> Command {
             }
         }
     }
-    cmd.current_dir(&c.work_dir)
+    cmd.current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -546,6 +555,8 @@ mod tests {
             background_hold: Duration::from_secs(30),
             prompt_silence: Duration::from_secs(120),
             keyring: None,
+            attachments_root: None,
+            sandbox: false,
         }
     }
 
@@ -650,7 +661,7 @@ mod tests {
     fn the_agent_never_updates_itself_mid_turn() {
         let dir = tempfile::tempdir().unwrap();
         let config = test_config(dir.path().join("p"), dir.path().join("s"), None);
-        let command = agent_command(&config);
+        let command = agent_command(&config, &config.work_dir);
         let env: Vec<_> = command.as_std().get_envs().collect();
         assert!(
             env.iter()
@@ -659,13 +670,51 @@ mod tests {
         );
     }
 
+    fn args(command: &Command) -> Vec<String> {
+        command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// The native CLI reads the attachments folder (only once it exists)
+    /// and runs sandboxed only when asked; the session works in the folder
+    /// the turn names. The legacy runtime takes neither flag.
+    #[test]
+    fn cli_flags_follow_the_attachments_folder_and_the_sandbox_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config(dir.path().join("p"), dir.path().join("s"), None);
+        let root = dir.path().join("attachments");
+        config.attachments_root = Some(root.clone());
+        let plain = args(&agent_command(&config, &config.work_dir));
+        assert!(!plain.iter().any(|a| a == "--add-dir"), "{plain:?}");
+        assert!(!plain.iter().any(|a| a == "--sandbox"), "off by default");
+
+        std::fs::create_dir_all(&root).unwrap();
+        config.sandbox = true;
+        let worktree = dir.path().join("worktree");
+        let command = agent_command(&config, &worktree);
+        let flags = args(&command);
+        let at = flags.iter().position(|a| a == "--add-dir").unwrap();
+        assert_eq!(flags[at + 1], root.display().to_string());
+        assert!(flags.iter().any(|a| a == "--sandbox"), "{flags:?}");
+        assert_eq!(command.as_std().get_current_dir(), Some(worktree.as_path()));
+
+        config.launch = AgentLaunch::Runtime {
+            server: dir.path().join("server"),
+            harness: dir.path().join("harness"),
+        };
+        assert!(args(&agent_command(&config, &config.work_dir)).is_empty());
+    }
+
     /// t3code #45979: agy's shells keep the host temp folder; only the
     /// legacy runtime, which unpacks itself per launch, gets the profile's.
     #[test]
     fn only_the_legacy_runtime_gets_the_profile_temp_folder() {
         let dir = tempfile::tempdir().unwrap();
         let tmp_of = |config: &AntigravityConfig| {
-            agent_command(config)
+            agent_command(config, &config.work_dir)
                 .as_std()
                 .get_envs()
                 .find(|(k, _)| *k == "TMPDIR")

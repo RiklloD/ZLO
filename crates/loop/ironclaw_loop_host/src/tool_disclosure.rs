@@ -388,6 +388,7 @@ fn builtin_discovery_namespace(local_id: &str) -> DiscoveryNamespace {
     } else if local_id.starts_with("outbound_")
         || local_id.starts_with("notification_")
         || local_id == "attach_workspace_file_to_reply"
+        || local_id == "generate_image"
     {
         DiscoveryNamespace::Messaging
     } else if local_id.starts_with("trace_commons.") {

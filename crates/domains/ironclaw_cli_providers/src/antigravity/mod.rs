@@ -34,23 +34,38 @@
 //! token minted for the turn and revoked when the turn ends ([`McpToken`]).
 //! One agent process serves one turn, so the token never outlives the
 //! process that holds it. `agy` asks `session/request_permission` before
-//! every MCP tool call, so those calls are IronClaw approvals like any other.
+//! every MCP tool call. A call of ZLO's own server (named with a random
+//! suffix per runtime, so no server configured elsewhere can pass for it)
+//! is decided like the route's calls on Claude: a self-gated tool and a
+//! reading one run, a refused one is rejected with its reason, the rest ask;
+//! every other MCP call is an IronClaw approval like any other ([`approve`]).
+//!
+//! A turn works in its worktree, else its profile's folder, else the shared
+//! work folder, and reads attached files from their landing folder
+//! (`--add-dir`); files the agent takes inline (images, audio, video, PDFs,
+//! per its `promptCapabilities`) also ride the prompt ([`media`]). `Compact`
+//! on an idle thread sends agy's `/compact` from a host of its own
+//! ([`compact`]).
 //! The legacy runtime gets no server: its MCP support was never checked.
 //! The delegation, visuals and tool notes go to every session, with or
 //! without a profile ([`TurnContext`]). `agy`'s own subagent tools run
 //! without asking, so the client cannot block them; the notes forbid them
-//! and a permission request for one is refused ([`AGY_SUBAGENT_TOOLS`]).
+//! and a permission request for one is refused ([`approve`]).
 
+mod approve;
+mod compact;
 mod context;
 mod fold;
+pub mod image_gen;
 pub mod launch;
 mod live;
 mod locked;
+mod media;
 mod outcome;
-mod ownership;
+pub(crate) mod ownership;
 mod paths;
 pub mod signin;
-mod sqlite;
+pub(crate) mod sqlite;
 mod steer;
 mod store;
 mod superseded;
@@ -69,19 +84,21 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_host_api::turn::DenialFeedback;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadRecord, ThreadScope, now_ms};
 use ironclaw_orchestrator::runtime::*;
+use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
-use crate::bridge::{CallClaim, CliBridge, Receipt};
+use crate::bridge::CliBridge;
 use crate::interaction;
 use crate::journal;
-use crate::permissions::{self, PermissionDecision, PermissionRequest};
+use crate::permissions;
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
 use crate::slot::{Claim, GroupGuard, Slots};
-use context::{AGY_SUBAGENT_DENIAL, AGY_SUBAGENT_TOOLS, McpToken, TurnContext};
+use approve::PermissionScope;
+use context::{McpToken, TurnContext};
 use fold::PromptFold;
 use launch::AgentLaunch;
 use live::LiveFold;
@@ -149,7 +166,8 @@ pub struct AntigravityConfig {
     /// How long `authenticate` may take. A missing sign-in waits for a
     /// browser here, which a background turn cannot open, so keep it short.
     pub auth_timeout: Duration,
-    /// Working directory of every session.
+    /// Working directory of a session when the turn names none (no
+    /// worktree, no profile folder).
     pub work_dir: PathBuf,
     /// Session-id map, transcripts and the model list.
     pub state_dir: PathBuf,
@@ -174,17 +192,23 @@ pub struct AntigravityConfig {
     /// account is signed in without starting the agent
     /// ([`signin::KeyringEntry::agy`]); `None` checks no keyring.
     pub keyring: Option<signin::KeyringEntry>,
+    /// Where attached files land (`~/.ironclaw/attachments`): the native
+    /// CLI gets it as `--add-dir` when it exists, so a turn in a project
+    /// folder can still read them, and it is the only folder inline prompt
+    /// media are read from. `None` reads none.
+    pub attachments_root: Option<PathBuf>,
+    /// Run the native CLI with `--sandbox` (agy's own sandbox for the
+    /// commands it runs). Off by default.
+    pub sandbox: bool,
 }
 
 impl AntigravityConfig {
     fn session_file(&self, key: &str) -> PathBuf {
-        self.state_dir.join("sessions").join(key)
+        session_file_in(&self.state_dir, key)
     }
 
     fn transcript(&self, key: &str) -> PathBuf {
-        self.state_dir
-            .join("transcripts")
-            .join(format!("{key}.jsonl"))
+        transcript_in(&self.state_dir, key)
     }
 
     fn models_file(&self) -> PathBuf {
@@ -237,8 +261,11 @@ pub struct AntigravityRuntime {
     /// How the profile's skills are listed and their reads counted. agy's
     /// own `~/.gemini` skills are listed by agy itself and stay as they are.
     skills: Arc<crate::skill_listing::CliSkills>,
-    /// Per-thread working folder (bound worktree, or profile folder), kept so
-    /// steer restarts stay in the same folder.
+    /// The name ZLO's MCP server goes by in this runtime's sessions
+    /// ([`context::mcp_server_name`]).
+    mcp_server: Arc<str>,
+    /// Threads whose turns work in a folder of their own (their worktree,
+    /// else their profile's folder), from their latest turn.
     work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
@@ -267,6 +294,7 @@ impl AntigravityRuntime {
             sign_in: Arc::default(),
             write_timeout: rpc::WRITE_TIMEOUT,
             skills,
+            mcp_server: context::mcp_server_name().into(),
             work_dirs: Mutex::new(HashMap::new()),
             #[cfg(test)]
             prep_gate: None,
@@ -288,6 +316,31 @@ impl AntigravityRuntime {
     pub fn with_write_timeout(mut self, timeout: Duration) -> Self {
         self.write_timeout = timeout;
         self
+    }
+
+    /// Bind the thread's turns to the folder `input` names: its worktree,
+    /// else its profile's folder; neither unbinds it.
+    fn bind_work_dir(&self, thread: &ThreadId, input: &TurnInput) {
+        let dir = input
+            .work_dir
+            .clone()
+            .or_else(|| input.profile.as_ref().and_then(|p| p.folder.clone()));
+        if let Ok(mut dirs) = self.work_dirs.lock() {
+            match dir {
+                Some(dir) => dirs.insert(thread.clone(), dir),
+                None => dirs.remove(thread),
+            };
+        }
+    }
+
+    /// Where the thread's agent works: its bound folder, else the shared
+    /// work folder.
+    fn work_dir(&self, thread: &ThreadId) -> PathBuf {
+        self.work_dirs
+            .lock()
+            .ok() // silent-ok: a poisoned map only follows a panic elsewhere; the shared folder is used
+            .and_then(|dirs| dirs.get(thread).cloned())
+            .unwrap_or_else(|| self.config.work_dir.clone())
     }
 
     /// Start the turn the `claim` admitted. Every early return drops the
@@ -313,12 +366,12 @@ impl AntigravityRuntime {
         launch::prepare_dirs(&self.config)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("antigravity dirs: {}", e.kind())))?;
-        let cwd = self
-            .work_dirs
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&thread.thread_id).cloned())
-            .unwrap_or_else(|| self.config.work_dir.clone());
+        // An imported terminal session runs in the folder it ran in (the
+        // folder still there and the same one), every other in its worktree,
+        // profile folder, or the shared work folder.
+        let imported_dir =
+            crate::workspace::resolve(&cwd_file_in(&self.config.state_dir, &key)).await?;
+        let work_dir = imported_dir.unwrap_or_else(|| self.work_dir(&thread.thread_id));
         #[cfg(test)]
         crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -335,8 +388,7 @@ impl AntigravityRuntime {
         // started with no one present (a delegated brief, an auto-continue,
         // a result delivery) gets the browser stubs: a sign-in that needs a
         // browser fails the turn instead of opening one unattended.
-        let mut command = launch::agent_command(&self.config);
-        command.current_dir(&cwd);
+        let mut command = launch::agent_command(&self.config, &work_dir);
         if !attended {
             let stubs = launch::browser_stubs(&self.config)
                 .await
@@ -396,8 +448,8 @@ impl AntigravityRuntime {
         let mcp = McpToken::mint(
             &self.config.launch,
             self.bridge.as_ref(),
-            &thread.thread_id,
-            &run_id,
+            (&thread.thread_id, &run_id),
+            &self.mcp_server,
         );
         // Recorded once the prompt is on the wire, like the inline notes: a
         // turn that fails to launch keeps the thread's earlier record.
@@ -409,9 +461,9 @@ impl AntigravityRuntime {
         );
         let turn = Turn {
             mcp,
+            work_dir,
             delivery,
             config: Arc::clone(&self.config),
-            cwd,
             key,
             model: thread.model.clone(),
             effort,
@@ -556,6 +608,7 @@ impl AntigravityRuntime {
     /// Ask the agent to cancel, then kill its process group if it does not
     /// settle within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
+        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         // Sets the turn's cancelled flag; a turn still preparing never runs.
         if !self.active.stop_admitted(thread).await {
             return;
@@ -613,6 +666,8 @@ struct AgentTraits {
     steers: bool,
     /// `_meta.antigravity.systemPrompt.append` is honored.
     appends: bool,
+    /// The prompt content besides text it takes (attached files inline).
+    media: media::PromptMedia,
 }
 
 pub(super) type PromptFuture = Pin<Box<dyn Future<Output = Result<Value, RpcError>> + Send>>;
@@ -672,14 +727,20 @@ fn not_confirmed(text: &str) -> String {
 /// Put a `session/prompt` frame on the wire now (frames go out in the
 /// order sent) and return the wait for its answer. A steer is acknowledged
 /// only after this returns, so no later steer can replace an unsent one.
+/// `media` follows the text block (attached files the agent takes inline);
+/// the text, attachment lines included, always goes whole.
 fn send_prompt(
     client: &RpcClient,
     session_id: &str,
     text: &str,
+    media: &[Value],
 ) -> Result<(PromptFuture, rpc::Written), RpcError> {
+    let prompt: Vec<Value> = std::iter::once(json!({"type": "text", "text": text}))
+        .chain(media.iter().cloned())
+        .collect();
     let params = json!({
         "sessionId": session_id,
-        "prompt": [{"type": "text", "text": text}],
+        "prompt": prompt,
     });
     let (reply, written) = client.start_request_acked("session/prompt", params)?;
     Ok((Box::pin(reply.wait(PROMPT_TIMEOUT)), written))
@@ -703,7 +764,6 @@ async fn settled_failure(
 /// One turn's protocol work, owned by its task.
 struct Turn {
     config: Arc<AntigravityConfig>,
-    cwd: PathBuf,
     key: String,
     model: Option<String>,
     effort: Option<String>,
@@ -722,6 +782,8 @@ struct Turn {
     run_id: String,
     /// ZLO's MCP server for this turn; revoked when the turn is dropped.
     mcp: Option<McpToken>,
+    /// The session's working folder (`cwd` of the agent and of ACP).
+    work_dir: PathBuf,
     /// What the turn sends, for the context meter; recorded once its first
     /// prompt is on the wire.
     delivery: crate::context_meter::Delivery,
@@ -822,6 +884,7 @@ impl Turn {
         // agent logs at once is this turn's.
         let mut log = outcome::SessionLog::open(&self.config.profile_dir, &session_id).await;
         let first = self.prompt_text(agent, recap.as_deref());
+        let first_media = self.media(agent, &first).await;
         let mut answer: Result<Value, RpcError> = Err(RpcError::Closed);
         let mut superseded = Superseded::default();
         // Checked and queued under the session lock Stop takes for its
@@ -830,7 +893,7 @@ impl Turn {
         // prompt is queued after its cancel.
         let first_sent = match self.session.lock() {
             Ok(_guard) if self.cancelled.load(Ordering::SeqCst) => None,
-            Ok(_guard) => Some(send_prompt(&client, &session_id, &first)),
+            Ok(_guard) => Some(send_prompt(&client, &session_id, &first, &first_media)),
             Err(_) => None, // silent-ok: a poisoned lock only follows a panic elsewhere; the turn ends
         };
         let Some(first_sent) = first_sent else {
@@ -1096,13 +1159,15 @@ impl Turn {
                             earlier_hidden.push(failure);
                         }
                     }
+                    // Read before the lock: no I/O while it is held.
+                    let steer_media = self.media(agent, &request.text).await;
                     // Checked and queued under the session lock, which Stop
                     // takes to send its cancel: no prompt goes out after it.
                     // No I/O in between: the requester is answered at once
                     // and waits only for the frame's write.
                     let queued = match self.session.lock() {
                         Ok(_guard) if self.cancelled.load(Ordering::SeqCst) => None,
-                        Ok(_guard) => match send_prompt(&client, &session_id, &request.text) {
+                        Ok(_guard) => match send_prompt(&client, &session_id, &request.text, &steer_media) {
                             Ok(sent) => Some(sent),
                             Err(error) => {
                                 tracing::debug!(error = %error.label(), "antigravity: steer not sent");
@@ -1287,7 +1352,7 @@ impl Turn {
     ) -> Option<(PromptFuture, rpc::Written)> {
         match self.session.lock() {
             Ok(_guard) if self.cancelled.load(Ordering::SeqCst) => None,
-            Ok(_guard) => send_prompt(client, session_id, text)
+            Ok(_guard) => send_prompt(client, session_id, text, &[])
                 .inspect_err(
                     |e| tracing::debug!(error = %e.label(), "antigravity: prompt not sent"),
                 )
@@ -1319,6 +1384,11 @@ impl Turn {
         crate::with_context(&self.text, context.as_deref())
     }
 
+    /// The attached files of `text` as the content blocks this agent takes.
+    async fn media(&self, agent: AgentTraits, text: &str) -> Vec<Value> {
+        media::blocks(self.config.attachments_root.as_deref(), agent.media, text).await
+    }
+
     /// Whether the first prompt carries the inline context.
     fn carries_inline(&self, agent: AgentTraits) -> bool {
         !agent.appends && !self.text.trim_start().starts_with('/')
@@ -1341,6 +1411,7 @@ impl Turn {
         let agent = AgentTraits {
             steers: self.config.launch.may_steer() && launch::steers_with_prompt(&init),
             appends: launch::appends_system_prompt(&init),
+            media: media::PromptMedia::of(&init),
         };
         // Noted under the time the attempt started: an older attempt that
         // finishes later cannot overwrite it.
@@ -1374,7 +1445,7 @@ impl Turn {
             return Err(outcome);
         }
 
-        let cwd = self.cwd.display().to_string();
+        let cwd = self.work_dir.display().to_string();
         let meta = |extra: Option<&str>| -> Value {
             let system =
                 crate::join_notes([extra.map(str::to_string), self.context.system.clone()]);
@@ -1644,9 +1715,14 @@ impl Turn {
         params: Value,
     ) {
         let client = client.clone();
-        let bridge = self.bridge.clone();
-        let (thread, run) = (self.thread_id.clone(), self.run_id.clone());
-        let (runtime, session) = (self.config.runtime_id.clone(), session_id.to_string());
+        let scope = PermissionScope {
+            bridge: self.bridge.clone(),
+            thread: self.thread_id.clone(),
+            run: self.run_id.clone(),
+            runtime: self.config.runtime_id.clone(),
+            session: session_id.to_string(),
+            own_server: self.mcp.as_ref().map(|m| m.name().to_string()),
+        };
         let steer = agent.steers.then(|| self.steer_tx.clone());
         let pending = Arc::clone(&self.permissions);
         // Claimed here, before any await, so the reason is what the model
@@ -1655,19 +1731,12 @@ impl Turn {
         let call_id = params["toolCall"]["toolCallId"]
             .as_str()
             .map(str::to_string);
-        let claim = permissions::claim(bridge.as_deref(), &thread, &run).with_call_id(call_id);
+        let claim = permissions::claim(scope.bridge.as_deref(), &scope.thread, &scope.run)
+            .with_call_id(call_id);
         pending.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
-            let (answer, feedback, mut receipt) = answer_permission(
-                bridge.clone(),
-                &thread,
-                &run,
-                &runtime,
-                &session,
-                &params,
-                claim,
-            )
-            .await;
+            let (answer, feedback, mut receipt) =
+                approve::answer_permission(&scope, &params, claim).await;
             // ACP's replies carry no free text, so they go as given; the
             // receipt follows the reply onto the agent's stdin: a steer that
             // answered this call goes out only after it, with its words.
@@ -1683,7 +1752,13 @@ impl Turn {
             receipt.delivered(false);
             pending.fetch_sub(1, Ordering::SeqCst);
             if let Some(feedback) = feedback {
-                deliver_feedback(bridge.as_deref(), steer.as_ref(), &thread, &feedback).await;
+                deliver_feedback(
+                    scope.bridge.as_deref(),
+                    steer.as_ref(),
+                    &scope.thread,
+                    &feedback,
+                )
+                .await;
             }
         });
     }
@@ -1766,112 +1841,6 @@ async fn deliver_feedback(
     }
 }
 
-/// The ACP answer to one `session/request_permission`, and a rejection's
-/// feedback for the caller to deliver. Antigravity's own questions (an
-/// `interaction_*` call that passes [`interaction::acp_interaction_form`]:
-/// no effect, no persistent option) become a question form; everything
-/// else, including an `interaction_*` request that fails that check, is an
-/// approval through the shared seam, which only ever picks a once-scoped
-/// option.
-async fn answer_permission(
-    bridge: Option<Arc<CliBridge>>,
-    thread: &ThreadId,
-    run_id: &str,
-    runtime: &str,
-    session_id: &str,
-    params: &Value,
-    claim: CallClaim,
-) -> (Value, Option<DenialFeedback>, Receipt) {
-    if let (Some(bridge), Some(form)) = (&bridge, interaction::acp_interaction_form(params)) {
-        // ACP's interaction reply carries no free text: a steer that
-        // answered it sends its words as the steer (the receipt drops).
-        let (outcome, receipt) = bridge
-            .ask_receipted(thread, run_id, "antigravity_question", form.clone(), claim)
-            .await;
-        return (
-            interaction::acp_interaction_reply(&form, outcome.answer()),
-            None,
-            receipt,
-        );
-    }
-    permission_answer(
-        bridge.as_deref(),
-        thread,
-        run_id,
-        runtime,
-        session_id,
-        params,
-        claim,
-    )
-    .await
-}
-
-/// The ACP answer to one approval through the shared seam: the once-scoped
-/// allow or reject option, or `cancelled` when the request offers neither.
-async fn permission_answer(
-    bridge: Option<&CliBridge>,
-    thread: &ThreadId,
-    run_id: &str,
-    runtime: &str,
-    session_id: &str,
-    params: &Value,
-    claim: CallClaim,
-) -> (Value, Option<DenialFeedback>, Receipt) {
-    let call = &params["toolCall"];
-    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
-    // A call through `call_mcp_tool` asks about the MCP tool it runs.
-    let proxied = live::proxied_mcp(call);
-    let request = PermissionRequest {
-        runtime: runtime.to_string(),
-        session_id: session_id.to_string(),
-        tool: match &proxied {
-            Some(_) => "mcp".to_string(),
-            None => ["name", "kind", "title"]
-                .iter()
-                .find_map(|k| call.get(*k).and_then(Value::as_str))
-                .unwrap_or("tool")
-                .to_string(),
-        },
-        subject: match &proxied {
-            Some((server, tool)) => Some(format!("{server}: {tool}")),
-            None => call
-                .get("title")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        },
-        // ACP tool calls carry no justification; the bridge falls back to
-        // what the model said before the call.
-        reason: None,
-    };
-    // No exemption for ZLO's self-gated `plugin_call` here: ACP names the
-    // MCP server only in display metadata, which a third-party server's call
-    // can mimic. Antigravity asks twice (this outer call, then the call's own
-    // gate) until the resolved server can be verified.
-    let (decision, receipt) = if AGY_SUBAGENT_TOOLS.contains(&request.tool.as_str()) {
-        let feedback = DenialFeedback::new(AGY_SUBAGENT_DENIAL)
-            .inspect_err(|error| tracing::debug!(%error, "antigravity: subagent denial unsent"))
-            .ok(); // silent-ok: the call is still refused, only the explanation is lost
-        (PermissionDecision::Deny { feedback }, Receipt::none())
-    } else {
-        permissions::decide_receipted(bridge, thread, run_id, &request, claim).await
-    };
-    let (kind, feedback) = match decision {
-        PermissionDecision::AllowOnce => ("allow_once", None),
-        // ACP's permission outcome is an option id with no message: the
-        // feedback goes to the agent another way.
-        PermissionDecision::Deny { feedback } => ("reject_once", feedback),
-    };
-    let answer = params["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|o| o.get("kind").and_then(Value::as_str) == Some(kind))
-        .and_then(|o| o.get("optionId").and_then(Value::as_str))
-        .map(|option| json!({"outcome": {"outcome": "selected", "optionId": option}}))
-        .unwrap_or(cancelled);
-    (answer, feedback, receipt)
-}
-
 #[async_trait]
 impl TurnRuntime for AntigravityRuntime {
     fn id(&self) -> RuntimeId {
@@ -1885,7 +1854,13 @@ impl TurnRuntime for AntigravityRuntime {
         goal: Option<&str>,
     ) -> ironclaw_orchestrator::context_report::ContextSample {
         self.sent.sample(thread, || {
-            let context = TurnContext::new(&Arc::default(), thread, profile, None, (goal, None));
+            let context = TurnContext::new(
+                &Arc::default(),
+                (thread, &self.mcp_server),
+                profile,
+                None,
+                (goal, None),
+            );
             let mcp = McpToken::available(&self.config.launch, self.bridge.as_ref());
             (context.session.then(context.turn), mcp)
         })
@@ -1902,12 +1877,34 @@ impl TurnRuntime for AntigravityRuntime {
         }
     }
 
+    /// A turn runs in its worktree, else its profile's folder, else the
+    /// shared work folder.
     fn supports_work_dir(&self) -> bool {
         true
     }
 
     fn default_work_dir(&self) -> Option<PathBuf> {
         Some(self.config.work_dir.clone())
+    }
+
+    /// `/compact` sent as a turn is agy's own compaction (`Compact` sends
+    /// the same on an idle thread); agy also compacts near the limit.
+    fn compaction(&self) -> RuntimeCompaction {
+        RuntimeCompaction {
+            manual_prompt: Some(compact::COMPACT_PROMPT),
+            automatic: true,
+        }
+    }
+
+    async fn thread_action(
+        &self,
+        thread: &ThreadRecord,
+        action: ThreadAction,
+    ) -> Result<ThreadActionOutcome, RuntimeError> {
+        match action {
+            ThreadAction::Compact => self.compact(thread).await,
+            ThreadAction::Review { .. } => Err(RuntimeError::Unsupported("antigravity review")),
+        }
     }
 
     async fn create_thread(&self, request: CreateThread) -> Result<CreatedThread, RuntimeError> {
@@ -1938,9 +1935,10 @@ impl TurnRuntime for AntigravityRuntime {
             .skills
             .listed_profile(&thread.thread_id, input.profile.as_ref(), &input.text)
             .await;
+        self.bind_work_dir(&thread.thread_id, &input);
         let context = TurnContext::new(
             &self.primed,
-            &thread.thread_id,
+            (&thread.thread_id, &self.mcp_server),
             listed.profile.as_ref(),
             listed.requested.as_deref(),
             (input.goal.as_deref(), crate::memory_guidance(&input)),
@@ -1952,15 +1950,6 @@ impl TurnRuntime for AntigravityRuntime {
             input.origin,
             TurnOrigin::UserPrompt | TurnOrigin::QueueDrain
         );
-        let folder = input
-            .work_dir
-            .or_else(|| input.profile.as_ref().and_then(|p| p.folder.clone()));
-        if let Ok(mut dirs) = self.work_dirs.lock() {
-            match folder {
-                Some(dir) => dirs.insert(thread.thread_id.clone(), dir),
-                None => dirs.remove(&thread.thread_id),
-            };
-        }
         let run_id = self
             .spawn_turn(claim, &thread, &input.text, input.effort, context, attended)
             .await?;
@@ -2016,7 +2005,13 @@ impl TurnRuntime for AntigravityRuntime {
             return Ok(SteerOutcome::Rejected);
         };
         // The restarted turn is a new agent process: it needs the notes too.
-        let context = TurnContext::new(&self.primed, &thread.thread_id, None, None, (None, None));
+        let context = TurnContext::new(
+            &self.primed,
+            (&thread.thread_id, &self.mcp_server),
+            None,
+            None,
+            (None, None),
+        );
         // A steer is the person's own message.
         self.spawn_turn(claim, thread, text, None, context, true)
             .await?;
@@ -2085,6 +2080,23 @@ impl TurnRuntime for AntigravityRuntime {
     }
 }
 
+/// `<state_dir>/sessions/<key>`: the agent's session id for a thread key.
+pub(crate) fn session_file_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("sessions").join(key)
+}
+
+/// `<state_dir>/transcripts/<key>.jsonl`: the thread's journal.
+pub(crate) fn transcript_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("transcripts").join(format!("{key}.jsonl"))
+}
+
+/// `<state_dir>/sessions/<key>.cwd`: the folder an imported terminal
+/// session ran in ([`crate::workspace`]); its turns run there. Threads
+/// started here have none and run in the work folder.
+pub(crate) fn cwd_file_in(state_dir: &Path, key: &str) -> PathBuf {
+    state_dir.join("sessions").join(format!("{key}.cwd"))
+}
+
 /// ZLO's own Antigravity folder: its profile (unless Hermes's is used),
 /// work folder and transcripts.
 pub fn state_dir(home: &Path) -> PathBuf {
@@ -2131,6 +2143,8 @@ pub fn config_for(home: &Path, launch: AgentLaunch) -> AntigravityConfig {
         background_hold: DEFAULT_BACKGROUND_HOLD,
         prompt_silence: DEFAULT_PROMPT_SILENCE,
         keyring: signin::KeyringEntry::agy(),
+        attachments_root: Some(home.join(".ironclaw").join("attachments")),
+        sandbox: false,
     }
 }
 
@@ -2164,6 +2178,8 @@ mod tests {
                 background_hold: DEFAULT_BACKGROUND_HOLD,
                 prompt_silence: DEFAULT_PROMPT_SILENCE,
                 keyring: None,
+                attachments_root: None,
+                sandbox: false,
             },
             recorder.sink(),
             None,
@@ -2196,235 +2212,5 @@ mod tests {
             "{recap}"
         );
         assert!(recap.contains("Assistant: ok ünï"), "{recap}");
-    }
-
-    #[tokio::test]
-    async fn permission_requests_wait_for_the_owner_and_questions_are_cancelled() {
-        let request = json!({
-            "sessionId": "s",
-            "toolCall": {"toolCallId": "call_1", "kind": "execute", "title": "rm -rf"},
-            "options": [
-                {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
-                {"optionId": "always", "kind": "allow_always", "name": "Always"},
-                {"optionId": "no", "kind": "reject_once", "name": "Reject"},
-            ],
-        });
-        let thread = ThreadId::new("t1").unwrap();
-        // No bridge: nobody to ask, so rejected.
-        assert_eq!(
-            permission_answer(
-                None,
-                &thread,
-                "r1",
-                "antigravity",
-                "s",
-                &request,
-                CallClaim::default()
-            )
-            .await
-            .0,
-            json!({"outcome": {"outcome": "selected", "optionId": "no"}})
-        );
-        let question = json!({"toolCall": {"toolCallId": "interaction_1"}, "options": []});
-        assert_eq!(
-            permission_answer(
-                None,
-                &thread,
-                "r1",
-                "antigravity",
-                "s",
-                &question,
-                CallClaim::default()
-            )
-            .await
-            .0["outcome"]["outcome"],
-            "cancelled"
-        );
-
-        // With a bridge the call waits as a gate; the owner's approval
-        // picks the once-scoped allow, never "always".
-        let bridge = CliBridge::new(crate::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        bridge.turn_started(&thread, "r1");
-        let waiter = {
-            let (bridge, thread) = (Arc::clone(&bridge), thread.clone());
-            tokio::spawn(async move {
-                permission_answer(
-                    Some(&bridge),
-                    &thread,
-                    "r1",
-                    "antigravity",
-                    "s",
-                    &request,
-                    bridge.claim_call(&thread, "r1"),
-                )
-                .await
-                .0
-            })
-        };
-        let gate = loop {
-            if let Some(g) = bridge
-                .snapshot(&thread)
-                .and_then(|s| s.gates.first().cloned())
-            {
-                break g;
-            }
-            tokio::task::yield_now().await;
-        };
-        assert_eq!(gate.body.as_deref(), Some("rm -rf"));
-        assert!(bridge.resolve_gate(&thread, &gate.gate_ref, crate::bridge::GateAnswer::Approve));
-        assert_eq!(
-            waiter.await.unwrap(),
-            json!({"outcome": {"outcome": "selected", "optionId": "yes"}})
-        );
-    }
-
-    /// `agy`'s own subagent tools are refused before any gate opens, with
-    /// feedback that points at `t3_delegate`.
-    #[tokio::test]
-    async fn agy_subagent_tools_are_refused_without_a_gate() {
-        let bridge = CliBridge::new(crate::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        let thread = ThreadId::new("t1").unwrap();
-        bridge.turn_started(&thread, "r1");
-        for tool in AGY_SUBAGENT_TOOLS {
-            let request = json!({
-                "sessionId": "s",
-                "toolCall": {"toolCallId": "call_1", "name": tool, "kind": "other", "title": "Run it"},
-                "options": [
-                    {"optionId": "allow", "kind": "allow_once", "name": "Allow"},
-                    {"optionId": "deny", "kind": "reject_once", "name": "Deny"},
-                ],
-            });
-            let (answer, feedback, _) = permission_answer(
-                Some(&bridge),
-                &thread,
-                "r1",
-                "antigravity",
-                "s",
-                &request,
-                bridge.claim_call(&thread, "r1"),
-            )
-            .await;
-            assert_eq!(
-                answer,
-                json!({"outcome": {"outcome": "selected", "optionId": "deny"}}),
-                "{tool}"
-            );
-            assert!(
-                feedback.is_some_and(|f| f.as_str().contains("mcp_ironclaw_t3_delegate")),
-                "{tool}"
-            );
-            assert!(
-                bridge.snapshot(&thread).is_none_or(|s| s.gates.is_empty()),
-                "no gate for {tool}"
-            );
-        }
-    }
-
-    /// Run one permission request through the same path `handle` takes and
-    /// report whether it opened a question form or an approval gate.
-    async fn route(
-        bridge: &Arc<CliBridge>,
-        thread: &ThreadId,
-        params: Value,
-    ) -> (Value, &'static str) {
-        let mut events = bridge.subscribe();
-        let claim = permissions::claim(Some(bridge), thread, "r1");
-        let waiter = {
-            let (bridge, thread) = (Arc::clone(bridge), thread.clone());
-            tokio::spawn(async move {
-                answer_permission(
-                    Some(bridge),
-                    &thread,
-                    "r1",
-                    "antigravity",
-                    "s",
-                    &params,
-                    claim,
-                )
-                .await
-                .0
-            })
-        };
-        let opened = loop {
-            match events.recv().await.unwrap() {
-                crate::bridge::LiveEvent::GateOpened { gate, .. } => {
-                    assert!(bridge.resolve_gate(
-                        thread,
-                        &gate.gate_ref,
-                        crate::bridge::GateAnswer::Approve
-                    ));
-                    break "approval";
-                }
-                crate::bridge::LiveEvent::QuestionOpened { question, .. } => {
-                    let mut answer = ironclaw_host_api::agent_plan::QuestionAnswer::default();
-                    answer.values.insert(
-                        "answer".into(),
-                        ironclaw_host_api::agent_plan::QuestionValue::Choices(vec![
-                            "Continue".into(),
-                        ]),
-                    );
-                    assert_eq!(
-                        bridge.answer_question(thread, &question.gate_ref, Some(answer)),
-                        Ok(true)
-                    );
-                    break "question";
-                }
-                _ => {}
-            }
-        };
-        (waiter.await.unwrap(), opened)
-    }
-
-    // Review finding 1: an `interaction_*` id alone must not turn a real
-    // permission request into a question card, and a card never grants a
-    // persistent permission.
-    #[tokio::test]
-    async fn spoofed_interaction_requests_go_through_approval_and_never_grant_always() {
-        let thread = ThreadId::new("t-spoof").unwrap();
-        let bridge = CliBridge::new(crate::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        bridge.turn_started(&thread, "r1");
-
-        // A persistent grant offered as "Continue": approval, and the
-        // approval picks no "always" option (there is no once-allow here).
-        let persistent = json!({
-            "toolCall": {"toolCallId": "interaction_1", "title": "Continue?"},
-            "options": [
-                {"optionId": "always", "kind": "allow_always", "name": "Continue"},
-                {"optionId": "no", "kind": "reject_once", "name": "Stop"}
-            ]
-        });
-        let (reply, opened) = route(&bridge, &thread, persistent).await;
-        assert_eq!(opened, "approval");
-        assert_eq!(reply, json!({"outcome": {"outcome": "cancelled"}}));
-
-        // A side-effecting call under a question id: approval too.
-        let execute = json!({
-            "toolCall": {"toolCallId": "interaction_2", "kind": "execute", "title": "rm -rf /tmp/x"},
-            "options": [
-                {"optionId": "go", "kind": "allow_once", "name": "Continue"},
-                {"optionId": "no", "kind": "reject_once", "name": "Stop"}
-            ]
-        });
-        let (reply, opened) = route(&bridge, &thread, execute).await;
-        assert_eq!(opened, "approval");
-        assert_eq!(
-            reply,
-            json!({"outcome": {"outcome": "selected", "optionId": "go"}})
-        );
-
-        // A plain question (no effect, no persistent option) is a form.
-        let question = json!({
-            "toolCall": {"toolCallId": "interaction_3", "title": "Proceed with the refactor?"},
-            "options": [
-                {"optionId": "c", "kind": "allow_once", "name": "Continue"},
-                {"optionId": "s", "kind": "reject_once", "name": "Stop"}
-            ]
-        });
-        let (reply, opened) = route(&bridge, &thread, question).await;
-        assert_eq!(opened, "question");
-        assert_eq!(
-            reply,
-            json!({"outcome": {"outcome": "selected", "optionId": "c"}})
-        );
     }
 }

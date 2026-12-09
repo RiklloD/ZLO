@@ -270,12 +270,14 @@ through `TurnEventSink::turn_telemetry` and served by
 Runs Google's Antigravity agent over ACP: the native `agy` CLI's
 `agy acp` stdio server when the installed `agy` is 1.5 or later (found on
 `PATH`, then `~/.local/bin`; checked against `launch::EXPECTED_CLI_VERSION`,
-`1.5.11`), else the legacy one-file runtime (`agy_acp_server.par` beside
+`1.5.23`), else the legacy one-file runtime (`agy_acp_server.par` beside
 `localharness_external`, 1.3.0) where Hermes or T3 Code installed it
 (`~/.hermes/plugin-data/t3code/antigravity-acp`, then
 `~/.t3/tools/antigravity-acp`). The native launch is
 `agy acp --gemini-dir <profile> --app-data-dir antigravity-acp
---disable-telemetry`, never `--dangerously-skip-permissions`. The protocol
+--disable-telemetry`, plus `--add-dir ~/.ironclaw/attachments` once that
+folder exists and `--sandbox` when `AntigravityConfig::sandbox` is set
+(off by default); never `--dangerously-skip-permissions`. The protocol
 is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
 `agent-client-protocol` crate is not used because it turns on
 `serde_json`'s `preserve_order` for the whole workspace build.
@@ -314,6 +316,18 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   the driver checks it before spawning and `fill` refuses a cancelled
   slot, so the agent is never launched (or is ended at once) and the turn
   is reported `Cancelled`; that Stop returns once the report is out.
+- **Folders:** `supports_work_dir`: a turn runs in its worktree
+  (`TurnInput::work_dir`), else its profile's folder, else the shared
+  `~/.ironclaw/antigravity/work` (`default_work_dir`), remembered per
+  thread for a restarted turn. The folder is both the agent's own and the
+  `cwd` of `session/new`/`session/resume`.
+- **Attachments:** the attachment lines stay in the prompt text; files the
+  agent takes natively (`initialize`'s `promptCapabilities`) also follow it
+  as content blocks, read only from inside the attachments folder:
+  images as `image` blocks (`image`), audio as `audio` blocks (`audio`,
+  1.5.27+) else embedded resources, video and PDFs as embedded resources
+  (`embeddedContext`), on the first prompt and on steers
+  (`antigravity/media.rs`; 8 files, 20 MiB each, 32 MiB together).
 - **Turns:** one agent process per turn: `initialize`, `authenticate`,
   `session/new` on the first turn (the agent's session id is kept in
   `~/.ironclaw/antigravity/sessions/<key>`), then `session/resume`. The
@@ -358,6 +372,13 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   word from it for `background_hold` (30 minutes by default), ends the
   turn `Interrupted` with an "ended unverified" error, keeping what the
   agent said in the answer and the journal.
+- **Compaction:** `compaction()` is `/compact` (agy's own command) and
+  automatic. `ThreadAction::Compact` on an idle thread claims its slot
+  (`Busy` while a turn runs), answers "Nothing to compact yet." before the
+  thread has an agent session, else starts a no-browser host without an
+  MCP server, resumes the session, sends `/compact` (bounded at 5 min,
+  Stop ends it like a turn) and reports the context it left as telemetry
+  (`antigravity/compact.rs`). Review is unsupported.
 - **Stop:** `session/cancel` (which also ends `agy`'s background commands),
   then SIGTERM/SIGKILL of the process group after 2 s each.
 - **Live turn:** reply text, thinking, tool rows with their output and
@@ -391,12 +412,24 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   or `reject_once` (never `allow_always`); without, `reject_once`. A
   rejection's feedback steers the running turn on `agy acp`, else waits in
   the queue as the next turn's input. Native questions are cancelled
-  without a bridge.
+  without a bridge. When agy's auto-review escalated a call
+  (`toolCall._meta.antigravity.autoReview`), its trigger and reason are
+  the card's reason (`antigravity/approve.rs`).
+- **ZLO's MCP route:** ZLO's server is named `ironclaw_<random>` once per
+  runtime (the tool note names it, so tools are `mcp_ironclaw_<random>_t3_*`).
+  A `call_mcp_tool` permission naming exactly that server is one of the
+  route's calls, decided as on Claude: the self-gated `plugin_call` (it
+  asks about the exact plugin call itself) and a tool its provider allows
+  (`BridgeCallApproval::Allow`) run without the outer gate; one it refuses
+  is rejected with the provider's reason as feedback; the rest ask. A
+  server agy loaded from the profile's settings cannot know the name, so
+  one that borrows `ironclaw` (or any other name) always asks.
+- **Session log:** `agy`'s SQLite session log is read for upstream
+  failures a clean `end_turn` or a silent prompt hides
+  (`antigravity/outcome.rs`, `sqlite.rs`).
 - **Not ported from T3 Code:** subscription usage windows (they need an
   HTTP call with the account's refresh token: `ironclaw_usage`'s job),
-  reading `agy`'s SQLite session log for upstream errors reported as
-  `end_turn`, detached subagent transcripts, managed downloads, and remote
-  sign-in.
+  detached subagent transcripts, managed downloads, and remote sign-in.
 
 ## Muse Code (`muse-code`)
 
@@ -507,8 +540,8 @@ short real turn per agent host:
 
 ## Terminal session import (`session_import`)
 
-Claude Code and Codex sessions the person ran in a terminal become ordinary
-threads on `claude-cli` / `codex`, keyed by the CLI's native session id
+Claude Code, Codex and Antigravity (`agy`) sessions the person ran in a
+terminal become ordinary threads on `claude-cli` / `codex` / `antigravity`, keyed by the CLI's native session id
 (Goose's `session/import_formats/{claude_code,codex}.rs` in spirit).
 
 - **Claude Code** (`~/.claude/projects/<dir>/<session>.jsonl`,
@@ -523,7 +556,20 @@ threads on `claude-cli` / `codex`, keyed by the CLI's native session id
   turn (prompts; one reply per turn with `name()` tool labels; injected
   context blocks kept hidden), with `threads/<id>.id` (for `thread/resume`)
   and `threads/<id>.cwd` (the session's folder, read by `open`).
-- **Skipped:** native ids already on a thread, Codex `originator: ironclaw`,
+- **Antigravity** (`~/.gemini/antigravity-cli/conversations/<id>.db`,
+  `session_import/antigravity.rs`): agy's SQLite log, read read-only through
+  the system `sqlite3` (nothing is imported without it). Prompts (step type
+  14) and replies (15) fold into the driver's journal (`transcripts/<id>.jsonl`)
+  in batches of 64 steps; tool steps stay in the log, and a reply still being
+  written (the last step, not done) waits for the next run. The log's record
+  (`trajectory_metadata_blob`) gives the folder, kept as `sessions/<id>.cwd`
+  (turns of the thread run there); `sessions/<id>` names the conversation,
+  which the driver's profile does not hold, so the first turn starts a fresh
+  agy session with a recap of the journal. The checkpoint is a step index
+  plus a digest of the step before it; a WAL's size and time count as the
+  log's.
+- **Skipped:** native ids already on a thread, agy session ids a ZLO thread
+  points at, Codex `originator: ironclaw`,
   subagent sessions, sessions without a prompt, anything under `~/.ironclaw`.
 - **Incremental and crash-safe:** the ledger keeps a checkpoint per file:
   the offset after the last complete line, the file's identity (device and
@@ -547,7 +593,7 @@ threads on `claude-cli` / `codex`, keyed by the CLI's native session id
   files per source) and counts the rest `deferred` for the next run.
 - **Folder:** an imported session records its folder and that folder's
   identity (`workspace.rs`; Claude under `<work dir>-imports/`, Codex as
-  `threads/<id>.cwd`). Both drivers check it before a turn: a missing or
+  `threads/<id>.cwd`, Antigravity as `sessions/<id>.cwd`). Each driver checks it before a turn: a missing or
   replaced folder fails the turn with a correctable error naming the folder,
   instead of resuming elsewhere.
 - **Runs:** `SessionImporter::request` applies settings and starts a single

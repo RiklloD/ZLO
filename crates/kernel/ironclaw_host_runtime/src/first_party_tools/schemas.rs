@@ -212,6 +212,71 @@ pub(crate) fn resolve_builtin_input_schema_ref(reference: &str) -> Option<Value>
                 "additionalProperties": false
             })
         }),
+        "schemas/builtin/generate_image.input.v1.json" => built(|| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "maxLength": 4000,
+                        "description": "What the image shows, in detail."
+                    },
+                    "reference_images": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "maxItems": 4,
+                        "description": "Existing PNG, JPEG or WebP files under /workspace to edit or vary."
+                    },
+                    "aspect_ratio": {
+                        "type": "string",
+                        "description": "Width to height, such as 1:1, 16:9, 9:16, 4:3 or 3:4."
+                    },
+                    "filename": {
+                        "type": "string",
+                        "description": "Optional base name for the saved file (no folder); the extension follows the image type."
+                    }
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            })
+        }),
+        "schemas/builtin/generate_image.output.v1.json" => built(|| {
+            json!({
+                "type": "object",
+                "properties": {
+                    "images": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {
+                                    "type": "string",
+                                    "description": "Where the image was saved under /workspace."
+                                },
+                                "filename": { "type": "string" },
+                                "mime_type": { "type": "string" },
+                                "size_bytes": { "type": "integer", "minimum": 0 },
+                                "attached": {
+                                    "type": "boolean",
+                                    "description": "Whether the image is registered as an attachment of the final reply."
+                                },
+                                "attachment_ref": {
+                                    "type": "string",
+                                    "pattern": "^att_[0-9a-f]{64}$"
+                                },
+                                "attachment_note": { "type": "string" }
+                            },
+                            "required": ["path", "filename", "mime_type", "size_bytes", "attached"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "summary": { "type": "string" }
+                },
+                "required": ["images", "summary"],
+                "additionalProperties": false
+            })
+        }),
         "schemas/builtin/http-save.input.v1.json" => http_schema(true),
         "schemas/builtin/shell.input.v1.json" => built(|| {
             json!({

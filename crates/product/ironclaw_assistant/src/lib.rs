@@ -94,6 +94,7 @@ pub mod usage;
 
 pub mod computer_use;
 pub mod config_sync;
+pub mod image_gen;
 
 /// Test-only access to the stable Inbox identity used by production run
 /// notification publishers and lifecycle resolvers.

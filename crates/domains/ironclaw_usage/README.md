@@ -19,7 +19,7 @@ resets. The provider logic is ported from
 | `claude_cli_2` | same, with `CLAUDE_CONFIG_DIR=~/.claude-account2`; listed only when a different account is signed in there | same; Keychain `Claude Code-credentials-<sha256(dir)[..8]>` |
 | `codex` | `codex app-server` `account/rateLimits/read` | the CLI's ChatGPT login |
 | `zai` | `GET api.z.ai/api/monitor/usage/quota/limit` | operator secret `llm_provider_{zai,glm}_api_key` |
-| `antigravity` | `v1internal:retrieveUserQuotaSummary` (fallback `fetchAvailableModels`) | refresh token in the ACP profile's `antigravity-acp/acp_token.json` |
+| `antigravity` | `v1internal:retrieveUserQuotaSummary` (fallback `fetchAvailableModels`); for a keychain sign-in or an expired agy file sign-in, `agy usage --json` | refresh token in the ACP profile's `antigravity-acp/acp_token.json`, else agy's own sign-in (never read by ZLO; agy is started only when a sign-in exists) |
 | `muse_code` | last `usage/changed` reading a runtime saved | none (local files) |
 
 The CLI probes follow t3code (pingdotgg/t3code, MIT): the CLI answers with
