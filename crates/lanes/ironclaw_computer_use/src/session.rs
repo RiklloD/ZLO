@@ -344,7 +344,6 @@ impl ComputerUse {
         let source = crate::config::engine_source(
             |name| std::env::var(name).ok(),
             crate::config::bundled_engine_dir(),
-            config.zlo_home.as_deref(),
             platform,
         )?;
         Ok(Self::from_source(config, platform, source))

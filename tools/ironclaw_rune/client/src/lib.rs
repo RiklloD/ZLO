@@ -53,7 +53,7 @@ pub use connection::{Connection, Token, prepare_reborn_home, reborn_home};
 pub use error::{ApiErrorBody, ClientError};
 pub use inbox_stream::{InboxEventStream, InboxStreamMessage};
 pub use pages::{AutomationAction, FilePreview, PREVIEW_LIMIT_BYTES};
-pub use stream::{EventStream, OUTAGE_GRACE, StreamLane, StreamMessage, StreamStatus};
+pub use stream::{EventStream, StreamLane, StreamMessage, StreamStatus};
 
 pub use ironclaw_extension_contracts::hosted_mcp;
 pub use ironclaw_extension_contracts::state as extension_state;

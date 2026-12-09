@@ -11,8 +11,7 @@
 //! - `zlo-updater-<pid>` — each running backend's own binary, kept when it
 //!   started (a hard link, else a copy): the detached job runs from it, so
 //!   replacing the installed binary or app never touches it.
-//! - `build-trees/` — the worktrees builds run in (`tree-<random>`), and
-//!   `current.json` naming the one in use with its ownership token.
+//! - `build-trees/tree` — the worktree builds run in.
 //!
 //! Plain files beside the other host files the binary keeps in the Reborn
 //! home (the WebUI token, the onboarding marker): they must be readable by

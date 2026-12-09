@@ -769,8 +769,8 @@ fn a_route_refresh_reopens_the_open_chats_streams_on_the_new_backend() {
     assert_ne!(before[1], after[1], "the side chat moved to the new route");
 }
 
-/// Another computer gets fresh stream slots, with no outage (and no band)
-/// carried over from the old one: thread ids can repeat across computers.
+/// Another computer gets fresh stream slots: nothing carries over from the
+/// old one's lanes.
 #[test]
 fn a_computer_switch_starts_fresh_stream_lanes() {
     let mut s = state();

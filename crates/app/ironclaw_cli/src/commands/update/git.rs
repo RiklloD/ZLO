@@ -137,88 +137,14 @@ pub(crate) struct CheckOutcome {
     pub not_for_this_install: u32,
 }
 
-/// Build trees live in a folder of their own (`<home>/update/build-trees`):
-/// each one is a fresh folder the updater creates itself
-/// (`tree-<random>`), so no path anyone else made is ever taken over.
-/// `current.json` names the tree in use and its token; the same token sits
-/// in the tree's own administrative folder in the repository
-/// (`.git/worktrees/<name>/`), which git deletes with the worktree. A tree
-/// is reused, cleaned or removed only while both still match.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct CurrentTree {
-    path: PathBuf,
-    token: String,
-    /// The folder's filesystem identity when the updater created it: a
-    /// copy put in its place (even with the same `.git` file) is another
-    /// folder.
-    #[serde(default)]
-    identity: Option<(u64, u64)>,
-}
-
-/// A folder's (device, inode), without following links.
-#[cfg(unix)]
-fn identity_of(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path)
-        .ok()
-        .filter(|meta| meta.is_dir())
-        .map(|meta| (meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-fn identity_of(_path: &Path) -> Option<(u64, u64)> {
-    None
-}
-
-const CURRENT_TREE: &str = "current.json";
-const OWNER_TOKEN: &str = "zlo-build-owner";
+/// The worktree builds run in, inside the updater's own (0700) folder.
+const TREE: &str = "tree";
 
 fn tree_error(reason: String) -> GitRefusal {
     GitRefusal::GitFailed {
         command: "build tree".into(),
         reason,
     }
-}
-
-/// The tree's administrative folder, from its `.git` link, and only when
-/// git's registration there points back at this very folder.
-fn admin_dir(dir: &Path) -> Option<PathBuf> {
-    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
-    let target = link.trim().strip_prefix("gitdir:")?.trim();
-    let admin = std::fs::canonicalize(dir.join(target)).ok()?;
-    let back = std::fs::read_to_string(admin.join("gitdir")).ok()?;
-    let points_here = std::fs::canonicalize(back.trim())
-        .ok()
-        .zip(std::fs::canonicalize(dir.join(".git")).ok())
-        .is_some_and(|(theirs, ours)| theirs == ours);
-    points_here.then_some(admin)
-}
-
-/// The tree `current` names is still the one the updater made: a real
-/// folder (not a link) inside `home`, whose admin folder holds its token.
-fn proven(home: &Path, current: &CurrentTree) -> bool {
-    let inside = current.path.parent() == Some(home);
-    let real_dir = std::fs::symlink_metadata(&current.path).is_ok_and(|m| m.is_dir());
-    let same_folder = current.identity.is_some() && identity_of(&current.path) == current.identity;
-    inside
-        && real_dir
-        && same_folder
-        && admin_dir(&current.path)
-            .and_then(|admin| std::fs::read_to_string(admin.join(OWNER_TOKEN)).ok())
-            .is_some_and(|token| !current.token.is_empty() && token == current.token)
-}
-
-fn read_current(home: &Path) -> Option<CurrentTree> {
-    let bytes = std::fs::read(home.join(CURRENT_TREE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-fn write_current(home: &Path, current: &CurrentTree) -> Result<(), GitRefusal> {
-    let bytes = serde_json::to_vec(current).map_err(|e| tree_error(e.to_string()))?;
-    let tmp = home.join(format!("{CURRENT_TREE}.{}", uuid::Uuid::new_v4()));
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, home.join(CURRENT_TREE)))
-        .map_err(|e| tree_error(format!("record the build tree: {e}")))
 }
 
 /// The build output a build tree keeps between builds (so builds stay
@@ -519,126 +445,82 @@ impl Checkout {
         self.head()
     }
 
-    /// The worktree update jobs build in, a worktree of this checkout
-    /// detached at `commit` with its tracked files exactly that commit
-    /// (build output kept, so later builds are incremental; everything else
-    /// untracked or ignored removed). Edits in this checkout never reach
-    /// it. `home` is the folder build trees live in ([`CurrentTree`]).
+    /// The worktree update jobs build in: `<home>/tree`, a worktree of this
+    /// checkout detached at `commit` with its tracked files exactly that
+    /// commit (build output kept, so later builds are incremental;
+    /// everything else untracked or ignored removed). Edits in this checkout
+    /// never reach it. `home` is the updater's own private folder.
     pub(crate) fn build_tree(&self, home: &Path, commit: &str) -> Result<Checkout, GitRefusal> {
         if !is_full_hash(commit) {
             return Err(tree_error(format!("{commit} is not a full commit hash")));
         }
         std::fs::create_dir_all(home)
             .map_err(|e| tree_error(format!("create {}: {e}", home.display())))?;
-        if let Some(current) = read_current(home).filter(|c| proven(home, c)) {
-            let same_repo = Checkout::open(&current.path)
-                .ok()
-                .and_then(|tree| tree.common_dir().ok())
-                .zip(self.common_dir().ok())
-                .is_some_and(|(theirs, mine)| theirs == mine);
-            if same_repo && let Ok(tree) = self.set_build_tree(home, &current, commit) {
-                return Ok(tree);
-            }
-            // Ours, but of another clone (the checkout moved) or broken:
-            // gone, and a new one made.
-            self.drop_tree(home, &current);
-        }
-        let current = self.new_build_tree(home, commit)?;
-        self.set_build_tree(home, &current, commit)
-    }
-
-    /// A new tree in a folder created here and now (never one that
-    /// existed), recorded as the current one.
-    fn new_build_tree(&self, home: &Path, commit: &str) -> Result<CurrentTree, GitRefusal> {
-        let path = home.join(format!("tree-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir(&path)
-            .map_err(|e| tree_error(format!("create {}: {e}", path.display())))?;
-        // The folder just made: whatever is marked must still be it.
-        let identity = identity_of(&path);
-        let shown = path.to_string_lossy();
-        self.git(
-            &["worktree", "add", "--detach", &shown, commit],
-            CHECKOUT_TIMEOUT,
-        )
-        .map_err(|e| e.refusal("worktree add"))?;
-        let admin = admin_dir(&path)
-            .filter(|_| identity.is_some() && identity_of(&path) == identity)
-            .ok_or_else(|| tree_error(format!("{shown} changed while it was made; left alone")))?;
-        let token = uuid::Uuid::new_v4().to_string();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(admin.join(OWNER_TOKEN))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, token.as_bytes()))
-            .map_err(|e| tree_error(format!("mark {shown}: {e}")))?;
-        let current = CurrentTree {
-            path,
-            token,
-            identity,
-        };
-        write_current(home, &current)?;
-        Ok(current)
-    }
-
-    /// Remove a tree proven the updater's (only then).
-    fn drop_tree(&self, home: &Path, current: &CurrentTree) {
-        if !proven(home, current) {
-            return;
-        }
-        let shown = current.path.to_string_lossy();
-        // Only git removes it, through the repository it belongs to; when
-        // that is not possible the folder stays (never deleted by hand: it
-        // may no longer be the tree that was proven).
-        let owner = Checkout::open(&current.path)
+        let dir = home.join(TREE);
+        self.adopt_legacy_tree(home, &dir);
+        let mine = self.common_dir()?;
+        let ours = Checkout::open(&dir)
             .ok()
-            .and_then(|tree| tree.common_dir().ok())
-            .and_then(|common| common.parent().map(Path::to_path_buf))
-            .and_then(|repo| Checkout::open(&repo).ok());
-        if let Some(repo) = owner
-            && let Err(error) = repo.git(&["worktree", "remove", "--force", &shown], LOCAL_TIMEOUT)
-        {
-            tracing::debug!(reason = %error.reason(), "update: the old build tree stays");
-        }
-    }
-
-    fn set_build_tree(
-        &self,
-        home: &Path,
-        current: &CurrentTree,
-        commit: &str,
-    ) -> Result<Checkout, GitRefusal> {
-        let dir = &current.path;
-        let tree = Checkout::open(dir)?;
-        // Each destructive step runs on the admin folder proven ours, and
-        // only after proving it again: a tree replaced since has lost the
-        // token and is left be.
-        let admin = admin_dir(dir)
-            .ok_or_else(|| tree_error(format!("{} has no worktree folder", dir.display())))?;
-        let git_dir = format!("--git-dir={}", admin.display());
-        let work_tree = format!("--work-tree={}", dir.display());
-        let guarded = |args: &[&str], what: &str| -> Result<(), GitRefusal> {
-            if !proven(home, current) || admin_dir(dir).as_deref() != Some(admin.as_path()) {
-                return Err(tree_error(format!(
-                    "{} changed under the update; left alone",
-                    dir.display()
-                )));
+            .filter(|tree| tree.common_dir().ok().as_ref() == Some(&mine));
+        let tree = match ours {
+            Some(tree) => tree,
+            None => {
+                // Missing, broken, or a worktree of another clone (the
+                // checkout moved): made again.
+                if dir.exists() {
+                    std::fs::remove_dir_all(&dir)
+                        .map_err(|e| tree_error(format!("remove {}: {e}", dir.display())))?;
+                }
+                self.git(&["worktree", "prune"], LOCAL_TIMEOUT)
+                    .map_err(|e| e.refusal("worktree prune"))?;
+                let shown = dir.to_string_lossy();
+                self.git(
+                    &["worktree", "add", "--detach", &shown, commit],
+                    CHECKOUT_TIMEOUT,
+                )
+                .map_err(|e| e.refusal("worktree add"))?;
+                Checkout::open(&dir)?
             }
-            let mut all = vec![git_dir.as_str(), work_tree.as_str()];
-            all.extend_from_slice(args);
-            tree.git(&all, CHECKOUT_TIMEOUT)
-                .map(drop)
-                .map_err(|e| e.refusal(what))
         };
-        guarded(&["checkout", "--detach", "--force", commit], "checkout")?;
+        tree.git(&["checkout", "--detach", "--force", commit], CHECKOUT_TIMEOUT)
+            .map_err(|e| e.refusal("checkout"))?;
         // Ignored files go too (a local `.cargo/config` would steer the
         // build), all but the build output this tree itself keeps.
         let mut clean = vec!["clean", "-ffdxq"];
         for keep in BUILD_OUTPUT {
             clean.extend(["-e", keep]);
         }
-        guarded(&clean, "clean")?;
+        tree.git(&clean, CHECKOUT_TIMEOUT)
+            .map_err(|e| e.refusal("clean"))?;
         tree.at_clean(commit)?;
         Ok(tree)
+    }
+
+    /// Older updaters made each build tree as `tree-<random>`, named by
+    /// `current.json`: the one in use moves to [`TREE`] (keeping its build
+    /// output) and the record goes. Best effort: a tree that cannot move is
+    /// made again.
+    fn adopt_legacy_tree(&self, home: &Path, dir: &Path) {
+        #[derive(serde::Deserialize)]
+        struct Legacy {
+            path: PathBuf,
+        }
+        let record = home.join("current.json");
+        let Ok(bytes) = std::fs::read(&record) else {
+            return; // silent-ok: no legacy record is the normal case
+        };
+        if !dir.exists()
+            && let Ok(legacy) = serde_json::from_slice::<Legacy>(&bytes)
+            && legacy.path.parent() == Some(home)
+        {
+            let (from, to) = (legacy.path.to_string_lossy(), dir.to_string_lossy());
+            if let Err(error) = self.git(&["worktree", "move", &from, &to], CHECKOUT_TIMEOUT) {
+                tracing::debug!(reason = %error.reason(), "update: the old build tree is made again");
+            }
+        }
+        if let Err(error) = std::fs::remove_file(&record) {
+            tracing::debug!(%error, "update: the old build-tree record stays");
+        }
     }
 
     /// The repository's shared `.git` (the same for every worktree of it),

@@ -8,18 +8,14 @@
 //!   (`zlo-engine.json` at its root), never changed once in place.
 //!   `<generation>` is `<engine>-<release>-<uuid>`;
 //! - `current` — the generation in use, switched by an atomic rename;
-//! - `.lock` — held by whichever backend installs or removes, so two
-//!   backends sharing a home never race;
-//! - `engines/<generation>/.lease` — every backend holds a shared lock on the
-//!   generation it runs for as long as it runs it; a generation is deleted
-//!   only once its lease can be taken exclusively, so no backend ever loses
-//!   the engine it runs.
+//! - `.lock` — held while installing or removing;
+//! - an install or removal deletes every generation but the current one.
 //!
 //! Install downloads the engine's pinned package for this platform through
 //! the injected [`EngineDownloader`] (this lane holds no network path;
 //! composition supplies one over the policy-checked egress), checks its
-//! SHA-256, unpacks it in-process with every entry checked (nothing outside
-//! the folder, links only relative and inside it, bounded size), reads and
+//! SHA-256, unpacks it in-process (nothing outside the folder, links only
+//! relative and resolving inside it, bounded size), reads and
 //! checks its manifest (`Engine::load`), verifies a macOS app's code
 //! signature, and only then points `current` at it and attaches it. A crash
 //! at any point leaves the previous generation in charge. Remove detaches the
@@ -53,12 +49,8 @@ const PLUGIN_DIR: &str = "plugins/computer-use";
 const ENGINES_DIR: &str = "engines";
 const CURRENT_FILE: &str = "current";
 const LOCK_FILE: &str = ".lock";
-const LEASE_FILE: &str = ".lease";
 /// Staging folders are `.staging-<uuid>` inside [`ENGINES_DIR`].
 const STAGING_PREFIX: &str = ".staging-";
-/// A generation being deleted is first renamed to `.trash-<uuid>`, so a
-/// backend starting up can never take a lease on it.
-const TRASH_PREFIX: &str = ".trash-";
 /// Bounds from `ENGINE_PACKAGE.md`.
 pub const MAX_ENGINE_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -107,17 +99,9 @@ pub trait EngineDownloader: Send + Sync {
     ) -> Result<Vec<u8>, String>;
 }
 
-/// A backend's shared hold on the generation it runs: while it lives, no
-/// sweep deletes that generation.
-#[derive(Debug)]
-pub(crate) struct EngineLease {
-    _file: std::fs::File,
-}
-
-/// The engine of `generation` under `zlo_home`, read, checked and leased
-/// for the backend that will run it. `None` when it is missing, unsafe or
-/// unreadable (an older package without a manifest included), or a sweep is
-/// deleting it right now.
+/// The engine of `generation` under `zlo_home`, read and checked. `None`
+/// when it is missing, unsafe or unreadable (an older package without a
+/// manifest included).
 pub(crate) fn open_generation(
     zlo_home: &Path,
     generation: &str,
@@ -127,14 +111,8 @@ pub(crate) fn open_generation(
         return None;
     }
     let paths = Paths::new(zlo_home);
-    // A sweep renames a generation away while it holds the exclusive lease,
-    // so a lease taken here is on a generation still in place; checked
-    // under it.
-    paths.check_package(generation, platform).ok()?; // silent-ok: refused or swept; the debug log has why
-    let lease = take_lease(&paths.engines().join(generation), false)?;
-    let mut engine = paths.check_package(generation, platform).ok()?; // silent-ok: as above
+    let mut engine = paths.check_package(generation, platform).ok()?; // silent-ok: refused or swept; the debug log has why
     engine.generation = Some(generation.to_string());
-    engine.lease = Some(lease);
     let stamped: Vec<_> = engine
         .tools
         .iter()
@@ -199,31 +177,6 @@ pub(crate) fn open_state_file(
     }
 }
 
-/// `dir` lies inside the plugin's managed folder under `zlo_home`, by what
-/// it resolves to or by where its own name sits (a link in the managed
-/// folder pointing elsewhere is reached through that folder), compared
-/// canonically so no alias slips past.
-pub(crate) fn is_managed(zlo_home: &Path, dir: &Path) -> bool {
-    let plugin = canonical_lenient(&Paths::new(zlo_home).plugin());
-    let by_name = match (dir.parent(), dir.file_name()) {
-        (Some(parent), Some(name)) => canonical_lenient(parent).join(name),
-        _ => dir.to_path_buf(),
-    };
-    canonical_lenient(dir).starts_with(&plugin) || by_name.starts_with(&plugin)
-}
-
-/// `path` with its nearest existing ancestor made canonical and the rest
-/// appended, so an alias of a not-yet-existing file still compares equal.
-fn canonical_lenient(path: &Path) -> PathBuf {
-    for ancestor in path.ancestors() {
-        if let Ok(real) = std::fs::canonicalize(ancestor) {
-            let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
-            return real.join(rest);
-        }
-    }
-    path.to_path_buf()
-}
-
 /// Open (creating) `path` for locking, without following a final link.
 pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
@@ -240,20 +193,6 @@ pub(crate) fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
         return Err(std::io::Error::other("lock file is a link"));
     }
     options.open(path)
-}
-
-/// Open `folder`'s lease and lock it, shared (a running backend) or
-/// exclusive (a sweep), without waiting. `None` when it is held the other
-/// way (or cannot be opened).
-fn take_lease(folder: &Path, exclusive: bool) -> Option<EngineLease> {
-    let file = open_lock_file(&folder.join(LEASE_FILE)).ok()?; // silent-ok: an unopenable lease means no hold; the caller treats it as unavailable
-    let locked = if exclusive {
-        file.try_lock()
-    } else {
-        file.try_lock_shared()
-    };
-    locked.ok()?; // silent-ok: held the other way
-    Some(EngineLease { _file: file })
 }
 
 /// The plugin's paths under one ZLO home.
@@ -338,10 +277,8 @@ impl Paths {
         Ok(())
     }
 
-    /// The home is this user's and nobody else can write it, and no folder
-    /// above it lets anyone but this user or root replace it.
+    /// The home is this user's and nobody else can write it.
     fn check_home(&self) -> Result<(), &'static str> {
-        trusted_ancestry(&self.home)?;
         safe_dir(&self.home)
     }
 
@@ -491,66 +428,13 @@ fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
     meta.file_type().is_symlink()
 }
 
-/// Off Unix: a real folder, never a link or junction. Who may write it is
-/// left to the profile folder it must sit in (see [`trusted_ancestry`]),
-/// which Windows keeps private to its user by default; ACLs are not read.
+/// Off Unix: a real folder, never a link or junction; ACLs are not read.
 #[cfg(not(unix))]
 fn safe_dir(dir: &Path) -> Result<(), &'static str> {
     match std::fs::symlink_metadata(dir) {
         Ok(meta) if meta.is_dir() && !is_reparse_point(&meta) => Ok(()),
         _ => Err(say::UNSAFE_DIR),
     }
-}
-
-/// Every folder above `path` belongs to this user or root and nobody else can
-/// write it, except a sticky folder (like `/tmp`), where others cannot rename
-/// what is ours. `path` is canonical, so none of them is a link. macOS ACLs
-/// are not read: like OpenSSH's StrictModes, the check is the POSIX owner and
-/// mode, and an ACL granting another account write access to these folders
-/// takes a deliberate administrator change. A custom `ZLO_HOME` placed where
-/// an ACL lets another account write or delete is outside what this checks.
-#[cfg(unix)]
-fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
-    use std::os::unix::fs::MetadataExt;
-    let me = rustix::process::getuid().as_raw();
-    for dir in path.ancestors().skip(1) {
-        let meta = std::fs::symlink_metadata(dir)
-            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
-        let owner_ok = meta.uid() == me || meta.uid() == 0;
-        let writable_by_others = meta.mode() & 0o022 != 0;
-        let sticky = meta.mode() & 0o1000 != 0;
-        if !meta.is_dir() || !owner_ok || (writable_by_others && !sticky) {
-            tracing::debug!(path = %dir.display(), "computer-use plugin ancestry refused");
-            return Err(say::UNSAFE_DIR);
-        }
-    }
-    Ok(())
-}
-
-/// Off Unix the ZLO home must sit inside this user's profile folder
-/// (`USERPROFILE`), with no link or junction between the two: a home a
-/// shared folder could reach would let another account swap installed code.
-#[cfg(not(unix))]
-fn trusted_ancestry(path: &Path) -> Result<(), &'static str> {
-    let profile = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .and_then(|profile| std::fs::canonicalize(profile).ok())
-        .ok_or(say::UNSAFE_DIR)?;
-    if !path.starts_with(&profile) {
-        tracing::debug!(path = %path.display(), "computer-use home is outside the profile");
-        return Err(say::UNSAFE_DIR);
-    }
-    for dir in path.ancestors().skip(1) {
-        if !dir.starts_with(&profile) {
-            break;
-        }
-        let meta = std::fs::symlink_metadata(dir)
-            .map_err(|error| traced(&error, "unreadable", say::UNSAFE_DIR))?;
-        if !meta.is_dir() || is_reparse_point(&meta) {
-            return Err(say::UNSAFE_DIR);
-        }
-    }
-    Ok(())
 }
 
 /// `file` is a non-empty, executable regular file of this user that nobody
@@ -948,8 +832,8 @@ impl Job {
         })
         .await?;
         // Publish it the one way every engine change is published: follow
-        // `current` (which now names it). Its lease is taken there, and the
-        // sessions of the engine it replaces are retired.
+        // `current` (which now names it); the sessions of the engine it
+        // replaces are retired.
         host.refresh_from_disk();
         let attached = host.attached().and_then(|engine| engine.generation.clone());
         if attached.as_deref() != Some(generation.as_str()) {
@@ -962,8 +846,8 @@ impl Job {
                 None => say::REMOVED_ELSEWHERE,
             });
         }
-        // The engine replaced is no longer held here (unless a session still
-        // runs it): reclaim its folder now rather than on the next install.
+        // Reclaim the replaced engine's folder now rather than on the next
+        // install.
         let swept = Self::blocking(job, |job| {
             let paths = job.paths()?;
             let _lock = lock_home(&paths.plugin())?;
@@ -1043,11 +927,9 @@ impl Job {
     }
 
     async fn remove(job: Arc<Self>, host: &ComputerUse) -> Result<(), &'static str> {
-        // `current` goes first, so nothing (another call following `current`,
-        // another backend) can attach the engine again; following it then
-        // detaches the engine here and retires its sessions, so this
-        // backend's lease goes and the sweep reclaims the folder now rather
-        // than on the next install.
+        // `current` goes first, so nothing following `current` can attach
+        // the engine again; following it then detaches the engine here and
+        // retires its sessions, and the sweep reclaims the folder.
         let cleared = Self::blocking(Arc::clone(&job), |job| {
             let paths = job.paths()?;
             if std::fs::symlink_metadata(paths.plugin()).is_err() {
@@ -1066,7 +948,6 @@ impl Job {
             let swept = Self::blocking(job, |job| {
                 let paths = job.paths()?;
                 let _lock = lock_home(&paths.plugin())?;
-                // An engine another backend runs stays until it lets go.
                 sweep(paths);
                 Ok(())
             })
@@ -1092,12 +973,11 @@ fn commit(
         tracing::debug!(%error, "computer-use engine not moved into place");
         say::STORAGE
     })?;
-    // The generation must be one a backend can lease before `current` names
-    // it, or every backend would be left without an engine.
+    // Checked in place before `current` names it, or the backend would be
+    // left without an engine.
     let placed = paths
         .check_package(generation, platform)
-        .and_then(|_engine| take_lease(&folder, false).ok_or(say::BAD_PACKAGE))
-        .and_then(|_lease| write_current(paths, Some(generation)));
+        .and_then(|_engine| write_current(paths, Some(generation)));
     if let Err(error) = placed {
         if let Err(cleanup) = std::fs::remove_dir_all(&folder) {
             tracing::debug!(%cleanup, "computer-use refused generation left behind");
@@ -1134,8 +1014,8 @@ fn write_current(paths: &Paths, generation: Option<&str>) -> Result<(), &'static
     }
 }
 
-/// Remove staging folders and every generation not named by `current` that
-/// no backend holds a lease on. Runs only under the home lock.
+/// Remove staging folders and every generation not named by `current`.
+/// Runs only under the home lock.
 fn sweep(paths: &Paths) {
     let current = paths.current_generation();
     let Ok(entries) = std::fs::read_dir(paths.engines()) else {
@@ -1144,32 +1024,12 @@ fn sweep(paths: &Paths) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let stale_staging = name.starts_with(STAGING_PREFIX) || name.starts_with(TRASH_PREFIX);
+        let staging = name.starts_with(STAGING_PREFIX);
         let kept = current.as_deref() == Some(name);
-        if !(stale_staging || (valid_generation(name) && !kept)) {
+        if !(staging || (valid_generation(name) && !kept)) {
             continue;
         }
-        let doomed = if stale_staging {
-            entry.path()
-        } else {
-            // A generation some backend runs keeps its shared lease: skip it.
-            let Some(held) = take_lease(&entry.path(), true) else {
-                continue;
-            };
-            // Out of the startup namespace while the lease is still ours, so
-            // a backend starting now cannot take a fresh lease on it.
-            let trash = paths
-                .engines()
-                .join(format!("{TRASH_PREFIX}{}", uuid::Uuid::new_v4().simple()));
-            let moved = std::fs::rename(entry.path(), &trash);
-            drop(held);
-            if let Err(error) = moved {
-                tracing::debug!(%error, "computer-use old engine not moved aside");
-                continue;
-            }
-            trash
-        };
-        if let Err(error) = std::fs::remove_dir_all(&doomed) {
+        if let Err(error) = std::fs::remove_dir_all(entry.path()) {
             tracing::debug!(%error, "computer-use old engine not removed");
         }
     }
