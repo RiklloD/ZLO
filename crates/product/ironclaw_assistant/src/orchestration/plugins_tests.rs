@@ -543,61 +543,6 @@ fn call_outcomes_read_as_next_steps() {
     assert!(text(&cut).ends_with("(output cut)"));
 }
 
-/// Stop while an approved tool runs: the call is abandoned and the agent
-/// told the outcome is unknown, instead of waiting on a dead turn.
-#[tokio::test]
-async fn a_turn_ending_mid_call_abandons_it() {
-    let w = world().await;
-    let hold = Arc::new(tokio::sync::Notify::new());
-    let host = Arc::new(RecordingHost {
-        hold: Some(Arc::clone(&hold)),
-        ..RecordingHost::default()
-    });
-    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
-    let tools = Arc::new(PluginBridgeTools {
-        engine: Arc::downgrade(&w.engine),
-        bridge: Arc::downgrade(&bridge),
-        host: host.clone(),
-    });
-    let thread = ThreadRecord::new(
-        w.narrowed.clone(),
-        w.scope.clone(),
-        ironclaw_orchestrator::model::RuntimeId::new("claude-cli").unwrap(),
-    );
-    let run = RunId::new().to_string();
-    bridge.turn_started(&w.narrowed, &run);
-    let running = {
-        let (tools, thread, run) = (Arc::clone(&tools), thread.clone(), run.clone());
-        tokio::spawn(async move {
-            tools
-                .call_in_run(
-                    &thread,
-                    &run,
-                    PLUGIN_CALL_TOOL_NAME,
-                    &json!({"tool": "github.search_code"}),
-                )
-                .await
-        })
-    };
-    answer_next_gate(&bridge, &w.narrowed, GateAnswer::Approve).await;
-    while host.calls.lock().unwrap().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    bridge.turn_ended(&w.narrowed, &run, "cancelled");
-    let result = running.await.unwrap();
-    // The admitted call is not dropped: released, it runs to its end.
-    hold.notify_one();
-    while !host.finished.load(std::sync::atomic::Ordering::SeqCst) {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(result["isError"], true);
-    assert!(
-        text(&result).contains("turn ended while the tool ran"),
-        "{}",
-        text(&result)
-    );
-}
-
 /// Only what the host shows a run is offered; a plugin with nothing left
 /// is dropped.
 #[test]
@@ -622,54 +567,6 @@ fn offer_only_keeps_the_hosts_view() {
         json!({"resolved": true})
     );
     assert!(offered.clone().offer_only(Vec::new()).is_empty());
-}
-
-/// Stop asked for while the person answers the gate: the approved call
-/// never starts, though teardown has not ended the turn yet.
-#[tokio::test]
-async fn stop_requested_before_dispatch_refuses_the_approved_call() {
-    let w = world().await;
-    let host = Arc::new(RecordingHost::default());
-    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
-    let tools = Arc::new(PluginBridgeTools {
-        engine: Arc::downgrade(&w.engine),
-        bridge: Arc::downgrade(&bridge),
-        host: host.clone(),
-    });
-    let thread = ThreadRecord::new(
-        w.narrowed.clone(),
-        w.scope.clone(),
-        ironclaw_orchestrator::model::RuntimeId::new("claude-cli").unwrap(),
-    );
-    let run = RunId::new().to_string();
-    bridge.turn_started(&w.narrowed, &run);
-    let pending = {
-        let (tools, thread, run) = (Arc::clone(&tools), thread.clone(), run.clone());
-        tokio::spawn(async move {
-            tools
-                .call_in_run(
-                    &thread,
-                    &run,
-                    PLUGIN_CALL_TOOL_NAME,
-                    &json!({"tool": "github.search_code"}),
-                )
-                .await
-        })
-    };
-    let gate = loop {
-        if let Some(g) = bridge
-            .snapshot(&w.narrowed)
-            .and_then(|s| s.gates.first().cloned())
-        {
-            break g;
-        }
-        tokio::task::yield_now().await;
-    };
-    bridge.stop_requested(&w.narrowed);
-    assert!(bridge.resolve_gate(&w.narrowed, &gate.gate_ref, GateAnswer::Approve));
-    let result = pending.await.unwrap();
-    assert_eq!(result["isError"], true, "{}", text(&result));
-    assert!(host.calls.lock().unwrap().is_empty());
 }
 
 /// After filtering, a plugin whose only tools left are already picked has

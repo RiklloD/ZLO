@@ -388,7 +388,6 @@ impl CodexRuntime {
     /// `turn/interrupt`, then the process group if the turn does not settle
     /// within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
-        crate::bridge::stop_requested(self.bridge.as_ref(), thread);
         let entry = self.active.lock().ok().and_then(|a| {
             a.get(thread)
                 .map(|t| (t.pgid, Arc::clone(&t.cancelled), t.done.clone()))

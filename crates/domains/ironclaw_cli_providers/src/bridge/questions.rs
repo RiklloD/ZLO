@@ -99,6 +99,14 @@ pub(super) struct PendingQuestion {
 }
 
 impl CliBridge {
+    /// Whether `run_id` is `thread`'s live turn.
+    pub fn is_live(&self, thread: &ThreadId, run_id: &str) -> bool {
+        self.live
+            .lock()
+            .ok()
+            .is_some_and(|live| live.get(thread).is_some_and(|t| t.run_id == run_id))
+    }
+
     /// The agent replaced its plan: keep it as the thread's plan and show
     /// it. Ignored for a run that is not live.
     pub fn plan_updated(&self, thread: &ThreadId, run_id: &str, plan: AgentPlan) {
