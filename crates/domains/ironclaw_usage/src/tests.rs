@@ -489,7 +489,6 @@ async fn antigravity_keyring_sign_in_is_not_reported_signed_out() {
         let login = crate::antigravity::AntigravityLogin {
             sign_in_dirs: vec![dir.path().join("profile/antigravity-acp")],
             access: Mutex::new(None),
-            supplement: Mutex::default(),
             keyring_tool,
         };
         async move {
@@ -564,7 +563,6 @@ async fn antigravity_summary_without_gemini_adds_the_model_quota() {
     let login = crate::antigravity::AntigravityLogin {
         sign_in_dirs: vec![acp],
         access: Mutex::new(None),
-        supplement: Mutex::default(),
         keyring_tool: None,
     };
     let monitor = UsageMonitor::with_sources(egress.clone(), vec![UsageSource::Antigravity(login)]);
@@ -586,74 +584,4 @@ async fn antigravity_summary_without_gemini_adds_the_model_quota() {
     let urls: Vec<_> = egress.calls().into_iter().map(|(url, _)| url).collect();
     assert!(urls[1].ends_with("retrieveUserQuotaSummary"), "{urls:?}");
     assert!(urls[2].ends_with("fetchAvailableModels"), "{urls:?}");
-}
-
-/// Review of the Gemini supplement: a rate-limited or rejected model read
-/// keeps the last Gemini row and honours `Retry-After`; a model-only 403
-/// keeps a token the summary accepted; a summary rejection is still what
-/// the user sees when the model quotas have nothing to show.
-#[tokio::test]
-async fn antigravity_model_quota_failures_keep_the_summary_honest() {
-    const SUMMARY: &str = r#"{"groups":[{"buckets":[
-        {"bucketId":"3p-5h","window":"5h","remainingFraction":0.5}]}]}"#;
-    const MODELS: &str = r#"{"models":{"gemini-3-flash":{"modelProvider":"MODEL_PROVIDER_GOOGLE",
-        "quotaInfo":{"remainingFraction":0.75,"resetTime":"2099-01-01T00:00:00Z"}}}}"#;
-    let dir = tempfile::tempdir().unwrap();
-    let acp = dir.path().join("profile/antigravity-acp");
-    std::fs::create_dir_all(&acp).unwrap();
-    std::fs::write(
-        acp.join("acp_token.json"),
-        r#"{"client_id":"c","client_secret":"s","refresh_token":"r",
-            "token_uri":"https://oauth2.googleapis.com/token"}"#,
-    )
-    .unwrap();
-    let login = crate::antigravity::AntigravityLogin {
-        sign_in_dirs: vec![acp],
-        access: Mutex::new(None),
-        keyring_tool: None,
-        supplement: Mutex::default(),
-    };
-    let labels = |fetched: crate::http::Fetched| match fetched {
-        crate::http::Fetched::Windows(reading) => reading
-            .windows
-            .into_iter()
-            .map(|w| w.label)
-            .collect::<Vec<_>>(),
-        other => panic!("{other:?}"),
-    };
-    let both = ["Gemini Quota", "Claude & GPT 5-hour"];
-    let egress = RecordingEgress::default();
-    let now = 1_000_000;
-
-    // A model-only 403 on the first host: the second host answers with the
-    // same token, which stays cached.
-    egress.reply(200, &[], r#"{"access_token":"a","expires_in":3600}"#);
-    egress.reply(200, &[], SUMMARY);
-    egress.reply(403, &[], "");
-    egress.reply(200, &[], MODELS);
-    assert_eq!(labels(login.fetch(&egress, now).await), both);
-    assert!(login.access.lock().unwrap().is_some(), "token kept");
-
-    // Both model hosts rate-limited: the Gemini row stays, and no model
-    // read happens again before `Retry-After`.
-    egress.reply(200, &[], SUMMARY);
-    egress.reply(429, &[("Retry-After", "600")], "");
-    egress.reply(429, &[("Retry-After", "600")], "");
-    assert_eq!(labels(login.fetch(&egress, now).await), both);
-    let before = egress.calls().len();
-    egress.reply(200, &[], SUMMARY);
-    assert_eq!(labels(login.fetch(&egress, now + 300_000).await), both);
-    assert_eq!(egress.calls().len(), before + 1, "summary only");
-
-    // The summary rejected and the model quotas empty: the sign-in prompt.
-    for _ in 0..2 {
-        egress.reply(401, &[], "");
-    }
-    for _ in 0..2 {
-        egress.reply(200, &[], r#"{"models":{}}"#);
-    }
-    assert!(matches!(
-        login.fetch(&egress, now + 600_000).await,
-        crate::http::Fetched::Unauthorized(_)
-    ));
 }

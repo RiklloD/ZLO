@@ -470,32 +470,20 @@ pub(super) fn live_stream(
     bridge: Arc<CliBridge>,
     thread: ThreadId,
 ) -> Result<ProductSurfaceStreamResponse, ProductSurfaceError> {
-    // Subscribe before the snapshot so nothing falls between the two. What
-    // was queued before the snapshot may be older than it: the watermark
-    // keeps such a body from replacing the snapshot's newer one.
+    // Subscribe before the snapshot so nothing falls between the two.
     let mut events = bridge.subscribe();
-    let mut shown = LiveWatermark::default();
-    let initial = snapshot_events_marked(&bridge, &thread, &mut shown);
+    let initial = snapshot_events(&bridge, &thread);
     let (tx, rx) = mpsc::channel(LIVE_SUBSCRIPTION_DEPTH);
     tokio::spawn(async move {
         loop {
             let frames = match events.recv().await {
-                Ok(event) if event.thread() == &thread => {
-                    if !shown.admits(&event) {
-                        continue;
-                    }
-                    items_for(&event)
-                        .and_then(|items| envelope(&thread, items))
-                        .into_iter()
-                        .collect()
-                }
+                Ok(event) if event.thread() == &thread => items_for(&event)
+                    .and_then(|items| envelope(&thread, items))
+                    .into_iter()
+                    .collect(),
                 Ok(_) => continue,
                 // Fell behind: a fresh snapshot replaces what was missed.
-                // The snapshot adds to what was noted: an older frame of a
-                // run that ended among the missed events may still be queued.
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    snapshot_events_marked(&bridge, &thread, &mut shown)
-                }
+                Err(broadcast::error::RecvError::Lagged(_)) => snapshot_events(&bridge, &thread),
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             if frames.is_empty() {
@@ -518,108 +506,14 @@ pub(super) fn live_stream(
     })
 }
 
-/// The longest text and thinking body one subscriber has been sent, per
-/// run, segment and kind. A live body only grows within its segment, so a
-/// shorter one is older than what the subscriber has: it was queued on the
-/// subscription before the snapshot that showed its newer form.
-///
-/// It is kept across a lag (the recovery snapshot only adds to it): a run
-/// that ended among the missed events may still have an older frame in the
-/// broadcast buffer. Runs leave on their end, and beyond
-/// [`WATERMARK_RUNS`] the oldest goes, so missed ends cannot grow it.
-#[derive(Default)]
-struct LiveWatermark {
-    longest: std::collections::HashMap<(String, u32, bool), usize>,
-    /// Runs noted, oldest first.
-    runs: std::collections::VecDeque<String>,
-}
-
-/// Runs a subscriber's watermark remembers.
-const WATERMARK_RUNS: usize = 8;
-
-impl LiveWatermark {
-    fn see(&mut self, run_id: &str, segment: u32, is_text: bool, len: usize) -> bool {
-        if !self.runs.iter().any(|r| r == run_id) {
-            self.runs.push_back(run_id.to_string());
-            while self.runs.len() > WATERMARK_RUNS {
-                if let Some(old) = self.runs.pop_front() {
-                    self.forget(&old);
-                }
-            }
-        }
-        let longest = self
-            .longest
-            .entry((run_id.to_string(), segment, is_text))
-            .or_default();
-        if len < *longest {
-            return false;
-        }
-        *longest = len;
-        true
-    }
-
-    /// Whether `event` may go to the subscriber; text and thinking count.
-    fn admits(&mut self, event: &LiveEvent) -> bool {
-        match event {
-            LiveEvent::Text {
-                run_id,
-                segment,
-                body,
-                ..
-            } => self.see(run_id, *segment, true, body.len()),
-            LiveEvent::Thinking {
-                run_id,
-                segment,
-                body,
-                ..
-            } => self.see(run_id, *segment, false, body.len()),
-            // A turn's end: its bodies are settled, and the next run starts fresh.
-            LiveEvent::Ended { run_id, .. } => {
-                self.runs.retain(|r| r != run_id);
-                self.forget(run_id);
-                true
-            }
-            _ => true,
-        }
-    }
-
-    fn forget(&mut self, run_id: &str) {
-        self.longest.retain(|(run, ..), _| run != run_id);
-    }
-}
-
-/// [`snapshot_events`], noting in `shown` the bodies it actually sends (a
-/// body over the projection cap, or a snapshot that does not encode, sends
-/// none, and a shorter body still queued must then go through).
-fn snapshot_events_marked(
-    bridge: &CliBridge,
-    thread: &ThreadId,
-    shown: &mut LiveWatermark,
-) -> Vec<Value> {
-    let mut sent = Vec::new();
-    let frames = snapshot_events_of(bridge, thread, bridge.snapshot(thread), &mut sent);
-    if !frames.is_empty() {
-        for (run, segment, is_text, len) in sent {
-            shown.see(&run, segment, is_text, len);
-        }
-    }
-    frames
-}
-
-#[cfg(test)]
 fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
-    snapshot_events_of(bridge, thread, bridge.snapshot(thread), &mut Vec::new())
+    snapshot_events_of(bridge, thread, bridge.snapshot(thread))
 }
-
-/// A text (`true`) or thinking body a snapshot carries: its run, segment
-/// and length.
-type SentBody = (String, u32, bool, usize);
 
 fn snapshot_events_of(
     bridge: &CliBridge,
     thread: &ThreadId,
     snap: Option<ironclaw_cli_providers::bridge::LiveSnapshot>,
-    sent: &mut Vec<SentBody>,
 ) -> Vec<Value> {
     let Some(snap) = snap else {
         // No turn runs: the thread's last plan still shows.
@@ -638,24 +532,13 @@ fn snapshot_events_of(
     // Segments and calls interleave as they happened: a call follows the
     // segment that led to it.
     for seg in &snap.segments {
-        let bodies = [
-            (
-                false,
-                thinking_item(thread, &snap.run_id, seg.segment, &seg.thinking),
-                &seg.thinking,
-            ),
-            (
-                true,
-                text_item(thread, &snap.run_id, seg.segment, &seg.text),
-                &seg.text,
-            ),
-        ];
-        for (is_text, item, body) in bodies {
-            if let Some(item) = item {
-                sent.push((snap.run_id.clone(), seg.segment, is_text, body.len()));
-                items.push(item);
-            }
-        }
+        items.extend(thinking_item(
+            thread,
+            &snap.run_id,
+            seg.segment,
+            &seg.thinking,
+        ));
+        items.extend(text_item(thread, &snap.run_id, seg.segment, &seg.text));
     }
     items.extend(snap.tools.iter().filter_map(|t| tool_item(thread, t)));
     items.extend(
@@ -848,39 +731,14 @@ fn thinking_item(
     segment: u32,
     body: &str,
 ) -> Option<ProductProjectionItem> {
-    let body = thinking_display(body);
     if body.is_empty() || body.len() > PROJECTION_TEXT_MAX_BYTES {
         return None;
     }
     Some(ProductProjectionItem::Thinking {
         id: format!("thinking:{run_id}:cli:{thread}:{segment}"),
         run_id: Some(TurnRunId::parse(run_id).ok()?),
-        body,
+        body: body.to_string(),
     })
-}
-
-/// A CLI thought as the person may see it. A summary can repeat a
-/// credential the agent read, so known formats and labelled values
-/// (`token=…`, `password: …`) are redacted. The body is the whole thought so
-/// far; its last word shows once whitespace or closing punctuation ends it,
-/// so a credential still arriving is never sent half-formed, before the
-/// redactor can recognise it.
-fn thinking_display(body: &str) -> String {
-    let finished = body.chars().next_back().is_some_and(|c| {
-        c.is_whitespace() || matches!(c, '.' | '!' | '?' | ',' | ';' | ')' | ']' | '"' | '\'')
-    });
-    let shown = if finished {
-        body
-    } else {
-        let cut = body
-            .char_indices()
-            .rev()
-            .find(|(_, c)| c.is_whitespace())
-            .map_or(0, |(i, c)| i + c.len_utf8());
-        // `cut` ends a whitespace char found by `char_indices`: a boundary.
-        body.get(..cut).unwrap_or_default()
-    };
-    ironclaw_safety::redact_model_input_text(shown).into_text()
 }
 
 /// A CLI tool call as an activity row: `cli.<tool>` (`cli.bash`,
@@ -1010,163 +868,6 @@ mod tests {
             at: None,
             steer_id: None,
         }
-    }
-
-    /// A subscriber that connects mid-turn gets the snapshot's bodies (held
-    /// text included); a body queued on its subscription before that
-    /// snapshot is older and does not replace it, while newer bodies, other
-    /// segments and kinds, and the next run go through.
-    /// A body the snapshot cannot carry (over the projection cap) is not
-    /// noted as sent: a shorter one still queued goes through, so the
-    /// subscriber keeps a preview.
-    #[tokio::test]
-    async fn a_body_the_snapshot_could_not_carry_does_not_hold_back_a_queued_one() {
-        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        let thread = ThreadId::new("t-cap").unwrap();
-        let run = "6f1c1c0e-0000-4000-8000-000000000003";
-        bridge.turn_started(&thread, run);
-        bridge.text_delta(&thread, run, &"w ".repeat(PROJECTION_TEXT_MAX_BYTES), true);
-        let mut shown = LiveWatermark::default();
-        let snapshot = items(&snapshot_events_marked(&bridge, &thread, &mut shown));
-        assert!(
-            !snapshot.iter().any(|i| i.get("text").is_some()),
-            "over the cap: no text item"
-        );
-        assert!(shown.admits(&LiveEvent::Text {
-            thread: thread.clone(),
-            run_id: run.into(),
-            segment: 0,
-            body: "w w w".into(),
-        }));
-    }
-
-    /// Claude's thinking summary reaches the stream redacted, in the snapshot
-    /// and live: known formats, labelled values (`token=…`), and a credential
-    /// still arriving (its last word waits until it ends, so no half-formed
-    /// key goes out before the redactor can recognise it).
-    #[tokio::test]
-    async fn a_credential_in_cli_thinking_is_redacted_on_the_stream() {
-        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        let thread = ThreadId::new("t-redact").unwrap();
-        let run = "6f1c1c0e-0000-4000-8000-000000000004";
-        let github = "ghp_0123456789abcdefABCDEF0123456789abcd";
-        bridge.turn_started(&thread, run);
-        bridge.thinking_delta(&thread, run, &format!("Set token={github} then"), true);
-        let snapshot = items(&snapshot_events(&bridge, &thread));
-        let thought = snapshot
-            .iter()
-            .find_map(|i| i["thinking"]["body"].as_str())
-            .expect("the thought is in the snapshot");
-        assert!(!thought.contains("ghp_"), "assignment redacted: {thought}");
-        assert!(
-            !thought.ends_with("then"),
-            "the unfinished word waits: {thought}"
-        );
-
-        let live = |body: &str| {
-            let item = items_for(&LiveEvent::Thinking {
-                thread: thread.clone(),
-                run_id: run.into(),
-                segment: 0,
-                body: body.into(),
-            })
-            .unwrap_or_default();
-            serde_json::to_value(&item).unwrap().to_string()
-        };
-        let partial = live("The key is AKIAIOSF");
-        assert!(
-            !partial.contains("AKIA"),
-            "a key still arriving waits: {partial}"
-        );
-        let whole = live("The key is AKIAIOSFODNN7EXAMPLE.");
-        assert!(!whole.contains("AKIAIOSFODNN7EXAMPLE"), "{whole}");
-        let plain = live("Checking the config file.");
-        assert!(
-            plain.contains("Checking the config file."),
-            "a finished thought shows whole: {plain}"
-        );
-    }
-
-    /// A finished run's bodies stay noted across a lag (the recovery snapshot
-    /// no longer shows the run, but an older frame of it may still be
-    /// queued), and only the newest runs are remembered.
-    #[tokio::test]
-    async fn the_watermark_keeps_a_finished_run_across_a_lag_and_stays_bounded() {
-        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        let thread = ThreadId::new("t-lag").unwrap();
-        let mut shown = LiveWatermark::default();
-        let text = |run: &str, body: &str| LiveEvent::Text {
-            thread: thread.clone(),
-            run_id: run.into(),
-            segment: 0,
-            body: body.into(),
-        };
-        assert!(shown.admits(&text("a", "A B")));
-        // Lag recovery after run a ended: the snapshot has no a.
-        snapshot_events_marked(&bridge, &thread, &mut shown);
-        assert!(
-            !shown.admits(&text("a", "A")),
-            "the queued older frame stays out"
-        );
-        for n in 0..WATERMARK_RUNS {
-            assert!(shown.admits(&text(&format!("r{n}"), "x")));
-        }
-        assert!(shown.runs.len() <= WATERMARK_RUNS && !shown.runs.iter().any(|r| r == "a"));
-        assert!(
-            shown.longest.keys().all(|(run, ..)| run != "a"),
-            "the oldest run went"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_body_queued_before_the_snapshot_never_replaces_it() {
-        let bridge = CliBridge::new(ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT);
-        let thread = ThreadId::new("t-mark").unwrap();
-        let (r1, r2) = (
-            "6f1c1c0e-0000-4000-8000-000000000001",
-            "6f1c1c0e-0000-4000-8000-000000000002",
-        );
-        bridge.turn_started(&thread, r1);
-        bridge.text_delta(&thread, r1, "A", true);
-        bridge.text_delta(&thread, r1, " B", false);
-        let mut shown = LiveWatermark::default();
-        let snapshot = items(&snapshot_events_marked(&bridge, &thread, &mut shown));
-        assert!(
-            snapshot.iter().any(|i| i["text"]["body"] == "A B"),
-            "the snapshot shows the held text: {snapshot:?}"
-        );
-        let text = |run: &str, segment, body: &str| LiveEvent::Text {
-            thread: thread.clone(),
-            run_id: run.into(),
-            segment,
-            body: body.into(),
-        };
-        assert!(
-            !shown.admits(&text(r1, 0, "A")),
-            "queued before the snapshot"
-        );
-        assert!(shown.admits(&text(r1, 0, "A B C")), "newer");
-        assert!(
-            !shown.admits(&text(r1, 0, "A B")),
-            "older than the newer one"
-        );
-        assert!(shown.admits(&text(r1, 1, "D")), "another segment");
-        assert!(shown.admits(&LiveEvent::Thinking {
-            thread: thread.clone(),
-            run_id: r1.into(),
-            segment: 0,
-            body: "t".into(),
-        }));
-        assert!(shown.admits(&text(r2, 0, "x")), "another run");
-        assert!(shown.admits(&LiveEvent::Ended {
-            thread: thread.clone(),
-            run_id: r1.into(),
-            status: "completed",
-        }));
-        assert!(
-            shown.longest.keys().all(|(run, ..)| run != r1),
-            "an ended run is forgotten"
-        );
     }
 
     fn items(frames: &[Value]) -> Vec<Value> {

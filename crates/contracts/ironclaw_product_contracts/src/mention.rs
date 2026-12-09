@@ -308,11 +308,6 @@ pub const MENTION_CONTEXT_OPEN: &str =
 /// Ends the expanded mention context.
 pub const MENTION_CONTEXT_CLOSE: &str = "\n[End of mentioned context]";
 
-/// The words of the context opener that generated text must never hold:
-/// the backend rewrites them inside expanded context (they cannot overlap
-/// themselves, so one pass removes every opener).
-pub const MENTION_CONTEXT_LABEL: &str = "Mentioned context (expanded by ZLO";
-
 /// How context the backend carries in front of a message begins (a fork's
 /// or a provider switch's handoff, a merged fork). Pinned equal to
 /// `ironclaw_threads`' history readers, which hide it the same way.
@@ -364,11 +359,6 @@ pub fn selection_text(text: &str) -> String {
         })
         .collect()
 }
-
-/// The words of [`MENTION_CONTEXT_CLOSE`] that no other text may hold: the
-/// backend defuses them in what it expands, so the first closer after the
-/// last opener is the context's own.
-pub const MENTION_CONTEXT_END_LABEL: &str = "[End of mentioned context]";
 
 /// Byte range of the expanded context in a stored message, opener through
 /// closer, from the last opener: to the end when the message ends with the

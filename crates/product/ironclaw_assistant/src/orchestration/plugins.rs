@@ -90,9 +90,6 @@ pub struct PluginCall {
     pub run_id: RunId,
     pub capability: CapabilityId,
     pub input: Value,
-    /// Whether the turn still acts (no Stop asked for). The host checks it
-    /// last thing before dispatch, after its own lookups.
-    pub still_live: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl std::fmt::Debug for PluginCall {
@@ -995,70 +992,17 @@ impl PluginBridgeTools {
         if let Some(denied) = decision.denial_message() {
             return bridge_result(format!("plugin_call: not run. {denied}"), true);
         }
-        // Stop may have landed while the approval was answered: the turn's
-        // end is watched from here on, and checked once more before the
-        // effect starts. An end mid-call abandons the call.
-        let mut events = bridge.subscribe();
         if !bridge.is_live(&thread.thread_id, run_id) {
             return bridge_result("plugin_call: not run. The turn ended.".into(), true);
         }
-        // Its own task: once admitted, the call runs to its end so the host
-        // settles it (reservations, invocation records) even when the turn
-        // stops waiting for it.
-        let host = Arc::clone(&self.host);
-        let still_live = {
-            let (bridge, thread, run) = (
-                Arc::downgrade(&bridge),
-                thread.thread_id.clone(),
-                run_id.to_string(),
-            );
-            Arc::new(move || bridge.upgrade().is_some_and(|b| b.is_live(&thread, &run)))
-        };
         let call = PluginCall {
             scope: thread.scope.clone(),
             thread_id: thread.thread_id.clone(),
             run_id: typed_run,
             capability: tool.id.clone(),
             input,
-            still_live,
         };
-        let call = tokio::spawn(async move { host.call(call).await });
-        let ended = async {
-            loop {
-                match events.recv().await {
-                    Ok(ironclaw_cli_providers::bridge::LiveEvent::Ended {
-                        thread: ended,
-                        run_id: ended_run,
-                        ..
-                    }) if ended == thread.thread_id && ended_run == run_id => return,
-                    Ok(_) => {}
-                    // Lagged: whether the turn ended is unknown; ask the bridge.
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        if !bridge.is_live(&thread.thread_id, run_id) {
-                            return;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                        std::future::pending::<()>().await
-                    }
-                }
-            }
-        };
-        tokio::select! {
-            // A turn already over wins a tie.
-            biased;
-            () = ended => bridge_result(
-                "plugin_call: the turn ended while the tool ran; it may or may not have completed".into(),
-                true,
-            ),
-            joined = call => match joined {
-                Ok(outcome) => call_result(outcome),
-                Err(error) => {
-                    tracing::debug!(%error, "plugin_call task did not finish");
-                    bridge_result("plugin_call: the tool could not finish".into(), true)
-                }
-            },
-        }
+        call_result(self.host.call(call).await)
     }
 }
 

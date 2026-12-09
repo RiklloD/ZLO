@@ -9,14 +9,13 @@ use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::model::{RuntimeId, ThreadScope};
 use ironclaw_product_contracts::computer_use::{
-    ComputerUseControlAction, ComputerUseFrameRequest, ComputerUseImage, ComputerUseToolEffect,
-    ComputerUseToolSpec,
+    ComputerUseControlAction, ComputerUseEngineBinding, ComputerUseFrameRequest, ComputerUseImage,
+    ComputerUseToolEffect, ComputerUseToolSpec,
 };
 
 use super::*;
 
-/// One recorded call: scope, engine build (`<engine>@<generation>`),
-/// tool, input.
+/// One recorded call: scope, engine id, tool, input.
 type RecordedCall = (ResourceScope, Option<String>, String, Value);
 
 /// Records each call's scope and input; answers like the engine, with a
@@ -48,13 +47,7 @@ impl ComputerUseSessions for RecordingSessions {
     ) -> Value {
         self.calls.lock().unwrap().push((
             scope,
-            engine.map(|binding| {
-                format!(
-                    "{}@{}",
-                    binding.engine,
-                    binding.generation.as_deref().unwrap_or("any")
-                )
-            }),
+            engine.map(|binding| binding.engine.clone()),
             tool.to_string(),
             input,
         ));
@@ -268,8 +261,8 @@ async fn cli_runs_reach_the_thread_computer_use_session_over_the_bridge() {
         assert_eq!(tool, "get_app_state");
         assert_eq!(
             engine.as_deref(),
-            Some("eng-a@g1"),
-            "the call goes to the engine build that offered the tool"
+            Some("eng-a"),
+            "the call goes to the engine that offered the tool"
         );
         assert_eq!(input, &json!({"app": "Finder"}));
         assert_eq!(scope.thread_id.as_ref(), Some(&thread));
@@ -292,162 +285,16 @@ async fn cli_runs_reach_the_thread_computer_use_session_over_the_bridge() {
     assert_ne!(unknown["result"]["isError"], false);
     assert_eq!(sessions.calls.lock().unwrap().len(), 2);
 
-    // The engine is switched after this CLI was shown its tools (and
-    // approved a call): the call still names the engine it was shown, so
-    // the lane refuses it rather than running it on the new engine.
+    // Switching engines makes the next call target the newly attached engine.
     for tool in sessions.tools.lock().unwrap().iter_mut() {
         tool.engine = Some("eng-b".into());
-        tool.generation = Some("g7".into());
     }
     send(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
         "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
     .await;
     assert_eq!(
         sessions.calls.lock().unwrap()[2].1.as_deref(),
-        Some("eng-a@g1"),
-        "the engine this CLI was shown, not the one attached now"
-    );
-    // A listing later in the same run (while that call could still wait
-    // for approval) never moves the run to the new engine.
-    let relisted = send(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/list"})).await;
-    let offered = |list: &Value| {
-        list["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|tool| {
-                tool["name"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with(COMPUTER_USE_TOOL_NAME_PREFIX))
-            })
-            .count()
-    };
-    assert_eq!(
-        offered(&relisted),
-        0,
-        "never shown another build's tools: {relisted}"
-    );
-    send(json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    assert_eq!(
-        sessions.calls.lock().unwrap()[3].1.as_deref(),
-        Some("eng-a@g1"),
-        "pinned for the run"
-    );
-
-    // The thread's next run is shown, and bound to, the new engine.
-    let next_run = format!(
-        "Bearer {}",
-        bridge.mint_token(
-            SessionGrant {
-                thread_id: thread.clone(),
-                run_id: "r2".into(),
-            },
-            Duration::from_secs(60),
-        )
-    );
-    let send_next = |body: Value| {
-        let (bridge, engine, auth) = (Arc::clone(&bridge), Arc::clone(&engine), next_run.clone());
-        async move {
-            serve_mcp(
-                &bridge,
-                &engine,
-                true,
-                Some(&auth),
-                body.to_string().as_bytes(),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-        }
-    };
-    send_next(json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"})).await;
-    send_next(json!({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    assert_eq!(
-        sessions.calls.lock().unwrap()[4].1.as_deref(),
-        Some("eng-b@g7")
-    );
-
-    // An update installs another build of the same engine: each run's
-    // calls still name the build it was shown.
-    for tool in sessions.tools.lock().unwrap().iter_mut() {
-        tool.generation = Some("g8".into());
-    }
-    send_next(json!({"jsonrpc": "2.0", "id": 10, "method": "tools/list"})).await;
-    send_next(json!({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    send(json!({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    let bound: Vec<Option<String>> = sessions
-        .calls
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|call| call.1.clone())
-        .collect();
-    assert_eq!(
-        bound[5].as_deref(),
-        Some("eng-b@g7"),
-        "the build this run was shown, not the update"
-    );
-    assert_eq!(bound[6].as_deref(), Some("eng-a@g1"));
-
-    // A run that listed while no engine was attached has no binding:
-    // a call it makes is refused, never run unbound. Once an engine is
-    // attached, its next listing binds it to that engine.
-    sessions.tools.lock().unwrap().clear();
-    let bare = format!(
-        "Bearer {}",
-        bridge.mint_token(
-            SessionGrant {
-                thread_id: thread.clone(),
-                run_id: "r3".into(),
-            },
-            Duration::from_secs(60),
-        )
-    );
-    let send_bare = |body: Value| {
-        let (bridge, engine, auth) = (Arc::clone(&bridge), Arc::clone(&engine), bare.clone());
-        async move {
-            serve_mcp(
-                &bridge,
-                &engine,
-                true,
-                Some(&auth),
-                body.to_string().as_bytes(),
-            )
-            .await
-            .unwrap()
-            .unwrap()
-        }
-    };
-    let empty = send_bare(json!({"jsonrpc": "2.0", "id": 13, "method": "tools/list"})).await;
-    assert_eq!(offered(&empty), 0);
-    sessions.tools.lock().unwrap().push(spec("get_app_state"));
-    let refused = send_bare(json!({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    assert!(
-        refused["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("engine_changed")
-    );
-    assert_eq!(sessions.calls.lock().unwrap().len(), 7, "never dispatched");
-    let listed = send_bare(json!({"jsonrpc": "2.0", "id": 15, "method": "tools/list"})).await;
-    assert_eq!(offered(&listed), 1, "bound once an engine is attached");
-    send_bare(json!({"jsonrpc": "2.0", "id": 16, "method": "tools/call",
-        "params": {"name": "computer_use_get_app_state", "arguments": {"app": "Finder"}}}))
-    .await;
-    assert_eq!(
-        sessions.calls.lock().unwrap()[7].1.as_deref(),
-        Some("eng-a@g1")
+        Some("eng-b"),
     );
 }
 
@@ -468,6 +315,7 @@ async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
         sessions: Arc::clone(&sessions),
         unattended: None,
         settings: no_settings(),
+        scopes: Mutex::new(HashMap::new()),
     };
     let thread_id = ThreadId::new("cli-cu-reads").unwrap();
     let grant = |run: &str| SessionGrant {
@@ -526,16 +374,6 @@ async fn reads_skip_approval_by_the_bound_catalog_and_a_used_thread_warms_up() {
         .call_in_run(&record, "r1", read, &json!({"app": "Finder"}))
         .await;
     assert!(!tools.tools_for(&grant("r2"), Some(&record)).is_empty());
-
-    // Another build attached: run r1 is bound to the old one, so its
-    // reads ask again (the lane would refuse them anyway).
-    for tool in sessions.tools.lock().unwrap().iter_mut() {
-        tool.generation = Some("g2".into());
-    }
-    assert_eq!(
-        approval(&tools, grant("r1"), read).await,
-        BridgeCallApproval::Ask
-    );
 }
 
 /// A reading tool over the CLI follows its owner's per-tool setting
@@ -555,6 +393,7 @@ async fn a_cli_read_follows_the_owners_per_tool_setting() {
         sessions: Arc::clone(&sessions),
         unattended: None,
         settings: Arc::clone(&settings) as Arc<dyn ApprovalSettingsProvider>,
+        scopes: Mutex::new(HashMap::new()),
     };
     let thread_id = ThreadId::new("cli-cu-settings").unwrap();
     let grant = |run: &str| SessionGrant {
@@ -875,6 +714,7 @@ async fn a_scheduled_cli_run_gets_no_computer_use_over_the_bridge() {
         sessions: Arc::clone(&sessions),
         unattended: Some(engine.unattended_runs()),
         settings: no_settings(),
+        scopes: Mutex::new(HashMap::new()),
     };
     for name in ["computer_use_get_app_state", "computer_use_click"] {
         match provider.call_approval(&grant("scheduled-run"), name).await {
@@ -939,6 +779,7 @@ async fn a_scheduled_cli_run_gets_no_computer_use_over_the_bridge() {
         sessions: Arc::clone(&sessions),
         unattended: Some(engine.unattended_runs()),
         settings: Arc::clone(&settings) as Arc<dyn ApprovalSettingsProvider>,
+        scopes: Mutex::new(HashMap::new()),
     };
     let record = engine.store().thread(&declared).await.unwrap().unwrap();
     let listed: Vec<String> = provider

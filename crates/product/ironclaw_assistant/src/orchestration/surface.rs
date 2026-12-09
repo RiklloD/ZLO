@@ -34,9 +34,6 @@ use ironclaw_product_contracts::inbox::{
     INBOX_MUTATE_COMMAND_ID, INBOX_VIEW, InboxMutationRequest, THREAD_GOAL_SET_COMMAND_ID,
     THREAD_GOAL_VIEW, ThreadGoalSetRequest,
 };
-use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_ENDS, MENTION_CONTEXT_END_LABEL, MENTION_CONTEXT_LABEL, mention_context_range,
-};
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::*;
@@ -724,7 +721,7 @@ impl OrchestratedProductSurface {
                     };
                     let attachments = std::mem::take(&mut req.attachments);
                     let roots = std::mem::take(&mut req.mention_roots);
-                    let typed = super::mentions::defuse_markers(req.text.as_deref().unwrap_or(""));
+                    let typed = req.text.as_deref().unwrap_or("").to_string();
                     written = Some(
                         self.queued_message(caller, &thread, scope, typed, attachments, &roots)
                             .await?,
@@ -1064,27 +1061,6 @@ impl ProductSurface for OrchestratedProductSurface {
                             None
                         }
                     };
-                    // A context opener or carried-context end the user typed
-                    // or pasted is defused, so the only markers in a message
-                    // are the ones added below (`mention::selection_text`
-                    // reads between them). A resent
-                    // message's own context tail stays as it is, for
-                    // `expand` to drop.
-                    if let Some(content) = body.content.as_mut()
-                        && (content.contains(MENTION_CONTEXT_LABEL)
-                            || content.contains(MENTION_CONTEXT_END_LABEL)
-                            || CARRIED_CONTEXT_ENDS.iter().any(|end| content.contains(end)))
-                    {
-                        // Only a context that ends the message is a resent
-                        // one; a marker pair mid-message was pasted.
-                        let typed_len = mention_context_range(content)
-                            .filter(|range| range.end == content.len())
-                            .map_or(content.len(), |range| range.start);
-                        // safety: a range `mention_context_range` found ends on char boundaries
-                        let (typed, tail) = content.split_at(typed_len);
-                        *content = format!("{}{tail}", super::mentions::defuse_markers(typed));
-                        changed = true;
-                    }
                     // A message without a model runs on the thread's pick
                     // (`/route`), else on its profile's default; the thread's
                     // effort pick rides along on IronClaw's loop.

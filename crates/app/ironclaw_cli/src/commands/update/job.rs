@@ -215,8 +215,8 @@ pub(crate) trait UpdateHost {
 /// Everything one job needs, all from local config and the process itself.
 pub(crate) struct JobInput<'a> {
     pub job: UpdateJob,
-    /// Who this job is ([`records::claim`]).
-    pub claim: records::Claim,
+    /// Run id reserved by the caller, if any; `None` mints a fresh id.
+    pub run_id: Option<String>,
     /// An install's confirmed staged commit: any other is refused.
     pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
@@ -241,7 +241,7 @@ pub(crate) fn run_job(
     let Some(lock) = records::lock_for_job(input.paths)? else {
         return Ok(Err(JobRefused::AlreadyRunning));
     };
-    run_locked(&lock, input, host, progress)
+    run_locked(&lock, input, host, progress).map(Ok)
 }
 
 /// [`run_job`] for a caller that already holds the lock (the detached job,
@@ -251,12 +251,7 @@ pub(crate) fn run_locked(
     input: JobInput<'_>,
     host: &dyn UpdateHost,
     progress: &mut dyn FnMut(&str),
-) -> anyhow::Result<Result<RunRecord, JobRefused>> {
-    // Before anything is written: is this the job `run.json` waits for?
-    let id = match records::claim(input.paths, input.job, &input.claim)? {
-        records::Claimed::Run(id) => id,
-        records::Claimed::Refused => return Ok(Err(JobRefused::AlreadyRunning)),
-    };
+) -> anyhow::Result<RunRecord> {
     let mut log = records::fresh_log(input.paths)?;
     let first = match input.job {
         UpdateJob::Install => "Installing the downloaded update",
@@ -264,7 +259,7 @@ pub(crate) fn run_locked(
     };
     let mut record = RunRecord::running(first).for_job(input.job);
     // The reservation's id carries on, so a client follows this job.
-    if let Some(id) = id {
+    if let Some(id) = input.run_id.clone() {
         record.id = Some(id);
     }
     let mut step = |record: &mut RunRecord, message: &str, log: &mut std::fs::File| {
@@ -288,7 +283,7 @@ pub(crate) fn run_locked(
     };
     records::write_run(input.paths, &finished)?;
     progress(finished.message.as_deref().unwrap_or_default());
-    Ok(Ok(finished))
+    Ok(finished)
 }
 
 type Step<'s> = dyn FnMut(&mut RunRecord, &str, &mut std::fs::File) -> anyhow::Result<()> + 's;
@@ -471,16 +466,8 @@ pub(crate) struct DetachedCommand {
     pub env: Vec<(String, OsString)>,
 }
 
-/// A download or an install was asked for, but this backend has no binary
-/// of its own to run it on (see [`keep_updater`]).
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "This backend could not keep its own updater. Restart ZLO (or `zlo serve`) on that computer, then try again."
-)]
-pub(crate) struct NeedsRestart;
-
 /// What a detached job is asked to do: its kind, for an install the
-/// confirmed staged commit, and the reservation it is ([`records::Claim`]).
+/// confirmed staged commit, and the reservation id.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct JobOrder<'a> {
     pub job: UpdateJob,
@@ -566,84 +553,21 @@ pub(crate) fn job_flag(job: UpdateJob) -> Option<&'static str> {
     }
 }
 
-/// Keep this process's own binary for the jobs it starts, taken while the
-/// installed file still is the running one: a hard link (free, and it keeps
-/// that file even after an install replaces the installed one, as every
-/// install here swaps in a new file), else a copy. Copying the installed
-/// path at spawn time instead would hand a job whatever is installed then
-/// (after a rollback, an older updater that does not know `--job`).
-/// Earlier backends' kept binaries are removed.
-pub(crate) fn keep_updater(paths: &UpdatePaths, exe: &Path) -> anyhow::Result<PathBuf> {
-    paths.ensure_dir()?;
-    let exe = std::fs::canonicalize(exe).with_context(|| format!("resolve {}", exe.display()))?;
-    let name = format!("{KEPT_UPDATER_PREFIX}{}", std::process::id());
-    let kept = paths.dir().join(&name);
-    for entry in
-        std::fs::read_dir(paths.dir()).with_context(|| format!("read {}", paths.dir().display()))?
-    {
-        let entry = entry?;
-        let file = entry.file_name();
-        let Some(file) = file.to_str() else { continue };
-        // Another backend on this home that still runs keeps its own; one
-        // whose backend is gone goes (a job still running from it keeps
-        // running: unlinking a running binary leaves its process alone).
-        let Some(pid) = file
-            .strip_prefix(KEPT_UPDATER_PREFIX)
-            .and_then(|pid| pid.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if pid != std::process::id() && !process_alive(pid) {
-            std::fs::remove_file(entry.path())
-                .with_context(|| format!("remove {}", entry.path().display()))?;
-        }
-    }
-    if let Err(error) = std::fs::hard_link(&exe, &kept) {
-        tracing::debug!(%error, "update: no hard link for the kept updater; copying");
-        copy_executable(&exe, &kept)?;
-    }
-    Ok(kept)
-}
-
-const KEPT_UPDATER_PREFIX: &str = "zlo-updater-";
-
-/// Whether process `pid` exists (signal 0 checks without sending one).
-#[cfg(unix)]
-fn process_alive(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return false;
-    };
-    // SAFETY: `kill` takes plain integers; signal 0 delivers nothing.
-    let sent = unsafe { libc::kill(pid, 0) };
-    // EPERM: it exists, owned by someone else.
-    sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
-#[cfg(not(unix))]
-fn process_alive(_pid: u32) -> bool {
-    true
-}
-
-/// Start the job detached, from this process's kept binary.
+/// Start the job detached, from a copy of `exe` under the update directory
+/// so replacing the installed app never touches the running updater binary.
 pub(crate) fn spawn_detached(
     order: JobOrder<'_>,
     paths: &UpdatePaths,
     exe: &Path,
-    kept: Option<&Path>,
     reborn_home: &Path,
 ) -> anyhow::Result<()> {
-    // Only this process's own binary, kept while it was the one running
-    // ([`keep_updater`]): a copy of whatever is installed now may be older
-    // and know none of `--job`, `--expect` or `--run-id` (nor honour the
-    // reservation it is told). Chosen once; if it is gone by the spawn, the
-    // spawn fails and nothing else runs in its place.
-    let Some(updater) = kept.filter(|kept| kept.is_file()) else {
-        return Err(NeedsRestart.into());
-    };
+    paths.ensure_dir()?;
+    let updater = paths.dir().join("zlo-updater");
+    copy_executable(exe, &updater)?;
     let under_systemd = cfg!(target_os = "linux") && std::env::var_os("INVOCATION_ID").is_some();
     let spec = detached_command(
         order,
-        updater,
+        &updater,
         exe,
         reborn_home,
         ironclaw_config::profile_env_value(),

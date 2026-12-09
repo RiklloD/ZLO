@@ -383,14 +383,9 @@ impl Engine {
         &self.guidance
     }
 
-    /// `expected` names this engine (and, when it names a build, this very
-    /// install of it).
+    /// `expected` names this engine.
     pub(crate) fn answers_to(&self, expected: &ComputerUseEngineBinding) -> bool {
         expected.engine == self.id.as_str()
-            && expected
-                .generation
-                .as_deref()
-                .is_none_or(|generation| self.generation.as_deref() == Some(generation))
     }
 
     pub(crate) fn speaks_open_computer_use(&self) -> bool {

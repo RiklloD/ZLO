@@ -37,9 +37,7 @@ use tokio::sync::{broadcast, oneshot};
 
 mod detail;
 mod live_buffer;
-mod liveness;
 use live_buffer::LiveBuffer;
-pub use liveness::stop_requested;
 
 /// What the agent reads when it reaches for its own subagent tool.
 const BUILTIN_SUBAGENT_DENIAL: &str = "Built-in subagents, agent teams and their tools are switched off \
@@ -510,8 +508,6 @@ struct LiveTurn {
     diff: detail::Detail,
     review: Option<String>,
     questions: Vec<questions::PendingQuestion>,
-    /// Stop was asked for: the turn is tearing down and acts for nobody.
-    stopping: bool,
     /// A call came while the reply text was inside code and the segment
     /// stayed open: the next text carries on with no blank line.
     code_open: bool,
@@ -540,7 +536,6 @@ impl LiveTurn {
             diff: detail::Detail::default(),
             review: None,
             questions: Vec::new(),
-            stopping: false,
             code_open: false,
             said_from: 0,
             flush_armed: false,

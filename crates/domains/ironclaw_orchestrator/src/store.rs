@@ -1073,7 +1073,7 @@ impl Store {
     pub async fn queue_edit(&self, id: &QueueItemId, text: &str) -> Result<bool> {
         let n = self
             .exec(
-                "UPDATE orch_queue SET text = ?2, updated_at = ?3 WHERE id = ?1 AND status = 'pending'",
+                "UPDATE orch_queue SET text = ?2, prepared = NULL, updated_at = ?3 WHERE id = ?1 AND status = 'pending'",
                 vec![s(id.as_str()), s(text), now_ms().into()],
             )
             .await?;

@@ -59,8 +59,7 @@ use std::path::Path;
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::mention::{
-    CARRIED_CONTEXT_ENDS, LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_END_LABEL,
-    MENTION_CONTEXT_LABEL, MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri,
+    LineRange, MENTION_CONTEXT_CLOSE, MENTION_CONTEXT_OPEN, MentionPart, MentionSpan, MentionUri,
     mention_parts, strip_mention_context,
 };
 #[cfg(unix)]
@@ -111,17 +110,6 @@ const PROFILE_DELEGATE_LINE: &str = "start a subagent on it for the work the use
 const PROFILE_DELEGATE: &str = "To start one: t3_delegate with context=\"brief\" and \
      target.profile set to the profile's id. The child sees only your brief, so include every \
      fact, path and constraint it needs.";
-// The defused forms below keep each marker's length, so defusing never
-// grows a message past a cap it fit.
-/// [`CARRIED_CONTEXT_ENDS`] as any text but the carried context writes them.
-const CARRIED_CONTEXT_ENDS_DEFUSED: [&str; 2] =
-    ["(End of context handoff)", "(End of merged fork context)"];
-/// [`MENTION_CONTEXT_END_LABEL`] as generated text writes it.
-const MENTION_CONTEXT_END_DEFUSED: &str = "(End of mentioned context)";
-/// [`MENTION_CONTEXT_LABEL`] as generated text writes it, so no opener
-/// survives inside the context and [`strip_mention_context`] never takes
-/// generated text for typed text.
-const MENTION_CONTEXT_LABEL_ESCAPED: &str = "Mentioned context [expanded by ZLO";
 /// When the engine cannot start such a subagent.
 const PROFILE_NO_TOOL: &str = "If you have no t3_delegate tool, do not do that work yourself as \
      if you were that profile: tell the user this engine cannot start a subagent on another \
@@ -330,7 +318,6 @@ pub(super) async fn expand(
                 }
             }
         };
-        let body = defuse_markers(&body);
         let out = format!("{text}{MENTION_CONTEXT_OPEN}{body}{MENTION_CONTEXT_CLOSE}");
         if out.len() <= limit {
             return out;
@@ -339,37 +326,6 @@ pub(super) async fn expand(
             return text;
         }
     }
-}
-
-/// `text` with the backend's message markers defused (the mention-context
-/// opener, and the ends of carried context), for text the backend puts in a
-/// message besides the markers themselves: typed, generated and attachment
-/// text. So the only markers in a message are the backend's own, and
-/// `mention::selection_text` finds exactly what was typed.
-pub(crate) fn defuse_markers(text: &str) -> String {
-    let mut out =
-        defuse_opener(text).replace(MENTION_CONTEXT_END_LABEL, MENTION_CONTEXT_END_DEFUSED);
-    for (end, defused) in CARRIED_CONTEXT_ENDS
-        .iter()
-        .zip(CARRIED_CONTEXT_ENDS_DEFUSED)
-    {
-        out = out.replace(end, defused);
-    }
-    out
-}
-
-/// Text the backend writes from an attachment (a file's name, captured
-/// window text): [`defuse_markers`], and no mention link either, so it is
-/// never expanded, even when an edit sends it back as typed text. Same
-/// length, like every defused form.
-pub(crate) fn defuse_attachment_text(text: &str) -> String {
-    defuse_markers(text).replace("[@", "(@")
-}
-
-/// `text` with only the mention-context opener defused: for carried
-/// context, whose own closing marker must stay.
-pub(super) fn defuse_opener(text: &str) -> String {
-    text.replace(MENTION_CONTEXT_LABEL, MENTION_CONTEXT_LABEL_ESCAPED)
 }
 
 /// A whole-file link to a triage playbook.

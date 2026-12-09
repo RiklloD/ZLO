@@ -43,8 +43,6 @@ const KEYRING_SERVICE: &str = "gemini";
 const KEYRING_ACCOUNT: &str = "antigravity";
 /// How long the per-model quotas may add to a summary read.
 const SUPPLEMENT_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
-/// The wait after a model-quota rate limit with no `Retry-After`.
-const SUPPLEMENT_BACKOFF: std::time::Duration = std::time::Duration::from_secs(600);
 const KEYRING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub(crate) const KEYRING_SIGN_IN: &str = "Signed in to Antigravity through the system keychain. \
@@ -58,15 +56,6 @@ pub struct AntigravityLogin {
     /// The tool that looks agy's keyring entry up without reading it
     /// (`/usr/bin/security` on macOS); `None` checks no keyring.
     pub(crate) keyring_tool: Option<PathBuf>,
-    /// The last per-model quotas that completed a summary.
-    pub(crate) supplement: Mutex<Supplement>,
-}
-
-#[derive(Default)]
-pub(crate) struct Supplement {
-    windows: Vec<UsageWindow>,
-    /// No model-quota read before this (a rate limit's `Retry-After`).
-    retry_at_ms: i64,
 }
 
 /// What a profile's sign-in buys a quota read with.
@@ -99,7 +88,6 @@ impl AntigravityLogin {
                 acp(home.join(".ironclaw/antigravity/profile")),
             ],
             access: Mutex::new(None),
-            supplement: Mutex::default(),
             keyring_tool: Some(PathBuf::from("/usr/bin/security"))
                 .filter(|tool| cfg!(target_os = "macos") && tool.is_file()),
         }
@@ -191,7 +179,6 @@ impl AntigravityLogin {
                 &headers,
                 &body,
                 summary_windows,
-                true,
             )
             .await;
         let mut windows = match summary {
@@ -207,7 +194,6 @@ impl AntigravityLogin {
                         &headers,
                         &body,
                         model_windows,
-                        true,
                     )
                     .await
                 {
@@ -221,80 +207,29 @@ impl AntigravityLogin {
         // per-model quotas, so those complete it.
         if !windows.iter().any(|w| w.id.starts_with("gemini-")) {
             let shared = windows.iter().any(|w| w.id.starts_with("3p-"));
-            let extra = self
-                .supplement(egress, &headers, &body, now_ms)
-                .await
-                .into_iter()
-                .filter(|w| {
-                    w.id.starts_with("gemini-")
-                        || !(shared && (w.id.starts_with("claude-") || w.id.starts_with("gpt-")))
-                });
-            windows.extend(extra);
-            sort_windows(&mut windows);
-        }
-        Fetched::Windows(Reading::from(windows))
-    }
-
-    /// The per-model quotas that complete a summary, within a bounded time
-    /// so a slow endpoint never holds back the summary. A failed read keeps
-    /// the last good rows (until they reset), and a rate limit is honoured
-    /// before the next try.
-    async fn supplement(
-        &self,
-        egress: &dyn NetworkHttpEgress,
-        headers: &[(String, String)],
-        body: &[u8],
-        now_ms: i64,
-    ) -> Vec<UsageWindow> {
-        let due = self
-            .supplement
-            .lock()
-            .map(|s| s.retry_at_ms <= now_ms)
-            .unwrap_or(true); // silent-ok: a poisoned cache only means trying again
-        if due {
-            let read = tokio::time::timeout(
+            let extra = tokio::time::timeout(
                 SUPPLEMENT_BUDGET,
                 self.quota(
                     egress,
                     "fetchAvailableModels",
-                    headers,
-                    body,
+                    &headers,
+                    &body,
                     model_windows,
-                    false,
                 ),
             )
-            .await;
-            if let Ok(mut cache) = self.supplement.lock() {
-                match read {
-                    Ok(Ok(windows)) => {
-                        *cache = Supplement {
-                            windows,
-                            retry_at_ms: 0,
-                        }
-                    }
-                    Ok(Err(Fetched::RateLimited { retry_after })) => {
-                        let wait = retry_after.unwrap_or(SUPPLEMENT_BACKOFF);
-                        cache.retry_at_ms = now_ms
-                            .saturating_add(i64::try_from(wait.as_millis()).unwrap_or(i64::MAX));
-                    }
-                    Ok(Err(error)) => {
-                        tracing::debug!(?error, "antigravity model quotas unavailable")
-                    }
-                    Err(_elapsed) => tracing::debug!("antigravity model quotas timed out"),
-                }
-            }
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| {
+                w.id.starts_with("gemini-")
+                    || !(shared && (w.id.starts_with("claude-") || w.id.starts_with("gpt-")))
+            });
+            windows.extend(extra);
+            sort_windows(&mut windows);
         }
-        self.supplement
-            .lock()
-            .map(|cache| {
-                cache
-                    .windows
-                    .iter()
-                    .filter(|w| w.resets_at.is_none_or(|at| at > now_ms))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default() // silent-ok: a poisoned cache shows the summary alone
+        Fetched::Windows(Reading::from(windows))
     }
 
     /// One quota operation across the hosts: the first non-empty reading,
@@ -306,7 +241,6 @@ impl AntigravityLogin {
         headers: &[(String, String)],
         body: &[u8],
         parse: fn(&Value) -> Vec<UsageWindow>,
-        forget_rejected: bool,
     ) -> Result<Vec<UsageWindow>, Fetched> {
         let mut last = Fetched::Error("Antigravity returned no quota.".to_string());
         for host in QUOTA_HOSTS {
@@ -319,7 +253,7 @@ impl AntigravityLogin {
                 }
             };
             if let Some(fetched) = classify_status(&response) {
-                if forget_rejected && matches!(fetched, Fetched::Unauthorized(_)) {
+                if matches!(fetched, Fetched::Unauthorized(_)) {
                     self.forget_access();
                 }
                 last = fetched;

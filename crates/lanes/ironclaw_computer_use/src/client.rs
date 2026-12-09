@@ -46,7 +46,6 @@ impl McpClient for ComputerUse {
             Some((engine, tool)) => (
                 Some(ComputerUseEngineBinding {
                     engine: engine.to_string(),
-                    generation: None,
                 }),
                 tool,
             ),

@@ -142,7 +142,7 @@ impl Engine {
             return period;
         }
         let now = now_ms();
-        if now - self.store.activity.last_write_ms() < HOT_WINDOW_MS || self.acks.owes_any() {
+        if now - self.store.activity.last_write_ms() < HOT_WINDOW_MS {
             return period;
         }
         let plan = match self.store.settings().await {
