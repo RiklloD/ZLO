@@ -120,6 +120,15 @@ pub(super) async fn permission_answer(
         // to what the model said before the call.
         reason: auto_review_reason(params),
     };
+    // agy's image generator is the one built-in subagent asked about.
+    let request = match super::image_gen::gate_subject(call) {
+        Some(subject) => PermissionRequest {
+            tool: super::image_gen::IMAGE_GEN_TOOL.to_string(),
+            subject,
+            ..request
+        },
+        None => request,
+    };
     let route = scope.route_tool(proxied.as_ref());
     let decided = if AGY_SUBAGENT_TOOLS.contains(&request.tool.as_str()) {
         let server = scope.own_server.as_deref().unwrap_or(MCP_SERVER_NAME);

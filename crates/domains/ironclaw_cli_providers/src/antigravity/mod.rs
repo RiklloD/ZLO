@@ -56,6 +56,7 @@ mod approve;
 mod compact;
 mod context;
 mod fold;
+pub mod image_gen;
 pub mod launch;
 mod live;
 mod locked;
