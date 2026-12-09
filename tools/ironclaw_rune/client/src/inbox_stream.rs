@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use crate::api::{Client, V2, seg};
 use crate::stream::{
-    BACKOFF_STEPS, Close, Outage, RESPONSE_TIMEOUT, StreamStatus, close_after, jitter,
+    BACKOFF_STEPS, Close, RESPONSE_TIMEOUT, StreamStatus, back_off, close_after, jitter,
     with_activity_timeout,
 };
 use crate::wire::StreamErrorFrame;
@@ -79,7 +79,6 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
     let connection_id = format!("desktop-inbox-{}", uuid::Uuid::new_v4().simple());
     let mut generation: u64 = 0;
     let mut attempt: u32 = 0;
-    let mut outage = Outage::default();
 
     if tx
         .send(InboxStreamMessage::Status(StreamStatus::Connecting))
@@ -91,7 +90,7 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
 
     loop {
         generation += 1;
-        let ended = connect_once(&client, &connection_id, generation, &mut outage, &tx).await;
+        let ended = connect_once(&client, &connection_id, generation, &tx).await;
 
         let (retry_after, listener_down) = match ended {
             Ended::Unsupported => {
@@ -120,7 +119,6 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
             }
         };
 
-        outage.begin();
         let step = BACKOFF_STEPS[(attempt as usize).min(BACKOFF_STEPS.len() - 1)];
         let delay = retry_after.unwrap_or(step).max(step);
         attempt = attempt.saturating_add(1);
@@ -129,16 +127,15 @@ async fn run(client: Client, tx: mpsc::Sender<InboxStreamMessage>) {
             delay_secs: delay,
         };
         let wait = jitter(Duration::from_secs(delay));
-        if !outage
-            .wait(
-                &client,
-                wait,
-                listener_down,
-                status,
-                &tx,
-                InboxStreamMessage::Status,
-            )
-            .await
+        if !back_off(
+            &client,
+            wait,
+            listener_down,
+            status,
+            &tx,
+            InboxStreamMessage::Status,
+        )
+        .await
         {
             return;
         }
@@ -149,7 +146,6 @@ async fn connect_once(
     client: &Client,
     connection_id: &str,
     generation: u64,
-    outage: &mut Outage,
     tx: &mpsc::Sender<InboxStreamMessage>,
 ) -> Ended {
     let path = format!(
@@ -214,7 +210,6 @@ async fn connect_once(
         }
     }
 
-    outage.clear();
     if tx
         .send(InboxStreamMessage::Status(StreamStatus::Live))
         .await
