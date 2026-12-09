@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ironclaw_host_api::agent_plan::{
-    QuestionField, QuestionFieldKind, QuestionForm, QuestionOption,
+    AgentPlan, PlanEntry, PlanEntryStatus, QuestionField, QuestionFieldKind, QuestionForm,
+    QuestionOption,
 };
 use zlo_client::GateDecision;
 use zlo_client::commands::MenuSources;
@@ -203,12 +204,27 @@ pub fn chat(s: &mut State) {
     shell_with(s, history(), false);
 }
 
-/// A turn in flight: the live activity group with a command's output, a
-/// streaming reply and the working line; Stop beside Send.
+/// A turn in flight: its task list, the live activity group with a
+/// command's output, a streaming reply and the working line; Stop beside
+/// Send.
 pub fn running(s: &mut State) {
     let mut rows = history();
     rows.truncate(6);
     rows.push(user("msg:5", "Now run the tests and fix what fails."));
+    let step = |content: &str, status| PlanEntry::new(content, status);
+    rows.push(Row::Plan {
+        key: "plan:9".into(),
+        plan: AgentPlan::new(
+            [
+                step("Read the failing tests", PlanEntryStatus::Completed),
+                step("Run the suite", PlanEntryStatus::InProgress)
+                    .with_active_form(Some("Running the suite".into())),
+                step("Fix pace.rs", PlanEntryStatus::Pending),
+            ],
+            None,
+            chrono::Utc::now(),
+        ),
+    });
     rows.push(tool(
         "tool:9",
         "cli.bash",

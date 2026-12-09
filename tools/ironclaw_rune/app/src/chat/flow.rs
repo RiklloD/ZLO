@@ -3,9 +3,10 @@
 //! answer. Activity (reasoning, tool calls, skills, settled approvals)
 //! between the words folds into one line per group: a single step's own
 //! line, or the group's summary ("Ran 3 commands and edited 2 files"),
-//! opening to the steps. While a run is live, "Working for …" sits under
-//! its prompt, the trailing group's line follows the newest step and a
-//! "Thinking" line closes the turn otherwise. Once the run settles,
+//! opening to the steps. A run's task list ("Tasks 4/6 · …") is its own
+//! line between the groups, opening to every step. While a run is live,
+//! "Working for …" sits under its prompt, the trailing group's line follows
+//! the newest step and a "Thinking" line closes the turn otherwise. Once the run settles,
 //! everything before the answer folds under "Worked for …" (the work after
 //! a steer under "Continued for …"). Sizes are at a 16 px base that the
 //! font-size setting scales ([`ui`]).
@@ -14,6 +15,7 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use ironclaw_host_api::agent_plan::AgentPlan;
 use rune::{El, Icon, TextStyle, Transition, col, el, row, text};
 use rune_kit::{Kit, RollingText};
 use zlo_client::GateDecision;
@@ -158,7 +160,9 @@ impl Item {
 }
 
 /// Rows that fold into a group. A settled approval is part of the work it
-/// unblocked; an open one stays a card, because it waits on the person.
+/// unblocked; an open one stays a card, because it waits on the person. A
+/// task list is never summed into a group: it breaks it and stands as its
+/// own line ([`render_tasks`]).
 fn is_activity(row: &Row) -> bool {
     matches!(
         row,
@@ -170,7 +174,6 @@ fn is_activity(row: &Row) -> bool {
                 state: GateState::Closed(_),
                 ..
             }
-            | Row::Plan { .. }
             | Row::Question {
                 state: QuestionState::Closed(_),
                 ..
@@ -359,6 +362,8 @@ fn fold_turn(
             Item::Row(row) if matches!(**row, Row::Narration { .. } | Row::Assistant { .. }) => {
                 Some(ix) != answer && !after
             }
+            // The task list is part of the work it tracked.
+            Item::Row(row) if matches!(**row, Row::Plan { .. }) => !after,
             _ => false,
         }
     };
@@ -440,6 +445,11 @@ fn item_keys(item: &Item) -> Vec<String> {
     }
 }
 
+/// A line of the work log: a tool group or the task list.
+fn is_work_line(item: &Item) -> bool {
+    matches!(item, Item::Activity { .. }) || matches!(item.row(), Some(Row::Plan { .. }))
+}
+
 /// t3code's turn length: "45s", "31m 12s", "1h 2m 3s".
 pub(crate) fn duration(ms: i64) -> String {
     let secs = (ms.max(0) + 500) / 1000;
@@ -464,8 +474,9 @@ pub fn top_gap(prev: Option<&Item>, item: &Item) -> f32 {
         // their hairline gets room below.
         (_, Item::Working | Item::TurnFold { .. }) => SPACE_SM,
         (Some(Item::Working | Item::TurnFold { .. }), _) => SPACE_MD,
-        // Work lines stack like one list (t3code's work log).
-        (Some(Item::Activity { .. }), Item::Activity { .. }) => 2.,
+        // Work lines, the task list among them, stack like one list
+        // (t3code's work log).
+        (Some(a), b) if is_work_line(a) && is_work_line(b) => 2.,
         _ => SPACE_SM,
     }
 }
@@ -855,15 +866,6 @@ fn leaf(row: &Row) -> Option<Leaf> {
                 running: *status == ToolStatus::Running,
             }
         }
-        Row::Plan { plan, .. } => Leaf {
-            icon: &icons::CIRCLE_CHECK,
-            label: "Updated plan".into(),
-            detail: super::plan_strip::plan_summary(plan),
-            body: None,
-            output: None,
-            failed: false,
-            running: false,
-        },
         Row::Question {
             form,
             state: QuestionState::Closed(sent),
@@ -990,6 +992,90 @@ pub fn render_turn_fold(s: &State, thread: &str, key: &str, label: &str, open: b
         .child(el().w_full().h(1.).mt(4.).fill(p.border))
 }
 
+/// A run's task list, t3code's: "Tasks 4/6 · Benchmark Claude + Gemini live"
+/// on a work line, with a chevron at its end that opens it to every step.
+/// Closed unless the reader opened it (`tasks:{key}` in the chat's toggles).
+pub fn render_tasks(
+    s: &State,
+    thread: &str,
+    key: &str,
+    plan: &AgentPlan,
+    toggles: &HashMap<String, bool>,
+) -> El {
+    let p = &s.palette;
+    let toggle_key = format!("tasks:{key}");
+    let open = is_open(&toggle_key, toggles);
+    let label = super::tasks::label(plan);
+    let font = type_at(s, LABEL_SIZE, LABEL_LINE, 400.);
+    let head_key = format!("{key}-tasks");
+    let (thread_id, keep) = (thread.to_string(), head_key.clone());
+    let head = row()
+        .key(head_key)
+        .role("button")
+        .label(label.clone())
+        .w_full()
+        .h(TREE_ROW_HEIGHT)
+        .gap(TEXT_GAP)
+        .center_y()
+        .radius(design_radius())
+        .cursor(rune::Cursor::Pointer)
+        .transition(rise(4.))
+        .child(
+            el().w(ICON_COLUMN)
+                .h(TREE_ROW_HEIGHT)
+                .center()
+                .child(rune::icon(&super::glyphs::LIST_CHECKS, ICON_SIZE).color(p.text_muted)),
+        )
+        .child(
+            text(label)
+                .font(font)
+                .color(p.text_muted)
+                .truncate()
+                .min_w(0.)
+                .shrink(),
+        )
+        .child(crate::design::kit::chevron(
+            "chevron",
+            open,
+            crate::design::kit::Turn::Disclose,
+            12.,
+            p.text_muted,
+        ))
+        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            let Some(c) = super::chat_for(s, &thread_id) else {
+                return;
+            };
+            let now = is_open(&toggle_key, &c.toggles);
+            c.toggles.insert(toggle_key.clone(), !now);
+            super::fold_now(c, tx);
+            tx.keep_on_screen(keep.clone());
+        });
+    let mut out = col().key(format!("{key}-group")).w_full().child(head);
+    if open {
+        let mut list = col()
+            .key(format!("{key}-steps"))
+            .w_full()
+            .gap(2.)
+            .pl(ICON_COLUMN + TEXT_GAP)
+            .pb(4.)
+            .transition(rise(4.));
+        if let Some(why) = &plan.explanation {
+            list = list.child(
+                text(why.clone())
+                    .font(type_at(s, 12., 18., 400.))
+                    .color(p.text_faint)
+                    .wrap()
+                    .pb(4.),
+            );
+        }
+        for (ix, entry) in plan.entries.iter().enumerate() {
+            list = list.child(super::tasks::entry_row(s, ix, entry));
+        }
+        out = out.child(list);
+    }
+    out
+}
+
 /// A step's verb while it runs: "Ran" → "Running".
 fn present_tense(verb: &str) -> String {
     match verb {
@@ -1011,7 +1097,6 @@ fn has_leaf(row: &Row) -> bool {
         row,
         Row::Thinking { .. }
             | Row::Tool { .. }
-            | Row::Plan { .. }
             | Row::Skills { .. }
             | Row::Question {
                 state: QuestionState::Closed(_),

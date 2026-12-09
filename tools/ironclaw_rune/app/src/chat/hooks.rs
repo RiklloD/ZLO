@@ -139,6 +139,16 @@ pub fn set_fork_prefix(s: &mut State, id: &str, prefix: Vec<TimelineMessage>) {
     });
 }
 
+/// Hide copied parent messages older than `cutoff_ms` in an embedded
+/// native-fork side chat (its parent is already visible beside it).
+pub fn set_hide_before_ms(s: &mut State, id: &str, cutoff_ms: Option<i64>) {
+    let Some(c) = chat_for(s, id) else { return };
+    c.transcript.set_hide_before_ms(cutoff_ms);
+    with_tx(s, id, |s, id, tx| {
+        refresh_rows(s, id, tx);
+    });
+}
+
 /// Forks merged back into this thread, shown where they arrived.
 pub fn set_merges(s: &mut State, id: &str, merges: Vec<MergedFork>) {
     let Some(c) = chat_for(s, id) else { return };

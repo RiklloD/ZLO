@@ -56,6 +56,7 @@ mod store;
 mod superseded;
 mod wake;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -236,6 +237,9 @@ pub struct AntigravityRuntime {
     /// How the profile's skills are listed and their reads counted. agy's
     /// own `~/.gemini` skills are listed by agy itself and stay as they are.
     skills: Arc<crate::skill_listing::CliSkills>,
+    /// Per-thread working folder (bound worktree, or profile folder), kept so
+    /// steer restarts stay in the same folder.
+    work_dirs: Mutex<HashMap<ThreadId, PathBuf>>,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -263,6 +267,7 @@ impl AntigravityRuntime {
             sign_in: Arc::default(),
             write_timeout: rpc::WRITE_TIMEOUT,
             skills,
+            work_dirs: Mutex::new(HashMap::new()),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -308,6 +313,12 @@ impl AntigravityRuntime {
         launch::prepare_dirs(&self.config)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("antigravity dirs: {}", e.kind())))?;
+        let cwd = self
+            .work_dirs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&thread.thread_id).cloned())
+            .unwrap_or_else(|| self.config.work_dir.clone());
         #[cfg(test)]
         crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -325,6 +336,7 @@ impl AntigravityRuntime {
         // a result delivery) gets the browser stubs: a sign-in that needs a
         // browser fails the turn instead of opening one unattended.
         let mut command = launch::agent_command(&self.config);
+        command.current_dir(&cwd);
         if !attended {
             let stubs = launch::browser_stubs(&self.config)
                 .await
@@ -399,6 +411,7 @@ impl AntigravityRuntime {
             mcp,
             delivery,
             config: Arc::clone(&self.config),
+            cwd,
             key,
             model: thread.model.clone(),
             effort,
@@ -690,6 +703,7 @@ async fn settled_failure(
 /// One turn's protocol work, owned by its task.
 struct Turn {
     config: Arc<AntigravityConfig>,
+    cwd: PathBuf,
     key: String,
     model: Option<String>,
     effort: Option<String>,
@@ -1360,7 +1374,7 @@ impl Turn {
             return Err(outcome);
         }
 
-        let cwd = self.config.work_dir.display().to_string();
+        let cwd = self.cwd.display().to_string();
         let meta = |extra: Option<&str>| -> Value {
             let system =
                 crate::join_notes([extra.map(str::to_string), self.context.system.clone()]);
@@ -1888,6 +1902,14 @@ impl TurnRuntime for AntigravityRuntime {
         }
     }
 
+    fn supports_work_dir(&self) -> bool {
+        true
+    }
+
+    fn default_work_dir(&self) -> Option<PathBuf> {
+        Some(self.config.work_dir.clone())
+    }
+
     async fn create_thread(&self, request: CreateThread) -> Result<CreatedThread, RuntimeError> {
         let thread_id = ThreadId::new(uuid::Uuid::new_v4().to_string())
             .map_err(|e| RuntimeError::Rejected(e.to_string()))?;
@@ -1930,6 +1952,15 @@ impl TurnRuntime for AntigravityRuntime {
             input.origin,
             TurnOrigin::UserPrompt | TurnOrigin::QueueDrain
         );
+        let folder = input
+            .work_dir
+            .or_else(|| input.profile.as_ref().and_then(|p| p.folder.clone()));
+        if let Ok(mut dirs) = self.work_dirs.lock() {
+            match folder {
+                Some(dir) => dirs.insert(thread.thread_id.clone(), dir),
+                None => dirs.remove(&thread.thread_id),
+            };
+        }
         let run_id = self
             .spawn_turn(claim, &thread, &input.text, input.effort, context, attended)
             .await?;

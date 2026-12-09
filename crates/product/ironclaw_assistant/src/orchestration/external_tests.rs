@@ -24,6 +24,9 @@ use serde_json::json;
 use super::surface::{OrchestratedProductSurface, scope_of};
 use crate::reborn_services::RESOLVE_GATE_COMMAND_ID;
 
+#[path = "external_side_chat_tests.rs"]
+mod side_chat;
+
 /// Stands for IronClaw's own surface: anything reaching it was not a CLI thread.
 struct Inner;
 

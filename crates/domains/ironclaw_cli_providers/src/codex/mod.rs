@@ -170,6 +170,12 @@ struct Catalog {
     models: Vec<String>,
 }
 
+#[derive(Clone, Default)]
+struct ThreadFolder {
+    work_dir: Option<PathBuf>,
+    profile_dir: Option<PathBuf>,
+}
+
 pub struct CodexRuntime {
     id: RuntimeId,
     config: Arc<CodexConfig>,
@@ -191,6 +197,9 @@ pub struct CodexRuntime {
     admission: Arc<admission::Admission>,
     /// How the profile's skills are listed and their reads counted.
     skills: Arc<crate::skill_listing::CliSkills>,
+    /// Per-thread working folder (bound worktree and/or profile folder), kept
+    /// so steers and review actions stay in the same folder.
+    work_dirs: Mutex<HashMap<ThreadId, ThreadFolder>>,
 }
 
 impl CodexRuntime {
@@ -217,6 +226,7 @@ impl CodexRuntime {
                 crate::skill_listing::CliSkillUsage::default(),
                 &config_runtime_id,
             )),
+            work_dirs: Mutex::new(HashMap::new()),
         })
     }
 
@@ -260,8 +270,8 @@ impl CodexRuntime {
         self.admission.try_claim(thread, what)
     }
 
-    fn spawn_server(&self) -> Result<(Child, i32), RuntimeError> {
-        spawn_app_server(&self.config)
+    fn spawn_server(&self, cwd: &Path) -> Result<(Child, i32), RuntimeError> {
+        spawn_app_server(&self.config, cwd)
     }
 
     async fn spawn_turn(
@@ -280,11 +290,26 @@ impl CodexRuntime {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("work dir: {}", e.kind())))?;
-        // An imported session resumes in its own folder, or not at all.
-        let cwd = crate::workspace::resolve(&cwd_file_in(&self.config.state_dir, &session))
-            .await?
-            .unwrap_or_else(|| self.config.work_dir.clone());
-        let (mut child, pgid) = self.spawn_server()?;
+        // A bound worktree wins; else an imported session resumes in its own
+        // folder (or not at all); else the profile's folder; else the default.
+        let folder = self
+            .work_dirs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&thread.thread_id).cloned())
+            .unwrap_or_default();
+        let cwd = match folder.work_dir {
+            Some(dir) => dir,
+            None => match crate::workspace::resolve(&cwd_file_in(&self.config.state_dir, &session))
+                .await?
+            {
+                Some(dir) => dir,
+                None => folder
+                    .profile_dir
+                    .unwrap_or_else(|| self.config.work_dir.clone()),
+            },
+        };
+        let (mut child, pgid) = self.spawn_server(&cwd)?;
         let (client, inbound) = connect_bounded(&mut child, pgid, self.write_timeout)?;
 
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -459,7 +484,9 @@ impl CodexRuntime {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| format!("work dir: {}", e.kind()))?;
-        let (mut child, pgid) = self.spawn_server().map_err(|e| e.to_string())?;
+        let (mut child, pgid) = self
+            .spawn_server(&self.config.work_dir)
+            .map_err(|e| e.to_string())?;
         let rows = async {
             let (client, _inbound) = connect(&mut child, pgid).map_err(|e| e.to_string())?;
             handshake(&client).await.map_err(|e| e.label())?;
@@ -476,7 +503,7 @@ impl CodexRuntime {
 }
 
 /// One `codex app-server` over stdio in its own process group.
-fn spawn_app_server(config: &CodexConfig) -> Result<(Child, i32), RuntimeError> {
+fn spawn_app_server(config: &CodexConfig, cwd: &Path) -> Result<(Child, i32), RuntimeError> {
     let mut cmd = Command::new(&config.binary);
     cmd.arg("app-server");
     // Subagents are orchestrator threads (`t3_delegate`), never Codex's
@@ -488,7 +515,7 @@ fn spawn_app_server(config: &CodexConfig) -> Result<(Child, i32), RuntimeError> 
         // Keep the CLI's ChatGPT login; never an API-key override.
         .env_remove("OPENAI_API_KEY")
         .env_remove("CODEX_API_KEY")
-        .current_dir(&config.work_dir)
+        .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1252,6 +1279,14 @@ impl TurnRuntime for CodexRuntime {
         }
     }
 
+    fn supports_work_dir(&self) -> bool {
+        true
+    }
+
+    fn default_work_dir(&self) -> Option<PathBuf> {
+        Some(self.config.work_dir.clone())
+    }
+
     /// Codex reports `SteerReadState::Read` once `turn/steer` is acknowledged
     /// (so held or in-flight steers show "waiting to be read" until accepted).
     fn reports_steer_reads(&self) -> bool {
@@ -1304,6 +1339,16 @@ impl TurnRuntime for CodexRuntime {
         let delivery = self
             .sent
             .pending(&thread.thread_id, session.as_ref(), &turn, false);
+        let profile_dir = input.profile.as_ref().and_then(|p| p.folder.clone());
+        if let Ok(mut dirs) = self.work_dirs.lock() {
+            dirs.insert(
+                thread.thread_id.clone(),
+                ThreadFolder {
+                    work_dir: input.work_dir.clone(),
+                    profile_dir,
+                },
+            );
+        }
         let run_id = self
             .spawn_turn(
                 &thread,

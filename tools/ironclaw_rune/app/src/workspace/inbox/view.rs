@@ -28,7 +28,7 @@ pub(in crate::workspace) use rows::{branch_label, draft_mark, status_label};
 /// menu, which floats over the list so no row moves.
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     let inbox = &s.workspace.inbox;
-    rows::snooze_menu(s, k, layer);
+    super::snooze_picker::view(s, k, layer);
     details::card(s, k, layer);
     let mut column = col()
         .key("inbox")
@@ -288,7 +288,11 @@ pub(super) fn new_draft_card(s: &State, k: &Kit) -> Option<El> {
         .unwrap_or_else(|| DEFAULT_PROFILE_ID.into());
     let profile = s.workspace.inbox.profile(&profile_id);
     let name = profile.map_or_else(|| profile_id.clone(), |p| p.display_name.clone());
-    let branch = profile.and_then(|p| p.git_branch.clone());
+    let branch = match s.workspace.draft.as_ref() {
+        Some(open) if draft::in_worktree(s, open) => Some("New branch".to_string()),
+        Some(open) => draft::draft_git_branch(s, open),
+        None => profile.and_then(|p| p.git_branch.clone()),
+    };
     let wash = if active {
         ui::selected_wash(p)
     } else {

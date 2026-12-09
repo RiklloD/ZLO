@@ -91,18 +91,49 @@ pub fn new_side_chat(s: &mut State) {
     );
 }
 
-/// Show side chat `thread_id` in the right pane.
+/// Show side chat `thread_id` in the right pane and focus its composer.
 pub(super) fn open(s: &mut State, thread_id: String) {
     let Some(x) = side(s) else { return };
     let fresh = x.chat.as_ref().map(|c| c.thread_id.as_str()) != Some(thread_id.as_str());
     let chat = fresh.then(|| SideChat::new(s, thread_id.clone()));
     super::details::close(s);
+    if let Some(main) = s.chat.as_mut() {
+        main.composer.focused = false;
+    }
     let Some(x) = side_mut(s) else { return };
-    if let Some(chat) = chat {
+    if let Some(mut chat) = chat {
+        chat.state.composer.focused = true;
         x.chat = Some(chat);
         crate::chat::start_side_chat(s, &thread_id);
+    } else if let Some(chat) = x.chat.as_mut() {
+        chat.state.composer.focused = true;
     }
     super::show(s, Tab::SideChat);
+}
+
+/// Remove a deleted/missing side chat from `Prefs::side_chats` and close it if
+/// it is currently shown (so a stale restored side chat does not stay stuck on
+/// a 404 screen).
+pub(crate) fn prune_missing(s: &mut State, thread_id: &str) {
+    let scope = crate::remote::scope(s);
+    let parent = super::thread_id(s);
+    if let Some(parent) = parent {
+        let key = scoped_key(&scope, &parent);
+        s.update_prefs(|p| {
+            if let Some(ids) = p.side_chats.get_mut(&key) {
+                ids.retain(|id| id != thread_id);
+                if ids.is_empty() {
+                    p.side_chats.remove(&key);
+                }
+            }
+        });
+    }
+    if side(s)
+        .and_then(|x| x.chat.as_ref())
+        .is_some_and(|c| c.thread_id == thread_id)
+    {
+        close(s);
+    }
 }
 
 /// Close the side chat; the pane goes back to Activity.

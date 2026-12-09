@@ -1,4 +1,4 @@
-Keep a visible checklist of your plan for the current task. The person sees it pinned above their message box, with the step you are on highlighted.
+Keep a visible checklist of your plan for the current task. The person sees it as a Tasks row in the conversation that updates in place, showing how many steps are done and the step you are on.
 
 Use it when a task takes three or more distinct steps, or when the person gives you several things to do. Skip it for a single quick action or a plain question.
 

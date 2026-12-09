@@ -567,12 +567,17 @@ impl HostIdentityContextSource for ProfileIdentityContextSource {
 /// (`plugins::apply_to_grants`), so a load takes effect mid-run. The loop's
 /// own `spawn_subagent` is always hidden: in an orchestrated thread every
 /// subagent is an orchestrator thread (`t3_delegate`) the person can see and
-/// steer.
+/// steer. `builtin.plan_update` stays on every tool list: a list saved
+/// before it existed must not hide the run's Tasks row.
 pub struct ProfileCapabilitySurfaceResolver {
     inner: Arc<dyn CapabilitySurfaceProfileResolver>,
     engine: Arc<Engine>,
     plugins: Arc<dyn super::plugins::PluginHost>,
 }
+
+/// `ironclaw_host_runtime::PLAN_UPDATE_CAPABILITY_ID`, which this crate
+/// only has as a dev-dependency.
+const PLAN_UPDATE_CAPABILITY_ID: &str = "builtin.plan_update";
 
 impl ProfileCapabilitySurfaceResolver {
     pub fn new(
@@ -620,11 +625,17 @@ impl CapabilitySurfaceProfileResolver for ProfileCapabilitySurfaceResolver {
                         .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))
                 })
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            // The discovery tool itself, whatever the list holds.
-            ids.push(
-                CapabilityId::new(super::plugins::PLUGINS_CAPABILITY_ID)
-                    .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))?,
-            );
+            // The discovery tool and the run's own checklist (it only draws
+            // the Tasks row), whatever the list holds.
+            for always in [
+                super::plugins::PLUGINS_CAPABILITY_ID,
+                PLAN_UPDATE_CAPABILITY_ID,
+            ] {
+                ids.push(
+                    CapabilityId::new(always)
+                        .map_err(|error| CapabilityResolveError::unavailable(error.to_string()))?,
+                );
+            }
             // Active plugins stay permitted; on failure they stay off.
             match self.plugins.plugin_capability_ids().await {
                 Ok(plugin_ids) => ids.extend(plugin_ids),
@@ -981,6 +992,16 @@ mod tests {
         assert!(!work_policy.permits_capability_id(&id("builtin.shell")));
         // The discovery tool survives any tool list.
         assert!(work_policy.permits_capability_id(&id("ironclaw.plugins")));
+        // So does the run's own checklist: a tool list saved before it
+        // existed must not hide the Tasks row.
+        assert!(
+            work_policy
+                .permits_capability_id(&id(ironclaw_host_runtime::PLAN_UPDATE_CAPABILITY_ID))
+        );
+        assert_eq!(
+            PLAN_UPDATE_CAPABILITY_ID,
+            ironclaw_host_runtime::PLAN_UPDATE_CAPABILITY_ID
+        );
 
         let default_policy = policy_for(&on_default).await;
         assert!(default_policy.permits_capability_id(&id("linear.issues")));

@@ -8,6 +8,7 @@ mod support;
 
 use std::{collections::BTreeSet, time::Duration};
 
+use ironclaw_host_api::agent_plan::{AGENT_PLAN_OUTPUT_KIND, AgentPlan, PlanEntryStatus};
 use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_host_runtime::{
     APPLY_PATCH_CAPABILITY_ID, ATTACH_WORKSPACE_FILE_TO_REPLY_CAPABILITY_ID, ECHO_CAPABILITY_ID,
@@ -28,6 +29,7 @@ use ironclaw_host_runtime::{
 };
 use ironclaw_loop_contracts::LoopHostMilestoneKind;
 use ironclaw_loop_host::{HostManagedModelMessageRole, HostManagedModelResponse};
+use ironclaw_threads::{CapabilityDisplayPreviewEnvelope, MessageKind};
 use ironclaw_turns::TurnStatus;
 use parity_qa_support::{
     binary_e2e::{HarnessWaitConfig, RebornBinaryE2EHarness, assert_milestone_order},
@@ -997,8 +999,11 @@ async fn reborn_trace_profile_set_first_party_tool_parity() {
 }
 
 /// The native agent's checklist: a model `builtin.plan_update` call crosses
-/// the composed host runtime ungated (auto-approve off) and its progress
-/// reaches the recorded capability result.
+/// the composed host runtime ungated (auto-approve off), its progress
+/// reaches the recorded capability result, and the stored timeline keeps the
+/// `agent_plan` preview whole. Regression: display redaction ran over the
+/// plan's JSON text, so a step naming a path (`Edit /etc/hosts`) swallowed
+/// the JSON after it and the client could no longer read the plan.
 #[tokio::test]
 async fn reborn_trace_plan_update_first_party_tool_parity() {
     let plan_update = CapabilityId::new(PLAN_UPDATE_CAPABILITY_ID).expect("valid capability id");
@@ -1009,7 +1014,8 @@ async fn reborn_trace_plan_update_first_party_tool_parity() {
                 "call_plan_update_first_party",
                 serde_json::json!({"entries": [
                     {"content": "Find the bug", "status": "completed"},
-                    {"content": "Fix it", "status": "in_progress", "active_form": "Fixing it"}
+                    {"content": "Fix it", "status": "in_progress", "active_form": "Fixing it"},
+                    {"content": "Edit /etc/hosts", "status": "pending"}
                 ]}),
             )],
             expected_tool_results: Vec::new(),
@@ -1056,8 +1062,28 @@ async fn reborn_trace_plan_update_first_party_tool_parity() {
     assert_eq!(results[0].capability_id, plan_update);
     assert_eq!(
         results[0].output["progress"],
-        serde_json::json!({"completed": 1, "total": 2})
+        serde_json::json!({"completed": 1, "total": 3})
     );
+
+    let history = harness.history().await.expect("thread history");
+    let stored = history
+        .iter()
+        .find(|message| message.kind == MessageKind::CapabilityDisplayPreview)
+        .expect("stored plan display preview");
+    let envelope: CapabilityDisplayPreviewEnvelope =
+        serde_json::from_str(stored.content.as_deref().expect("preview content"))
+            .expect("preview envelope");
+    assert_eq!(
+        envelope.output_kind.as_deref(),
+        Some(AGENT_PLAN_OUTPUT_KIND)
+    );
+    let plan: AgentPlan =
+        serde_json::from_str(envelope.output_preview.as_deref().expect("plan preview"))
+            .expect("stored preview is a whole agent plan");
+    let steps: Vec<&str> = plan.entries.iter().map(|e| e.content.as_str()).collect();
+    assert_eq!(steps.len(), 3, "every step survives: {steps:?}");
+    assert_eq!(&steps[..2], ["Find the bug", "Fix it"]);
+    assert_eq!(plan.entries[1].status, PlanEntryStatus::InProgress);
     harness.assert_model_exhausted();
 
     harness.shutdown().await;

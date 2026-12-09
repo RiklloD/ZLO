@@ -361,6 +361,9 @@ pub struct Transcript {
     tick: u64,
     /// A fork's source conversation, shown read-only above its own messages.
     prefix: Vec<TimelineMessage>,
+    /// Durable messages older than this unix-ms timestamp are hidden (used by
+    /// embedded native-fork side chats whose parent sits beside them).
+    hide_before_ms: Option<i64>,
     /// Forks merged back into this thread, each shown where it arrived.
     merges: Vec<MergedFork>,
     /// Live detail a CLI agent reported (Codex): output tails by tool
@@ -483,7 +486,7 @@ fn pending_key(id: u64) -> String {
 }
 
 /// The native agent's checklist capability: its result is a plan, drawn as
-/// the plan strip and a compact line rather than a tool row.
+/// the run's Tasks line rather than a tool row.
 pub const PLAN_UPDATE_CAPABILITY: &str = "builtin.plan_update";
 
 /// The plan a `builtin.plan_update` preview carries, if it is one.
@@ -735,6 +738,12 @@ impl Transcript {
         self.prefix = messages;
     }
 
+    /// Hide durable messages older than `cutoff_ms` (for embedded native-fork
+    /// side chats whose parent conversation is already visible beside them).
+    pub fn set_hide_before_ms(&mut self, cutoff_ms: Option<i64>) {
+        self.hide_before_ms = cutoff_ms;
+    }
+
     pub fn set_merges(&mut self, mut merges: Vec<MergedFork>) {
         for m in &mut merges {
             m.messages.retain(TimelineMessage::is_visible);
@@ -914,15 +923,26 @@ impl Transcript {
         self.question_sends.remove(gate_ref);
     }
 
-    /// The thread's current plan: the newest one any run reported.
-    pub fn plan(&self) -> Option<&AgentPlan> {
-        self.live
-            .values()
-            .filter_map(|e| match &e.item {
-                Live::Plan(plan) => Some(plan),
-                _ => None,
-            })
-            .max_by_key(|plan| plan.updated_at)
+    /// `run`'s plan updates folded into one: the key of the first update
+    /// (where its row sits) and the newest plan. `None` for no run.
+    fn run_plan(&self, run: Option<&str>) -> Option<(&str, &AgentPlan)> {
+        let run = run?;
+        let mut first = None;
+        let mut newest: Option<&AgentPlan> = None;
+        for key in &self.order {
+            let Some(entry) = self.live.get(key) else {
+                continue;
+            };
+            if let Live::Plan(plan) = &entry.item
+                && entry.run.as_deref() == Some(run)
+            {
+                first.get_or_insert(key.as_str());
+                if newest.is_none_or(|n| plan.updated_at >= n.updated_at) {
+                    newest = Some(plan);
+                }
+            }
+        }
+        first.zip(newest)
     }
 
     /// Unix ms of the newest durable prompt the person sent.
@@ -1588,18 +1608,22 @@ impl Transcript {
     /// this view, or the newest stored message of the person's belongs to
     /// the run (or has no run yet). False while a run started elsewhere
     /// waits for its prompt to load, so the turn before it is not taken
-    /// for the live one.
+    /// for the live one. Any stored message of the run counts, not just the
+    /// newest: a CLI steer is stored under the steer's own id, and taking
+    /// it for another run's prompt dropped the working line below the live
+    /// work.
     pub fn shows_running_prompt(&self) -> bool {
         let Some(run) = self.active_run() else {
             return true;
         };
+        let mut users = self
+            .durable
+            .iter()
+            .rev()
+            .filter(|m| m.kind == MessageKind::User && m.is_visible());
         self.pending_user.iter().any(|p| p.steer.is_none())
-            || self
-                .durable
-                .iter()
-                .rev()
-                .find(|m| m.kind == MessageKind::User && m.is_visible())
-                .is_none_or(|m| m.turn_run_id.as_deref().is_none_or(|r| r == run))
+            || users.clone().next().is_none_or(|m| m.turn_run_id.is_none())
+            || users.any(|m| m.turn_run_id.as_deref() == Some(run))
     }
 
     /// The text of stored message `message_id`, for finding the row it
@@ -1734,6 +1758,13 @@ impl Transcript {
             }
         };
         for message in &self.durable {
+            if let Some(cutoff) = self.hide_before_ms
+                && message
+                    .created_at
+                    .is_some_and(|t| t.timestamp_millis() < cutoff)
+            {
+                continue;
+            }
             if !message.is_visible() {
                 owed.extend(notice_rows(message));
                 continue;
@@ -2117,9 +2148,17 @@ impl Transcript {
                     key: key.to_string(),
                     text: text.clone(),
                 },
-                Live::Plan(plan) => Row::Plan {
-                    key: key.to_string(),
-                    plan: plan.clone(),
+                // One Tasks row per run: at its first update, with its newest plan.
+                Live::Plan(plan) => match self.run_plan(entry.run.as_deref()) {
+                    Some((first, _)) if first != *key => continue,
+                    Some((_, newest)) => Row::Plan {
+                        key: key.to_string(),
+                        plan: newest.clone(),
+                    },
+                    None => Row::Plan {
+                        key: key.to_string(),
+                        plan: plan.clone(),
+                    },
                 },
                 Live::Question {
                     gate_ref,
@@ -2534,6 +2573,27 @@ mod tests {
               "turn_run_id": RUN, "content": "now" },
         ])));
         assert!(t.shows_running_prompt());
+        // A CLI steer is stored under the steer's own id, not the run's:
+        // the run's prompt is still the one shown, so the working line
+        // stays under it instead of dropping below the live work.
+        for steer in [
+            serde_json::Value::Null,
+            serde_json::json!({"id": "s1", "state": "read", "waiting_to_be_read": false}),
+        ] {
+            t.set_timeline(page(serde_json::json!([
+                { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+                  "turn_run_id": "6f1c1c0e-0000-4000-8000-0000000000ff", "content": "earlier" },
+                { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+                  "turn_run_id": RUN, "content": "now" },
+                { "message_id": "m3", "sequence": 3, "kind": "user", "status": "accepted",
+                  "turn_run_id": "6ae81bd1-125e-4fe9-ab70-4957567b1484",
+                  "content": "a steer", "steer": steer },
+            ])));
+            assert!(
+                t.shows_running_prompt(),
+                "a steer is not another run's prompt"
+            );
+        }
     }
 
     /// A settled turn is timed from its prompt to its run's last row; the
@@ -2594,7 +2654,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_updates_draw_a_line_each_and_the_newest_is_the_plan() {
+    fn a_runs_plan_updates_fold_into_one_row_at_the_first_update() {
         let mut t = Transcript::default();
         t.apply(status("running"));
         t.apply(items(serde_json::json!([plan_item(
@@ -2607,15 +2667,31 @@ mod tests {
             "2026-11-03T10:05:00Z",
             &["completed", "in_progress"]
         )])));
-        let plan = t.plan().expect("a plan");
-        assert_eq!(plan.progress(), (1, 2));
-        assert_eq!(plan.current().map(|e| e.content.as_str()), Some("step 1"));
-        let lines = t
-            .rows()
+        t.apply(items(serde_json::json!([{ "capability_activity": {
+            "invocation_id": "6f1c1c0e-0000-4000-8000-000000000001",
+            "turn_run_id": RUN, "thread_id": "t1", "capability_id": "cli.bash",
+            "status": "completed", "input_summary": "python x.py",
+            "updated_at": "2026-11-03T10:06:00Z" } }])));
+        t.apply(items(serde_json::json!([plan_item(
+            "plan:3",
+            "2026-11-03T10:09:00Z",
+            &["completed", "completed"]
+        )])));
+        let rows = t.rows();
+        let plans: Vec<_> = rows
             .iter()
-            .filter(|r| matches!(r, Row::Plan { .. }))
-            .count();
-        assert_eq!(lines, 2, "one compact line per update");
+            .enumerate()
+            .filter_map(|(i, r)| match r {
+                Row::Plan { key, plan } => Some((i, key.as_str(), plan.progress())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans.len(), 1, "one Tasks row per run: {rows:?}");
+        let (at, key, progress) = plans[0];
+        assert_eq!(key, "plan:1", "it sits where the first update landed");
+        assert_eq!(progress, (2, 2), "and carries the newest plan");
+        let tool = rows.iter().position(|r| matches!(r, Row::Tool { .. }));
+        assert!(tool.is_some_and(|tool| at < tool), "{rows:?}");
     }
 
     #[test]
@@ -2638,9 +2714,11 @@ mod tests {
         ]});
         let mut t = Transcript::default();
         t.set_timeline(serde_json::from_value(page).unwrap());
-        assert_eq!(t.plan().map(AgentPlan::progress), Some((1, 2)));
         let rows = t.rows();
-        assert!(rows.iter().any(|r| matches!(r, Row::Plan { .. })));
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, Row::Plan { plan, .. } if plan.progress() == (1, 2)))
+        );
         assert!(
             !rows.iter().any(|r| matches!(r, Row::Tool { .. })),
             "no raw tool row for a plan update"
@@ -3359,6 +3437,45 @@ mod tests {
             "thread": { "thread_id": "t1" }, "messages": messages
         }))
         .expect("timeline decodes")
+    }
+
+    /// A side chat that natively forked its parent carries the parent's
+    /// messages in its own timeline; beside the parent it shows only what
+    /// came after the fork, and opened on its own it shows everything.
+    #[test]
+    fn a_native_fork_side_chat_hides_what_it_copied_from_its_parent() {
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "parent question",
+              "created_at": "2026-12-08T10:00:00Z" },
+            { "message_id": "m2", "sequence": 2, "kind": "assistant", "status": "finalized",
+              "turn_run_id": RUN, "content": "parent answer",
+              "created_at": "2026-12-08T10:00:05Z" },
+            { "message_id": "m3", "sequence": 3, "kind": "user", "status": "accepted",
+              "turn_run_id": "6f1c1c0e-0000-4000-8000-000000000002", "content": "side question",
+              "created_at": "2026-12-08T10:05:00Z" },
+        ])));
+        let texts = |t: &Transcript| -> Vec<String> {
+            steers(&t.rows())
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect()
+        };
+        assert_eq!(texts(&t), ["parent question", "side question"]);
+
+        let forked_at = chrono::DateTime::parse_from_rfc3339("2026-12-08T10:01:00Z")
+            .unwrap()
+            .timestamp_millis();
+        t.set_hide_before_ms(Some(forked_at));
+        assert_eq!(texts(&t), ["side question"]);
+        assert!(
+            !format!("{:?}", t.rows()).contains("parent answer"),
+            "the copied reply is hidden too"
+        );
+
+        t.set_hide_before_ms(None);
+        assert_eq!(texts(&t), ["parent question", "side question"]);
     }
 
     fn steers(rows: &[Row]) -> Vec<(String, Option<SteerMark>)> {

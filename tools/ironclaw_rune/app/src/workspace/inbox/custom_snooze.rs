@@ -1,15 +1,17 @@
-//! T3 Code's "Custom snooze" dialog, one for one: the last item of every
-//! snooze menu ("Custom…") opens it. Two modes on a segmented switch —
-//! "Date and time" (a date from a calendar popover, days before today
-//! disabled, plus an HH:MM time) and "Duration" (an amount with − / +
-//! steppers and a Minutes / Hours / Days unit). It opens on now + 1 hour and
-//! "2 hours"; Snooze checks the pick (`resolve`, T3's rules) and either
-//! snoozes the row or shows T3's error under the fields.
+//! The "Custom snooze" dialog, for a wake time the snooze popover's week
+//! strip doesn't reach (`snooze_picker`; the right-click menu's "Custom…"
+//! opens it too). Two modes on a segmented switch — "Date and time" (a date
+//! from a calendar popover, days before today disabled, plus the popover's
+//! drag-to-set time slider) and "Duration" (an amount with − / + steppers
+//! and a Minutes / Hours / Days unit). It opens on the popover's pick, or
+//! now + 1 hour, and "2 hours"; Snooze checks the pick (`resolve`) and
+//! either snoozes the row or shows the error under the fields.
+//!
+//! Also the pick's arithmetic both share: quarter-hour slots, the first
+//! slot still ahead today, and the labels.
 
-use chrono::{
-    DateTime, Datelike, Duration as Span, Local, NaiveDate, NaiveTime, TimeZone, Timelike,
-};
-use rune::{El, TextEdit, col, el, row};
+use chrono::{DateTime, Datelike, Duration as Span, Local, NaiveDate, TimeZone, Timelike};
+use rune::{El, col, el, row};
 use rune_kit::{Kit, NumberFieldState, Placement};
 use zlo_client::inbox::InboxAction;
 
@@ -53,6 +55,123 @@ impl Unit {
     }
 }
 
+/// A picked wake time: a day and a minute of that day (a multiple of `STEP`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::workspace) struct Pick {
+    pub date: NaiveDate,
+    pub minutes: u32,
+}
+
+/// The time slider's step, and the day's last slot (23:45).
+pub(in crate::workspace) const STEP: u32 = 15;
+pub(in crate::workspace) const LAST: u32 = 24 * 60 - STEP;
+
+/// The first slot on `date` still ahead of `now`: midnight on a later day,
+/// the next quarter hour today, None once today has none left (or the day
+/// has passed).
+pub(in crate::workspace) fn earliest(date: NaiveDate, now: DateTime<Local>) -> Option<u32> {
+    let today = now.date_naive();
+    if date > today {
+        return Some(0);
+    }
+    let next = ((now.hour() * 60 + now.minute()) / STEP + 1) * STEP;
+    (date == today && next <= LAST).then_some(next)
+}
+
+/// Where the pick starts: an hour from now, on the next quarter hour.
+pub(in crate::workspace) fn default_pick(now: DateTime<Local>) -> Pick {
+    let at = now + Span::hours(1);
+    let minutes = (at.hour() * 60 + at.minute()).div_ceil(STEP) * STEP;
+    if minutes > LAST {
+        Pick {
+            date: at.date_naive() + Span::days(1),
+            minutes: 0,
+        }
+    } else {
+        Pick {
+            date: at.date_naive(),
+            minutes,
+        }
+    }
+}
+
+/// `pick` kept ahead of `now`: a time already gone today moves to the first
+/// slot left, a day with none left (or no pick yet) to the default.
+pub(in crate::workspace) fn settle_pick(pick: Option<Pick>, now: DateTime<Local>) -> Pick {
+    match pick.and_then(|p| Some((p, earliest(p.date, now)?))) {
+        Some((p, first)) => Pick {
+            date: p.date,
+            minutes: p.minutes.clamp(first, LAST),
+        },
+        None => default_pick(now),
+    }
+}
+
+/// When a pick wakes the thread (Unix ms); None for a local time a DST
+/// jump skips or repeats.
+pub(in crate::workspace) fn pick_until(pick: Pick) -> Option<i64> {
+    let at = pick
+        .date
+        .and_hms_opt(pick.minutes / 60, pick.minutes % 60, 0)?;
+    Some(Local.from_local_datetime(&at).single()?.timestamp_millis())
+}
+
+/// `14:30`.
+pub(in crate::workspace) fn clock(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// How far off a wake time is: `in 45 min`, `in 2 h 30 min`, `in 1 d 3 h`.
+pub(in crate::workspace) fn away(until: i64, now: i64) -> String {
+    let mins = ((until - now).max(0) + 59_999) / 60_000;
+    let (d, h, m) = (mins / 1440, mins % 1440 / 60, mins % 60);
+    let parts = match (d, h, m) {
+        (0, 0, m) => vec![(m, "min")],
+        (0, h, m) => vec![(h, "h"), (m, "min")],
+        (d, h, _) => vec![(d, "d"), (h, "h")],
+    };
+    let mut out = String::from("in");
+    for (n, unit) in parts
+        .into_iter()
+        .enumerate()
+        .filter(|(i, (n, _))| *i == 0 || *n > 0)
+        .map(|(_, p)| p)
+    {
+        out.push_str(&format!(" {n} {unit}"));
+    }
+    out
+}
+
+/// The time of day as a slider, dragged in quarter hours from `first` (the
+/// first slot still ahead on the picked day) to 23:45, over hour marks.
+/// `set` takes the minute the knob lands on.
+pub(in crate::workspace) fn time_slider(
+    s: &State,
+    k: &Kit,
+    key: &str,
+    minutes: u32,
+    first: u32,
+    width: f32,
+    set: impl Fn(&mut State, u32) + 'static,
+) -> El {
+    let p = &s.palette;
+    let slider = rune_kit::Slider::new(key, minutes as f32)
+        .range(0.0..=LAST as f32)
+        .step(STEP as f32)
+        .label("Time")
+        .hide_label()
+        .value_text(clock(minutes))
+        .width(width)
+        .on_change(move |s: &mut State, v: f32, _| set(s, (v.round() as u32).clamp(first, LAST)))
+        .build(k);
+    let marks = ["00", "06", "12", "18", "24"]
+        .into_iter()
+        .fold(row().w(width).justify_between(), |r, m| {
+            r.child(ui::t(m, 10., p.text_faint))
+        });
+    col().gap(2.).child(slider).child(marks)
+}
+
 /// The dialog's state; `row` is set while it is open, for that row.
 #[derive(Default)]
 pub(in crate::workspace) struct CustomSnooze {
@@ -62,7 +181,8 @@ pub(in crate::workspace) struct CustomSnooze {
     /// The calendar's shown month (its first day).
     pub month: NaiveDate,
     pub calendar_open: bool,
-    pub time: TextEdit,
+    /// The time of day, in minutes.
+    pub minutes: u32,
     pub amount: NumberFieldState,
     pub unit: Unit,
     pub unit_open: bool,
@@ -70,17 +190,17 @@ pub(in crate::workspace) struct CustomSnooze {
 }
 
 impl CustomSnooze {
-    /// T3's defaults: an hour from now (date and HH:MM), or 2 hours.
-    pub fn new(row: RowId, now: DateTime<Local>) -> Self {
-        let at = now + Span::hours(1);
-        let date = at.date_naive();
+    /// Opens on `pick` (the snooze popover's), else an hour from now; the
+    /// duration on 2 hours.
+    pub fn new(row: RowId, now: DateTime<Local>, pick: Option<Pick>) -> Self {
+        let Pick { date, minutes } = settle_pick(pick, now);
         Self {
             row: Some(row),
             mode: Mode::Date,
             date,
             month: first_of_month(date),
             calendar_open: false,
-            time: TextEdit::new(format!("{:02}:{:02}", at.hour(), at.minute())),
+            minutes,
             amount: NumberFieldState::new(Some(2.)),
             unit: Unit::Hours,
             unit_open: false,
@@ -89,10 +209,12 @@ impl CustomSnooze {
     }
 }
 
-/// Opens the dialog for `row` (closing the snooze menu it came from).
+/// Opens the dialog for `row`, closing the snooze popover it came from and
+/// keeping that popover's pick.
 pub(in crate::workspace) fn open(s: &mut State, row: RowId) {
-    s.workspace.inbox.snooze_menu = None;
-    s.workspace.inbox.custom_snooze = CustomSnooze::new(row, Local::now());
+    let inbox = &mut s.workspace.inbox;
+    inbox.snooze_menu = None;
+    inbox.custom_snooze = CustomSnooze::new(row, Local::now(), inbox.snooze_pick.take());
 }
 
 fn close(s: &mut State) {
@@ -100,13 +222,13 @@ fn close(s: &mut State) {
 }
 
 /// When the pick wakes the thread (Unix ms), or None if it isn't a valid
-/// future time. T3's `resolveSnooze`: a duration must be a positive number;
-/// a date needs `YYYY-MM-DD` and `HH:MM` that name a real local time (not
-/// one a DST jump skips); either way it must land after `now`.
+/// future time: a duration must be a positive number; a date and time must
+/// name a real local time (not one a DST jump skips); either way it must
+/// land after `now`.
 pub(in crate::workspace) fn resolve(
     mode: Mode,
     date: NaiveDate,
-    time: &str,
+    minutes: u32,
     amount: Option<f64>,
     unit: Unit,
     now: DateTime<Local>,
@@ -121,24 +243,7 @@ pub(in crate::workspace) fn resolve(
             }
             now_ms + ms as i64
         }
-        Mode::Date => {
-            let time = time.trim();
-            let bytes = time.as_bytes();
-            if bytes.len() != 5
-                || bytes[2] != b':'
-                || !time
-                    .chars()
-                    .filter(|c| *c != ':')
-                    .all(|c| c.is_ascii_digit())
-            {
-                return None;
-            }
-            let t = NaiveTime::parse_from_str(time, "%H:%M").ok()?;
-            Local
-                .from_local_datetime(&date.and_time(t))
-                .single()?
-                .timestamp_millis()
-        }
+        Mode::Date => pick_until(Pick { date, minutes })?,
     };
     (until > now_ms).then_some(until)
 }
@@ -151,7 +256,7 @@ fn submit(s: &mut State) {
     match resolve(
         cs.mode,
         cs.date,
-        &cs.time.text,
+        cs.minutes,
         cs.amount.value(),
         cs.unit,
         Local::now(),
@@ -183,6 +288,10 @@ fn add_months(d: NaiveDate, by: i32) -> NaiveDate {
     let m = d.year() * 12 + d.month0() as i32 + by;
     NaiveDate::from_ymd_opt(m.div_euclid(12), m.rem_euclid(12) as u32 + 1, 1).unwrap_or(d)
 }
+
+/// The dialog's width, and one of its two side-by-side fields'.
+const WIDTH: f32 = 448.;
+const HALF: f32 = (WIDTH - 2. * 16. - 12.) / 2.;
 
 /// The dialog, when open. Its calendar and unit menu float above it.
 pub(in crate::workspace) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
@@ -244,19 +353,22 @@ pub(in crate::workspace) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     cs.calendar_open = false;
                 })
                 .build(k, &mut floating);
-            let time = rune_kit::TextInput::new(&cs.time)
-                .placeholder("HH:MM")
-                .width(None)
-                .on_edit(|s: &mut State| &mut s.workspace.inbox.custom_snooze.time)
-                .on_change(|s: &mut State, _| edit(s, |_| {}))
-                .on_submit(|s: &mut State, _| submit(s))
-                .build(k);
+            let first = earliest(cs.date, Local::now()).unwrap_or(0);
+            let time = time_slider(
+                s,
+                k,
+                "custom-snooze-time",
+                cs.minutes,
+                first,
+                HALF,
+                |s: &mut State, m| edit(s, |cs| cs.minutes = m),
+            );
             row()
                 .w_full()
                 .gap(12.)
                 .items_start()
                 .child(half("Date", date))
-                .child(half("Time", time))
+                .child(half(&format!("Time · {}", clock(cs.minutes)), time))
         }
         Mode::Duration => {
             let amount = rune_kit::NumberField::new(&cs.amount)
@@ -326,7 +438,7 @@ pub(in crate::workspace) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
     rune_kit::Dialog::new("custom-snooze", "Custom snooze")
         .open(true)
         .fit()
-        .width(448.)
+        .width(WIDTH)
         .description("Choose when snoozed threads return to your inbox.")
         .child(
             col()
@@ -450,26 +562,26 @@ mod tests {
         let d = n.date_naive();
         let ms = n.timestamp_millis();
         assert_eq!(
-            resolve(Mode::Duration, d, "", Some(2.), Unit::Hours, n),
+            resolve(Mode::Duration, d, 0, Some(2.), Unit::Hours, n),
             Some(ms + 7_200_000)
         );
         assert_eq!(
-            resolve(Mode::Duration, d, "", Some(1.5), Unit::Minutes, n),
+            resolve(Mode::Duration, d, 0, Some(1.5), Unit::Minutes, n),
             Some(ms + 90_000)
         );
         assert_eq!(
-            resolve(Mode::Duration, d, "", Some(1.), Unit::Days, n),
+            resolve(Mode::Duration, d, 0, Some(1.), Unit::Days, n),
             Some(ms + 86_400_000)
         );
         assert_eq!(
-            resolve(Mode::Duration, d, "", Some(0.), Unit::Hours, n),
+            resolve(Mode::Duration, d, 0, Some(0.), Unit::Hours, n),
             None
         );
         assert_eq!(
-            resolve(Mode::Duration, d, "", Some(-1.), Unit::Hours, n),
+            resolve(Mode::Duration, d, 0, Some(-1.), Unit::Hours, n),
             None
         );
-        assert_eq!(resolve(Mode::Duration, d, "", None, Unit::Hours, n), None);
+        assert_eq!(resolve(Mode::Duration, d, 0, None, Unit::Hours, n), None);
     }
 
     #[test]
@@ -477,34 +589,105 @@ mod tests {
         let n = now();
         let today = n.date_naive();
         let tomorrow = today + Span::days(1);
-        assert!(resolve(Mode::Date, today, "15:00", None, Unit::Hours, n).is_some());
-        assert_eq!(
-            resolve(Mode::Date, today, "14:00", None, Unit::Hours, n),
-            None
-        );
-        assert_eq!(
-            resolve(Mode::Date, today, "14:30", None, Unit::Hours, n),
-            None
-        );
-        assert!(resolve(Mode::Date, tomorrow, "09:00", None, Unit::Hours, n).is_some());
-        for bad in ["9:00", "25:00", "12:60", "", "ab:cd", "12:000"] {
-            assert_eq!(
-                resolve(Mode::Date, tomorrow, bad, None, Unit::Hours, n),
-                None,
-                "{bad}"
-            );
-        }
+        let date = |d, m| resolve(Mode::Date, d, m, None, Unit::Hours, n);
+        assert!(date(today, 15 * 60).is_some());
+        assert_eq!(date(today, 14 * 60), None);
+        assert_eq!(date(today, 14 * 60 + 30), None);
+        assert!(date(tomorrow, 9 * 60).is_some());
+        assert_eq!(date(tomorrow, 24 * 60), None, "not a time of day");
     }
 
     #[test]
     fn opens_an_hour_out_and_two_hours() {
         let n = now();
-        let cs = CustomSnooze::new(RowId::new("local", "t"), n);
+        let cs = CustomSnooze::new(RowId::new("local", "t"), n, None);
         assert_eq!(cs.mode, Mode::Date);
-        assert_eq!(cs.time.text, "15:30");
+        assert_eq!(cs.minutes, 15 * 60 + 30);
         assert_eq!(cs.date, n.date_naive());
         assert_eq!(cs.amount.value(), Some(2.));
         assert_eq!(cs.unit, Unit::Hours);
+        // The popover's pick carries over.
+        let pick = Pick {
+            date: n.date_naive() + Span::days(3),
+            minutes: 8 * 60,
+        };
+        let cs = CustomSnooze::new(RowId::new("local", "t"), n, Some(pick));
+        assert_eq!((cs.date, cs.minutes), (pick.date, pick.minutes));
+    }
+
+    fn at(h: u32, m: u32) -> DateTime<Local> {
+        now()
+            .with_hour(h)
+            .and_then(|t| t.with_minute(m))
+            .expect("valid")
+    }
+
+    #[test]
+    fn the_pick_stays_ahead_of_now() {
+        let today = now().date_naive();
+        let tomorrow = today + Span::days(1);
+        // 14:30 → the next quarter hour, never the one it is on.
+        assert_eq!(earliest(today, now()), Some(14 * 60 + 45));
+        assert_eq!(earliest(today, at(14, 31)), Some(14 * 60 + 45));
+        assert_eq!(earliest(tomorrow, now()), Some(0));
+        assert_eq!(earliest(today - Span::days(1), now()), None);
+        assert_eq!(earliest(today, at(23, 45)), None, "no slot left today");
+
+        // An hour out, rounded up; over midnight it is tomorrow's first slot.
+        assert_eq!(default_pick(at(14, 31)).minutes, 15 * 60 + 45);
+        assert_eq!(
+            default_pick(at(23, 10)),
+            Pick {
+                date: tomorrow,
+                minutes: 15
+            }
+        );
+        assert_eq!(
+            default_pick(at(22, 50)),
+            Pick {
+                date: tomorrow,
+                minutes: 0
+            }
+        );
+
+        let pick = |date, minutes| Some(Pick { date, minutes });
+        // A time already gone today moves up; a later one and other days stay.
+        assert_eq!(
+            settle_pick(pick(today, 9 * 60), now()).minutes,
+            14 * 60 + 45
+        );
+        assert_eq!(settle_pick(pick(today, 20 * 60), now()).minutes, 20 * 60);
+        assert_eq!(
+            settle_pick(pick(tomorrow, 0), now()),
+            Pick {
+                date: tomorrow,
+                minutes: 0
+            }
+        );
+        // A day that has passed, or with nothing left, falls back.
+        assert_eq!(
+            settle_pick(pick(today - Span::days(1), 600), now()),
+            default_pick(now())
+        );
+        assert_eq!(
+            settle_pick(pick(today, 600), at(23, 50)),
+            default_pick(at(23, 50))
+        );
+        assert_eq!(settle_pick(None, now()), default_pick(now()));
+    }
+
+    #[test]
+    fn labels_read_short() {
+        assert_eq!(clock(9 * 60 + 5), "09:05");
+        let min = 60_000;
+        assert_eq!(away(45 * min, 0), "in 45 min");
+        assert_eq!(away(60 * min, 0), "in 1 h");
+        assert_eq!(away(150 * min, 0), "in 2 h 30 min");
+        assert_eq!(away(27 * 60 * min, 0), "in 1 d 3 h");
+        assert_eq!(away(48 * 60 * min, 0), "in 2 d");
+        // Part of a minute counts as one; a time gone by reads as none.
+        assert_eq!(away(min + 1, 0), "in 2 min");
+        assert_eq!(away(0, min), "in 0 min");
     }
 
     #[test]

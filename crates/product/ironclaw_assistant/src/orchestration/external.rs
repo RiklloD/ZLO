@@ -143,15 +143,23 @@ pub(super) fn cancel_response(raw_run: &str) -> RebornCancelRunResponse {
 /// The timeline envelope of a CLI thread the orchestrator created itself (a
 /// fork or a delegated child), which the session thread store never saw:
 /// the thread header from the orchestrator's record, messages filled in by
-/// the caller. `None` when the thread has no agent to scope the header to.
-pub(super) fn bare_timeline(thread: &ThreadRecord) -> Option<ProductSurfaceQueryPage> {
+/// the caller. Falls back to `caller_agent_id` when the stored thread scope
+/// predates `agent_id`. `None` only when neither carries an agent id.
+pub(super) fn bare_timeline(
+    thread: &ThreadRecord,
+    caller_agent_id: Option<&ironclaw_host_api::ids::AgentId>,
+) -> Option<ProductSurfaceQueryPage> {
     let scope = &thread.scope;
+    let agent_id = scope
+        .agent_id
+        .clone()
+        .or_else(|| caller_agent_id.cloned())?;
     let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis;
     let header = RebornTimelineResponse {
         thread: SessionThreadRecord {
             scope: SessionThreadScope {
                 tenant_id: scope.tenant_id.clone(),
-                agent_id: scope.agent_id.clone()?,
+                agent_id,
                 project_id: scope.project_id.clone(),
                 owner_user_id: Some(scope.user_id.clone()),
                 mission_id: None,

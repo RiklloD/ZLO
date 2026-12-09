@@ -159,6 +159,9 @@ pub struct MuseRuntime {
     steer_timeout: Duration,
     /// How the profile's skills are listed and their reads counted.
     skills: Arc<crate::skill_listing::CliSkills>,
+    /// Per-thread working folder (bound worktree, or profile folder), kept so
+    /// steer restarts stay in the same folder.
+    work_dirs: std::sync::Mutex<HashMap<ThreadId, PathBuf>>,
     #[cfg(test)]
     prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
@@ -184,6 +187,7 @@ impl MuseRuntime {
             sent: Arc::default(),
             steer_timeout: STEER_TIMEOUT,
             skills,
+            work_dirs: std::sync::Mutex::new(HashMap::new()),
             #[cfg(test)]
             prep_gate: None,
         })
@@ -210,7 +214,7 @@ impl MuseRuntime {
         self.active.claim(thread)
     }
 
-    fn spawn_host(&self, read_only: bool) -> Result<(Child, i32), RuntimeError> {
+    fn spawn_host(&self, read_only: bool, cwd: &Path) -> Result<(Child, i32), RuntimeError> {
         let mut cmd = Command::new(&self.config.binary);
         cmd.args([
             "serve",
@@ -232,7 +236,7 @@ impl MuseRuntime {
             }
         }
         cmd.env("MUSE_NO_AUTO_UPDATE", "1")
-            .current_dir(&self.config.work_dir)
+            .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -262,6 +266,12 @@ impl MuseRuntime {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| RuntimeError::Unavailable(format!("work dir: {}", e.kind())))?;
+        let cwd = self
+            .work_dirs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&thread.thread_id).cloned())
+            .unwrap_or_else(|| self.config.work_dir.clone());
         #[cfg(test)]
         crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
         let run_id = uuid::Uuid::new_v4().to_string();
@@ -275,7 +285,7 @@ impl MuseRuntime {
             );
             return Ok(run_id);
         }
-        let (mut child, pgid) = self.spawn_host(false)?;
+        let (mut child, pgid) = self.spawn_host(false, &cwd)?;
         let mut group = GroupGuard::new(pgid, "muse: dropped host group");
         let (client, inbound) = connect(&mut child, pgid)?;
 
@@ -312,6 +322,7 @@ impl MuseRuntime {
         delivery.set_mcp_tools(mcp.is_some());
         let turn = Turn {
             config: Arc::clone(&self.config),
+            cwd,
             session_id,
             model: thread.model.clone(),
             text: text.to_string(),
@@ -494,7 +505,9 @@ impl MuseRuntime {
         tokio::fs::create_dir_all(&self.config.work_dir)
             .await
             .map_err(|e| format!("work dir: {}", e.kind()))?;
-        let (mut child, pgid) = self.spawn_host(true).map_err(|e| e.to_string())?;
+        let (mut child, pgid) = self
+            .spawn_host(true, &self.config.work_dir)
+            .map_err(|e| e.to_string())?;
         let rows = async {
             let (client, _inbound) = connect(&mut child, pgid).map_err(|e| e.to_string())?;
             handshake(&client, false).await.map_err(|e| e.label())?;
@@ -582,6 +595,7 @@ fn command_id() -> String {
 
 struct Turn {
     config: Arc<MuseConfig>,
+    cwd: PathBuf,
     session_id: String,
     model: Option<String>,
     text: String,
@@ -706,7 +720,7 @@ impl Turn {
             "commandId": command_id(),
             "input": [{"type": "text", "text": crate::with_context(&self.text, self.context.as_deref())}],
             "displayText": self.text,
-            "workspaceRoots": [workspace_root(&self.config.work_dir)],
+            "workspaceRoots": [workspace_root(&self.cwd)],
             "ifBusy": "queue",
         });
         let picked = self
@@ -788,7 +802,7 @@ impl Turn {
 
         let mut asked = HashSet::new();
         let mut shown = live::MuseLive::default();
-        let root = workspace_root(&self.config.work_dir);
+        let root = workspace_root(&self.cwd);
         let mut done = false;
         let mut lost_input = false;
         while !done {
@@ -995,7 +1009,7 @@ impl Turn {
             let mut params = json!({
                 "sessionId": self.session_id,
                 "commandId": command_id(),
-                "workspaceRoot": workspace_root(&self.config.work_dir),
+                "workspaceRoot": workspace_root(&self.cwd),
                 "providerId": PROVIDER,
                 "approvalMode": approval_mode,
                 "permissionProfile": PERMISSION_PROFILE,
@@ -1289,6 +1303,14 @@ impl TurnRuntime for MuseRuntime {
         }
     }
 
+    fn supports_work_dir(&self) -> bool {
+        true
+    }
+
+    fn default_work_dir(&self) -> Option<PathBuf> {
+        Some(self.config.work_dir.clone())
+    }
+
     /// Muse reports `SteerReadState::Read` once `turn/steer` is acknowledged
     /// (so held or in-flight steers show "waiting to be read" until accepted).
     fn reports_steer_reads(&self) -> bool {
@@ -1340,6 +1362,15 @@ impl TurnRuntime for MuseRuntime {
         let delivery = self
             .sent
             .pending(&thread.thread_id, session.as_ref(), &turn, false);
+        let folder = input
+            .work_dir
+            .or_else(|| input.profile.as_ref().and_then(|p| p.folder.clone()));
+        if let Ok(mut dirs) = self.work_dirs.lock() {
+            match folder {
+                Some(dir) => dirs.insert(thread.thread_id.clone(), dir),
+                None => dirs.remove(&thread.thread_id),
+            };
+        }
         let run_id = self
             .spawn_turn(
                 claim,

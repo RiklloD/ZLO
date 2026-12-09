@@ -12,8 +12,8 @@ use ironclaw_orchestrator::handoff::strip_context;
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_orchestrator::segments::Segment;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceQueryPage,
-    ProductSurfaceQueryRequest,
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode,
+    ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -39,7 +39,7 @@ pub(super) async fn timeline(
         .cursor
         .clone()
         .or_else(|| request.input["cursor"].as_str().map(str::to_string));
-    let (mut envelope, loop_items) = loop_transcript(inner, &caller, request).await?;
+    let (mut envelope, loop_items) = loop_transcript(inner, &caller, request, thread).await?;
 
     let mut rows: Vec<Value> = Vec::new();
     for (k, seg) in segments.iter().enumerate() {
@@ -122,6 +122,7 @@ async fn loop_transcript(
     inner: &Arc<dyn ProductSurface>,
     caller: &ProductSurfaceCaller,
     request: ProductSurfaceQueryRequest,
+    thread: &ThreadRecord,
 ) -> Result<(ProductSurfaceQueryPage, Vec<Value>), ProductSurfaceError> {
     let mut input = request.input.clone();
     input["limit"] = json!(PAGE);
@@ -135,8 +136,24 @@ async fn loop_transcript(
     let mut envelope: Option<ProductSurfaceQueryPage> = None;
     let mut pages: Vec<Vec<Value>> = Vec::new();
     let mut total = 0;
+    let in_scope = caller.project_id == thread.scope.project_id;
     loop {
-        let page = inner.query(caller.clone(), query.clone()).await?;
+        let page = match inner.query(caller.clone(), query.clone()).await {
+            Ok(page) => page,
+            // A CLI-born thread (e.g. a side chat forked from a CLI thread)
+            // that switched between CLI runtimes has segments but no session
+            // thread in `inner`; fall back to its orchestrator header, matching
+            // the single-runtime external timeline path.
+            Err(e)
+                if envelope.is_none()
+                    && e.code == ProductSurfaceErrorCode::NotFound
+                    && in_scope =>
+            {
+                let bare = external::bare_timeline(thread, caller.agent_id.as_ref()).ok_or(e)?;
+                return Ok((bare, Vec::new()));
+            }
+            Err(e) => return Err(e),
+        };
         let item = page.items.first().cloned().unwrap_or(Value::Null);
         let messages = item["messages"].as_array().cloned().unwrap_or_default();
         total += messages.len();

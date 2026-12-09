@@ -1015,3 +1015,44 @@ async fn a_refused_computer_use_call_reaches_codex_as_the_tool_result_with_its_r
         );
     }
 }
+
+/// A turn runs where its thread works: the bound worktree first, else the
+/// profile's folder, never the shared work dir while either is named.
+#[tokio::test]
+async fn a_turn_runs_in_the_threads_worktree_else_the_profile_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    let rt = runtime(dir.path(), &recorder, Arc::clone(&bridge));
+    let thread = thread(&rt).await;
+    let worktree = git_repo(&dir.path().join("worktree"));
+    let folder = git_repo(&dir.path().join("profile-folder"));
+    let profile = TurnProfile {
+        soul: String::new(),
+        folder: Some(folder.clone().into()),
+        skills: None,
+    };
+
+    let mut rx = bridge.subscribe();
+    let mut bound = input();
+    bound.work_dir = Some(worktree.clone().into());
+    bound.profile = Some(profile.clone());
+    rt.start_turn(&thread, bound).await.unwrap();
+    events_until_end(&mut rx).await;
+    let mut local = input();
+    local.profile = Some(profile);
+    rt.start_turn(&thread, local).await.unwrap();
+    events_until_end(&mut rx).await;
+
+    let log = log(dir.path());
+    let opened: Vec<serde_json::Value> = log
+        .lines()
+        .filter(|l| {
+            l.contains(r#""method":"thread/start""#) || l.contains(r#""method":"thread/resume""#)
+        })
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(opened.len(), 2, "{log}");
+    assert_eq!(opened[0]["params"]["cwd"], worktree.as_str(), "{log}");
+    assert_eq!(opened[1]["params"]["cwd"], folder.as_str(), "{log}");
+}

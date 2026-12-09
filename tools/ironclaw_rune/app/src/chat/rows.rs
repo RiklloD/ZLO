@@ -269,13 +269,7 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
         Row::WorkSummary {
             key, text: words, ..
         } => activity_line(s, key, &icons::FILE_TEXT, words, None),
-        Row::Plan { key, plan } => activity_line(
-            s,
-            key,
-            &icons::CIRCLE_CHECK,
-            &format!("Updated plan · {}", super::plan_strip::plan_summary(plan)),
-            None,
-        ),
+        Row::Plan { key, plan } => flow::render_tasks(s, thread, key, plan, &chat.toggles),
         // Drawn by the transcript list with the chat's drafts; never reached.
         Row::Question { .. } => rune::el(),
         Row::Delegated { key, title, body } => card(s, format!("{key}-delegated"))

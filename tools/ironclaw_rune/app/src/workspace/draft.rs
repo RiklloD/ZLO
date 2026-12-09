@@ -753,7 +753,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         1,
         8,
     );
-    let remove: std::rc::Rc<dyn Fn(&mut State, u64)> = std::rc::Rc::new(|s: &mut State, key| {
+    let remove: crate::chat::thumbs::RemoveStaged = std::rc::Rc::new(|s: &mut State, key| {
         if let Some(draft) = s.workspace.draft.as_mut() {
             crate::chat::thumbs::remove_pill(&mut draft.input, key);
         }
@@ -956,8 +956,7 @@ fn place_bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         return el();
     };
     let p = &s.palette;
-    let profile = s.workspace.inbox.profile(&draft.profile);
-    let branch = profile.and_then(|p| p.git_branch.clone());
+    let branch = draft_git_branch(s, draft);
     let on = in_worktree(s, draft);
     let blocked = crate::chat::model_picker::draft_no_worktrees(&draft.picker);
     let left = can_branch(s, draft).then(|| {
@@ -1015,7 +1014,7 @@ fn place_bar(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                     .on_select(|s: &mut State| set_worktree(s, true));
                 match &blocked {
                     Some(name) => item.description(format!("{name} can't run in a worktree")),
-                    None => item.description("Its own new branch, from main"),
+                    None => item.description("Its own new branch, from the default branch"),
                 }
             })
             .build(k, layer)
@@ -1063,14 +1062,97 @@ pub(super) fn in_worktree(s: &State, draft: &DraftState) -> bool {
 }
 
 /// A worktree could be made for `draft`: its profile's folder is a git
-/// checkout, or a project folder was used (a draft carried from another
-/// computer may land in a profile with neither).
+/// checkout, or (for the default profile on this Mac) the last project folder
+/// used is a git checkout. Never uses a local Mac path against a remote
+/// backend, and never branches an unrelated repo for a non-git custom profile.
 fn can_branch(s: &State, draft: &DraftState) -> bool {
-    s.prefs.last_project.is_some()
-        || s.workspace
-            .inbox
-            .profile(&draft.profile)
-            .is_some_and(|p| p.git_branch.is_some())
+    draft_git_branch(s, draft).is_some()
+}
+
+/// The `source_dir` override to pass to `start_thread_worktree`, or `None` to
+/// use the profile's own git folder (the backend's default).
+pub(super) fn worktree_source_dir(s: &State, draft: &DraftState) -> Option<String> {
+    let profile_is_git = s
+        .workspace
+        .inbox
+        .profile(&draft.profile)
+        .is_some_and(|p| p.git_branch.is_some());
+    if profile_is_git {
+        None
+    } else {
+        fallback_git_project(s, draft).map(|(path, _)| path.to_string_lossy().into_owned())
+    }
+}
+
+/// Current branch of the git checkout `draft` will work in (when Local) or
+/// branch from (when New worktree).
+pub(super) fn draft_git_branch(s: &State, draft: &DraftState) -> Option<String> {
+    if let Some(branch) = s
+        .workspace
+        .inbox
+        .profile(&draft.profile)
+        .and_then(|p| p.git_branch.clone())
+    {
+        return Some(branch);
+    }
+    fallback_git_project(s, draft).map(|(_, branch)| branch)
+}
+
+/// Fallback git repo from `last_project` when on the default profile locally
+/// (no custom profile folder of its own).
+fn fallback_git_project(s: &State, draft: &DraftState) -> Option<(PathBuf, String)> {
+    if crate::remote::backend_is_remote(s) || draft.profile != DEFAULT_PROFILE_ID {
+        return None;
+    }
+    let path = s.prefs.last_project.as_ref()?;
+    let branch = cached_git_branch(path)?;
+    Some((path.clone(), branch))
+}
+
+/// [`git_branch_of`], read from disk at most once a second per folder: the
+/// place bar and the sidebar's draft card ask on every frame.
+fn cached_git_branch(folder: &std::path::Path) -> Option<String> {
+    use std::time::{Duration, Instant};
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(PathBuf, Instant, Option<String>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    LAST.with_borrow_mut(|last| {
+        if let Some((path, at, branch)) = last.as_ref()
+            && path == folder
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return branch.clone();
+        }
+        let branch = git_branch_of(folder);
+        *last = Some((folder.to_path_buf(), Instant::now(), branch.clone()));
+        branch
+    })
+}
+
+/// Lightweight `.git/HEAD` check (no subprocess): returns the checked-out
+/// branch name (or short sha when detached) if `folder` is inside a git repo.
+fn git_branch_of(folder: &std::path::Path) -> Option<String> {
+    let dot_git = folder
+        .ancestors()
+        .map(|dir| dir.join(".git"))
+        .find(|candidate| candidate.exists())?;
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        let target = PathBuf::from(pointer.trim().strip_prefix("gitdir:")?.trim());
+        match dot_git.parent() {
+            Some(base) if target.is_relative() => base.join(target),
+            _ => target,
+        }
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: refs/heads/") {
+        Some(branch) => Some(branch.to_string()),
+        None => head.get(..7).map(str::to_string),
+    }
 }
 
 pub(super) fn empty_draft(profile: &str) -> DraftState {
@@ -1147,6 +1229,55 @@ mod tests {
         start_in_profile(&mut s, "work".into());
         let draft = s.workspace.draft.as_ref().unwrap();
         assert!(in_worktree(&s, draft), "a new profile resets the switch");
+    }
+
+    #[test]
+    fn can_branch_respects_git_profile_and_default_fallback_only() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::workspace::fixtures::fixture_inbox(&mut s);
+
+        let dir = std::env::temp_dir().join(format!(
+            "zlo-draft-worktree-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let non_git = dir.join("plain");
+        let git_repo = dir.join("repo");
+        std::fs::create_dir_all(&non_git).unwrap();
+        std::fs::create_dir_all(git_repo.join(".git")).unwrap();
+        std::fs::write(git_repo.join(".git/HEAD"), "ref: refs/heads/develop\n").unwrap();
+
+        // Non-git last_project does not allow branching even on default profile.
+        s.prefs.last_project = Some(non_git);
+        let default_draft = empty_draft(DEFAULT_PROFILE_ID);
+        assert!(!can_branch(&s, &default_draft));
+        assert_eq!(draft_git_branch(&s, &default_draft), None);
+
+        // Git last_project allows branching on default profile and surfaces its branch.
+        s.prefs.last_project = Some(git_repo.clone());
+        assert!(can_branch(&s, &default_draft));
+        assert_eq!(
+            draft_git_branch(&s, &default_draft).as_deref(),
+            Some("develop")
+        );
+        assert_eq!(
+            worktree_source_dir(&s, &default_draft).as_deref(),
+            Some(git_repo.to_string_lossy().as_ref())
+        );
+
+        // A non-git custom profile does not silently inherit last_project.
+        let custom_non_git = empty_draft("personal");
+        assert!(!can_branch(&s, &custom_non_git));
+        assert_eq!(worktree_source_dir(&s, &custom_non_git), None);
+
+        // A git profile uses its own folder (source_dir = None), not last_project.
+        let git_profile = empty_draft("work");
+        assert!(can_branch(&s, &git_profile));
+        assert_eq!(worktree_source_dir(&s, &git_profile), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

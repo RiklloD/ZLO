@@ -526,7 +526,10 @@ impl Engine {
         } = self
             .resolve_target(&target, &source_ctx, &source.runtime_id)
             .await?;
-        let fork_effort = crate::delegation::EffortPick::of(&target).or_route(route_effort);
+        let fork_effort = match crate::delegation::EffortPick::of(&target).or_route(route_effort) {
+            Some(effort) => Some(effort),
+            None => self.store.thread_effort(&source.thread_id).await?,
+        };
         let runtime = self.runtime(&runtime_id)?;
         let source_title = source.title.clone().unwrap_or_else(|| "thread".into());
         let name = match title.map(str::trim).filter(|t| !t.is_empty()) {
@@ -544,17 +547,24 @@ impl Engine {
             idempotency_key: format!("t3o:{transfer_id}"),
         };
         // A thread that switched runtime has no single native session to branch.
-        let native = runtime.capabilities().native_fork
+        let want_native = runtime.capabilities().native_fork
             && !summary
             && latest
             && runtime_id == source.runtime_id
             && self.store.segments(&source.thread_id).await?.is_empty();
-        let (created, strategy, handoff_text) = if native {
-            (
-                runtime.fork_native(source, request).await?,
-                TransferStrategy::NativeFork,
-                None,
-            )
+        let native_created = if want_native {
+            match runtime.fork_native(source, request.clone()).await {
+                Ok(created) => Some(created),
+                // A runtime whose session is not on disk yet (e.g. mid-first-turn)
+                // falls back cleanly to portable context handoff.
+                Err(crate::runtime::RuntimeError::Unsupported(_)) => None,
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            None
+        };
+        let (created, strategy, handoff_text) = if let Some(created) = native_created {
+            (created, TransferStrategy::NativeFork, None)
         } else {
             let route = format!(
                 "{} / {}",
@@ -591,6 +601,7 @@ impl Engine {
                 Some(text),
             )
         };
+        let native = strategy == TransferStrategy::NativeFork;
         let mut fork = ThreadRecord::new(created.thread_id.clone(), ctx.scope.clone(), runtime_id);
         fork.profile_id = source.profile_id.clone();
         fork.provider = created.provider.or(provider);
@@ -604,12 +615,23 @@ impl Engine {
                 .await?;
         }
         let pending = handoff_text.is_some();
+        let copied_visible = if native {
+            match runtime.history(&fork, crate::engine::HISTORY_LIMIT).await {
+                Ok(fork_messages) => handoff::visible_count(&fork_messages),
+                Err(error) => {
+                    tracing::debug!(%error, "fork history unreadable; counting the source's messages");
+                    handoff::visible_count(&messages[..cut]) // safety: a slice of messages, not of text
+                }
+            }
+        } else {
+            0
+        };
         // A portable fork rides its context on the first message sent in it,
         // so it runs nothing until then and merge-back has no run to skip.
         let point = json!({
             "run": ordinal, "messages": cut,
             "runStatus": all_runs.get(ordinal.saturating_sub(1)).map(|r| r.status),
-            "copiedVisible": if native { handoff::visible_count(&messages[..cut]) } else { 0 },
+            "copiedVisible": copied_visible,
             "handoffRuns": 0,
         });
         let now = now_ms();

@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use ironclaw_event_projections::{CapabilityActivityProjection, CapabilityActivityStatus};
 use ironclaw_host_api::product_adapter::ProductAdapterError;
 use ironclaw_host_api::{
+    agent_plan::AGENT_PLAN_OUTPUT_KIND,
     dispatch::{
         CapabilityDisplayOutputPreview, CapabilityDisplayText, truncate_capability_display_text,
     },
@@ -565,13 +566,33 @@ fn output_preview_from_display(value: &CapabilityDisplayOutputPreview) -> Output
         .as_deref()
         .map(|summary| bounded_display_text(summary, CAPABILITY_DISPLAY_SUMMARY_MAX_BYTES));
     let summary_truncated = summary.as_ref().is_some_and(|summary| summary.truncated);
-    let preview = bounded_preview_text(&value.output_preview);
+    let (preview, json_truncated) = if value.output_kind == AGENT_PLAN_OUTPUT_KIND {
+        structured_preview_text(&value.output_preview)
+    } else {
+        (bounded_preview_text(&value.output_preview), false)
+    };
     OutputPreview {
         summary: summary.and_then(|summary| non_empty(summary.text)),
         preview: non_empty(preview.text),
         kind: value.output_kind.clone(),
-        truncated: value.truncated || summary_truncated || preview.truncated,
+        truncated: value.truncated || summary_truncated || preview.truncated || json_truncated,
     }
+}
+
+/// A preview the client parses back (an `agent_plan`) is redacted value by
+/// value: text redaction over the raw JSON can swallow the quotes and
+/// brackets around a redacted word (`"Edit /etc/hosts"},…`) and leave JSON
+/// the client cannot read.
+fn structured_preview_text(text: &str) -> (CapabilityDisplayText, bool) {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+        return (bounded_preview_text(text), false);
+    };
+    let sanitized = sanitize_json_value_with_truncation(&value);
+    let encoded = serde_json::to_string(&sanitized.value).unwrap_or_else(|_| "{}".to_string());
+    (
+        truncate_bytes(&encoded, CAPABILITY_DISPLAY_PREVIEW_MAX_BYTES),
+        sanitized.truncated,
+    )
 }
 
 fn input_summary(capability_id: &str, value: &serde_json::Value) -> Option<CapabilityDisplayText> {
