@@ -1118,6 +1118,7 @@ fn help_mentions_reborn_commands() {
     assert!(stdout.contains("doctor"), "stdout: {stdout}");
     assert!(stdout.contains("extension"), "stdout: {stdout}");
     assert!(stdout.contains("memory"), "stdout: {stdout}");
+    assert!(stdout.contains("mcp"), "stdout: {stdout}");
     assert!(stdout.contains("ironhub"), "stdout: {stdout}");
     assert!(stdout.contains("models"), "stdout: {stdout}");
     assert!(stdout.contains("onboard"), "stdout: {stdout}");
@@ -8973,5 +8974,62 @@ fn transfer_refuses_a_shell_like_target_before_doing_anything() {
         String::from_utf8_lossy(&output.stderr).contains("user@host"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn mcp_install_and_uninstall_edit_only_the_given_client_configs() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let claude = temp.path().join("claude.json");
+    let codex = temp.path().join("codex").join("config.toml");
+    std::fs::write(&claude, r#"{"keep": true}"#).expect("seed");
+    let run = |args: &[&str]| {
+        let output = reborn_command()
+            .env("HOME", temp.path())
+            .env("ZLO_HOME", temp.path().join("zlo-home"))
+            .args(args)
+            .arg("--claude-config")
+            .arg(&claude)
+            .arg("--codex-config")
+            .arg(&codex)
+            .output()
+            .expect("zlo mcp should run");
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let stdout = run(&["mcp", "install", "--binary", "/opt/zlo", "--dry-run"]);
+    assert!(stdout.contains("would add zlo"), "stdout: {stdout}");
+    assert!(!codex.exists(), "dry run writes nothing");
+
+    let stdout = run(&["mcp", "install", "--binary", "/opt/zlo"]);
+    assert!(
+        stdout.contains("Claude Code: added zlo"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Codex: added zlo"), "stdout: {stdout}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude).expect("read")).expect("json");
+    assert_eq!(doc["keep"], true);
+    assert_eq!(doc["mcpServers"]["zlo"]["command"], "/opt/zlo");
+    assert!(
+        std::fs::read_to_string(&codex)
+            .expect("read")
+            .contains("[mcp_servers.zlo]")
+    );
+
+    let stdout = run(&["mcp", "uninstall"]);
+    assert!(
+        stdout.contains("Claude Code: removed zlo"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Codex: removed zlo"), "stdout: {stdout}");
+    assert!(
+        !temp.path().join("zlo-home").exists(),
+        "install/uninstall never resolve the ZLO home"
     );
 }

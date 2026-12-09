@@ -17,7 +17,7 @@ use ironclaw_product_contracts::environment_access::{
     PAIRING_CODES_PATH, PairingCodeIssued, PairingCodeRequest,
 };
 use ironclaw_product_contracts::peer::{
-    LinkEnvironmentRequest, PEER_LINKS_PATH, PeerLinkList, PeerLinkSummary,
+    LinkEnvironmentRequest, OUTSIDE_MCP_PATH, PEER_LINKS_PATH, PeerLinkList, PeerLinkSummary,
 };
 use secrecy::{ExposeSecret, SecretString};
 
@@ -62,6 +62,17 @@ impl RunningBackend {
     /// `http://127.0.0.1:<port>`, the listener this CLI talks to.
     pub(crate) fn origin(&self) -> &str {
         &self.origin
+    }
+
+    /// `<origin>/api/mcp`, where `zlo mcp` forwards MCP JSON-RPC.
+    pub(crate) fn mcp_endpoint(&self) -> String {
+        self.url(OUTSIDE_MCP_PATH)
+    }
+
+    /// The master WebUI token, for `zlo mcp` to send to this loopback
+    /// listener only. Never print or forward it elsewhere.
+    pub(crate) fn bearer_token(&self) -> &SecretString {
+        &self.token
     }
 
     pub(crate) async fn descriptor(&self) -> anyhow::Result<EnvironmentDescriptor> {
