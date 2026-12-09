@@ -1816,6 +1816,280 @@ async fn busy_submit_rejects_when_active_run_profile_disallows_steering() {
     );
 }
 
+/// The run's open auth gate in the blocked-auth steering tests.
+const PARKED_AUTH_GATE: &str = "gate:auth-steer-redirect";
+
+/// A real coordinator whose active run reports `BlockedAuth` on an auth gate
+/// until that gate is resolved — the run that called a tool needing a
+/// sign-in and parked (no auth flow exists when the vendor is unconfigured).
+struct AuthParkedTurnCoordinator {
+    inner: Arc<dyn TurnCoordinator>,
+    parked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait]
+impl TurnCoordinator for AuthParkedTurnCoordinator {
+    async fn prepare_turn(&self, scope: TurnScope) -> Result<TurnRunId, TurnError> {
+        self.inner.prepare_turn(scope).await
+    }
+
+    async fn submit_turn(
+        &self,
+        request: SubmitTurnRequest,
+    ) -> Result<SubmitTurnResponse, TurnError> {
+        self.inner.submit_turn(request).await
+    }
+
+    async fn resume_turn(
+        &self,
+        request: ResumeTurnRequest,
+    ) -> Result<ResumeTurnResponse, TurnError> {
+        self.inner.resume_turn(request).await
+    }
+
+    async fn retry_turn(
+        &self,
+        request: ironclaw_turns::RetryTurnRequest,
+    ) -> Result<ironclaw_turns::RetryTurnResponse, TurnError> {
+        self.inner.retry_turn(request).await
+    }
+
+    async fn cancel_run(&self, request: CancelRunRequest) -> Result<CancelRunResponse, TurnError> {
+        self.inner.cancel_run(request).await
+    }
+
+    async fn get_run_state(&self, request: GetRunStateRequest) -> Result<TurnRunState, TurnError> {
+        let mut state = self.inner.get_run_state(request).await?;
+        if self.parked.load(Ordering::SeqCst) {
+            state.status = TurnStatus::BlockedAuth;
+            state.gate_ref =
+                Some(ironclaw_turns::TurnGateRef::new(PARKED_AUTH_GATE).expect("gate ref"));
+        } else {
+            state.status = TurnStatus::Running;
+            state.gate_ref = None;
+        }
+        Ok(state)
+    }
+}
+
+/// Records every auth decision, and how many steering inputs the run's queue
+/// held at that moment; a resolve resumes the parked run.
+struct RecordingAuthInteractions {
+    parked: Arc<std::sync::atomic::AtomicBool>,
+    queue: Mutex<Option<Arc<InMemoryHostInputQueue>>>,
+    resolved: Mutex<Vec<ironclaw_assistant::ResolveAuthInteractionRequest>>,
+    steers_drainable_at_deny: Mutex<Vec<usize>>,
+}
+
+#[async_trait]
+impl ironclaw_assistant::AuthInteractionService for RecordingAuthInteractions {
+    async fn list_pending(
+        &self,
+        _request: ironclaw_assistant::ListPendingAuthInteractionsRequest,
+    ) -> Result<ironclaw_assistant::ListPendingAuthInteractionsResponse, ProductSurfaceFailure>
+    {
+        panic!("steering never lists pending auth gates")
+    }
+
+    async fn resolve(
+        &self,
+        request: ironclaw_assistant::ResolveAuthInteractionRequest,
+    ) -> Result<ironclaw_assistant::ResolveAuthInteractionResponse, ProductSurfaceFailure> {
+        // The redirect only helps if the run can read the steer once it
+        // resumes: the input must already be drainable when the gate is
+        // denied, not merely by the time the admission returns.
+        let queue = self.queue.lock().unwrap().clone().expect("queue wired");
+        let run_id = request.run_id_hint.expect("the steer names its run");
+        let batch = queue
+            .next_after(run_id, origin_cursor(), 8)
+            .await
+            .expect("queue poll at deny time");
+        let steers = batch
+            .inputs
+            .iter()
+            .filter(|input| matches!(input.input, LoopInput::Steering { .. }))
+            .count();
+        self.steers_drainable_at_deny.lock().unwrap().push(steers);
+        self.resolved.lock().unwrap().push(request.clone());
+        self.parked.store(false, Ordering::SeqCst);
+        Ok(ironclaw_assistant::ResolveAuthInteractionResponse::Resumed(
+            ResumeTurnResponse {
+                run_id: request.run_id_hint.expect("the steer names its run"),
+                status: TurnStatus::Running,
+                event_cursor: EventCursor::default(),
+            },
+        ))
+    }
+}
+
+/// Send a second message while the first message's run is parked on an auth
+/// gate; returns the outcome, the queued row, and the run's steering inputs.
+async fn steer_into_auth_parked_run(
+    suffix: &str,
+    auth: Option<Arc<RecordingAuthInteractions>>,
+    parked: Arc<std::sync::atomic::AtomicBool>,
+) -> (
+    InboundTurnOutcome,
+    ironclaw_threads::ThreadMessageRecord,
+    HostInputBatch,
+) {
+    let binding_service = FakeConversationBindingService::new();
+    let thread_service = InMemorySessionThreadService::default();
+    let coordinator = AuthParkedTurnCoordinator {
+        inner: Arc::new(DefaultTurnCoordinator::new(Arc::new(
+            in_memory_agent_turn_runtime(),
+        ))),
+        parked,
+    };
+    let input_queue = Arc::new(InMemoryHostInputQueue::new(
+        Arc::new(thread_service.clone()) as Arc<dyn SessionThreadService>,
+    ));
+    let input_enqueue: Arc<dyn HostInputEnqueuePort> = input_queue.clone();
+    if let Some(auth) = &auth {
+        *auth.queue.lock().unwrap() = Some(Arc::clone(&input_queue));
+    }
+    let mut service = DefaultInboundTurnService::new(
+        binding_service,
+        thread_service.clone(),
+        coordinator,
+        input_enqueue,
+    );
+    if let Some(auth) = auth {
+        service = service.with_auth_interactions(auth);
+    }
+
+    let first = sample_user_message_envelope(&format!("{suffix}-1"));
+    service.accept_user_message(&first).await.expect("first");
+    let second =
+        sample_user_message_envelope_with_text(&format!("{suffix}-2"), "i dont see any sign in");
+    let outcome = service
+        .accept_user_message(&second)
+        .await
+        .expect("second admitted");
+    let InboundTurnOutcome::DeferredBusy {
+        binding,
+        active_run_id,
+        ..
+    } = &outcome
+    else {
+        panic!("a message sent to an auth-parked run steers it, got {outcome:?}");
+    };
+    let history = thread_service
+        .list_thread_history(ThreadHistoryRequest {
+            scope: ThreadScope {
+                tenant_id: binding.tenant_id.clone(),
+                agent_id: binding.agent_id.clone().expect("agent id"),
+                project_id: binding.project_id.clone(),
+                owner_user_id: Some(binding.actor_user_id.clone()),
+                mission_id: None,
+            },
+            thread_id: binding.thread_id.clone(),
+        })
+        .await
+        .expect("history");
+    let row = history.messages[1].clone();
+    let batch = input_queue
+        .next_after(*active_run_id, origin_cursor(), 8)
+        .await
+        .expect("queue poll");
+    (outcome, row, batch)
+}
+
+/// Regression (user data, 2026-12-03): a run parked on an auth gate (gmail
+/// with no OAuth vendor configured, so no sign-in ever appears) never read the
+/// person's follow-up messages; they sat queued until Stop settled them not
+/// delivered. A message sent while the run waits on a sign-in redirects it, as
+/// for an approval: the steer is queued, then the auth gate is denied so the
+/// run continues and reads the message at its next step.
+#[tokio::test]
+async fn busy_submit_to_an_auth_parked_run_queues_the_steer_and_denies_the_gate() {
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let auth = Arc::new(RecordingAuthInteractions {
+        parked: Arc::clone(&parked),
+        queue: Mutex::new(None),
+        resolved: Mutex::new(Vec::new()),
+        steers_drainable_at_deny: Mutex::new(Vec::new()),
+    });
+    let (outcome, row, batch) =
+        steer_into_auth_parked_run("auth-redirect", Some(Arc::clone(&auth)), parked).await;
+    let InboundTurnOutcome::DeferredBusy {
+        active_run_id,
+        binding,
+        busy,
+        ..
+    } = outcome
+    else {
+        unreachable!("checked by the helper")
+    };
+
+    // Queued as a steer for the parked run (never refused, never orphaned).
+    assert_eq!(row.content.as_deref(), Some("i dont see any sign in"));
+    assert_eq!(row.status, MessageStatus::Queued);
+    assert_eq!(
+        row.turn_run_id.as_deref(),
+        Some(active_run_id.to_string().as_str())
+    );
+    assert_eq!(batch.inputs.len(), 1);
+    assert!(matches!(batch.inputs[0].input, LoopInput::Steering { .. }));
+
+    // The open auth gate was denied on the run's behalf, exactly once.
+    let resolved = auth.resolved.lock().unwrap().clone();
+    assert_eq!(resolved.len(), 1, "the sign-in the run waits on is denied");
+    let deny = &resolved[0];
+    assert!(matches!(
+        deny.decision,
+        ironclaw_assistant::AuthInteractionDecision::Deny
+    ));
+    assert_eq!(deny.gate_ref.as_str(), PARKED_AUTH_GATE);
+    assert_eq!(deny.run_id_hint, Some(active_run_id));
+    assert_eq!(deny.actor.user_id, binding.actor_user_id);
+    assert_eq!(deny.scope, turn_scope_for_binding(&binding));
+    assert!(
+        deny.idempotency_key
+            .as_str()
+            .contains(&row.message_id.to_string()),
+        "the deny is keyed by the message, so a replay resumes idempotently"
+    );
+    assert_eq!(
+        *auth.steers_drainable_at_deny.lock().unwrap(),
+        vec![1],
+        "the steer was already drainable when the gate was denied"
+    );
+
+    // The sender is told about the run as it is after the redirect.
+    assert_eq!(
+        busy.expect("deferred busy snapshot").status,
+        TurnStatus::Running
+    );
+}
+
+/// Without an auth service (or when the deny fails) the steer still stays
+/// queued for the parked run: best-effort, like the approval decline.
+#[tokio::test]
+async fn busy_submit_to_an_auth_parked_run_without_an_auth_service_stays_queued() {
+    let parked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (outcome, row, batch) = steer_into_auth_parked_run("auth-no-service", None, parked).await;
+    let InboundTurnOutcome::DeferredBusy {
+        active_run_id,
+        busy,
+        ..
+    } = outcome
+    else {
+        unreachable!("checked by the helper")
+    };
+    assert_eq!(row.status, MessageStatus::Queued);
+    assert_eq!(
+        row.turn_run_id.as_deref(),
+        Some(active_run_id.to_string().as_str())
+    );
+    assert_eq!(batch.inputs.len(), 1);
+    assert_eq!(
+        busy.expect("deferred busy snapshot").status,
+        TurnStatus::BlockedAuth,
+        "nothing answered the gate, so the run still waits on it"
+    );
+}
+
 #[tokio::test]
 async fn retry_validates_live_binding_before_accepted_message_replay() {
     let binding_service = FakeConversationBindingService::new();

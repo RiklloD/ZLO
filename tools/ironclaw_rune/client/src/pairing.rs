@@ -254,7 +254,7 @@ mod tests {
     use super::*;
     use crate::test_http::serve_routes;
 
-    const DESCRIPTOR: &str = r#"{"environment_id":"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10","label":"Studio","server_version":"0.41.0","protocol_version":1,"pairing":["one_time_code","tailnet_identity"],"tailnet_url":"https://studio.tail9915dd.ts.net"}"#;
+    const DESCRIPTOR: &str = r#"{"environment_id":"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10","label":"Studio","server_version":"0.41.0","protocol_version":1,"pairing":["one_time_code","tailnet_identity"],"tailnet_url":"https://studio.tailabc123.ts.net"}"#;
     const PAIRED: &str = r#"{"environment_id":"0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10","device_id":"0123456789abcdef0123456789abcdef","token":"icd_0123456789abcdef0123456789abcdef_s3cr3t"}"#;
     const OTHER: &str = r#"{"environment_id":"11111111-3b0a-4a51-9b7e-6b1c8f1f2a10","device_id":"0123456789abcdef0123456789abcdef","token":"icd_x_y"}"#;
 
@@ -278,7 +278,7 @@ mod tests {
         assert!(!paired.environment.legacy_token);
         assert_eq!(
             paired.environment.routes[0].url,
-            "https://studio.tail9915dd.ts.net"
+            "https://studio.tailabc123.ts.net"
         );
         assert_eq!(paired.environment.routes[1].url, url);
         assert!(paired.token.starts_with("icd_"));
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(paired.token, "master");
         assert_eq!(
             paired.environment.routes[0].url,
-            "https://studio.tail9915dd.ts.net"
+            "https://studio.tailabc123.ts.net"
         );
 
         // A backend without the descriptor yet: transient? No, it needs an

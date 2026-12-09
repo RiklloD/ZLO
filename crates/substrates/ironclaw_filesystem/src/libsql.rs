@@ -19,9 +19,7 @@ use crate::db::{
     record_version_from_i64, record_version_to_i64, seq_no_from_i64, sql_index_name,
     system_time_from_unix_seconds, virtual_path_prefixes,
 };
-use crate::vector::rank_scored;
-
-mod vector_ann;
+use crate::vector::{cosine_similarity, decode_embedding_blob};
 use crate::{
     AtomicSubtreeEntry, BackendCapabilities, Capability, CasExpectation, DirEntry, Entry, FileStat,
     FileType, FilesystemError, FilesystemOperation, Filter, IndexKey, IndexKind, IndexName,
@@ -37,14 +35,6 @@ pub struct LibSqlRootFilesystem {
     /// Memo of `query_ordered` spec resolution; see
     /// [`crate::index::OrderedSpecResolutionCache`].
     ordered_spec_resolution: crate::index::OrderedSpecResolutionCache,
-    /// Whether this libSQL build exposes the native vector extension
-    /// (probed once; see `vector_ann`).
-    vector_support: std::sync::OnceLock<bool>,
-    /// Resolved ANN side tables keyed by (prefix, key, dim) → spec name.
-    ann_targets: StdMutex<HashMap<vector_ann::AnnTargetKey, IndexName>>,
-    /// Vector indexes whose ANN build failed in this process; they stay on
-    /// the brute-force scan instead of retrying DDL on every declaration.
-    ann_build_failed: StdMutex<std::collections::HashSet<(String, IndexName)>>,
 }
 const LIBSQL_CHILD_ENTRIES_SQL: &str = "SELECT path, length(contents), is_dir \
     FROM root_filesystem_entries \
@@ -79,9 +69,6 @@ impl LibSqlRootFilesystem {
             index_ddl_lock: tokio::sync::Mutex::new(()),
             projection_specs: StdMutex::new(HashMap::new()),
             ordered_spec_resolution: crate::index::OrderedSpecResolutionCache::new(),
-            vector_support: std::sync::OnceLock::new(),
-            ann_targets: StdMutex::new(HashMap::new()),
-            ann_build_failed: StdMutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -473,15 +460,9 @@ impl RootFilesystem for LibSqlRootFilesystem {
                 reason: crate::IndexConflictReason::EmptyKeys,
             });
         }
-        // Ordered projections share physical indexes; vector declarations
-        // are re-issued on every memory search. Both are cached once
-        // declared so a repeat declaration costs no backend I/O.
-        let cached_declaration = matches!(
-            spec.kind,
-            IndexKind::Exact | IndexKind::Prefix | IndexKind::Vector { .. }
-        );
+        let shared_projection = matches!(spec.kind, IndexKind::Exact | IndexKind::Prefix);
         let projection_key = (path.as_str().to_string(), spec.name.clone());
-        if cached_declaration {
+        if shared_projection {
             let cache = self
                 .projection_specs
                 .lock()
@@ -527,18 +508,9 @@ impl RootFilesystem for LibSqlRootFilesystem {
         {
             return Ok(());
         }
-        // Vector: same read-lane fast path once the catalog row matches and
-        // the optional ANN side index is built (or will not be built here).
-        if matches!(spec.kind, IndexKind::Vector { .. })
-            && self
-                .vector_index_is_ready(path, spec, &keys_json, &kind_str)
-                .await?
-        {
-            return Ok(());
-        }
 
         let _ddl_guard = self.index_ddl_lock.lock().await;
-        if cached_declaration {
+        if shared_projection {
             let cache = self
                 .projection_specs
                 .lock()
@@ -790,9 +762,8 @@ impl RootFilesystem for LibSqlRootFilesystem {
                 // Storage shape: IndexValue::Bytes under the indexed key.
                 // The vector dim was recorded in the spec catalog above so
                 // re-declaration with a different dim is rejected as a
-                // SpecMismatch. The optional ANN side index is built after
-                // this catalog transaction commits (`vector_ann`); without
-                // it the brute-force ranker scans entries in this prefix at
+                // SpecMismatch. No per-row table or index is created; the
+                // brute-force ranker scans entries in this prefix at
                 // query time. Validate dim > 0 here as a guardrail.
                 if *dim == 0 {
                     return Err(FilesystemError::IndexConflict {
@@ -806,12 +777,7 @@ impl RootFilesystem for LibSqlRootFilesystem {
         transaction.commit().await.map_err(|error| {
             libsql_db_error(path.clone(), FilesystemOperation::EnsureIndex, error)
         })?;
-        if let IndexKind::Vector { dim } = &spec.kind {
-            // Release the writer: the ANN build claims its own.
-            drop(conn);
-            self.ensure_vector_ann(path, spec, *dim).await?;
-        }
-        if cached_declaration {
+        if shared_projection {
             self.projection_specs
                 .lock()
                 .map_err(|_| FilesystemError::Backend {
@@ -2679,12 +2645,10 @@ impl LibSqlRootFilesystem {
         Ok(out)
     }
 
-    /// Exact cosine over candidates under `path` whose indexed
+    /// Brute-force cosine over candidates under `path` whose indexed
     /// projection has an `IndexValue::Bytes` value at `key` decoded as a
     /// little-endian f32 buffer of any non-zero length matching the query
-    /// embedding's length. Returns the top `limit` results. Candidates come
-    /// from the ANN side index when one serves this prefix/key/dim, and from
-    /// a full prefix scan otherwise; scoring is identical either way.
+    /// embedding's length. Returns the top `limit` results.
     ///
     /// Two-phase to bound memory on large prefixes (review feedback on
     /// the unified-FS rework): first SELECT `(path, indexed, version)`
@@ -2698,12 +2662,6 @@ impl LibSqlRootFilesystem {
         embedding: &[f32],
         limit: u32,
     ) -> Result<Vec<VersionedEntry>, FilesystemError> {
-        // A declared vector index with a built ANN side index proposes
-        // oversampled candidates; they are re-scored exactly below the same
-        // as the brute-force scan (see `vector_ann`).
-        if let Some(ranked) = self.ann_ranked(path, key, embedding, limit).await? {
-            return self.materialize_ranked(ranked).await;
-        }
         let conn = self.read_connection().await?;
         let (prefix_lower, prefix_upper) = descendant_path_range(path);
         let mut rows = conn
@@ -2719,11 +2677,48 @@ impl LibSqlRootFilesystem {
             .await
             .map_err(|error| libsql_db_error(path.clone(), FilesystemOperation::Query, error))?
         {
-            if let Some(scored) = vector_ann::score_indexed_row(path, &row, key, embedding)? {
-                ranked.push(scored);
-            }
+            let row_path: String = row.get(0).map_err(|error| {
+                libsql_db_error(path.clone(), FilesystemOperation::Query, error)
+            })?;
+            let row_path = VirtualPath::new(row_path)?;
+            let indexed_raw: String = row.get(1).map_err(|error| {
+                libsql_db_error(row_path.clone(), FilesystemOperation::Query, error)
+            })?;
+            let version_raw: i64 = row.get(2).map_err(|error| {
+                libsql_db_error(row_path.clone(), FilesystemOperation::Query, error)
+            })?;
+            let indexed: BTreeMap<IndexKey, IndexValue> = if indexed_raw.is_empty() {
+                BTreeMap::new()
+            } else {
+                serde_json::from_str(&indexed_raw).map_err(|_| {
+                    FilesystemError::DeserializeIndexed {
+                        path: row_path.clone(),
+                        operation: FilesystemOperation::Query,
+                    }
+                })?
+            };
+            let Some(IndexValue::Bytes(bytes)) = indexed.get(key) else {
+                continue;
+            };
+            let Some(vec) = decode_embedding_blob(bytes) else {
+                continue;
+            };
+            let Some(score) = cosine_similarity(embedding, &vec) else {
+                continue;
+            };
+            let version = record_version_from_i64(&row_path, version_raw)?;
+            ranked.push((row_path, version, score));
         }
-        rank_scored(&mut ranked, limit);
+        // Sort by descending cosine score, then ascending path for a stable
+        // tie-breaker so equal-score rows truncate deterministically across
+        // runs and across backends. The in-memory reference uses the same
+        // tie-breaker; this keeps cross-backend behavior aligned.
+        ranked.sort_by(|a, b| {
+            b.2.partial_cmp(&a.2)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.0.as_str().cmp(b.0.as_str()))
+        });
+        ranked.truncate(limit as usize);
         // Materialize bodies only for the top-k. Drop the streaming
         // iterator + connection so each `get()` claims its own
         // connection via the pool helper.

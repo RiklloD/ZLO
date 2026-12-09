@@ -33,6 +33,20 @@ use tokio::io::AsyncReadExt;
 use crate::interaction;
 use crate::session_import::files;
 
+/// The task list the CLI's task tools write (2.1.328: this variable first,
+/// then a team's list, then the session id).
+pub(super) const TASK_LIST_ENV: &str = "CLAUDE_CODE_TASK_LIST_ID";
+/// Inherited variables that would route a session into another task list
+/// or the CLI's own agent teams (ZLO never uses those: subagents are
+/// orchestrator threads). Removed from every child.
+pub(super) const TASK_ROUTING_ENV: [&str; 5] = [
+    "CLAUDE_INTERNAL_SESSION_TASK_LIST_ID",
+    "CLAUDE_INTERNAL_ASSISTANT_TEAM_NAME",
+    "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+    "CLAUDE_CODE_TEAMMATE_COMMAND",
+    "CLAUDE_CODE_TEAM_TEARDOWN_PARK_TIMEOUT_MS",
+];
+
 /// Directory entries looked at per read; the rest are ignored.
 pub(super) const MAX_ENTRIES: usize = 512;
 /// One task file; a larger one is skipped.

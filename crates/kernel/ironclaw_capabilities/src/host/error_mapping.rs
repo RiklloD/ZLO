@@ -8,7 +8,7 @@
 use ironclaw_authorization::CapabilityLeaseStorePort;
 use ironclaw_host_api::{
     decision::{DenyReason, Obligation},
-    dispatch::{DispatchAuthRequirement, DispatchError},
+    dispatch::{CredentialSetupGap, DispatchAuthRequirement, DispatchError},
     ids::{CapabilityGrantId, CapabilityId, InvocationId},
     resource::ResourceScope,
 };
@@ -249,6 +249,64 @@ pub(super) fn obligation_invocation_error_kind(error: &CapabilityInvocationError
         .unwrap_or("Dispatch")
 }
 
+/// Map a dispatch failure into the invocation vocabulary, after enriching an
+/// empty runtime `AuthRequired` from the invocation's credential obligation
+/// (see [`enrich_dispatch_error_credential_requirements`]).
+///
+/// One more renaming happens here: a runtime "authentication required" for an
+/// invocation that carries **no** credential-shaped obligation at all — no
+/// secret injected, no product-auth account, no first-party staged
+/// credential — would park on a gate naming no secret and no requirement,
+/// which nobody can ever act on (an MCP server's 401/403 for an extension with
+/// no runtime credentials). Authorization already decided there was nothing to
+/// inject, so it is the typed setup gap
+/// `ProviderNotConfigured { UndeclaredCredential }`, whose remediation the host
+/// words. The runtime's own cause is untrusted text and is dropped here (it
+/// never rode a trusted channel). An invocation with any credential
+/// obligation keeps the gate, even when the gate does not list the handle.
+pub(super) fn dispatch_error_to_invocation_error(
+    error: DispatchError,
+    obligations: &[Obligation],
+) -> CapabilityInvocationError {
+    match enrich_dispatch_error_credential_requirements(error, obligations) {
+        DispatchError::AuthRequired {
+            capability,
+            requirement,
+        } if requirement.required_secrets.is_empty()
+            && requirement.credential_requirements.is_empty()
+            && !obligations.iter().any(is_credential_obligation) =>
+        {
+            debug!(
+                capability_id = %capability,
+                "runtime required authentication but the invocation carries no credential to sign in with"
+            );
+            CapabilityInvocationError::ObligationFailed {
+                capability,
+                kind: CapabilityObligationFailureKind::ProviderNotConfigured {
+                    gap: CredentialSetupGap::UndeclaredCredential,
+                },
+            }
+        }
+        other => CapabilityInvocationError::from(other),
+    }
+}
+
+fn is_credential_obligation(obligation: &Obligation) -> bool {
+    match obligation {
+        Obligation::InjectSecretOnce { .. }
+        | Obligation::InjectCredentialAccountOnce { .. }
+        | Obligation::FirstPartyCredentialStagedViaHostPort { .. } => true,
+        Obligation::AuditBefore
+        | Obligation::AuditAfter
+        | Obligation::RedactOutput
+        | Obligation::ReserveResources { .. }
+        | Obligation::UseScopedMounts { .. }
+        | Obligation::ApplyNetworkPolicy { .. }
+        | Obligation::EnforceResourceCeiling { .. }
+        | Obligation::EnforceOutputLimit { .. } => false,
+    }
+}
+
 /// Synthesize the auth-gate credential requirement for a runtime `AuthRequired`
 /// that carries no auth detail of its own (the WASM-style 401 case), from the
 /// capability's declared credential obligation.
@@ -304,15 +362,11 @@ pub(super) fn enrich_dispatch_error_credential_requirements(
                         model_visible_cause,
                     }),
                 },
-                // Zero declared credential obligations: the capability makes
-                // no credential claim at all, so there is nothing to attribute
-                // a provider-observed rejection to and no "no applicable
-                // binding" typed failure to raise either — this is the
-                // preflight-shaped signal (a runtime/dispatcher reporting
-                // AuthRequired with no obligation on file), which must still
-                // resolve to a stable auth gate rather than a terminal
-                // SecretDenied failure. Only >1 obligations is genuinely
-                // ambiguous attribution (see the `_` arm below).
+                // Zero declared credential obligations: nothing to attribute a
+                // provider-observed rejection to, so the gate stays as the
+                // runtime reported it (not the >1 "ambiguous attribution"
+                // failure below). `dispatch_error_to_invocation_error` then
+                // decides whether anything credential-shaped is on file at all.
                 [] => DispatchError::AuthRequired {
                     capability,
                     requirement: Box::new(DispatchAuthRequirement {

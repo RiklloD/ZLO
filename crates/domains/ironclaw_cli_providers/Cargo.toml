@@ -57,7 +57,7 @@ ironclaw_libsql_runtime = { path = "../../substrates/ironclaw_libsql_runtime" }
 libsql = { workspace = true }
 tempfile = { workspace = true }
 # The Codex route test serves the loopback MCP route over a local socket.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "net", "io-util"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "net", "io-util", "test-util"] }
 
 [lints]
 workspace = true

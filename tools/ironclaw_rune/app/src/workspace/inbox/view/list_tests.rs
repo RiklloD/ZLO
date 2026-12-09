@@ -94,40 +94,25 @@ fn a_short_list_seats_its_shelves_at_the_bottom() {
     );
 }
 
-/// The sidebar's shelves are read once and kept while nothing they come
-/// from moves: a view build that changed nothing in the sidebar reuses
-/// them, and a row changing shelf, a fold opening or a search reads afresh.
+/// A working row shows only the pulsing dots: a "Working 2m 33s" label
+/// crowded the profile name, and the row already sits on the Working shelf.
 #[test]
-fn the_shelves_are_kept_until_what_they_read_moves() {
-    use crate::workspace::inbox::shelf_slots;
-    let rt = runtime(crate::workspace::fixtures::fixture_shell);
-    let mut s = rt.state;
-    let first = shelf_slots(&s);
-    assert!(
-        std::rc::Rc::ptr_eq(&first, &shelf_slots(&s)),
-        "nothing moved: the same shelves"
-    );
-    if let Some(r) = s
-        .workspace
-        .inbox
-        .list
-        .rows
-        .iter_mut()
-        .find(|r| r.thread_id == "t-plain")
-    {
-        r.state = InboxState::Pinned;
+fn a_working_row_shows_dots_not_a_label() {
+    let mut rt = runtime(crate::workspace::fixtures::fixture_inbox_statuses);
+    rt.frame(1. / 60.);
+    let widths: Vec<f32> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("status-") && k.ends_with("Some(Working)"))
+        })
+        .map(|e| e.rect[2])
+        .collect();
+    assert!(!widths.is_empty(), "the working row's status shows");
+    for w in widths {
+        assert!(w < 24., "three dots, no label: {w}px wide");
     }
-    let pinned = shelf_slots(&s);
-    assert!(!std::rc::Rc::ptr_eq(&first, &pinned), "a row moved shelf");
-    assert!(pinned.pinned.iter().any(|e| e.id.thread_id == "t-plain"));
-    s.workspace.inbox.show_working = !s.workspace.inbox.show_working;
-    let toggled = shelf_slots(&s);
-    assert!(!std::rc::Rc::ptr_eq(&pinned, &toggled), "a fold toggled");
-    assert_eq!(toggled.working_open, s.workspace.inbox.show_working);
-    s.workspace.inbox.search = rune::TextEdit::new("plain");
-    let searched = shelf_slots(&s);
-    assert!(
-        !std::rc::Rc::ptr_eq(&searched, &shelf_slots(&s)),
-        "a search always reads afresh"
-    );
 }

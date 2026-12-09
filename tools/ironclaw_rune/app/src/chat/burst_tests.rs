@@ -323,3 +323,46 @@ fn the_pacer_follows_reduce_motion_like_the_rest_of_the_app() {
     // The idle battery saver only slows the tick.
     assert!(super::pace_tick(true) > super::pace_tick(false));
 }
+
+/// The frame one pacer tick after a step finds the next step due. A step's
+/// due time used to be a full tick after the moment it ran, which is a
+/// little after its frame began, so the frame one tick later found it not
+/// yet due: at 60 Hz the reply grew on every other frame (30 Hz). (That the
+/// row's own gate lets that frame through is
+/// `pace::tests::a_tracked_row_steps_at_the_callers_earliest_due_time`.)
+#[test]
+fn the_frame_one_tick_after_a_pacer_step_finds_the_next_step_due() {
+    let mut state = long_thread(40);
+    // Pacing on whatever the machine's Reduce Motion says.
+    state.prefs.reduce_motion = "off".into();
+    let mut rt = Runtime::new(state, counted_view, (1000., 760.), Env::new(true, 1.));
+    rt.update(|s, tx| {
+        super::refresh_rows(s, "t1", tx);
+    });
+    let generation = rt.state.chat.as_ref().map(|c| c.stream_gen).expect("chat");
+    let words = "word ".repeat(400);
+    rt.update_if(move |s, tx| super::on_stream(s, "t1", generation, vec![delta(&words)], tx));
+    let due = |rt: &Runtime<State>| rt.state.chat.as_ref().and_then(|c| c.pace_due);
+    let tick = super::pace_tick(false);
+    // The stream's rows fold in (the heavy frame), then frames step the
+    // pacer.
+    rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+    for _ in 0..4 {
+        std::thread::sleep(tick);
+        rt.update_if(|s, tx| super::poll_chat(s, "t1", false, tx));
+        // The step ran before this moment, so a step due a full tick after
+        // it would come due less than the poll's own tail before `ran +
+        // tick`. The fix makes it due 4 ms early, however long the frame
+        // took to get to its step.
+        let ran = Instant::now();
+        let Some(next) = due(&rt) else {
+            // Caught up (a stalled machine revealed it all): nothing to time.
+            break;
+        };
+        assert!(
+            next + Duration::from_millis(3) <= ran + tick,
+            "the next step is due before the frame one tick on ({:?} short)",
+            (next + Duration::from_millis(3)).saturating_duration_since(ran + tick)
+        );
+    }
+}

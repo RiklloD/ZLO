@@ -235,6 +235,7 @@ fn main() {
         workspace::quick::attach(&mut s, quick);
         design::look::start(&mut s);
         workspace::profile_icons::start(&mut s);
+        chat::thumbs::start(&s);
         workspace::start(&mut s);
         s
     });

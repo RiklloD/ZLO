@@ -829,6 +829,7 @@ pub(super) async fn build_backend_production(
     // composition: both the first-party dispatch backstop and the extension
     // activation gate resolve readiness through this one handle.
     let provider_instance_readiness = Arc::clone(&provider_composition.provider_instance_readiness);
+    let oauth_engine = provider_composition.engine.clone();
     let keepalive_recipes = provider_composition
         .engine
         .as_ref()
@@ -851,10 +852,15 @@ pub(super) async fn build_backend_production(
         })?;
     let product_auth_dependencies = Arc::new(product_auth_core.clone());
     let product_auth_ready = true;
+    // Filled below once the extension host builds the pairing registry; the
+    // resolver reads it per call to tell a pairing requirement it can offer
+    // from one no pairing service exists for.
+    let credential_setup_pairing: super::auth_engine_assembly::PairingRegistrySlot = Arc::default();
     let mut services = services.with_runtime_credential_account_resolver(Arc::new(
-        ProductAuthRuntimeCredentialResolver::new_with_refresh(
-            product_auth_dependencies.runtime_credential_account_selection_service(),
-            product_auth_dependencies.runtime_credential_account_refresh_service(),
+        ProductAuthRuntimeCredentialResolver::new(
+            Arc::clone(&product_auth_dependencies),
+            oauth_engine,
+            Arc::clone(&credential_setup_pairing),
         ),
     ));
     // One settings store, shared by the WASM lane (reads), the hook factory
@@ -1413,6 +1419,16 @@ pub(super) async fn build_backend_production(
                 disconnect_slot: Arc::clone(&channel_disconnect_slot),
             })
             .await?;
+        // First (and only) fill: this block runs once per composition, so a
+        // filled slot means the wiring ran twice.
+        if credential_setup_pairing
+            .set(Arc::clone(&channel_pairing_registry_built))
+            .is_err()
+        {
+            return Err(RebornBuildError::InvalidConfig {
+                reason: "credential-setup pairing registry was composed twice".to_string(),
+            });
+        }
         channel_pairing_registry = Some(Arc::clone(&channel_pairing_registry_built));
         ChannelHostWiring {
             extension_ingress: Some(backend_extension_host.ingress),

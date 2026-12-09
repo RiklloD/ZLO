@@ -15,6 +15,7 @@ use super::install_bundle::MAX_INSTALL_BUNDLE_FILE_BYTES;
 use super::*;
 
 mod install_name;
+mod listing;
 
 #[tokio::test]
 async fn install_list_and_remove_user_skills_through_scoped_mounts() {

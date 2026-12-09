@@ -125,6 +125,21 @@ async fn default_system_prompt_loads_and_resolves_as_identity_message() {
         content.content.contains("## Persistent Memory"),
         "resolved prompt must carry the persistent-memory protocol"
     );
+    // Tool-failure handling (relay the host's fix, don't repeat calls that
+    // cannot succeed, never claim an unproven side effect) is appended in
+    // memory too, so existing installs get it.
+    assert!(
+        content
+            .content
+            .contains(ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT.trim()),
+        "resolved prompt must carry the tool-failure section"
+    );
+    assert!(
+        !std::fs::read_to_string(&prompt_path)
+            .expect("seeded prompt reads")
+            .contains("## When a Tool Fails"),
+        "tool-failure section must not be seeded into the user-editable prompt file"
+    );
     assert!(
         content
             .content

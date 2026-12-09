@@ -8,6 +8,7 @@ use std::{
 use async_trait::async_trait;
 use ironclaw_assistant::computer_use::ComputerUsePointer;
 use ironclaw_host_api::reply_visuals::REPLY_VISUALS_PROMPT;
+use ironclaw_host_api::tool_failures::TOOL_FAILURE_PROMPT;
 use ironclaw_host_api::turn::TurnOriginKind;
 use ironclaw_loop_contracts::{LoopRunContext, PromptMode};
 // The prompt *content* is owned by the loop tier — `ironclaw_loop_host`, beside
@@ -119,6 +120,7 @@ impl DefaultSystemPromptIdentitySource {
         let mut content = read_default_system_prompt(&self.storage_root, &self.prompt_path)?;
         append_section(&mut content, SELF_KNOWLEDGE_PROTOCOL_PROMPT);
         append_section(&mut content, PROGRESS_UPDATES_PROTOCOL_PROMPT);
+        append_section(&mut content, TOOL_FAILURE_PROMPT);
         // Visual blocks are drawn by the desktop app; an external messaging
         // channel would show their JSON.
         if !matches!(

@@ -626,6 +626,7 @@ fn capability_retry_attempt_class(kind: FailureKind) -> Option<RecoveryAttemptCl
         | FailureKind::MissingRuntimeBackend
         | FailureKind::UnsupportedRunner
         | FailureKind::MissingRuntime
+        | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Unclassified
@@ -699,6 +700,7 @@ pub(crate) fn capability_error_to_failure_kind(kind: FailureKind) -> LoopFailure
         | FailureKind::MissingRuntimeBackend
         | FailureKind::UnsupportedRunner
         | FailureKind::MissingRuntime
+        | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Unclassified

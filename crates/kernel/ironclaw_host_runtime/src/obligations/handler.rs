@@ -791,6 +791,11 @@ fn staged_secret_injection_handles(obligations: &[Obligation]) -> Vec<SecretHand
 /// [`stage_credential_material`] (storage-side errors) so the WASM
 /// `InjectCredentialAccountOnce` path and the first-party stager path share
 /// the same AuthRequired/Backend semantics.
+///
+/// `ProviderNotConfigured` is NOT an auth gate: the install cannot offer the
+/// user anything to act on for the credential (see `CredentialSetupGap`), so a
+/// gate would park the run with nothing for the user to click. It fails the obligation with its own category, which
+/// the response processor turns into a model-visible remediation.
 fn credential_stage_error_to_obligation_error(
     error: CredentialStageError,
     credential_obligation: Option<&CredentialAccountInjectionObligation<'_>>,
@@ -807,6 +812,9 @@ fn credential_stage_error_to_obligation_error(
                     }]
                 })
                 .unwrap_or_default(),
+        },
+        CredentialStageError::ProviderNotConfigured { gap } => CapabilityObligationError::Failed {
+            kind: CapabilityObligationFailureKind::ProviderNotConfigured { gap },
         },
         CredentialStageError::Backend => secret_obligation_failed(),
     }

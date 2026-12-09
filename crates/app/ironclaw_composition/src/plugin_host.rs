@@ -20,6 +20,7 @@ use ironclaw_extension_registry::{ExtensionRegistry, SharedExtensionRegistry};
 use ironclaw_host_api::{
     capability::{CapabilityDescriptor, CapabilityGrant, CapabilitySet},
     capability_surface::CapabilitySurfacePolicy,
+    dispatch::DispatchFailureDetail,
     ids::{CapabilityId, CorrelationId, ExtensionId, InvocationId, RunId, ThreadId},
     invocation::InvocationOrigin,
     mount::MountView,
@@ -28,7 +29,8 @@ use ironclaw_host_api::{
     scope::ExecutionContext,
 };
 use ironclaw_host_runtime::{
-    HostRuntime, RuntimeCapabilityOutcome, SurfaceKind, VisibleCapabilityRequest,
+    HostRuntime, RuntimeCapabilityFailure, RuntimeCapabilityOutcome, SurfaceKind,
+    VisibleCapabilityRequest,
 };
 use ironclaw_orchestrator::model::ThreadScope;
 
@@ -305,18 +307,51 @@ impl PluginHost for RuntimePluginHost {
                 "this tool runs as a background process, which CLI agents cannot follow".into(),
             ),
             Ok(RuntimeCapabilityOutcome::Failed(failure)) => {
-                let text = failure
-                    .model_visible_cause()
-                    .map(str::to_string)
-                    .or_else(|| failure.safe_summary())
-                    .unwrap_or_else(|| format!("the tool failed ({})", failure.kind.as_str()));
-                PluginCallOutcome::Failed(text)
+                PluginCallOutcome::Failed(failure_text(&failure))
             }
             Err(error) => {
                 tracing::debug!(%error, "plugin_call: host runtime error");
                 PluginCallOutcome::Failed("the tool could not run".into())
             }
         }
+    }
+}
+
+/// What a CLI agent reads for a failed call: the cause, then the host's fix
+/// when the failure carries one. The fix is host-authored
+/// (`DispatchFailureDetail::HostRemediation`), so it goes to the agent
+/// intact: without it the agent sees "not connected" and never learns the
+/// step (a Settings path, a sign-in) that would make the call work.
+fn failure_text(failure: &RuntimeCapabilityFailure) -> String {
+    let detail = failure.detail.as_ref();
+    let cause = failure
+        .model_visible_cause()
+        .map(str::to_string)
+        .or_else(|| failure.safe_summary())
+        .or_else(|| host_summary(detail).map(str::to_string))
+        .unwrap_or_else(|| format!("the tool failed ({})", failure.kind.as_str()));
+    match host_remediation(detail) {
+        Some(fix) if !cause.contains(fix) => format!("{cause}\nHow to fix: {fix}"),
+        _ => cause,
+    }
+}
+
+/// The host-authored fix, directly on the failure or under a host summary.
+fn host_remediation(detail: Option<&DispatchFailureDetail>) -> Option<&str> {
+    match detail? {
+        DispatchFailureDetail::HostRemediation { text } => Some(text.as_str()),
+        DispatchFailureDetail::HostSummary { detail, .. } => host_remediation(detail.as_deref()),
+        DispatchFailureDetail::InvalidInput { .. } | DispatchFailureDetail::Diagnostic { .. } => {
+            None
+        }
+    }
+}
+
+/// The host-authored label a failure carries under its detail, if any.
+fn host_summary(detail: Option<&DispatchFailureDetail>) -> Option<&str> {
+    match detail? {
+        DispatchFailureDetail::HostSummary { summary, .. } => Some(summary.as_str()),
+        _ => None,
     }
 }
 

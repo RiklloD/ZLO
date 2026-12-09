@@ -19,17 +19,20 @@
 pub mod actions;
 pub mod approval_mode;
 mod approval_reason;
+mod auth_gate;
 pub mod composer;
 pub mod computer;
 mod dispatch;
 pub(crate) use dispatch::FOLLOW_UPS_HELP;
 pub(crate) mod downloads;
 mod file_links;
+mod fix_it;
 pub mod flow;
 mod glyphs;
 pub mod goals;
 mod hooks;
 pub mod inline_files;
+pub mod thumbs;
 pub mod menu;
 pub mod model_picker;
 pub mod orchestration;
@@ -48,6 +51,8 @@ pub(crate) mod steer;
 mod view;
 mod visual;
 
+#[cfg(test)]
+mod auth_gate_tests;
 #[cfg(test)]
 mod burst_tests;
 pub mod fixtures;
@@ -132,6 +137,28 @@ pub(crate) fn pace_tick(saving: bool) -> Duration {
     if saving { PACE_TICK_SAVING } else { PACE_TICK }
 }
 
+/// How early a pacer step may run. The step is timed from inside the frame
+/// that ran the last one, a little after that frame began, while the frame
+/// one tick later begins exactly one tick after it: a step due a full tick
+/// out is not due yet at that frame and slips to the one after. At 60 Hz
+/// that halved the reveal to 30 Hz (every other frame), and at 120 Hz it
+/// alternated 17 and 25 ms steps. Half a 120 Hz frame absorbs the drift,
+/// and a step still never runs two frames of the tick apart.
+const PACE_SLACK: Duration = Duration::from_millis(4);
+
+/// When the pacer's next step is due after one at `now`: a tick on, less
+/// [`PACE_SLACK`], so the frame one tick later takes it. The wake stays a
+/// whole tick out (`sync_items`); only the frame that comes then counts as due.
+///
+/// The tick is the wake target, not a floor. Frames that come for other
+/// reasons (input, other motion) at irregular times can step the pacer as
+/// soon as 12.7 ms apart (46 ms under the battery saver), so rebuilds can
+/// run a little above 60 Hz (20 Hz) there; each step reveals by the time
+/// that actually passed, so the reading rate does not change.
+fn pace_due_after(now: Instant, tick: Duration) -> Instant {
+    now + tick.saturating_sub(PACE_SLACK)
+}
+
 /// Zeron's reading column; Appearance → Conversation width moves it.
 pub fn content_width(s: &State) -> f32 {
     s.prefs.conversation_width.clamp(480., 1200.)
@@ -181,6 +208,8 @@ pub struct ChatState {
     pub(crate) spans: Rc<HashMap<String, i64>>,
     /// The open "Reject with feedback…" field under an approval card.
     pub(crate) reject: Option<reject_feedback::RejectEditor>,
+    /// The paste field under a manual-token sign-in card.
+    pub(crate) auth_token: Option<auth_gate::TokenEditor>,
     /// When the live run began, for the pending row's seconds.
     pub(crate) run_started: Option<Instant>,
     /// The whole second the working line last showed, so the poll sets
@@ -328,6 +357,7 @@ impl ChatState {
             toggles: HashMap::new(),
             spans: Rc::default(),
             reject: None,
+            auth_token: None,
             run_started: None,
             clock_secs: None,
             clock_text: rune::LiveText::new(""),
@@ -675,6 +705,11 @@ pub(crate) fn load_timeline(s: &mut State, id: &str) {
                 Ok(page) => {
                     c.transcript.set_timeline(page);
                     refresh_rows(s, &thread_id, tx);
+                    // The open conversation's replies are in hand: Outputs
+                    // can tell which files they named.
+                    if s.chat.as_ref().is_some_and(|c| c.thread_id == thread_id) {
+                        side::on_timeline(s);
+                    }
                     // Server-set titles reach the sidebar.
                     crate::workspace::thread_updated(s);
                 }
@@ -750,7 +785,7 @@ fn on_stream(
                 tracing::debug!(%event, %error, "skipped an undecodable stream frame");
             }
             StreamMessage::Closed { reason } => {
-                // Stopped for good: its error replaces any reconnect band.
+                // Stopped for good: show its error; no longer reconnecting.
                 if matches!(c.status, StreamStatus::Reconnecting { .. }) {
                     c.status = StreamStatus::Connecting;
                 }
@@ -820,6 +855,16 @@ pub(crate) fn refresh_rows(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     crate::energy::hit(crate::energy::C::RowsRebuilt);
     c.rows_stale = None;
     c.rows = Rc::new(intern_rows(&c.rows, c.transcript.rows()));
+    // A pasted token lives only as long as its card asks: when the gate
+    // closes (answered elsewhere, the run moved on or stopped) or its run
+    // parks again (a new card, even on the same ref), the field goes and
+    // its drop wipes the text.
+    if c.auth_token
+        .as_ref()
+        .is_some_and(|e| !e.is_current(&c.transcript))
+    {
+        c.auth_token = None;
+    }
     c.spans = Rc::new(c.transcript.turn_spans());
     c.rows_gen += 1;
     question_form::sync_drafts(c);
@@ -913,7 +958,7 @@ pub(crate) fn sync_items(s: &mut State, id: &str, tx: &mut Tx) -> bool {
     let shown = c.pacer.apply(&c.rows, live, Instant::now(), reduced);
     let pacing = shown.behind;
     c.pacing = pacing;
-    c.pace_due = pacing.then(|| Instant::now() + tick);
+    c.pace_due = pacing.then(|| pace_due_after(Instant::now(), tick));
     if pacing {
         crate::energy::hit(crate::energy::C::PacerStep);
         tx.wake_after(tick);

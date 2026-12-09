@@ -132,8 +132,8 @@ mod tests {
     #[test]
     fn link_puts_the_code_in_the_fragment() {
         assert_eq!(
-            pairing_link("https://studio.tail9915dd.ts.net/", "7KQ2-M9XD-4TRA"),
-            "https://studio.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA"
+            pairing_link("https://studio.tailabc123.ts.net/", "7KQ2-M9XD-4TRA"),
+            "https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA"
         );
         assert_eq!(
             pairing_link("http://127.0.0.1:3000", "7KQ2-M9XD-4TRA"),

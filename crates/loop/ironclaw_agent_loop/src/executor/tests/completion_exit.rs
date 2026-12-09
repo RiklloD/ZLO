@@ -297,6 +297,84 @@ async fn completion_nudge_is_not_issued_on_skip_model() {
 }
 
 #[tokio::test]
+async fn stale_reply_completion_signals_do_not_nudge_later_capability_turn() {
+    let result_ref = LoopResultRef::new("result:capability-after-followup").expect("valid");
+    let host = MockHost::new(vec![
+        // Turn 1: trailing-off reply sets `last_reply_trailed_off = true`.
+        reply_response_with_text("Let me run the check:"),
+        // Turn 2 (after drained follow-up): capability-only turn, then stop.
+        calls_response(),
+    ])
+    .with_driver_nudges_enabled()
+    .with_batch_outcomes(vec![ironclaw_host_api::resolution::ResolutionBatch {
+        resolutions: vec![resolution::completed(
+            result_ref,
+            "capability finished".to_string(),
+            ironclaw_loop_contracts::CapabilityProgress::MadeProgress,
+            false,
+            0,
+            None,
+            None,
+        )],
+        stopped_on_suspension: false,
+    }]);
+    let run_context = host.run_context().clone();
+    let host = host.with_input_batches(vec![
+        // Before turn 1 prompt: no pending steering.
+        LoopInputBatch {
+            inputs: Vec::new(),
+            input_acks: Vec::new(),
+            next_cursor: input_cursor(&run_context, "input-cursor:before-turn-1"),
+        },
+        // Follow-up drain after turn 1 reply: queues follow-up so loop continues.
+        LoopInputBatch {
+            inputs: vec![LoopInput::FollowUp {
+                message_ref: message_ref("msg:follow-up-after-trailing-reply"),
+            }],
+            input_acks: vec![input_ack(
+                &run_context,
+                "input-cursor:after-follow-up",
+                "input-ack:after-follow-up",
+            )],
+            next_cursor: input_cursor(&run_context, "input-cursor:after-follow-up"),
+        },
+        // Before turn 2 prompt: no additional steering.
+        LoopInputBatch {
+            inputs: Vec::new(),
+            input_acks: Vec::new(),
+            next_cursor: input_cursor(&run_context, "input-cursor:before-turn-2"),
+        },
+        // Final drain before graceful stop after turn 2: no additional input.
+        LoopInputBatch {
+            inputs: Vec::new(),
+            input_acks: Vec::new(),
+            next_cursor: input_cursor(&run_context, "input-cursor:before-stop"),
+        },
+    ]);
+
+    let state = LoopExecutionState::initial_for_run(host.run_context());
+    let exit = CanonicalAgentLoopExecutor
+        .execute_family(&family_with_stop_after_observed_turns(2), &host, state)
+        .await
+        .expect("execute");
+
+    assert!(
+        matches!(exit, LoopExit::Completed(_)),
+        "expected graceful completion after capability turn, got {exit:?}"
+    );
+    assert_eq!(
+        host.model_requests().len(),
+        2,
+        "stale reply completion signals must not trigger a third nudged model call"
+    );
+    let final_state = final_staged_state(&host);
+    assert_eq!(final_state.completion_nudges_used, 0);
+    assert!(!final_state.last_reply_trailed_off);
+    assert!(!final_state.last_reply_empty);
+    assert!(!final_state.last_reply_ended_with_question);
+}
+
+#[tokio::test]
 async fn completion_nudge_skipped_on_clean_reply() {
     // Gate ON but the first reply is a clean, complete answer (does not trail
     // off): no nudge fires, a single prompt-driven model call, graceful

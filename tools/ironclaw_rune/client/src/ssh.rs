@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(code.backend_port, Some(3005));
         assert!(!format!("{code:?}").contains("7KQ2"));
 
-        let tailnet = br#"{"code":"7KQ2M9XD4TRA","expires_at":"2026-11-08T21:05:00Z","link":"https://studio.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA"}"#;
+        let tailnet = br#"{"code":"7KQ2M9XD4TRA","expires_at":"2026-11-08T21:05:00Z","link":"https://studio.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA"}"#;
         assert_eq!(parse_pair_output(tailnet).unwrap().backend_port, None);
         assert!(parse_pair_output(b"not json").is_none());
         assert!(parse_pair_output(br#"{"code":"short","expires_at":"x"}"#).is_none());

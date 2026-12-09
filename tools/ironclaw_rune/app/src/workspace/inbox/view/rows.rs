@@ -562,33 +562,16 @@ pub(in crate::workspace) fn status_label(
     let status =
         raw_status.filter(|st| !(active && matches!(st, InboxStatus::Done | InboxStatus::Woke)));
     let key = format!("status-{}-{:?}", row_id.key(), status);
-    let elapsed_secs = if focused {
-        crate::run_clock::elapsed(s, &row_data.thread_id)
-    } else {
-        row_data
-            .working_since
-            .map(|since| ((now - since).max(0) / 1000) as u64)
+    // Working shows only the pulsing dots: the row already sits on the
+    // Working shelf, and a label crowded the profile name.
+    let body = match status {
+        Some(InboxStatus::Working) => pulse_dots(p.accent),
+        Some(st) => {
+            let (glyph, label, color) = status_mark(p, st, row_data);
+            status_chip(glyph, label, color)
+        }
+        None => t(short_age(row_data.last_activity_at, now), XS, p.text_faint),
     };
-    let body =
-        match status {
-            Some(InboxStatus::Working) => row()
-                .gap(4.)
-                .center_y()
-                .child(pulse_dots(p.accent))
-                .child(t(
-                    match elapsed_secs {
-                        Some(secs) => format!("Working {}", format_elapsed(secs)),
-                        None => "Working".into(),
-                    },
-                    XS,
-                    p.accent,
-                )),
-            Some(st) => {
-                let (glyph, label, color) = status_mark(p, st, row_data);
-                status_chip(glyph, label, color)
-            }
-            None => t(short_age(row_data.last_activity_at, now), XS, p.text_faint),
-        };
     // Keyed by status: a change the person caused (a mark, a wake)
     // crossfades instead of snapping; one a poll brought lands, as Rune
     // lands what no input caused.
@@ -655,18 +638,9 @@ pub(in crate::workspace) fn pulse_dots(color: Color) -> El {
         .child(dot(0.4))
 }
 
-/// "12s", "2m 33s", "1h 04m".
-pub(in crate::workspace) fn format_elapsed(secs: u64) -> String {
-    match secs {
-        s if s < 60 => format!("{s}s"),
-        s if s < 3600 => format!("{}m {}s", s / 60, s % 60),
-        s => format!("{}h {}m", s / 3600, (s % 3600) / 60),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{format_elapsed, status_mark};
+    use super::status_mark;
     use zlo_client::inbox::{InboxRow, InboxState, InboxStatus};
 
     /// Each settled status carries t3code's sidebar icon (`TOP_STATUS_ICONS`).
@@ -694,12 +668,5 @@ mod tests {
             status_mark(&s.palette, InboxStatus::Failed, &row).2,
             s.palette.danger
         );
-    }
-
-    #[test]
-    fn elapsed_reads_as_hours_minutes_seconds() {
-        assert_eq!(format_elapsed(5), "5s");
-        assert_eq!(format_elapsed(153), "2m 33s");
-        assert_eq!(format_elapsed(3840), "1h 4m");
     }
 }

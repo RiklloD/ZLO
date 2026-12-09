@@ -1,5 +1,7 @@
 use super::*;
 use crate::factory::ComposedNotificationInbox;
+use ironclaw_extension_host::ProviderInstanceReadiness;
+use ironclaw_host_api::dispatch::CredentialSetupGap;
 
 /// Display name sent with RFC 7591 dynamic client registration.
 const DCR_CLIENT_NAME: &str = "Ironclaw";
@@ -57,13 +59,13 @@ impl fmt::Debug for AdminConfigurationCredentialSlot {
 }
 
 #[derive(Clone, Default)]
-struct CompositionClientCredentials {
+pub(super) struct CompositionClientCredentials {
     values: BTreeMap<String, SecretString>,
     admin_configuration: Option<AdminConfigurationCredentialSlot>,
 }
 
 impl CompositionClientCredentials {
-    fn register_static(&mut self, handle: impl Into<String>, value: SecretString) {
+    pub(super) fn register_static(&mut self, handle: impl Into<String>, value: SecretString) {
         self.values.insert(handle.into(), value);
     }
 
@@ -122,25 +124,6 @@ impl CompositionClientCredentials {
         }
         Ok(self.values.get(handle).cloned())
     }
-
-    /// The vendor's client-id handle, or `None` when the vendor's recipe
-    /// carries no static client credentials at all (dynamic client
-    /// registration, device link, api key).
-    fn vendor_client_id_handle(
-        recipes: &StaticAuthRecipeResolver,
-        vendor: &VendorId,
-    ) -> Option<String> {
-        use ironclaw_extension_contracts::recipe::VendorAuthRecipe;
-
-        let resolved = recipes.recipe_for_vendor(vendor.as_str())?;
-        let VendorAuthRecipe::Oauth2Code(recipe) = &resolved.recipe else {
-            return None;
-        };
-        recipe
-            .client_credentials
-            .as_ref()
-            .map(|handles| handles.client_id_handle.as_str().to_string())
-    }
 }
 
 impl fmt::Debug for CompositionClientCredentials {
@@ -164,28 +147,36 @@ fn prefer_configured(
     administrator.or_else(|| deployment.cloned())
 }
 
-/// Provider-instance readiness resolved from the same client-credential
-/// chain the auth engine itself uses.
+/// Provider-instance readiness answered by the auth engine itself.
 ///
-/// The gate and the engine must not be able to disagree: a vendor whose
-/// client id resolves here is a vendor whose OAuth flow the engine can start,
-/// whether that client came from administrator configuration written a
-/// moment ago or from deployment configuration read at boot. The former is
-/// why this resolves per call instead of filling a map at composition time.
+/// The gate and the engine must not be able to disagree, so this does not
+/// re-derive the answer: it asks the engine's recipe-driven
+/// `oauth_client_availability` probe, which resolves client material per call
+/// through the same chain a flow would use (administrator configuration
+/// written a moment ago, then deployment configuration read at boot).
 #[derive(Clone)]
 pub(super) struct ClientCredentialProviderReadiness {
-    credentials: CompositionClientCredentials,
-    recipes: Arc<StaticAuthRecipeResolver>,
+    /// `None` when the deployment has no OAuth callback base:
+    /// `compose_auth_engine` then builds no engine, no client and no gate
+    /// driver, so no OAuth flow can start for any vendor. Reporting a vendor
+    /// ready there would let an extension install and publish tools whose
+    /// authorization can never be obtained.
+    // arch-exempt: optional_arc, a deployment with no OAuth callback base composes no engine (and no gate driver), plan #8102
+    engine: Option<Arc<AuthEngine>>,
+    /// Vendors this gate watches, with the operator remediation for each.
     remediation: BTreeMap<VendorId, String>,
-    /// Whether this composition produced an auth engine at all.
-    ///
-    /// Client material is necessary but not sufficient: without a callback
-    /// base `compose_auth_engine` returns no engine, no client and no gate
-    /// driver, so no OAuth flow can be started for any vendor. Reporting a
-    /// vendor ready there would let an extension install and publish tools
-    /// whose authorization can never be obtained — the activation gate exists
-    /// precisely to prevent that.
-    flow_startable: bool,
+}
+
+impl ClientCredentialProviderReadiness {
+    pub(super) fn new(
+        engine: Option<Arc<AuthEngine>>,
+        remediation: BTreeMap<VendorId, String>,
+    ) -> Self {
+        Self {
+            engine,
+            remediation,
+        }
+    }
 }
 
 impl fmt::Debug for ClientCredentialProviderReadiness {
@@ -193,6 +184,7 @@ impl fmt::Debug for ClientCredentialProviderReadiness {
         formatter
             .debug_struct("ClientCredentialProviderReadiness")
             .field("vendors", &self.remediation.keys().collect::<Vec<_>>())
+            .field("engine", &self.engine.is_some())
             .finish()
     }
 }
@@ -200,31 +192,52 @@ impl fmt::Debug for ClientCredentialProviderReadiness {
 #[async_trait::async_trait]
 impl ProviderInstanceReadinessPort for ClientCredentialProviderReadiness {
     async fn remediation_for(&self, provider: &VendorId) -> Option<String> {
-        // A vendor nobody asked us to watch is not this gate's business.
-        let remediation = self.remediation.get(provider)?;
-        if !self.flow_startable {
-            return Some(remediation.clone());
-        }
-        // No static client-credential handles: dynamic client registration or
-        // a non-OAuth recipe. There is no host-level client to be missing, so
-        // the vendor is ready by construction.
-        let handle =
-            CompositionClientCredentials::vendor_client_id_handle(self.recipes.as_ref(), provider)?;
-        match self.credentials.resolve_handle(&handle).await {
-            Ok(Some(_)) => None,
-            Ok(None) => Some(remediation.clone()),
+        match self.readiness_for(provider).await {
+            ProviderInstanceReadiness::Ready => None,
+            ProviderInstanceReadiness::NotConfigured { remediation } => Some(remediation),
             // Fail closed: an unreadable configuration store is not evidence
             // that a client exists, and activation must not publish tools
             // whose credentials we could not confirm.
+            ProviderInstanceReadiness::Unavailable => self.remediation.get(provider).cloned(),
+        }
+    }
+
+    async fn readiness_for(&self, provider: &VendorId) -> ProviderInstanceReadiness {
+        // A vendor nobody asked us to watch is not this gate's business.
+        let Some(remediation) = self.remediation.get(provider) else {
+            return ProviderInstanceReadiness::Ready;
+        };
+        let Some(engine) = self.engine.as_ref() else {
+            return ProviderInstanceReadiness::NotConfigured {
+                remediation: remediation.clone(),
+            };
+        };
+        match engine
+            .oauth_client_availability(None, None, provider.as_str())
+            .await
+        {
+            // No static client to be missing (dynamic registration or a
+            // non-OAuth recipe): ready by construction.
+            Ok(
+                ironclaw_auth::OAuthClientAvailability::Available
+                | ironclaw_auth::OAuthClientAvailability::NoRecipe
+                | ironclaw_auth::OAuthClientAvailability::InvalidRecipe
+                | ironclaw_auth::OAuthClientAvailability::RecipeUnreadable,
+            ) => ProviderInstanceReadiness::Ready,
+            Ok(ironclaw_auth::OAuthClientAvailability::NotConfigured) => {
+                ProviderInstanceReadiness::NotConfigured {
+                    remediation: remediation.clone(),
+                }
+            }
             Err(error) => {
-                // `debug!`: this runs on every dispatch; the model-visible
-                // remediation already tells the user what to fix.
+                // `debug!`: this runs on every dispatch, and warn-level output
+                // corrupts the TUI. The cause stays here, off the wire.
                 tracing::debug!(
                     %error,
                     vendor = provider.as_str(),
-                    "vendor client-credential readiness lookup failed; treating as unconfigured"
+                    "vendor client-credential readiness lookup failed"
                 );
-                Some(remediation.clone())
+                ProviderInstanceReadiness::Unavailable
             }
         }
     }
@@ -319,14 +332,6 @@ pub(super) fn compose_provider_client(
                 .find_map(|config| callback_base_from_redirect(config.client.redirect_uri.as_str()))
         });
 
-    let provider_instance_readiness = Arc::new(ClientCredentialProviderReadiness {
-        credentials: client_credentials.clone(),
-        recipes: Arc::clone(&static_recipes),
-        remediation: provider_instance_remediation,
-        // Same condition `compose_auth_engine` branches on below.
-        flow_startable: callback_base.is_some(),
-    });
-
     compose_auth_engine(
         Arc::new(CompositionAuthRecipeResolver {
             static_recipes,
@@ -338,7 +343,7 @@ pub(super) fn compose_provider_client(
         callback_base,
         secret_store,
         runtime_ports,
-        provider_instance_readiness,
+        provider_instance_remediation,
     )
 }
 
@@ -370,9 +375,9 @@ pub(crate) fn compose_recipe_resolver(
 /// own durable manifest. These paths must never fall back across the requester
 /// boundary: doing so would let an installed extension borrow another recipe.
 #[derive(Clone, Debug)]
-struct CompositionAuthRecipeResolver {
-    static_recipes: Arc<StaticAuthRecipeResolver>,
-    installed_recipes: ironclaw_extension_host::InstalledManifestAuthRecipeResolver,
+pub(super) struct CompositionAuthRecipeResolver {
+    pub(super) static_recipes: Arc<StaticAuthRecipeResolver>,
+    pub(super) installed_recipes: ironclaw_extension_host::InstalledManifestAuthRecipeResolver,
 }
 
 #[async_trait::async_trait]
@@ -390,6 +395,26 @@ impl AuthRecipeResolver for CompositionAuthRecipeResolver {
                     .await
             }
             None => self.static_recipes.resolve(None, caller, vendor).await,
+        }
+    }
+
+    async fn resolve_checked(
+        &self,
+        requester_extension: Option<&ExtensionId>,
+        caller: Option<&ironclaw_host_api::ids::UserId>,
+        vendor: &str,
+    ) -> Result<Option<ironclaw_auth::ResolvedVendorAuthRecipe>, AuthProductError> {
+        match requester_extension {
+            Some(requester_extension) => {
+                self.installed_recipes
+                    .resolve_checked(Some(requester_extension), caller, vendor)
+                    .await
+            }
+            None => {
+                self.static_recipes
+                    .resolve_checked(None, caller, vendor)
+                    .await
+            }
         }
     }
 }
@@ -468,7 +493,7 @@ fn compose_auth_engine(
     callback_base: Option<EngineCallbackBase>,
     secret_store: Arc<dyn SecretStorePort>,
     runtime_ports: ProductAuthProviderRuntimePorts,
-    provider_instance_readiness: Arc<dyn ProviderInstanceReadinessPort>,
+    provider_instance_remediation: BTreeMap<VendorId, String>,
 ) -> Result<OAuthProviderComposition, RebornBuildError> {
     let Some(callback_base) = callback_base else {
         tracing::debug!("no OAuth callback base configured; auth engine not composed");
@@ -476,7 +501,10 @@ fn compose_auth_engine(
             engine: None,
             client: None,
             gate_driver: None,
-            provider_instance_readiness,
+            provider_instance_readiness: Arc::new(ClientCredentialProviderReadiness::new(
+                None,
+                provider_instance_remediation,
+            )),
         });
     };
     let egress: Arc<dyn RuntimeHttpEgress> = Arc::new(ObligationStagedAuthEgress::new(
@@ -498,9 +526,12 @@ fn compose_auth_engine(
     tracing::debug!("product-auth auth engine composed");
     Ok(OAuthProviderComposition {
         client: Some(Arc::clone(&engine) as Arc<dyn AuthProviderClient>),
+        provider_instance_readiness: Arc::new(ClientCredentialProviderReadiness::new(
+            Some(Arc::clone(&engine)),
+            provider_instance_remediation,
+        )),
         engine: Some(engine),
         gate_driver: Some(gate_driver),
-        provider_instance_readiness,
     })
 }
 
@@ -692,21 +723,124 @@ fn auth_execution_context(
     Ok(context)
 }
 
+/// The channel-pairing registry, filled once the extension host that owns it
+/// exists (after this resolver is built). Unfilled means no pairing service
+/// exists on this deployment.
+pub(super) type PairingRegistrySlot =
+    Arc<std::sync::OnceLock<Arc<ironclaw_extension_host::channel_pairing::ChannelPairingRegistry>>>;
+
 #[derive(Clone)]
 pub(super) struct ProductAuthRuntimeCredentialResolver {
     accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
     refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
+    /// The product-auth bundle, read at call time for its device-link driver
+    /// (attached after the extension host exists).
+    product_auth: Arc<RebornProductAuthServices>,
+    /// The recipe-driven auth engine, which answers "can an OAuth sign-in
+    /// start for this provider" from the requester's recipe and the same
+    /// client-credential chain it uses to start one.
+    // arch-exempt: optional_arc, a deployment with no OAuth callback base composes no engine (and no gate driver), plan #8102
+    oauth_engine: Option<Arc<AuthEngine>>,
+    pairing: PairingRegistrySlot,
 }
 
 impl ProductAuthRuntimeCredentialResolver {
-    pub(super) fn new_with_refresh(
-        accounts: Arc<dyn RuntimeCredentialAccountSelectionService>,
-        refresher: Arc<dyn RuntimeCredentialAccountRefreshService>,
+    pub(super) fn new(
+        product_auth: Arc<RebornProductAuthServices>,
+        oauth_engine: Option<Arc<AuthEngine>>,
+        pairing: PairingRegistrySlot,
     ) -> Self {
         Self {
-            accounts,
-            refresher,
+            accounts: product_auth.runtime_credential_account_selection_service(),
+            refresher: product_auth.runtime_credential_account_refresh_service(),
+            product_auth,
+            oauth_engine,
+            pairing,
         }
+    }
+
+    /// Whether this install can offer the user anything to act on for a
+    /// missing credential with this setup — the answer behind both the
+    /// resolver's `ProviderNotConfigured` and the host's pre-gate check.
+    ///
+    /// - pasted token: the requirement-derived token card is always
+    ///   serviceable;
+    /// - OAuth: needs an auth engine (an OAuth callback address), a resolvable
+    ///   and valid sign-in recipe, and the client credentials it names; an
+    ///   unreadable credential store is a backend fault, never a gap;
+    /// - pairing: needs a pairing service registered for the requester;
+    /// - device link: needs the device-link driver;
+    /// - retired: never serviceable.
+    async fn setup_gap(
+        &self,
+        request: &RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+        use ironclaw_host_api::capability::RuntimeCredentialAccountSetup as Setup;
+        match request.setup {
+            Setup::ManualToken => Ok(None),
+            Setup::Retired => Ok(Some(CredentialSetupGap::RetiredSetup)),
+            Setup::Pairing => {
+                let registered = self.pairing.get().is_some_and(|registry| {
+                    registry.get(request.requester_extension.as_str()).is_some()
+                });
+                Ok((!registered).then_some(CredentialSetupGap::PairingUnavailable))
+            }
+            Setup::DeviceLink => Ok(self
+                .product_auth
+                .device_link_driver()
+                .is_none()
+                .then_some(CredentialSetupGap::DeviceLinkUnavailable)),
+            Setup::OAuth { .. } => {
+                self.oauth_setup_gap(request.scope, request.provider, request.requester_extension)
+                    .await
+            }
+        }
+    }
+
+    async fn oauth_setup_gap(
+        &self,
+        scope: &ResourceScope,
+        provider: &VendorId,
+        requester_extension: &ExtensionId,
+    ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+        // No auth engine (no OAuth callback base): no OAuth sign-in can
+        // start for any vendor, and no gate driver exists to offer one. The
+        // missing piece is the callback address — client credentials would
+        // not help, and dynamically registered vendors never need them.
+        let Some(engine) = self.oauth_engine.as_ref() else {
+            return Ok(Some(CredentialSetupGap::CallbackOriginMissing));
+        };
+        let availability = engine
+            .oauth_client_availability(
+                Some(requester_extension),
+                Some(&scope.user_id),
+                provider.as_str(),
+            )
+            .await
+            .map_err(|error| {
+                tracing::debug!(
+                    provider = %provider,
+                    requester_extension = %requester_extension,
+                    %error,
+                    "OAuth client availability could not be read; reporting a backend fault"
+                );
+                CredentialStageError::Backend
+            })?;
+        Ok(match availability {
+            ironclaw_auth::OAuthClientAvailability::Available => None,
+            ironclaw_auth::OAuthClientAvailability::NotConfigured => {
+                Some(CredentialSetupGap::ClientCredentialsMissing)
+            }
+            ironclaw_auth::OAuthClientAvailability::NoRecipe => {
+                Some(CredentialSetupGap::SignInRecipeMissing)
+            }
+            ironclaw_auth::OAuthClientAvailability::InvalidRecipe => {
+                Some(CredentialSetupGap::SignInRecipeInvalid)
+            }
+            // Undecidable: keep the gate rather than tell the user to fix a
+            // recipe that may be fine.
+            ironclaw_auth::OAuthClientAvailability::RecipeUnreadable => None,
+        })
     }
 }
 
@@ -722,6 +856,42 @@ impl fmt::Debug for ProductAuthRuntimeCredentialResolver {
 #[async_trait::async_trait]
 impl RuntimeCredentialAccountResolver for ProductAuthRuntimeCredentialResolver {
     async fn resolve_access_secret(
+        &self,
+        request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {
+        let probe = request;
+        match self.resolve_configured_account(request).await {
+            // The account is missing or unusable. When this install cannot
+            // offer the user anything to act on for it, an auth gate could
+            // never render a sign-in and the run would park forever: fail as
+            // a setup fault naming the gap instead.
+            Err(CredentialStageError::AuthRequired) => match self.setup_gap(&probe).await? {
+                Some(gap) => {
+                    tracing::debug!(
+                        provider = %probe.provider,
+                        requester_extension = %probe.requester_extension,
+                        ?gap,
+                        "runtime product-auth account missing and its setup cannot be offered"
+                    );
+                    Err(CredentialStageError::ProviderNotConfigured { gap })
+                }
+                None => Err(CredentialStageError::AuthRequired),
+            },
+            result => result,
+        }
+    }
+
+    async fn credential_setup_gap(
+        &self,
+        request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+        self.setup_gap(&request).await
+    }
+}
+
+impl ProductAuthRuntimeCredentialResolver {
+    /// Select, refresh, and validate the caller's account for `request`.
+    async fn resolve_configured_account(
         &self,
         request: RuntimeCredentialAccountRequest<'_>,
     ) -> Result<RuntimeCredentialAccessSecret, CredentialStageError> {

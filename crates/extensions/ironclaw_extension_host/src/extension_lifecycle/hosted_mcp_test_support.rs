@@ -149,6 +149,9 @@ pub struct HostedMcpDiscoveryNetworkScript {
     tool_name: String,
     tool_description: String,
     destructive_hint: bool,
+    /// Cleared by [`Self::stop_publishing_tools`]: `tools/list` then answers
+    /// with an empty catalog (a server that answers but offers nothing).
+    publishes_tools: std::sync::atomic::AtomicBool,
     authorized_methods: std::sync::Mutex<Vec<(String, bool)>>,
 }
 
@@ -158,6 +161,7 @@ impl HostedMcpDiscoveryNetworkScript {
             tool_name: tool_name.to_string(),
             tool_description: format!("Scripted hosted MCP tool {tool_name}"),
             destructive_hint: false,
+            publishes_tools: std::sync::atomic::AtomicBool::new(true),
             authorized_methods: std::sync::Mutex::new(Vec::new()),
         }
     }
@@ -177,6 +181,13 @@ impl HostedMcpDiscoveryNetworkScript {
     pub fn with_destructive_hint(mut self) -> Self {
         self.destructive_hint = true;
         self
+    }
+
+    /// From now on `tools/list` publishes no tools, as a server whose tools
+    /// went away after registration does.
+    pub fn stop_publishing_tools(&self) {
+        self.publishes_tools
+            .store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// `(json_rpc_method, authorization_header_present)` per call, in order.
@@ -221,6 +232,13 @@ impl ironclaw_network::NetworkHttpEgress for HostedMcpDiscoveryNetworkScript {
                 "serverInfo": {"name": "hosted-mcp-test", "version": "1.0.0"}
             }),
             "notifications/initialized" => serde_json::json!({}),
+            "tools/list"
+                if !self
+                    .publishes_tools
+                    .load(std::sync::atomic::Ordering::SeqCst) =>
+            {
+                serde_json::json!({"tools": []})
+            }
             "tools/list" => serde_json::json!({
                 "tools": [{
                     "name": self.tool_name,

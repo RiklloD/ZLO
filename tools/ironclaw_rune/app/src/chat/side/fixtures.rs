@@ -311,6 +311,7 @@ fn gate(key: &str, headline: &str, state: GateState) -> Row {
         allow_always: true,
         state,
         reason: None,
+        auth: None,
     }
 }
 
@@ -383,15 +384,25 @@ pub fn agents(s: &mut State) {
             task(serde_json::json!({
                 "taskId": "a1", "title": "Port the side pane", "status": "running",
                 "provider": "anthropic", "model": "claude-opus-5-5", "childThreadId": "c1",
-                "createdAt": now - 420_000, "startedAt": now - 400_000
+                "createdAt": now - 420_000, "startedAt": now - 400_000,
+                "progress": {"lastTool": "Edit", "latestOutput": "Reworking the dock header so the tabs keep their place while it slides."}
+            })),
+            task(serde_json::json!({
+                "taskId": "a4", "title": "Port the composer", "status": "running",
+                "provider": "openai", "model": "gpt-6.1", "childThreadId": "c4",
+                "createdAt": now - 200_000, "startedAt": now - 190_000,
+                "progress": {"latestOutput": "Reading the attachment strip before touching the send button."}
             })),
             task(serde_json::json!({
                 "taskId": "a2", "title": "Port the settings pages", "status": "completed",
-                "model": "claude-sonnet-5-5", "createdAt": now - 900_000, "startedAt": now - 880_000,
-                "finishedAt": now - 300_000, "summary": "All twelve pages ported; scenes render."
+                "provider": "anthropic", "model": "claude-sonnet-5-5", "childThreadId": "c2",
+                "createdAt": now - 900_000, "startedAt": now - 880_000,
+                "finishedAt": now - 300_000,
+                "summary": "All twelve pages ported and their scenes render. Appearance keeps its live preview; Keys and Memory moved under one group. Two follow-ups are left: the search field loses focus after a page change, and the Threads page still needs its empty state."
             })),
             task(serde_json::json!({
                 "taskId": "a3", "title": "Port voice", "status": "failed",
+                "provider": "google", "model": "gemini-4-neon",
                 "createdAt": now - 1_200_000, "error": "Usage limit reached before the first turn."
             })),
         ]
@@ -399,6 +410,76 @@ pub fn agents(s: &mut State) {
         .flatten()
         .collect(),
     });
+    base(s, Some(Tab::Agents), None, |_| {});
+    // The side pane's own helper, under it on a rail.
+    super::agents::fixture_tasks(
+        s,
+        "c1",
+        task(serde_json::json!({
+            "taskId": "a5", "title": "Check the tab switcher at narrow widths", "status": "completed",
+            "provider": "anthropic", "model": "claude-haiku-5-5", "parentThreadId": "c1",
+            "childThreadId": "c5", "createdAt": now - 300_000, "startedAt": now - 290_000,
+            "finishedAt": now - 200_000, "summary": "Pills keep their labels down to 260 pt."
+        }))
+        .into_iter()
+        .collect(),
+    );
+    crate::design::brands::preload(s, &["anthropic", "openai", "google"], 12.);
+    super::agents::fixture_beats(
+        s,
+        "a1",
+        &[
+            (
+                380,
+                "Read",
+                "Reading side.rs to see how the docks are laid out.",
+            ),
+            (310, "Grep", "Looking for every caller of the tab switcher."),
+            (240, "Edit", "Moved the tab actions into the title row."),
+            (150, "Bash", "cargo check: two errors in dock/header.rs."),
+            (
+                40,
+                "Edit",
+                "Reworking the dock header so the tabs keep their place while it slides.",
+            ),
+        ],
+    );
+    super::agents::fixture_beats(
+        s,
+        "a4",
+        &[
+            (170, "Read", "Reading composer.rs."),
+            (
+                130,
+                "Read",
+                "Reading the attachment strip before touching the send button.",
+            ),
+        ],
+    );
+}
+
+/// A lane's drawer open: its result or steps, and the line to write to it.
+pub fn agents_drawer(s: &mut State) {
+    agents(s);
+    super::agents::fixture_open(s, Some("c1"), false);
+}
+
+/// The right pane expanded on Agents: lanes with the inspector beside them.
+pub fn agents_wide(s: &mut State) {
+    agents(s);
+    if let Some(c) = s.chat.as_mut() {
+        c.side.wide[Dock::Side.ix()] = true;
+    }
+}
+
+/// The finished agents' results as one readout.
+pub fn agents_results(s: &mut State) {
+    agents(s);
+    super::agents::fixture_open(s, None, true);
+}
+
+/// A conversation that delegated nothing.
+pub fn agents_empty(s: &mut State) {
     base(s, Some(Tab::Agents), None, |_| {});
 }
 
@@ -522,7 +603,7 @@ pub fn machines(s: &mut State) {
     s.remote.linked.links = Some(Ok(vec![zlo_client::peer::PeerLinkSummary {
         environment_id: "verpin-cloud".into(),
         label: "Verpin cloud".into(),
-        urls: vec!["https://verpin-cloud.tail9915dd.ts.net".into()],
+        urls: vec!["https://verpin-cloud.tailabc123.ts.net".into()],
         access: zlo_client::environment_access::PeerLinkAccess::Full,
         linked_at: chrono::Utc::now(),
         expires_at: chrono::Utc::now() + chrono::Duration::days(30),
@@ -531,25 +612,223 @@ pub fn machines(s: &mut State) {
     }]));
 }
 
-pub fn outputs(s: &mut State) {
+/// The conversation's files as the gateway lists them: two written by the
+/// latest turn, older ones under their day headings, one folder open.
+fn output_files(x: &mut SideState) {
     use zlo_client::workspace_views::{ProjectFsEntry, ProjectFsEntryKind};
-    let entry = |name: &str, kind| ProjectFsEntry {
+    let now = chrono::Utc::now().timestamp_millis();
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    let entry = |dir: &str, name: &str, size: u64, ago: i64| ProjectFsEntry {
         name: name.into(),
-        path: format!("/workspace/{name}"),
-        kind,
+        path: format!("/workspace/{dir}{name}"),
+        kind: if size == 0 {
+            ProjectFsEntryKind::Directory
+        } else {
+            ProjectFsEntryKind::File
+        },
+        size_bytes: (size > 0).then_some(size),
+        modified_at: Some(now - ago),
     };
-    base(s, Some(Tab::Browser), Some(Tab::Outputs), |x| {
-        outputs::fixture(
-            x,
+    outputs::fixture(
+        x,
+        vec![
+            entry("", "launch_report.md", 18_400, 2 * MIN),
+            entry("", "signups_by_week.png", 412_000, 3 * MIN),
+            entry("", "reports", 0, 40 * MIN),
+            entry("", "cohort_export.csv", 2_300_000, 5 * 60 * MIN),
+            entry("", "pricing_page.html", 9_100, DAY + 2 * 60 * MIN),
+            entry("", "scratch", 0, 3 * DAY),
+            entry("", "build_charts.py", 3_200, 3 * DAY),
+            entry("", "interview_notes.docx", 61_000, 12 * DAY),
+            entry("", "ten_words.pdf", 148_000, 30 * DAY),
+        ],
+        vec![(
+            "/workspace/reports",
             vec![
-                entry("reports", ProjectFsEntryKind::Directory),
-                entry("chart.png", ProjectFsEntryKind::File),
-                entry("summary.md", ProjectFsEntryKind::File),
-                entry("ten_words.pdf", ProjectFsEntryKind::File),
+                entry("reports/", "q3_summary.md", 7_800, 40 * MIN),
+                entry("reports/", "q3_tables.xlsx", 96_000, 2 * 60 * MIN),
             ],
-        );
+        )],
+        4 * MIN,
+    );
+}
+
+/// The story around [`output_files`]: three prompts, the files the replies
+/// named, and what the cards show of them.
+fn output_story(x: &mut SideState) {
+    const MIN: i64 = 60_000;
+    const DAY: i64 = 86_400_000;
+    output_files(x);
+    outputs::fixture_story(
+        x,
+        &[
+            (
+                "m1",
+                "Draft interview notes from the three calls",
+                12 * DAY + MIN,
+            ),
+            (
+                "m2",
+                "Build the pricing page and export the cohorts",
+                DAY + 3 * 60 * MIN,
+            ),
+            (
+                "m3",
+                "Write the launch report with a chart of sign-ups by week",
+                4 * MIN,
+            ),
+        ],
+        &[
+            "/workspace/launch_report.md",
+            "/workspace/signups_by_week.png",
+            "/workspace/pricing_page.html",
+            "/workspace/cohort_export.csv",
+            "/workspace/interview_notes.docx",
+        ],
+    );
+    outputs::fixture_peek(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+    outputs::fixture_peek(
+        x,
+        "/workspace/cohort_export.csv",
+        "cohort,users,day_7,day_30\n2026-W44,412,61%,38%\n2026-W45,455,63%,41%\n2026-W46,538,66%,44%\n",
+    );
+    outputs::fixture_peek(
+        x,
+        "/workspace/pricing_page.html",
+        "<html><head><title>Pricing — annual by default</title></head>",
+    );
+}
+
+/// A bar chart as raw pixels, for the image card.
+fn chart_pixels(light: bool) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (480u32, 280u32);
+    let (bg, bar, axis) = if light {
+        ([250u8, 250, 250], [60u8, 110, 220], [200u8, 200, 200])
+    } else {
+        ([18u8, 18, 18], [90u8, 140, 245], [60u8, 60, 60])
+    };
+    let heights = [0.32f32, 0.4, 0.38, 0.52, 0.61, 0.58, 0.74, 0.88];
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let slot = (x as f32 - 40.) / 52.;
+            let ix = slot.floor() as i32;
+            let within = slot - slot.floor() < 0.62;
+            let color = if y == h - 36 && x >= 32 {
+                axis
+            } else if (0..heights.len() as i32).contains(&ix)
+                && within
+                && y < h - 36
+                && (h - 36 - y) as f32 <= heights[ix as usize] * (h - 76) as f32
+            {
+                bar
+            } else {
+                bg
+            };
+            px.extend_from_slice(&[color[0], color[1], color[2], 255]);
+        }
+    }
+    (w, h, px)
+}
+
+fn output_chart(s: &mut State) {
+    let (w, h, px) = chart_pixels(false);
+    outputs::fixture_image(s, "/workspace/signups_by_week.png", w, h, px);
+}
+
+pub fn outputs(s: &mut State) {
+    base(s, Some(Tab::Browser), Some(Tab::Outputs), output_story);
+    output_chart(s);
+}
+
+/// Outputs alone and narrow, as beside a long conversation.
+pub fn outputs_narrow(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), output_story);
+    s.prefs.work_width = 280.;
+    output_chart(s);
+}
+
+/// The folders as a tree.
+pub fn outputs_files(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_files_mode(x);
     });
 }
+
+/// Outputs with nothing written yet.
+pub fn outputs_empty(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), outputs::fixture_empty);
+}
+
+/// The filter typed in: matches from every folder, the first one ready
+/// for Return.
+pub fn outputs_filter(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_filter(x, "q3");
+    });
+}
+
+/// A file open in a narrow pane: the stage takes the shelf's place.
+pub fn outputs_open(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+    });
+}
+
+/// The work panel expanded: the shelf beside the stage, which shows the
+/// latest deliverable without being asked.
+pub fn outputs_wide(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_lead(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+}
+
+/// The report on stage after the agent rewrote it, showing what changed.
+pub fn outputs_diff(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_open(x, "/workspace/launch_report.md", OUTPUT_REPORT);
+        outputs::fixture_before(x, "/workspace/launch_report.md", OUTPUT_REPORT_BEFORE, true);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+}
+
+/// The chart on stage: a picture that zooms and pans where it stands.
+pub fn outputs_picture(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+    let (w, h, px) = chart_pixels(false);
+    if let Some(c) = s.chat.as_mut() {
+        outputs::fixture_picture(&mut c.side, "/workspace/signups_by_week.png", w, h, px);
+    }
+}
+
+/// The cohort export on stage: a table file as a table.
+pub fn outputs_table(s: &mut State) {
+    base(s, None, Some(Tab::Outputs), |x| {
+        output_story(x);
+        outputs::fixture_open(x, "/workspace/cohort_export.csv", OUTPUT_COHORTS);
+        x.wide[Dock::Work.ix()] = true;
+    });
+    output_chart(s);
+}
+
+const OUTPUT_COHORTS: &str = "cohort,users,day_7,day_30,plan\n2026-W40,301,54%,31%,monthly\n2026-W41,340,57%,33%,monthly\n2026-W42,362,58%,35%,monthly\n2026-W43,389,60%,36%,annual\n2026-W44,412,61%,38%,annual\n2026-W45,455,63%,41%,annual\n2026-W46,538,66%,44%,annual\n2026-W47,\"1,204\",68%,,annual\n";
+
+const OUTPUT_REPORT_BEFORE: &str = "# Launch report\n\nSign-ups rose **12%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again next month.\n";
+
+const OUTPUT_REPORT: &str = "# Launch report\n\nSign-ups rose **18%** week over week after the pricing page went live.\n\n## What changed\n\n- The annual plan is now the default\n- The comparison table moved above the fold\n- Checkout dropped from four steps to two\n\n## Next\n\nRun the cohort export again on Friday and compare retention at day 7.\n";
 
 /// Scene `side-session`: the session card over a side chat that has its
 /// own extras: the compact model pill, a goal and a queued follow-up.

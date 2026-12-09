@@ -46,6 +46,9 @@ use crate::latency::{
 
 mod calendar_list_events;
 mod gmail_message;
+mod stage_errors;
+
+use stage_errors::map_stage_error;
 
 pub const CALENDAR_LIST_CALENDARS_CAPABILITY_ID: &str = "google-calendar.list_calendars";
 pub const CALENDAR_LIST_EVENTS_CAPABILITY_ID: &str = "google-calendar.list_events";
@@ -1263,24 +1266,6 @@ fn map_credential_error(error: GoogleCredentialError) -> GsuiteDispatchError {
         GoogleCredentialError::HostApi(_) => {
             GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
                 .with_reason(GsuiteCredentialDispatchReason::HostApi)
-        }
-    }
-}
-
-fn map_stage_error(
-    error: GsuiteCredentialStageError,
-    required_secret: ironclaw_host_api::ids::SecretHandle,
-) -> GsuiteDispatchError {
-    match error {
-        GsuiteCredentialStageError::AuthRequired => GsuiteDispatchError::new(
-            RuntimeDispatchErrorKind::Client,
-        )
-        .with_reason(GsuiteCredentialDispatchReason::AuthRequired {
-            required_secrets: vec![required_secret],
-        }),
-        GsuiteCredentialStageError::Backend => {
-            GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
-                .with_reason(GsuiteCredentialDispatchReason::BackendAuth)
         }
     }
 }

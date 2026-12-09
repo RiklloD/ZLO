@@ -64,14 +64,8 @@ pub struct PeerToolRequest {
     pub origin_label: String,
     /// Whether the calling run was started with nobody present (a
     /// schedule, a trigger fire, an automation, or what one of those
-    /// started), so what the call starts here runs unattended too. Every
-    /// current sender states it; a peer that predates the field sends
-    /// nothing, and that reads as unattended ([`Self::reads_unattended`]):
-    /// the receiver cannot tell its person from its automation, so it fails
-    /// closed. Never serialized as `null` (an older receiver reads a bare
-    /// `bool`). A sender calls a receiver only when its descriptor says it
-    /// reads the mark ([`crate::environment_access::EnvironmentDescriptor::peer_unattended_mark`])
-    /// or the call is attended.
+    /// started), so what the call starts here runs unattended too. Missing
+    /// reads as unattended ([`Self::reads_unattended`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unattended: Option<bool>,
 }

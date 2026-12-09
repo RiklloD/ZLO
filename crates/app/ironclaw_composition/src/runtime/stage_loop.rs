@@ -440,6 +440,14 @@ pub(super) async fn wire_turn_layer(
         Arc::clone(&turn_coordinator),
         None,
     )?;
+    // Built before the steer dispatcher: a handed-off steer that lands on a
+    // run parked on a sign-in denies that auth gate through it.
+    let auth_interaction_service = build_webui_auth_interaction_service(
+        services.product_auth.as_ref(),
+        Arc::clone(&services.process_gate_query_source),
+        Arc::clone(&turn_coordinator),
+        Arc::clone(&services.notification_inbox),
+    );
     // The thread's ONE steer dispatch decision. Bound on the queue after the
     // coordinator exists (a handoff recorded before then waits durably), and
     // swept at startup and periodically, so a replayed terminal commit or a
@@ -454,6 +462,7 @@ pub(super) async fn wire_turn_layer(
             .clone()
             .map(|coordinator| coordinator as _),
         Some(Arc::clone(&approval_interaction_service)),
+        Some(Arc::clone(&auth_interaction_service)),
     );
     kernel
         .host_input_queue
@@ -463,12 +472,6 @@ pub(super) async fn wire_turn_layer(
         })?;
     let steer_sweeper =
         AbortOnDropTask(steer_dispatch.spawn_sweeper(std::time::Duration::from_secs(30)));
-    let auth_interaction_service = build_webui_auth_interaction_service(
-        services.product_auth.as_ref(),
-        Arc::clone(&services.process_gate_query_source),
-        Arc::clone(&turn_coordinator),
-        Arc::clone(&services.notification_inbox),
-    );
     Ok(TurnLayerBundle {
         turn_coordinator,
         default_run_profile,

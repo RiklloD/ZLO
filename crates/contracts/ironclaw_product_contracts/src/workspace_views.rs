@@ -255,6 +255,27 @@ pub struct ProjectFsEntry {
     pub name: String,
     pub path: String,
     pub kind: ProjectFsEntryKind,
+    /// The file's size. Best effort: absent when the listing could not stat
+    /// the entry, from an older backend, and for folders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// When the entry last changed, in Unix milliseconds. Best effort, as
+    /// `size_bytes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified_at: Option<i64>,
+}
+
+impl ProjectFsEntry {
+    /// An entry without size or time, for listings that do not stat.
+    pub fn new(name: impl Into<String>, path: impl Into<String>, kind: ProjectFsEntryKind) -> Self {
+        Self {
+            name: name.into(),
+            path: path.into(),
+            kind,
+            size_bytes: None,
+            modified_at: None,
+        }
+    }
 }
 
 /// Metadata for a single scoped project path.
@@ -329,6 +350,11 @@ pub enum ProjectFsError {
 pub struct RebornProjectFsListRequest {
     pub thread_id: String,
     pub path: String,
+    /// Also report each entry's size and modified time. Off by default: it
+    /// costs one stat per entry, which a walk over many folders (the file
+    /// index) must not pay.
+    #[serde(default)]
+    pub details: bool,
 }
 
 /// Directory listing response.

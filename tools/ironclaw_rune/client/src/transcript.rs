@@ -33,9 +33,15 @@ use crate::wire::{
 };
 
 mod attached;
+mod auth;
+#[cfg(test)]
+mod auth_tests;
+mod parks;
 mod reason;
+mod remediation;
 mod subagents;
 
+pub use auth::{AuthCard, AuthChallenge};
 pub use subagents::{plain_line, preview as subagent_preview, subagent_key};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,6 +136,16 @@ pub enum Row {
         state: GateState,
         /// Why the agent asked (see `reason`).
         reason: Option<String>,
+        /// What a sign-in gate asks for: a link, a paste field or a code.
+        auth: Option<Box<AuthCard>>,
+    },
+    /// A failed call's host-authored setup remedy ("connect Gmail first"),
+    /// with the extension it is about when the call named one.
+    FixIt {
+        key: String,
+        run_id: String,
+        text: String,
+        extension: Option<String>,
     },
     RunNotice {
         key: String,
@@ -219,6 +235,7 @@ impl Row {
             | Row::WorkSummary { key, .. }
             | Row::Delegated { key, .. }
             | Row::Gate { key, .. }
+            | Row::FixIt { key, .. }
             | Row::RunNotice { key, .. }
             | Row::SteerNotice { key, .. }
             | Row::Command { key, .. }
@@ -250,6 +267,11 @@ enum Live {
         body: Option<String>,
         allow_always: bool,
         reason: Option<String>,
+        auth: Option<Box<AuthCard>>,
+    },
+    FixIt {
+        text: String,
+        extension: Option<String>,
     },
     Plan(AgentPlan),
     Question {
@@ -276,6 +298,14 @@ struct RunStatus {
     tick: u64,
     failure: Option<String>,
     retryable: bool,
+}
+
+/// A prompt that started a turn ([`Transcript::prompts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub message_id: String,
+    pub text: String,
+    pub sent_ms: i64,
 }
 
 /// What the app should do after applying a frame.
@@ -341,6 +371,19 @@ pub struct Transcript {
     tasks: Vec<crate::orchestration::TaskView>,
     /// Delegate call rows whose result was seen: the task each named.
     delegate_results: HashMap<String, Option<String>>,
+    /// The extension each tool row's call went to, when the activity said
+    /// (`tool:{invocation}` → extension id): where a fix-it line points.
+    tool_extensions: HashMap<String, String>,
+    /// Gates a resume closed, as (run, gate ref) (see `parks`).
+    closed_gates: HashSet<(String, String)>,
+    /// Each run's park bookkeeping (see `parks`).
+    parks: HashMap<String, parks::Park>,
+    /// Each claimed park's identity, by (run, gate ref); `park_seq` is the
+    /// last one handed out.
+    park_ids: HashMap<(String, String), u64>,
+    park_seq: u64,
+    /// The tick each gate was answered in this view (see `gate_state`).
+    decided_at: HashMap<String, u64>,
 }
 
 /// A bounded live body; `truncated` when the agent's text was cut.
@@ -608,6 +651,11 @@ impl Transcript {
                 self.seed_tool(m);
             }
         }
+        for m in &messages {
+            if m.kind == MessageKind::ToolResultReference {
+                self.seed_fix(m);
+            }
+        }
         self.durable = messages;
         self.reconcile_pending();
     }
@@ -832,12 +880,28 @@ impl Transcript {
         self.notes.push((anchor, row));
     }
 
+    /// Whether `gate_ref` is a gate still waiting on the person, unanswered:
+    /// the check before anything is sent for it.
+    pub fn gate_open(&self, run: &str, gate_ref: &str) -> bool {
+        self.live
+            .get(&self.gate_key(run, gate_ref))
+            .is_some_and(|entry| match &entry.item {
+                Live::Gate { gate_ref, .. } => {
+                    entry.run.as_deref() == Some(run)
+                        && self.gate_state(gate_ref, entry) == GateState::Open
+                }
+                _ => false,
+            })
+    }
+
     pub fn mark_gate_resolving(&mut self, gate_ref: &str, decision: GateDecision) {
         self.decisions.insert(gate_ref.to_string(), decision);
+        self.decided_at.insert(gate_ref.to_string(), self.tick);
     }
 
     pub fn clear_gate_resolving(&mut self, gate_ref: &str) {
         self.decisions.remove(gate_ref);
+        self.decided_at.remove(gate_ref);
     }
 
     /// A question form was answered (`true`) or dismissed from this view.
@@ -929,9 +993,11 @@ impl Transcript {
         let mut out = Applied::default();
         match event {
             StreamEvent::ProjectionSnapshot { state } | StreamEvent::ProjectionUpdate { state } => {
+                let listed = parks::cli_snapshot(&state.items);
                 for item in state.items {
                     self.apply_item(item, &mut out);
                 }
+                self.close_unlisted_cli_gates(listed);
             }
             StreamEvent::Accepted { ack } => {
                 if let Some(run) = &ack.run_id {
@@ -953,19 +1019,35 @@ impl Transcript {
             }
             StreamEvent::Gate { prompt } => {
                 let run = prompt.turn_run_id.to_string();
+                let key = self.gate_key(&run, &prompt.gate_ref);
+                let gate_ref = prompt.gate_ref.clone();
+                // The bare prompt names no kind: keep what the projection
+                // said this gate is (a sign-in stays a sign-in), and its
+                // challenge and reason.
+                let (kind, reason, auth) = match self.live.get(&key).map(|e| &e.item) {
+                    Some(Live::Gate {
+                        kind, reason, auth, ..
+                    }) => (*kind, reason.clone(), auth.clone()),
+                    _ => (ProductGateKind::Approval, None, None),
+                };
                 self.upsert(
-                    format!("gate:{}", prompt.gate_ref),
-                    Some(run),
+                    key,
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref: prompt.gate_ref,
-                        kind: ProductGateKind::Approval,
+                        kind,
                         headline: prompt.headline,
                         body: Some(prompt.body).filter(|b| !b.trim().is_empty()),
                         allow_always: prompt.allow_always,
-                        reason: None,
+                        reason,
+                        auth,
                     },
                 );
+                self.park_gate(&run, &gate_ref);
                 out.changed = true;
+            }
+            StreamEvent::AuthRequired { prompt } => {
+                out.changed = self.upsert_auth_prompt(prompt);
             }
             StreamEvent::FinalReply { reply } => {
                 let run = reply.turn_run_id.to_string();
@@ -997,7 +1079,7 @@ impl Transcript {
                 out.reload_timeline = true;
                 out.changed = true;
             }
-            StreamEvent::AuthRequired { .. } | StreamEvent::KeepAlive | StreamEvent::Unknown => {}
+            StreamEvent::KeepAlive | StreamEvent::Unknown => {}
         }
         out
     }
@@ -1084,11 +1166,23 @@ impl Transcript {
                 body,
                 allow_always,
                 reason,
+                auth_context,
                 ..
             } => {
+                let run = run_id.to_string();
+                let key = self.gate_key(&run, &gate_ref);
+                let delivered = gate_ref.clone();
+                // An older snapshot without the challenge keeps the one the
+                // live `auth_required` frame gave.
+                let auth = auth_context
+                    .map(|c| Box::new(AuthCard::from_context(&c)))
+                    .or_else(|| match self.live.get(&key).map(|e| &e.item) {
+                        Some(Live::Gate { auth, .. }) => auth.clone(),
+                        _ => None,
+                    });
                 self.upsert(
-                    format!("gate:{gate_ref}"),
-                    Some(run_id.to_string()),
+                    key,
+                    Some(run.clone()),
                     Live::Gate {
                         gate_ref,
                         kind: gate_kind,
@@ -1096,8 +1190,10 @@ impl Transcript {
                         body,
                         allow_always,
                         reason: reason.as_deref().and_then(reason::bounded),
+                        auth,
                     },
                 );
+                self.park_gate(&run, &delivered);
             }
             ProductProjectionItem::Plan { id, run_id, plan } => {
                 self.upsert(id, run_id.map(|r| r.to_string()), Live::Plan(plan));
@@ -1135,6 +1231,7 @@ impl Transcript {
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
+                self.park_status(&run, &status);
                 let failure = failure_summary.or_else(|| {
                     failure_category
                         .as_ref()
@@ -1177,6 +1274,81 @@ impl Transcript {
             .map(|(k, _)| k.clone())
     }
 
+    /// The live `auth_required` frame: the one event carrying the sign-in
+    /// link, the paste field or the pairing code. It opens (or fills in) the
+    /// sign-in card keyed by its gate ref. A frame that does not decode is
+    /// dropped; the projection's gate still draws the card.
+    fn upsert_auth_prompt(&mut self, prompt: serde_json::Value) -> bool {
+        let Ok(view) = serde_json::from_value::<
+            ironclaw_extension_contracts::auth_prompt::AuthPromptView,
+        >(prompt) else {
+            return false;
+        };
+        let run = view.turn_run_id.to_string();
+        let key = self.gate_key(&run, &view.auth_request_ref);
+        let gate_ref = view.auth_request_ref.clone();
+        let reason = match self.live.get(&key).map(|e| &e.item) {
+            Some(Live::Gate { reason, .. }) => reason.clone(),
+            _ => None,
+        };
+        let auth = Some(Box::new(AuthCard::from_prompt(&view)));
+        self.upsert(
+            key,
+            Some(run.clone()),
+            Live::Gate {
+                gate_ref: view.auth_request_ref,
+                kind: ProductGateKind::Auth,
+                headline: view.headline,
+                body: Some(view.body).filter(|b| !b.trim().is_empty()),
+                allow_always: false,
+                reason,
+                auth,
+            },
+        );
+        self.park_gate(&run, &gate_ref);
+        true
+    }
+
+    /// A stored tool result carrying a host-authored setup remedy becomes a
+    /// fix-it line among its run's work (after the calls already drawn).
+    ///
+    /// The stored result names no invocation (a failed call's result ref is
+    /// `result:provider-error-{turn}-{call}`), so which call it answers is
+    /// never certain. The line points at a plugin only when it cannot be the
+    /// wrong one: every failed call of the run went to the same, known
+    /// extension. Otherwise it shows the remedy without a button.
+    fn seed_fix(&mut self, m: &TimelineMessage) {
+        let Some(text) = remediation::host_remediation(m) else {
+            return;
+        };
+        let run = m.turn_run_id.as_deref();
+        let mut failed = self.order.iter().filter(|k| {
+            let e = &self.live[k.as_str()];
+            e.run.as_deref() == run
+                && matches!(
+                    e.item,
+                    Live::Tool {
+                        status: ToolStatus::Failed,
+                        ..
+                    }
+                )
+        });
+        let extension = failed
+            .next()
+            .and_then(|first| self.tool_extensions.get(first))
+            .filter(|only| failed.all(|k| self.tool_extensions.get(k) == Some(*only)))
+            .cloned();
+        let key = format!("fix:{}", m.message_id);
+        self.upsert(
+            key.clone(),
+            m.turn_run_id.clone(),
+            Live::FixIt { text, extension },
+        );
+        if let (Some(entry), Some(at)) = (self.live.get_mut(&key), m.created_at) {
+            entry.at = at.timestamp_millis();
+        }
+    }
+
     fn upsert_activity(&mut self, a: &CapabilityActivityView) {
         // A plan update shows as its plan once the preview lands; only a
         // failed one keeps a tool row.
@@ -1192,6 +1364,10 @@ impl Transcript {
             .map(|s| format!("{} {s}", a.capability_id))
             .unwrap_or_else(|| a.capability_id.to_string());
         let detail = a.input_summary.clone().or_else(|| a.error_detail.clone());
+        if let Some(extension) = &a.provider {
+            self.tool_extensions
+                .insert(format!("tool:{}", a.invocation_id), extension.to_string());
+        }
         self.upsert_tool(
             a.invocation_id.to_string(),
             a.turn_run_id.map(|r| r.to_string()),
@@ -1327,6 +1503,28 @@ impl Transcript {
 
     /// The run whose end `apply` reported last, so a caller can tell which
     /// run a `run_ended` belongs to.
+    /// The prompts that started the stored turns, oldest first: their
+    /// message id, words and when they were sent (Unix milliseconds). A
+    /// run's later messages are steers and are left out, as are prompts
+    /// with no stored time.
+    pub fn prompts(&self) -> Vec<Prompt> {
+        let mut started: HashSet<&str> = HashSet::new();
+        self.durable
+            .iter()
+            .filter(|m| m.kind == MessageKind::User && m.is_visible())
+            .filter(|m| m.turn_run_id.as_deref().is_none_or(|run| started.insert(run)))
+            .filter_map(|m| {
+                Some(Prompt {
+                    message_id: m.message_id.clone(),
+                    // As the transcript shows it: without the context the
+                    // backend expanded from mentions.
+                    text: shown_text(m),
+                    sent_ms: m.created_at?.timestamp_millis(),
+                })
+            })
+            .collect()
+    }
+
     pub fn last_settled_run(&self) -> Option<&str> {
         self.last_settled.as_deref()
     }
@@ -1586,17 +1784,42 @@ impl Transcript {
                             if emitted.contains(run) {
                                 continue;
                             }
+                            // An earlier, ended run with no reply to anchor
+                            // it (one stopped while parked on a gate): it is
+                            // over by this prompt, so all of it — even a
+                            // frame first seen after the prompt was sent —
+                            // and its Stop/failure notice go here, by run,
+                            // not under every newer run at the bottom.
+                            // Only a prompt that started a different run
+                            // ends it: not an undelivered message (no run)
+                            // nor a steer, and only once the run is known
+                            // over (the one tracked active run is not proof).
+                            let starts_other_run = message
+                                .turn_run_id
+                                .as_deref()
+                                .is_some_and(|m| m != r && !started_runs.contains(m));
+                            let over = self.settled.contains(r)
+                                || self.runs.get(r).is_some_and(|s| is_terminal(&s.status));
+                            let ended_earlier = starts_other_run
+                                && over
+                                && active != Some(r)
+                                && started_runs.contains(r)
+                                && !durable_reply_runs.contains(r);
                             let before: Vec<&str> = keys
                                 .iter()
                                 .copied()
-                                .filter(|k| !shown.contains(k) && self.live[*k].at < sent)
+                                .filter(|k| {
+                                    !shown.contains(k) && (ended_earlier || self.live[*k].at < sent)
+                                })
                                 .collect();
-                            if before.is_empty() {
-                                continue;
+                            if !before.is_empty() {
+                                let reply = durable_replies.get(r).copied().or(Some(""));
+                                self.activity_rows(&before, reply, &mut rows);
+                                shown.extend(before);
                             }
-                            let reply = durable_replies.get(r).copied().or(Some(""));
-                            self.activity_rows(&before, reply, &mut rows);
-                            shown.extend(before);
+                            if ended_earlier && emitted.insert(run.clone()) {
+                                self.notice_row(r, &mut rows);
+                            }
                         }
                     }
                     let queued = message.status == MessageStatus::Queued;
@@ -1916,6 +2139,7 @@ impl Transcript {
                     body,
                     allow_always,
                     reason,
+                    auth,
                 } => Row::Gate {
                     key: key.to_string(),
                     run_id: entry.run.clone().unwrap_or_default(),
@@ -1932,6 +2156,13 @@ impl Transcript {
                     } else {
                         reason.clone().or_else(said_reason)
                     },
+                    auth: auth.clone(),
+                },
+                Live::FixIt { text, extension } => Row::FixIt {
+                    key: key.to_string(),
+                    run_id: entry.run.clone().unwrap_or_default(),
+                    text: text.clone(),
+                    extension: extension.clone(),
                 },
             };
             rows.push(row);
@@ -1981,11 +2212,23 @@ impl Transcript {
 
     fn gate_state(&self, gate_ref: &str, entry: &LiveEntry) -> GateState {
         let decision = self.decisions.get(gate_ref).copied();
-        let superseded = entry
-            .run
-            .as_deref()
-            .and_then(|r| self.runs.get(r))
-            .is_some_and(|s| s.tick > entry.tick && !s.status.starts_with("blocked"));
+        if self.closed_by_park(entry.run.as_deref(), gate_ref) {
+            return GateState::Closed(decision);
+        }
+        let status = entry.run.as_deref().and_then(|r| self.runs.get(r));
+        let moved_on =
+            |since: u64| status.is_some_and(|s| s.tick > since && !s.status.starts_with("blocked"));
+        let superseded = if entry.run.as_deref().is_some_and(|r| self.ever_parked(r)) {
+            // A native park: a later status other than blocked moved on.
+            moved_on(entry.tick)
+        } else {
+            // A CLI approval: the bridge's run-wide `running` follows any
+            // answered gate, so only the one answered here settles on it;
+            // the others close when a snapshot leaves them out.
+            self.decided_at
+                .get(gate_ref)
+                .is_some_and(|at| moved_on(*at))
+        };
         if superseded
             || entry
                 .run
@@ -2776,6 +3019,144 @@ mod tests {
             Row::RunNotice { text, failed: true, retryable: true, .. }
                 if text.contains("Check the provider API key.")
         ));
+    }
+
+    /// An undelivered message (no run) and a steer into the same run are
+    /// not "the next prompt": the run's later work and its notice stay below
+    /// the steer that preceded them.
+    #[test]
+    fn an_undelivered_message_does_not_pull_a_runs_later_work_above_its_steer() {
+        let mut t = Transcript::default();
+        let base = chrono::Utc::now();
+        let at = |ms: i64| (base + chrono::Duration::milliseconds(ms)).to_rfc3339();
+        t.apply(status("running"));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "start", "created_at": at(-30) },
+                    { "message_id": "m2", "sequence": 2, "kind": "user",
+                      "status": "rejected_busy", "content": "bounced", "created_at": at(-20) },
+                    { "message_id": "m3", "sequence": 3, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "steer", "created_at": at(-10) }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(frame(serde_json::json!({
+            "cursor": "c", "type": "projection_update",
+            "state": { "thread_id": "t1", "items": [
+                { "capability_activity": {
+                    "invocation_id": "6f1c1c0e-0000-4000-8000-0000000000b1",
+                    "turn_run_id": RUN, "thread_id": "t1", "capability_id": "gmail.list_messages",
+                    "status": "completed", "input_summary": "{}",
+                    "updated_at": "2026-12-03T23:47:51Z" } }
+            ]}
+        })));
+        t.apply(status("cancelled"));
+
+        let rows = t.rows();
+        let pos = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let steer =
+            pos(&|r| matches!(r, Row::User { text, .. } if text == "steer")).expect("steer");
+        let tool = pos(&|r| r.key().contains("0000000000b1")).expect("tool");
+        let stopped = pos(&|r| matches!(r, Row::RunNotice { .. })).expect("notice");
+        assert!(
+            steer < tool && tool < stopped,
+            "work after the steer stays below it: {rows:#?}"
+        );
+    }
+
+    /// A run stopped while parked on a gate (it never replied), then the
+    /// person's next prompt started a new run: the "Stopped" notice stays
+    /// with the stopped run, above the new prompt — never under the newer
+    /// run's work. (It drew at the very bottom, after the live run's steer.)
+    #[test]
+    fn a_stopped_runs_notice_stays_above_the_next_prompt() {
+        const RUN2: &str = "6f1c1c0e-0000-4000-8000-000000000002";
+        let activity = |run: &str, inv: &str, status: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "capability_activity": { "invocation_id": inv, "turn_run_id": run,
+                        "thread_id": "t1", "capability_id": "gmail.list_messages",
+                        "status": status, "input_summary": "{}",
+                        "updated_at": "2026-12-03T23:47:51Z" } }
+                ]}
+            }))
+        };
+        let run_status = |run: &str, s: &str| {
+            frame(serde_json::json!({
+                "cursor": "c", "type": "projection_update",
+                "state": { "thread_id": "t1", "items": [
+                    { "run_status": { "run_id": run, "status": s } }
+                ]}
+            }))
+        };
+        let mut t = Transcript::default();
+        t.apply(run_status(RUN, "running"));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a1",
+            "running",
+        ));
+        t.apply(run_status(RUN, "cancelled"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let second_sent = chrono::Utc::now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": { "thread_id": "t1" }, "messages": [
+                    { "message_id": "m1", "sequence": 1, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN, "content": "check my mail",
+                      "created_at": "2026-12-03T23:47:39Z" },
+                    { "message_id": "m2", "sequence": 2, "kind": "user", "status": "submitted",
+                      "turn_run_id": RUN2, "content": "i dont see any sign in",
+                      "created_at": second_sent.to_rfc3339() }
+                ]
+            }))
+            .expect("timeline decodes"),
+        );
+        t.apply(run_status(RUN2, "running"));
+        t.apply(activity(
+            RUN2,
+            "6f1c1c0e-0000-4000-8000-0000000000a2",
+            "running",
+        ));
+        // A frame of the stopped run first seen after the next prompt (a
+        // replay, a slow stream): it is still the stopped run's.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        t.apply(activity(
+            RUN,
+            "6f1c1c0e-0000-4000-8000-0000000000a3",
+            "failed",
+        ));
+
+        let rows = t.rows();
+        let late = rows
+            .iter()
+            .position(|r| r.key().contains("0000000000a3"))
+            .expect("the late frame draws");
+        let at = |pred: &dyn Fn(&Row) -> bool| rows.iter().position(pred);
+        let stopped = at(&|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN))
+            .expect("the stopped run keeps its notice");
+        let second =
+            at(&|r| matches!(r, Row::User { text, .. } if text == "i dont see any sign in"))
+                .expect("second prompt");
+        assert!(
+            stopped < second,
+            "Stopped belongs above the next prompt: {rows:#?}"
+        );
+        assert!(
+            late < stopped,
+            "the stopped run's late frame stays with it, above its notice: {rows:#?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r, Row::RunNotice { run_id, .. } if run_id == RUN2)),
+            "the running turn has no notice"
+        );
     }
 
     /// Captured from a live gateway: Stop pressed during the thinking phase.

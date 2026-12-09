@@ -459,8 +459,8 @@ fn pick_files(s: &mut State, tx: &mut Tx) {
         title: "Attach".into(),
         ..Default::default()
     };
-    tx.open_file(options, |s: &mut State, result, _| match result {
-        Ok(Some(path)) => attach(s, vec![path]),
+    tx.open_files(options, |s: &mut State, result, _| match result {
+        Ok(Some(paths)) => attach(s, paths),
         Ok(None) => {}
         Err(e) => {
             if let Some(d) = s.workspace.draft.as_mut() {
@@ -538,11 +538,18 @@ fn paste(s: &mut State, pasted: inline_files::Pasted) {
     match pasted {
         inline_files::Pasted::Paths(paths) => attach(s, paths),
         inline_files::Pasted::Image { bytes, mime } => {
+            let backend = crate::remote::attachment_backend(s);
             let (Some(draft), Some(session)) = (s.workspace.draft.as_mut(), s.session.as_ref())
             else {
                 return;
             };
-            match inline_files::pasted_image(bytes, mime, &draft.staged, &session.attachments) {
+            match inline_files::pasted_image(
+                bytes,
+                mime,
+                &draft.staged,
+                &session.attachments,
+                backend,
+            ) {
                 Ok(file) => place(s, vec![file]),
                 Err(problem) => draft.error = Some(problem),
             }
@@ -746,6 +753,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         1,
         8,
     );
+    let remove: std::rc::Rc<dyn Fn(&mut State, u64)> = std::rc::Rc::new(|s: &mut State, key| {
+        if let Some(draft) = s.workspace.draft.as_mut() {
+            crate::chat::thumbs::remove_pill(&mut draft.input, key);
+        }
+        on_change(s);
+    });
+    let input = match crate::chat::thumbs::strip(s, &draft.staged, remove) {
+        Some(strip) => col().w_full().child(strip).child(input),
+        None => input,
+    };
     let thread_over = super::thread_drag::over_draft(s);
     let actions = row()
         .key("composer-actions")

@@ -1286,6 +1286,24 @@ impl RuntimeCredentialAccountResolver for AlwaysAuthRequiredResolver {
 }
 
 #[derive(Debug)]
+struct ProviderNotConfiguredResolver;
+
+#[async_trait::async_trait]
+impl RuntimeCredentialAccountResolver for ProviderNotConfiguredResolver {
+    async fn resolve_access_secret(
+        &self,
+        _request: RuntimeCredentialAccountRequest<'_>,
+    ) -> Result<RuntimeCredentialAccessSecret, ironclaw_host_api::dispatch::CredentialStageError>
+    {
+        Err(
+            ironclaw_host_api::dispatch::CredentialStageError::ProviderNotConfigured {
+                gap: ironclaw_host_api::dispatch::CredentialSetupGap::CallbackOriginMissing,
+            },
+        )
+    }
+}
+
+#[derive(Debug)]
 struct FixedHandleResolver(ironclaw_host_api::ids::SecretHandle);
 
 #[async_trait::async_trait]
@@ -1535,6 +1553,57 @@ async fn inject_credential_account_once_fails_when_resolver_returns_auth_require
         "github"
     );
     assert_eq!(credential_requirements[0].provider_scopes, provider_scopes);
+}
+
+/// A missing account whose provider cannot start a sign-in (no OAuth client
+/// on this install) must fail the obligation — never raise an auth gate the
+/// user could not resolve.
+#[tokio::test]
+async fn inject_credential_account_once_fails_without_auth_gate_when_provider_not_configured() {
+    let secret_store = Arc::new(ironclaw_secrets::SecretStore::ephemeral());
+    let governor = Arc::new(ironclaw_resources::InMemoryResourceGovernor::new());
+    let services = BuiltinObligationServices::new(
+        Arc::new(ironclaw_event_log::InMemoryAuditSink::new()),
+        secret_store,
+        governor,
+    )
+    .with_credential_account_resolver(Arc::new(ProviderNotConfiguredResolver));
+    let handler = services.obligation_handler();
+    let context = execution_context(CapabilitySet::default());
+    let capability_id = capability_id();
+    let estimate = ResourceEstimate::default();
+    let obligations = vec![Obligation::InjectCredentialAccountOnce {
+        handle: ironclaw_host_api::ids::SecretHandle::new("mail_account").unwrap(),
+        provider: ironclaw_host_api::ids::VendorId::new("mailvendor").unwrap(),
+        setup: ironclaw_host_api::capability::RuntimeCredentialAccountSetup::OAuth {
+            scopes: vec!["mail.read".to_string()],
+        },
+        provider_scopes: vec!["mail.read".to_string()],
+        requester_extension: ironclaw_host_api::ids::ExtensionId::new("mail").unwrap(),
+    }];
+
+    let err = handler
+        .satisfy(CapabilityObligationRequest {
+            phase: CapabilityObligationPhase::Invoke,
+            context: &context,
+            capability_id: &capability_id,
+            estimate: &estimate,
+            obligations: &obligations,
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            err,
+            CapabilityObligationError::Failed {
+                kind: CapabilityObligationFailureKind::ProviderNotConfigured {
+                    gap: ironclaw_host_api::dispatch::CredentialSetupGap::CallbackOriginMissing,
+                }
+            }
+        ),
+        "expected Failed{{ProviderNotConfigured}} carrying the resolver's gap, got {err:?}"
+    );
 }
 
 #[tokio::test]

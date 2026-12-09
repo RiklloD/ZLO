@@ -36,7 +36,9 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 mod detail;
+mod live_buffer;
 mod liveness;
+use live_buffer::LiveBuffer;
 pub use liveness::stop_requested;
 
 /// What the agent reads when it reaches for its own subagent tool.
@@ -50,9 +52,6 @@ pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const SESSION_TOKEN_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 /// Name the orchestrator MCP server has inside the CLI (`mcp__ironclaw__*`).
 pub const MCP_SERVER_NAME: &str = "ironclaw";
-/// The live text is cumulative; broadcasting it at most this often keeps a
-/// long reply from being copied once per token.
-const TEXT_EMIT_EVERY: Duration = Duration::from_millis(50);
 /// Bound on the tool-input preview shown with an approval.
 pub(crate) const GATE_BODY_MAX_CHARS: usize = 2_000;
 /// Bound on a tool row's subject (the wire allows 2 KiB).
@@ -519,6 +518,9 @@ struct LiveTurn {
     /// Where in the open segment's text the next approval reason starts:
     /// past the text an earlier call kept open, which explained that call.
     said_from: usize,
+    /// Whether a trailing flush is armed for text or thinking held back by
+    /// the broadcast window (`live_buffer`).
+    flush_armed: bool,
 }
 
 /// Unsent bodies of one segment, thinking before text.
@@ -541,6 +543,7 @@ impl LiveTurn {
             stopping: false,
             code_open: false,
             said_from: 0,
+            flush_armed: false,
         }
     }
 
@@ -593,44 +596,6 @@ impl LiveTurn {
     }
 }
 
-/// One cumulative streamed body, broadcast at most every `TEXT_EMIT_EVERY`.
-#[derive(Default)]
-struct LiveBuffer {
-    body: String,
-    /// When the body was last broadcast; `None` while nothing is unsent.
-    sent_at: Option<Instant>,
-    unsent: bool,
-}
-
-impl LiveBuffer {
-    /// Append a delta; `new_block` separates blocks with a blank line, the
-    /// same join the durable timeline uses. Returns the body when it is due.
-    fn push(&mut self, delta: &str, new_block: bool) -> Option<String> {
-        if new_block && !self.body.is_empty() {
-            self.body.push_str("\n\n");
-        }
-        self.body.push_str(delta);
-        self.unsent = true;
-        if self
-            .sent_at
-            .is_some_and(|at| at.elapsed() < TEXT_EMIT_EVERY)
-        {
-            return None;
-        }
-        self.flush()
-    }
-
-    /// The body to broadcast now, if it changed since the last one.
-    fn flush(&mut self) -> Option<String> {
-        if !self.unsent {
-            return None;
-        }
-        self.unsent = false;
-        self.sent_at = Some(Instant::now());
-        Some(self.body.clone())
-    }
-}
-
 pub struct CliBridge {
     approval_timeout: Duration,
     /// How long a steer waits for the replies of the gates it answered
@@ -650,6 +615,8 @@ pub struct CliBridge {
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn crate::bridge_tools::BridgeToolProvider>>>,
     /// What Codex's asks decided, held for their calls (`decision_ledger`).
     pub(crate) decisions: crate::decision_ledger::DecisionLedger,
+    /// This bridge, for the trailing flush a held delta arms.
+    me: std::sync::Weak<CliBridge>,
 }
 
 impl std::fmt::Debug for CliBridge {
@@ -660,7 +627,7 @@ impl std::fmt::Debug for CliBridge {
 
 impl CliBridge {
     pub fn new(approval_timeout: Duration) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             approval_timeout,
             gate_receipt_ms: std::sync::atomic::AtomicU64::new(
                 u64::try_from(GATE_RECEIPT_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
@@ -673,6 +640,7 @@ impl CliBridge {
             plans: Mutex::new(HashMap::new()),
             tool_providers: Mutex::new(Vec::new()),
             decisions: Default::default(),
+            me: me.clone(),
         })
     }
 
@@ -861,10 +829,9 @@ impl CliBridge {
             let thinking = turn.thinking.flush();
             // Code left open across a call carries straight on.
             let new_block = new_block && !std::mem::take(&mut turn.code_open);
-            (
-                done,
-                (turn.segment, thinking, turn.text.push(delta, new_block)),
-            )
+            let bodies = (turn.segment, thinking, turn.text.push(delta, new_block));
+            self.arm_flush(thread, run_id, turn);
+            (done, bodies)
         };
         self.emit_tools(thread, done);
         self.emit_text(thread, run_id, bodies);
@@ -879,16 +846,21 @@ impl CliBridge {
             let Some(turn) = live.get_mut(thread).filter(|t| t.run_id == run_id) else {
                 return;
             };
-            (
-                turn.settle_tools(ToolState::Completed),
-                (turn.segment, turn.thinking.push(delta, new_block), None),
-            )
+            let done = turn.settle_tools(ToolState::Completed);
+            let body = (turn.segment, turn.thinking.push(delta, new_block), None);
+            self.arm_flush(thread, run_id, turn);
+            (done, body)
         };
         self.emit_tools(thread, done);
         self.emit_text(thread, run_id, body);
     }
 
-    fn emit_text(&self, thread: &ThreadId, run_id: &str, (segment, thinking, text): Unsent) {
+    pub(super) fn emit_text(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        (segment, thinking, text): Unsent,
+    ) {
         if let Some(body) = thinking {
             self.emit(LiveEvent::Thinking {
                 thread: thread.clone(),

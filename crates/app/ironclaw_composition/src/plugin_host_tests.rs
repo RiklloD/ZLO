@@ -8,14 +8,19 @@ use ironclaw_extension_registry::{
 };
 use ironclaw_host_api::capability::{CapabilityDescriptor, EffectKind};
 use ironclaw_host_api::{
+    dispatch::DispatchFailureDetail,
     host_port::HostPortCatalog,
+    host_remediation::HostRemediation,
     ids::{RunId, TenantId, ThreadId, UserId},
     path::VirtualPath,
+    result_meta::FailureKind,
+    safe_summary::SafeSummary,
 };
 use ironclaw_host_runtime::{
     CancelRuntimeWorkOutcome, CancelRuntimeWorkRequest, CapabilitySurfaceVersion, HostRuntimeError,
     HostRuntimeHealth, HostRuntimeStatus, RuntimeApprovalResume, RuntimeCapabilityCompleted,
-    RuntimeInvocation, RuntimeStatusRequest, VisibleCapabilityRequest, VisibleCapabilitySurface,
+    RuntimeCapabilityFailure, RuntimeInvocation, RuntimeStatusRequest, VisibleCapabilityRequest,
+    VisibleCapabilitySurface,
 };
 use ironclaw_orchestrator::model::ThreadScope;
 use serde_json::json;
@@ -80,6 +85,8 @@ struct RecordingRuntime {
     requests: Mutex<Vec<RuntimeInvocation>>,
     visible: Mutex<Vec<CapabilityDescriptor>>,
     probes: Mutex<Vec<VisibleCapabilityRequest>>,
+    /// When set, every invocation fails with this.
+    fail_with: Mutex<Option<RuntimeCapabilityFailure>>,
 }
 
 fn resolved(id: &CapabilityId) -> serde_json::Value {
@@ -94,6 +101,9 @@ impl HostRuntime for RecordingRuntime {
     ) -> Result<RuntimeCapabilityOutcome, HostRuntimeError> {
         let capability_id = request.1.clone();
         self.requests.lock().unwrap().push(request);
+        if let Some(failure) = self.fail_with.lock().unwrap().clone() {
+            return Ok(RuntimeCapabilityOutcome::Failed(failure));
+        }
         Ok(RuntimeCapabilityOutcome::Completed(Box::new(
             RuntimeCapabilityCompleted {
                 capability_id,
@@ -414,4 +424,55 @@ async fn a_call_whose_turn_stopped_is_not_dispatched() {
         PluginCallOutcome::Failed(_)
     ));
     assert!(runtime.requests.lock().unwrap().is_empty());
+}
+
+/// A failed call whose failure carries the host's fix (e.g. "add the OAuth
+/// client credentials in Settings → Extensions"): the CLI agent's tool
+/// result names both what went wrong and that fix, whether the remediation
+/// rides the failure directly or under a host summary.
+#[tokio::test]
+async fn a_failed_call_carries_the_hosts_fix_to_the_cli_agent() {
+    const FIX: &str = "Add the OAuth client credentials in Settings → Extensions, then try again.";
+    let remediation = || DispatchFailureDetail::HostRemediation {
+        text: HostRemediation::new(FIX).unwrap(),
+    };
+    let capability = CapabilityId::new("github.create_issue").unwrap();
+    let direct = RuntimeCapabilityFailure::new(
+        capability.clone(),
+        FailureKind::OperationFailed,
+        Some("extension is not connected".into()),
+    )
+    .with_detail(remediation());
+    let nested =
+        RuntimeCapabilityFailure::new(capability.clone(), FailureKind::Authorization, None)
+            .with_detail(DispatchFailureDetail::HostSummary {
+                summary: SafeSummary::new("sign-in is not set up").unwrap(),
+                detail: Some(Box::new(remediation())),
+            });
+
+    for (failure, cause) in [
+        (direct, "extension is not connected"),
+        (nested, "sign-in is not set up"),
+    ] {
+        let (runtime, host) = host();
+        *runtime.fail_with.lock().unwrap() = Some(failure);
+        let PluginCallOutcome::Failed(text) = host.call(call("alice", "github.create_issue")).await
+        else {
+            panic!("a failed call is Failed");
+        };
+        assert!(text.starts_with(cause), "{text}");
+        assert!(text.contains(FIX), "the host's fix is dropped: {text}");
+    }
+
+    // Without a remediation the text is the cause alone.
+    let (runtime, host) = host();
+    *runtime.fail_with.lock().unwrap() = Some(RuntimeCapabilityFailure::new(
+        capability,
+        FailureKind::OperationFailed,
+        Some("no such issue".into()),
+    ));
+    assert_eq!(
+        host.call(call("alice", "github.create_issue")).await,
+        PluginCallOutcome::Failed("no such issue".into())
+    );
 }

@@ -421,6 +421,9 @@ impl ChannelWorkflowFactory for RebornChannelWorkflowFactory {
         if let Some(approval) = &self.services.approval_interaction {
             inbound = inbound.with_approval_interactions(Arc::clone(approval));
         }
+        if let Some(auth) = &self.services.auth_interaction {
+            inbound = inbound.with_auth_interactions(Arc::clone(auth));
+        }
         if let Some(dispatch) = &self.services.steer_dispatch {
             inbound = inbound.with_steer_dispatch(Arc::clone(dispatch));
         }

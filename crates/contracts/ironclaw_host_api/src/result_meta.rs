@@ -260,6 +260,11 @@ declare_failure_kinds! {
     UnsupportedRunner => "unsupported_runner",
     /// The runtime for this capability is absent.
     MissingRuntime => "missing_runtime",
+    /// A credential the call needs is missing and this install cannot offer
+    /// the user anything to act on for it (no sign-in link, pairing code, or
+    /// device link). A setup step outside the run comes first; the failure's
+    /// `HostRemediation` detail names it.
+    SetupRequired => "setup_required",
     /// Host-side client machinery fault.
     Client => "client",
     /// Host-side executor machinery fault.
@@ -386,7 +391,8 @@ impl CapabilityRecoveryHint {
             | FailureKind::UnsupportedRunner
             | FailureKind::RuntimeMismatch
             | FailureKind::ExtensionRuntimeMismatch
-            | FailureKind::Manifest => Self::CompleteSetup,
+            | FailureKind::Manifest
+            | FailureKind::SetupRequired => Self::CompleteSetup,
 
             // Refused, and no amount of rewording changes that.
             FailureKind::PolicyDenied
@@ -497,6 +503,7 @@ impl FailureKind {
             | Self::MissingRuntimeBackend
             | Self::UnsupportedRunner
             | Self::MissingRuntime
+            | Self::SetupRequired
             | Self::Client
             | Self::Executor
             // Unclassifiable is NOT retryable: it may be permanent, and
@@ -1089,6 +1096,22 @@ mod tests {
             serde_json::from_value::<ResultProgress>(serde_json::json!("complete")).unwrap(),
             ResultProgress::MadeProgress
         );
+    }
+
+    /// A credential the install cannot offer any sign-in for is a setup step
+    /// outside the run: the model is told to complete setup (not to
+    /// authenticate — no sign-in exists), survives the failure, and the kind
+    /// round-trips on the wire.
+    #[test]
+    fn setup_required_tells_the_model_to_complete_setup() {
+        let kind = FailureKind::SetupRequired;
+        assert_eq!(
+            CapabilityRecoveryHint::for_failure_kind(kind),
+            CapabilityRecoveryHint::CompleteSetup
+        );
+        assert_eq!(kind.fate(), FailureFate::ModelVisible);
+        assert_eq!(kind.as_str(), "setup_required");
+        assert_eq!(FailureKind::from_tag("setup_required"), kind);
     }
 
     #[test]

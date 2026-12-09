@@ -483,6 +483,11 @@ impl HostedMcpPreparationService {
                             requirements,
                         )?,
                     )),
+                    CredentialStageError::ProviderNotConfigured { gap } => {
+                        Err(ProductOperationFailure::ProviderInstanceNotConfigured {
+                            reason: gap.summary().to_string(),
+                        })
+                    }
                     CredentialStageError::Backend => Err(ProductOperationFailure::Transient {
                         reason: "hosted MCP credential staging is temporarily unavailable"
                             .to_string(),

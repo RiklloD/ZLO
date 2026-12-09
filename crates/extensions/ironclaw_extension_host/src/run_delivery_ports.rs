@@ -60,7 +60,10 @@ impl AuthChallengeProvider for RecipeAuthChallengeProvider {
         gate_ref: &str,
         credential_requirements: &[ironclaw_host_api::decision::RuntimeCredentialAuthRequirement],
     ) -> Result<Option<AuthChallengeView>, AuthProductError> {
-        if let [requirement] = credential_requirements
+        if let Some(requirement) =
+            ironclaw_host_api::decision::RuntimeCredentialAuthRequirement::sole_prompt(
+                credential_requirements,
+            )
             && requirement.setup == RuntimeCredentialAccountSetup::Pairing
         {
             let Some(service) = self

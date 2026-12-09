@@ -2,9 +2,9 @@
 //! through the shared synthetic gate over the production settings: a tool
 //! the engine marks read-only runs without an approval, yet the person's
 //! own setting for it still rules (Disabled denies, Ask each time asks,
-//! unreadable settings refuse); an acting tool parks on the person, and its
-//! thread's engine is warmed meanwhile, unless the thread is read-only,
-//! which refuses it before anyone is asked. An unattended run is offered no
+//! unreadable settings refuse); an acting tool parks on the person,
+//! unless the thread is read-only, which refuses it before anyone is
+//! asked. An unattended run is offered no
 //! computer use unless its automation names a reading tool.
 
 use std::sync::Mutex;
@@ -18,11 +18,10 @@ use ironclaw_product_contracts::computer_use::{
 
 use super::*;
 
-/// Records calls and warm starts; nothing touches a screen.
+/// Records calls; nothing touches a screen.
 #[derive(Default)]
 struct Recording {
     calls: Mutex<Vec<String>>,
-    warmed: Mutex<Vec<(ComputerUseSession, Option<String>)>>,
     /// The thread is set to read-only: acting tools are refused.
     read_only: AtomicBool,
 }
@@ -79,12 +78,6 @@ impl ComputerUseSessions for Recording {
         _: Option<&str>,
     ) -> Value {
         Value::Null
-    }
-    fn prewarm(&self, session: &ComputerUseSession, tool: Option<&str>) {
-        self.warmed
-            .lock()
-            .unwrap()
-            .push((session.clone(), tool.map(str::to_string)));
     }
     fn refusal_before_approval(&self, _: &ComputerUseSession, tool: &str) -> Option<Value> {
         (tool == "click" && self.read_only.load(Ordering::SeqCst))
@@ -159,7 +152,7 @@ impl Gate {
 }
 
 #[tokio::test]
-async fn a_reading_tool_runs_unasked_and_an_acting_one_parks_and_warms_the_engine() {
+async fn a_reading_tool_runs_unasked_and_an_acting_one_parks() {
     let (_dir, gate, sessions) =
         computer_use_gate("computer-use-reads", FlakyOverrides::new()).await;
 
@@ -167,7 +160,6 @@ async fn a_reading_tool_runs_unasked_and_an_acting_one_parks_and_warms_the_engin
     assert_eq!(read.kind(), "done", "{read:?}");
     assert_eq!(*sessions.calls.lock().unwrap(), ["list_windows"]);
     assert_eq!(gate.approval_requests().await, 0, "a read asks nothing");
-    assert!(sessions.warmed.lock().unwrap().is_empty());
 
     let (act, _) = gate.call_tool("computer_use_click").await;
     assert!(matches!(act, Resolution::Blocked(_)), "{act:?}");
@@ -176,11 +168,6 @@ async fn a_reading_tool_runs_unasked_and_an_acting_one_parks_and_warms_the_engin
         ["list_windows"],
         "the click waits for the person"
     );
-    let warmed = sessions.warmed.lock().unwrap().clone();
-    assert_eq!(warmed.len(), 1);
-    assert_eq!(warmed[0].0.thread_id, gate.run.scope.thread_id);
-    assert_eq!(warmed[0].0.user_id, user());
-    assert_eq!(warmed[0].1.as_deref(), Some("click"));
 }
 
 /// The person's own setting for a reading tool still rules: Disabled
@@ -218,7 +205,7 @@ async fn a_reading_tool_honours_disabled_ask_each_time_and_unreadable_settings()
 }
 
 /// On a thread set to read-only an acting tool is refused before anyone is
-/// asked (no approval request, no warm start); reading tools still run.
+/// asked (no approval request); reading tools still run.
 #[tokio::test]
 async fn a_read_only_thread_refuses_an_acting_tool_without_asking() {
     let (_dir, gate, sessions) =
@@ -228,7 +215,6 @@ async fn a_read_only_thread_refuses_an_acting_tool_without_asking() {
     let (act, _) = gate.call_tool("computer_use_click").await;
     assert_eq!(act.kind(), "done", "answered with the refusal: {act:?}");
     assert_eq!(gate.approval_requests().await, 0, "nobody is asked");
-    assert!(sessions.warmed.lock().unwrap().is_empty());
     assert!(sessions.calls.lock().unwrap().is_empty());
 
     let (read, _) = gate.call_tool("computer_use_list_windows").await;

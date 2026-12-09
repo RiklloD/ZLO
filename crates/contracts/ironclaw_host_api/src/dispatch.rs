@@ -714,7 +714,79 @@ impl fmt::Debug for DispatchError {
     }
 }
 
-/// Stable two-variant error for staged credential operations.
+/// Why this install cannot offer the user anything to act on for a missing
+/// credential. Each one has a different fix, so the cause travels typed to
+/// whoever words the remediation (host text only — never manifest or server
+/// text).
+///
+/// An auth gate is raised only when the user can be shown a sign-in, a token
+/// prompt, a pairing code, or a device link. When none of those can be
+/// produced, a gate would park the run behind a prompt nobody can act on; the
+/// call fails instead with the fix for this gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialSetupGap {
+    /// The provider's OAuth recipe needs a client (id/secret) that this
+    /// install has not configured.
+    ClientCredentialsMissing,
+    /// The install has no OAuth callback address, so no OAuth sign-in can
+    /// start for any provider, whatever client credentials exist.
+    CallbackOriginMissing,
+    /// No sign-in recipe resolves for the provider the credential names (the
+    /// extension that declared it is gone, or its manifest carries no recipe
+    /// for that provider).
+    SignInRecipeMissing,
+    /// The provider's sign-in recipe is not a usable OAuth sign-in recipe
+    /// (it fails validation, or names a different setup kind).
+    SignInRecipeInvalid,
+    /// The credential is satisfied by channel pairing, and no pairing service
+    /// is registered for the extension that asked.
+    PairingUnavailable,
+    /// The credential is satisfied by a linked device, and this install has
+    /// no device-link driver composed.
+    DeviceLinkUnavailable,
+    /// The credential names a setup kind this build no longer supports (a
+    /// persisted requirement from an older release).
+    RetiredSetup,
+    /// The capability asked for authentication but declares no credential the
+    /// user could be asked for (e.g. an MCP server answering 401/403 for an
+    /// extension with no runtime credentials).
+    UndeclaredCredential,
+    /// The call needs several credentials at once and none of them can be
+    /// offered from a sign-in prompt, which shows one challenge (e.g. a hosted
+    /// MCP server answering 401 for an extension that declares two pasted
+    /// tokens). The extension's setup page takes them together.
+    SeveralCredentialsRequired,
+}
+
+impl CredentialSetupGap {
+    /// Short, fixed, sanitized description of the gap for operation-failure
+    /// reasons. Host text only.
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::ClientCredentialsMissing => {
+                "no OAuth client is configured for this extension's provider"
+            }
+            Self::CallbackOriginMissing => {
+                "no OAuth callback address is configured on this install"
+            }
+            Self::SignInRecipeMissing => "no sign-in recipe is available for this extension",
+            Self::SignInRecipeInvalid => "this extension's sign-in recipe is not usable",
+            Self::PairingUnavailable => "account pairing is not available for this extension",
+            Self::DeviceLinkUnavailable => "device linking is not available on this install",
+            Self::RetiredSetup => {
+                "this extension asks for a sign-in kind this build no longer supports"
+            }
+            Self::UndeclaredCredential => {
+                "this extension asked for sign-in but declares no credential to sign in with"
+            }
+            Self::SeveralCredentialsRequired => {
+                "this extension needs several credentials, which a sign-in prompt cannot ask for together"
+            }
+        }
+    }
+}
+
+/// Stable error for staged credential operations.
 ///
 /// Both the host-runtime staging layer (`ProductAuthCredentialStageError`) and the
 /// per-extension staging traits (e.g. `GsuiteCredentialStageError`) map 1:1 to this
@@ -723,6 +795,15 @@ impl fmt::Debug for DispatchError {
 pub enum CredentialStageError {
     /// Credential is missing, expired, or revoked — user must re-authenticate.
     AuthRequired,
+    /// Credential is missing AND this install cannot offer the user anything
+    /// to act on for it (no sign-in, pairing code, or device link can be
+    /// produced); `gap` names why.
+    ///
+    /// Distinct from [`Self::AuthRequired`] because no user action can satisfy
+    /// it: an auth gate raised for it could never render anything to act on
+    /// and would park the run forever. Callers surface it as a correctable,
+    /// model-visible failure naming the setup step for `gap` instead.
+    ProviderNotConfigured { gap: CredentialSetupGap },
     /// Internal staging failure not attributable to the user's credentials.
     Backend,
 }

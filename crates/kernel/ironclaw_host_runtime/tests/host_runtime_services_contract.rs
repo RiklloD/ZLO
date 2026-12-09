@@ -2688,6 +2688,118 @@ async fn host_runtime_services_resume_missing_runtime_secret_returns_auth_gate()
     );
 }
 
+/// An approved resume whose dispatch then needs a credential this install
+/// cannot offer any sign-in for must not park — and must not leave the
+/// one-shot approval lease claimed either. The kernel keeps the claimed lease
+/// on an auth bounce (so an auth-resume can reuse it without a second human
+/// approval); once the host turns that bounce terminal, the record and the
+/// lease settle together: run `Failed`, lease no longer reusable.
+#[tokio::test]
+async fn host_runtime_services_approved_resume_into_a_dead_gate_settles_record_and_lease() {
+    use ironclaw_host_api::capability::RuntimeCredentialAccountSetup;
+    use ironclaw_host_api::dispatch::{CredentialSetupGap, CredentialStageError};
+    use ironclaw_host_api::ids::{ExtensionId, VendorId};
+
+    #[derive(Debug)]
+    struct PairingUnavailableResolver;
+
+    #[async_trait::async_trait]
+    impl ironclaw_host_runtime::RuntimeCredentialAccountResolver for PairingUnavailableResolver {
+        async fn resolve_access_secret(
+            &self,
+            _request: ironclaw_host_runtime::RuntimeCredentialAccountRequest<'_>,
+        ) -> Result<ironclaw_host_runtime::RuntimeCredentialAccessSecret, CredentialStageError>
+        {
+            Err(CredentialStageError::AuthRequired)
+        }
+
+        async fn credential_setup_gap(
+            &self,
+            _request: ironclaw_host_runtime::RuntimeCredentialAccountRequest<'_>,
+        ) -> Result<Option<CredentialSetupGap>, CredentialStageError> {
+            Ok(Some(CredentialSetupGap::PairingUnavailable))
+        }
+    }
+
+    let run_state = Arc::new(ironclaw_processes::in_memory_backed_process_invocation_state_store());
+    let approval_requests = Arc::new(ironclaw_approvals::in_memory_backed_approval_request_store());
+    let capability_leases = Arc::new(in_memory_backed_capability_lease_store());
+    let script_runtime = Arc::new(RecordingScriptExecutor::default());
+    let services = HostRuntimeServices::new(
+        Arc::new(registry_with_manifest(SCRIPT_MANIFEST)),
+        Arc::new(DiskFilesystem::new()),
+        Arc::new(InMemoryResourceGovernor::new()),
+        Arc::new(ApprovalThenObligationAuthorizer {
+            obligation: Obligation::InjectCredentialAccountOnce {
+                handle: SecretHandle::new("paired_account").unwrap(),
+                provider: VendorId::new("pairing-vendor").unwrap(),
+                setup: RuntimeCredentialAccountSetup::Pairing,
+                provider_scopes: Vec::new(),
+                requester_extension: ExtensionId::new("script").unwrap(),
+            },
+        }),
+        ironclaw_processes::in_memory_backed_process_services(),
+        CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+    )
+    .with_trust_policy(Arc::new(local_manifest_trust_policy(
+        "script",
+        vec![EffectKind::DispatchCapability],
+    )))
+    .with_invocation_state(Arc::clone(&run_state))
+    .with_approval_requests(Arc::clone(&approval_requests))
+    .with_capability_leases(Arc::clone(&capability_leases))
+    .with_secret_store(Arc::new(SecretStore::ephemeral()))
+    .with_runtime_credential_account_resolver(Arc::new(PairingUnavailableResolver))
+    .with_script_runtime(Arc::clone(&script_runtime));
+    let runtime = services.host_runtime_for_local_testing();
+    let context = execution_context_without_grants();
+    let scope = context.resource_scope.clone();
+    let estimate = ResourceEstimate::default();
+    let input = json!({"message": "approval then a dead gate"});
+
+    let gate = block_for_approval(&runtime, context.clone(), estimate.clone(), input.clone()).await;
+    let lease =
+        approve_dispatch_for_services(&services, &scope, gate.approval_request_id, None).await;
+
+    let resumed = runtime
+        .resume_capability((
+            context,
+            gate.approval_request_id,
+            script_capability_id(),
+            estimate,
+            input,
+        ))
+        .await
+        .unwrap();
+
+    let RuntimeCapabilityOutcome::Failed(failure) = resumed else {
+        panic!("expected a visible setup failure, not a dead auth gate, got {resumed:?}");
+    };
+    assert_eq!(failure.kind, FailureKind::SetupRequired);
+    let run = run_state
+        .get(&scope, scope.invocation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.status, ProcessInvocationStatus::Failed);
+    let lease_status = capability_leases
+        .get(&scope, lease.grant.id)
+        .await
+        .unwrap()
+        .status;
+    assert!(
+        !matches!(
+            lease_status,
+            CapabilityLeaseStatus::Claimed | CapabilityLeaseStatus::Dispatching
+        ),
+        "a terminal setup failure must not leave the approval lease reusable, got {lease_status:?}"
+    );
+    assert!(
+        script_runtime.recorded_mounts().is_empty(),
+        "the missing credential must stop before dispatch"
+    );
+}
+
 #[tokio::test]
 async fn host_runtime_services_resume_changed_input_fails_before_lease_claim_or_dispatch() {
     let fixture = approval_resume_fixture();

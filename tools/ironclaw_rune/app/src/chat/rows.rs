@@ -15,8 +15,8 @@ use zlo_client::transcript::{AttachmentChip, GateState, Row, ToolStatus};
 
 use super::composer::{attachment_card, sent_subtitle};
 use super::{
-    ChatState, actions, approval_reason, chat_for, flow, inline_files, menu, reject_feedback,
-    visual,
+    ChatState, actions, approval_reason, auth_gate, chat_for, fix_it, flow, inline_files, menu,
+    reject_feedback, visual,
 };
 use crate::icons;
 use crate::state::State;
@@ -299,6 +299,7 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
             allow_always,
             state,
             reason,
+            auth,
         } => {
             let card = render_gate(
                 s,
@@ -313,6 +314,7 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                     allow_always: *allow_always,
                     state: *state,
                     reason: reason.as_deref(),
+                    auth: auth.as_deref(),
                 },
                 k,
             );
@@ -326,6 +328,12 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
             }
             gate
         }
+        Row::FixIt {
+            key,
+            text: words,
+            extension,
+            ..
+        } => fix_it::render(s, key, words, extension.as_deref(), k),
         Row::RunNotice {
             key,
             run_id,
@@ -691,6 +699,7 @@ struct Gate<'a> {
     allow_always: bool,
     state: GateState,
     reason: Option<&'a str>,
+    auth: Option<&'a zlo_client::transcript::AuthCard>,
 }
 
 /// Zeron's chip language: a hairline card with an icon tile, a quiet label
@@ -721,23 +730,35 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
                 .center_y()
                 .child(crate::design::kit::Spinner::new().size(12.).build(k))
                 .child(
-                    text(match decision {
-                        GateDecision::Decline => "Declined, waiting for IronClaw to confirm",
-                        GateDecision::Approve { .. } => "Approved, waiting for IronClaw to confirm",
+                    text(match (g.kind, decision) {
+                        (ProductGateKind::Auth, GateDecision::Decline) => {
+                            "Sign-in cancelled, waiting for IronClaw to confirm"
+                        }
+                        (ProductGateKind::Auth, GateDecision::Approve { .. }) => {
+                            "Connecting, waiting for IronClaw to confirm"
+                        }
+                        (_, GateDecision::Decline) => "Declined, waiting for IronClaw to confirm",
+                        (_, GateDecision::Approve { .. }) => {
+                            "Approved, waiting for IronClaw to confirm"
+                        }
                     })
                     .font(small)
                     .color(p.text_muted),
                 ),
         ),
-        // Sign-in flows run in the browser; the gate clears when they finish.
-        (GateState::Open, ProductGateKind::Auth) => Some(
-            row().child(
-                text("Finish this sign-in from the browser (sidebar, Open in browser).")
-                    .font(small)
-                    .color(p.text_muted)
-                    .wrap(),
-            ),
-        ),
+        // A sign-in: its challenge's own action (link, paste field, code)
+        // and Cancel; the gate clears when the sign-in finishes.
+        (GateState::Open, ProductGateKind::Auth) => Some(auth_gate::render_actions(
+            s,
+            chat,
+            &auth_gate::AuthGate {
+                key: g.key,
+                run_id: g.run_id,
+                gate_ref: g.gate_ref,
+                card: g.auth,
+            },
+            k,
+        )),
         (GateState::Open, kind) => {
             let mut buttons = row().gap(8.).flex_wrap().child(decide(
                 "Approve  ⌘↵",

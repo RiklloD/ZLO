@@ -118,6 +118,41 @@ pub struct RuntimeCredentialAuthRequirement {
     pub provider_scopes: Vec<String>,
 }
 
+impl RuntimeCredentialAuthRequirement {
+    /// The requirement a blocked-auth prompt can draw its requirement-derived
+    /// card for (a pasted-token form, a pairing panel, a device-link card, or
+    /// the OAuth card): the gate's one and only requirement, unless that
+    /// requirement's setup kind is retired. A gate with several requirements
+    /// has no such card — the prompt shows one challenge.
+    ///
+    /// The rule the product prompt's fallback renders by and the host's
+    /// pre-gate check judges by; neither re-derives it.
+    pub fn sole_prompt(requirements: &[Self]) -> Option<&Self> {
+        match requirements {
+            [requirement] if requirement.setup != RuntimeCredentialAccountSetup::Retired => {
+                Some(requirement)
+            }
+            _ => None,
+        }
+    }
+
+    /// Every requirement of one gate that its prompt could offer the user:
+    /// the [`sole_prompt`](Self::sole_prompt) requirement, or — in a gate with
+    /// several — each OAuth requirement, for which the sign-in driver builds a
+    /// link whatever the gate's size. An empty iterator means the prompt has
+    /// nothing to offer (e.g. two pasted tokens at once).
+    pub fn promptable(requirements: &[Self]) -> impl Iterator<Item = &Self> {
+        let sole = Self::sole_prompt(requirements);
+        requirements.iter().filter(move |requirement| match sole {
+            Some(sole) => std::ptr::eq(*requirement, sole),
+            None => matches!(
+                requirement.setup,
+                RuntimeCredentialAccountSetup::OAuth { .. }
+            ),
+        })
+    }
+}
+
 /// Canonical obligation evaluation classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

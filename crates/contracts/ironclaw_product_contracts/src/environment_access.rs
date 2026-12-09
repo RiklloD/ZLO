@@ -65,13 +65,6 @@ pub struct EnvironmentDescriptor {
     /// (`crate::peer`). `false` from older backends.
     #[serde(default)]
     pub peer_links: bool,
-    /// This backend reads a peer call's unattended mark
-    /// (`crate::peer::PeerToolRequest::unattended`) and runs what an
-    /// unattended caller starts as unattended. `false` from older backends,
-    /// which would treat an automation's call as a person's, so a linking
-    /// side never sends them an unattended call.
-    #[serde(default)]
-    pub peer_unattended_mark: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -640,12 +633,11 @@ mod tests {
             "server_version": "0.41.0",
             "protocol_version": 1,
             "pairing": ["one_time_code", "tailnet_identity"],
-            "tailnet_url": "https://studio.tail9915dd.ts.net",
+            "tailnet_url": "https://studio.tailabc123.ts.net",
             "build_commit": "94172fa26",
             "self_update": true,
             "addresses": ["http://100.101.102.103:3000"],
-            "peer_links": true,
-            "peer_unattended_mark": true
+            "peer_links": true
         });
         let parsed: EnvironmentDescriptor = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(
@@ -670,7 +662,6 @@ mod tests {
         assert!(!parsed.self_update);
         assert!(parsed.addresses.is_empty());
         assert!(!parsed.peer_links);
-        assert!(!parsed.peer_unattended_mark);
     }
 
     #[test]

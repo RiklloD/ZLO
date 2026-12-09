@@ -15,10 +15,12 @@ use std::time::{Duration, Instant};
 
 use zlo_client::transcript::Row;
 
-/// Commit steps are at least this far apart: just under one 60 Hz frame,
-/// so a step lands on every display frame the caller's tick asks for
-/// (`chat::pace_tick`) and a frame that comes a little early is not skipped.
-const STEP: Duration = Duration::from_millis(14);
+/// Commit steps are at least this far apart. The caller's due time
+/// (`chat::pace_tick` less `chat::PACE_SLACK`, 12.7 ms) is the one gate
+/// that times steps; this one sits below it and only keeps two steps out of
+/// one frame. Were it above the caller's gate, a frame the caller lets
+/// through would reveal nothing and push the next step a frame later.
+const STEP: Duration = Duration::from_millis(10);
 /// A word still being typed is held back this long before it shows.
 const HOLD: Duration = Duration::from_millis(90);
 const FLOOR_CHARS_PER_SEC: f64 = 120.;
@@ -310,6 +312,27 @@ mod tests {
             Row::Assistant { text, .. } => text,
             _ => "",
         }
+    }
+
+    /// A row the pacer tracks steps whenever the caller's due time lets a
+    /// frame through (a tick less `chat::PACE_SLACK`, 12.7 ms at 60 Hz): its
+    /// own gate never turns that frame away. At 14 ms it did, and the frame
+    /// revealed nothing while the caller still moved its deadline on.
+    #[test]
+    fn a_tracked_row_steps_at_the_callers_earliest_due_time() {
+        let mut pacer = Pacer::default();
+        let t0 = Instant::now();
+        let rows = reply(&"word ".repeat(200), true);
+        step(&mut pacer, &rows, true, t0, false);
+        let at = t0 + Duration::from_millis(20);
+        let (first, _) = step(&mut pacer, &rows, true, at, false);
+        let due = crate::chat::pace_tick(false) - Duration::from_micros(4_000);
+        let (next, behind) = step(&mut pacer, &rows, true, at + due, false);
+        assert!(behind, "text still behind");
+        assert!(
+            shown(&next).len() > shown(&first).len(),
+            "the step at the caller's due time showed more"
+        );
     }
 
     #[test]

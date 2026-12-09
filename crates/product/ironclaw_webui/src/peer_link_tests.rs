@@ -228,7 +228,7 @@ impl EnvironmentAccessService for NoAccess {
 /// A receiver on loopback: its descriptor (reading the mark or not, as an
 /// up-to-date or older build would say) and its real peer routes. Returns
 /// the linking side's service, linked to it, and what the receiver ran.
-async fn linked_to(reads_mark: bool) -> (HttpPeerLinkService, Arc<Recorder>) {
+async fn linked_to() -> (HttpPeerLinkService, Arc<Recorder>) {
     let recorder = Arc::new(Recorder::default());
     let descriptor = EnvironmentDescriptor {
         environment_id: ENV.into(),
@@ -241,7 +241,6 @@ async fn linked_to(reads_mark: bool) -> (HttpPeerLinkService, Arc<Recorder>) {
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
-        peer_unattended_mark: reads_mark,
     };
     let app = receiver_routes(Arc::clone(&recorder)).route(
         ENVIRONMENT_DESCRIPTOR_PATH,
@@ -291,47 +290,10 @@ fn call(unattended: Option<bool>) -> PeerToolRequest {
     }
 }
 
-/// An older receiver would run an automation's call as a person's: an
-/// unattended run's call (or one that does not say) is refused before it
-/// leaves, with a reason the model can relay. A person's call still goes.
+/// A receiver gets both attended and unattended calls, each marked as sent.
 #[tokio::test]
-async fn an_unattended_run_never_calls_a_receiver_that_cannot_read_the_mark() {
-    let (service, recorder) = linked_to(false).await;
-
-    for unattended in [Some(true), None] {
-        let refused = service
-            .call_tool(ENV, "t3_delegate", call(unattended))
-            .await
-            .unwrap_err();
-        let PeerLinkError::Refused(message) = refused else {
-            panic!("expected a refusal, got {refused:?}");
-        };
-        assert!(message.contains("older version"), "{message}");
-        assert!(message.contains("Update ZLO on vps"), "{message}");
-    }
-    assert!(recorder.calls().is_empty(), "nothing reached the receiver");
-
-    // `t3_task` (status, list, cancel) starts nothing: an automation's task
-    // launched before an update can still be followed and cancelled.
-    service
-        .call_tool(ENV, "t3_task", call(Some(true)))
-        .await
-        .unwrap();
-    assert_eq!(recorder.calls().len(), 1, "t3_task reached the receiver");
-
-    service
-        .call_tool(ENV, "t3_delegate", call(Some(false)))
-        .await
-        .unwrap();
-    let calls = recorder.calls();
-    assert_eq!(calls.len(), 2);
-    assert!(!calls[1].0.unattended, "a person's call stays attended");
-}
-
-/// An up-to-date receiver gets both kinds of call, each marked as sent.
-#[tokio::test]
-async fn an_up_to_date_receiver_gets_attended_and_unattended_calls() {
-    let (service, recorder) = linked_to(true).await;
+async fn a_receiver_gets_attended_and_unattended_calls() {
+    let (service, recorder) = linked_to().await;
     service
         .call_tool(ENV, "t3_delegate", call(Some(false)))
         .await

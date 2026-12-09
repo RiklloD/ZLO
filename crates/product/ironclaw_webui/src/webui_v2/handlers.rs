@@ -712,6 +712,9 @@ const PROJECT_FS_ROOT: &str = "/workspace";
 pub struct ProjectFsQuery {
     #[serde(default)]
     pub path: Option<String>,
+    /// Listing only: also report each entry's size and modified time.
+    #[serde(default)]
+    pub details: bool,
 }
 
 /// `GET /api/webchat/v2/threads/{thread_id}/files`
@@ -727,6 +730,7 @@ pub async fn list_project_files(
     let request = RebornProjectFsListRequest {
         thread_id,
         path: project_fs_list_path(query.path),
+        details: query.details,
     };
     let surface = state.bind_services(caller);
     let response = PROJECT_FS_LIST_VIEW
@@ -2392,6 +2396,7 @@ fn capability_failure_http_class(kind: FailureKind) -> CapabilityFailureHttpClas
         | FailureKind::MissingRuntimeBackend
         | FailureKind::UnsupportedRunner
         | FailureKind::MissingRuntime
+        | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Internal

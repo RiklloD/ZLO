@@ -68,7 +68,6 @@ pub use types::{
     DirEntry, FileStat, FileType, FilesystemError, FilesystemOperation, IndexConflictReason,
     IndexPolicy, ScopedAtomicSubtreeEntry, StorageClass, TxnCapability,
 };
-pub use vector::VectorSearchPlan;
 
 fn path_prefix_matches(prefix: &str, path: &str) -> bool {
     std::path::Path::new(path).starts_with(std::path::Path::new(prefix))

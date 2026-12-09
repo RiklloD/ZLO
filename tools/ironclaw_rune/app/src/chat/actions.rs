@@ -37,15 +37,15 @@ pub(crate) fn load_commands(s: &mut State, id: &str) {
     );
 }
 
-/// The paperclip: pick a file to attach.
+/// The paperclip: pick files to attach.
 pub(crate) fn pick_files(id: &str, tx: &mut Tx) {
     let thread = id.to_string();
     let options = rune::FileDialogOptions {
         title: "Attach".into(),
         ..Default::default()
     };
-    tx.open_file(options, move |s: &mut State, result, _tx| match result {
-        Ok(Some(path)) => attach(s, &thread, vec![path]),
+    tx.open_files(options, move |s: &mut State, result, _tx| match result {
+        Ok(Some(paths)) => attach(s, &thread, paths),
         Ok(None) => {}
         Err(e) => set_error(s, &thread, e.to_string()),
     });
@@ -106,8 +106,9 @@ pub(crate) fn paste(s: &mut State, id: &str, pasted: inline_files::Pasted) {
     match pasted {
         inline_files::Pasted::Paths(paths) => attach(s, id, paths),
         inline_files::Pasted::Image { bytes, mime } => {
+            let backend = crate::remote::attachment_backend(s);
             let Some(c) = chat_for(s, id) else { return };
-            match inline_files::pasted_image(bytes, mime, &c.staged, &c.limits) {
+            match inline_files::pasted_image(bytes, mime, &c.staged, &c.limits, backend) {
                 Ok(file) => place(s, id, vec![file]),
                 Err(problem) => c.error = Some(problem),
             }

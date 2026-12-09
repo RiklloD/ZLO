@@ -35,6 +35,8 @@ mod store_skill_files;
 mod surface;
 mod telemetry;
 mod tools;
+#[cfg(test)]
+mod unpark_surface_tests;
 mod workspace;
 
 pub use hermes_keys::HermesKeySource;
