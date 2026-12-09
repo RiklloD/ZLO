@@ -45,6 +45,10 @@ pub fn sm_med() -> TextStyle {
 pub fn sm_semi() -> TextStyle {
     at(13.5, 600.)
 }
+/// A figure in a row of counts.
+pub fn figure() -> TextStyle {
+    at(19., 600.)
+}
 pub const MONO_XS: TextStyle = TextStyle::new(12., 400.).mono();
 
 /// A text in `style` and `color`, truncated to one line.

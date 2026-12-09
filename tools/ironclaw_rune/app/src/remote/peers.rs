@@ -117,6 +117,12 @@ impl Peer {
     fn key(&self) -> String {
         self.computer.key()
     }
+
+    /// What this computer last said about itself (its version, its
+    /// tailnet name), once it has answered.
+    pub fn descriptor(&self) -> Option<&EnvironmentDescriptor> {
+        self.descriptor.as_ref()
+    }
 }
 
 /// A computer option for menus (the focused computer first, then each peer).

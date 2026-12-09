@@ -599,7 +599,38 @@ pub fn machines(s: &mut State) {
         90,
     );
     b.engines = vec![engine("codex", "openai")];
-    s.workspace.inbox.list.rows = vec![a, b, c, k1, k2, k3];
+    // Older threads, so the day strip has a shape.
+    let mut rows = vec![a, b, c, k1, k2, k3];
+    for (ix, mins) in [38, 95, 130, 150, 300, 310, 325, 700, 1180, 1200]
+        .into_iter()
+        .enumerate()
+    {
+        rows.push(crate::workspace::fixtures::row(
+            &format!("old-{ix}"),
+            [
+                "Tidy the release notes",
+                "Why is the nightly red?",
+                "Draft the Linux install guide",
+            ][ix % 3],
+            "default",
+            InboxState::Inbox,
+            mins,
+        ));
+    }
+    s.workspace.inbox.list.rows = rows;
+    s.remote.descriptor = Some(zlo_client::environment_access::EnvironmentDescriptor {
+        environment_id: "11111111-2222-4333-8444-555555555555".into(),
+        label: "This Mac".into(),
+        server_version: "0.41.0".into(),
+        protocol_version: 1,
+        pairing: Vec::new(),
+        tailnet_url: Some("https://macbook.tailabc123.ts.net".into()),
+        build_commit: Some("8943602ecaa0".into()),
+        self_update: false,
+        addresses: Vec::new(),
+        peer_links: true,
+    });
+    machine_peers(s, now);
     s.remote.linked.links = Some(Ok(vec![zlo_client::peer::PeerLinkSummary {
         environment_id: "verpin-cloud".into(),
         label: "Verpin cloud".into(),
@@ -610,6 +641,82 @@ pub fn machines(s: &mut State) {
         preference: zlo_client::peer::BalancePreference::Normal,
         revoked: false,
     }]));
+}
+
+/// Studio answers as a peer with work of its own; Mac mini is asleep.
+fn machine_peers(s: &mut State, now: i64) {
+    use crate::onboarding::gateway::Computer;
+    use crate::pages::computers::fixtures::{MINI, STUDIO};
+    use crate::remote::peers::{Peer, PeerConn};
+    use zlo_client::inbox::{InboxListResponse, InboxState, InboxStatus};
+    let mut work = crate::workspace::fixtures::row(
+        "s-work",
+        "Index the monorepo symbols",
+        "infra",
+        InboxState::Working,
+        1,
+    );
+    work.status = Some(InboxStatus::Working);
+    work.working_since = Some(now - 92_000);
+    let mut rows = vec![work];
+    for (ix, mins) in [20, 64, 70, 400, 410, 415, 430].into_iter().enumerate() {
+        rows.push(crate::workspace::fixtures::row(
+            &format!("s-old-{ix}"),
+            [
+                "Run the nightly fuzz targets",
+                "Benchmark the CUDA runner",
+                "Upgrade the staging Postgres image",
+            ][ix % 3],
+            "infra",
+            InboxState::Inbox,
+            mins,
+        ));
+    }
+    let mut studio = Peer::fixture(Computer::remote(STUDIO, "Studio"), PeerConn::Ready);
+    studio.inbox = Some(InboxListResponse {
+        rows,
+        profiles: Vec::new(),
+        ..Default::default()
+    });
+    studio.unread_count = 2;
+    s.remote.peers.insert_fixture(studio);
+    s.remote.peers.insert_fixture(Peer::fixture(
+        Computer::remote(MINI, "Mac mini"),
+        PeerConn::Asleep,
+    ));
+}
+
+/// Machines as most people meet it: one Mac, nothing running, a few
+/// threads from earlier and one linked environment.
+pub fn machines_solo(s: &mut State) {
+    machines(s);
+    s.remote.registry.environments.clear();
+    s.remote.problems.clear();
+    s.remote.page.discovery = None;
+    s.remote.peers = Default::default();
+    s.workspace
+        .inbox
+        .list
+        .rows
+        .retain(|r| r.thread_id.starts_with("old-"));
+    if let Some(Ok(links)) = &mut s.remote.linked.links {
+        links[0].access = zlo_client::environment_access::PeerLinkAccess::Operate;
+    }
+}
+
+/// Machines in an expanded pane: the map beside Studio, picked by hand.
+pub fn machines_wide(s: &mut State) {
+    machines(s);
+    s.workspace.machines.picked = Some(crate::pages::computers::fixtures::STUDIO.into());
+    if let Some(c) = s.chat.as_mut() {
+        c.side.wide[Dock::Side.ix()] = true;
+    }
+}
+
+/// Machines with a computer that needs fixing opened in place.
+pub fn machines_blocked(s: &mut State) {
+    machines(s);
+    s.workspace.machines.picked = Some(crate::pages::computers::fixtures::OLD.into());
 }
 
 /// The conversation's files as the gateway lists them: two written by the
