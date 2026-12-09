@@ -8,13 +8,12 @@
 //! know, so support needs positive evidence: given an invalid value, a CLI
 //! that knows the flag refuses it and names its choices. The probe runs in
 //! the background, never on a turn's path; until it answers, turns run
-//! without the flag. A probe that could not finish is not remembered, and a
-//! replaced binary is asked again.
+//! without the flag. A probe that could not finish is not remembered.
 
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
 
@@ -39,34 +38,8 @@ pub(super) struct ThinkingSupport {
 
 #[derive(Default)]
 struct Probe {
-    /// The answer and the binary it was given for.
-    known: Option<(BinaryId, bool)>,
+    known: Option<bool>,
     running: bool,
-}
-
-/// What tells one binary from another at the same path: the file it
-/// resolves to (a symlink switch changes it), its size and its modification
-/// time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct BinaryId {
-    inode: u64,
-    len: u64,
-    modified: Option<SystemTime>,
-}
-
-impl BinaryId {
-    /// `None` when the binary cannot be read: nothing is known about it. The
-    /// turn launches this same path right after, so the stat adds no stall
-    /// its own spawn would not.
-    fn of(binary: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(binary).ok()?; // silent-ok: an unreadable binary is unknown, and its turn reports the spawn failure
-        Some(Self {
-            inode: meta.ino(),
-            len: meta.len(),
-            modified: meta.modified().ok(), // silent-ok: a filesystem without mtimes still has inode and size
-        })
-    }
 }
 
 impl ThinkingSupport {
@@ -87,19 +60,14 @@ impl ThinkingSupport {
     }
 
     /// Whether a turn starting now passes [`SUMMARIES`]. Never waits: with
-    /// no answer for this binary yet, a probe starts in the background (one
+    /// no answer yet, a probe starts in the background (one
     /// at a time) and this turn runs without the flag.
     pub(super) fn for_turn(self: &Arc<Self>, binary: &Path, config_dir: Option<&Path>) -> bool {
         if let Some(on) = self.settled {
             return on;
         }
-        let Some(id) = BinaryId::of(binary) else {
-            return false;
-        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((known, on)) = state.known
-            && known == id
-        {
+        if let Some(on) = state.known {
             return on;
         }
         if state.running {
@@ -115,12 +83,10 @@ impl ThinkingSupport {
         let config_dir = config_dir.map(Path::to_path_buf);
         runtime.spawn(async move {
             let answer = supported(&binary, config_dir.as_deref()).await;
-            // Replaced while it was asked: the answer is for neither.
-            let unchanged = BinaryId::of(&binary) == Some(id);
             let mut state = me.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.running = false;
-            if let (Some(on), true) = (answer, unchanged) {
-                state.known = Some((id, on));
+            if answer.is_some() {
+                state.known = answer;
             }
         });
         false
@@ -283,28 +249,17 @@ mod tests {
     }
 
     /// A turn never waits for the probe: while it runs, turns go without the
-    /// flag; once settled, they follow the answer; a replaced binary is not
-    /// trusted until it is asked in turn.
+    /// flag; once settled, they follow the answer.
     #[tokio::test]
-    async fn turns_follow_the_answer_without_waiting_and_a_new_binary_is_asked_again() {
+    async fn turns_follow_the_answer_without_waiting() {
         let dir = tempfile::tempdir().unwrap();
         let cli = script(dir.path(), true);
         let support = ThinkingSupport::probing();
         assert!(!support.for_turn(&cli, None), "pending: no flag, no wait");
         settled(&support).await;
         assert!(support.for_turn(&cli, None), "settled: the flag");
-        // Replaced by an older CLI: another file at the same path.
-        let older = script(dir.path(), false);
-        std::fs::rename(&older, dir.path().join("claude.new")).unwrap();
-        std::fs::rename(dir.path().join("claude.new"), &cli).unwrap();
-        assert!(!support.for_turn(&cli, None), "pending again: no flag");
-        settled(&support).await;
-        assert!(
-            !support.for_turn(&cli, None),
-            "the older CLI is never handed the flag"
-        );
         let asked = std::fs::read_to_string(dir.path().join("env.log")).unwrap();
-        assert_eq!(asked.lines().count(), 2, "asked once per binary: {asked}");
+        assert_eq!(asked.lines().count(), 1, "asked once: {asked}");
     }
 
     /// A probe that gave no recognisable answer is not remembered: the next
