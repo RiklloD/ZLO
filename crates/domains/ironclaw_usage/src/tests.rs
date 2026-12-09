@@ -490,6 +490,8 @@ async fn antigravity_keyring_sign_in_is_not_reported_signed_out() {
             sign_in_dirs: vec![dir.path().join("profile/antigravity-acp")],
             access: Mutex::new(None),
             keyring_tool,
+            cli_tool: None,
+            cli_timeout: Duration::from_secs(10),
         };
         async move {
             let monitor =
@@ -523,4 +525,267 @@ async fn antigravity_keyring_sign_in_is_not_reported_signed_out() {
                 .all(|l| l == "find-generic-password -s gemini -a antigravity"),
         "{lookups}"
     );
+}
+
+/// `agy usage --json` as agy 1.5.23 prints it (values from a real run).
+const AGY_USAGE_JSON: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"...",
+ "command":{"name":"usage","data":{"groups":[
+  {"name":"Gemini Models","buckets":[
+   {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly",
+    "remaining_fraction":0.625,"reset_time":"2026-12-13T08:27:14Z"},
+   {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h",
+    "remaining_fraction":0.75,"reset_time":"2026-12-09T19:14:44Z"}]},
+  {"name":"Claude and GPT models","buckets":[
+   {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly",
+    "remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},
+   {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h",
+    "remaining_fraction":0.5,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
+
+#[test]
+fn agy_usage_json_maps_families_windows_and_epoch_zero_resets() {
+    let doc: serde_json::Value = serde_json::from_str(AGY_USAGE_JSON).unwrap();
+    let windows = crate::antigravity::cli_usage_windows(&doc);
+    let rows: Vec<_> = windows
+        .iter()
+        .map(|w| {
+            (
+                w.id.as_str(),
+                w.label.as_str(),
+                w.used_percent,
+                w.window_minutes,
+                w.resets_at,
+            )
+        })
+        .collect();
+    let at = |raw: &str| {
+        chrono::DateTime::parse_from_rfc3339(raw)
+            .unwrap()
+            .timestamp_millis()
+    };
+    assert_eq!(
+        rows,
+        [
+            (
+                "gemini-5h",
+                "Gemini 5-hour",
+                25.0,
+                Some(300),
+                Some(at("2026-12-09T19:14:44Z"))
+            ),
+            (
+                "gemini-weekly",
+                "Gemini Weekly",
+                37.5,
+                Some(10_080),
+                Some(at("2026-12-13T08:27:14Z"))
+            ),
+            ("3p-5h", "Claude & GPT 5-hour", 50.0, Some(300), None),
+            ("3p-weekly", "Claude & GPT Weekly", 0.0, Some(10_080), None),
+        ]
+    );
+    let failed = serde_json::json!({"status": "ERROR", "command": {"data": {"groups": [
+        {"buckets": [{"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.5}]}]}}});
+    assert!(
+        crate::antigravity::cli_usage_windows(&failed).is_empty(),
+        "a failed command reads as no answer"
+    );
+}
+
+/// A shell script standing in for `agy`: it logs its arguments and the
+/// variables it was given to `<dir>/agy.log`, then runs `body`.
+fn fake_agy(dir: &Path, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("agy");
+    let log = dir.join("agy.log");
+    std::fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\nprintf 'args=%s\\nbrowser=%s\\nupdate=%s\\nsecret=%s\\n' \"$*\" \"$BROWSER\" \
+             \"$AGY_CLI_DISABLE_AUTO_UPDATE\" \"$ZLO_TEST_SECRET\" >> '{}'\n{body}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// A keyring tool that always reports agy's entry present (`true`) or absent.
+fn keyring_tool(dir: &Path, present: bool) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(if present { "kc-present" } else { "kc-absent" });
+    let code = if present { 0 } else { 44 };
+    std::fs::write(&path, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+async fn antigravity_report(
+    login: crate::antigravity::AntigravityLogin,
+) -> ironclaw_product_contracts::usage::ProviderUsage {
+    let egress = Arc::new(RecordingEgress::default());
+    let monitor = UsageMonitor::with_sources(egress.clone(), vec![UsageSource::Antigravity(login)]);
+    let answer = monitor.report().await.providers.remove(0);
+    assert!(egress.calls().is_empty(), "no provider HTTP call");
+    answer
+}
+
+fn agy_login(
+    dir: &Path,
+    keyring: Option<PathBuf>,
+    agy: Option<PathBuf>,
+) -> crate::antigravity::AntigravityLogin {
+    crate::antigravity::AntigravityLogin {
+        sign_in_dirs: vec![dir.join("profile/antigravity-acp")],
+        access: Mutex::new(None),
+        keyring_tool: keyring,
+        cli_tool: agy,
+        cli_timeout: Duration::from_secs(10),
+    }
+}
+
+/// Polls until `pid` no longer exists (the group kill reached it).
+async fn assert_gone(pid_file: &Path) {
+    let pid: i32 = std::fs::read_to_string(pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    for _ in 0..50 {
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_err() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("agy's descendant {pid} outlived the quota read");
+}
+
+/// A keychain sign-in reads its quota from `agy usage --json`: ZLO never
+/// touches the secret, agy runs with a cleared environment, no browser and
+/// no self-update, and a descendant left holding stdout is killed with its
+/// process group.
+#[tokio::test]
+async fn antigravity_keychain_sign_in_reads_quota_from_agy_usage_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("descendant.pid");
+    std::fs::write(dir.path().join("usage.json"), AGY_USAGE_JSON).unwrap();
+    let agy = fake_agy(
+        dir.path(),
+        &format!(
+            "cat '{}'\nsleep 30 &\necho $! > '{}'\nexit 0",
+            dir.path().join("usage.json").display(),
+            pid_file.display()
+        ),
+    );
+    // SAFETY: test-only; the variable must not reach agy.
+    unsafe { std::env::set_var("ZLO_TEST_SECRET", "leak") };
+    let answer = antigravity_report(agy_login(
+        dir.path(),
+        Some(keyring_tool(dir.path(), true)),
+        Some(agy),
+    ))
+    .await;
+    assert_eq!(answer.status, UsageStatus::Ok, "{:?}", answer.message);
+    let labels: Vec<_> = answer.windows.iter().map(|w| w.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Gemini 5-hour",
+            "Gemini Weekly",
+            "Claude & GPT 5-hour",
+            "Claude & GPT Weekly"
+        ]
+    );
+    let log = std::fs::read_to_string(dir.path().join("agy.log")).unwrap();
+    assert!(log.contains("args=usage --json\n"), "{log}");
+    assert!(log.contains("browser=/usr/bin/true\n"), "{log}");
+    assert!(log.contains("update=true\n"), "{log}");
+    assert!(log.contains("secret=\n"), "ambient env cleared: {log}");
+    assert_gone(&pid_file).await;
+}
+
+/// A hung agy is killed at its deadline with its whole process group, and
+/// the card falls back to the keychain note; output that is not JSON, or a
+/// failed exit, does the same.
+#[tokio::test]
+async fn antigravity_agy_usage_hang_or_garbage_falls_back_to_the_keychain_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("descendant.pid");
+    let hang = fake_agy(
+        dir.path(),
+        &format!("sleep 30 &\necho $! > '{}'\nwait", pid_file.display()),
+    );
+    let mut login = agy_login(dir.path(), Some(keyring_tool(dir.path(), true)), Some(hang));
+    login.cli_timeout = Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    let answer = antigravity_report(login).await;
+    assert!(started.elapsed() < Duration::from_secs(5), "bounded");
+    assert_eq!(answer.status, UsageStatus::NotConfigured);
+    assert_eq!(
+        answer.message.as_deref(),
+        Some(crate::antigravity::KEYRING_SIGN_IN)
+    );
+    assert_gone(&pid_file).await;
+
+    for body in ["echo 'not json'", "echo '{}'; exit 3", "exit 1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let agy = fake_agy(dir.path(), body);
+        let answer = antigravity_report(agy_login(
+            dir.path(),
+            Some(keyring_tool(dir.path(), true)),
+            Some(agy),
+        ))
+        .await;
+        assert_eq!(answer.status, UsageStatus::NotConfigured, "{body}");
+        assert_eq!(
+            answer.message.as_deref(),
+            Some(crate::antigravity::KEYRING_SIGN_IN),
+            "{body}"
+        );
+    }
+}
+
+/// Signed out (no file sign-in, no keyring entry): agy is never started,
+/// so nothing can open a sign-in browser.
+#[tokio::test]
+async fn antigravity_signed_out_never_starts_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let agy = fake_agy(dir.path(), &format!("cat '{}'", "/dev/null"));
+    for keyring in [Some(keyring_tool(dir.path(), false)), None] {
+        let answer = antigravity_report(agy_login(dir.path(), keyring, Some(agy.clone()))).await;
+        assert_eq!(answer.status, UsageStatus::NotConfigured);
+        assert!(
+            answer.message.unwrap().contains("Sign in to Antigravity"),
+            "still asked to sign in"
+        );
+    }
+    assert!(
+        !dir.path().join("agy.log").exists(),
+        "agy was started for a signed-out user"
+    );
+}
+
+/// An expired agy file sign-in asks agy (which renews its own sign-in) for
+/// the quota instead of reporting it expired.
+#[tokio::test]
+async fn antigravity_expired_file_sign_in_asks_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = dir.path().join("profile/antigravity-acp");
+    std::fs::create_dir_all(&acp).unwrap();
+    std::fs::write(
+        acp.join("antigravity-oauth-token"),
+        r#"{"token":{"access_token":"ya29.x","expiry":"2020-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("usage.json"), AGY_USAGE_JSON).unwrap();
+    let agy = fake_agy(
+        dir.path(),
+        &format!("cat '{}'", dir.path().join("usage.json").display()),
+    );
+    let answer = antigravity_report(agy_login(dir.path(), None, Some(agy))).await;
+    assert_eq!(answer.status, UsageStatus::Ok, "{:?}", answer.message);
+    assert_eq!(answer.windows.len(), 4);
+    // Without agy the old answer stands.
+    let answer = antigravity_report(agy_login(dir.path(), None, None)).await;
+    assert_eq!(answer.status, UsageStatus::Unauthorized);
 }

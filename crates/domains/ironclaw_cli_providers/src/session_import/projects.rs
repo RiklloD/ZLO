@@ -82,14 +82,9 @@ impl SessionImporter {
             let mut own = store
                 .native_sessions(std::slice::from_ref(&runtime))
                 .await?;
-            if spec.id == CODEX {
-                own.extend(self.codex_thread_ids().await);
-            }
+            own.extend(self.own_session_ids(spec.id).await);
             let ledger = store.import_ledger(owner, spec.id).await?;
-            let mut candidates = match spec.id {
-                CLAUDE_CODE => self.claude_candidates().await,
-                _ => self.codex_candidates().await,
-            };
+            let mut candidates = self.candidates(spec.id).await;
             if candidates.len() >= self.limits.files {
                 truncated = true;
             }
@@ -162,6 +157,14 @@ impl SessionImporter {
         source: &str,
         budget: &mut Budget,
     ) -> Result<Head, ImportError> {
+        if source == ANTIGRAVITY {
+            budget.take(1);
+            let cwd = self.antigravity_cwd(c).await?;
+            return Ok(Head {
+                cwd: cwd.map(|d| d.display().to_string()),
+                own: false,
+            });
+        }
         let file = self.open(c).await?;
         let limit = c.file.size.min(HEAD_BYTES);
         let mut lines = lines::Lines::from_file(file, 0, limit, HEAD_LINE_MAX).await?;

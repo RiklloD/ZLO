@@ -16,7 +16,7 @@ const MAX_STDERR: usize = 512;
 
 /// Why a query gave no rows.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(super) enum QueryError {
+pub(crate) enum QueryError {
     #[error("no sqlite3 on this host")]
     NoTool,
     #[error("sqlite3 did not start: {0}")]
@@ -32,7 +32,7 @@ pub(super) enum QueryError {
 }
 
 /// The system `sqlite3`, if any.
-pub(super) fn tool() -> Option<PathBuf> {
+pub(crate) fn tool() -> Option<PathBuf> {
     let system = PathBuf::from("/usr/bin/sqlite3");
     if system.is_file() {
         return Some(system);
@@ -42,7 +42,7 @@ pub(super) fn tool() -> Option<PathBuf> {
 }
 
 /// Run one read-only query, bounded.
-pub(super) async fn query(db: &Path, sql: &str) -> Result<String, QueryError> {
+pub(crate) async fn query(db: &Path, sql: &str) -> Result<String, QueryError> {
     let tool = tool().ok_or(QueryError::NoTool)?;
     let run = Command::new(tool)
         .args(["-readonly", "-batch", "-noheader", "-separator", "|"])

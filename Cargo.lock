@@ -5302,6 +5302,7 @@ dependencies = [
  "ironclaw_host_api",
  "ironclaw_network",
  "ironclaw_product_contracts",
+ "nix 0.32.0",
  "secrecy",
  "serde",
  "serde_json",

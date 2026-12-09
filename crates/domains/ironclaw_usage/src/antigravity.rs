@@ -17,9 +17,18 @@
 //! never read: reading it would show the keychain's access prompt. The
 //! entry is only looked up by its attributes, so a keyring-only sign-in
 //! reads as signed in with its quota unavailable, never as signed out.
+//!
+//! For that keyring sign-in (and for an agy file sign-in that has expired)
+//! the quota comes from agy itself: `agy usage --json` reads and renews its
+//! own sign-in, so ZLO still never sees the secret. agy is started only
+//! when a sign-in is known to exist, so a signed-out user never gets a
+//! browser sign-in; it runs with an allowlisted environment, no browser, no
+//! self-update, in its own process group (killed whole afterwards), with a
+//! deadline and an output cap.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_product_contracts::usage::UsageWindow;
@@ -42,6 +51,25 @@ const KEYRING_SERVICE: &str = "gemini";
 const KEYRING_ACCOUNT: &str = "antigravity";
 const KEYRING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// `agy usage --json`'s deadline and output cap.
+const CLI_TIMEOUT: Duration = Duration::from_secs(10);
+const CLI_STDOUT_CAP: u64 = 256 * 1024;
+/// How long stdout may stay open once agy has exited.
+const CLI_DRAIN: Duration = Duration::from_millis(500);
+/// The only inherited variables agy sees (the driver's `launch::KEPT_ENV`).
+const CLI_ENV: [&str; 10] = [
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "SSL_CERT_FILE",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "NO_PROXY",
+];
+
 pub(crate) const KEYRING_SIGN_IN: &str = "Signed in to Antigravity through the system keychain. \
      Quota lookup is unavailable for keychain sign-ins: ZLO never reads keychain secrets.";
 
@@ -53,6 +81,10 @@ pub struct AntigravityLogin {
     /// The tool that looks agy's keyring entry up without reading it
     /// (`/usr/bin/security` on macOS); `None` checks no keyring.
     pub(crate) keyring_tool: Option<PathBuf>,
+    /// `agy`, asked for the quota of a sign-in ZLO cannot use itself;
+    /// `None` never starts it.
+    pub(crate) cli_tool: Option<PathBuf>,
+    pub(crate) cli_timeout: Duration,
 }
 
 /// What a profile's sign-in buys a quota read with.
@@ -87,6 +119,8 @@ impl AntigravityLogin {
             access: Mutex::new(None),
             keyring_tool: Some(PathBuf::from("/usr/bin/security"))
                 .filter(|tool| cfg!(target_os = "macos") && tool.is_file()),
+            cli_tool: crate::probe::find_binary(home, "agy"),
+            cli_timeout: CLI_TIMEOUT,
         }
     }
 
@@ -131,6 +165,9 @@ impl AntigravityLogin {
     pub(crate) async fn fetch(&self, egress: &dyn NetworkHttpEgress, now_ms: i64) -> Fetched {
         let Some(credential) = self.credential().await else {
             if self.keyring_signed_in().await {
+                if let Some(windows) = self.cli_usage().await {
+                    return Fetched::Windows(Reading::from(windows));
+                }
                 return Fetched::NotConfigured(KEYRING_SIGN_IN.to_string());
             }
             return Fetched::NotConfigured(
@@ -148,6 +185,9 @@ impl AntigravityLogin {
                 (token, None)
             }
             Credential::Access { .. } => {
+                if let Some(windows) = self.cli_usage().await {
+                    return Fetched::Windows(Reading::from(windows));
+                }
                 return Fetched::Unauthorized(
                     "Antigravity's saved sign-in has expired. Start an Antigravity turn \
                      to renew it, then refresh."
@@ -217,6 +257,204 @@ impl AntigravityLogin {
         }
         None
     }
+}
+
+impl AntigravityLogin {
+    /// `agy usage --json`'s windows; `None` when agy is missing, fails,
+    /// hangs past its deadline or answers with no window.
+    async fn cli_usage(&self) -> Option<Vec<UsageWindow>> {
+        use tokio::io::AsyncReadExt;
+        let tool = self.cli_tool.as_ref()?;
+        let mut command = tokio::process::Command::new(tool);
+        command.args(["usage", "--json"]).env_clear();
+        for key in CLI_ENV {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+            .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+            .env("BROWSER", "/usr/bin/true")
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                tracing::debug!(%error, "agy usage did not start");
+                return None;
+            }
+        };
+        let group = child.id().and_then(|id| i32::try_from(id).ok());
+        let stdout = child.stdout.take()?;
+        // Read apart from the wait, so a full pipe never stalls agy.
+        let mut reader = tokio::spawn(async move {
+            let mut out = Vec::new();
+            let read = stdout.take(CLI_STDOUT_CAP + 1).read_to_end(&mut out).await;
+            (read, out)
+        });
+        let exit = tokio::time::timeout(self.cli_timeout, child.wait()).await;
+        // agy has exited (or run out of time): its descendants go too, which
+        // closes any stdout they held, so the drain below ends at once.
+        kill_group(group);
+        let output = match &exit {
+            Ok(Ok(status)) if status.success() => {
+                match tokio::time::timeout(CLI_DRAIN, &mut reader).await {
+                    Ok(Ok((Ok(_), out))) => Some(out),
+                    Ok(Ok((Err(error), _))) => {
+                        tracing::debug!(%error, "agy usage output unreadable");
+                        None
+                    }
+                    Ok(Err(error)) => {
+                        tracing::debug!(%error, "agy usage reader failed");
+                        None
+                    }
+                    Err(_elapsed) => {
+                        tracing::debug!("agy usage left its output open");
+                        None
+                    }
+                }
+            }
+            Ok(Ok(status)) => {
+                tracing::debug!(%status, "agy usage failed");
+                None
+            }
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "agy usage could not be waited on");
+                None
+            }
+            Err(_elapsed) => {
+                tracing::debug!("agy usage timed out");
+                None
+            }
+        };
+        reader.abort();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the child may have exited already"
+        )]
+        let _ = child.start_kill();
+        let out = output?;
+        if out.len() as u64 > CLI_STDOUT_CAP {
+            tracing::debug!("agy usage output over its cap");
+            return None;
+        }
+        let doc = match serde_json::from_slice::<Value>(&out) {
+            Ok(doc) => doc,
+            Err(error) => {
+                tracing::debug!(%error, "agy usage output is not JSON");
+                return None;
+            }
+        };
+        let windows = cli_usage_windows(&doc);
+        (!windows.is_empty()).then_some(windows)
+    }
+}
+
+/// Kills agy's whole process group: descendants included, after an exit
+/// as after a timeout.
+fn kill_group(group: Option<i32>) {
+    use nix::sys::signal::{Signal, killpg};
+    let Some(group) = group.filter(|g| *g > 0) else {
+        return;
+    };
+    match killpg(nix::unistd::Pid::from_raw(group), Signal::SIGKILL) {
+        Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+        Err(error) => tracing::debug!(%error, "agy usage group kill failed"),
+    }
+}
+
+/// `agy usage --json`: `command.data.groups[].buckets[]`, each with `id`,
+/// `window`, `remaining_fraction` and `reset_time` (epoch zero for a window
+/// not started yet).
+pub(crate) fn cli_usage_windows(doc: &Value) -> Vec<UsageWindow> {
+    if doc.get("status").and_then(Value::as_str) != Some("SUCCESS") {
+        return Vec::new();
+    }
+    let mut windows: Vec<UsageWindow> = Vec::new();
+    for group in doc
+        .pointer("/command/data/groups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        for bucket in group
+            .get("buckets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = bucket.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if windows.iter().any(|w| w.id == id) {
+                continue;
+            }
+            let label = format!(
+                "{} {}",
+                family(id, group.get("name")),
+                span(bucket.get("window"), bucket.get("name")).0
+            );
+            let minutes = span(bucket.get("window"), None).1;
+            if let Some(w) = window(
+                id,
+                label,
+                bucket.get("remaining_fraction"),
+                bucket.get("reset_time"),
+                minutes,
+            ) {
+                windows.push(w);
+            }
+        }
+    }
+    sort_windows(&mut windows);
+    windows
+}
+
+/// A bucket's family: Gemini, the shared Claude-and-GPT `3p-` allowance,
+/// else its group's name, else its id.
+fn family(id: &str, group_name: Option<&Value>) -> String {
+    if id.starts_with("gemini-") {
+        "Gemini".to_string()
+    } else if id.starts_with("3p-") {
+        "Claude & GPT".to_string()
+    } else {
+        group_name
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .unwrap_or(id)
+            .to_string()
+    }
+}
+
+/// A window's label and length in minutes.
+fn span(window: Option<&Value>, name: Option<&Value>) -> (String, Option<u32>) {
+    match window.and_then(Value::as_str) {
+        Some("weekly") => ("Weekly".to_string(), Some(10_080)),
+        Some("5h") => ("5-hour".to_string(), Some(300)),
+        _ => (
+            name.and_then(Value::as_str)
+                .unwrap_or("Quota")
+                .trim()
+                .to_string(),
+            None,
+        ),
+    }
+}
+
+/// Per family, the shorter window first; unknown lengths last.
+fn sort_windows(windows: &mut [UsageWindow]) {
+    windows.sort_by_key(|w| {
+        (
+            !w.id.starts_with("gemini-"),
+            w.label.split(' ').next().map(str::to_string),
+            w.window_minutes.unwrap_or(u32::MAX),
+        )
+    });
 }
 
 /// agy 1.5's file sign-in: `{"token": {"access_token", "expiry"}}`.
@@ -367,16 +605,34 @@ fn quota_window(
     quota: &Value,
     minutes: Option<u32>,
 ) -> Option<UsageWindow> {
-    let remaining = quota.get("remainingFraction")?.as_f64()?;
+    window(
+        id,
+        label,
+        quota.get("remainingFraction"),
+        quota.get("resetTime"),
+        minutes,
+    )
+}
+
+/// One window from its remaining fraction and RFC 3339 reset; an epoch-zero
+/// reset (a window that has not started) reads as none.
+fn window(
+    id: &str,
+    label: String,
+    remaining: Option<&Value>,
+    reset: Option<&Value>,
+    minutes: Option<u32>,
+) -> Option<UsageWindow> {
+    let remaining = remaining?.as_f64()?;
     Some(UsageWindow {
         id: id.to_string(),
         label,
         used_percent: ((1.0 - remaining.clamp(0.0, 1.0)) * 100.0).clamp(0.0, 100.0),
-        resets_at: quota
-            .get("resetTime")
+        resets_at: reset
             .and_then(Value::as_str)
-            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
-            .map(|at| at.timestamp_millis()),
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok()) // silent-ok: an unreadable reset shows no reset time
+            .map(|at| at.timestamp_millis())
+            .filter(|ms| *ms > 0),
         window_minutes: minutes,
     })
 }
@@ -407,45 +663,14 @@ pub(crate) fn summary_windows(summary: &Value) -> Vec<UsageWindow> {
             {
                 continue;
             }
-            let family = if id.starts_with("gemini-") {
-                "Gemini".to_string()
-            } else if id.starts_with("3p-") {
-                "Claude & GPT".to_string()
-            } else {
-                group
-                    .get("displayName")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or(id)
-                    .to_string()
-            };
-            let (span, minutes) = match bucket.get("window").and_then(Value::as_str) {
-                Some("weekly") => ("Weekly".to_string(), Some(10_080)),
-                Some("5h") => ("5-hour".to_string(), Some(300)),
-                _ => (
-                    bucket
-                        .get("displayName")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Quota")
-                        .trim()
-                        .to_string(),
-                    None,
-                ),
-            };
+            let family = family(id, group.get("displayName"));
+            let (span, minutes) = span(bucket.get("window"), bucket.get("displayName"));
             if let Some(w) = quota_window(id, format!("{family} {span}"), bucket, minutes) {
                 windows.push(w);
             }
         }
     }
-    // Per family, the shorter window first; unknown lengths last.
-    windows.sort_by_key(|w| {
-        (
-            !w.id.starts_with("gemini-"),
-            w.label.split(' ').next().map(str::to_string),
-            w.window_minutes.unwrap_or(u32::MAX),
-        )
-    });
+    sort_windows(&mut windows);
     windows
 }
 
