@@ -130,6 +130,84 @@ pub struct PeerToolSpec {
 /// scopes set what they may do.
 pub const OUTSIDE_MCP_PATH: &str = "/api/mcp";
 
+/// The MCP session header: minted on `initialize`, sent back by the client
+/// on every later request of that session.
+pub const OUTSIDE_MCP_SESSION_HEADER: &str = "mcp-session-id";
+
+/// One MCP session of an outside agent: 32 lowercase hex digits, minted by
+/// the transport on `initialize`. Work, approvals and bridge tools of the
+/// session run as one thread of its own (per device).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct OutsideSessionId(String);
+
+impl OutsideSessionId {
+    /// A fresh id.
+    pub fn mint() -> Self {
+        Self(uuid::Uuid::new_v4().simple().to_string())
+    }
+
+    /// `None` unless `raw` is an id [`Self::mint`] could have made.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        (raw.len() == 32
+            && raw
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .then(|| Self(raw.to_string()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for OutsideSessionId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Who is calling on [`OUTSIDE_MCP_PATH`], as the transport established it
+/// from the bearer and the session header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideAgentCaller {
+    /// The paired device (the operator's all-zero id for the master token).
+    pub device_id: DeviceId,
+    /// The device's name, shown on what the agent starts.
+    pub label: String,
+    /// From the device's scopes: `ReadOnly`, `Operate` (fenced to its own
+    /// threads) or `Full` (this machine's own agents).
+    pub access: PeerLinkAccess,
+    /// The MCP session, when the client keeps one; without it the device's
+    /// calls share one thread.
+    pub session: Option<OutsideSessionId>,
+}
+
+/// Everything this environment offers an outside agent: the orchestrator
+/// tools (fenced like a peer link below `Full`; with `environment` and
+/// every tool at `Full`) and the host's bridge tools (memory, history,
+/// plugins, computer use, ...), each under its own approval rule. Never
+/// auto-approves a call that would ask the thread's owner. Implemented
+/// beside the CLI bridge (`ironclaw_cli_providers`); served by the WebUI
+/// transport.
+#[async_trait]
+pub trait OutsideAgentTools: Send + Sync {
+    /// The `initialize` instructions for `caller`.
+    async fn instructions(&self, caller: &OutsideAgentCaller) -> String;
+
+    /// What `tools/list` answers `caller`.
+    async fn tools(&self, caller: &OutsideAgentCaller) -> Vec<PeerToolSpec>;
+
+    /// The MCP tool result (`{content, isError, structuredContent?}`) of
+    /// one call, or `None` when `caller` has no tool called `name`.
+    async fn call(
+        &self,
+        caller: &OutsideAgentCaller,
+        name: &str,
+        arguments: Value,
+    ) -> Option<Value>;
+}
+
 /// CPU and memory headroom of one machine.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EnvironmentResources {
@@ -537,6 +615,15 @@ pub trait SecretReferenceReader: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outside_session_ids_are_only_ones_mint_could_make() {
+        let minted = OutsideSessionId::mint();
+        assert_eq!(OutsideSessionId::parse(minted.as_str()), Some(minted));
+        for bad in ["", "default", "../../etc", &"A".repeat(32), &"a".repeat(33)] {
+            assert_eq!(OutsideSessionId::parse(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn pressure_takes_the_busier_resource() {

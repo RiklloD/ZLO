@@ -16,7 +16,8 @@ use ironclaw_orchestrator::operator_vault::OperatorSecretVault;
 use ironclaw_orchestrator::peer::PeerReceiver;
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
-    AgentRequestService, PeerLinkRecords, PeerLinkService, PeerToolHandler, SecretReferenceReader,
+    AgentRequestService, OutsideAgentTools, PeerLinkRecords, PeerLinkService, PeerToolHandler,
+    SecretReferenceReader,
 };
 use ironclaw_secrets::reference::{OnePasswordReferenceResolver, SecretReferenceResolver};
 use secrecy::SecretString;
@@ -30,6 +31,10 @@ pub struct MultiMachineParts {
     pub receiver: Option<Arc<dyn PeerToolHandler>>,
     /// Secret and link requests agents raised (`None` without an engine).
     pub requests: Option<Arc<dyn AgentRequestService>>,
+    /// What outside agents on `POST /api/mcp` may use: the receiver's
+    /// fenced tools below Full access, every orchestrator and bridge tool
+    /// at Full (`None` without an engine).
+    pub outside: Option<Arc<dyn OutsideAgentTools>>,
 }
 
 /// [`SecretReferenceReader`] over the 1Password resolver.
@@ -83,9 +88,25 @@ impl RebornRuntime {
             agent_id: Some(self.thread_scope.agent_id.clone()),
             project_id: self.thread_scope.project_id.clone(),
         };
+        let receiver: Arc<dyn PeerToolHandler> =
+            Arc::new(PeerReceiver::new(Arc::clone(engine), scope.clone()));
+        // Without a CLI bridge an outside agent still gets the orchestrator
+        // tools; an empty bridge lists no host tools.
+        let bridge = self.cli_bridge.clone().unwrap_or_else(|| {
+            ironclaw_cli_providers::bridge::CliBridge::new(
+                ironclaw_cli_providers::bridge::DEFAULT_APPROVAL_TIMEOUT,
+            )
+        });
+        let outside = ironclaw_cli_providers::outside_agent::OutsideAgentHost::new(
+            Arc::clone(engine),
+            bridge,
+            Arc::clone(&receiver),
+            scope,
+        );
         MultiMachineParts {
-            receiver: Some(Arc::new(PeerReceiver::new(Arc::clone(engine), scope))),
+            receiver: Some(receiver),
             requests: Some(Arc::clone(engine) as Arc<dyn AgentRequestService>),
+            outside: Some(Arc::new(outside)),
         }
     }
 }
