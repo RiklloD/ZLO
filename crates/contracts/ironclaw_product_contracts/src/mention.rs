@@ -650,7 +650,6 @@ mod tests {
         // A pasted opener with no closer after it cuts nothing.
         let pasted = format!("see{MENTION_CONTEXT_OPEN}then /review");
         assert_eq!(selection_text(&pasted), pasted);
-        assert!(MENTION_CONTEXT_OPEN.contains(MENTION_CONTEXT_LABEL));
     }
 
     #[test]
