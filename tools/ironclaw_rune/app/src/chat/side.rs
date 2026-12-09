@@ -65,7 +65,7 @@ mod drill;
 mod flash;
 pub mod git;
 mod history;
-mod machines;
+pub mod machines;
 mod outputs;
 mod preview;
 mod project;
@@ -1047,14 +1047,10 @@ fn tab_status(s: &State, tab: Tab) -> Option<(String, Tone)> {
             Some(0) => ("No routines".into(), Tone::Quiet),
             Some(n) => (plural(n, "routine", "routines"), Tone::Good),
         },
-        Tab::Machines => {
-            let n = machines::running_count(s).unwrap_or(0);
-            let label = crate::remote::computer_label(s);
-            match n {
-                0 => (format!("{label} · idle"), Tone::Good),
-                n => (format!("{label} · {n} running"), Tone::Live),
-            }
-        }
+        Tab::Machines => match machines::status(s) {
+            (words, true) => (words, Tone::Live),
+            (words, false) => (words, Tone::Good),
+        },
         // A plugin's tab: its own title, since every plugin pill is told
         // apart by it.
         Tab::Plugin => (
@@ -1105,7 +1101,7 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, w
         Tab::Changes => changes::view(s, k),
         Tab::History => history::view(s, k),
         Tab::Console => console::view(s, k),
-        Tab::Machines => machines::view(s, k),
+        Tab::Machines => machines::view(s, k, width),
         Tab::SideChat => session::chat_view(s, cx, k, layer),
         Tab::Plugin => match plugin_mount(s) {
             Some(key) => ui::scroll(
