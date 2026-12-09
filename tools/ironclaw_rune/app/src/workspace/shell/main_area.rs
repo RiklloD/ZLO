@@ -108,7 +108,10 @@ pub(super) fn main_area(
     }
     let page = match s.page {
         Page::Chat if s.chat.is_some() => None,
-        Page::Chat => Some(empty(s, p, k)),
+        Page::Chat => Some(match super::super::rooms::shown(s) {
+            Some(room) => super::super::rooms::view::empty(s, room, k),
+            None => empty(s, p, k),
+        }),
         Page::Draft => Some(draft::view(s, cx, k, layer)),
         page => Some(crate::pages::view(s, page, cx, k, layer)),
     };

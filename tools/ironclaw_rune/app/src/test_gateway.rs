@@ -177,7 +177,7 @@ impl Gateway {
                         .map(|(_, answer)| answer.clone());
                     let answer = if routed.is_some() {
                         routed
-                    } else if path.contains("/config-sync/") {
+                    } else if path.contains("/config-sync/") || path.contains("/rooms") {
                         // Never a scripted answer: a backend without the
                         // routes, unless a test serves them.
                         Some(Answer {

@@ -81,6 +81,12 @@ pub const DRAFT: Slot = Slot::Fixed(FixedSlot {
 /// The chat picker ⇧⌘M and Esc mean: the side chat's while its composer has
 /// focus or its picker is open, else the open chat's.
 pub fn focused_slot(s: &State) -> Option<Slot> {
+    // An open room's Main Bot, while its composer has the keys.
+    if let Some(lead) = s.workspace.rooms.lead.as_ref()
+        && (lead.state.composer.focused || lead.state.model_picker.is_open())
+    {
+        return Some(Slot::chat(&lead.thread_id));
+    }
     let main = s.chat.as_ref()?;
     if let Some(side) = main.side.chat.as_ref()
         && (side.state.composer.focused || side.state.model_picker.is_open())

@@ -32,6 +32,7 @@ pub mod plugins;
 mod profile_calls;
 pub mod repo_calls;
 pub mod review;
+pub mod rooms;
 pub mod schedules;
 mod settings;
 mod skill_listing_calls;

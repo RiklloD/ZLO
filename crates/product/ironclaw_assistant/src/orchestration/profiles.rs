@@ -488,7 +488,24 @@ impl ProfileIdentityContextSource {
                 None // silent-ok: the goal is additive context, the turn still runs
             }
         };
-        let Some(content) = profile_context(soul.as_deref(), goal.map(|g| g.objective).as_deref())
+        let room_lead = match self.engine.room_by_lead_thread(thread).await {
+            Ok(Some(room)) => Some(format!(
+                "{}\n\nActive Room: \"{}\" ({})",
+                ironclaw_orchestrator::rooms::ROOM_LEAD_PROMPT.trim(),
+                room.title,
+                room.room_id
+            )),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::debug!(%error, "room lead lookup failed; turn runs without room prompt");
+                None // silent-ok: additive context, the turn still runs
+            }
+        };
+        let Some(content) = profile_context(
+            soul.as_deref(),
+            goal.map(|g| g.objective).as_deref(),
+            room_lead.as_deref(),
+        )
         else {
             return Ok(None);
         };
@@ -500,16 +517,22 @@ impl ProfileIdentityContextSource {
 }
 
 /// SOUL.md as the turn sees it: the profile soul, the orchestrator's
-/// subagent rules (the same ones the CLI runtimes get), then the thread goal.
-fn profile_context(soul: Option<&str>, goal: Option<&str>) -> Option<String> {
+/// subagent rules (the same ones the CLI runtimes get), room lead rules
+/// (when this thread is a Room's Main Bot), then the thread goal.
+fn profile_context(
+    soul: Option<&str>,
+    goal: Option<&str>,
+    room_lead: Option<&str>,
+) -> Option<String> {
     let soul = soul.map(str::trim).filter(|s| !s.is_empty());
     let delegation = Some(ironclaw_orchestrator::tools::DELEGATION_PROMPT.trim());
+    let room_lead = room_lead.map(str::trim).filter(|s| !s.is_empty());
     let goal = goal.map(str::trim).filter(|g| !g.is_empty()).map(|g| {
         format!(
             "## Thread goal\n\nThe user set this goal for the thread; keep working toward it:\n{g}"
         )
     });
-    let parts: Vec<&str> = [soul, delegation, goal.as_deref()]
+    let parts: Vec<&str> = [soul, delegation, room_lead, goal.as_deref()]
         .into_iter()
         .flatten()
         .collect();

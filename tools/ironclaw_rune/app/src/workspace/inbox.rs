@@ -551,6 +551,9 @@ pub fn refresh(s: &mut State) {
     if s.fixture || s.rt.backend.is_none() {
         return;
     }
+    // The rooms ride every inbox read: their running dots follow the same
+    // polls, with no timer of their own.
+    super::rooms::refresh(s);
     if s.workspace.inbox.loading {
         s.workspace.inbox.stale = true;
         return;
@@ -1259,6 +1262,8 @@ mod tests {
         )]);
         let mut s = crate::chat::fixtures::test_state();
         s.rt.backend = Some(gateway.backend());
+        // Only the inbox's own reads are counted here.
+        crate::workspace::rooms::without_rooms(&mut s);
         let mut pump = Pump::install(&mut s);
 
         refresh(&mut s);

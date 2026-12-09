@@ -44,6 +44,15 @@ pub(in crate::workspace) fn open_row_menu(
                 .item(PopupItem::new("settle", "Settle").enabled(blocker.is_none()))
         }
     };
+    // Rooms are the focused computer's; a thread already in one stays there.
+    let roomable = id.computer == s.onboarding.computer.key()
+        && s.workspace.rooms.supported()
+        && !crate::workspace::rooms::holds(s, &id.thread_id);
+    let menu = if roomable {
+        menu.item(PopupItem::new("room", "Move into a Room"))
+    } else {
+        menu
+    };
     let menu = menu
         .item(PopupItem::new(
             "unread",
@@ -70,6 +79,13 @@ pub(in crate::workspace) fn open_row_menu(
             "pin" => mark_row(s, row_id, InboxAction::Pin, None),
             "unpin" => mark_row(s, row_id, InboxAction::Unpin, None),
             "settle" => settle_row(s, row_id),
+            "room" => {
+                tx.animated();
+                crate::workspace::rooms::create(
+                    s,
+                    zlo_client::rooms::RoomSeed::Thread(row_id.thread_id),
+                );
+            }
             "unread" => {
                 let set = &mut s.workspace.inbox.unread;
                 if !set.remove(&row_id) {

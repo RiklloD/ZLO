@@ -98,13 +98,15 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_thread",
-        description: "T3 orchestrator thread operations. action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. Omit thread to act on this thread.",
+        description: "T3 orchestrator thread operations. action=list lists the threads in this Room (with model, state, and a short last-message preview) or this thread's delegated children. action=read returns a bounded tail of messages from a thread (optional limit and max_chars). action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. Omit thread to act on this thread.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree"]},
+                    "action": {"type": "string", "enum": ["list", "read", "runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree"]},
                     "thread": {"type": "string", "description": "Thread id; defaults to this thread."},
+                    "limit": {"type": "integer", "description": "read: max recent messages to return (default 20, max 100)."},
+                    "max_chars": {"type": "integer", "description": "read: max characters per message (default 4000, max 20000)."},
                     "run": {"type": "integer", "description": "Run ordinal (1-based) for fork/merge_back; default latest."},
                     "title": {"type": "string"},
                     "target": target_schema(),
@@ -208,6 +210,8 @@ struct TaskArgs {
 struct ThreadArgs {
     action: String,
     thread: Option<String>,
+    limit: Option<usize>,
+    max_chars: Option<usize>,
     run: Option<usize>,
     title: Option<String>,
     target: Option<Target>,
@@ -319,6 +323,11 @@ impl Engine {
                 let a: ThreadArgs = args(input)?;
                 let thread_id = thread_arg(a.thread.as_deref(), ctx)?;
                 match a.action.as_str() {
+                    "list" => self.thread_list_for_tool(ctx).await,
+                    "read" => {
+                        self.thread_read_for_tool(ctx, &thread_id, a.limit, a.max_chars)
+                            .await
+                    }
                     "runs" => {
                         self.runs(&self.owned_thread(&thread_id, &ctx.scope).await?)
                             .await
@@ -375,7 +384,7 @@ impl Engine {
                         self.remove_worktree(&thread).await
                     }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be runs, fork, merge_back, lineage, send, worktree_status, merge_worktree or remove_worktree",
+                        "action must be list, read, runs, fork, merge_back, lineage, send, worktree_status, merge_worktree or remove_worktree",
                     )),
                 }
             }
