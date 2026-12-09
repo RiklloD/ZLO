@@ -988,6 +988,8 @@ fn antigravity_with(
             background_hold: Duration::from_secs(30),
             prompt_silence: Duration::from_secs(120),
             keyring: None,
+            attachments_root: None,
+            sandbox: false,
         },
         sink(recorder),
         bridge,

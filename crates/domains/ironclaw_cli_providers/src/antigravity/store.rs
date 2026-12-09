@@ -231,7 +231,7 @@ async fn probe_models(
     stubs: &Path,
     status: &signin::StatusCache,
 ) -> Result<(), String> {
-    let mut command = launch::agent_command(config);
+    let mut command = launch::agent_command(config, &config.work_dir);
     launch::without_browser(&mut command, stubs)?;
     let mut child = command
         .spawn()
@@ -549,6 +549,8 @@ mod tests {
             background_hold: Duration::from_secs(30),
             prompt_silence: Duration::from_secs(120),
             keyring: None,
+            attachments_root: None,
+            sandbox: false,
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
