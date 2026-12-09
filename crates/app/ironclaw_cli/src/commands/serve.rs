@@ -761,10 +761,11 @@ impl ServeCommand {
                     advertised.clone(),
                     multi_machine.receiver.is_some(),
                 ));
-            if let Some(receiver) = multi_machine.receiver.clone() {
-                // Outside agents (MCP clients with a paired device token).
+            if let Some(outside) = multi_machine.outside.clone() {
+                // Outside agents (MCP clients with a paired device token or
+                // the operator's): orchestrator and bridge tools.
                 serve_config = serve_config
-                    .with_split_route_mount(ironclaw_webui::outside_mcp_route_mount(receiver));
+                    .with_split_route_mount(ironclaw_webui::outside_mcp_route_mount(outside));
             }
             serve_config = serve_config.with_split_route_mount(ironclaw_webui::peer_route_mount(
                 ironclaw_webui::PeerRouteConfig {
