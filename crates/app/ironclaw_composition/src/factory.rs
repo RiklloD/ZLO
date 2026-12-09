@@ -1226,17 +1226,24 @@ fn insert_bound_memory_package(
         })
 }
 
-fn production_builtin_extension_registry(
+pub(crate) fn production_builtin_extension_registry(
     process_backend: ProcessBackendKind,
     memory_package: Option<&ironclaw_extension_registry::ExtensionPackage>,
+    image_generation: bool,
 ) -> Result<ExtensionRegistry, RebornBuildError> {
     let mut registry = ExtensionRegistry::new();
-    let package =
+    let mut package =
         builtin_first_party_package_for_process_backend(process_backend).map_err(|error| {
             RebornBuildError::InvalidConfig {
                 reason: format!("built-in first-party package is invalid: {error}"),
             }
         })?;
+    if image_generation {
+        package = ironclaw_host_runtime::extend_builtin_package_with_image_generation(package)
+            .map_err(|error| RebornBuildError::InvalidConfig {
+                reason: format!("image generation package is invalid: {error}"),
+            })?;
+    }
     let package = extend_builtin_first_party_package(package).map_err(|error| {
         RebornBuildError::InvalidConfig {
             reason: format!("extension lifecycle package is invalid: {error}"),

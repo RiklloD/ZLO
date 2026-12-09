@@ -197,8 +197,8 @@ fn default_mime_type(filename: &str) -> &'static str {
     }
 }
 
-fn map_filesystem_error(error: FilesystemError) -> FirstPartyCapabilityError {
-    tracing::debug!(error = %error, "reply attachment filesystem operation failed");
+pub(super) fn map_filesystem_error(error: FilesystemError) -> FirstPartyCapabilityError {
+    tracing::debug!(error = %error, "workspace file operation failed");
     match error {
         FilesystemError::PermissionDenied { .. }
         | FilesystemError::Contract(_)

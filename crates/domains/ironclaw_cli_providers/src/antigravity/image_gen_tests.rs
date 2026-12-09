@@ -183,6 +183,57 @@ async fn image_gen_lands_a_checked_png_and_refuses_every_other_tool() {
     assert_eq!(again.images[0].filename, "fox-1.png");
 }
 
+/// The neutral port hands back bytes and leaves nothing on disk: the
+/// reference bytes and the landed image live only in a private exchange
+/// folder that is gone afterwards.
+#[tokio::test]
+async fn the_host_port_returns_image_bytes_and_removes_its_exchange_folder() {
+    use ironclaw_host_api::image_generation::{
+        ImageGenerationError, ImageGenerationRequest, ImageGenerator, ReferenceImage,
+    };
+
+    let fake = Fake::new("ok");
+    let state = fake.dir.path().join("state");
+    let host = HostImageGenerator::fixed(fake.generator.clone());
+    let request = || ImageGenerationRequest {
+        prompt: "a red fox".into(),
+        reference_images: vec![ReferenceImage {
+            bytes: PNG.to_vec(),
+            mime_type: "image/png",
+        }],
+        aspect_ratio: Some("16:9".into()),
+        filename: Some("fox".into()),
+    };
+    let output = ImageGenerator::generate(&host, request()).await.unwrap();
+
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images[0].filename, "fox.png");
+    assert_eq!(output.images[0].bytes[..8], PNG[..8]);
+    assert!(output.summary.contains("Saved"));
+    // The agent read the reference from the session's own folder.
+    assert!(answer(&fake.log(), "readin").contains(r#""optionId":"yes""#));
+    assert_eq!(
+        std::fs::read_dir(state.join("image-io")).unwrap().count(),
+        0
+    );
+
+    let mut bad = request();
+    bad.aspect_ratio = Some("5:1".into());
+    assert!(matches!(
+        ImageGenerator::generate(&host, bad).await,
+        Err(ImageGenerationError::InvalidRequest {
+            field: "aspect_ratio",
+            ..
+        })
+    ));
+    let limited = Fake::new("quota");
+    let quota = HostImageGenerator::fixed(limited.generator.clone());
+    assert_eq!(
+        ImageGenerator::generate(&quota, request()).await,
+        Err(ImageGenerationError::UsageLimited)
+    );
+}
+
 #[tokio::test]
 async fn image_gen_rejects_non_images_and_links_out_of_its_folders() {
     for mode in ["html", "link"] {

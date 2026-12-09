@@ -56,6 +56,7 @@ pub mod host_port;
 pub mod host_remediation;
 pub mod http;
 pub mod ids;
+pub mod image_generation;
 pub mod ingress;
 pub mod invocation;
 pub mod lane;

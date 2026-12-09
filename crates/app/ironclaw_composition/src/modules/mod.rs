@@ -35,6 +35,8 @@ mod usage;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub(crate) use image_gen::{ImageBackend, image_backend};
+
 pub(crate) use context::{RuntimeModuleContext, SubstrateObserverStage, SurfaceDecorationContext};
 
 /// The runtime modules this build assembles, in boot order. Vertical modules

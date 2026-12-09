@@ -22,6 +22,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
+use ironclaw_host_api::image_generation::{
+    self as port, ImageGenerationError, ImageGenerationOutput, ImageGenerationRequest,
+    ImageGenerator, sniff_image,
+};
 use ironclaw_orchestrator::model::now_ms;
 use ironclaw_orchestrator::runtime::TurnOutcome;
 use serde_json::{Value, json};
@@ -218,19 +223,6 @@ impl ImageGenError {
     fn workspace(error: &std::io::Error, step: &'static str) -> Self {
         tracing::debug!(%error, step, "antigravity image gen: folder step failed");
         Self::Workspace
-    }
-}
-
-/// The image type a file's first bytes show.
-pub fn sniff_image(head: &[u8]) -> Option<&'static str> {
-    if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP".as_slice()) {
-        Some("image/webp")
-    } else {
-        None
     }
 }
 
@@ -678,6 +670,87 @@ impl HostImageGenerator {
             })
             .await
             .ok() // silent-ok: no usable agy yet; looked for again next call
+    }
+}
+
+impl From<ImageGenError> for ImageGenerationError {
+    fn from(error: ImageGenError) -> Self {
+        match error {
+            ImageGenError::Unavailable => Self::Unavailable,
+            ImageGenError::Invalid { field, reason } => Self::InvalidRequest { field, reason },
+            ImageGenError::SignInRequired => Self::SignInRequired,
+            ImageGenError::UsageLimited { .. } => Self::UsageLimited,
+            ImageGenError::Timeout => Self::Timeout,
+            ImageGenError::NoImage => Self::NoImage,
+            ImageGenError::Workspace => Self::Failed(error.to_string()),
+            ImageGenError::Failed(message) => Self::Failed(message),
+        }
+    }
+}
+
+/// The host port: reference bytes in, image bytes out. Both pass through a
+/// private exchange folder under the driver's state folder, removed whatever
+/// happens, so the caller decides where the image is kept.
+#[async_trait]
+impl ImageGenerator for HostImageGenerator {
+    async fn generate(
+        &self,
+        request: ImageGenerationRequest,
+    ) -> Result<ImageGenerationOutput, ImageGenerationError> {
+        let generator = self.generator().await.ok_or(ImageGenError::Unavailable)?;
+        let exchange = generator
+            .config
+            .state_dir
+            .join("image-io")
+            .join(uuid::Uuid::new_v4().to_string());
+        let made = generator.generate_through(&exchange, request).await;
+        if let Err(error) = tokio::fs::remove_dir_all(&exchange).await {
+            tracing::debug!(%error, "antigravity image gen: exchange folder not removed");
+        }
+        Ok(made?)
+    }
+}
+
+impl AntigravityImageGenerator {
+    async fn generate_through(
+        &self,
+        exchange: &Path,
+        request: ImageGenerationRequest,
+    ) -> Result<ImageGenerationOutput, ImageGenError> {
+        let inputs = exchange.join("in");
+        launch::private_dir_all(&inputs)
+            .await
+            .map_err(|e| ImageGenError::workspace(&e, "exchange dir"))?;
+        let mut native = ImageGenRequest::new(request.prompt, exchange.join("out"));
+        native.aspect_ratio = request.aspect_ratio;
+        native.filename = request.filename;
+        for (n, reference) in request.reference_images.iter().enumerate() {
+            let path = inputs.join(format!(
+                "reference-{}.{}",
+                n + 1,
+                extension_for(reference.mime_type)
+            ));
+            tokio::fs::write(&path, &reference.bytes)
+                .await
+                .map_err(|e| ImageGenError::workspace(&e, "reference write"))?;
+            native.reference_images.push(path);
+        }
+        let landed = self.generate(&native).await?;
+        let mut images = Vec::with_capacity(landed.images.len());
+        for image in landed.images {
+            let (bytes, _) = read_image(&image.path)
+                .await
+                .map_err(|e| ImageGenError::workspace(&e, "image read"))?
+                .ok_or(ImageGenError::NoImage)?;
+            images.push(port::GeneratedImage {
+                filename: image.filename,
+                bytes,
+            });
+        }
+        Ok(ImageGenerationOutput {
+            images,
+            summary: landed.summary,
+        })
     }
 }
 

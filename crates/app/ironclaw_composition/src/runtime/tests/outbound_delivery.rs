@@ -194,6 +194,222 @@ async fn production_reply_attachment_capability_registers_durable_run_intent() {
     runtime.shutdown().await.expect("runtime shutdown");
 }
 
+const GENERATED_PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+
+/// An image backend that returns one fixed PNG and records its requests.
+#[derive(Default)]
+struct StubImageGenerator {
+    requests: StdMutex<Vec<ironclaw_host_api::image_generation::ImageGenerationRequest>>,
+}
+
+#[async_trait]
+impl ironclaw_host_api::image_generation::ImageGenerator for StubImageGenerator {
+    async fn generate(
+        &self,
+        request: ironclaw_host_api::image_generation::ImageGenerationRequest,
+    ) -> Result<
+        ironclaw_host_api::image_generation::ImageGenerationOutput,
+        ironclaw_host_api::image_generation::ImageGenerationError,
+    > {
+        self.requests.lock().expect("requests lock").push(request);
+        Ok(ironclaw_host_api::image_generation::ImageGenerationOutput {
+            images: vec![ironclaw_host_api::image_generation::GeneratedImage {
+                filename: "fox.png".to_string(),
+                bytes: GENERATED_PNG.to_vec(),
+            }],
+            summary: "A red fox.".to_string(),
+        })
+    }
+}
+
+/// Calls `builtin.generate_image` once, then answers.
+#[derive(Debug, Default)]
+struct GenerateImageGateway {
+    calls: StdMutex<usize>,
+    tool_results: StdMutex<Vec<String>>,
+}
+
+#[async_trait]
+impl HostManagedModelGateway for GenerateImageGateway {
+    async fn stream_model(
+        &self,
+        _request: HostManagedModelRequest,
+    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
+        Err(HostManagedModelError::safe(
+            HostManagedModelErrorKind::InvalidRequest,
+            "expected capability-aware model path",
+        ))
+    }
+
+    async fn stream_model_with_capabilities(
+        &self,
+        request: HostManagedModelRequest,
+        capabilities: Arc<dyn LoopCapabilityPort>,
+    ) -> Result<HostManagedModelResponse, HostManagedModelError> {
+        let call_index = {
+            let mut calls = self.calls.lock().expect("gateway call lock poisoned");
+            let current = *calls;
+            *calls += 1;
+            current
+        };
+        if call_index >= 1 {
+            *self.tool_results.lock().expect("tool results lock") = request
+                .messages
+                .iter()
+                .filter(|message| message.role == HostManagedModelMessageRole::ToolResult)
+                .map(|message| format!("{message:?}"))
+                .collect();
+            return Ok(HostManagedModelResponse::assistant_reply(
+                "Here is the fox.",
+            ));
+        }
+        let tool_definitions = capabilities
+            .tool_definitions()
+            .map_err(model_capability_error)?;
+        let call = provider_tool_call(
+            &tool_definitions,
+            "builtin.generate_image",
+            "call-generate-image",
+            serde_json::json!({"prompt": "a red fox", "filename": "fox"}),
+        );
+        let candidate = capabilities
+            .register_provider_tool_call(RegisterProviderToolCallRequest::new(call))
+            .await
+            .map_err(model_capability_error)?;
+        Ok(HostManagedModelResponse::capability_calls(
+            vec![candidate],
+            "",
+        ))
+    }
+}
+
+/// A native agent-loop call to `builtin.generate_image` lands the backend's
+/// PNG in the thread's workspace and attaches it to the final reply, with no
+/// separate attach call.
+#[tokio::test]
+async fn production_generate_image_capability_lands_and_attaches_the_image() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let gateway = Arc::new(GenerateImageGateway::default());
+    let generator = Arc::new(StubImageGenerator::default());
+    let input = RebornRuntimeInput::from_build_input(
+        crate::deployment::local_filesystem_build_input(
+            "runtime-generate-image-owner",
+            root.path().join("standalone"),
+        )
+        .with_image_generator(generator.clone()),
+    )
+    .with_tool_disclosure(ToolDisclosureMode::Off)
+    .with_identity(RebornRuntimeIdentity {
+        tenant_id: "runtime-generate-image-tenant".to_string(),
+        agent_id: "runtime-generate-image-agent".to_string(),
+        source_binding_id: "runtime-generate-image-source".to_string(),
+        reply_target_binding_id: "runtime-generate-image-reply".to_string(),
+    })
+    .with_poll_settings(PollSettings {
+        interval: Duration::from_millis(10),
+        max_total: RUNTIME_SEND_TIMEOUT,
+    })
+    .with_model_gateway_override(gateway.clone());
+
+    let runtime = build_reborn_runtime(input).await.expect("runtime builds");
+    let conversation = runtime.new_conversation().await.expect("conversation");
+    runtime
+        .enable_global_auto_approve_for_test(&conversation)
+        .await;
+    let reply = tokio::time::timeout(
+        RUNTIME_SEND_TIMEOUT,
+        runtime.send_user_message(&conversation, "Draw a red fox."),
+    )
+    .await
+    .expect("runtime send should finish")
+    .expect("runtime send should succeed");
+    assert_eq!(reply.status, TurnStatus::Completed);
+
+    // The backend got the model's request, and the model saw where it landed.
+    let requests = generator.requests.lock().expect("requests lock").clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].prompt, "a red fox");
+    assert_eq!(requests[0].filename.as_deref(), Some("fox"));
+    let tool_results = gateway
+        .tool_results
+        .lock()
+        .expect("tool results lock")
+        .clone();
+    assert_eq!(tool_results.len(), 1);
+    assert!(
+        tool_results[0].contains("/workspace/generated-images/fox.png"),
+        "{tool_results:?}"
+    );
+
+    let history = runtime
+        .thread_service
+        .list_thread_history(ThreadHistoryRequest {
+            scope: runtime.thread_scope.clone(),
+            thread_id: conversation.0.clone(),
+        })
+        .await
+        .expect("thread history");
+    let assistant = history
+        .messages
+        .iter()
+        .find(|message| message.kind == MessageKind::Assistant)
+        .expect("finalized assistant reply");
+    assert_eq!(assistant.attachments.len(), 1);
+    let attachment = &assistant.attachments[0];
+    assert_eq!(
+        attachment.storage_key.as_deref(),
+        Some("/workspace/generated-images/fox.png")
+    );
+    assert_eq!(attachment.filename.as_deref(), Some("fox.png"));
+    assert_eq!(attachment.mime_type, "image/png");
+    assert_eq!(attachment.size_bytes, Some(GENERATED_PNG.len() as u64));
+
+    // The bytes are in the thread's workspace on disk.
+    let landed = find_file(root.path(), "fox.png").expect("generated image on disk");
+    assert_eq!(
+        landed.parent().and_then(|dir| dir.file_name()),
+        Some(std::ffi::OsStr::new("generated-images"))
+    );
+    assert_eq!(std::fs::read(&landed).expect("read image"), GENERATED_PNG);
+
+    runtime.shutdown().await.expect("runtime shutdown");
+}
+
+/// Without a wired backend the tool is not part of the model's surface.
+#[tokio::test]
+async fn generate_image_is_not_offered_without_a_backend() {
+    assert!(crate::modules::image_backend(None).is_none());
+    let registry = crate::factory::production_builtin_extension_registry(
+        ironclaw_host_api::runtime_policy::ProcessBackendKind::None,
+        None,
+        false,
+    )
+    .expect("registry");
+    let id = CapabilityId::new("builtin.generate_image").expect("capability id");
+    assert!(registry.get_capability(&id).is_none());
+    let registry = crate::factory::production_builtin_extension_registry(
+        ironclaw_host_api::runtime_policy::ProcessBackendKind::None,
+        None,
+        true,
+    )
+    .expect("registry");
+    assert!(registry.get_capability(&id).is_some());
+}
+
+fn find_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Some(found) = find_file(&path, name) {
+                return Some(found);
+            }
+        } else if path.file_name() == Some(std::ffi::OsStr::new(name)) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 /// A crash between vendor egress and the result write leaves a one-shot
 /// attempt `Sending`. The next boot over the same storage marks it `Unknown`,
 /// the terminal-ambiguous state nothing ever resends, and leaves attempts that

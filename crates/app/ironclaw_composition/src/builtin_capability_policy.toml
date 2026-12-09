@@ -375,6 +375,12 @@ mounts = "workspace"
 network = "default"
 
 [[grants]]
+capability = "builtin.generate_image"
+effects = ["read_filesystem", "write_filesystem", "external_write"]
+mounts = "workspace"
+network = "default"
+
+[[grants]]
 capability = "builtin.trace_commons.onboard"
 effects = ["dispatch_capability", "read_filesystem", "write_filesystem", "network", "external_write"]
 mounts = "ambient"

@@ -1,6 +1,8 @@
-//! Image generation for CLI runs: the `generate_image` tool on the CLI MCP
-//! bridge, made by the user's signed-in Antigravity CLI
-//! (`ironclaw_assistant::image_gen`). The surface passes through unchanged.
+//! Image generation by the user's signed-in Antigravity CLI: the
+//! `generate_image` tool on the CLI MCP bridge
+//! (`ironclaw_assistant::image_gen`) and the backend of the agent loop's
+//! `builtin.generate_image` ([`image_backend`]). The surface passes through
+//! unchanged.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,6 +12,21 @@ use ironclaw_product_contracts::surface::ProductSurface;
 
 use super::{RuntimeModule, SurfaceDecorationContext};
 use crate::RebornBuildError;
+
+/// The backend of `builtin.generate_image`.
+pub(crate) type ImageBackend = Arc<dyn ironclaw_host_api::image_generation::ImageGenerator>;
+
+/// The build's image backend: the one the input names, else the host's own
+/// generator when a native `agy` is installed. Test builds never look at the
+/// host, so their tool surface does not depend on the machine.
+pub(crate) fn image_backend(configured: Option<ImageBackend>) -> Option<ImageBackend> {
+    if configured.is_some() || cfg!(any(test, feature = "test-support")) {
+        return configured;
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    let host = HostImageGenerator::for_home(home);
+    host.installed().then(|| Arc::new(host) as ImageBackend)
+}
 
 pub(super) struct ImageGenModule;
 

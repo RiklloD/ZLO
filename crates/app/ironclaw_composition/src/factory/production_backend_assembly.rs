@@ -357,6 +357,7 @@ pub(super) async fn build_backend_production(
         native_extension_factories,
         channel_extension_bindings,
         session_reply_channel: input_session_reply_channel,
+        image_generator,
         start_reply_publication_at_build,
         first_party_bundles,
         first_party_registrars,
@@ -546,8 +547,11 @@ pub(super) async fn build_backend_production(
     }
     let skill_auto_activate_learned = Arc::new(AtomicBool::new(true));
     let process_backend = production_wiring.runtime_policy.process_backend;
-    let extension_registry =
-        production_builtin_extension_registry(process_backend, resolved_memory.package.as_ref())?;
+    let extension_registry = production_builtin_extension_registry(
+        process_backend,
+        resolved_memory.package.as_ref(),
+        image_generator.is_some(),
+    )?;
     let extension_registry = Arc::new(extension_registry);
     let BudgetSinks {
         budget_event_sink,
@@ -1277,6 +1281,16 @@ pub(super) async fn build_backend_production(
     .map_err(|error| RebornBuildError::InvalidConfig {
         reason: format!("reply attachment handler is invalid: {error}"),
     })?;
+    if let Some(generator) = image_generator {
+        ironclaw_host_runtime::register_image_generation_first_party_handler(
+            &mut first_party_registry,
+            generator,
+            Arc::clone(&outbound_stores.reply_attachment_intents) as _,
+        )
+        .map_err(|error| RebornBuildError::InvalidConfig {
+            reason: format!("image generation handler is invalid: {error}"),
+        })?;
+    }
     insert_skill_auto_activate_handler(
         &mut first_party_registry,
         Arc::clone(&skill_auto_activate_learned),
