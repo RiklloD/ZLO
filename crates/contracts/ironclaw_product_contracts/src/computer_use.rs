@@ -93,23 +93,20 @@ impl ComputerUseToolSpec {
         self.effect == ComputerUseToolEffect::Read
     }
 
-    /// The engine build this tool was offered from, when the host stamped
-    /// one: what a call of it is bound to.
+    /// The engine this tool was offered from, when the host stamped one:
+    /// what a call of it is bound to.
     pub fn binding(&self) -> Option<ComputerUseEngineBinding> {
         Some(ComputerUseEngineBinding {
             engine: self.engine.clone()?,
-            generation: self.generation.clone(),
         })
     }
 }
 
-/// The engine (and, when known, the very build of it) a call was offered
-/// and approved for. The lane refuses the call on any other.
+/// The engine a call was offered and approved for. The lane refuses the
+/// call on any other engine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ComputerUseEngineBinding {
     pub engine: String,
-    /// `None` binds the engine whatever build of it is installed.
-    pub generation: Option<String>,
 }
 
 /// A screenshot as the engine sent it: base64 bytes and their media type.

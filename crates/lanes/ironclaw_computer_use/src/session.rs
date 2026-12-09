@@ -126,9 +126,6 @@ pub(crate) const MODEL_FRAMES: usize = 3;
 /// older one's late write.
 static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// How often a call in flight re-reads which engine is installed.
-const FOLLOW_CURRENT: Duration = Duration::from_secs(1);
-
 /// How long the turn-ended notification may take to write; a stuck engine
 /// is ended instead.
 const TURN_ENDED_TIMEOUT: Duration = Duration::from_secs(2);
@@ -500,15 +497,6 @@ impl ComputerUse {
             || Arc::from(Vec::new()),
             |engine| Arc::clone(engine.tools()),
         )
-    }
-
-    /// Re-read the plugin's `current` every [`FOLLOW_CURRENT`] for as long
-    /// as it is polled (never finishes on its own).
-    async fn follow_current(&self) {
-        loop {
-            tokio::time::sleep(FOLLOW_CURRENT).await;
-            self.refresh_from_disk();
-        }
     }
 
     /// Follow the plugin's `current`: attach the generation it names (the
@@ -962,10 +950,6 @@ impl ComputerUse {
             biased;
             _ = stop.changed() => Err(ComputerUseError::Exited),
             result = self.run(&engine, reused, params, &env) => result,
-            // Another backend sharing the ZLO home may switch or remove the
-            // engine while this call runs: following `current` retires this
-            // session, and `stop` above ends the call.
-            () = self.follow_current() => Err(ComputerUseError::Exited),
         };
         let stopped = self.stopped(key);
         let retired = session.retired();

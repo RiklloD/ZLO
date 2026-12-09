@@ -39,8 +39,9 @@
 //! user, thread) gets its engine started when a new run of it lists tools,
 //! so its first call does not wait for it.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -48,17 +49,17 @@ use ironclaw_approvals::{
     ApprovalGateQuery, ApprovalGateVerdict, ApprovalSettingsProvider, approval_gate_verdict,
 };
 
-use ironclaw_cli_providers::bridge::{CliBridge, SESSION_TOKEN_TTL, SessionGrant};
+use ironclaw_cli_providers::bridge::{CliBridge, SessionGrant};
 use ironclaw_cli_providers::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
-use ironclaw_host_api::ids::{CapabilityId, InvocationId};
+use ironclaw_host_api::ids::{CapabilityId, InvocationId, ThreadId};
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_host_api::scope::Principal;
 use ironclaw_loop_host::{SETTINGS_UNAVAILABLE_REFUSAL, TOOL_DISABLED_REFUSAL};
 use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_orchestrator::unattended::{DeclaredReads, UnattendedRuns};
 use ironclaw_product_contracts::computer_use::{
-    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseEngineBinding,
-    ComputerUseSession, ComputerUseSessions, ComputerUseToolSpec,
+    COMPUTER_USE_RESULT_FRAME, COMPUTER_USE_TOOL_NAME_PREFIX, ComputerUseSession,
+    ComputerUseSessions, ComputerUseToolSpec,
 };
 use serde_json::{Value, json};
 
@@ -76,6 +77,7 @@ pub fn register_computer_use_bridge_tools<S: ComputerUseSessions + 'static>(
         sessions,
         unattended,
         settings,
+        scopes: Mutex::new(HashMap::new()),
     }));
 }
 
@@ -83,6 +85,9 @@ struct ComputerUseBridgeTools<S> {
     sessions: Arc<S>,
     unattended: Option<Arc<UnattendedRuns>>,
     settings: Arc<dyn ApprovalSettingsProvider>,
+    /// Thread scopes remembered from `tools_for` so `call_approval` can read
+    /// per-tool settings for that thread.
+    scopes: Mutex<HashMap<ThreadId, ResourceScope>>,
 }
 
 /// How long a reading tool's settings may take to read: longer is read as
@@ -106,39 +111,6 @@ fn settings_refusal(code: &str, message: &str) -> String {
 
 /// The answer to a computer-use call from a run nobody started by hand.
 const UNATTENDED_REFUSAL: &str = "{\"ok\":false,\"code\":\"unattended\",\"error\":\"Computer use is off in a scheduled turn beyond the reading tools its schedule allows: nobody started it, so nobody is watching this computer's screen. Do the task without it, or say in your answer what needs the screen.\"}";
-
-/// CLI sessions remembered at most. A binding is never dropped while its
-/// session's token can still be live; a new session finding the store full
-/// of live ones is shown no computer-use tools.
-const LISTED_SESSIONS: usize = 4096;
-
-/// Each CLI session's binding (one run of a thread, by its session grant):
-/// the engine build it was first shown tools of (`None`: none was
-/// attached), when, and its thread's scope (owner, profile, thread; when
-/// the thread record could be read).
-type ListedEngines = std::collections::HashMap<
-    SessionGrant,
-    (
-        Option<ComputerUseEngineBinding>,
-        Instant,
-        Option<ResourceScope>,
-    ),
->;
-
-/// The engine build each CLI session was first shown tools of. A call goes
-/// to that build, so one approved in the CLI before an engine switch or
-/// update is refused (`engine_changed`) instead of running on another; a
-/// relisting, or a later run of the same thread, never rebinds it. One store
-/// for the process: a provider registered again (a second product surface)
-/// keeps the bindings.
-fn listed_engines() -> std::sync::MutexGuard<'static, ListedEngines> {
-    static LISTED: std::sync::OnceLock<std::sync::Mutex<ListedEngines>> =
-        std::sync::OnceLock::new();
-    LISTED
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
     /// The reads the CLI session's run declared, when it was started with
@@ -208,17 +180,31 @@ impl<S: ComputerUseSessions> ComputerUseBridgeTools<S> {
         }
     }
 
-    /// The catalog entry of `tool` in the engine build `bound`, while that
-    /// build is still attached.
-    fn bound_spec(
-        &self,
-        bound: &ComputerUseEngineBinding,
-        tool: &str,
-    ) -> Option<ComputerUseToolSpec> {
+    /// The catalog entry of `tool` on the currently attached engine.
+    fn current_spec(&self, tool: &str) -> Option<ComputerUseToolSpec> {
         self.sessions
             .tools()
             .iter()
-            .find(|spec| spec.name == tool && spec.binding().as_ref() == Some(bound))
+            .find(|spec| spec.name == tool)
+            .cloned()
+    }
+
+    fn remember_scope(&self, thread: &ThreadRecord) {
+        let mut scopes = self
+            .scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if scopes.len() >= 1024 && !scopes.contains_key(&thread.thread_id) {
+            scopes.clear();
+        }
+        scopes.insert(thread.thread_id.clone(), thread_scope(thread));
+    }
+
+    fn scope_for(&self, thread_id: &ThreadId) -> Option<ResourceScope> {
+        self.scopes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(thread_id)
             .cloned()
     }
 
@@ -290,8 +276,8 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         self.sessions.pointer()
     }
 
-    /// One snapshot of the engine's catalog: its tools are what this CLI
-    /// session is shown, and its engine build what the session is bound to.
+    /// The attached engine's catalog (filtered to declared reads for
+    /// unattended runs).
     fn tools_for(&self, grant: &SessionGrant, thread: Option<&ThreadRecord>) -> Vec<Value> {
         let declared = self.unattended(grant);
         if declared
@@ -300,49 +286,13 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         {
             return Vec::new();
         }
-        let scope = thread.map(thread_scope);
-        let owner = scope.as_ref().and_then(ComputerUseSession::from_scope);
-        // The catalog is read and the session's binding decided under one
-        // lock, so two listings racing an engine switch can never show one
-        // build's tools while pinning another.
-        let mut listed = listed_engines();
-        let snapshot = self.sessions.tools();
-        let current = snapshot.first().and_then(ComputerUseToolSpec::binding);
-        if listed.len() >= LISTED_SESSIONS && !listed.contains_key(grant) {
-            // Only sessions whose token has certainly expired (it was minted
-            // before their first listing) make room; a live one keeps its
-            // binding, so it can never be bound again to another engine.
-            listed.retain(|_, (_, first, _)| first.elapsed() < SESSION_TOKEN_TTL);
-            if listed.len() >= LISTED_SESSIONS {
-                return Vec::new();
-            }
+        if let Some(thread) = thread {
+            self.remember_scope(thread);
         }
-        // Decided once for the session's life, by its first listing with an
-        // engine attached: a listing made while one of its calls waits for
-        // approval never moves that call to another build, and the session
-        // is only ever shown tools of the build it is bound to (a later run
-        // is shown the new one). A listing with none attached takes no slot.
-        let shown = match (listed.get_mut(grant), &current) {
-            (Some((bound, _, bound_scope)), _) => {
-                if bound_scope.is_none() {
-                    bound_scope.clone_from(&scope);
-                }
-                bound.is_some() && *bound == current
-            }
-            (None, Some(_)) => {
-                listed.insert(
-                    grant.clone(),
-                    (current.clone(), Instant::now(), scope.clone()),
-                );
-                true
-            }
-            (None, None) => false,
-        };
-        drop(listed);
-        if !shown {
+        let snapshot = self.sessions.tools();
+        if snapshot.is_empty() {
             return Vec::new();
         }
-        let _ = owner;
         match declared {
             // Nobody is present: only the reads its schedule declared.
             Some(declared) => {
@@ -357,10 +307,9 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         }
     }
 
-    /// By the catalog of the engine build this session was bound to when it
-    /// listed tools (and still attached), never by anything the CLI sends
-    /// besides the tool's name: a read-only tool runs without asking unless
-    /// the thread owner's setting for it says otherwise (Disabled and
+    /// By the currently attached engine's catalog, never by anything the CLI
+    /// sends besides the tool's name: a read-only tool runs without asking
+    /// unless the thread owner's setting for it says otherwise (Disabled and
     /// unreadable settings refuse, Ask each time asks; [`Self::read_setting`]);
     /// an acting one the lane would refuse now (its owner set the thread to
     /// read-only) is refused with the lane's own answer; anything else asks.
@@ -373,15 +322,12 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         };
         let declared = self.unattended(grant);
         let refuse = || BridgeCallApproval::Refuse(UNATTENDED_REFUSAL.to_string());
-        let unbound = || match declared {
+        let fallback = || match declared {
             Some(_) => refuse(),
             None => BridgeCallApproval::Ask,
         };
-        let Some((Some(bound), _, scope)) = listed_engines().get(grant).cloned() else {
-            return unbound();
-        };
-        let Some(spec) = self.bound_spec(&bound, tool) else {
-            return unbound();
+        let Some(spec) = self.current_spec(tool) else {
+            return fallback();
         };
         // A declared read is a reading tool: the settings below decide it.
         if declared
@@ -390,11 +336,12 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         {
             return refuse();
         }
+        let scope = self.scope_for(&grant.thread_id);
         if spec.reads_only() {
             // A thread whose record could not be read has no owner to read
             // settings for: its owner is asked (an unattended run's refused).
             let Some(scope) = scope else {
-                return unbound();
+                return fallback();
             };
             return match self.read_setting(&scope, &spec).await {
                 ReadSetting::Run => BridgeCallApproval::Allow,
@@ -452,21 +399,12 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         let Some(tool) = self.engine_tool(name) else {
             return text_result(format!("{name} is not a computer-use tool"), true);
         };
-        // The engine build this CLI session was shown (and approved the
-        // call for). A call with no engine on record (never listed, or
-        // listed while none was attached) is refused: it cannot be tied to
-        // an engine.
         let declared = self.unattended(grant);
-        let Some((Some(engine), _, _)) = listed_engines().get(grant).cloned() else {
-            return match declared {
-                Some(_) => text_result(UNATTENDED_REFUSAL.to_string(), true),
-                None => unbound(),
-            };
-        };
+        let spec = self.current_spec(&tool);
+        let binding = spec.as_ref().and_then(ComputerUseToolSpec::binding);
         // Refused here too: a CLI whose gate this provider cannot answer
         // (Antigravity asks the owner) must still never reach the engine
         // with anything but a declared read.
-        let spec = self.bound_spec(&engine, &tool);
         if let Some(declared) = declared {
             let allowed = spec
                 .as_ref()
@@ -501,7 +439,7 @@ impl<S: ComputerUseSessions + 'static> BridgeToolProvider for ComputerUseBridgeT
         }
         let mut output = self
             .sessions
-            .call_tool(scope, Some(&engine), &tool, arguments.clone())
+            .call_tool(scope, binding.as_ref(), &tool, arguments.clone())
             .await;
         // The screenshot number is host bookkeeping; the picture itself goes
         // to the agent as an image block.
