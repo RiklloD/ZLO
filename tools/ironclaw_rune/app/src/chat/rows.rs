@@ -272,17 +272,25 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
         Row::Plan { key, plan } => flow::render_tasks(s, thread, key, plan, &chat.toggles),
         // Drawn by the transcript list with the chat's drafts; never reached.
         Row::Question { .. } => rune::el(),
-        Row::Delegated { key, title, body } => card(s, format!("{key}-delegated"))
-            .gap(8.)
-            .child(activity_line(s, key, &icons::BOT, title, None))
-            .child(visual::reply(
-                s,
-                thread,
-                &format!("{key}-body"),
-                body,
-                false,
-                k,
-            )),
+        // A few lines of each result: the whole of it is in the subagent's
+        // own thread (and went to the model).
+        Row::Delegated { key, title, body } => {
+            let mut out = card(s, format!("{key}-delegated"))
+                .gap(6.)
+                .child(activity_line(s, key, &icons::BOT, title, None));
+            for (i, summary) in body.lines().enumerate() {
+                out = out.child(
+                    text(summary.to_string())
+                        .key(format!("{key}-body-{i}"))
+                        .font(flow::type_at(s, 13., 20., 400.))
+                        .color(s.palette.text_muted)
+                        .wrap()
+                        .max_lines(3)
+                        .selectable(true),
+                );
+            }
+            out
+        }
         Row::Gate {
             key,
             run_id,

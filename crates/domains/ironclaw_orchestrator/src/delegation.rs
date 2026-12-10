@@ -978,6 +978,51 @@ impl Engine {
         Ok(Some(progress))
     }
 
+    /// What a stopped child had done, read from its transcript: how many
+    /// tool calls its last run made and its newest words. `None` when it
+    /// did nothing or its history cannot be read (another computer's).
+    pub(crate) async fn work_so_far(&self, task: &TaskRecord) -> Option<String> {
+        let child = task.child_thread.as_ref()?;
+        let thread = match self.store.thread(child).await {
+            Ok(thread) => thread?,
+            Err(error) => {
+                tracing::debug!(%error, task = %task.id, "work so far: child unreadable");
+                return None;
+            }
+        };
+        let messages = match self.history(&thread).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                tracing::debug!(%error, task = %task.id, "work so far: child history unreadable");
+                return None;
+            }
+        };
+        let run = messages.iter().rev().find_map(|m| m.run_id.as_deref());
+        let tools = messages
+            .iter()
+            .filter(|m| run.is_none() || m.run_id.as_deref() == run)
+            .map(|m| m.tool_calls.len())
+            .sum::<usize>();
+        let words = messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == crate::runtime::HistoryRole::Assistant && !m.hidden)
+            .map(|m| m.text.trim())
+            .find(|text| !text.is_empty());
+        let calls = match tools {
+            1 => "1 tool call".to_string(),
+            n => format!("{n} tool calls"),
+        };
+        match (tools, words) {
+            (0, None) => None,
+            (_, None) => Some(format!("Work so far: {calls}, nothing written yet.")),
+            (_, Some(words)) => Some(format!(
+                "Work so far ({calls}), its last words:\n\n{}",
+                clip(words, WORK_SO_FAR_CHARS)
+            )),
+        }
+    }
+
     /// Task visible from `thread`: its own child, or one in its subtree.
     async fn visible_task(&self, id: &TaskId, thread: &ThreadId) -> Result<TaskRecord> {
         match self.store.task(id).await? {
@@ -1226,6 +1271,9 @@ pub(crate) fn brief_paths(text: &str) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+/// How much of a stopped child's last words its parent is handed.
+const WORK_SO_FAR_CHARS: usize = 4_000;
 
 /// How much of a child's newest words its progress carries.
 const LATEST_OUTPUT_CHARS: usize = 400;

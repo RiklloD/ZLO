@@ -116,6 +116,36 @@ pub(crate) async fn read(path: &Path, limit: usize) -> Result<Vec<HistoryMessage
     Ok(out.split_off(skip))
 }
 
+/// A tool call as a history entry records it, `name(hint)`: the hint is
+/// what the call was about (its command, file, pattern, query or address),
+/// one bounded line, so a thread read back later says what each call did.
+pub(crate) fn tool_call(name: &str, input: &serde_json::Value) -> String {
+    const KEYS: [&str; 7] = [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "query",
+        "url",
+        "description",
+    ];
+    let hint = KEYS
+        .iter()
+        .find_map(|k| input.get(*k).and_then(serde_json::Value::as_str))
+        .unwrap_or_default();
+    format!("{name}({})", tool_hint(hint))
+}
+
+/// A tool call's hint as one line of at most 160 characters.
+pub(crate) fn tool_hint(hint: &str) -> String {
+    const MAX: usize = 160;
+    let line = hint.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", line.get(..cut).unwrap_or(&line)),
+        None => line,
+    }
+}
+
 pub(crate) fn message(role: HistoryRole, text: String, tool_calls: Vec<String>) -> HistoryMessage {
     HistoryMessage {
         role,
