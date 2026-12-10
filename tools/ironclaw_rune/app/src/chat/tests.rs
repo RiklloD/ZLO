@@ -845,3 +845,51 @@ fn the_running_scene_shows_the_task_list_in_the_transcript() {
         assert!(rt.find(&format!("plan-entry-{ix}")).is_some(), "step {ix}");
     }
 }
+
+/// An agent stopped on `t3_request_secret`: its line reads "Asking for a
+/// secret" and the transcript ends with the card (t3code's flow); once the
+/// request closes, the card leaves the transcript.
+#[test]
+fn a_secret_request_ends_its_transcript_until_answered() {
+    let mut s = super::fixtures::test_state();
+    super::fixtures::secret_request(&mut s, false);
+    let items = s.chat.as_ref().unwrap().items.clone();
+    assert!(matches!(items.last(), Some(Item::Tail)), "card is the tail");
+    s.remote.linked.requests.clear();
+    super::fixtures::refold(&mut s);
+    let items = s.chat.as_ref().unwrap().items.clone();
+    assert!(!items.iter().any(|i| matches!(i, Item::Tail)));
+}
+
+/// The tool line over the card, under any runtime's prefix.
+#[test]
+fn person_requests_read_as_what_they_ask() {
+    use zlo_client::transcript::ToolStatus;
+    let step = |title: &str, status| {
+        super::flow::step_label(&Row::Tool {
+            key: "t".into(),
+            title: title.into(),
+            detail: None,
+            status,
+            reason: None,
+        })
+    };
+    for title in [
+        "t3_request_secret",
+        "mcp__zlo__t3_request_secret",
+        "cli.t3_request_secret",
+    ] {
+        assert_eq!(
+            step(title, ToolStatus::Running).as_deref(),
+            Some("Asking for a secret")
+        );
+        assert_eq!(
+            step(title, ToolStatus::Completed).as_deref(),
+            Some("Asked for a secret")
+        );
+    }
+    assert_eq!(
+        step("t3_environment_link", ToolStatus::Running).as_deref(),
+        Some("Asking to link a computer")
+    );
+}

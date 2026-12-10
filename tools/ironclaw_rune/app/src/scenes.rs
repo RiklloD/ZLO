@@ -148,6 +148,12 @@ pub const SCENES: &[Scene] = &[
         "chat-commentary-live",
         crate::chat::fixtures::commentary_live,
     ),
+    ("chat-secret", |s| {
+        crate::chat::fixtures::secret_request(s, false)
+    }),
+    ("chat-secret-fields", |s| {
+        crate::chat::fixtures::secret_request(s, true)
+    }),
     ("chat-steering", crate::chat::fixtures::steering),
     ("chat-steering-queue-default", |s| {
         crate::chat::fixtures::steering(s);

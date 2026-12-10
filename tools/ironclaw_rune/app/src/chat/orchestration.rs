@@ -388,15 +388,15 @@ fn needs_poll(s: &State, id: &str) -> bool {
         || c.goals.check_in_flight()
 }
 
-/// Whether [`tail`] has anything to show for `id`'s chat: the goal (when
-/// its editor is closed). Subagents are inline rows, queued messages sit
-/// above the composer. The chat folds a tail row into its transcript while
-/// this holds.
+/// Whether [`tail`] has anything to show for `id`'s chat: a secret or
+/// machine link the agent waits for, or the goal (when its editor is
+/// closed). Subagents are inline rows, queued messages sit above the
+/// composer. The chat folds a tail row into its transcript while this holds.
 pub fn has_tail(s: &State, id: &str) -> bool {
     let Some(c) = crate::chat::chat_ref(s, id) else {
         return false;
     };
-    !c.goals.editing() && c.goals.goal.is_some()
+    crate::pages::agent_requests::waiting(s, id) || (!c.goals.editing() && c.goals.goal.is_some())
 }
 
 /// Whether `id`'s chat runs its slow poll now.

@@ -4,7 +4,7 @@
 //! so they can be answered from any Mac connected to it. The Computers page
 //! and the request cards draw this state; nothing here draws.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use rune::TextEdit;
@@ -38,8 +38,11 @@ pub struct LinkedState {
     pub confirm_forget: Option<String>,
     /// Pending agent requests on the computer in use.
     pub requests: Vec<AgentRequestView>,
-    /// Typed secrets, per request (never logged, cleared once answered).
+    /// Typed secrets, per request field ([`input_key`]; never logged,
+    /// cleared once answered).
     pub secret_inputs: HashMap<String, TextEdit>,
+    /// Secret inputs shown in clear with the eye ([`input_key`]).
+    pub revealed: HashSet<String>,
     /// Link requests: address and code typed for a new link.
     pub request_urls: HashMap<String, TextEdit>,
     pub request_codes: HashMap<String, TextEdit>,
@@ -277,12 +280,12 @@ fn poll(s: &mut State) {
         s,
         "agent requests",
         |c| async move { c.agent_requests().await },
-        move |s, result, _| {
+        move |s, result, tx| {
             if !owns(s, &tag) {
                 return false;
             }
             let changed = match result {
-                Ok(list) => apply_requests(s, list.requests),
+                Ok(list) => apply_requests(s, list.requests, tx),
                 // An older backend has no such route: stop asking.
                 Err(e) if e.is_not_found() => {
                     s.remote.linked.polling = None;
@@ -316,28 +319,77 @@ fn schedule_next(s: &State, tag: crate::remote::ConnTag) {
 
 /// Take the pending requests read from the computer in use. Returns whether
 /// anything the cards draw changed (most polls: nothing).
-fn apply_requests(s: &mut State, requests: Vec<AgentRequestView>) -> bool {
+fn apply_requests(s: &mut State, requests: Vec<AgentRequestView>, tx: &mut rune::Tx) -> bool {
     let l = &mut s.remote.linked;
     if l.requests == requests {
         return false;
     }
+    // Threads whose transcript gains or loses its cards fold again.
+    let mut touched: Vec<String> = l
+        .requests
+        .iter()
+        .chain(requests.iter())
+        .map(|r| r.thread_id.clone())
+        .collect();
+    touched.sort();
+    touched.dedup();
     let open: Vec<String> = requests.iter().map(|r| r.request_id.clone()).collect();
     // Typed values of requests that closed elsewhere go with them.
-    l.secret_inputs.retain(|id, _| open.contains(id));
+    l.secret_inputs
+        .retain(|key, _| open.iter().any(|id| id == request_of(key)));
+    l.revealed
+        .retain(|key| open.iter().any(|id| id == request_of(key)));
     l.request_urls.retain(|id, _| open.contains(id));
     l.request_codes.retain(|id, _| open.contains(id));
     l.request_errors.retain(|id, _| open.contains(id));
     l.requests = requests;
+    refold(s, &touched, tx);
     true
 }
 
-/// The secret input of one request (masked).
-pub fn secret_input<'a>(s: &'a mut State, id: &str) -> &'a mut TextEdit {
+/// The cards end their thread's transcript ([`crate::chat::orchestration::has_tail`]):
+/// a thread whose requests changed folds its items again.
+fn refold(s: &mut State, threads: &[String], tx: &mut rune::Tx) {
+    for id in threads {
+        crate::chat::sync_items(s, id, tx);
+    }
+}
+
+/// The key of one secret input: the request's, or `<request>/<field>` for
+/// a several-value request.
+pub fn input_key(id: &str, field: Option<&str>) -> String {
+    match field {
+        Some(f) => format!("{id}/{f}"),
+        None => id.to_string(),
+    }
+}
+
+/// The request an [`input_key`] belongs to.
+fn request_of(key: &str) -> &str {
+    key.split('/').next().unwrap_or(key)
+}
+
+/// One secret input (masked unless `masked` is false), by [`input_key`].
+pub fn secret_input<'a>(s: &'a mut State, key: &str, masked: bool) -> &'a mut TextEdit {
     s.remote
         .linked
         .secret_inputs
-        .entry(id.to_string())
-        .or_insert_with(|| TextEdit::new("").secure())
+        .entry(key.to_string())
+        .or_insert_with(|| {
+            if masked {
+                TextEdit::new("").secure()
+            } else {
+                TextEdit::new("")
+            }
+        })
+}
+
+/// The eye: show or hide one masked input.
+pub fn toggle_reveal(s: &mut State, key: &str) {
+    let r = &mut s.remote.linked.revealed;
+    if !r.remove(key) {
+        r.insert(key.to_string());
+    }
 }
 
 pub fn request_url<'a>(s: &'a mut State, id: &str) -> &'a mut TextEdit {
@@ -374,8 +426,17 @@ fn answer(s: &mut State, id: String, answer: AgentRequestAnswer) {
             l.answering = None;
             match result {
                 Ok(_) => {
-                    l.secret_inputs.remove(&id);
+                    l.secret_inputs.retain(|key, _| request_of(key) != id);
+                    l.revealed.retain(|key| request_of(key) != id);
+                    let thread = l
+                        .requests
+                        .iter()
+                        .find(|r| r.request_id == id)
+                        .map(|r| r.thread_id.clone());
                     l.requests.retain(|r| r.request_id != id);
+                    if let Some(thread) = thread {
+                        refold(s, &[thread], tx);
+                    }
                 }
                 Err(e) => {
                     l.request_errors.insert(id, e.to_string());
@@ -385,23 +446,56 @@ fn answer(s: &mut State, id: String, answer: AgentRequestAnswer) {
     );
 }
 
-/// "Save securely": the typed value (or an `op://` reference).
+/// "Save securely": the typed value (or an `op://` reference), or one per
+/// field of a several-value request.
 pub fn save_secret(s: &mut State, id: String) {
-    let value = s
-        .remote
-        .linked
-        .secret_inputs
-        .get(&id)
-        .map(|t| t.text.clone())
-        .unwrap_or_default();
-    if value.is_empty() {
-        s.remote
-            .linked
-            .request_errors
-            .insert(id, "Type or paste the value first.".into());
-        return;
+    match secret_answer(&s.remote.linked, &id) {
+        Ok(a) => answer(s, id, a),
+        Err(why) => {
+            s.remote.linked.request_errors.insert(id, why);
+        }
     }
-    answer(s, id, AgentRequestAnswer::Secret { value });
+}
+
+/// The answer the card's inputs make, or what is still missing.
+fn secret_answer(l: &LinkedState, id: &str) -> Result<AgentRequestAnswer, String> {
+    let typed = |key: &str| {
+        l.secret_inputs
+            .get(key)
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    };
+    let fields = l
+        .requests
+        .iter()
+        .find(|r| r.request_id == id)
+        .and_then(|r| match &r.kind {
+            AgentRequestKind::Secret { fields, .. } => Some(fields.as_slice()),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if fields.is_empty() {
+        let value = typed(id);
+        if value.is_empty() {
+            return Err("Type or paste the value first.".into());
+        }
+        return Ok(AgentRequestAnswer::Secret {
+            value,
+            values: BTreeMap::new(),
+        });
+    }
+    let mut values = BTreeMap::new();
+    for f in fields {
+        let value = typed(&input_key(id, Some(&f.name)));
+        if value.is_empty() {
+            return Err(format!("Fill in {}.", f.label));
+        }
+        values.insert(f.name.clone(), value);
+    }
+    Ok(AgentRequestAnswer::Secret {
+        value: String::new(),
+        values,
+    })
 }
 
 pub fn decline(s: &mut State, id: String) {
@@ -463,4 +557,72 @@ pub fn answer_with_new_link(s: &mut State, id: String) {
             access,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zlo_client::peer::{AgentRequestStatus, SecretDelivery, SecretField};
+
+    fn with_fields(fields: Vec<SecretField>) -> LinkedState {
+        LinkedState {
+            requests: vec![AgentRequestView {
+                request_id: "sec_1".into(),
+                thread_id: "t1".into(),
+                thread_title: None,
+                status: AgentRequestStatus::Pending,
+                created_at: 0,
+                expires_at: 1,
+                kind: AgentRequestKind::Secret {
+                    label: "Login".into(),
+                    reason: "r".into(),
+                    url: None,
+                    placeholder: None,
+                    delivery: SecretDelivery::SecretRef,
+                    fields,
+                },
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn field(name: &str, label: &str) -> SecretField {
+        SecretField {
+            name: name.into(),
+            label: label.into(),
+            placeholder: None,
+            secret: true,
+        }
+    }
+
+    #[test]
+    fn one_value_answers_with_the_typed_value() {
+        let mut l = with_fields(vec![]);
+        assert!(secret_answer(&l, "sec_1").is_err());
+        l.secret_inputs
+            .insert("sec_1".into(), TextEdit::new("hunter2"));
+        assert_eq!(
+            secret_answer(&l, "sec_1").unwrap(),
+            AgentRequestAnswer::Secret {
+                value: "hunter2".into(),
+                values: BTreeMap::new()
+            }
+        );
+    }
+
+    #[test]
+    fn several_values_need_every_field() {
+        let mut l = with_fields(vec![field("user", "User"), field("token", "Token")]);
+        l.secret_inputs
+            .insert(input_key("sec_1", Some("user")), TextEdit::new("me"));
+        assert_eq!(secret_answer(&l, "sec_1").unwrap_err(), "Fill in Token.");
+        l.secret_inputs
+            .insert(input_key("sec_1", Some("token")), TextEdit::new("t0k"));
+        let AgentRequestAnswer::Secret { values, .. } = secret_answer(&l, "sec_1").unwrap() else {
+            panic!("not a secret answer");
+        };
+        assert_eq!(values["user"], "me");
+        assert_eq!(values["token"], "t0k");
+        assert_eq!(request_of(&input_key("sec_1", Some("token"))), "sec_1");
+    }
 }

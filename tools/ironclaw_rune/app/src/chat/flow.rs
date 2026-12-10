@@ -822,6 +822,19 @@ fn leaf(row: &Row) -> Option<Leaf> {
             reason,
             ..
         } => {
+            // An agent waiting on the person reads as what it asked for,
+            // its card under it (t3code's "Asking for a secret").
+            if let Some((icon, label)) = person_request(title) {
+                return Some(Leaf {
+                    icon,
+                    label: label.into(),
+                    detail: detail.as_deref().map(one_line).unwrap_or_default(),
+                    body: None,
+                    output: None,
+                    failed: *status == ToolStatus::Failed,
+                    running: *status == ToolStatus::Running,
+                });
+            }
             let kind = tool_kind(title);
             let (mcp, name) = tool_name(title);
             let is_mcp = !mcp.is_empty();
@@ -1076,9 +1089,36 @@ pub fn render_tasks(
     out
 }
 
+/// The orchestration tools that stop for the person, as their line reads
+/// once answered: `t3_request_secret`, `t3_environment_link`, under any
+/// prefix a runtime gives them (`mcp__zlo__…`, `cli.…`).
+fn person_request(title: &str) -> Option<(&'static Icon, &'static str)> {
+    let name = title.split_whitespace().next().unwrap_or(title);
+    if name.ends_with("request_secret") {
+        Some((&icons::KEY_ROUND, "Asked for a secret"))
+    } else if name.ends_with("environment_link") {
+        Some((&icons::NETWORK, "Asked to link a computer"))
+    } else {
+        None
+    }
+}
+
+/// A step's line as it reads: its verb (present tense while it runs).
+#[cfg(test)]
+pub(crate) fn step_label(row: &Row) -> Option<String> {
+    let leaf = leaf(row)?;
+    Some(if leaf.running {
+        present_tense(&leaf.label)
+    } else {
+        leaf.label
+    })
+}
+
 /// A step's verb while it runs: "Ran" → "Running".
 fn present_tense(verb: &str) -> String {
     match verb {
+        "Asked for a secret" => "Asking for a secret",
+        "Asked to link a computer" => "Asking to link a computer",
         "Ran" => "Running",
         "Edited" => "Editing",
         "Read" => "Reading",

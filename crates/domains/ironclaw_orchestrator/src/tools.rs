@@ -160,7 +160,7 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_request_secret",
-        description: "Ask the person for one secret (token, password, key) in a private card they can answer from any of their devices, instead of in the chat. One secret per call; never combine values. The value never enters the conversation. delivery='secretRef' (default): returns a one-use secretRef to pass to a tool that accepts one (e.g. t3_schedule signature {secret_ref}); you never see the value. delivery='file': returns an owner-only file path for commands, e.g. `sudo -S -p '' cmd < \"$file\"` or `$(cat \"$file\")` inside the command; never print it; it is deleted after 24 hours. Blocks until answered, declined or timeout_ms (default 10 minutes). If the person already pasted the value in this thread, pass it as value instead (no card).",
+        description: "Ask the person for one secret (token, password, key) in a private card they can answer from any of their devices, instead of in the chat. One secret per call; never combine values. The value never enters the conversation. delivery='secretRef' (default): returns a one-use secretRef to pass to a tool that accepts one (e.g. t3_schedule signature {secret_ref}); you never see the value. delivery='file': returns an owner-only file path for commands, e.g. `sudo -S -p '' cmd < \"$file\"` or `$(cat \"$file\")` inside the command; never print it; it is deleted after 24 hours. Values that belong together (an email and a password) go in one card with fields (up to 8, each {name, label, placeholder?, secret?}; secret:false shows the typed value); the answer then has secretRefs or files keyed by field name. Blocks until answered, declined or timeout_ms (default 10 minutes). If the person already pasted the value in this thread, pass it as value instead (no card).",
         schema: || {
             json!({
                 "type": "object",
@@ -171,7 +171,22 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "placeholder": {"type": "string"},
                     "delivery": {"type": "string", "enum": ["secretRef", "file"]},
                     "value": {"type": "string", "description": "Only a value the person pasted in this thread."},
-                    "timeout_ms": {"type": "integer", "description": "1000..3600000, default 600000."}
+                    "timeout_ms": {"type": "integer", "description": "1000..3600000, default 600000."},
+                    "fields": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "Several values in one card. Omit for one value.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string", "description": "Key in the answer: a-z, 0-9, '_' or '-'."},
+                                "label": {"type": "string"},
+                                "placeholder": {"type": "string"},
+                                "secret": {"type": "boolean", "description": "false shows the typed value, e.g. an email. Default true."}
+                            },
+                            "required": ["name", "label"]
+                        }
+                    }
                 },
                 "required": ["label", "reason"]
             })
