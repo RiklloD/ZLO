@@ -272,6 +272,120 @@ pub(super) async fn cwd(path: &Path) -> Option<std::path::PathBuf> {
     None
 }
 
+/// Clone `source` into `dest` for a native session fork (`fork_session_id`),
+/// preserving the exact conversation prefix so `--resume <fork_session_id>`
+/// hits Anthropic's prompt cache (90%+) instead of rewriting history as a
+/// summary.
+///
+/// Safe while `source` is actively running:
+/// - Torn trailing JSON lines are skipped.
+/// - Any trailing `assistant` `tool_use` without a matching `tool_result` is
+///   trimmed back to the last balanced point so Anthropic's API never rejects
+///   the fork's next message with unmatched `tool_use` ids.
+/// - Every `"sessionId"` string field is rewritten to `fork_session_id`.
+/// - Returns `Ok(false)` (without writing `dest`) if `source` has no usable
+///   conversation messages yet, so the caller can fall back to portable
+///   context handoff.
+pub(super) async fn clone_for_fork(
+    source: &Path,
+    dest: &Path,
+    fork_session_id: &str,
+) -> Result<bool, RuntimeError> {
+    let unavailable =
+        |e: std::io::Error| RuntimeError::Unavailable(format!("claude transcript fork: {}", e.kind()));
+    let file = match tokio::fs::File::open(source).await {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(unavailable(e)),
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut entries: Vec<Value> = Vec::new();
+    let mut pending_tools: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut safe_len: usize = 0;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        if reader
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(unavailable)?
+            == 0
+        {
+            break;
+        }
+        // silent-ok: a torn last line of a live journal is skipped.
+        let Ok(mut v) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        let row_type = v.get("type").and_then(Value::as_str);
+        if let Some(blocks) = v
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        {
+            match row_type {
+                Some("assistant") => {
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                            && let Some(id) = b.get("id").and_then(Value::as_str)
+                        {
+                            pending_tools.insert(id.to_string());
+                        }
+                    }
+                }
+                Some("user") => {
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("tool_result")
+                            && let Some(id) = b.get("tool_use_id").and_then(Value::as_str)
+                        {
+                            pending_tools.remove(id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(obj) = v.as_object_mut()
+            && obj.get("sessionId").and_then(Value::as_str).is_some()
+        {
+            obj.insert(
+                "sessionId".into(),
+                Value::String(fork_session_id.to_string()),
+            );
+        }
+        entries.push(v);
+        if pending_tools.is_empty() {
+            safe_len = entries.len();
+        }
+    }
+    if !pending_tools.is_empty() {
+        entries.truncate(safe_len);
+    }
+    if !entries.iter().any(|v| message(v).is_some()) {
+        return Ok(false);
+    }
+    let mut out = Vec::new();
+    for entry in &entries {
+        serde_json::to_writer(&mut out, entry)
+            .map_err(|e| RuntimeError::Unavailable(format!("claude transcript encode: {e}")))?;
+        out.push(b'\n');
+    }
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(unavailable)?;
+    }
+    let tmp = dest.with_extension(format!("jsonl.tmp.{}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&tmp, &out).await.map_err(unavailable)?;
+    if let Err(e) = tokio::fs::rename(&tmp, dest).await {
+        if let Err(rm_err) = tokio::fs::remove_file(&tmp).await {
+            tracing::debug!(error = %rm_err.kind(), "claude fork: temp transcript cleanup failed");
+        }
+        return Err(unavailable(e));
+    }
+    Ok(true)
+}
+
 fn entry(role: HistoryRole, text: String, tool_calls: Vec<String>) -> HistoryMessage {
     HistoryMessage {
         role,
@@ -546,5 +660,49 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn clone_for_fork_rewrites_session_id_and_trims_unmatched_tool_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("parent.jsonl");
+        let dst = dir.path().join("fork.jsonl");
+        let lines = [
+            r#"{"type":"user","sessionId":"parent-id","cwd":"/tmp/proj","uuid":"u1","message":{"role":"user","content":"hi"}}"#,
+            r#"{"type":"assistant","sessionId":"parent-id","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]}}"#,
+            r#"{"type":"user","sessionId":"parent-id","uuid":"u2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#,
+            r#"{"type":"assistant","sessionId":"parent-id","uuid":"a2","message":{"content":[{"type":"text","text":"done"}]}}"#,
+            // Live parent is mid-tool-call: this tool_use has no tool_result yet.
+            r#"{"type":"assistant","sessionId":"parent-id","uuid":"a3","message":{"content":[{"type":"tool_use","id":"t2","name":"Bash","input":{}}]}}"#,
+            // Torn trailing line from a concurrent writer.
+            r#"{"type":"progress","sessionId":"parent-id"#,
+        ];
+        tokio::fs::write(&src, lines.join("\n")).await.unwrap();
+
+        assert!(clone_for_fork(&src, &dst, "fork-id").await.unwrap());
+
+        let text = tokio::fs::read_to_string(&dst).await.unwrap();
+        let cloned: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // The 4 balanced lines survive; the unmatched tool_use and torn line are trimmed.
+        assert_eq!(cloned.len(), 4);
+        assert!(cloned.iter().all(|v| v["sessionId"] == "fork-id"));
+        assert_eq!(cloned[0]["cwd"], "/tmp/proj");
+        assert_eq!(cloned[3]["uuid"], "a2");
+    }
+
+    #[tokio::test]
+    async fn clone_for_fork_returns_false_when_source_has_no_usable_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("empty.jsonl");
+        let dst = dir.path().join("fork.jsonl");
+        tokio::fs::write(&src, r#"{"type":"system","sessionId":"parent-id"}"#)
+            .await
+            .unwrap();
+
+        assert!(!clone_for_fork(&src, &dst, "fork-id").await.unwrap());
+        assert!(!dst.exists());
     }
 }

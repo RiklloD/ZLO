@@ -331,6 +331,9 @@ pub struct Transcript {
     tick: u64,
     /// A fork's source conversation, shown read-only above its own messages.
     prefix: Vec<TimelineMessage>,
+    /// Durable messages older than this unix-ms timestamp are hidden (used by
+    /// embedded native-fork side chats whose parent sits beside them).
+    hide_before_ms: Option<i64>,
     /// Forks merged back into this thread, each shown where it arrived.
     merges: Vec<MergedFork>,
     /// Live detail a CLI agent reported (Codex): output tails by tool
@@ -685,6 +688,12 @@ impl Transcript {
     pub fn set_prefix(&mut self, mut messages: Vec<TimelineMessage>) {
         messages.retain(TimelineMessage::is_visible);
         self.prefix = messages;
+    }
+
+    /// Hide durable messages older than `cutoff_ms` (for embedded native-fork
+    /// side chats whose parent conversation is already visible beside them).
+    pub fn set_hide_before_ms(&mut self, cutoff_ms: Option<i64>) {
+        self.hide_before_ms = cutoff_ms;
     }
 
     pub fn set_merges(&mut self, mut merges: Vec<MergedFork>) {
@@ -1536,6 +1545,13 @@ impl Transcript {
             }
         };
         for message in &self.durable {
+            if let Some(cutoff) = self.hide_before_ms
+                && message
+                    .created_at
+                    .is_some_and(|t| t.timestamp_millis() < cutoff)
+            {
+                continue;
+            }
             if !message.is_visible() {
                 owed.extend(notice_rows(message));
                 continue;

@@ -1436,10 +1436,11 @@ impl ProductSurface for OrchestratedProductSurface {
             // stands in, for a caller in the thread's project. (Not the
             // agent: one person's threads span their own agent profiles.)
             let in_scope = caller.project_id == thread.scope.project_id;
+            let caller_agent_id = caller.agent_id.clone();
             let mut result = match self.inner.query(caller, request).await {
                 Ok(result) => result,
                 Err(e) if e.code == ProductSurfaceErrorCode::NotFound && in_scope => {
-                    external::bare_timeline(&thread).ok_or(e)?
+                    external::bare_timeline(&thread, caller_agent_id.as_ref()).ok_or(e)?
                 }
                 Err(e) => return Err(e),
             };

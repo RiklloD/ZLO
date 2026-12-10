@@ -342,9 +342,25 @@ pub struct Transfer {
     #[serde(default)]
     pub base_point: Option<Value>,
     #[serde(default)]
+    pub strategy: String,
+    #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub created_at: Millis,
+}
+
+impl Transfer {
+    /// Whether this fork natively branched the source session (its own
+    /// timeline already carries the parent's history).
+    pub fn is_native_fork(&self) -> bool {
+        self.strategy == "native_fork"
+            || self
+                .source_point
+                .as_ref()
+                .and_then(|p| p.get("copiedVisible"))
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -1110,7 +1110,7 @@ impl TurnRuntime for ClaudeCliRuntime {
 
     fn capabilities(&self) -> RuntimeCapabilities {
         RuntimeCapabilities {
-            native_fork: false,
+            native_fork: true,
             // A bridged turn keeps stdin open until every command written
             // is done, and the CLI takes a user message sent mid-turn at its
             // next step (checked against 2.1.328, see `steer.rs`). Without
@@ -1137,6 +1137,50 @@ impl TurnRuntime for ClaudeCliRuntime {
         Ok(CreatedThread {
             thread_id,
             native_session_id: Some(uuid::Uuid::new_v4().to_string()),
+            provider: Some(self.config.runtime_id.clone()),
+            model: request.model,
+        })
+    }
+
+    async fn fork_native(
+        &self,
+        source: &ThreadRecord,
+        request: CreateThread,
+    ) -> Result<CreatedThread, RuntimeError> {
+        let source_session = source
+            .native_session_id
+            .as_deref()
+            .ok_or(RuntimeError::Unsupported("source has no claude session"))?;
+        let source_path = self
+            .find_transcript(source_session)
+            .await
+            .ok_or(RuntimeError::Unsupported("source transcript not on disk yet"))?;
+        let thread_id = ThreadId::new(uuid::Uuid::new_v4().to_string())
+            .map_err(|e| RuntimeError::Rejected(e.to_string()))?;
+        let fork_session_id = uuid::Uuid::new_v4().to_string();
+        let dest_path = source_path.with_file_name(format!("{fork_session_id}.jsonl"));
+        if !transcript::clone_for_fork(&source_path, &dest_path, &fork_session_id).await? {
+            return Err(RuntimeError::Unsupported(
+                "source transcript has no messages yet",
+            ));
+        }
+        // Carry an imported workspace record along so `--resume` finds the
+        // forked transcript in the exact same directory.
+        let src_import = imports_dir(&self.config.work_dir).join(format!("{source_session}.json"));
+        let dst_import = imports_dir(&self.config.work_dir).join(format!("{fork_session_id}.json"));
+        if let Err(e) = tokio::fs::copy(&src_import, &dst_import).await
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!(error = %e.kind(), "claude fork: import record copy skipped");
+        }
+        if let Ok(mut dirs) = self.work_dirs.lock()
+            && let Some(dir) = dirs.get(&source.thread_id).cloned()
+        {
+            dirs.insert(thread_id.clone(), dir);
+        }
+        Ok(CreatedThread {
+            thread_id,
+            native_session_id: Some(fork_session_id),
             provider: Some(self.config.runtime_id.clone()),
             model: request.model,
         })

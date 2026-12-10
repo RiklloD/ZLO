@@ -83,6 +83,7 @@ pub(crate) use details::{
     set_item as set_details_item, visibility as details_visibility,
 };
 pub use dock::{docks, expanded, titlebar_actions};
+pub(crate) use session::prune_missing as prune_missing_side_chat;
 pub use session::new_side_chat;
 
 pub(crate) const WIDTH_MIN: f32 = 260.;
