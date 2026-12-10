@@ -103,6 +103,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= polled(C::PollSnapshot, snapshot::poll(s, tx));
     // Show, place and hide the native previews (QuickLook, WebKit).
     changed |= polled(C::PollNativeView, native_view::poll(s, tx));
+    // The picture viewer's zoom glides, and its picture arriving.
+    changed |= chat::viewer::poll(s, clock, tx);
     // A value moved in the tuning panel: saved, and rows build again.
     changed |= design::tune::poll(s);
     // A formula finished typesetting: rows that drew its source build again.

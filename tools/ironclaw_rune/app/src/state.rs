@@ -72,6 +72,8 @@ pub struct State {
     pub math: rune_kit::math::Client,
     /// The live tuning panel and its values (`design::tune`).
     pub knobs: rune_knobs::Knobs,
+    /// The picture viewer (`chat::viewer`).
+    pub viewer: crate::chat::viewer::ViewerState,
     pub prefs: Prefs,
     /// Resolved from `prefs` and the system appearance; see `design::resolve`.
     pub palette: Palette,
@@ -133,6 +135,7 @@ impl State {
             rt,
             math: Default::default(),
             knobs: design::tune::restore(&prefs.tuning),
+            viewer: Default::default(),
             prefs,
             palette,
             palette_rev: 0,

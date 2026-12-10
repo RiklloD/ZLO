@@ -675,6 +675,10 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
         .on_press(move |s: &mut State| {
             let remote = crate::remote::backend_is_remote(s);
             match (&chip.local_path, &chip.message_id) {
+                // A picture on this computer opens in the viewer.
+                (Some(path), _) if !remote && super::viewer::shows(&chip.filename) => {
+                    super::viewer::open_file(s, std::path::Path::new(path), &chip.filename)
+                }
                 (Some(path), _) if !remote => actions::open_with_system(std::path::Path::new(path)),
                 (_, Some(_)) => actions::open_attachment(s, &thread, chip.clone()),
                 (Some(path), None) => actions::open_backend_file(s, std::path::Path::new(path)),

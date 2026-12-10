@@ -114,6 +114,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(super::quick::fixture_card(s)),
         );
     }
+    crate::chat::viewer::layer(s, cx, &k, &mut layer);
     confirm_delete(s, &k, &mut layer);
     super::inbox::custom_snooze::view(s, &k, &mut layer);
     update_button::preview_card(s, &k, &mut layer);

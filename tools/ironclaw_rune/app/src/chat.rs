@@ -50,6 +50,7 @@ pub(crate) mod steer;
 mod tasks;
 pub mod thumbs;
 mod view;
+pub mod viewer;
 mod visual;
 
 #[cfg(test)]

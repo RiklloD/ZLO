@@ -51,6 +51,21 @@ fn thumbnail(file: &StagedFile) -> Option<Image> {
     Some(image)
 }
 
+/// The picture at `path` at its own size, for the viewer (`chat::viewer`).
+pub fn full_file(path: &std::path::Path) -> Option<Image> {
+    CACHE.with(|c| Some(c.borrow().as_ref()?.file(path, 0., 1.)))
+}
+
+/// A picture held in memory at its own size, for the viewer.
+pub fn full_bytes(bytes: Arc<[u8]>) -> Option<Image> {
+    CACHE.with(|c| Some(c.borrow().as_ref()?.load(bytes)))
+}
+
+/// Raw pixels as a picture, for the viewer's scene.
+pub fn full_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Option<Image> {
+    CACHE.with(|c| Some(c.borrow().as_ref()?.rgba(width, height, rgba)))
+}
+
 /// Takes the staged file with this key out of its composer.
 pub type RemoveStaged = Rc<dyn Fn(&mut State, u64)>;
 
@@ -74,7 +89,14 @@ pub fn strip(s: &State, staged: &[StagedFile], remove: RemoveStaged) -> Option<E
             .radius(10.)
             .border(1., p.border_strong)
             .fill(p.hover)
-            .help(file.filename.clone());
+            .help(file.filename.clone())
+            // A click opens it large (`chat::viewer`).
+            .cursor(rune::Cursor::Pointer)
+            .press_scale(crate::design::motion::press())
+            .on_press({
+                let file = file.clone();
+                move |s: &mut State| super::viewer::open_staged(s, &file)
+            });
         if let Some(image) = thumbnail(file).filter(|i| i.error().is_none()) {
             tile = tile.pixels_fit(image.pixels(), SurfaceFit::Fill);
         }
