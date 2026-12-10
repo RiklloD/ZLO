@@ -603,6 +603,11 @@ async fn notify_background_run(
     }
 
     let mut observed_blocked_marker: Option<BlockedActionableMarker> = None;
+    // The blocked state the wait loop already handled. Usually the surfaced
+    // one, but an auto-declined unattended gate is handled without surfacing
+    // anything, so it must not count as "a prompt was shown" (that would skip
+    // the timeout notice and watch an Inbox item that was never published).
+    let mut handled_blocked_marker: Option<BlockedActionableMarker> = None;
     let mut external_delivery_succeeded = false;
     let mut external_delivery_unconfirmed = false;
     // (extension that carried it, message) — the notification set spans
@@ -636,7 +641,7 @@ async fn notify_background_run(
             &scope,
             run_id,
             settings,
-            observed_blocked_marker.as_ref(),
+            handled_blocked_marker.as_ref(),
         )
         .await
         {
@@ -847,7 +852,7 @@ async fn notify_background_run(
         // sign-in: decline it now (the model reads why) and keep watching the
         // run it set moving, instead of prompting a channel or the Inbox.
         if unattended_gates.decline(&actor, &state).await {
-            observed_blocked_marker = blocked_actionable_marker(&state);
+            handled_blocked_marker = blocked_actionable_marker(&state);
             continue;
         }
         if let Some((kind, gate_ref)) = super::blocked_status_notification(&state) {
@@ -877,6 +882,7 @@ async fn notify_background_run(
             // the full watcher must remain alive. It owns any auth-prompt
             // cleanup already queued and must still fan a later approval/auth
             // gate out to the configured notification channels.
+            handled_blocked_marker = Some(marker.clone());
             observed_blocked_marker = Some(marker);
             continue;
         }
@@ -885,6 +891,7 @@ async fn notify_background_run(
                 // The Inbox is itself a destination. Keep observing a WebUI-only
                 // gate so the stable item can be resolved when that gate is
                 // cleared or replaced, without attempting external delivery.
+                handled_blocked_marker = Some(marker.clone());
                 observed_blocked_marker = Some(marker);
                 continue;
             }
@@ -1014,6 +1021,7 @@ async fn notify_background_run(
         if plan.keeps_run_parked
             && let Some(marker) = next_blocked_marker
         {
+            handled_blocked_marker = Some(marker.clone());
             observed_blocked_marker = Some(marker);
             continue;
         }

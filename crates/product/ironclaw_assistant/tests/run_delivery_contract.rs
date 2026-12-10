@@ -5154,6 +5154,81 @@ async fn triggered_cancelled_run_with_failure_category_still_delivers_cancellati
     );
 }
 
+/// Declines an unattended approval and leaves the run running (it never
+/// finishes inside the notifier's wait).
+struct DeclineThenKeepRunning {
+    turns: Arc<ScriptedTurnCoordinator>,
+}
+
+#[async_trait]
+impl ironclaw_assistant::ApprovalInteractionService for DeclineThenKeepRunning {
+    async fn list_pending(
+        &self,
+        _request: ironclaw_assistant::ListPendingApprovalsRequest,
+    ) -> Result<
+        ironclaw_assistant::ListPendingApprovalsResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        Ok(ironclaw_assistant::ListPendingApprovalsResponse {
+            approvals: Vec::new(),
+        })
+    }
+
+    async fn resolve(
+        &self,
+        request: ironclaw_assistant::ResolveApprovalInteractionRequest,
+    ) -> Result<
+        ironclaw_assistant::ResolveApprovalInteractionResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        self.turns
+            .set_state(scripted_state(TurnStatus::Running, None));
+        Ok(
+            ironclaw_assistant::ResolveApprovalInteractionResponse::Resumed(resumed_running(
+                request.run_id_hint,
+            )),
+        )
+    }
+}
+
+/// An auto-declined unattended gate surfaced nothing, so a run that then
+/// outlasts the wait still gets the timeout notice (the decline must not be
+/// treated as "a blocked prompt was already shown").
+#[tokio::test]
+async fn triggered_run_that_outlasts_the_wait_after_a_declined_gate_still_delivers_timeout_notice()
+{
+    const GATE: &str = "gate:approval-00000000000000000000000000000041";
+    let mut harness = build_triggered_harness(
+        vec![scripted_state(TurnStatus::BlockedApproval, Some(GATE))],
+        None,
+        vec![DM_TARGET],
+    );
+    let decline = Arc::new(DeclineThenKeepRunning {
+        turns: Arc::clone(&harness.turns),
+    });
+    harness.driver = harness.driver.with_unattended_gate_decline(
+        Some(decline as Arc<dyn ironclaw_assistant::ApprovalInteractionService>),
+        None,
+    );
+    seed_notification_targets(&harness.store, &[DM_TARGET]).await;
+    let run_id = TurnRunId::new();
+
+    harness
+        .driver
+        .on_trigger_submitted(triggered_request(run_id, false))
+        .await;
+    let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
+
+    assert_eq!(outcome, TriggeredRunDeliveryOutcomeKind::Delivered);
+    let texts = harness.adapter.texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("taking longer than expected")),
+        "the hung run still gets its timeout notice: {texts:?}"
+    );
+}
+
 #[tokio::test]
 async fn triggered_run_that_times_out_before_actionable_delivers_timeout_notice() {
     // A run that never reaches an actionable state before `max_wait` used to

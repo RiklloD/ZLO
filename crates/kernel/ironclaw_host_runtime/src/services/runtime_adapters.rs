@@ -1593,7 +1593,12 @@ fn mcp_error_kind(error: &McpError) -> RuntimeDispatchErrorKind {
         McpError::DescriptorMismatch { .. } => RuntimeDispatchErrorKind::Manifest,
         McpError::InvalidInvocation { .. } => RuntimeDispatchErrorKind::InputEncode,
         McpError::OutputLimitExceeded { .. } => RuntimeDispatchErrorKind::OutputTooLarge,
-        McpError::Refused { .. } => RuntimeDispatchErrorKind::PolicyDenied,
+        McpError::Refused {
+            refusal: ironclaw_mcp::McpRefusal::InsufficientScope,
+        } => RuntimeDispatchErrorKind::SetupRequired,
+        McpError::Refused {
+            refusal: ironclaw_mcp::McpRefusal::PermissionDenied,
+        } => RuntimeDispatchErrorKind::PolicyDenied,
         McpError::OutcomeUnknown => RuntimeDispatchErrorKind::OutcomeUnknown,
     }
 }

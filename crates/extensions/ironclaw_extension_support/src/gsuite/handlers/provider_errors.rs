@@ -136,8 +136,10 @@ pub(super) fn map_egress_error(error: RuntimeHttpEgressError) -> GsuiteDispatchE
     };
     let mut dispatch_error = GsuiteDispatchError::new(kind)
         .with_usage(ResourceUsage::default().set_network_egress_bytes(error.request_bytes()));
-    dispatch_error.sent_without_result =
-        kind == RuntimeDispatchErrorKind::Network && error.request_bytes() > 0;
+    // Any transport failure may have reached Google: a bodyless write
+    // (calendar delete, gmail trash) reports `request_bytes == 0` even after
+    // it was sent, so the byte count cannot tell "never sent" apart.
+    dispatch_error.sent_without_result = kind == RuntimeDispatchErrorKind::Network;
     dispatch_error
 }
 
@@ -268,10 +270,11 @@ mod tests {
         for (error, expected_kind, expected_request_bytes) in cases {
             let mapped = map_egress_error(error);
             assert_eq!(mapped.kind(), expected_kind);
-            // Only a transport failure after sending may have reached Google.
+            // Any transport failure may have reached Google, including a
+            // bodyless write that reports zero request bytes.
             assert_eq!(
                 mapped.sent_without_result,
-                expected_kind == RuntimeDispatchErrorKind::Network && expected_request_bytes > 0
+                expected_kind == RuntimeDispatchErrorKind::Network
             );
             assert_eq!(
                 mapped
