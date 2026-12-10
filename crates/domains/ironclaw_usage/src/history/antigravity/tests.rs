@@ -481,6 +481,68 @@ async fn an_id_less_call_written_three_times_counts_once_and_strays_take_the_usu
     assert_eq!(first.at_ms, 1_780_000_000_000, "the earliest copy's time");
 }
 
+#[tokio::test]
+async fn equal_counts_never_join_calls_with_different_ids_or_rename_a_numbered_call() {
+    let Some(sqlite) = sqlite_tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let named = |id: &str, uncached: u64| {
+        msg(
+            1,
+            &[
+                msg(4, &[num(2, uncached), num(3, 7), text(11, id)].concat()),
+                text(19, "gemini-4-neon"),
+            ]
+            .concat(),
+        )
+    };
+    let sql = [
+        // agy's own WAL journal, closed the way agy closes it (below).
+        "PRAGMA journal_mode=WAL;".to_string(),
+        TABLES.to_string(),
+        // Two different calls that happen to bill the same counts.
+        gen_row(0, &named("r-1", 500)),
+        gen_row(1, &named("r-2", 500)),
+        gen_row(2, &named("r-3", 900)),
+        // A model number nobody names: its step copy has no model at all.
+        gen_row(
+            3,
+            &msg(1, &msg(4, &[num(1, 1700), num(2, 42), num(3, 1)].concat())),
+        ),
+        step_row(3, &msg(9, &[num(2, 42), num(3, 1)].concat())),
+    ]
+    .concat();
+    let db = dir.path().join("neon.db");
+    seed(&sqlite, &db, &sql);
+    for side in ["-wal", "-shm"] {
+        let mut path = db.as_os_str().to_owned();
+        path.push(side);
+        // silent-ok: the CLI may have removed it already.
+        let _removed = std::fs::remove_file(path);
+    }
+    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    assert_eq!(
+        scanned.status,
+        UsageSourceStatus::Ok,
+        "{:?}",
+        scanned.message
+    );
+    let mut seen: Vec<(u64, &str)> = scanned
+        .records
+        .iter()
+        .map(|r| (r.totals.uncached, &*r.model))
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        [
+            (42, "antigravity-model-1700"),
+            (500, "gemini-4-neon"),
+            (500, "gemini-4-neon"),
+            (900, "gemini-4-neon"),
+        ]
+    );
+}
+
 /// No network: the price table comes from a fresh file on disk.
 struct NoEgress;
 
