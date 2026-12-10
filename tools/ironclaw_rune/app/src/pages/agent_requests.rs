@@ -7,7 +7,9 @@ use rune_kit::Kit;
 
 use super::common::controls::{input, muted, press_button, styled};
 use super::common::ts::{MONO_XS, sm, sm_medium, xs};
-use super::common::{Btn, Tone, error_line, notice_line, rows_card, tag};
+use super::common::{
+    Btn, Tone, XS, block_fill, error_line, glyph, label, notice_line, rows_card, tag,
+};
 use super::flash;
 use crate::design::motion;
 use crate::remote::linked::{self, access_label, preference_label};
@@ -437,19 +439,28 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
         }
         Some(Err(e)) => card = card.child(styled(e.clone(), xs(), p.danger).wrap()),
         Some(Ok(links)) if links.is_empty() => {
-            card = card.child(muted(p, "No linked computers yet."));
+            card = card.child(muted(
+                p,
+                "No agent links yet. Agents here can only work on this computer.",
+            ));
         }
         Some(Ok(links)) => {
             for link in links {
                 let env = link.environment_id.clone();
                 let pref = link.preference;
-                let mut caption = format!(
-                    "{} · until {}",
-                    access_label(link.access),
-                    link.expires_at.format("%Y-%m-%d")
-                );
+                let access_tone = if link.access
+                    == zlo_client::environment_access::PeerLinkAccess::Full
+                {
+                    Tone::Warning
+                } else {
+                    Tone::Secondary
+                };
+                let mut caption = format!("until {}", link.expires_at.format("%Y-%m-%d"));
                 if let Some(url) = link.urls.first() {
-                    caption.push_str(&format!(" · {url}"));
+                    caption.push_str(&format!(
+                        " · {}",
+                        url.strip_prefix("https://").unwrap_or(url)
+                    ));
                 }
                 let confirming = l.confirm_forget.as_deref() == Some(env.as_str());
                 let (e1, e2, e3) = (env.clone(), env.clone(), env.clone());
@@ -482,24 +493,34 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                         .gap(10.)
                         .center_y()
                         .child(
+                            row()
+                                .w(28.)
+                                .h(28.)
+                                .center()
+                                .radius(8.)
+                                .fill(block_fill(p))
+                                .child(glyph(&crate::icons::BOT, 14., p.text_muted)),
+                        )
+                        .child(
                             col()
                                 .grow(1.)
                                 .min_w(0.)
                                 .gap(2.)
                                 .child(
                                     row()
-                                        .gap(8.)
+                                        .gap(6.)
                                         .center_y()
                                         .child(
                                             text(link.label.clone())
                                                 .font(sm_medium())
                                                 .color(p.text),
                                         )
+                                        .child(tag(p, access_label(link.access), access_tone))
                                         .children(
                                             link.revoked.then(|| tag(p, "Revoked", Tone::Danger)),
                                         ),
                                 )
-                                .child(styled(caption, xs(), p.text_muted).truncate().min_w(0.)),
+                                .child(styled(caption, MONO_XS, p.text_muted).truncate().min_w(0.)),
                         )
                         .child(press_button(
                             k,
@@ -515,121 +536,150 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
             }
         }
     }
-    // Link another computer with a code made there.
-    card = card
-        .child(styled("Link a computer", xs(), p.text_muted))
-        .child(
-            row()
-                .w_full()
-                .gap(8.)
-                .center_y()
-                .child(
-                    input(&l.url_input)
-                        .placeholder("https://vps.tailnet.ts.net")
-                        .label("Its address")
-                        .on_edit(|s: &mut State| &mut s.remote.linked.url_input)
-                        .build(k)
-                        .key("link-url")
-                        .grow(1.)
-                        .min_w(0.),
-                )
-                .child(
-                    input(&l.code_input)
-                        .placeholder("Link code")
-                        .label("Link code")
-                        .on_edit(|s: &mut State| &mut s.remote.linked.code_input)
-                        .on_submit(|s: &mut State, _: &mut rune::Tx| linked::link(s))
-                        .build(k)
-                        .key("link-code")
-                        .w(150.),
-                )
-                .child(press_button(
-                    k,
-                    "access-pick",
-                    access_label(l.access.0),
-                    Btn::Secondary,
-                    None,
-                    false,
-                    linked::cycle_access,
-                ))
-                .child(press_button(
-                    k,
-                    "link-submit",
-                    "Link",
-                    Btn::Primary,
-                    None,
-                    l.linking,
-                    linked::link,
-                )),
-        );
-    // Let another computer link this one.
-    let mut make = row().w_full().gap(10.).center_y().child(
-        muted(
-            p,
-            "Let another computer's agents work here: make a one-time link code with the access picked above.",
-        )
-        .grow(1.),
+    // Disclosure row: Link another computer
+    let form_open = s.remote.page.linked_form_open || l.link_code.is_some();
+    let mut link_zone = col().key("link-computer-disclosure").w_full();
+    link_zone = link_zone.child(
+        row()
+            .key("link-computer-toggle")
+            .w_full()
+            .h(44.)
+            .px(16.)
+            .gap(8.)
+            .center_y()
+            .on_press(|s: &mut State| {
+                s.remote.page.linked_form_open = !s.remote.page.linked_form_open;
+            })
+            .child(glyph(
+                if form_open {
+                    &crate::icons::CHEVRON_DOWN
+                } else {
+                    &crate::icons::CHEVRON_RIGHT
+                },
+                14.,
+                p.text_muted,
+            ))
+            .child(label("Link another computer", XS, 500., p.text_muted)),
     );
-    make = make.child(press_button(
-        k,
-        "make-link-code",
-        "Make a link code",
-        Btn::Secondary,
-        None,
-        l.issuing,
-        linked::issue_link_code,
-    ));
-    card = card.child(make);
-    if let Some(code) = &l.link_code {
-        let shown = code.code.clone();
-        let copied = flash::shows(s, "copy-link-code");
-        // Wipes in when the person makes a link code.
-        card = card.child(
-            row()
-                .key("link-code-shown")
-                .transition(motion::reveal())
-                .gap(12.)
-                .center_y()
-                .child(
-                    text(code.code.clone())
-                        .font(rune::TextStyle::new(20., 600.))
-                        .color(p.text)
-                        .selectable(true),
-                )
-                .child(styled(
-                    format!(
-                        "{} · expires {}",
-                        access_label(code.access),
-                        crate::jobs::when(code.expires_at)
+    if form_open {
+        let mut form = col()
+            .key("link-computer-form")
+            .transition(motion::reveal())
+            .w_full()
+            .px(16.)
+            .pb(16.)
+            .gap(10.)
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        input(&l.url_input)
+                            .placeholder("https://vps.tailnet.ts.net")
+                            .label("Its address")
+                            .on_edit(|s: &mut State| &mut s.remote.linked.url_input)
+                            .build(k)
+                            .key("link-url")
+                            .grow(1.)
+                            .min_w(0.),
+                    )
+                    .child(
+                        input(&l.code_input)
+                            .placeholder("Link code")
+                            .label("Link code")
+                            .on_edit(|s: &mut State| &mut s.remote.linked.code_input)
+                            .on_submit(|s: &mut State, _: &mut rune::Tx| linked::link(s))
+                            .build(k)
+                            .key("link-code")
+                            .w(150.),
+                    )
+                    .child(press_button(
+                        k,
+                        "access-pick",
+                        access_label(l.access.0),
+                        Btn::Secondary,
+                        None,
+                        false,
+                        linked::cycle_access,
+                    ))
+                    .child(press_button(
+                        k,
+                        "link-submit",
+                        "Link",
+                        Btn::Secondary,
+                        None,
+                        l.linking,
+                        linked::link,
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.)
+                    .center_y()
+                    .child(
+                        muted(
+                            p,
+                            "Let another computer's agents work here: make a one-time link code with the access picked above.",
+                        )
+                        .grow(1.),
+                    )
+                    .child(press_button(
+                        k,
+                        "make-link-code",
+                        "Make a link code",
+                        Btn::Secondary,
+                        None,
+                        l.issuing,
+                        linked::issue_link_code,
+                    )),
+            );
+        if let Some(code) = &l.link_code {
+            let shown = code.code.clone();
+            let copied = flash::shows(s, "copy-link-code");
+            form = form.child(
+                row()
+                    .key("link-code-shown")
+                    .transition(motion::reveal())
+                    .gap(12.)
+                    .center_y()
+                    .child(
+                        text(code.code.clone())
+                            .font(rune::TextStyle::new(20., 600.).mono())
+                            .color(p.text)
+                            .selectable(true),
+                    )
+                    .child(styled(
+                        format!(
+                            "{} · expires {}",
+                            access_label(code.access),
+                            crate::jobs::when(code.expires_at)
+                        ),
+                        xs(),
+                        p.text_muted,
+                    ))
+                    .child(
+                        super::common::button(if copied { "Copied" } else { "Copy" }, Btn::Ghost)
+                            .icon(if copied {
+                                &crate::icons::CHECK
+                            } else {
+                                &crate::icons::COPY
+                            })
+                            .rolling("copy-link-code-label")
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                                tx.copy(shown.clone());
+                                flash::flash(s, "copy-link-code", tx);
+                            })
+                            .build(k)
+                            .key("copy-link-code")
+                            .press_scale(motion::press()),
                     ),
-                    xs(),
-                    p.text_muted,
-                ))
-                .child(
-                    // "Copied" with a check for a moment, then back.
-                    super::common::button(if copied { "Copied" } else { "Copy" }, Btn::Ghost)
-                        .icon(if copied {
-                            &crate::icons::CHECK
-                        } else {
-                            &crate::icons::COPY
-                        })
-                        .rolling("copy-link-code-label")
-                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                            tx.copy(shown.clone());
-                            flash::flash(s, "copy-link-code", tx);
-                        })
-                        .build(k)
-                        .key("copy-link-code")
-                        .press_scale(motion::press()),
-                ),
-        );
+            );
+        }
+        link_zone = link_zone.child(form);
     }
-    card = card.child(styled(
-        "Agents pass environment=<label> to t3_* tools, or t3_delegate environment=auto to pick the computer with the most headroom (Balance sets each one's share).",
-        MONO_XS,
-        p.text_muted,
-    ).wrap());
-    let mut out = col().w_full().gap(8.).child(rows_card(p, [card]));
+    let mut out = col().w_full().gap(8.).child(rows_card(p, [card, link_zone]));
     let pending = cards(s, k, None);
     if !pending.is_empty() {
         out = out

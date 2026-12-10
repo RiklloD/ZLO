@@ -15,18 +15,95 @@ use serde::Deserialize;
 use zlo_client::environment_access::{DeviceSummary, PairClient};
 use zlo_client::environments::{self, Active, PairingInput, Route, parse_pairing_input};
 use zlo_client::pairing::{PairError, Paired};
-use zlo_client::tailnet::{self, Discovery, Found};
+use zlo_client::tailnet::{self, Discovery, Found, TailscaleState};
 use zlo_client::{Backend, ClientError};
 
 use crate::jobs::{self, Generation};
 use crate::state::State;
 
-/// A pairing code on screen, with the link it is shared as.
-#[derive(Clone, Debug)]
+/// Which secondary manual-pairing tab is open under "Other ways".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AddVia {
+    #[default]
+    Link,
+    Ssh,
+}
+
+/// Access level for a newly paired device / phone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PairingScope {
+    /// Full operator control (chat, tools, approvals, settings).
+    #[default]
+    Full,
+    /// Read-only observer (watch threads, runs, notifications).
+    ReadOnly,
+}
+
+impl PairingScope {
+    pub fn request(self) -> zlo_client::environment_access::PairingCodeRequest {
+        match self {
+            Self::Full => zlo_client::environment_access::PairingCodeRequest::default(),
+            Self::ReadOnly => zlo_client::environment_access::PairingCodeRequest {
+                scopes: Some(vec![
+                    zlo_client::environment_access::DeviceScope::OrchestrationRead,
+                ]),
+                peer_link: None,
+            },
+        }
+    }
+}
+
+/// A pairing code on screen, with the link it is shared as and its rasterized
+/// QR code ready for phone cameras.
+#[derive(Clone)]
 pub struct Issued {
     pub code: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
     pub link: String,
+    pub scope: PairingScope,
+    /// Cached RGBA QR code of `link` (rendered once when issued).
+    pub qr: Option<rune::Pixels>,
+}
+
+impl Issued {
+    pub fn new(
+        code: String,
+        expires_at: chrono::DateTime<chrono::Utc>,
+        link: String,
+        scope: PairingScope,
+    ) -> Self {
+        let qr = if link.is_empty() {
+            None
+        } else {
+            crate::pages::computers::qr::render_pixels(&link)
+        };
+        Self {
+            code,
+            expires_at,
+            link,
+            scope,
+            qr,
+        }
+    }
+
+    pub fn is_fresh_for(&self, origin: &str, scope: PairingScope) -> bool {
+        let margin = chrono::Duration::seconds(30);
+        self.scope == scope
+            && self.expires_at > chrono::Utc::now() + margin
+            && self.link.starts_with(origin)
+    }
+}
+
+impl std::fmt::Debug for Issued {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Issued")
+            .field("code", &self.code)
+            .field("expires_at", &self.expires_at)
+            .field("link", &self.link)
+            .field("scope", &self.scope)
+            .field("has_qr", &self.qr.is_some())
+            .finish()
+    }
 }
 
 #[derive(Default)]
@@ -56,14 +133,27 @@ pub struct PageState {
     pub scan_shown: bool,
     /// `false` when Tailscale is missing or stopped (discovery hidden).
     pub tailscale: Option<bool>,
+    /// Detailed Tailscale state (NotInstalled / NeedsLogin / Stopped / Running + self info).
+    pub tailscale_state: Option<TailscaleState>,
     discovery_gen: Generation,
     pub devices: Option<Result<Vec<DeviceSummary>, String>>,
     pub devices_loading: bool,
     pub issued: Option<Issued>,
+    pub pair_scope: PairingScope,
     pub issuing: bool,
     pub issue_error: Option<String>,
     pub revoking: Option<String>,
     pub remote_access: RemoteAccess,
+    /// Expand secondary manual pairing (link/code & SSH) when desired.
+    pub manual_open: bool,
+    /// Active tab inside "Other ways" (Link/code vs SSH).
+    pub add_via: AddVia,
+    /// Show revoked devices under Paired devices (collapsed by default).
+    pub show_revoked: bool,
+    /// Device waiting for two-step Revoke confirmation.
+    pub confirm_revoke: Option<String>,
+    /// Expand linked-environments form & details when desired.
+    pub linked_form_open: bool,
     /// The computer whose Remove waits for a confirm.
     pub confirm_remove: Option<String>,
     /// A connect's new backend handle until its first answer
@@ -76,6 +166,7 @@ pub fn opened(s: &mut State) {
     discover(s);
     load_devices(s);
     super::linked::opened(s);
+    ensure_auto_pair_code(s);
 }
 
 /// A new computer answered: the page's per-computer parts reload.
@@ -83,6 +174,7 @@ pub fn connected(s: &mut State) {
     if s.page == crate::state::Page::Computers {
         load_devices(s);
         super::linked::opened(s);
+        ensure_auto_pair_code(s);
     }
 }
 
@@ -101,14 +193,21 @@ pub fn discover(s: &mut State) {
     let generation = s.remote.page.discovery_gen.bump();
     let handle = s.rt.handle.clone();
     net.spawn(async move {
-        let peers = tokio::task::spawn_blocking(tailnet::status_peers)
+        let snap = tokio::task::spawn_blocking(tailnet::status_snapshot)
             .await
-            .ok()
-            .flatten();
-        let discovery = match peers {
-            Some(peers) => Some(tailnet::probe(peers).await),
-            None => None,
+            .unwrap_or(tailnet::TailnetSnapshot {
+                state: TailscaleState::Stopped {
+                    state: "Unavailable".into(),
+                },
+                peers: Vec::new(),
+            });
+        let running = snap.state.is_running();
+        let discovery = if running {
+            Some(tailnet::probe(snap.peers).await)
+        } else {
+            None
         };
+        let ts_state = snap.state;
         handle.update(move |s, tx| {
             let page = &mut s.remote.page;
             if page.discovery_gen != generation {
@@ -118,7 +217,8 @@ pub fn discover(s: &mut State) {
                 tx.animated();
             }
             page.discovering = false;
-            page.tailscale = Some(discovery.is_some());
+            page.tailscale = Some(running);
+            page.tailscale_state = Some(ts_state);
             page.discovery = discovery;
             super::peers::sync(s);
         });
@@ -303,6 +403,8 @@ pub fn one_click(s: &mut State, origin: String, label: String) {
 pub fn use_code_for(s: &mut State, origin: String, label: String) {
     let page = &mut s.remote.page;
     page.pair_target = Some((origin, label));
+    page.manual_open = true;
+    page.add_via = AddVia::Link;
     page.error = None;
     page.input.focused = true;
 }
@@ -362,6 +464,8 @@ pub(crate) fn paired(s: &mut State, result: Result<Paired, PairError>) {
             super::retain_tunnels(s);
             if matches!(e, PairError::NotOwner(_) | PairError::TailnetDisabled(_)) {
                 // The code field is the way on: it goes to that computer.
+                s.remote.page.manual_open = true;
+                s.remote.page.add_via = AddVia::Link;
                 s.remote.page.input.focused = true;
             }
             s.remote.page.error = Some(e.to_string());
@@ -580,38 +684,89 @@ pub fn link_origin(s: &State) -> Option<String> {
         })
 }
 
+/// Reachable Tailscale HTTPS origin for the active computer, if any.
+/// Used for phone QR pairing (a phone cannot reach `127.0.0.1`).
+pub fn tailnet_link_origin(s: &State) -> Option<String> {
+    if let Some(url) = s
+        .remote
+        .descriptor
+        .as_ref()
+        .and_then(|d| d.tailnet_url.as_ref())
+        .filter(|u| u.starts_with("https://"))
+    {
+        return Some(url.clone());
+    }
+    if super::backend_is_remote(s)
+        && let Some(base) = s
+            .rt
+            .backend
+            .as_ref()
+            .map(|b| b.client().connection().base_url.clone())
+        && base.starts_with("https://")
+    {
+        return Some(base);
+    }
+    None
+}
+
+/// Automatically mint a fresh pairing code + QR when the active computer is
+/// reachable over Tailscale and no fresh code for the selected scope is on
+/// screen yet.
+pub fn ensure_auto_pair_code(s: &mut State) {
+    if s.fixture || s.rt.backend.is_none() || s.remote.page.issuing {
+        return;
+    }
+    let Some(origin) = tailnet_link_origin(s) else {
+        return;
+    };
+    let scope = s.remote.page.pair_scope;
+    if s.remote
+        .page
+        .issued
+        .as_ref()
+        .is_some_and(|i| i.is_fresh_for(&origin, scope))
+    {
+        return;
+    }
+    issue_code_for_scope(s, scope);
+}
+
+/// Switch the phone/device pairing scope (`Full` vs `ReadOnly`) and mint a
+/// fresh QR code for it.
+pub fn set_pair_scope(s: &mut State, scope: PairingScope) {
+    if s.remote.page.pair_scope == scope {
+        return;
+    }
+    s.remote.page.pair_scope = scope;
+    if s.fixture {
+        if let Some(issued) = &mut s.remote.page.issued {
+            issued.scope = scope;
+        }
+        return;
+    }
+    if s.rt.backend.is_some() {
+        issue_code_for_scope(s, scope);
+    }
+}
+
 pub fn issue_code(s: &mut State) {
-    issue_code_with(
-        s,
-        zlo_client::environment_access::PairingCodeRequest::default(),
-    );
+    let scope = s.remote.page.pair_scope;
+    issue_code_for_scope(s, scope);
 }
 
-/// A code for a device that may only read threads (a phone, a dashboard).
-pub fn issue_read_only_code(s: &mut State) {
-    issue_code_with(
-        s,
-        zlo_client::environment_access::PairingCodeRequest {
-            scopes: Some(vec![
-                zlo_client::environment_access::DeviceScope::OrchestrationRead,
-            ]),
-            peer_link: None,
-        },
-    );
-}
-
-fn issue_code_with(s: &mut State, request: zlo_client::environment_access::PairingCodeRequest) {
+pub fn issue_code_for_scope(s: &mut State, scope: PairingScope) {
     let page = &mut s.remote.page;
     if page.issuing {
         return;
     }
     page.issuing = true;
     page.issue_error = None;
+    let request = scope.request();
     jobs::run(
         s,
         "pairing code",
         move |c| async move { c.issue_scoped_code(&request).await },
-        |s, result, tx| {
+        move |s, result, tx| {
             // The person's Make a code: the code wipes in.
             tx.animated();
             let origin = link_origin(s);
@@ -622,11 +777,12 @@ fn issue_code_with(s: &mut State, request: zlo_client::environment_access::Pairi
                     let link = origin
                         .map(|o| environments::pairing_link(&o, &issued.code))
                         .unwrap_or_default();
-                    page.issued = Some(Issued {
-                        code: issued.code.clone(),
-                        expires_at: issued.expires_at,
+                    page.issued = Some(Issued::new(
+                        issued.code.clone(),
+                        issued.expires_at,
                         link,
-                    });
+                        scope,
+                    ));
                 }
                 Err(e) => page.issue_error = Some(backend_feature_error(&e)),
             }
@@ -665,6 +821,7 @@ pub fn load_devices(s: &mut State) {
 }
 
 pub fn revoke(s: &mut State, device_id: String) {
+    s.remote.page.confirm_revoke = None;
     if s.remote.page.revoking.is_some() {
         return;
     }
@@ -746,7 +903,7 @@ pub fn set_remote_access(s: &mut State, on: bool) {
                                 .into(),
                         );
                     }
-                    refresh_descriptor(s, if restart { 3 } else { 0 });
+                    refresh_descriptor_until(s, on, if restart { 1 } else { 0 }, 3);
                 }
                 Err(e) => access.error = Some(e),
             }
@@ -792,8 +949,15 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
 }
 
 /// Read the connected computer's descriptor again (after remote access
-/// changed), `after_secs` later.
-fn refresh_descriptor(s: &mut State, after_secs: u64) {
+/// changed), retrying up to `retries_left` times while the backend restarts.
+/// Once the descriptor reflects `expected_on`, re-runs tailnet discovery and
+/// auto-generates the phone QR code if enabled.
+fn refresh_descriptor_until(
+    s: &mut State,
+    expected_on: bool,
+    after_secs: u64,
+    retries_left: u8,
+) {
     let Some(origin) =
         s.rt.backend
             .as_ref()
@@ -816,10 +980,76 @@ fn refresh_descriptor(s: &mut State, after_secs: u64) {
                     return;
                 }
                 match result {
-                    Ok(d) => s.remote.descriptor = Some(d),
-                    Err(e) => tracing::debug!(error = %e, "descriptor not refreshed"),
+                    Ok(d) => {
+                        let matches = d.tailnet_url.is_some() == expected_on;
+                        s.remote.descriptor = Some(d);
+                        if matches {
+                            discover(s);
+                            if expected_on {
+                                ensure_auto_pair_code(s);
+                            } else {
+                                s.remote.page.issued = None;
+                            }
+                        } else if retries_left > 0 {
+                            refresh_descriptor_until(s, expected_on, 2, retries_left - 1);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = %e, "descriptor not refreshed");
+                        if retries_left > 0 {
+                            refresh_descriptor_until(s, expected_on, 2, retries_left - 1);
+                        }
+                    }
                 }
             });
         });
     });
+}
+
+/// Ask Tailscale to start / connect on this machine (`tailscale up`, or
+/// launching `Tailscale.app` on macOS if installed), then re-scan.
+pub fn start_tailscale(s: &mut State) {
+    let access = &mut s.remote.page.remote_access;
+    if access.busy {
+        return;
+    }
+    access.busy = true;
+    access.error = None;
+    if s.fixture {
+        return;
+    }
+    jobs::blocking(
+        s,
+        || {
+            #[cfg(target_os = "macos")]
+            if std::path::Path::new("/Applications/Tailscale.app").exists() {
+                let _ = std::process::Command::new("open")
+                    .args(["-a", "Tailscale"])
+                    .stdin(std::process::Stdio::null())
+                    .output();
+            }
+            if let Some(cli) = tailnet::find_cli() {
+                let out = std::process::Command::new(&cli)
+                    .args(["up"])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .map_err(|e| format!("Could not start Tailscale: {e}"))?;
+                if !out.status.success() {
+                    let msg = String::from_utf8_lossy(&out.stderr);
+                    let line = msg.lines().rev().find(|l| !l.trim().is_empty());
+                    if let Some(l) = line {
+                        return Err(l.trim().to_string());
+                    }
+                }
+            }
+            Ok::<(), String>(())
+        },
+        |s, result, _| {
+            s.remote.page.remote_access.busy = false;
+            if let Err(e) = result {
+                s.remote.page.remote_access.error = Some(e);
+            }
+            discover(s);
+        },
+    );
 }

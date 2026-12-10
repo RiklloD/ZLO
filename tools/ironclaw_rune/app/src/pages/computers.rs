@@ -1,29 +1,44 @@
-//! Settings → Computers (T3 Code's environments page, on Tailscale): this
-//! Mac with "Run IronClaw on this Mac", the saved computers with their
-//! state, Add a computer (found on the tailnet, or a pasted link or code),
-//! and for the computer in use its pairing codes and paired devices.
-//! Behaviour lives in `remote::pairing`; this file only draws.
+//! Settings → Computers (T3 Code's environments page, on Tailscale):
+//!
+//! 1. **Mesh map** (`mesh::hero`): at-a-glance topology of This Mac, Tailscale,
+//!    remote computers and paired devices, with one status strip for the next
+//!    missing Tailscale step.
+//! 2. **Computers**: one card per machine showing live state, exact route, and
+//!    active function pills, plus the "New threads start on" row.
+//! 3. **Pair a phone or computer** (`qr::pair_and_devices_card`): auto-generated
+//!    QR code for the ZLO phone app, scope switcher, copyable link/code, and
+//!    the active computer's paired devices list.
+//! 4. **Add a computer**: Tailscale one-click discovery first, then "Other ways"
+//!    (link/code or SSH) folded underneath.
+//! 5. **Agent links** (`agent_requests::linked_section`): cross-machine agent
+//!    delegation.
+//!
+//! Behaviour lives in `remote::pairing`; this file and its submodules only draw.
 
-use rune::{Cx, El, col, el, row, text};
+use rune::{Color, Cx, El, col, el, row, text};
 use rune_kit::Kit;
+use zlo_client::environment_access::{PairingMethod, PeerLinkAccess};
+use zlo_client::environments::{Route, RouteKind, SavedEnvironment, THIS_MAC, host_of};
+use zlo_client::peer::PeerLinkSummary;
 
 use super::common::controls::{input, muted, press_button, styled};
 use super::common::ts::{MONO_XS, sm_medium, xs};
 use super::common::{
-    Btn, Tone, error_line, group_header, header, notice_line, page_body, refresh_button, rows_card,
-    setting_row, switch, tag,
+    Btn, SM, Tone, XS, block_fill, button, card, error_line, glyph, group_header, header, label,
+    loading, notice_line, page_body, refresh_busy, rows_card, switch, tab_bar, tag,
 };
-use super::flash;
 use crate::design::kit::loops;
-use crate::design::motion;
-use crate::remote::pairing::{self, Issued};
+use crate::design::{CONTROL_RADIUS, Palette, motion};
+use crate::remote::config_sync::{self, Tone as SyncTone};
+use crate::remote::pairing::{self, AddVia};
 use crate::remote::updates::{self, RowState};
 use crate::remote::{self, EnvState};
 use crate::state::State;
-use zlo_client::environments::{SavedEnvironment, THIS_MAC};
 
 pub(crate) mod default_computer;
 pub mod fixtures;
+mod mesh;
+pub(crate) mod qr;
 mod sync;
 
 pub fn opened(s: &mut State) {
@@ -49,78 +64,86 @@ pub(crate) fn refresh_for_test(s: &mut State) {
 pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     let p = &s.palette;
     let page = &s.remote.page;
-    let mut body = col()
-        .w_full()
-        .child(header(p, "Computers", refresh_button(k, refresh)));
+    let mut body = col().w_full().child(header(
+        p,
+        "Computers",
+        refresh_busy(k, "computers-refresh", page.discovering, refresh),
+    ));
     if let Some(e) = &page.error {
         body = body.child(error_line(p, e).key("computers-error"));
     }
     if let Some(n) = &page.notice {
         body = body.child(notice_line(n, p.success).key("computers-notice"));
     }
-    // A Light bundle has no IronClaw of its own: This Mac is not offered.
+
+    // 1. Mesh map hero
+    body = body.child(mesh::hero(s, k));
+
+    // 2. Computers (individual cards + default-computer row)
+    let mut computer_cards = col().w_full().gap(8.);
     if !s.remote.app_only {
+        computer_cards = computer_cards.child(this_mac_card(s, k));
+    }
+    for env in remote::saved(s) {
+        computer_cards = computer_cards.child(saved_computer_card(s, k, env));
+    }
+    body = body
+        .child(group_header(p, "Computers", None))
+        .child(computer_cards)
+        .children(default_computer::row_card(s, k, layer));
+
+    // 3. Pair a phone or computer (auto QR + paired devices)
+    if s.rt.backend.is_some() || s.fixture {
         body = body
             .child(group_header(
                 p,
-                "This Mac",
-                Some(
-                    "ZLO stays connected to every computer; a thread opens on the one it lives on.",
-                ),
+                "Pair a phone or computer",
+                Some("Scan with the ZLO phone app, or open the link on the other device. Each code works once."),
             ))
-            .child(this_mac(s, k));
+            .child(qr::pair_and_devices_card(s, k));
     }
-    if !remote::saved(s).is_empty() {
-        body = body
-            .child(group_header(p, "Other computers", None))
-            .child(rows_card(
-                p,
-                remote::saved(s).iter().map(|env| saved_row(s, k, env)),
-            ));
-    }
-    body = body.children(default_computer::section(s, k, layer));
+
+    // 4. Add a computer (Tailscale peers + folded Other ways)
     body = body
         .child(group_header(
             p,
             "Add a computer",
-            Some("Pair another computer that runs IronClaw. Over Tailscale it stays private and encrypted end to end."),
+            Some("Another computer running ZLO. Over Tailscale the connection stays private and encrypted end to end."),
         ))
-        .child(rows_card(p, [col().w_full().padding(16.).child(add_computer(s, k))]));
+        .child(add_computer_card(s, k));
+
+    // 5. Agent links (power-user cross-machine delegation)
     if s.rt.backend.is_some() || s.fixture {
-        let label = s.onboarding.computer.label();
+        let active_label = s.onboarding.computer.label();
         body = body
             .child(group_header(
                 p,
-                "Pair a device",
+                "Agent links",
                 Some(&format!(
-                    "Let another Mac use {label}: make a one-time code there, or open the link."
+                    "Let agents on {active_label} hand work to your other computers."
                 )),
             ))
-            .child(group_header(
-                p,
-                "Linked environments",
-                Some(&format!(
-                    "Let agents on {label} work on your other computers: delegate tasks there, run tools there, or balance new work by headroom."
-                )),
-            ))
-            .child(super::agent_requests::linked_section(s, k))
-            .child(pair_device(s, k))
-            .child(group_header(
-                p,
-                "Paired devices",
-                Some("Devices with their own token for this computer. Revoking one signs it out for good."),
-            ))
-            .child(devices(s, k));
+            .child(super::agent_requests::linked_section(s, k));
     }
+
     page_body("computers-page", body)
 }
 
-fn state_tag(s: &State, st: &EnvState) -> Option<El> {
+// ── Shared card primitives ───────────────────────────────────────────────
+
+fn computer_state_tag(
+    s: &State,
+    st: &EnvState,
+    focused: bool,
+    needs_attention: bool,
+) -> Option<El> {
     let p = &s.palette;
+    if needs_attention && !matches!(st, EnvState::Blocked(_)) {
+        return Some(tag(p, "Needs attention", Tone::Warning));
+    }
     Some(match st {
-        EnvState::Connected => tag(p, "Connected", Tone::Success),
-        // Breathes (15 fps, only while it connects and is on screen, still
-        // under Reduce Motion and the battery saver) so it reads as live.
+        EnvState::Connected if focused => tag(p, "In use", Tone::Success),
+        EnvState::Connected => tag(p, "Connected", Tone::Secondary),
         EnvState::Connecting => tag(p, "Connecting…", Tone::Secondary)
             .key("connecting")
             .cycle(loops::breathe(1.2, 0., &loops::BREATH_55)),
@@ -130,54 +153,152 @@ fn state_tag(s: &State, st: &EnvState) -> Option<El> {
     })
 }
 
-/// A computer's name, caption, state and actions.
-fn computer_row(
-    s: &State,
-    key: String,
-    title: String,
-    caption: Option<String>,
-    st: &EnvState,
-    actions: Vec<El>,
-) -> El {
-    let p = &s.palette;
-    let mut info = col().grow(1.).min_w(0.).gap(2.).child(
-        row()
-            .gap(8.)
-            .center_y()
-            .child(
-                text(title)
-                    .font(sm_medium())
-                    .color(p.text)
-                    .truncate()
-                    .min_w(0.),
-            )
-            .children(state_tag(s, st)),
-    );
-    if let Some(c) = caption {
-        info = info.child(styled(c, xs(), p.text_muted).truncate().min_w(0.));
-    }
-    if let EnvState::Blocked(why) = st {
-        info = info.child(styled(why.clone(), xs(), p.danger).wrap());
-    }
+fn fn_pill(p: &Palette, icon: &'static rune::Icon, text_label: &str, ink: Option<Color>) -> El {
     row()
-        .key(key)
-        .w_full()
-        .min_h(60.)
-        .px(16.)
-        .py(12.)
-        .gap(12.)
+        .h(22.)
+        .px(8.)
+        .gap(5.)
         .center_y()
-        .child(rune::icon(&crate::icons::MONITOR, 16.).color(p.text_muted))
-        .child(info)
-        .child(row().gap(6.).center_y().children(actions))
+        .radius(CONTROL_RADIUS)
+        .continuous_corners()
+        .fill(block_fill(p))
+        .child(glyph(icon, 12., ink.unwrap_or(p.text_muted)))
+        .child(label(text_label, XS, 500., p.text).single_line())
 }
 
-fn this_mac(s: &State, k: &Kit) -> El {
+fn route_line(
+    p: &Palette,
+    icon: &'static rune::Icon,
+    kind: &str,
+    addr: &str,
+    extra_routes: usize,
+) -> El {
+    let mut r = row()
+        .gap(6.)
+        .center_y()
+        .child(glyph(icon, 12., p.text_faint))
+        .child(label(kind, XS, 500., p.text_muted).single_line())
+        .child(label("·", XS, 400., p.text_faint))
+        .child(
+            styled(addr.to_string(), MONO_XS, p.text_muted)
+                .selectable(true)
+                .truncate()
+                .min_w(0.),
+        );
+    if extra_routes > 0 {
+        r = r
+            .child(label("·", XS, 400., p.text_faint))
+            .child(styled(format!("+{extra_routes} fallback"), xs(), p.text_faint));
+    }
+    r
+}
+
+fn describe_route(route: &Route) -> (&'static rune::Icon, &'static str, String) {
+    match route.kind {
+        RouteKind::Tailnet => (
+            &crate::icons::SHIELD_CHECK,
+            "Tailscale HTTPS",
+            host_of(&route.url).to_string(),
+        ),
+        RouteKind::Ssh => (
+            &crate::icons::SQUARE_TERMINAL,
+            "SSH tunnel",
+            route.caption(),
+        ),
+        RouteKind::Direct => {
+            let host = host_of(&route.url);
+            if host.starts_with("100.") || host.ends_with(".ts.net") {
+                (&crate::icons::NETWORK, "Tailnet direct", host.to_string())
+            } else {
+                (&crate::icons::GLOBE, "Direct", host.to_string())
+            }
+        }
+    }
+}
+
+fn card_hairline(p: &Palette) -> El {
+    el().h(1.)
+        .fill(p.border.alpha(p.border.a * 0.6))
+        .mx(-12.)
+        .a11y_hidden()
+}
+
+fn card_switch_row(
+    p: &Palette,
+    key: &str,
+    title: &str,
+    description: &str,
+    control: El,
+) -> El {
+    row()
+        .key(key.to_string())
+        .w_full()
+        .min_h(48.)
+        .py(4.)
+        .gap(12.)
+        .center_y()
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(label(title, SM, 500., p.text))
+                .child(styled(description.to_string(), xs(), p.text_muted).wrap()),
+        )
+        .child(control)
+}
+
+fn active_device_count(s: &State) -> usize {
+    s.remote
+        .page
+        .devices
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(|list| list.iter().filter(|d| d.revoked_at.is_none()).count())
+        .unwrap_or(0)
+}
+
+fn linked_peer_for<'a>(s: &'a State, env_id: &str) -> Option<&'a PeerLinkSummary> {
+    s.remote
+        .linked
+        .links
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|list| {
+            list.iter()
+                .find(|l| !l.revoked && l.environment_id == env_id)
+        })
+}
+
+fn update_carries_news(state: &RowState) -> bool {
+    matches!(
+        state,
+        RowState::Behind(_)
+            | RowState::Downloaded(_)
+            | RowState::Downloading(_)
+            | RowState::Updating(_)
+            | RowState::Failed(_)
+            | RowState::NotSetUp { can_enable: true }
+    )
+}
+
+// ── This Mac card ────────────────────────────────────────────────────────
+
+fn this_mac_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let st = remote::state_of(s, THIS_MAC);
-    let active = !remote::backend_is_remote(s) && s.remote.switching.is_none();
+    let focused = !remote::backend_is_remote(s) && s.remote.switching.is_none();
+    let runs = s.remote.registry.run_local_backend;
+    let access_on = pairing::remote_access_on(s);
+    let update_warn = s
+        .remote
+        .updates
+        .rows
+        .get(THIS_MAC)
+        .is_some_and(|r| matches!(r, RowState::Failed(_)));
+
     let mut actions = Vec::new();
-    if !active && !matches!(st, EnvState::Connecting) {
+    if !focused && !matches!(st, EnvState::Connecting) {
         actions.push(press_button(
             k,
             "use-this-mac",
@@ -188,90 +309,281 @@ fn this_mac(s: &State, k: &Kit) -> El {
             |s| remote::peers::focus(s, THIS_MAC),
         ));
     }
-    let runs = s.remote.registry.run_local_backend;
-    let caption = if remote::env_override() {
-        Some("IRONCLAW_DESKTOP_URL decides the gateway.".to_string())
-    } else {
-        None
-    };
-    let mut rows = vec![
-        col()
-            .w_full()
-            .child(computer_row(
-                s,
-                "computer-this-mac".into(),
-                "This Mac".into(),
-                caption,
-                &st,
-                actions,
-            ))
-            .children(update_line(s, k, THIS_MAC)),
-        setting_row(
-            p,
-            "Run IronClaw on this Mac",
-            Some(
-                "ZLO starts IronClaw here and stops it when you quit. Off: this Mac only connects to other computers.",
-            ),
-            switch(
-                k,
-                runs,
-                false,
-                "Run IronClaw on this Mac",
-                move |s: &mut State| pairing::set_run_local(s, !runs),
-            ),
-        ),
-    ];
-    if active && runs && (s.rt.backend.is_some() || s.fixture) {
-        rows.push(remote_access(s, k));
-    }
-    rows_card(p, rows)
-}
 
-fn remote_access(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let access = &s.remote.page.remote_access;
-    let on = pairing::remote_access_on(s);
-    let mut desc = match s.remote.descriptor.as_ref().and_then(|d| d.tailnet_url.clone()) {
-        Some(url) => format!("Reachable at {url} on your tailnet."),
-        None => "Your other devices reach this Mac over Tailscale, with HTTPS. Needs Tailscale running here.".into(),
+    let route = if remote::env_override() {
+        route_line(p, &crate::icons::GLOBE, "Override", "IRONCLAW_DESKTOP_URL", 0)
+    } else if let Some(url) = s
+        .remote
+        .descriptor
+        .as_ref()
+        .and_then(|d| d.tailnet_url.as_ref())
+        .filter(|_| !remote::backend_is_remote(s))
+    {
+        route_line(
+            p,
+            &crate::icons::SHIELD_CHECK,
+            "Tailscale HTTPS",
+            url.strip_prefix("https://").unwrap_or(url),
+            1,
+        )
+    } else {
+        let addr = s
+            .rt
+            .backend
+            .as_ref()
+            .filter(|_| !remote::backend_is_remote(s))
+            .map(|b| {
+                let u = &b.client().connection().base_url;
+                u.strip_prefix("http://")
+                    .or_else(|| u.strip_prefix("https://"))
+                    .unwrap_or(u)
+                    .to_string()
+            })
+            .unwrap_or_else(|| "127.0.0.1".into());
+        route_line(p, &crate::icons::MONITOR, "Local", &addr, 0)
     };
-    if access.busy {
-        desc = "Working…".into();
+
+    // Function pills (only what is on)
+    let mut pills = Vec::new();
+    if runs {
+        pills.push(fn_pill(p, &crate::icons::SERVER, "Runs ZLO", None));
     }
-    let mut row_el = col().w_full().child(setting_row(
+    if access_on {
+        pills.push(fn_pill(p, &crate::icons::GLOBE, "On tailnet", None));
+    }
+    if default_computer::effective(s).is_some_and(|(k, _)| k == THIS_MAC) {
+        pills.push(fn_pill(p, &crate::icons::STAR, "New threads", None));
+    }
+    if focused
+        && s.remote
+            .focused_computer_readiness
+            .as_ref()
+            .is_some_and(|r| r.ready())
+    {
+        pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
+    }
+    if focused {
+        let count = active_device_count(s);
+        if count > 0 {
+            let text_label = if count == 1 {
+                "1 device".to_string()
+            } else {
+                format!("{count} devices")
+            };
+            pills.push(fn_pill(p, &crate::icons::SMARTPHONE, &text_label, None));
+        }
+    }
+
+    let head = row()
+        .w_full()
+        .gap(12.)
+        .center_y()
+        .child(
+            row()
+                .w(32.)
+                .h(32.)
+                .center()
+                .radius(8.)
+                .fill(block_fill(p))
+                .child(glyph(&crate::icons::LAPTOP, 16., p.text_muted)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .child(text("This Mac").font(sm_medium()).color(p.text).truncate())
+                        .children(computer_state_tag(s, &st, focused, update_warn)),
+                )
+                .child(route),
+        )
+        .child(row().gap(6.).center_y().children(actions));
+
+    let mut c = card(p).key("computer-this-mac");
+    if focused {
+        c = c.border(1., p.border_strong);
+    }
+    c = c.child(head);
+    if !pills.is_empty() {
+        c = c.child(row().w_full().gap(6.).flex_wrap().children(pills));
+    }
+    if let EnvState::Blocked(why) = &st {
+        c = c.child(styled(why.clone(), xs(), p.danger).wrap());
+    }
+
+    // Switch 1: Run ZLO on this Mac
+    c = c.child(card_hairline(p)).child(card_switch_row(
         p,
-        "Let my other devices use this Mac",
-        Some(&desc),
+        "setting-run-local",
+        "Run ZLO on this Mac",
+        "Starts here, stops when you quit. Off: this Mac only connects to others.",
         switch(
             k,
-            on,
-            access.busy,
-            "Let my other devices use this Mac",
-            move |s: &mut State| pairing::set_remote_access(s, !on),
+            runs,
+            false,
+            "Run ZLO on this Mac",
+            move |s: &mut State| pairing::set_run_local(s, !runs),
         ),
     ));
-    if let Some(e) = &access.error {
-        row_el = row_el.child(styled(e.clone(), xs(), p.danger).wrap().px(16.).pb(12.));
+
+    // Switch 2: Tailscale access (only when this Mac is active and running ZLO)
+    if focused && runs && (s.rt.backend.is_some() || s.fixture) {
+        let access = &s.remote.page.remote_access;
+        let ts_step = mesh::next_step(s);
+        let ts_ready = matches!(
+            ts_step,
+            mesh::NextStep::TurnOnAccess | mesh::NextStep::Ready { .. }
+        );
+        let desc = if access.busy {
+            "Working…".to_string()
+        } else if !ts_ready && !access_on {
+            "Needs Tailscale running with HTTPS. Fix it above ↑".to_string()
+        } else if let Some(url) = s
+            .remote
+            .descriptor
+            .as_ref()
+            .and_then(|d| d.tailnet_url.as_ref())
+        {
+            format!("Reachable at {url} on your tailnet.")
+        } else {
+            "Let your phone and other computers reach this Mac over Tailscale HTTPS.".to_string()
+        };
+        c = c.child(card_hairline(p)).child(card_switch_row(
+            p,
+            "setting-tailscale-access",
+            "Tailscale access",
+            &desc,
+            switch(
+                k,
+                access_on,
+                access.busy || (!ts_ready && !access_on),
+                "Tailscale access",
+                move |s: &mut State| pairing::set_remote_access(s, !access_on),
+            ),
+        ));
+        if let Some(n) = &access.note {
+            c = c.child(styled(n.clone(), xs(), p.text_muted).wrap());
+        }
     }
-    if let Some(n) = &access.note {
-        row_el = row_el.child(styled(n.clone(), xs(), p.text_muted).wrap().px(16.).pb(12.));
+
+    if let Some(state) = s.remote.updates.rows.get(THIS_MAC)
+        && update_carries_news(state)
+        && let Some(u) = update_line_in_card(s, k, THIS_MAC)
+    {
+        c = c.child(card_hairline(p)).child(u);
     }
-    row_el
+
+    c
 }
 
-fn saved_row(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
+// ── Saved remote computer card ───────────────────────────────────────────
+
+fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     let p = &s.palette;
     let id = env.environment_id.clone();
     let st = remote::state_of(s, &id);
-    let connected = s.onboarding.computer.key() == id && matches!(st, EnvState::Connected);
-    let mut caption = env
-        .routes
-        .first()
-        .map(|r| r.caption())
-        .unwrap_or_else(|| "No address".into());
-    if env.legacy_token {
-        caption.push_str(" · Re-pair for a device token");
+    let focused = s.onboarding.computer.key() == id;
+    let connected_focused = focused && matches!(st, EnvState::Connected);
+
+    let ssh_only = !env.routes.is_empty() && env.routes.iter().all(|r| r.kind == RouteKind::Ssh);
+    let peer_os = s
+        .remote
+        .page
+        .discovery
+        .as_ref()
+        .and_then(|d| {
+            let host = env
+                .routes
+                .first()
+                .map(|r| host_of(&r.url).to_ascii_lowercase())
+                .unwrap_or_default();
+            d.peers
+                .iter()
+                .find(|peer| peer.dns_name.eq_ignore_ascii_case(&host))
+        })
+        .map(|peer| peer.os.as_str())
+        .unwrap_or("");
+    let icon = mesh::os_icon(peer_os, ssh_only);
+
+    let sync_info = config_sync::line(s, &id, &env.label);
+    let update_state = s.remote.updates.rows.get(&id);
+    let needs_attention = env.legacy_token
+        || update_state.is_some_and(|u| matches!(u, RowState::Failed(_)))
+        || sync_info
+            .as_ref()
+            .is_some_and(|l| matches!(l.tone, SyncTone::Warn | SyncTone::Bad));
+
+    let route = match env.routes.first() {
+        Some(r) => {
+            let (r_icon, r_kind, r_addr) = describe_route(r);
+            route_line(p, r_icon, r_kind, &r_addr, env.routes.len().saturating_sub(1))
+        }
+        None => route_line(p, &crate::icons::GLOBE, "Address", "No address", 0),
+    };
+
+    // Function pills
+    let mut pills = Vec::new();
+    if env.routes.iter().any(|r| r.kind == RouteKind::Tailnet) {
+        pills.push(fn_pill(p, &crate::icons::GLOBE, "On tailnet", None));
     }
+    if default_computer::effective(s).is_some_and(|(k, _)| k == id) {
+        pills.push(fn_pill(p, &crate::icons::STAR, "New threads", None));
+    }
+    if let Some(info) = &sync_info
+        && info.on
+    {
+        match info.tone {
+            SyncTone::Good => {
+                pills.push(fn_pill(p, &crate::icons::REFRESH_CW, "Synced", Some(p.success)));
+            }
+            SyncTone::Warn => {
+                pills.push(fn_pill(
+                    p,
+                    &crate::icons::REFRESH_CW,
+                    "Restart to apply",
+                    Some(p.warning),
+                ));
+            }
+            SyncTone::Quiet if info.text.to_ascii_lowercase().contains("sync") => {
+                pills.push(fn_pill(p, &crate::icons::REFRESH_CW, "Syncing…", None));
+            }
+            _ => {}
+        }
+    }
+    if let Some(link) = linked_peer_for(s, &id) {
+        let ink = (link.access == PeerLinkAccess::Full).then_some(p.warning);
+        let text_label = format!("Agents · {}", crate::remote::linked::access_label(link.access));
+        pills.push(fn_pill(p, &crate::icons::BOT, &text_label, ink));
+    }
+    if focused {
+        if s.remote
+            .focused_computer_readiness
+            .as_ref()
+            .is_some_and(|r| r.ready())
+        {
+            pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
+        }
+        let count = active_device_count(s);
+        if count > 0 {
+            let text_label = if count == 1 {
+                "1 device".to_string()
+            } else {
+                format!("{count} devices")
+            };
+            pills.push(fn_pill(p, &crate::icons::SMARTPHONE, &text_label, None));
+        }
+    } else if remote::peers::get(s, &id)
+        .and_then(|peer| peer.computer_readiness.as_ref())
+        .is_some_and(|r| r.ready())
+    {
+        pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
+    }
+
+    // Actions
     let mut actions = Vec::new();
     if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
         let yes = id.clone();
@@ -294,12 +606,11 @@ fn saved_row(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
             |s| s.remote.page.confirm_remove = None,
         ));
     } else {
-        if !connected && !matches!(st, EnvState::Connecting) {
+        if !connected_focused && !matches!(st, EnvState::Connecting) {
             let target = id.clone();
             actions.push(press_button(
                 k,
                 &format!("connect-{id}"),
-                // Already connected in the background: this only moves the focus.
                 if matches!(st, EnvState::Connected) {
                     "Switch to"
                 } else {
@@ -322,172 +633,328 @@ fn saved_row(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
             move |s| s.remote.page.confirm_remove = Some(target.clone()),
         ));
     }
-    let mut out = col().w_full().child(computer_row(
-        s,
-        format!("computer-{id}"),
-        env.label.clone(),
-        Some(caption),
-        &st,
-        actions,
-    ));
-    out = out.children(update_line(s, k, &id));
-    out = out.children(sync::line(s, k, &id, &env.label));
-    if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
-        out = out.child(
-            muted(p, "Removes it and its token from this Mac only. Its conversations stay on that computer.")
-                .px(16.)
-                .pb(12.),
-        );
-    }
-    out
-}
 
-/// Add a computer: what Tailscale found, then a link or code. Shared with
-/// setup's Connect step.
-pub fn add_computer(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let page = &s.remote.page;
-    let busy = page.busy.is_some();
-    let mut out = col().key("add-computer").w_full().gap(12.);
-    let found = pairing::found_unsaved(s);
-    if page.tailscale != Some(false) {
-        let mut list = col().key("tailnet-found").w_full().gap(6.);
-        let title = if page.discovering && found.is_empty() {
-            "Looking on your tailnet…"
-        } else if found.is_empty() {
-            "No other IronClaw found on your tailnet."
-        } else {
-            "Found on your tailnet"
-        };
-        list = list.child(styled(title, xs(), p.text_muted));
-        for f in found {
-            let origin = f.peer.origin();
-            let label = f.descriptor.label.clone();
-            let one_click = f
-                .descriptor
-                .pairing
-                .contains(&zlo_client::environment_access::PairingMethod::TailnetIdentity);
-            let pairing_this = page.busy.as_deref() == Some(label.as_str());
-            let mut actions = Vec::new();
-            if one_click {
-                let (o, l) = (origin.clone(), label.clone());
-                actions.push(press_button(
-                    k,
-                    &format!("one-click-{}", f.peer.dns_name),
-                    "Connect",
-                    Btn::Primary,
-                    None,
-                    pairing_this,
-                    move |s| pairing::one_click(s, o.clone(), l.clone()),
-                ));
-            }
-            let (o, l) = (origin.clone(), label.clone());
-            actions.push(press_button(
-                k,
-                &format!("use-code-{}", f.peer.dns_name),
-                "Use a code",
-                Btn::Ghost,
-                None,
-                false,
-                move |s| pairing::use_code_for(s, o.clone(), l.clone()),
-            ));
-            // Keyed by name: a computer a scan the person asked for found
-            // wipes in, and the rest glide aside.
-            list = list.child(
-                row()
-                    .key(format!("found-{}", f.peer.dns_name))
-                    .motion(motion::row_resort())
-                    .transition(motion::reveal())
-                    .w_full()
-                    .gap(10.)
-                    .px(12.)
-                    .py(8.)
-                    .radius(8.)
-                    .center_y()
-                    .border(1., p.border)
-                    .child(rune::icon(&crate::icons::MONITOR, 16.).color(p.text_muted))
-                    .child(
-                        col()
-                            .grow(1.)
-                            .min_w(0.)
-                            .child(
-                                text(label)
-                                    .font(sm_medium())
-                                    .color(p.text)
-                                    .truncate()
-                                    .min_w(0.),
-                            )
-                            .child(
-                                styled(f.peer.dns_name.clone(), xs(), p.text_muted)
-                                    .truncate()
-                                    .min_w(0.),
-                            ),
-                    )
-                    .children(actions),
-            );
-        }
-        out = out.child(list);
-    }
-    let target = page
-        .pair_target
-        .as_ref()
-        .map(|(_, label)| format!("Pairing code for {label}"))
-        .unwrap_or_else(|| "Pairing link or code".into());
-    out = out.child(styled(target.clone(), xs(), p.text_muted)).child(
-        row()
-            .w_full()
-            .gap(8.)
-            .center_y()
-            .child(
-                col().grow(1.).min_w(0.).child(
-                    input(&page.input)
-                        .placeholder(
-                            "https://computer.tailnet.ts.net/pair#code=…  or  7KQ2-M9XD-4TRA",
-                        )
-                        .label(target)
-                        .on_edit(|s: &mut State| &mut s.remote.page.input)
-                        .on_submit(|s: &mut State, _: &mut rune::Tx| pairing::submit(s))
-                        .build(k)
-                        .key("pairing-input"),
-                ),
-            )
-            .child(
-                super::common::loading(
-                    super::common::button(if busy { "Pairing…" } else { "Pair" }, Btn::Primary)
-                        .disabled(page.input.text.trim().is_empty())
-                        .on_press(pairing::submit),
-                    busy,
-                )
-                .build(k)
-                .key("pairing-submit"),
-            ),
-    );
-    out = out.child(ssh_row(s, k));
-    if let Some(e) = &page.error {
-        out = out.child(styled(e.clone(), xs(), p.danger).wrap());
-    }
-    out.child(muted(
-        p,
-        "On the other computer: ZLO → Settings → Computers → Pair a device, or run `zlo pair`. Turn on remote access there first (`zlo remote enable`). Over SSH, IronClaw stays private on that computer and your SSH key does the pairing.",
-    ))
-}
-
-/// "Over SSH": `user@host[:port]` and Connect, for computers without
-/// Tailscale.
-fn ssh_row(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let page = &s.remote.page;
-    let busy = page.busy.is_some();
-    let pairing_this = page.busy.as_deref().is_some_and(|b| {
-        zlo_client::ssh::parse_target(&page.ssh_input.text).is_ok_and(|t| t.destination() == b)
-    });
-    col()
-        .key("ssh-pairing")
+    let head = row()
         .w_full()
-        .gap(6.)
-        .child(styled("Over SSH, without Tailscale", xs(), p.text_muted))
+        .gap(12.)
+        .center_y()
         .child(
             row()
+                .w(32.)
+                .h(32.)
+                .center()
+                .radius(8.)
+                .fill(block_fill(p))
+                .child(glyph(icon, 16., p.text_muted)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(
+                    row()
+                        .gap(8.)
+                        .center_y()
+                        .child(
+                            text(env.label.clone())
+                                .font(sm_medium())
+                                .color(p.text)
+                                .truncate()
+                                .min_w(0.),
+                        )
+                        .children(computer_state_tag(s, &st, focused, needs_attention)),
+                )
+                .child(route),
+        )
+        .child(row().gap(6.).center_y().children(actions));
+
+    let mut c = card(p)
+        .key(format!("computer-{id}"))
+        .motion(motion::row_resort());
+    if focused {
+        c = c.border(1., p.border_strong);
+    }
+    c = c.child(head);
+    if !pills.is_empty() {
+        c = c.child(row().w_full().gap(6.).flex_wrap().children(pills));
+    }
+    if env.legacy_token {
+        c = c.child(styled(
+            "Using a legacy token — re-pair for a per-device token.",
+            xs(),
+            p.warning,
+        ));
+    }
+    if let EnvState::Blocked(why) = &st {
+        c = c.child(styled(why.clone(), xs(), p.danger).wrap());
+    }
+    if let Some(u) = update_state
+        && update_carries_news(u)
+        && let Some(line) = update_line_in_card(s, k, &id)
+    {
+        c = c.child(card_hairline(p)).child(line);
+    }
+    if let Some(sync_el) = sync::line(s, k, &id, &env.label) {
+        c = c.child(card_hairline(p)).child(sync_el);
+    }
+    if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
+        c = c.child(muted(
+            p,
+            "Removes it and its token from this Mac only. Its conversations stay on that computer.",
+        ));
+    }
+    c
+}
+
+// ── Add a computer (Tailscale peers + folded Other ways) ─────────────────
+
+fn add_computer_card(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let page = &s.remote.page;
+    let tailnet_ready = matches!(
+        mesh::next_step(s),
+        mesh::NextStep::TurnOnAccess | mesh::NextStep::Ready { .. }
+    );
+    let mut rows = Vec::new();
+
+    // Zone A: On your tailnet
+    let mut zone_a = col().key("tailnet-found").w_full();
+    zone_a = zone_a.child(
+        row()
+            .w_full()
+            .px(16.)
+            .pt(12.)
+            .pb(6.)
+            .child(label("On your tailnet", XS, 600., p.text_muted)),
+    );
+    if !tailnet_ready && page.tailscale == Some(false) {
+        zone_a = zone_a.child(
+            styled(
+                "Tailscale isn't ready on this Mac. Fix it above ↑",
+                xs(),
+                p.text_muted,
+            )
+            .px(16.)
+            .pb(14.),
+        );
+    } else {
+        let found = pairing::found_unsaved(s);
+        if page.discovering && found.is_empty() {
+            zone_a = zone_a.child(
+                row()
+                    .w_full()
+                    .px(16.)
+                    .pb(14.)
+                    .gap(8.)
+                    .center_y()
+                    .child(
+                        glyph(&crate::icons::LOADER_CIRCLE, 14., p.text_muted)
+                            .key("scan-spinner")
+                            .cycle(loops::breathe(1.2, 0., &loops::BREATH_55)),
+                    )
+                    .child(styled("Looking on your tailnet…", xs(), p.text_muted)),
+            );
+        } else if found.is_empty() {
+            zone_a = zone_a.child(
+                muted(
+                    p,
+                    "No other computer running ZLO on your tailnet. On the other one, install ZLO and turn on Tailscale access.",
+                )
+                .px(16.)
+                .pb(14.),
+            );
+        } else {
+            for (ix, f) in found.into_iter().enumerate() {
+                if ix > 0 {
+                    zone_a = zone_a.child(
+                        el().mx(16.)
+                            .h(1.)
+                            .fill(p.border.alpha(p.border.a * 0.6))
+                            .a11y_hidden(),
+                    );
+                }
+                let origin = f.peer.origin();
+                let label_text = f.descriptor.label.clone();
+                let one_click = f
+                    .descriptor
+                    .pairing
+                    .contains(&PairingMethod::TailnetIdentity);
+                let pairing_this = page.busy.as_deref() == Some(label_text.as_str());
+                let os_glyph = mesh::os_icon(&f.peer.os, false);
+
+                let action = if one_click {
+                    let (o, l) = (origin.clone(), label_text.clone());
+                    press_button(
+                        k,
+                        &format!("one-click-{}", f.peer.dns_name),
+                        "Connect",
+                        Btn::Secondary,
+                        None,
+                        pairing_this,
+                        move |s| pairing::one_click(s, o.clone(), l.clone()),
+                    )
+                } else {
+                    let (o, l) = (origin.clone(), label_text.clone());
+                    press_button(
+                        k,
+                        &format!("use-code-{}", f.peer.dns_name),
+                        "Use a code",
+                        Btn::Ghost,
+                        None,
+                        false,
+                        move |s| pairing::use_code_for(s, o.clone(), l.clone()),
+                    )
+                };
+
+                zone_a = zone_a.child(
+                    row()
+                        .key(format!("found-{}", f.peer.dns_name))
+                        .motion(motion::row_resort())
+                        .transition(motion::reveal())
+                        .w_full()
+                        .px(16.)
+                        .py(10.)
+                        .gap(12.)
+                        .center_y()
+                        .child(
+                            row()
+                                .w(28.)
+                                .h(28.)
+                                .center()
+                                .radius(8.)
+                                .fill(block_fill(p))
+                                .child(glyph(os_glyph, 14., p.text_muted)),
+                        )
+                        .child(
+                            col()
+                                .grow(1.)
+                                .min_w(0.)
+                                .gap(2.)
+                                .child(
+                                    row()
+                                        .gap(6.)
+                                        .center_y()
+                                        .child(
+                                            text(label_text)
+                                                .font(sm_medium())
+                                                .color(p.text)
+                                                .truncate()
+                                                .min_w(0.),
+                                        )
+                                        .child(tag(
+                                            p,
+                                            if one_click { "Yours" } else { "Shared" },
+                                            Tone::Secondary,
+                                        )),
+                                )
+                                .child(
+                                    styled(f.peer.dns_name.clone(), MONO_XS, p.text_muted)
+                                        .truncate()
+                                        .min_w(0.),
+                                ),
+                        )
+                        .child(action),
+                );
+            }
+        }
+    }
+    rows.push(zone_a);
+
+    // Zone B: Other ways (collapsible; auto-opens when Tailscale unavailable or pair_target set)
+    let open = page.manual_open || !tailnet_ready || page.pair_target.is_some();
+    let mut zone_b = col().key("other-ways").w_full();
+    zone_b = zone_b.child(
+        row()
+            .key("other-ways-toggle")
+            .w_full()
+            .h(44.)
+            .px(16.)
+            .gap(8.)
+            .center_y()
+            .on_press(|s: &mut State| {
+                s.remote.page.manual_open = !s.remote.page.manual_open;
+            })
+            .child(glyph(
+                if open {
+                    &crate::icons::CHEVRON_DOWN
+                } else {
+                    &crate::icons::CHEVRON_RIGHT
+                },
+                14.,
+                p.text_muted,
+            ))
+            .child(label(
+                "Other ways: a pairing link, a code, or SSH",
+                XS,
+                500.,
+                p.text_muted,
+            )),
+    );
+    if open {
+        zone_b = zone_b.child(manual_pairing_body(s, k));
+    }
+    rows.push(zone_b);
+
+    rows_card(p, rows)
+}
+
+fn manual_pairing_body(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let page = &s.remote.page;
+    let busy = page.busy.is_some();
+
+    let tabs = tab_bar(
+        k,
+        "add-via",
+        &[(AddVia::Link, "Link or code"), (AddVia::Ssh, "SSH")],
+        page.add_via,
+        |s, via| s.remote.page.add_via = via,
+    );
+
+    let (input_row, help_line) = match page.add_via {
+        AddVia::Link => {
+            let target = page
+                .pair_target
+                .as_ref()
+                .map(|(_, label)| format!("Pairing code for {label}"))
+                .unwrap_or_else(|| "Pairing link or code".into());
+            let r = row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(
+                    col().grow(1.).min_w(0.).child(
+                        input(&page.input)
+                            .placeholder("https://….ts.net/pair#code=…  or  7KQ2-M9XD-4TRA")
+                            .label(target)
+                            .on_edit(|s: &mut State| &mut s.remote.page.input)
+                            .on_submit(|s: &mut State, _: &mut rune::Tx| pairing::submit(s))
+                            .build(k)
+                            .key("pairing-input"),
+                    ),
+                )
+                .child(
+                    loading(
+                        button(if busy { "Pairing…" } else { "Pair" }, Btn::Secondary)
+                            .disabled(page.input.text.trim().is_empty())
+                            .on_press(pairing::submit),
+                        busy,
+                    )
+                    .build(k)
+                    .key("pairing-submit"),
+                );
+            (
+                r,
+                "On the other computer: Settings → Computers → Pair a phone or computer, or run `zlo pair`.",
+            )
+        }
+        AddVia::Ssh => {
+            let pairing_this = page.busy.as_deref().is_some_and(|b| {
+                zlo_client::ssh::parse_target(&page.ssh_input.text)
+                    .is_ok_and(|t| t.destination() == b)
+            });
+            let r = row()
                 .w_full()
                 .gap(8.)
                 .center_y()
@@ -495,7 +962,7 @@ fn ssh_row(s: &State, k: &Kit) -> El {
                     col().grow(1.).min_w(0.).child(
                         input(&page.ssh_input)
                             .placeholder("user@host  or  user@host:2222")
-                            .label("Over SSH, without Tailscale")
+                            .label("Over SSH")
                             .on_edit(|s: &mut State| &mut s.remote.page.ssh_input)
                             .on_submit(|s: &mut State, _: &mut rune::Tx| pairing::submit_ssh(s))
                             .build(k)
@@ -503,13 +970,9 @@ fn ssh_row(s: &State, k: &Kit) -> El {
                     ),
                 )
                 .child(
-                    super::common::loading(
-                        super::common::button(
-                            if pairing_this {
-                                "Connecting…"
-                            } else {
-                                "Connect"
-                            },
+                    loading(
+                        button(
+                            if pairing_this { "Connecting…" } else { "Connect" },
                             Btn::Secondary,
                         )
                         .disabled(busy || page.ssh_input.text.trim().is_empty())
@@ -518,8 +981,35 @@ fn ssh_row(s: &State, k: &Kit) -> El {
                     )
                     .build(k)
                     .key("ssh-submit"),
-                ),
-        )
+                );
+            (
+                r,
+                "ZLO stays private on that computer; your SSH key does the pairing.",
+            )
+        }
+    };
+
+    col()
+        .key("manual-pairing-body")
+        .transition(motion::reveal())
+        .w_full()
+        .px(16.)
+        .pb(16.)
+        .gap(10.)
+        .child(tabs)
+        .child(input_row)
+        .child(muted(p, help_line))
+}
+
+/// Add a computer: shared with setup's Connect step (`onboarding/view.rs`) and
+/// Light bundle's `first_computer`.
+pub fn add_computer(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let mut out = col().key("add-computer").w_full().gap(10.).child(add_computer_card(s, k));
+    if let Some(e) = &s.remote.page.error {
+        out = out.child(styled(e.clone(), xs(), p.danger).wrap());
+    }
+    out
 }
 
 /// A Light bundle with no computer yet: the whole window is "Add a
@@ -543,230 +1033,16 @@ pub fn first_computer(s: &State, k: &Kit) -> El {
                 )
                 .child(muted(
                     p,
-                    "This ZLO has no IronClaw of its own. Pair the computer that runs it: found on your tailnet, with a pairing link or code, or over SSH.",
+                    "This ZLO has no backend of its own. Pair the computer that runs it: found on your tailnet, with a pairing link or code, or over SSH.",
                 ))
-                .child(rows_card(
-                    p,
-                    [col().w_full().padding(16.).child(add_computer(s, k))],
-                )),
+                .child(add_computer(s, k)),
         )
 }
 
-fn pair_device(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let page = &s.remote.page;
-    let mut card = col().w_full().padding(16.).gap(10.);
-    match &page.issued {
-        Some(issued) => card = card.child(issued_code(s, k, issued)),
-        None => {
-            card = card.child(
-                row()
-                    .w_full()
-                    .gap(12.)
-                    .center_y()
-                    .child(muted(p, "Codes work once and expire after five minutes.").grow(1.))
-                    .child(press_button(
-                        k,
-                        "issue-read-only-code",
-                        "Read-only device",
-                        Btn::Ghost,
-                        None,
-                        page.issuing,
-                        pairing::issue_read_only_code,
-                    ))
-                    .child(press_button(
-                        k,
-                        "issue-code",
-                        "Pair a device",
-                        Btn::Secondary,
-                        Some(&crate::icons::PLUS),
-                        page.issuing,
-                        pairing::issue_code,
-                    )),
-            )
-        }
-    }
-    if let Some(e) = &page.issue_error {
-        card = card.child(styled(e.clone(), xs(), p.danger).wrap());
-    }
-    rows_card(p, [card])
-}
-
-fn issued_code(s: &State, k: &Kit, issued: &Issued) -> El {
-    let p = &s.palette;
-    let expired = issued.expires_at <= chrono::Utc::now();
-    let link = issued.link.clone();
-    let code = issued.code.clone();
-    let copied = flash::shows(s, "copy-link");
-    // Wipes in when the person makes a code.
-    col()
-        .key("issued-code")
-        .transition(motion::reveal())
-        .w_full()
-        .gap(8.)
-        .child(
-            row()
-                .gap(12.)
-                .center_y()
-                .child(
-                    text(issued.code.clone())
-                        .font(rune::TextStyle::new(22., 600.))
-                        .color(if expired { p.text_muted } else { p.text })
-                        .selectable(true),
-                )
-                .child(styled(
-                    if expired {
-                        "Expired".to_string()
-                    } else {
-                        format!("Expires {}", crate::jobs::when(issued.expires_at))
-                    },
-                    xs(),
-                    p.text_muted,
-                )),
-        )
-        .children((!link.is_empty()).then(|| {
-            styled(link.clone(), MONO_XS, p.text_muted)
-                .selectable(true)
-                .truncate()
-                .min_w(0.)
-        }))
-        .child(
-            row()
-                .gap(6.)
-                .child(
-                    // Says "Copied" with a check for a moment, then rolls back.
-                    super::common::button(
-                        if copied { "Copied" } else { "Copy link" },
-                        Btn::Secondary,
-                    )
-                    .icon(if copied {
-                        &crate::icons::CHECK
-                    } else {
-                        &crate::icons::COPY
-                    })
-                    .rolling("copy-link-label")
-                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                        tx.copy(if link.is_empty() {
-                            code.clone()
-                        } else {
-                            link.clone()
-                        });
-                        flash::flash(s, "copy-link", tx);
-                    })
-                    .build(k)
-                    .key("copy-link")
-                    .press_scale(motion::press()),
-                )
-                .child(press_button(
-                    k,
-                    "new-code",
-                    "New code",
-                    Btn::Ghost,
-                    None,
-                    s.remote.page.issuing,
-                    pairing::issue_code,
-                )),
-        )
-}
-
-fn devices(s: &State, k: &Kit) -> El {
-    let p = &s.palette;
-    let page = &s.remote.page;
-    let rows: Vec<El> = match &page.devices {
-        None => vec![
-            muted(
-                p,
-                if page.devices_loading {
-                    "Loading…"
-                } else {
-                    "Not loaded."
-                },
-            )
-            .padding(16.),
-        ],
-        Some(Err(e)) => vec![styled(e.clone(), xs(), p.danger).wrap().padding(16.)],
-        Some(Ok(list)) if list.is_empty() => {
-            vec![muted(p, "No devices paired yet.").padding(16.)]
-        }
-        Some(Ok(list)) => list
-            .iter()
-            .map(|d| {
-                let mut caption = format!(
-                    "{} · {}",
-                    d.os,
-                    match d.paired_by {
-                        zlo_client::environment_access::DevicePairedBy::OneTimeCode =>
-                            "paired with a code",
-                        zlo_client::environment_access::DevicePairedBy::TailnetIdentity =>
-                            "paired by tailnet login",
-                    }
-                );
-                if let Some(access) = d.peer_link {
-                    caption.push_str(&format!(
-                        " · linked computer ({})",
-                        crate::remote::linked::access_label(access)
-                    ));
-                } else if d.scopes != zlo_client::environment_access::DeviceScope::all() {
-                    let names: Vec<&str> = d.scopes.iter().map(|s| s.as_str()).collect();
-                    caption.push_str(&format!(" · only {}", names.join(", ")));
-                }
-                if let Some(seen) = d.last_seen_at {
-                    caption.push_str(&format!(" · seen {}", crate::jobs::ago(seen)));
-                }
-                let revoked = d.revoked_at.is_some();
-                let id = d.device_id.clone();
-                let action = if revoked {
-                    tag(p, "Revoked", Tone::Secondary)
-                } else {
-                    press_button(
-                        k,
-                        &format!("revoke-{id}"),
-                        "Revoke",
-                        Btn::Ghost,
-                        None,
-                        page.revoking.as_deref() == Some(id.as_str()),
-                        move |s| pairing::revoke(s, id.clone()),
-                    )
-                };
-                row()
-                    .key(format!("device-{}", d.device_id))
-                    .w_full()
-                    .min_h(52.)
-                    .px(16.)
-                    .py(10.)
-                    .gap(12.)
-                    .center_y()
-                    .child(
-                        col()
-                            .grow(1.)
-                            .min_w(0.)
-                            .gap(2.)
-                            .child(
-                                row()
-                                    .gap(8.)
-                                    .center_y()
-                                    .child(
-                                        text(d.label.clone())
-                                            .font(sm_medium())
-                                            .color(p.text)
-                                            .truncate()
-                                            .min_w(0.),
-                                    )
-                                    .children(
-                                        d.current.then(|| tag(p, "This device", Tone::Success)),
-                                    ),
-                            )
-                            .child(styled(caption, xs(), p.text_muted).truncate().min_w(0.)),
-                    )
-                    .child(action)
-            })
-            .collect(),
-    };
-    rows_card(p, rows)
-}
+// ── Updates (shared with Settings → General) ─────────────────────────────
 
 /// "Check for updates" and "Update all machines", on Settings → General
-/// (each computer's own update state stays under its row here).
+/// (each computer's own update state stays under its card here).
 pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let u = &s.remote.updates;
@@ -796,7 +1072,7 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
             updates::update_everything,
         ));
     }
-    let mut card = col().w_full().padding(16.).gap(10.).child(
+    let mut card_el = col().w_full().padding(16.).gap(10.).child(
         row()
             .w_full()
             .gap(12.)
@@ -808,10 +1084,8 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
         .values()
         .any(|r| *r == RowState::NotSetUp { can_enable: false })
     {
-        card = card.child(styled(updates::ENABLE_HINT, MONO_XS, p.text_muted).wrap());
+        card_el = card_el.child(styled(updates::ENABLE_HINT, MONO_XS, p.text_muted).wrap());
     }
-    // Each computer's state with its name, so a check shows its result
-    // here (Computers shows the same line under each computer's row).
     let mut machines: Vec<(String, String)> = Vec::new();
     if !s.remote.app_only {
         machines.push((THIS_MAC.to_string(), "This Mac".into()));
@@ -821,7 +1095,7 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
             .iter()
             .map(|env| (env.environment_id.clone(), env.label.clone())),
     );
-    let mut rows = vec![card];
+    let mut rows = vec![card_el];
     for (key, name) in machines {
         if let Some(line) = update_line(s, k, &key) {
             rows.push(
@@ -838,6 +1112,20 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
         }
     }
     rows_card(p, rows)
+}
+
+fn update_line_in_card(s: &State, k: &Kit, key: &str) -> Option<El> {
+    let p = &s.palette;
+    let line = update_line(s, k, key)?;
+    Some(
+        row()
+            .w_full()
+            .gap(10.)
+            .center_y()
+            .pt(4.)
+            .child(styled("Updates", xs(), p.text_faint))
+            .child(el().grow(1.).min_w(0.).child(line.px(0.).pb(0.))),
+    )
 }
 
 /// One computer's update state, under its row.

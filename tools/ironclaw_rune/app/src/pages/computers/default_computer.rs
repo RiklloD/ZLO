@@ -50,9 +50,9 @@ fn options(s: &State) -> Vec<(String, String)> {
     out
 }
 
-/// The "New threads" section on Settings → Computers, shown when more than one
-/// computer is configured.
-pub fn section(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+/// The "New threads start on" card row, shown directly under the computer cards
+/// when more than one computer is configured (no separate group header).
+pub fn row_card(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
     let opts = options(s);
     // Only meaningful when at least two computers exist (Last used + 2+).
     if opts.len() <= 2 {
@@ -95,7 +95,7 @@ pub fn section(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
         col()
             .key("default-computer-section")
             .w_full()
-            .child(group_header(p, "New threads", None))
+            .mt(8.)
             .child(rows_card(
                 p,
                 [setting_row(
@@ -105,5 +105,19 @@ pub fn section(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
                     control,
                 )],
             )),
+    )
+}
+
+/// The "New threads" section on Settings → Computers, shown when more than one
+/// computer is configured.
+#[allow(dead_code)]
+pub fn section(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let p = &s.palette;
+    let card = row_card(s, k, layer)?;
+    Some(
+        col()
+            .w_full()
+            .child(group_header(p, "New threads", None))
+            .child(card),
     )
 }

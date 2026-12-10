@@ -186,7 +186,17 @@ fn enable(
         );
     }
     if me.dns_name.is_empty() {
-        anyhow::bail!("Tailscale reports no MagicDNS name for this machine; enable MagicDNS");
+        anyhow::bail!(
+            "Tailscale reports no MagicDNS name for this machine. Enable MagicDNS in your \
+             Tailscale admin console (https://login.tailscale.com/admin/dns) and retry."
+        );
+    }
+    if !me.https_ready {
+        anyhow::bail!(
+            "Tailscale HTTPS certificates are not enabled on your tailnet yet. Enable HTTPS \
+             Certificates in your Tailscale admin console (https://login.tailscale.com/admin/dns) \
+             and retry."
+        );
     }
     let owner = me.login_name.ok_or_else(|| {
         anyhow::anyhow!("Tailscale reports no user login for this machine (tagged node?)")
@@ -207,10 +217,16 @@ fn enable(
     }
     let already_ours = port.serves_only(&target);
     if port.in_use && !already_ours {
+        let holder = if port.proxies.is_empty() {
+            "another Tailscale serve handler".to_string()
+        } else {
+            port.proxies.join(", ")
+        };
         anyhow::bail!(
-            "HTTPS port {} is already served by something else on this machine; choose another \
-             --https-port",
-            options.https_port
+            "HTTPS port {} is already served by {} on this machine; stop that handler or choose \
+             another --https-port",
+            options.https_port,
+            holder
         );
     }
 

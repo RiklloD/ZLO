@@ -133,11 +133,12 @@ fn replies_asked_before_a_switch_are_dropped() {
 fn a_switch_forgets_the_old_computers_screen_state() {
     let mut s = state();
     crate::chat::fixtures::with_side_chat(&mut s, "side");
-    s.remote.page.issued = Some(pairing::Issued {
-        code: "7KQ2-M9XD-4TRA".into(),
-        expires_at: chrono::Utc::now(),
-        link: String::new(),
-    });
+    s.remote.page.issued = Some(pairing::Issued::new(
+        "7KQ2-M9XD-4TRA".into(),
+        chrono::Utc::now(),
+        String::new(),
+        pairing::PairingScope::Full,
+    ));
     connect::reset_for_switch(&mut s);
     assert!(s.chat.is_none());
     assert!(s.remote.page.issued.is_none(), "the old computer's code");
@@ -189,6 +190,8 @@ fn an_offline_peer_shows_its_computer_asleep_without_a_probe() {
             host_name: "studio".into(),
             online: false,
             addresses: Vec::new(),
+            os: "macOS".into(),
+            is_self_owner: true,
         }],
         found: vec![],
     });

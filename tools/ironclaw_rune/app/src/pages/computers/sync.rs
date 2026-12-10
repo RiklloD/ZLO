@@ -11,7 +11,8 @@ use crate::pages::common::{Btn, switch};
 use crate::remote::config_sync::{self, Tone as SyncTone};
 use crate::state::State;
 
-/// Whether This Mac's settings reach this computer, under its row.
+/// Whether This Mac's settings reach this computer, under its card.
+/// Shown when carrying news (warn/bad/actionable) or when toggled off.
 pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
     let p = &s.palette;
     let line = config_sync::line(s, key, label)?;
@@ -25,9 +26,9 @@ pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
         .w_full()
         .gap(10.)
         .center_y()
-        .px(16.)
-        .pb(12.)
+        .pt(4.)
         .key(format!("sync-{key}"))
+        .child(styled("Sync", xs(), p.text_faint))
         .child(styled(line.text, xs(), ink).wrap().grow(1.).min_w(0.));
     if line.can_sync {
         let target = key.to_string();
