@@ -109,16 +109,24 @@ pub(crate) struct SignIn {
     project_id: Option<String>,
 }
 
+/// Each profile's `antigravity-acp` folder (sign-in and conversations):
+/// Hermes's profile first (IronClaw's driver signs in there when it
+/// exists), then IronClaw's own.
+pub(crate) fn profile_app_dirs(home: &Path) -> Vec<PathBuf> {
+    [
+        ".hermes/plugin-data/t3code/antigravity/profile",
+        ".ironclaw/antigravity/profile",
+    ]
+    .iter()
+    .map(|profile| home.join(profile).join("antigravity-acp"))
+    .collect()
+}
+
 impl AntigravityLogin {
-    /// Hermes's profile first (IronClaw's driver signs in there when it
-    /// exists), then IronClaw's own.
+    /// The profiles of [`profile_app_dirs`], in order.
     pub fn new(home: &Path) -> Self {
-        let acp = |dir: PathBuf| dir.join("antigravity-acp");
         Self {
-            sign_in_dirs: vec![
-                acp(home.join(".hermes/plugin-data/t3code/antigravity/profile")),
-                acp(home.join(".ironclaw/antigravity/profile")),
-            ],
+            sign_in_dirs: profile_app_dirs(home),
             access: Mutex::new(None),
             keyring_tool: Some(PathBuf::from("/usr/bin/security"))
                 .filter(|tool| cfg!(target_os = "macos") && tool.is_file()),

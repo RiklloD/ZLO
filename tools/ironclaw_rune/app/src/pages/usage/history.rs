@@ -84,6 +84,7 @@ pub(super) fn provider_color(provider: &str) -> Color {
         "claude_cli" => rgb(0xD97757),
         "claude_cli_2" => rgb(0xA78BFA),
         "codex" => rgb(0x4C9AFF),
+        "antigravity" => rgb(0x2DBFA8),
         _ => rgb(0x8E8E93),
     }
 }
@@ -684,6 +685,7 @@ pub(super) fn fixture(days: u32) -> Result<UsageHistory, serde_json::Error> {
             ("claude_cli", "claude-opus-4-5", 3.0, 1.8),
             ("claude_cli_2", "claude-sonnet-4-5", 1.4, 0.6),
             ("codex", "gpt-5.1-codex", 2.0, 0.4),
+            ("antigravity", "gemini-4-neon", 1.2, 0.5),
         ] {
             let k = wave * scale;
             buckets.push(serde_json::json!({
@@ -712,7 +714,8 @@ pub(super) fn fixture(days: u32) -> Result<UsageHistory, serde_json::Error> {
             { "provider": "claude_cli", "label": "Claude (work)", "status": "ok", "scannedFiles": 120, "distinctSessions": 48 },
             { "provider": "claude_cli_2", "label": "Claude (home)", "status": "ok", "scannedFiles": 40, "distinctSessions": 1 },
             { "provider": "codex", "label": "Codex", "status": "partial", "scannedFiles": 60, "distinctSessions": 22,
-              "message": "3 transcripts could not be parsed" }
+              "message": "3 transcripts could not be parsed" },
+            { "provider": "antigravity", "label": "Antigravity", "status": "ok", "scannedFiles": 30, "distinctSessions": 9 }
         ],
         "pricing": { "status": "fresh", "fetchedAt": now - 3_600_000, "knownModels": 412 },
         "compactions": [
@@ -745,5 +748,22 @@ mod tests {
         let h = fixture(30).expect("fixture decodes");
         assert_eq!(h.compactions.len(), 2);
         assert!(!h.buckets.is_empty());
+    }
+
+    #[test]
+    fn every_history_provider_has_its_own_color() {
+        let providers = ["claude_cli", "claude_cli_2", "codex", "antigravity"];
+        let grey = provider_color("unknown");
+        for (i, a) in providers.iter().enumerate() {
+            assert_ne!(provider_color(a), grey, "{a} falls back to grey");
+            for b in &providers[i + 1..] {
+                assert_ne!(
+                    provider_color(a),
+                    provider_color(b),
+                    "{a} and {b} share a color"
+                );
+            }
+        }
+        assert_eq!(pretty_model("gemini-4-neon"), "Gemini 4 Neon");
     }
 }
