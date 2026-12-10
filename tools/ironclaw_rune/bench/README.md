@@ -143,7 +143,7 @@ each frame touched) to app code:
    the draft→chat hand-off (key the match by thread, or set it only on the
    send's commit).
 5. **Spring and presence tails after a slide.** The sidebar's `main-column`
-   `frame` track (rune-kit split, driven by `panels::REVEAL`,
+   `frame` track (rune-kit split, driven by `panels::reveal()`,
    `app/src/design/panels.rs:29`, set at `app/src/workspace/shell/frame.rs:81`)
    keeps ~13 sub-pixel frames per toggle: 52 of 277 frames wasted. The right
    pane's children (`app/src/chat/side/dock.rs:156–173`: title, body, border,

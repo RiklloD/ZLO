@@ -137,6 +137,14 @@ pub const SCENES: &[Scene] = &[
     ("chat-diagram", crate::chat::fixtures::diagram),
     ("chat-charts", crate::chat::fixtures::charts),
     ("chat-notes", crate::chat::fixtures::notes),
+    ("chat-notes-light", |s| {
+        crate::chat::fixtures::notes(s);
+        light_theme(s);
+    }),
+    ("chat-charts-light", |s| {
+        crate::chat::fixtures::charts(s);
+        light_theme(s);
+    }),
     ("chat-viewer", crate::chat::viewer::fixture),
     ("chat-large-type", |s| {
         crate::chat::side::fixtures::activity(s);
