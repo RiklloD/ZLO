@@ -226,17 +226,16 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
             thread_drag::drag(s, &drag_computer, &drag_id, &drag_title, d, tx)
         })
         .child(meta);
-    let title_el =
-            ui::side_tw(
-                title,
-                design::SIDEBAR_TITLE_SIZE,
-                if unread { SEMIBOLD } else { ui::MEDIUM },
-                ink,
-            )
-            // Full ink while the card is hovered, on its hover fade (paint
-            // only, no commit).
-            .group_color(p.text)
-            .truncate();
+    let title_el = ui::side_tw(
+        title,
+        design::SIDEBAR_TITLE_SIZE,
+        if unread { SEMIBOLD } else { ui::MEDIUM },
+        ink,
+    )
+    // Full ink while the card is hovered, on its hover fade (paint
+    // only, no commit).
+    .group_color(p.text)
+    .truncate();
     card = card.child(title_el.key("title")).child(foot(s, entry));
     if focused && let Some(snippet) = message_snippet(s, &row_id, row_data) {
         card = card.child(snippet);

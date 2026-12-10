@@ -93,13 +93,12 @@ pub fn segmented(
             );
         if !disabled && !on {
             let pick = on_pick.clone();
-            seg = seg
-                .cursor(Cursor::Pointer)
-                .hover_group()
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            seg = seg.cursor(Cursor::Pointer).hover_group().on_press(
+                move |s: &mut State, tx: &mut rune::Tx| {
                     motion::tick(tx);
                     pick(s, ix)
-                });
+                },
+            );
         }
         bar = bar.child(seg);
     }

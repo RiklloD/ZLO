@@ -99,7 +99,9 @@ fn count(row: &Row, query: &str) -> usize {
                 zlo_client::visual::split(text, *streaming)
                     .iter()
                     .map(|segment| match segment {
-                        zlo_client::visual::Segment::Text(t) => markdown_count(t, *streaming, query),
+                        zlo_client::visual::Segment::Text(t) => {
+                            markdown_count(t, *streaming, query)
+                        }
                         _ => 0,
                     })
                     .sum()
@@ -228,7 +230,11 @@ pub(crate) fn poll(s: &mut State, thread: &str, tx: &mut Tx) -> bool {
         return false;
     };
     let mut changed = false;
-    if !find.items.as_ref().is_some_and(|i| Rc::ptr_eq(i, &chat.items)) {
+    if !find
+        .items
+        .as_ref()
+        .is_some_and(|i| Rc::ptr_eq(i, &chat.items))
+    {
         let before = (find.total(), find.current);
         search(chat);
         let find = chat.find.as_ref();
@@ -257,6 +263,10 @@ pub(crate) fn version<'a>(chat: &'a ChatState, row_key: &str) -> Option<(&'a str
     Some((find.query.as_str(), current))
 }
 
+/// One match for `Markdown::highlights`: its source ranges and how it is
+/// drawn.
+pub(crate) type Mark = (Vec<Range<usize>>, markdown::Highlight);
+
 /// The highlights for a piece of a reply's Markdown `source`: its matches,
 /// the `base`-th of the row's being its first, with the current one drawn
 /// stronger and keyed for the scroll. Also how many it found, for the next
@@ -266,7 +276,7 @@ pub(crate) fn marks(
     row_key: &str,
     source: &str,
     base: usize,
-) -> (Vec<(Vec<Range<usize>>, markdown::Highlight)>, usize) {
+) -> (Vec<Mark>, usize) {
     let Some((query, current)) = chat.and_then(|c| version(c, row_key)) else {
         return (Vec::new(), 0);
     };
@@ -327,10 +337,12 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(14.)
         .plain()
-        .on_edit(move |s: &mut State| match chat_for(s, &edit_id).and_then(|c| c.find.as_mut()) {
-            Some(find) => &mut find.edit,
-            None => super::orphan_edit(),
-        })
+        .on_edit(
+            move |s: &mut State| match chat_for(s, &edit_id).and_then(|c| c.find.as_mut()) {
+                Some(find) => &mut find.edit,
+                None => super::orphan_edit(),
+            },
+        )
         .on_change(move |s: &mut State, _| {
             if let Some(chat) = chat_for(s, &change_id) {
                 search(chat);
@@ -357,7 +369,11 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
             .size(24., 24.)
             .center()
             .radius(6.)
-            .child(icon(glyph, 14.).color(if total == 0 { p.text_faint } else { p.text_muted }));
+            .child(icon(glyph, 14.).color(if total == 0 {
+                p.text_faint
+            } else {
+                p.text_muted
+            }));
         if total > 0 {
             b = b
                 .hover(p.hover)
@@ -404,8 +420,18 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
                 .color(p.text_faint)
                 .single_line(),
         )
-        .child(arrow("find-prev", &icons::CHEVRON_UP, "Previous (⇧Return)", false))
-        .child(arrow("find-next", &icons::CHEVRON_DOWN, "Next (Return)", true))
+        .child(arrow(
+            "find-prev",
+            &icons::CHEVRON_UP,
+            "Previous (⇧Return)",
+            false,
+        ))
+        .child(arrow(
+            "find-next",
+            &icons::CHEVRON_DOWN,
+            "Next (Return)",
+            true,
+        ))
         .child(close_btn);
     let card = crate::design::look::frost(card, p.surface_overlay);
     Some(
@@ -458,14 +484,21 @@ mod tests {
     fn matches_count_across_rows_and_step_around_the_ends() {
         let mut s = chat_with(vec![
             user("u1", "Where is the Dock spring?"),
-            reply("a1", "The **dock** spring lives in `motion`; the dock flies on it."),
+            reply(
+                "a1",
+                "The **dock** spring lives in `motion`; the dock flies on it.",
+            ),
             reply("a2", "Nothing here."),
         ]);
         type_query(&mut s, "dock");
         let id = s.chat.as_ref().expect("chat").thread_id.clone();
         let find = |s: &State| {
             let f = s.chat.as_ref().and_then(|c| c.find.as_ref()).expect("find");
-            (f.total(), f.current, f.current_in_row().map(|(k, i)| (k.to_string(), i)))
+            (
+                f.total(),
+                f.current,
+                f.current_in_row().map(|(k, i)| (k.to_string(), i)),
+            )
         };
         assert_eq!(find(&s), (3, 0, Some(("u1".into(), 0))));
         let mut tx = Tx::default();

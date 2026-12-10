@@ -494,7 +494,11 @@ mod tests {
     #[test]
     fn the_prompt_pins_once_its_row_has_left_the_top() {
         let mut o = OutlineState::default();
-        o.sync(&[user("u1", "first"), reply("a1", "answer"), user("u2", "second")]);
+        o.sync(&[
+            user("u1", "first"),
+            reply("a1", "answer"),
+            user("u2", "second"),
+        ]);
         assert!(!o.compute_pinned(), "nothing is laid out yet");
         o.viewport = [50., 800., 600.];
         o.tops.insert("u1".into(), 60.);

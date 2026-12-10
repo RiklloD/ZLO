@@ -412,7 +412,10 @@ fn subagent_row(s: &State, kid: &Kid, depth: usize, active: bool, now: i64, k: &
         })
         .hover(crate::workspace::ui::hover_wash(p))
         .hover_group()
-        .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+        .hover_motion(
+            crate::design::motion::hover(),
+            crate::design::motion::hover(),
+        )
         .press_scale(crate::design::motion::press_card())
         .on_press(move |s: &mut State| open_row(s, &open_id))
         .on_secondary_press(move |s: &mut State, at, tx| super::open_row_menu(s, &menu_id, at, tx))

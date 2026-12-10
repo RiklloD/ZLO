@@ -118,8 +118,12 @@ mod tests {
         let pieces = split(text);
         assert_eq!(pieces.len(), 4);
         assert_eq!(pieces[0], Piece::Text("Done.\n".into()));
-        assert!(matches!(&pieces[1], Piece::Block(b) if b.starts_with("> [!warning]") && b.ends_with("one-way.")));
-        assert!(matches!(&pieces[2], Piece::Block(b) if b.starts_with("```steps") && b.ends_with("```")));
+        assert!(
+            matches!(&pieces[1], Piece::Block(b) if b.starts_with("> [!warning]") && b.ends_with("one-way."))
+        );
+        assert!(
+            matches!(&pieces[2], Piece::Block(b) if b.starts_with("```steps") && b.ends_with("```"))
+        );
         assert!(matches!(&pieces[3], Piece::Text(t) if t.contains("backfill")));
         assert_eq!(prose_of(text).len(), 2);
     }

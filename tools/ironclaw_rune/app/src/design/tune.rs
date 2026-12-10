@@ -107,7 +107,12 @@ pub const GROUPS: &[Group] = &[
         &[DOCK, DOCK_BOUNCE, REVEAL, REVEAL_BOUNCE],
     )
     .under("Motion"),
-    Group::new("Popovers", "workspace", &[POP, POP_BOUNCE, POP_SCALE, BANNER]).under("Motion"),
+    Group::new(
+        "Popovers",
+        "workspace",
+        &[POP, POP_BOUNCE, POP_SCALE, BANNER],
+    )
+    .under("Motion"),
     Group::new("Frosted menus", "workspace", &[FROST_FILL, FROST_BLUR]),
 ];
 

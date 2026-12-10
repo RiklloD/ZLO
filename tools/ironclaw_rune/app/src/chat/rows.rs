@@ -692,7 +692,10 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
 fn pressable_card(s: &State, card: El) -> El {
     card.cursor(rune::Cursor::Pointer)
         .hover(s.palette.active)
-        .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+        .hover_motion(
+            crate::design::motion::hover(),
+            crate::design::motion::hover(),
+        )
 }
 
 /// A gate row's fields.

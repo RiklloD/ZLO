@@ -456,7 +456,10 @@ pub fn long(s: &mut State) {
 /// before and after, and a diffstat.
 pub fn notes(s: &mut State) {
     let rows = vec![
-        user("msg:u0", "Ship the wake back-off and tell me where it stands."),
+        user(
+            "msg:u0",
+            "Ship the wake back-off and tell me where it stands.",
+        ),
         reply(
             "msg:a0",
             "The back-off is in.\n\n\

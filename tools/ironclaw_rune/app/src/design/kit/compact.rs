@@ -18,11 +18,15 @@ pub const ICON_SM: f32 = 14.;
 
 /// A line at `size` (at the 16 px base, scaled to the UI font size).
 pub fn txt(s: impl Into<String>, size: f32, color: Color) -> El {
-    text(s.into()).font(TextStyle::new(rem(size), 400.)).color(color)
+    text(s.into())
+        .font(TextStyle::new(rem(size), 400.))
+        .color(color)
 }
 
 pub fn txt_medium(s: impl Into<String>, size: f32, color: Color) -> El {
-    text(s.into()).font(TextStyle::new(rem(size), 500.)).color(color)
+    text(s.into())
+        .font(TextStyle::new(rem(size), 500.))
+        .color(color)
 }
 
 pub fn ico(i: &'static Icon, size: f32, color: Color) -> El {

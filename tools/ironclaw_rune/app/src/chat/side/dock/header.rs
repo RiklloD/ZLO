@@ -38,7 +38,10 @@ fn folder_chip(s: &State, dock: Dock, folder: &std::path::Path) -> El {
         .radius(6.)
         .fill(p.hover)
         .hover(p.active)
-        .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+        .hover_motion(
+            crate::design::motion::hover(),
+            crate::design::motion::hover(),
+        )
         .press_scale(crate::design::motion::press())
         .border(1., p.border)
         .cursor(Cursor::Pointer)

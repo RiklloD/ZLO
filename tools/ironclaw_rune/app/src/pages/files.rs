@@ -248,7 +248,9 @@ fn render_list(s: &State) -> El {
             .child(label(name, SM, 400., p.text).truncate().grow(1.0).min_w(0.));
         // The selected row's fill is the pill under it.
         if !selected {
-            r = r.hover(p.hover).hover_motion(motion::hover(), motion::hover());
+            r = r
+                .hover(p.hover)
+                .hover_motion(motion::hover(), motion::hover());
         }
         r
     });

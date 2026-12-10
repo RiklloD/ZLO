@@ -83,7 +83,8 @@ fn render_picker(s: &State, cx: &Cx<State>, k: &Kit, panel: &InspectorPanel) -> 
                     .min_w(0.),
             );
         r = if !selected {
-            r.hover(p.hover).hover_motion(motion::hover(), motion::hover())
+            r.hover(p.hover)
+                .hover_motion(motion::hover(), motion::hover())
         } else if has_pill {
             r
         } else {

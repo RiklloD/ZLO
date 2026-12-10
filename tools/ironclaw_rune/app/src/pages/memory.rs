@@ -573,7 +573,10 @@ fn render_local(s: &State, k: &Kit) -> El {
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+                .hover_motion(
+                    crate::design::motion::hover(),
+                    crate::design::motion::hover(),
+                )
                 .press_scale(crate::design::motion::press_card())
                 .child(
                     styled(entry.path.clone(), sm(), p.text)

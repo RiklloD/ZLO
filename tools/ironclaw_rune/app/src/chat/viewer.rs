@@ -101,7 +101,11 @@ pub fn layer(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) {
     let window = cx
         .window_layout("window")
         .map_or([1280., 820.], |r| [r[2], r[3]]);
-    scrim = match showing.image.size().filter(|_| showing.image.error().is_none()) {
+    scrim = match showing
+        .image
+        .size()
+        .filter(|_| showing.image.error().is_none())
+    {
         Some([w, h]) => scrim.child(
             Preview::new(
                 |s: &mut State| &mut s.viewer.zoom,
@@ -122,11 +126,9 @@ pub fn layer(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) {
         // click anywhere put it away.
         None => {
             let note = match showing.image.error() {
-                Some(_) => El::from(
-                    text(format!("Couldn't open {}", showing.name))
-                        .font(flow::type_at(s, 13., 18., 400.))
-                        .color(rune::Color::WHITE.alpha(0.8)),
-                ),
+                Some(_) => text(format!("Couldn't open {}", showing.name))
+                    .font(flow::type_at(s, 13., 18., 400.))
+                    .color(rune::Color::WHITE.alpha(0.8)),
                 None => crate::design::kit::Spinner::new().size(16.).build(k),
             };
             scrim

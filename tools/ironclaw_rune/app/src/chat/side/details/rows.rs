@@ -171,8 +171,7 @@ pub(super) fn surface(s: &State, card: El) -> El {
     plate.hover = Color::TRANSPARENT;
     plate
         .apply(card.radius(st.panel_radius.clamp(10., 12.)))
-        .transition(
-            Transition::scale_anchor(0.95, Vec2::new(1., 0.))
-                .springs(SpringPair::with_exit_ratio(crate::design::motion::pop_spring(), 0.6)),
-        )
+        .transition(Transition::scale_anchor(0.95, Vec2::new(1., 0.)).springs(
+            SpringPair::with_exit_ratio(crate::design::motion::pop_spring(), 0.6),
+        ))
 }

@@ -513,7 +513,10 @@ fn rail_drag(s: &mut State, slot: &Slot, key: &str, d: &mut rune::Drag, tx: &mut
             if let Some(m) = slot.get_mut(s) {
                 // A tick each time the icon passes another place in the rail.
                 let place = |dy: f32| (dy / RAIL_STEP).round() as i32;
-                if m.rail_drag.as_ref().is_some_and(|(_, was)| place(*was) != place(d.dy)) {
+                if m.rail_drag
+                    .as_ref()
+                    .is_some_and(|(_, was)| place(*was) != place(d.dy))
+                {
                     design::motion::tick(tx);
                 }
                 m.rail_drag = Some((key.to_string(), d.dy));

@@ -350,7 +350,10 @@ fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
         ghost(s, "machines-add", "Add a computer".into(), sub.into(), None)
             .hover(p.hover)
             .press(p.hover)
-            .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+            .hover_motion(
+                crate::design::motion::hover(),
+                crate::design::motion::hover(),
+            )
             .cursor(rune::Cursor::Pointer)
             .role("button")
             .on_press(|s: &mut State| crate::workspace::show(s, Page::Computers)),

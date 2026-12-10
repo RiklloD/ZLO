@@ -178,7 +178,11 @@ fn render_service(s: &State, k: &Kit) -> El {
                     .key("service-status")
                     .press_scale(motion::press()),
             )
-            .child(stop.build(k).key("stop-service").press_scale(motion::press())),
+            .child(
+                stop.build(k)
+                    .key("stop-service")
+                    .press_scale(motion::press()),
+            ),
     );
     if let Some(svc) = &panel.service {
         let mut reported = col().w_full().gap(2.).child(muted(

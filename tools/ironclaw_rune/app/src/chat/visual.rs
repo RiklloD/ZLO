@@ -63,8 +63,15 @@ pub(crate) fn reply(
         };
         out = out.child(match segment {
             Segment::Text(text) => {
-                let (part, n) =
-                    written(s, thread, &id, Part { row: key, found }, text, streaming && i == last, k);
+                let (part, n) = written(
+                    s,
+                    thread,
+                    &id,
+                    Part { row: key, found },
+                    text,
+                    streaming && i == last,
+                    k,
+                );
                 found += n;
                 part
             }
@@ -208,7 +215,8 @@ pub(crate) fn prose(
     } else {
         file_links::link_paths(text)
     };
-    let (marks, count) = super::find::marks(super::chat_ref(s, thread), part.row, &text, part.found);
+    let (marks, count) =
+        super::find::marks(super::chat_ref(s, thread), part.row, &text, part.found);
     let thread = thread.to_string();
     let el = Markdown::new(text)
         .style(markdown_style(s, k))
@@ -294,7 +302,16 @@ fn invalid(s: &State, thread: &str, id: &str, error: &str, source: &str, k: &Kit
                 .wrap(),
         )
         .child(
-            prose(s, thread, id, Part::first(id), &format!("```json\n{source}\n```"), false, k).0,
+            prose(
+                s,
+                thread,
+                id,
+                Part::first(id),
+                &format!("```json\n{source}\n```"),
+                false,
+                k,
+            )
+            .0,
         )
 }
 
@@ -622,7 +639,10 @@ fn pie(s: &State, id: &str, x: &[String], series: &Series, unit: Option<&str>) -
                 .mx(-4.)
                 .radius(4.)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+                .hover_motion(
+                    crate::design::motion::hover(),
+                    crate::design::motion::hover(),
+                )
                 .help(format!("{label}: {}", exact(*value, unit))),
         );
     }
