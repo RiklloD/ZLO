@@ -881,9 +881,10 @@ fn follow_lead(s: &mut State, thread: String, node: Node) {
                     return;
                 }
             };
+            let max_pane_px = preview::max_pane_px(s);
             jobs::blocking(
                 s,
-                move || (preview::read(&local), local),
+                move || (preview::read(&local, max_pane_px), local),
                 move |s, (read, local), _| {
                     if matches!(read, preview::Preview::Native) {
                         crate::native_view::refresh(&crate::native_view::Source::File(
@@ -1175,12 +1176,10 @@ fn land(s: &mut State, thread: &str, generation: Generation, read: preview::Prev
 
 /// The staged file's table, when `read` is the text of a table file.
 fn sheet_of(path: &str, read: &preview::Preview) -> Option<sheet::Sheet> {
-    match read {
-        preview::Preview::Text { text, .. } if sheet::is_table(path) => {
-            sheet::Sheet::parse(path, text)
-        }
-        _ => None,
-    }
+    let text = read.raw_text()?;
+    sheet::is_table(path)
+        .then(|| sheet::Sheet::parse(path, text))
+        .flatten()
 }
 
 /// A staged text file is about to show new text: keep what it held, to
@@ -1192,8 +1191,7 @@ fn keep_before(
     now: &preview::Preview,
 ) {
     const KEPT: usize = 12;
-    if let (preview::Preview::Text { text: old, .. }, preview::Preview::Text { text: new, .. }) =
-        (was, now)
+    if let (Some(old), Some(new)) = (was.raw_text(), now.raw_text())
         && old != new
     {
         if befores.len() >= KEPT && !befores.contains_key(path) {
@@ -1374,11 +1372,7 @@ pub(super) fn fixture_lead(x: &mut SideState, path: &str, text: &str) {
     x.outputs.lead = Some(Opened {
         title: name,
         path: PathBuf::from(path),
-        preview: preview::Preview::Text {
-            text: text.into(),
-            lang: None,
-            cut: false,
-        },
+        preview: preview::Preview::plain_text(text),
     });
     x.outputs.lead_at = Some((path.into(), modified));
 }
@@ -1411,11 +1405,7 @@ pub(super) fn fixture_files_mode(x: &mut SideState) {
 pub(super) fn fixture_before(x: &mut SideState, path: &str, old: &str, diffing: bool) {
     let o = &mut x.outputs;
     if let Some(now) = o.opened.as_ref().map(|opened| &opened.preview) {
-        let was = preview::Preview::Text {
-            text: old.into(),
-            lang: None,
-            cut: false,
-        };
+        let was = preview::Preview::plain_text(old);
         keep_before(&mut o.befores, path, &was, now);
     }
     o.diffing = diffing;
@@ -1438,11 +1428,7 @@ pub(super) fn fixture_open(x: &mut SideState, path: &str, text: &str) {
     x.outputs.opened = Some(Opened {
         title: name,
         path: PathBuf::from(path),
-        preview: preview::Preview::Text {
-            text: text.into(),
-            lang: None,
-            cut: false,
-        },
+        preview: preview::Preview::plain_text(text),
     });
     x.outputs.opened_path = Some(path.into());
     x.outputs.sheet = x

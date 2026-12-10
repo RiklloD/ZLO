@@ -10,7 +10,7 @@ use async_trait::async_trait;
 // Tokio's clock, the one `drive` sleeps on: one clock for when text was
 // sent and when it comes due (a paused test clock moves both).
 use ironclaw_llm::{CompletionStreamSink, ToolCall};
-use ironclaw_loop_contracts::sanitize_model_visible_text;
+use ironclaw_loop_contracts::{IncrementalModelTextSanitizer, sanitize_model_visible_text};
 use tokio::time::Instant;
 
 use super::streamed_tool_calls::StreamedToolCallBridge;
@@ -47,7 +47,7 @@ const REASONING_COALESCE_MAX_BYTES: usize = 256;
 const REASONING_COALESCE_MAX_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
 pub(super) struct ProviderStreamSinkState {
-    pub(super) accumulated_text: String,
+    pub(super) accumulated_text: IncrementalModelTextSanitizer,
     pub(super) pending_deltas: u32,
     pub(super) pending_bytes: usize,
     pub(super) last_emit: Instant,
@@ -100,7 +100,7 @@ impl ProviderStreamSink {
         Self {
             inner,
             state: Mutex::new(ProviderStreamSinkState {
-                accumulated_text: String::new(),
+                accumulated_text: IncrementalModelTextSanitizer::new(),
                 pending_deltas: 0,
                 pending_bytes: 0,
                 last_emit: Instant::now(),
@@ -174,17 +174,15 @@ impl ProviderStreamSink {
                     guard.pending_deltas = 0;
                     guard.pending_bytes = 0;
                     guard.last_emit = Instant::now();
-                    guard.accumulated_text.clone()
+                    guard.accumulated_text.snapshot()
                 });
             (reasoning, text)
         };
         if let Some(reasoning) = reasoning {
             self.emit_reasoning(reasoning).await;
         }
-        if let Some(text) = text {
-            self.inner
-                .safe_text_update(sanitize_model_visible_text(text))
-                .await;
+        if let Some(safe_text) = text {
+            self.inner.safe_text_update(safe_text).await;
         }
     }
 
@@ -217,15 +215,14 @@ impl ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
                 guard.last_emit = Instant::now();
-                guard.accumulated_text.clone()
+                guard.accumulated_text.snapshot()
             });
             (reasoning, text)
         };
         if let Some(reasoning) = reasoning {
             self.emit_reasoning(reasoning).await;
         }
-        if let Some(accumulated_text) = accumulated_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
+        if let Some(safe_text) = accumulated_text {
             self.inner.safe_text_update(safe_text).await;
         }
     }
@@ -286,7 +283,7 @@ impl CompletionStreamSink for ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
             }
-            guard.accumulated_text.push_str(&delta);
+            guard.accumulated_text.push_delta(&delta);
             guard.pending_deltas = guard.pending_deltas.saturating_add(1);
             guard.pending_bytes = guard.pending_bytes.saturating_add(delta.len());
             // The first delta of a retry/failover replacement must emit
@@ -302,7 +299,7 @@ impl CompletionStreamSink for ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
                 guard.last_emit = Instant::now();
-                Some(guard.accumulated_text.clone())
+                Some(guard.accumulated_text.snapshot())
             } else {
                 // Held: the driver arms the trailing flush.
                 self.held.notify_one();
@@ -313,8 +310,7 @@ impl CompletionStreamSink for ProviderStreamSink {
         if let Some(reasoning) = pending_reasoning {
             self.emit_reasoning(reasoning).await;
         }
-        if let Some(accumulated_text) = pending_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
+        if let Some(safe_text) = pending_text {
             self.inner.safe_text_update(safe_text).await;
         }
     }

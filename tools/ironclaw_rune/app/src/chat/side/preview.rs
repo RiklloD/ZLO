@@ -40,6 +40,8 @@ pub(super) enum Preview {
     Text {
         /// Markdown source ready for `Markdown::new` (pre-fenced for code files).
         source: String,
+        /// Byte range of the original (unfenced) text inside `source`.
+        raw_range: (usize, usize),
         cut: bool,
     },
     /// Decoded pixels and their aspect (width / height).
@@ -49,6 +51,29 @@ pub(super) enum Preview {
     Binary(u64),
     TooLarge(u64),
     Failed(String),
+}
+
+impl Preview {
+    /// Original (unfenced) text for table parsing and before/after diffs.
+    pub(super) fn raw_text(&self) -> Option<&str> {
+        match self {
+            Preview::Text {
+                source,
+                raw_range: (start, end),
+                ..
+            } => source.get(*start..*end),
+            _ => None,
+        }
+    }
+
+    /// Plain unfenced text preview (for scenes/fixtures).
+    pub(super) fn plain_text(text: &str) -> Self {
+        Self::Text {
+            source: text.into(),
+            raw_range: (0, text.len()),
+            cut: false,
+        }
+    }
 }
 
 /// A file opened in a tab, with the local copy that Open and Reveal use.
@@ -148,13 +173,18 @@ pub(super) fn read(path: &Path, max_pane_px: u32) -> Preview {
         }
         text.truncate(end);
     }
-    let source = if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
-        text
+    let (source, raw_range) = if matches!(ext.as_str(), "md" | "markdown" | "mdx") {
+        let len = text.len();
+        (text, (0, len))
     } else {
         let lang = lang_for(&ext, path);
         fenced(lang, &text)
     };
-    Preview::Text { source, cut }
+    Preview::Text {
+        source,
+        raw_range,
+        cut,
+    }
 }
 
 /// Target longest side (`max(w, h)`) so an image fills `max_pane_px` cleanly
@@ -556,7 +586,7 @@ fn lang_for(ext: &str, path: &Path) -> &'static str {
 }
 
 /// A fence longer than any backtick run inside, so code can't close it.
-fn fenced(lang: &str, text: &str) -> String {
+fn fenced(lang: &str, text: &str) -> (String, (usize, usize)) {
     let mut longest = 0;
     let mut run = 0;
     for c in text.chars() {
@@ -568,7 +598,9 @@ fn fenced(lang: &str, text: &str) -> String {
         }
     }
     let fence = "`".repeat((longest + 1).max(3));
-    format!("{fence}{lang}\n{text}\n{fence}")
+    let start = fence.len() + lang.len() + 1;
+    let end = start + text.len();
+    (format!("{fence}{lang}\n{text}\n{fence}"), (start, end))
 }
 
 /// The file's body. `key` must be stable per file so Markdown keeps its blocks.
@@ -592,7 +624,7 @@ fn render(s: &State, k: &Kit, opened: &Opened, key: &str) -> El {
             .w_full()
             .aspect_ratio(aspect.max(0.05))
             .pixels_fit(pixels, SurfaceFit::Fit),
-        Preview::Text { source, cut } => {
+        Preview::Text { source, cut, .. } => {
             let cut = *cut;
             let version = (
                 source.as_str(),
