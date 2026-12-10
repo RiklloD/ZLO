@@ -61,13 +61,26 @@ pub fn composer(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     )
 }
 
-/// The transcript's last row: the goal. Subagents are drawn inline, in the
-/// turn that launched each one ([`subagent_row`]).
+/// The transcript's last row: what the agent waits for from the person (a
+/// secret, a machine to link: t3code's card under "Asking for a secret"),
+/// then the goal. Subagents are drawn inline, in the turn that launched each
+/// one ([`subagent_row`]).
 pub fn tail(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
+    let requests = crate::pages::agent_requests::cards(s, k, Some(chat.thread_id.as_str()));
     let goal = (!chat.goals.editing())
         .then(|| crate::chat::goals::view(s, chat, k))
-        .flatten()?;
-    Some(col().key("orchestration-tail").w_full().gap(8.).child(goal))
+        .flatten();
+    if requests.is_empty() && goal.is_none() {
+        return None;
+    }
+    Some(
+        col()
+            .key("orchestration-tail")
+            .w_full()
+            .gap(8.)
+            .children(requests)
+            .children(goal),
+    )
 }
 
 /// The queued messages above the composer, t3code's QueuedRunsControl:

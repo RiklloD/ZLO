@@ -20,7 +20,7 @@ use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::environment_access::PeerLinkAccess;
 use ironclaw_product_contracts::peer::{
     AgentRequestAnswer, AgentRequestError, AgentRequestKind, AgentRequestList, AgentRequestService,
-    AgentRequestStatus, AgentRequestView, LinkEnvironmentRequest, SecretDelivery,
+    AgentRequestStatus, AgentRequestView, LinkEnvironmentRequest, SecretDelivery, SecretField,
     SecretReferenceReader,
 };
 use libsql::Value as Sql;
@@ -57,6 +57,10 @@ const MAX_TIMEOUT_MS: i64 = 60 * 60_000;
 const SECRET_FILE_TTL_MS: i64 = 24 * 60 * 60_000;
 /// Largest secret accepted.
 const MAX_SECRET_BYTES: usize = 64 * 1024;
+/// Most values one request asks for.
+const MAX_FIELDS: usize = 8;
+/// Longest field name (it names a file and a vault handle).
+const MAX_FIELD_NAME: usize = 32;
 /// Prefix of a one-use secret reference.
 pub const SECRET_REF_PREFIX: &str = "secretref:";
 
@@ -221,6 +225,60 @@ struct SecretArgs {
     /// Pasted into the chat already: stored without a card.
     value: Option<String>,
     timeout_ms: Option<i64>,
+    /// Several values that belong together, one input each.
+    fields: Vec<FieldArgs>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FieldArgs {
+    name: String,
+    label: String,
+    placeholder: Option<String>,
+    secret: Option<bool>,
+}
+
+/// Validate `fields`: at most [`MAX_FIELDS`], each named `[a-z0-9_-]`
+/// (starting with a letter or digit, unique) and labelled.
+fn secret_fields(raw: Vec<FieldArgs>) -> Result<Vec<SecretField>> {
+    if raw.len() > MAX_FIELDS {
+        return Err(OrchestratorError::invalid(format!(
+            "at most {MAX_FIELDS} fields per request"
+        )));
+    }
+    let mut out: Vec<SecretField> = Vec::with_capacity(raw.len());
+    for f in raw {
+        let name = f.name.trim().to_string();
+        let label = f.label.trim().to_string();
+        let valid = !name.is_empty()
+            && name.len() <= MAX_FIELD_NAME
+            && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+        if !valid {
+            return Err(OrchestratorError::invalid(format!(
+                "field name {name:?} must be 1-{MAX_FIELD_NAME} of a-z, 0-9, '_' or '-'"
+            )));
+        }
+        if label.is_empty() {
+            return Err(OrchestratorError::invalid(format!(
+                "field {name:?} needs a label"
+            )));
+        }
+        if out.iter().any(|o| o.name == name) {
+            return Err(OrchestratorError::invalid(format!(
+                "field name {name:?} is used twice"
+            )));
+        }
+        out.push(SecretField {
+            name,
+            label,
+            placeholder: f.placeholder.filter(|p| !p.trim().is_empty()),
+            secret: f.secret.unwrap_or(true),
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -397,6 +455,12 @@ impl Engine {
             Some(raw) => SecretDelivery::parse(raw)
                 .ok_or_else(|| OrchestratorError::invalid("delivery must be secretRef or file"))?,
         };
+        let fields = secret_fields(a.fields)?;
+        if !fields.is_empty() && a.value.as_deref().is_some_and(|v| !v.is_empty()) {
+            return Err(OrchestratorError::invalid(
+                "value is for one pasted secret; a request with fields always shows a card",
+            ));
+        }
         self.vault()?;
         let now = now_ms();
         let row = RequestRow {
@@ -408,6 +472,7 @@ impl Engine {
                 url: a.url.clone(),
                 placeholder: a.placeholder.clone(),
                 delivery,
+                fields,
             },
             status: AgentRequestStatus::Pending,
             created_at: now,
@@ -418,7 +483,13 @@ impl Engine {
         if let Some(value) = a.value.filter(|v| !v.is_empty()) {
             // Already in the chat: store it without a card.
             let view = self
-                .answer(&row.id, AgentRequestAnswer::Secret { value })
+                .answer(
+                    &row.id,
+                    AgentRequestAnswer::Secret {
+                        value,
+                        values: Default::default(),
+                    },
+                )
                 .await
                 .map_err(|e| OrchestratorError::invalid(e.to_string()))?;
             let row = self
@@ -496,8 +567,18 @@ impl Engine {
         }
         let (status, result, file) = match (&row.kind, answer) {
             (_, AgentRequestAnswer::Decline) => (AgentRequestStatus::Declined, None, None),
-            (AgentRequestKind::Secret { delivery, .. }, AgentRequestAnswer::Secret { value }) => {
-                let (result, file) = self.deliver_secret(&row.id, *delivery, value).await?;
+            (
+                AgentRequestKind::Secret {
+                    delivery, fields, ..
+                },
+                AgentRequestAnswer::Secret { value, values },
+            ) => {
+                let (result, file) = if fields.is_empty() {
+                    self.deliver_secret(&row.id, *delivery, value).await?
+                } else {
+                    self.deliver_fields(&row.id, *delivery, fields, values)
+                        .await?
+                };
                 (AgentRequestStatus::Answered, Some(result), file)
             }
             (
@@ -538,12 +619,84 @@ impl Engine {
         Ok(view_of(row, None))
     }
 
-    async fn deliver_secret(
+    /// One value per field: `secretRefs` or `files`, keyed by field name.
+    /// Every value is read (and checked) before any is stored, so a bad one
+    /// leaves the request open with nothing written.
+    async fn deliver_fields(
         &self,
         id: &str,
         delivery: SecretDelivery,
-        value: String,
+        fields: &[SecretField],
+        mut values: std::collections::BTreeMap<String, String>,
     ) -> std::result::Result<(Value, Option<String>), AgentRequestError> {
+        if let Some(extra) = values
+            .keys()
+            .find(|k| !fields.iter().any(|f| &f.name == *k))
+        {
+            return Err(AgentRequestError::Invalid(format!(
+                "This request has no field {extra:?}."
+            )));
+        }
+        let mut secrets = Vec::with_capacity(fields.len());
+        for field in fields {
+            let value = values.remove(&field.name).unwrap_or_default();
+            if value.trim().is_empty() {
+                return Err(AgentRequestError::Invalid(format!(
+                    "Fill in {}.",
+                    field.label
+                )));
+            }
+            secrets.push((field.name.as_str(), self.read_secret(value).await?));
+        }
+        let vault = self.vault().map_err(|_| AgentRequestError::Unavailable)?;
+        match delivery {
+            SecretDelivery::SecretRef => {
+                let mut refs = serde_json::Map::new();
+                for (name, secret) in secrets {
+                    let key = format!("{id}.{name}");
+                    vault
+                        .put(&vault_handle(&key), secret)
+                        .await
+                        .map_err(|_| AgentRequestError::Unavailable)?;
+                    refs.insert(name.into(), json!(format!("{SECRET_REF_PREFIX}{key}")));
+                }
+                Ok((json!({"secretRefs": refs}), None))
+            }
+            SecretDelivery::File => {
+                // One owner-only folder per request; the day-old sweep
+                // removes it whole.
+                let dir = vault.files_dir().join(id);
+                // A retry after a failed write starts clean: the request is
+                // still open, so nothing reads the folder yet.
+                match tokio::fs::remove_dir_all(&dir).await {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "stale secret folder not removed");
+                        return Err(AgentRequestError::Unavailable);
+                    }
+                }
+                let mut files = serde_json::Map::new();
+                for (name, secret) in secrets {
+                    let path = write_owner_only(&dir, name, secret.expose_secret().as_bytes())
+                        .await
+                        .map_err(|error| {
+                            tracing::debug!(%error, "secret file write failed");
+                            AgentRequestError::Unavailable
+                        })?;
+                    files.insert(name.into(), json!(path.display().to_string()));
+                }
+                Ok((json!({"files": files}), Some(dir.display().to_string())))
+            }
+        }
+    }
+
+    /// The typed value, or the one a secret reference names; checked for
+    /// size.
+    async fn read_secret(
+        &self,
+        value: String,
+    ) -> std::result::Result<SecretString, AgentRequestError> {
         let vault = self.vault().map_err(|_| AgentRequestError::Unavailable)?;
         let trimmed = value.trim();
         let secret = match vault.reference_reader() {
@@ -561,6 +714,17 @@ impl Engine {
                 "The secret is too large.".into(),
             ));
         }
+        Ok(secret)
+    }
+
+    async fn deliver_secret(
+        &self,
+        id: &str,
+        delivery: SecretDelivery,
+        value: String,
+    ) -> std::result::Result<(Value, Option<String>), AgentRequestError> {
+        let vault = self.vault().map_err(|_| AgentRequestError::Unavailable)?;
+        let secret = self.read_secret(value).await?;
         match delivery {
             SecretDelivery::SecretRef => {
                 vault
@@ -648,7 +812,13 @@ impl Engine {
             .stale_secret_files(now - SECRET_FILE_TTL_MS)
             .await?
         {
-            match tokio::fs::remove_file(&path).await {
+            // A several-field request delivered a folder of files.
+            let removed = if tokio::fs::metadata(&path).await.is_ok_and(|m| m.is_dir()) {
+                tokio::fs::remove_dir_all(&path).await
+            } else {
+                tokio::fs::remove_file(&path).await
+            };
+            match removed {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -746,6 +916,221 @@ mod tests {
         }
         assert!(write_owner_only(&dir, "sec_1", b"other").await.is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An in-memory vault over a temp folder.
+    struct MemVault {
+        values: std::sync::Mutex<std::collections::HashMap<String, String>>,
+        dir: PathBuf,
+    }
+
+    #[async_trait]
+    impl SecretVault for MemVault {
+        async fn put(&self, handle: &str, value: SecretString) -> std::result::Result<(), String> {
+            self.values
+                .lock()
+                .unwrap()
+                .insert(handle.into(), value.expose_secret().to_string());
+            Ok(())
+        }
+        async fn take(&self, handle: &str) -> std::result::Result<Option<SecretString>, String> {
+            Ok(self
+                .values
+                .lock()
+                .unwrap()
+                .remove(handle)
+                .map(SecretString::from))
+        }
+        fn reference_reader(&self) -> Option<Arc<dyn SecretReferenceReader>> {
+            None
+        }
+        fn files_dir(&self) -> PathBuf {
+            self.dir.clone()
+        }
+    }
+
+    async fn with_vault() -> (crate::tests::Harness, tempfile::TempDir) {
+        let h = crate::tests::harness().await;
+        let files = tempfile::tempdir().unwrap();
+        h.engine.set_secret_vault(Arc::new(MemVault {
+            values: Default::default(),
+            dir: files.path().to_path_buf(),
+        }));
+        (h, files)
+    }
+
+    /// Raise a request with `input`, answer the card with `answer` the way
+    /// a client does, and return what the agent's tool call got back.
+    async fn ask_and_answer(
+        engine: &Arc<Engine>,
+        input: Value,
+        answer: AgentRequestAnswer,
+    ) -> (
+        AgentRequestView,
+        std::result::Result<AgentRequestView, AgentRequestError>,
+        Value,
+    ) {
+        let asking = {
+            let engine = Arc::clone(engine);
+            tokio::spawn(async move {
+                engine
+                    .request_secret_tool(&crate::tests::ctx("t1"), &input)
+                    .await
+                    .unwrap()
+            })
+        };
+        let card = loop {
+            let list = engine.pending_requests().await.unwrap();
+            if let Some(r) = list.requests.into_iter().next() {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let answered = engine.answer_request(&card.request_id, answer).await;
+        if answered.is_err() {
+            engine
+                .answer_request(&card.request_id, AgentRequestAnswer::Decline)
+                .await
+                .unwrap();
+        }
+        (card, answered, asking.await.unwrap())
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> AgentRequestAnswer {
+        AgentRequestAnswer::Secret {
+            value: String::new(),
+            values: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn several_fields_arrive_as_one_file_each() {
+        let (h, _files) = with_vault().await;
+        let input = json!({
+            "label": "Colab sign-in", "reason": "provision GPUs", "delivery": "file",
+            "fields": [
+                {"name": "email", "label": "Email", "secret": false},
+                {"name": "password", "label": "Password"}
+            ]
+        });
+        let (card, answered, got) = ask_and_answer(
+            &h.engine,
+            input,
+            values(&[("email", "me@example.com"), ("password", "hunter2")]),
+        )
+        .await;
+        answered.unwrap();
+        let AgentRequestKind::Secret { fields, .. } = &card.kind else {
+            panic!("not a secret card: {card:?}");
+        };
+        assert_eq!(
+            fields
+                .iter()
+                .map(|f| (f.name.as_str(), f.secret))
+                .collect::<Vec<_>>(),
+            [("email", false), ("password", true)]
+        );
+        assert_eq!(got["status"], "saved");
+        let read =
+            |name: &str| std::fs::read_to_string(got["files"][name].as_str().unwrap()).unwrap();
+        assert_eq!(read("email"), "me@example.com");
+        assert_eq!(read("password"), "hunter2");
+        assert!(!got.to_string().contains("hunter2"), "{got}");
+    }
+
+    #[tokio::test]
+    async fn several_fields_arrive_as_one_secret_ref_each() {
+        let (h, _files) = with_vault().await;
+        let input = json!({
+            "label": "Login", "reason": "r",
+            "fields": [{"name": "user", "label": "User"}, {"name": "token", "label": "Token"}]
+        });
+        let (_, answered, got) =
+            ask_and_answer(&h.engine, input, values(&[("user", "u"), ("token", "t0k")])).await;
+        answered.unwrap();
+        let token = got["secretRefs"]["token"].as_str().unwrap().to_string();
+        assert_eq!(
+            h.engine
+                .take_secret_ref(&token)
+                .await
+                .unwrap()
+                .expose_secret(),
+            "t0k"
+        );
+        // One use only.
+        assert!(h.engine.take_secret_ref(&token).await.is_err());
+        let user = got["secretRefs"]["user"].as_str().unwrap();
+        assert_eq!(
+            h.engine
+                .take_secret_ref(user)
+                .await
+                .unwrap()
+                .expose_secret(),
+            "u"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_or_unknown_field_keeps_the_request_open() {
+        let (h, _files) = with_vault().await;
+        let input = json!({
+            "label": "Login", "reason": "r",
+            "fields": [{"name": "user", "label": "User"}, {"name": "token", "label": "Token"}]
+        });
+        let (_, answered, got) =
+            ask_and_answer(&h.engine, input.clone(), values(&[("user", "u")])).await;
+        assert!(matches!(answered, Err(AgentRequestError::Invalid(m)) if m.contains("Token")));
+        assert_eq!(got["status"], "declined");
+        let (_, answered, _) = ask_and_answer(
+            &h.engine,
+            input,
+            values(&[("user", "u"), ("token", "t"), ("other", "x")]),
+        )
+        .await;
+        assert!(matches!(answered, Err(AgentRequestError::Invalid(m)) if m.contains("other")));
+    }
+
+    #[test]
+    fn fields_are_validated() {
+        let field = |name: &str, label: &str| FieldArgs {
+            name: name.into(),
+            label: label.into(),
+            ..Default::default()
+        };
+        assert!(secret_fields(vec![field("ok_1", "Ok")]).is_ok());
+        for bad in [
+            vec![field("Bad", "x")],
+            vec![field("../x", "x")],
+            vec![field("_x", "x")],
+            vec![field("a", "")],
+            vec![field("a", "A"), field("a", "B")],
+            (0..9).map(|i| field(&format!("f{i}"), "F")).collect(),
+        ] {
+            assert!(secret_fields(bad).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_day_old_sweep_removes_a_folder_of_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sec_x");
+        write_owner_only(&folder, "a", b"1").await.unwrap();
+        write_owner_only(&folder, "b", b"2").await.unwrap();
+        let (h, _files) = with_vault().await;
+        h.engine
+            .store
+            .exec(
+                "INSERT INTO orch_agent_requests (id, thread_id, kind, status, created_at, \
+                 expires_at, answered_at, file_path) VALUES ('sec_x', 't1', '{}', 'answered', 0, 0, 0, ?1)",
+                vec![s(folder.display().to_string())],
+            )
+            .await
+            .unwrap();
+        h.engine.expire_agent_requests().await.unwrap();
+        assert!(!folder.exists());
     }
 
     #[test]

@@ -756,3 +756,76 @@ pub fn sign_in(s: &mut State) {
         c.transcript = t;
     }
 }
+
+/// An agent stopped on `t3_request_secret`: its line reads "Asking for a
+/// secret" and the card waits under it (t3code's secret card). `fields`:
+/// the several-value form (an email shown, a password masked).
+pub fn secret_request(s: &mut State, fields: bool) {
+    use zlo_client::peer::{
+        AgentRequestKind, AgentRequestStatus, AgentRequestView, SecretDelivery, SecretField,
+    };
+    let rows = vec![
+        user(
+            "msg:s1",
+            "train it on the colab GPUs from my Google One sub",
+        ),
+        reply(
+            "say:s1",
+            "I installed google-colab-cli. I need you to sign in before I can provision a GPU.",
+            false,
+        ),
+        tool(
+            "t:s1",
+            "mcp__zlo__t3_request_secret",
+            "",
+            ToolStatus::Running,
+        ),
+    ];
+    shell_with(s, rows, true);
+    let kind = if fields {
+        AgentRequestKind::Secret {
+            label: "Colab account".into(),
+            reason: "Sign-in for the Google One account that owns the Colab Pro quota.".into(),
+            url: None,
+            placeholder: None,
+            delivery: SecretDelivery::SecretRef,
+            fields: vec![
+                SecretField {
+                    name: "email".into(),
+                    label: "Email".into(),
+                    placeholder: Some("you@gmail.com".into()),
+                    secret: false,
+                },
+                SecretField {
+                    name: "password".into(),
+                    label: "Password".into(),
+                    placeholder: None,
+                    secret: true,
+                },
+            ],
+        }
+    } else {
+        AgentRequestKind::Secret {
+            label: "Google Colab OAuth code (Sub 1)".into(),
+            reason: "Installed google-colab-cli so I can provision Colab GPUs, upload the \
+                     dataset, run Stage A + Stage B training, download the outputs, and build \
+                     the triage report myself. Click the sign-in button, sign into Google One \
+                     sub 1, and paste the authorization code Google displays."
+                .into(),
+            url: Some("https://accounts.google.com/o/oauth2/auth?client_id=x".into()),
+            placeholder: Some("4/0A...".into()),
+            delivery: SecretDelivery::File,
+            fields: vec![],
+        }
+    };
+    s.remote.linked.requests = vec![AgentRequestView {
+        request_id: "sec_fixture".into(),
+        thread_id: THREAD.into(),
+        thread_title: Some("Port the frontend to Rune".into()),
+        status: AgentRequestStatus::Pending,
+        created_at: 0,
+        expires_at: i64::MAX,
+        kind,
+    }];
+    refold(s);
+}

@@ -6,13 +6,13 @@ use rune::{El, col, row, text};
 use rune_kit::Kit;
 
 use super::common::controls::{input, muted, press_button, styled};
-use super::common::ts::{MONO_XS, sm_medium, xs};
+use super::common::ts::{MONO_XS, sm, sm_medium, xs};
 use super::common::{Btn, Tone, error_line, notice_line, rows_card, tag};
 use super::flash;
 use crate::design::motion;
 use crate::remote::linked::{self, access_label, preference_label};
 use crate::state::State;
-use zlo_client::peer::{AgentRequestKind, AgentRequestView, SecretDelivery};
+use zlo_client::peer::{AgentRequestKind, AgentRequestView, SecretDelivery, SecretField};
 
 /// Pending requests, those of `thread` only when given.
 pub fn cards(s: &State, k: &Kit, thread: Option<&str>) -> Vec<El> {
@@ -21,11 +21,22 @@ pub fn cards(s: &State, k: &Kit, thread: Option<&str>) -> Vec<El> {
         .requests
         .iter()
         .filter(|r| thread.is_none_or(|t| r.thread_id == t))
-        .map(|r| card(s, k, r))
+        .map(|r| card(s, k, r, thread.is_none()))
         .collect()
 }
 
-fn card(s: &State, k: &Kit, r: &AgentRequestView) -> El {
+/// Whether `thread` has a request waiting on the person: its transcript
+/// ends with the cards.
+pub fn waiting(s: &State, thread: &str) -> bool {
+    s.remote
+        .linked
+        .requests
+        .iter()
+        .any(|r| r.thread_id == thread)
+}
+
+/// `from`: say which thread asked (the Computers page lists every thread's).
+fn card(s: &State, k: &Kit, r: &AgentRequestView, from: bool) -> El {
     let p = &s.palette;
     let id = r.request_id.clone();
     let busy = s.remote.linked.answering.as_deref() == Some(id.as_str());
@@ -41,7 +52,7 @@ fn card(s: &State, k: &Kit, r: &AgentRequestView) -> El {
         .radius(10.)
         .border(1., p.border)
         .fill(p.surface);
-    let from = r
+    let from_line = r
         .thread_title
         .clone()
         .map(|t| format!("From “{t}”"))
@@ -53,82 +64,26 @@ fn card(s: &State, k: &Kit, r: &AgentRequestView) -> El {
             url,
             placeholder,
             delivery,
+            fields,
         } => {
             body = body
-                .child(
-                    row()
-                        .gap(8.)
-                        .center_y()
-                        .child(rune::icon(&crate::icons::SHIELD_CHECK, 15.).color(p.text_muted))
-                        .child(text(label.clone()).font(sm_medium()).color(p.text))
-                        .child(tag(p, "Secret", Tone::Secondary)),
-                )
-                .child(styled(reason.clone(), xs(), p.text).wrap())
-                .child(styled(
-                    match delivery {
-                        SecretDelivery::SecretRef => {
-                            "The value never enters the chat, and the agent never sees it: a tool uses it once."
-                        }
-                        SecretDelivery::File => {
-                            "The agent's commands read it from a private file for 24 hours. It never enters the chat."
-                        }
-                    },
-                    xs(),
-                    p.text_muted,
-                ).wrap());
-            let field_id = id.clone();
-            let submit_id = id.clone();
-            let mut field = input(
-                s.remote
-                    .linked
-                    .secret_inputs
-                    .get(&id)
-                    .unwrap_or(&EMPTY_SECRET),
-            )
-            .placeholder(placeholder.clone().unwrap_or_else(|| {
-                "Value, or a 1Password reference (op://vault/item/field)".into()
-            }))
-            .label(label.clone())
-            .on_edit(move |s: &mut State| linked::secret_input(s, &field_id))
-            .on_submit(move |s: &mut State, _: &mut rune::Tx| {
-                linked::save_secret(s, submit_id.clone())
-            })
-            .build(k)
-            .key(format!("secret-input-{id}"));
-            field = field.grow(1.).min_w(0.);
-            let save_id = id.clone();
-            let decline_id = id.clone();
-            let mut actions = row().gap(6.).center_y().child(field).child(press_button(
+                .padding(6.)
+                .pt(12.)
+                .gap(10.)
+                .child(secret_header(s, label, *delivery));
+            body = body.child(secret_panel(
+                s,
                 k,
-                &format!("secret-save-{id}"),
-                "Save securely",
-                Btn::Primary,
-                None,
+                &id,
                 busy,
-                move |s| linked::save_secret(s, save_id.clone()),
+                SecretAsk {
+                    label,
+                    reason,
+                    url: url.as_deref(),
+                    placeholder: placeholder.as_deref(),
+                    fields,
+                },
             ));
-            actions = actions.child(press_button(
-                k,
-                &format!("secret-decline-{id}"),
-                "Decline",
-                Btn::Ghost,
-                None,
-                false,
-                move |s| linked::decline(s, decline_id.clone()),
-            ));
-            body = body.child(actions);
-            if let Some(url) = url.clone() {
-                body = body.child(
-                    super::common::button("Open setup page", Btn::Ghost)
-                        .icon(&crate::icons::EXTERNAL_LINK)
-                        .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| {
-                            super::common::controls::open_url(tx, &url)
-                        })
-                        .build(k)
-                        .key(format!("secret-url-{id}"))
-                        .press_scale(motion::PRESS),
-                );
-            }
         }
         AgentRequestKind::EnvironmentLink {
             hint,
@@ -242,7 +197,215 @@ fn card(s: &State, k: &Kit, r: &AgentRequestView) -> El {
                 .transition(motion::reveal()),
         );
     }
-    body.child(styled(from, xs(), p.text_muted))
+    if from {
+        body = body.child(styled(from_line, xs(), p.text_muted));
+    }
+    body
+}
+
+/// What a secret card asks for.
+struct SecretAsk<'a> {
+    label: &'a str,
+    reason: &'a str,
+    url: Option<&'a str>,
+    placeholder: Option<&'a str>,
+    fields: &'a [SecretField],
+}
+
+/// Where an answered secret goes, said in the card's corner.
+pub fn delivery_note(delivery: SecretDelivery) -> &'static str {
+    match delivery {
+        SecretDelivery::File => "Private file, 24 hours",
+        SecretDelivery::SecretRef => "Used once, never shown",
+    }
+}
+
+/// t3code's secret header: a key, the label, and where the value goes.
+fn secret_header(s: &State, label: &str, delivery: SecretDelivery) -> El {
+    let p = &s.palette;
+    row()
+        .w_full()
+        .px(8.)
+        .gap(10.)
+        .center_y()
+        .child(rune::icon(&crate::icons::KEY_ROUND, 16.).color(p.warning))
+        .child(
+            text(label.to_string())
+                .font(sm_medium())
+                .color(p.text)
+                .truncate()
+                .min_w(0.)
+                .grow(1.),
+        )
+        .child(
+            row()
+                .gap(5.)
+                .center_y()
+                .child(rune::icon(&crate::icons::SHIELD_CHECK, 13.).color(p.text_muted))
+                .child(styled(delivery_note(delivery), xs(), p.text_muted)),
+        )
+}
+
+/// The inset panel: why, the setup page's host as a link, then the
+/// field(s) with Save securely and Decline.
+fn secret_panel(s: &State, k: &Kit, id: &str, busy: bool, ask: SecretAsk<'_>) -> El {
+    let p = &s.palette;
+    let mut panel = col()
+        .w_full()
+        .padding(10.)
+        .gap(10.)
+        .radius(8.)
+        .fill(p.surface_raised);
+    panel = panel.child(styled(ask.reason.to_string(), sm(), p.text_muted).wrap());
+    if let Some(url) = ask.url {
+        let target = url.to_string();
+        panel = panel.child(
+            row()
+                .key(format!("secret-url-{id}"))
+                .role("link")
+                .label(format!("Open {}", link_host(url)))
+                .gap(3.)
+                .center_y()
+                .cursor(rune::Cursor::Pointer)
+                .press_scale(motion::PRESS)
+                .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| {
+                    super::common::controls::open_url(tx, &target)
+                })
+                .child(styled(link_host(url), sm(), p.text))
+                .child(rune::icon(&crate::icons::ARROW_UP_RIGHT, 13.).color(p.text_muted)),
+        );
+    }
+    let save_id = id.to_string();
+    let mut save = super::common::loading(
+        super::common::button("Save securely", Btn::Secondary)
+            .shortcut("\u{21b5}")
+            .show_shortcut(),
+        busy,
+    );
+    if !busy {
+        save = save.on_press(move |s: &mut State| linked::save_secret(s, save_id.clone()));
+    }
+    let save = super::common::pressable(save.build(k)).key(format!("secret-save-{id}"));
+    let decline_id = id.to_string();
+    let decline = press_button(
+        k,
+        &format!("secret-decline-{id}"),
+        "Decline",
+        Btn::Ghost,
+        None,
+        false,
+        move |s| linked::decline(s, decline_id.clone()),
+    );
+    if ask.fields.is_empty() {
+        let field = secret_field(s, k, id, None, ask.label, ask.placeholder, true);
+        panel = panel.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .child(field.grow(1.).min_w(0.))
+                .child(save)
+                .child(decline),
+        );
+    } else {
+        for f in ask.fields {
+            panel = panel.child(secret_field(
+                s,
+                k,
+                id,
+                Some(&f.name),
+                &f.label,
+                f.placeholder.as_deref(),
+                f.secret,
+            ));
+        }
+        panel = panel.child(
+            row()
+                .w_full()
+                .gap(8.)
+                .center_y()
+                .justify_end()
+                .child(save)
+                .child(decline),
+        );
+    }
+    panel
+}
+
+/// One input: masked (with the eye to show it) unless `masked` is false.
+/// Enter saves the card.
+fn secret_field(
+    s: &State,
+    k: &Kit,
+    id: &str,
+    field: Option<&str>,
+    label: &str,
+    placeholder: Option<&str>,
+    masked: bool,
+) -> El {
+    let p = &s.palette;
+    let key = linked::input_key(id, field);
+    let edit = s
+        .remote
+        .linked
+        .secret_inputs
+        .get(&key)
+        .unwrap_or(if masked { &EMPTY_SECRET } else { &EMPTY });
+    let shown = s.remote.linked.revealed.contains(&key);
+    let (edit_key, submit_id) = (key.clone(), id.to_string());
+    let mut input =
+        input(edit)
+            .placeholder(placeholder.map(str::to_string).unwrap_or_else(|| {
+                "Value, or a 1Password reference (op://vault/item/field)".into()
+            }))
+            .label(label.to_string())
+            .on_edit(move |s: &mut State| linked::secret_input(s, &edit_key, masked))
+            .on_submit(move |s: &mut State, _: &mut rune::Tx| {
+                linked::save_secret(s, submit_id.clone())
+            });
+    if masked {
+        let toggle_key = key.clone();
+        input = input.revealed(shown).trailing(
+            super::common::controls::icon_button_sized(
+                if shown {
+                    &crate::icons::EYE_OFF
+                } else {
+                    &crate::icons::EYE
+                },
+                if shown { "Hide" } else { "Show" },
+                super::common::controls::Size::XSmall,
+            )
+            .on_press(move |s: &mut State| linked::toggle_reveal(s, &toggle_key))
+            .build(k)
+            .key("reveal")
+            .press_scale(motion::PRESS),
+        );
+    }
+    let mut out = input.build(k).key(format!("secret-input-{key}"));
+    if field.is_some() {
+        out = col()
+            .w_full()
+            .gap(4.)
+            .child(styled(label.to_string(), xs(), p.text_muted))
+            .child(out.w_full());
+    }
+    out
+}
+
+/// `https://accounts.google.com/o/oauth2?x` → `accounts.google.com`.
+pub fn link_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    if host.is_empty() {
+        url.to_string()
+    } else {
+        host.to_string()
+    }
 }
 
 static EMPTY: std::sync::LazyLock<rune::TextEdit> =
@@ -474,4 +637,23 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
             .children(pending);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_show_only_their_host() {
+        assert_eq!(
+            link_host("https://accounts.google.com/o/oauth2/auth?x=1"),
+            "accounts.google.com"
+        );
+        assert_eq!(
+            link_host("http://user:pw@example.com:8080/a"),
+            "example.com"
+        );
+        assert_eq!(link_host("https://[::1]:3000/"), "::1");
+        assert_eq!(link_host("not a url"), "not a url");
+    }
 }

@@ -14,6 +14,7 @@
 //! tools, the desktop client) and the implementors (the orchestrator engine,
 //! the WebUI peer client, the identity records) are different crates.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use async_trait::async_trait;
@@ -452,6 +453,10 @@ pub enum AgentRequestKind {
         #[serde(default)]
         placeholder: Option<String>,
         delivery: SecretDelivery,
+        /// Several values that belong together (an email and a password),
+        /// one input each. Empty: one value, labelled by `label`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<SecretField>,
     },
     /// Link another machine ("delegate this to my vps").
     EnvironmentLink {
@@ -468,6 +473,23 @@ pub enum AgentRequestKind {
         #[serde(default)]
         access: Option<PeerLinkAccess>,
     },
+}
+
+/// One input of a several-value secret request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretField {
+    /// Key of the value in the answer and the delivery (`[A-Za-z0-9_-]`).
+    pub name: String,
+    pub label: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    /// Masked while typed; `false` shows the value (an email, a username).
+    #[serde(default = "masked")]
+    pub secret: bool,
+}
+
+fn masked() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,9 +550,13 @@ pub struct AgentRequestList {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AgentRequestAnswer {
     /// Answer a secret request with the value itself, or with a secret
-    /// reference (`op://vault/item/field`) read once now.
+    /// reference (`op://vault/item/field`) read once now. A request with
+    /// `fields` is answered with `values`, one per field name, instead.
     Secret {
+        #[serde(default)]
         value: String,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        values: BTreeMap<String, String>,
     },
     /// Answer a link request: an already-linked machine by id, or a new
     /// link from a pairing code at `url`.
@@ -549,7 +575,11 @@ pub enum AgentRequestAnswer {
 impl fmt::Debug for AgentRequestAnswer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Secret { .. } => f.write_str("Secret { value: <redacted> }"),
+            Self::Secret { values, .. } => f
+                .debug_struct("Secret")
+                .field("value", &"<redacted>")
+                .field("values", &values.keys().collect::<Vec<_>>())
+                .finish(),
             Self::Link {
                 environment_id,
                 url,
@@ -636,6 +666,7 @@ mod tests {
     fn answers_never_print_their_secrets() {
         let secret = AgentRequestAnswer::Secret {
             value: "hunter2".into(),
+            values: BTreeMap::from([("password".into(), "hunter2".into())]),
         };
         let link = AgentRequestAnswer::Link {
             environment_id: None,
@@ -663,12 +694,33 @@ mod tests {
                 url: None,
                 placeholder: None,
                 delivery: SecretDelivery::File,
+                fields: vec![],
             },
         };
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(json["kind"], "secret");
         assert_eq!(json["delivery"], "file");
+        assert!(
+            json.get("fields").is_none(),
+            "one value stays the old shape"
+        );
         let back: AgentRequestView = serde_json::from_value(json).unwrap();
         assert_eq!(back, view);
+    }
+
+    #[test]
+    fn secret_fields_default_to_masked_and_old_answers_still_read() {
+        let field: SecretField =
+            serde_json::from_value(serde_json::json!({"name": "pw", "label": "Password"})).unwrap();
+        assert!(field.secret);
+        let old: AgentRequestAnswer =
+            serde_json::from_value(serde_json::json!({"action": "secret", "value": "x"})).unwrap();
+        assert_eq!(
+            old,
+            AgentRequestAnswer::Secret {
+                value: "x".into(),
+                values: BTreeMap::new()
+            }
+        );
     }
 }
