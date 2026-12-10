@@ -258,7 +258,7 @@ fn the_second_login_is_used_only_for_a_different_signed_in_account() {
     };
     let one = (
         vec!["claude_cli".to_string()],
-        vec!["claude_cli".into(), "codex".into()],
+        vec!["claude_cli".into(), "codex".into(), "antigravity".into()],
     );
     let second = home.join(".claude-account2").join(".claude.json");
     write(home.join(".claude.json"), Some("acct-a"));
@@ -271,7 +271,12 @@ fn the_second_login_is_used_only_for_a_different_signed_in_account() {
     write(second.clone(), Some("acct-b"));
     let two = (
         vec!["claude_cli".to_string(), "claude_cli_2".into()],
-        vec!["claude_cli".into(), "claude_cli_2".into(), "codex".into()],
+        vec![
+            "claude_cli".into(),
+            "claude_cli_2".into(),
+            "codex".into(),
+            "antigravity".into(),
+        ],
     );
     assert_eq!(ids(), two);
     // Used before: its history and card stay, as its runtime does.

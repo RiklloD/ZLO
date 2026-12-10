@@ -40,6 +40,19 @@ card always shows the newest saved reading (IronClaw's or the Hermes
 runtime's). `IRONCLAW_USAGE_CLAUDE_ENDPOINT=off` skips the endpoint, and with
 it every Keychain read.
 
+## Token history (Cost and Tokens views)
+
+`history.rs` prices what each CLI spent, by day and model, from the CLIs' own
+records (ported from t3code): Claude CLI and Codex transcripts (`*.jsonl`),
+and Antigravity's per-conversation SQLite stores (`history/antigravity.rs`),
+read through the system `sqlite3` in read-only mode from agy's folders
+(`~/.gemini/antigravity*`, `~/.config/antigravity`, or
+`ANTIGRAVITY_DATA_DIR`) and the profiles IronClaw's driver uses. Antigravity
+calls that share a response id count once; effort and routing variants
+(`gemini-4-neon-medium`) are priced at their base model. Prices are
+models.dev list rates: a bare id takes its maker's price for Anthropic and
+OpenAI models, else the price most providers list.
+
 ## Public surface
 
 - `UsageMonitor::for_host(secrets)` / `UsageMonitor::new(egress, home, secrets)`

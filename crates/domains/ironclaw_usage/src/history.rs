@@ -11,6 +11,9 @@
 //!   a forked rollout's copied parent history (written in one burst right
 //!   after `session_meta`) is skipped.
 //!
+//! - Antigravity keeps one SQLite store per conversation; see
+//!   [`antigravity`].
+//!
 //! Files are memoised by size and mtime, and a grown file resumes from where
 //! the last scan stopped when the bytes before that point are unchanged.
 //! Prices come from models.dev's public catalog, cached on disk for a day.
@@ -32,6 +35,8 @@ use tokio::sync::Mutex;
 
 use crate::http;
 
+mod antigravity;
+
 const PRICES_HOST: &str = "models.dev";
 const PRICES_URL: &str = "https://models.dev/api.json";
 const PRICES_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -48,6 +53,7 @@ pub(crate) const MAX_DAYS: u32 = 90;
 pub(crate) enum Format {
     Claude,
     Codex,
+    Antigravity,
 }
 
 /// One CLI login's transcript roots.
@@ -86,6 +92,15 @@ impl HistorySource {
                 home.join(".codex").join("archived_sessions"),
             ],
         }])
+        .chain([Self {
+            provider: "antigravity".into(),
+            label: "Antigravity".into(),
+            format: Format::Antigravity,
+            roots: antigravity::default_roots(
+                home,
+                std::env::var("ANTIGRAVITY_DATA_DIR").ok().as_deref(),
+            ),
+        }])
         .collect()
     }
 }
@@ -118,6 +133,9 @@ impl Totals {
 struct Record {
     at_ms: i64,
     model: Arc<str>,
+    /// The model priced in `model`'s place, when they differ (an effort or
+    /// routing variant priced at its base model).
+    rate_model: Option<Arc<str>>,
     session: Arc<str>,
     totals: Totals,
     reported_cost: Option<f64>,
@@ -167,6 +185,8 @@ pub(crate) struct HistoryScanner {
     files: Arc<std::sync::Mutex<HashMap<PathBuf, FileMemo>>>,
     prices: Mutex<Option<RateTable>>,
     price_file: Option<PathBuf>,
+    antigravity: antigravity::Cache,
+    sqlite: Option<PathBuf>,
 }
 
 impl HistoryScanner {
@@ -176,6 +196,8 @@ impl HistoryScanner {
             files: Arc::default(),
             prices: Mutex::new(None),
             price_file,
+            antigravity: antigravity::Cache::default(),
+            sqlite: antigravity::sqlite_tool(),
         }
     }
 
@@ -193,6 +215,7 @@ impl HistoryScanner {
         let jobs: Vec<(String, String, Format, Vec<PathBuf>)> = self
             .sources
             .iter()
+            .filter(|s| s.format != Format::Antigravity)
             .map(|s| {
                 (
                     s.provider.clone(),
@@ -214,6 +237,23 @@ impl HistoryScanner {
         })
         .await
         .unwrap_or_default();
+        let mut scanned = scanned;
+        // SQLite stores are read through `sqlite3` processes, so off the
+        // blocking pool.
+        for source in self
+            .sources
+            .iter()
+            .filter(|s| s.format == Format::Antigravity)
+        {
+            let scan = antigravity::scan(
+                &self.antigravity,
+                &source.roots,
+                since_ms,
+                self.sqlite.as_deref(),
+            )
+            .await;
+            scanned.push((source.provider.clone(), source.label.clone(), scan));
+        }
 
         let prices = self.prices(egress).await;
         let mut buckets: HashMap<(String, String, String), Bucket> = HashMap::new();
@@ -379,9 +419,11 @@ async fn fetch_prices(egress: &dyn NetworkHttpEgress) -> Option<Vec<u8>> {
 
 /// models.dev: `{provider: {models: {id: {cost: {input, output, cache_read,
 /// cache_write}}}}}`, dollars per million tokens. Each model is keyed by its
-/// lowercased id; when providers disagree on a bare id the first listed
-/// wins, and a model without both input and output prices is left unpriced
-/// (half a price would under-report).
+/// lowercased id. A bare id takes its maker's price for Anthropic and
+/// OpenAI models, and otherwise the price most providers list ([`most_listed`]):
+/// resellers mirror the maker's list price, so one undercutting reseller
+/// cannot set it. A model without both input and
+/// output prices is left unpriced (half a price would under-report).
 fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
     #[derive(Deserialize)]
     struct Provider {
@@ -404,29 +446,111 @@ fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
         tracing::debug!("price table did not parse");
         return rates;
     };
-    // Vendors first, so a bare id takes its maker's price over a reseller's.
     let mut providers: Vec<(String, Provider)> = catalog.into_iter().collect();
-    providers.sort_by_key(|(id, _)| (!matches!(id.as_str(), "anthropic" | "openai"), id.clone()));
-    for (_, provider) in providers {
-        for (id, model) in provider.models {
+    providers.sort_by(|a, b| a.0.cmp(&b.0));
+    // Each provider's listing of each bare id (one vote per provider: an
+    // aggregator listing several upstreams counts once, its first id wins).
+    let mut listed: HashMap<String, Vec<Listing>> = HashMap::new();
+    for (provider_id, provider) in providers {
+        let maker = matches!(provider_id.as_str(), "anthropic" | "openai");
+        let mut models: Vec<(String, Model)> = provider.models.into_iter().collect();
+        models.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut voted = HashSet::new();
+        for (id, model) in models {
             let Some(cost) = model.cost else { continue };
             let (Some(input), Some(output)) = (cost.input, cost.output) else {
                 continue;
             };
             let per = 1e-6;
-            let rate = Rate {
+            let listing = Listing {
+                maker,
                 input: input * per,
                 output: output * per,
-                cache_read: cost.cache_read.unwrap_or(input) * per,
-                cache_write: cost.cache_write.unwrap_or(input) * per,
+                cache_read: cost.cache_read.map(|r| r * per),
+                cache_write: cost.cache_write.map(|w| w * per),
             };
             let key = id.trim().to_ascii_lowercase();
             let bare = key.rsplit('/').next().unwrap_or(&key).to_string();
-            rates.entry(key).or_insert(rate);
-            rates.entry(bare).or_insert(rate);
+            if key != bare {
+                rates.entry(key).or_insert(listing.rate());
+            }
+            if voted.insert(bare.clone()) {
+                listed.entry(bare).or_default().push(listing);
+            }
+        }
+    }
+    for (bare, listings) in listed {
+        let maker = listings.iter().find(|l| l.maker).map(Listing::rate);
+        if let Some(rate) = maker.or_else(|| most_listed(&listings)) {
+            rates.insert(bare, rate);
         }
     }
     rates
+}
+
+/// One provider's price for a model; cache prices only when it lists them.
+#[derive(Clone, Copy)]
+struct Listing {
+    maker: bool,
+    input: f64,
+    output: f64,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+}
+
+impl Listing {
+    /// A cache price the provider leaves out is charged as input.
+    fn rate(&self) -> Rate {
+        Rate {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read.unwrap_or(self.input),
+            cache_write: self.cache_write.unwrap_or(self.input),
+        }
+    }
+}
+
+/// The input and output prices most providers share (the first on a tie),
+/// with the cache prices most of those providers list; a cache price none of
+/// them lists is charged as input. Free listings (promotions, free tiers)
+/// count only when every listing is free.
+fn most_listed(listings: &[Listing]) -> Option<Rate> {
+    let free = |l: &&Listing| l.input == 0. && l.output == 0.;
+    let paid: Vec<&Listing> = listings.iter().filter(|l| !free(l)).collect();
+    let pool: Vec<&Listing> = if paid.is_empty() {
+        listings.iter().collect()
+    } else {
+        paid
+    };
+    let price = |l: &Listing| (l.input.to_bits(), l.output.to_bits());
+    let winner = modal(pool.iter().map(|l| price(l)))?;
+    let group: Vec<&&Listing> = pool.iter().filter(|l| price(l) == winner).collect();
+    let first = group.first()?;
+    let cache = |pick: fn(&Listing) -> Option<f64>| {
+        modal(group.iter().filter_map(|l| pick(l).map(f64::to_bits))).map(f64::from_bits)
+    };
+    Some(Rate {
+        input: first.input,
+        output: first.output,
+        cache_read: cache(|l| l.cache_read).unwrap_or(first.input),
+        cache_write: cache(|l| l.cache_write).unwrap_or(first.input),
+    })
+}
+
+/// The most frequent value, the first seen on a tie.
+fn modal<T: Copy + Eq + std::hash::Hash>(values: impl Iterator<Item = T> + Clone) -> Option<T> {
+    let mut counts: HashMap<T, usize> = HashMap::new();
+    for v in values.clone() {
+        *counts.entry(v).or_default() += 1;
+    }
+    let mut best: Option<(usize, T)> = None;
+    for v in values {
+        let count = counts.get(&v).copied().unwrap_or(0);
+        if best.is_none_or(|(most, _)| count > most) {
+            best = Some((count, v));
+        }
+    }
+    best.map(|(_, v)| v)
 }
 
 /// `None` for ids that name no single model: `<synthetic>` placeholders and
@@ -462,7 +586,8 @@ impl Bucket {
         self.totals.add(&record.totals);
         self.records += 1;
         self.sessions.insert(record.session.clone());
-        let rate = rates.and_then(|r| lookup(r, &record.model));
+        let priced_as = record.rate_model.as_deref().unwrap_or(&record.model);
+        let rate = rates.and_then(|r| lookup(r, priced_as));
         let t = &record.totals;
         match (record.reported_cost, rate) {
             (Some(cost), _) => {
@@ -658,6 +783,8 @@ fn read_file(
         match format {
             Format::Claude => memo.records.extend(parse_claude(line)),
             Format::Codex => memo.records.extend(parse_codex(line, &mut memo.codex)),
+            // Read by `antigravity::scan`, never line by line.
+            Format::Antigravity => {}
         }
         start += nl + 1;
     }
@@ -746,6 +873,7 @@ fn parse_claude(line: &[u8]) -> Option<Record> {
     (totals.sum() > 0).then(|| Record {
         at_ms,
         model: model.into(),
+        rate_model: None,
         session: parsed.session_id.unwrap_or_default().into(),
         totals,
         reported_cost: parsed.cost_usd.filter(|c| c.is_finite()),
@@ -871,6 +999,7 @@ fn parse_codex(line: &[u8], state: &mut CodexState) -> Option<Record> {
     Some(Record {
         at_ms,
         model: state.model.clone(),
+        rate_model: None,
         session: state.session.clone(),
         totals: Totals {
             uncached: last.input_tokens - cached - cache_write,
@@ -948,6 +1077,34 @@ mod tests {
             "the maker's price wins the bare id"
         );
         assert!(lookup(&rates, "opus").is_none());
+
+        // An alphabetically first reseller must not undercut the list
+        // price the maker and its mirrors share.
+        let body = br#"{"a-cheap":{"models":{"gemini-4-neon":{"cost":{"input":1.5,"output":7.5}}}},"maker":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},"mirror":{"models":{"vendor/gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}"#;
+        let rates = parse_rates(body);
+        let rate = lookup(&rates, "gemini-4-neon").unwrap();
+        assert!(
+            (rate.input - 3e-6).abs() < 1e-12,
+            "the shared list price wins"
+        );
+        assert!((rate.cache_read - 0.15e-6).abs() < 1e-12);
+
+        // Free listings never outvote a paid list price.
+        let body = br#"{"a":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"b":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"c":{"models":{"m-1":{"cost":{"input":2,"output":8}}}}}"#;
+        let rate = *lookup(&parse_rates(body), "m-1").unwrap();
+        assert!((rate.output - 8e-6).abs() < 1e-12, "the paid price wins");
+
+        // The first provider with the winning price omits its cache price;
+        // the cache price the rest of that group lists is used, not input.
+        let body = br#"{"a-first":{"models":{"m-2":{"cost":{"input":0.5,"output":3}}}},"b":{"models":{"m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}},"c":{"models":{"v/m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}}}"#;
+        let rate = *lookup(&parse_rates(body), "m-2").unwrap();
+        assert!((rate.cache_read - 0.05e-6).abs() < 1e-12, "{rate:?}");
+        assert!((rate.cache_write - 0.5e-6).abs() < 1e-12, "unlisted: input");
+
+        // An aggregator listing one model under several upstreams votes once.
+        let body = br#"{"agg":{"models":{"x/m-3":{"cost":{"input":1,"output":1}},"y/m-3":{"cost":{"input":1,"output":1}}}},"p":{"models":{"m-3":{"cost":{"input":2,"output":2}}}},"q":{"models":{"m-3":{"cost":{"input":2,"output":2}}}}}"#;
+        let rate = *lookup(&parse_rates(body), "m-3").unwrap();
+        assert!((rate.input - 2e-6).abs() < 1e-12, "{rate:?}");
     }
 
     #[test]
