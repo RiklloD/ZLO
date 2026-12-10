@@ -563,8 +563,8 @@ loc_tolerance = 300
 loc_nudge_slack = 200
 # Informational — observed when this file was last updated. Not consulted for
 # the pass/fail decision.
-loc_observed = 31146
-loc_observed_date = "2026-12-03"
+loc_observed = 31531
+loc_observed_date = "2026-12-10"
 
 # --- Dispatch (Arc<dyn>) ratchet ------------------------------------------
 # A companion metric for the "reduce traits & dispatch" goal (issue #6168 / the

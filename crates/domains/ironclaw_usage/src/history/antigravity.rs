@@ -9,7 +9,11 @@
 //! cache read, `9` thinking, `10` reply, and `11`/`12`/`7` response ids. The
 //! same call is often written to both tables and to a subagent's own store,
 //! so calls sharing a response id merge into one, keeping the most specific
-//! model name and time.
+//! model name and time. Older stores carry no response ids and repeat a call
+//! up to three times (the generation, an identical retry copy, the step), so
+//! every call also merges on its conversation and exact token counts, which
+//! never repeat for distinct calls (cached input grows call by call). t3code
+//! keys id-less calls by position and counts those copies separately.
 //!
 //! The stores are read with the system `sqlite3` tool in read-only mode (no
 //! SQLite driver is linked here: `reborn_persistence_driver_boundary.rs`),
@@ -573,7 +577,13 @@ async fn read_database(
         }
     }
     Ok(Some(DbData {
-        candidates: candidates(&session, &generations, &steps, trajectory, fallback_ms),
+        candidates: name_strays(candidates(
+            &session,
+            &generations,
+            &steps,
+            trajectory,
+            fallback_ms,
+        )),
         models,
     }))
 }
@@ -985,8 +995,8 @@ fn candidates(
     let by_idx: HashMap<i64, &Metadata> = generations.iter().map(|(i, m)| (*i, m)).collect();
     let mut out = Vec::new();
     for (source, entries) in [("step", steps), ("generation", generations)] {
-        for (index, (idx, entry)) in entries.iter().enumerate() {
-            for (usage_index, usage) in entry.usages.iter().enumerate() {
+        for (idx, entry) in entries {
+            for usage in &entry.usages {
                 let model_id = if usage.model_id != 0 {
                     usage.model_id
                 } else {
@@ -1015,12 +1025,13 @@ fn candidates(
                     continue;
                 }
                 let mut keys = usage.keys.clone();
-                if keys.is_empty() {
-                    keys.push(
-                        format!("antigravity:{session}:{source}:{index}:{usage_index}")
-                            .into_boxed_str(),
-                    );
-                }
+                keys.push(
+                    format!(
+                        "antigravity:{session}:tokens:{}:{}:{}:{}",
+                        totals.uncached, totals.cached, totals.cache_write, totals.output
+                    )
+                    .into_boxed_str(),
+                );
                 out.push(Candidate {
                     at_ms: entry.at_ms.or(trajectory_ms).unwrap_or(fallback_ms),
                     model: model.into(),
@@ -1047,6 +1058,32 @@ fn candidates(
         }
     }
     out
+}
+
+/// A call with neither a name nor a model number takes the model its own
+/// conversation used most, so it is priced instead of left as
+/// `antigravity-unknown`.
+fn name_strays(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut counts: HashMap<Arc<str>, usize> = HashMap::new();
+    for c in &candidates {
+        if c.model_quality == 4 {
+            *counts.entry(Arc::clone(&c.model)).or_default() += 1;
+        }
+    }
+    let Some(usual) = counts
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+        .map(|(model, _)| model)
+    else {
+        return candidates;
+    };
+    for c in &mut candidates {
+        if c.model.is_empty() && c.model_id == 0 {
+            c.model = Arc::clone(&usual);
+            c.model_quality = 1;
+        }
+    }
+    candidates
 }
 
 /// Name every call, then merge calls that share a response id across all

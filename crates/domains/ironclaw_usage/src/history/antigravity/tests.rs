@@ -412,3 +412,151 @@ async fn a_store_from_before_the_window_still_dates_the_call_it_shares() {
     let all = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
     assert_eq!(models(&all), ["gemini-4-neon"], "named by the older store");
 }
+
+#[tokio::test]
+async fn an_id_less_call_written_three_times_counts_once_and_strays_take_the_usual_model() {
+    let Some(sqlite) = sqlite_tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    // Older agy: no response ids; the generation repeats its usage as a
+    // retry, and the step carries a third copy with a later time.
+    let call =
+        |uncached: u64, cached: u64| [num(2, uncached), num(5, cached), num(3, 129)].concat();
+    let generation = |uncached, cached, at| {
+        msg(
+            1,
+            &[
+                msg(4, &call(uncached, cached)),
+                msg(17, &msg(2, &call(uncached, cached))),
+                text(19, "Gemini 4 Argon (Trial)"),
+                msg(9, &msg(4, &num(1, at))),
+            ]
+            .concat(),
+        )
+    };
+    let step = |uncached, cached, at, named: bool| {
+        let model = if named {
+            msg(24, &text(12, "Gemini 4 Argon (Medium)"))
+        } else {
+            Vec::new()
+        };
+        [msg(9, &call(uncached, cached)), msg(8, &num(1, at)), model].concat()
+    };
+    let sql = [
+        TABLES.to_string(),
+        gen_row(0, &generation(18_505, 0, 1_780_000_000)),
+        step_row(1, &step(18_505, 0, 1_780_000_008, true)),
+        gen_row(1, &generation(3_390, 16_451, 1_780_000_009)),
+        step_row(3, &step(3_390, 16_451, 1_780_000_014, true)),
+        // A step with neither a name nor a model number.
+        step_row(5, &step(2_433, 26_240, 1_780_000_020, false)),
+    ]
+    .concat();
+    seed(&sqlite, &dir.path().join("argon.db"), &sql);
+    let scanned = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    let mut seen: Vec<(u64, &str)> = scanned
+        .records
+        .iter()
+        .map(|r| {
+            (
+                r.totals.uncached,
+                r.rate_model.as_deref().unwrap_or(&r.model),
+            )
+        })
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(
+        seen,
+        [
+            (2_433, "gemini-4-argon"),
+            (3_390, "gemini-4-argon"),
+            (18_505, "gemini-4-argon"),
+        ],
+        "three calls, each once, all priced as Argon"
+    );
+    let first = scanned
+        .records
+        .iter()
+        .find(|r| r.totals.uncached == 18_505)
+        .unwrap();
+    assert_eq!(first.at_ms, 1_780_000_000_000, "the earliest copy's time");
+}
+
+/// No network: the price table comes from a fresh file on disk.
+struct NoEgress;
+
+#[async_trait::async_trait]
+impl ironclaw_network::NetworkHttpEgress for NoEgress {
+    async fn execute(
+        &self,
+        _request: ironclaw_network::NetworkHttpRequest,
+    ) -> Result<ironclaw_network::NetworkHttpResponse, ironclaw_network::NetworkHttpError> {
+        panic!("the fresh price file must be used");
+    }
+}
+
+#[tokio::test]
+async fn the_history_prices_antigravity_variants_in_their_base_models_row() {
+    let Some(sqlite) = sqlite_tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let conversations = dir.path().join("conversations");
+    let now = u64::try_from(chrono::Utc::now().timestamp()).unwrap();
+    let call = |id: &str, uncached: u64, at: u64, name: &str| {
+        gen_row(
+            0,
+            &msg(
+                1,
+                &[
+                    msg(4, &[num(2, uncached), num(3, 10), text(11, id)].concat()),
+                    text(21, name),
+                    msg(9, &msg(4, &num(1, at))),
+                ]
+                .concat(),
+            ),
+        )
+    };
+    seed(
+        &sqlite,
+        &conversations.join("a.db"),
+        &format!(
+            "{TABLES}{}",
+            call("r-1", 1_000_000, now - 60, "Gemini 4 Neon")
+        ),
+    );
+    seed(
+        &sqlite,
+        &conversations.join("b.db"),
+        &format!(
+            "{TABLES}{}",
+            call("r-2", 2_000_000, now - 30, "Gemini 4 Neon (Medium)")
+        ),
+    );
+    let prices = dir.path().join("model-prices.json");
+    std::fs::write(
+        &prices,
+        r#"{"maker":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}"#,
+    )
+    .unwrap();
+    let scanner = crate::history::HistoryScanner::new(
+        vec![crate::history::HistorySource {
+            provider: "antigravity".into(),
+            label: "Antigravity".into(),
+            format: crate::history::Format::Antigravity,
+            roots: vec![dir.path().to_path_buf()],
+        }],
+        Some(prices),
+    );
+    let history = scanner.history(&NoEgress, 2).await;
+    let rows: Vec<(&str, f64, u32)> = history
+        .buckets
+        .iter()
+        .map(|b| (b.model.as_str(), b.cost_usd, b.records))
+        .collect();
+    assert_eq!(rows.len(), 1, "one row for both variants: {rows:?}");
+    let (model, cost, records) = rows[0];
+    assert_eq!((model, records), ("gemini-4-neon", 2));
+    assert!(
+        (cost - 9.0003).abs() < 1e-9,
+        "3M input at $3/M + 20 output: {cost}"
+    );
+    assert_eq!(history.sources[0].distinct_sessions, 2);
+}
