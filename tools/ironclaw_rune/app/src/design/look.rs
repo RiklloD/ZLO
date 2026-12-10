@@ -80,8 +80,23 @@ thread_local! {
     static MOTION_REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// This view run's scroll thumb inks (rest, under the pointer) and
     /// whether the palette is light, as [`apply_motion`] set them.
+    /// Whether this view run frosts its floating surfaces (`Prefs::frosted_menus`).
+    static FROSTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SCROLL_INK: std::cell::Cell<(rune::Color, rune::Color, bool)> =
         const { std::cell::Cell::new((rune::Color::WHITE, rune::Color::WHITE, false)) };
+}
+
+/// A floating surface's fill: `fill` on `el`, or, with Appearance → Frosted
+/// menus on, most of it over a blur of what lies under the surface, so a
+/// menu or popover reads as a sheet above the page rather than a hole in
+/// it. How much shows and how far it blurs are tuned in `design::tune`.
+pub fn frost(el: El, fill: rune::Color) -> El {
+    if !FROSTED.with(std::cell::Cell::get) {
+        return el.fill(fill);
+    }
+    let alpha = super::tune::get(&super::tune::FROST_FILL);
+    el.fill(fill.alpha(fill.a * alpha))
+        .backdrop_blur(super::tune::get(&super::tune::FROST_BLUR))
 }
 
 /// A thin scroll bar over `viewport` (a keyed `El::scroll` column), in the
@@ -105,6 +120,7 @@ pub fn scroll_bar(viewport: El) -> El {
 pub fn apply_motion(s: &State, cx: &mut Cx<State>) {
     let reduced = battery::reduced(&s.prefs, &s.look.battery, cx.system_reduced_motion());
     MOTION_REDUCED.with(|m| m.set(reduced));
+    FROSTED.with(|f| f.set(s.prefs.frosted_menus));
     let p = &s.palette;
     SCROLL_INK.with(|i| i.set((p.text.alpha(0.24), p.text.alpha(0.44), p.light)));
     cx.reduced_motion(reduced);

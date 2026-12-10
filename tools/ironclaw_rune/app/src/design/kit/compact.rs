@@ -126,10 +126,11 @@ pub fn panel_surface(p: &Palette, e: El) -> El {
         inset: false,
     };
     let (a, b) = if p.light { (0.08, 0.04) } else { (0.35, 0.2) };
-    e.radius(design::PANEL_RADIUS)
+    let e = e
+        .radius(design::PANEL_RADIUS)
         .continuous_corners()
-        .transition(design::motion::pop(0.))
-        .fill(fill)
+        .transition(design::motion::pop(0.));
+    design::look::frost(e, fill)
         .border(1., rim)
         .box_shadow(drop(a, 8., 24., -6.))
         .box_shadow(drop(b, 1., 3., 0.))

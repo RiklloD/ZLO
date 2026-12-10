@@ -80,6 +80,9 @@ pub struct Prefs {
     pub paper: String,
     /// macOS blurs the desktop through the sidebar and panels.
     pub translucent: bool,
+    /// Menus and popovers let a blur of what is under them show through
+    /// (Appearance → Frosted menus). On by default.
+    pub frosted_menus: bool,
     pub status_bar_hidden: bool,
     /// The model picker's last picks, newest first: (provider, model).
     pub recent_models: Vec<(String, String)>,
@@ -166,6 +169,7 @@ impl Default for Prefs {
             wallpaper_interval: 0,
             paper: "auto".into(),
             translucent: false,
+            frosted_menus: true,
             status_bar_hidden: false,
             recent_models: Vec::new(),
             provider_order: Vec::new(),

@@ -82,6 +82,15 @@ pub const BANNER: Knob = Knob::new("Banner reveal", 0.05, 0.8, 0.24)
     .step(0.01)
     .about("Seconds a banner, notice or error line takes to wipe open");
 
+// ---- Surfaces -----------------------------------------------------------
+
+pub const FROST_FILL: Knob = Knob::new("Frosted fill", 0.5, 1.0, 0.82)
+    .step(0.01)
+    .about("How solid a frosted menu's fill is (1 hides what is under it)");
+pub const FROST_BLUR: Knob = Knob::new("Frosted blur", 0.0, 48.0, 22.0)
+    .step(1.0)
+    .about("How far a frosted menu blurs what is under it, in points");
+
 /// The panel's groups. `region` is the key of the element a group tunes;
 /// the window's root for the ones that reach everywhere.
 pub const GROUPS: &[Group] = &[
@@ -99,6 +108,7 @@ pub const GROUPS: &[Group] = &[
     )
     .under("Motion"),
     Group::new("Popovers", "workspace", &[POP, POP_BOUNCE, POP_SCALE, BANNER]).under("Motion"),
+    Group::new("Frosted menus", "workspace", &[FROST_FILL, FROST_BLUR]),
 ];
 
 thread_local! {

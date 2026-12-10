@@ -387,7 +387,7 @@ fn view(q: &QuickState, cx: &mut Cx<QuickState>) -> El {
         .padding(8.)
         .fill(Color::TRANSPARENT)
         .child(
-            ui::floating(p, card, 16.)
+            ui::floating_solid(p, card, 16.)
                 .key(format!("quick-card-{}", q.opens))
                 .transition(card_entrance()),
         )
@@ -438,7 +438,7 @@ pub fn fixture_card(s: &State) -> El {
         },
         |mic| mic,
     );
-    ui::floating(
+    ui::floating_solid(
         p,
         card(p, input, Some(controls))
             .w(WIDTH - 16.)

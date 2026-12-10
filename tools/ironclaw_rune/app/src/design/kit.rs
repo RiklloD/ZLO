@@ -681,12 +681,12 @@ pub fn popover(s: &State, key: &str, content: El) -> El {
                 .radius(st.panel_radius.clamp(6., 12.)),
         )
         .transition(motion::pop(-6.));
-    // Translucent only with the window's vibrancy: then blur what shows
-    // through, as a macOS menu does.
+    // Translucent with the window's vibrancy: then blur what shows
+    // through, as a macOS menu does. Otherwise Frosted menus decides.
     if st.vibrancy {
         card.backdrop_blur(16.)
     } else {
-        card
+        super::look::frost(card, s.palette.surface_overlay)
     }
 }
 

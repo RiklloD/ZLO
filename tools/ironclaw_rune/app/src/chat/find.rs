@@ -384,7 +384,6 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
         .center_y()
         .radius(10.)
         .continuous_corners()
-        .fill(p.surface_overlay)
         .border(1., p.border_strong)
         .shadow(6., 18., rune::Color::BLACK.alpha(0.25))
         // A press on an arrow keeps the keys in the field.
@@ -400,6 +399,7 @@ pub(crate) fn bar(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
         .child(arrow("find-prev", &icons::CHEVRON_UP, "Previous (⇧Return)", false))
         .child(arrow("find-next", &icons::CHEVRON_DOWN, "Next (Return)", true))
         .child(close_btn);
+    let card = crate::design::look::frost(card, p.surface_overlay);
     Some(
         row()
             .key("find-bar")

@@ -629,6 +629,14 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         "Translucent window",
         move |s: &mut State| s.update_prefs(|p| p.translucent = !translucent_on),
     );
+    let frosted_on = prefs.frosted_menus;
+    let frosted = switch(
+        k,
+        frosted_on,
+        false,
+        "Frosted menus",
+        move |s: &mut State| s.update_prefs(|p| p.frosted_menus = !frosted_on),
+    );
     let material_rows = rows_card(
         p,
         [
@@ -679,6 +687,12 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 "Translucent window",
                 Some(translucent_detail(prefs)),
                 translucent,
+            ),
+            setting_row(
+                p,
+                "Frosted menus",
+                Some("Menus and popovers show a blur of what is under them."),
+                frosted,
             ),
         ]),
     );
