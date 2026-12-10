@@ -57,6 +57,14 @@ pub struct BudgetLedger {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_started_at: Option<DateTime<Utc>>,
 
+    /// When the run parked on a gate (stamped by the `BeforeBlock`
+    /// checkpoint). Parked time is the person's, not the run's: the first
+    /// [`Self::arm_wall_clock`] after the resume moves the start forward by
+    /// the parked span and clears this. Absent whenever the run is not
+    /// parked, so other checkpoints keep their wire shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wall_clock_paused_at: Option<DateTime<Utc>>,
+
     /// Provider model calls dispatched this run (every attempt, including
     /// recovery retries). Enforced against
     /// `ResourceBudgetPolicy::max_model_calls`.
@@ -89,10 +97,27 @@ impl BudgetLedger {
 
     /// Arms the wall-clock start on the first call (returns `now` and
     /// stores it) and returns the previously-armed start on every later
-    /// call. Mirrors the pre-refactor `Option::get_or_insert` behavior in
-    /// the budget stage exactly.
+    /// call. A pending pause (the run parked on a gate and has resumed) is
+    /// settled first, once: the start moves forward by the parked span, so
+    /// only working time counts against the budget.
     pub(crate) fn arm_wall_clock(&mut self, now: DateTime<Utc>) -> DateTime<Utc> {
+        if let (Some(paused_at), Some(started_at)) =
+            (self.wall_clock_paused_at.take(), self.run_started_at)
+        {
+            let parked = now
+                .signed_duration_since(paused_at)
+                .max(chrono::Duration::zero());
+            self.run_started_at = Some(started_at + parked);
+        }
         *self.run_started_at.get_or_insert(now)
+    }
+
+    /// Stops the wall clock while the run parks on a gate. Only an armed
+    /// clock pauses, and a re-written park keeps the first pause.
+    pub(crate) fn pause_wall_clock(&mut self, now: DateTime<Utc>) {
+        if self.run_started_at.is_some() && self.wall_clock_paused_at.is_none() {
+            self.wall_clock_paused_at = Some(now);
+        }
     }
 
     /// Charges one model-call dispatch against `policy.max_model_calls`.

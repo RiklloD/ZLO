@@ -760,3 +760,70 @@ async fn repeated_model_budget_accounting_failure_preserves_typed_terminal_diagn
         }
     );
 }
+
+/// Time a run spends parked on a gate is the person's, not the run's: a
+/// same-run resume after a two-hour wait for an approval keeps running
+/// instead of tripping `WallClockLimit`, while the time it spent working
+/// before the park still counts.
+#[tokio::test]
+async fn budget_stage_does_not_charge_parked_gate_time_to_the_wall_clock() {
+    let host = MockHost::new(Vec::new());
+    let family = family_with_budget_strategy(crate::strategies::DefaultBudgetStrategy {
+        wall_clock_limit: Some(std::time::Duration::from_secs(60)),
+        ..Default::default()
+    });
+    let ctx = StageContext {
+        planner: family.planner(),
+        host: &host,
+    };
+    let gate_ref = LoopGateRef::new("gate:approval-wall-clock").expect("valid gate ref");
+    // Parks a run that has worked for `worked` seconds, then returns the
+    // BeforeBlock payload a same-run resume reloads, aged by `parked`.
+    let park = |worked: i64, parked: chrono::Duration| {
+        let mut state = LoopExecutionState::initial_for_run(host.run_context());
+        state.budget_ledger.set_run_started_at_for_test(Some(
+            chrono::Utc::now() - chrono::Duration::seconds(worked),
+        ));
+        let gate_ref = gate_ref.clone();
+        async move {
+            let parked_state = crate::executor::CheckpointStage
+                .write_before_block(ctx, state, &gate_ref)
+                .await
+                .expect("before-block checkpoint")
+                .state;
+            let mut payload = serde_json::to_value(&parked_state).expect("checkpoint payload");
+            for key in ["run_started_at", "wall_clock_paused_at"] {
+                let Some(at) = payload.get(key).cloned() else {
+                    continue;
+                };
+                let at: chrono::DateTime<chrono::Utc> =
+                    serde_json::from_value(at).expect("timestamp in payload");
+                payload[key] = serde_json::to_value(at - parked).expect("timestamp");
+            }
+            serde_json::from_value::<LoopExecutionState>(payload).expect("reload payload")
+        }
+    };
+
+    let resumed = park(10, chrono::Duration::hours(2)).await;
+    match BudgetStage
+        .process(ctx, BudgetInput { state: resumed })
+        .await
+        .expect("budget stage")
+    {
+        BudgetStep::Continue { .. } => {}
+        other => panic!("parked time must not exhaust the wall clock, got {other:?}"),
+    }
+
+    let overdue = park(120, chrono::Duration::hours(2)).await;
+    match BudgetStage
+        .process(ctx, BudgetInput { state: overdue })
+        .await
+        .expect("budget stage")
+    {
+        BudgetStep::Exit(LoopExit::Failed(failed)) => assert_eq!(
+            failed.reason_kind,
+            ironclaw_loop_contracts::LoopFailureKind::WallClockLimit
+        ),
+        other => panic!("pre-park working time must still count, got {other:?}"),
+    }
+}

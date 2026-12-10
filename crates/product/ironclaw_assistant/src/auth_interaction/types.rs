@@ -361,9 +361,33 @@ pub struct ListPendingAuthInteractionsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "result")]
 pub enum AuthInteractionDecision {
-    CredentialProvided { credential_ref: CredentialAccountId },
-    CallbackCompleted { callback_ref: AuthFlowId },
+    CredentialProvided {
+        credential_ref: CredentialAccountId,
+    },
+    CallbackCompleted {
+        callback_ref: AuthFlowId,
+    },
     Deny,
+    /// Deny with a host-authored reason that becomes the declined call's
+    /// model-visible result (an unattended run nobody can sign in for).
+    DenyWithFeedback {
+        feedback: ironclaw_host_api::turn::DenialFeedback,
+    },
+}
+
+impl AuthInteractionDecision {
+    /// The resume disposition a decline carries; `None` for a completion.
+    pub(crate) fn denial(&self) -> Option<ironclaw_host_api::turn::GateResumeDisposition> {
+        match self {
+            Self::Deny => Some(ironclaw_host_api::turn::GateResumeDisposition::denied()),
+            Self::DenyWithFeedback { feedback } => {
+                Some(ironclaw_host_api::turn::GateResumeDisposition::Denied {
+                    feedback: Some(feedback.clone()),
+                })
+            }
+            Self::CredentialProvided { .. } | Self::CallbackCompleted { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

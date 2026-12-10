@@ -539,12 +539,16 @@ errors as structured tick report outcomes so one bad record does not block other
 eligible triggers in the same tick. Batch-level repository list failures remain
 fail-fast because the worker cannot know which records were safely observed.
 
-Approval and auth waits are owned by the normal turn pipeline. While a submitted
-trigger turn is waiting for human interaction, the trigger remains active through
-`active_run_ref` back-pressure. Later lifecycle/notification work must define
-durable gate expiry, stale gate rejection, reminder throttling, and user/admin
-notification paths without making the trigger poller deliver outbound messages
-directly. A permanently failed pre-submit fire uses the same rule: notification
+Approval and auth gates are owned by the normal turn pipeline, but a
+trigger-fired run never waits on one: nobody is present to answer it. When the
+background-run notifier (`run_delivery/unattended_gates.rs`) sees the run park
+on `BlockedApproval` or `BlockedAuth`, it declines the gate at once through the
+approval/auth interaction deny paths with a host-authored reason ("needs
+approval; run it interactively" / "needs sign-in to <extension>; reconnect it in
+Settings → Extensions") that becomes the declined call's model-visible result,
+and it prompts no channel or Inbox for it. A failed decline falls back to the
+normal prompt. Time a run spends parked never counts against its wall-clock
+budget. The poller still never delivers outbound messages directly. A permanently failed pre-submit fire uses the same rule: notification
 starts only after durable failure settlement, carries a stable fire identity
 for idempotency, and records no `TurnRunId` because no run exists.
 
