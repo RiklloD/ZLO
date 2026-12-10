@@ -266,10 +266,15 @@ fn auth_prompt_from_credential_requirement(
     mut view: AuthPromptView,
     credential_requirements: &[RuntimeCredentialAuthRequirement],
 ) -> AuthPromptView {
-    // One shared rule (also the host's pre-gate check): a card is drawn only
-    // for a gate's sole, non-retired requirement.
+    // One shared rule (also the host's pre-gate check): a challenge card is
+    // drawn only for a gate's sole, non-retired requirement. A lone retired
+    // requirement still names its provider on the generic card (no
+    // challenge), as it always has; several requirements draw nothing here.
     let Some(requirement) = RuntimeCredentialAuthRequirement::sole_prompt(credential_requirements)
     else {
+        if let [retired] = credential_requirements {
+            view.provider = Some(retired.provider.as_str().to_string());
+        }
         return view;
     };
     let provider = requirement.provider.as_str().to_string();
@@ -803,6 +808,17 @@ mod tests {
             RuntimeCredentialAuthRequirement::promptable(&two_tokens).count(),
             0,
             "no prompt can offer two pasted tokens at once"
+        );
+        // A lone retired requirement draws no challenge but the generic card
+        // still names which connection is needed; two requirements name none.
+        let retired = auth_prompt_from_credential_requirement(
+            base_view(),
+            &[requirement(RuntimeCredentialAccountSetup::Retired)],
+        );
+        assert!(retired.provider.is_some(), "retired card lost its provider");
+        assert_eq!(
+            auth_prompt_from_credential_requirement(base_view(), &two_tokens).provider,
+            None
         );
     }
 

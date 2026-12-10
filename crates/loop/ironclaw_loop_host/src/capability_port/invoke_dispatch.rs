@@ -6,7 +6,20 @@ impl HostRuntimeLoopCapabilityPort {
         request: LoopRequest,
         invocation_id: InvocationId,
     ) -> Result<GatedResolution, AgentLoopHostError> {
-        let diagnostic = self.auth_resume_diagnostic(&request).await;
+        // A host-authored denial reason (an unattended run nobody could sign
+        // in for) replaces the provider diagnostic as the model-visible cause.
+        let feedback = request
+            .auth_resume
+            .as_ref()
+            .and_then(|resume| resume.disposition.as_ref())
+            .and_then(|disposition| disposition.denial_feedback())
+            // silent-ok: a reason the diagnostic validator rejects falls back
+            // to the provider diagnostic below; the decline itself proceeds.
+            .and_then(|feedback| ModelDiagnostic::new(feedback.as_str()).ok());
+        let diagnostic = match feedback {
+            Some(feedback) => Some(feedback),
+            None => self.auth_resume_diagnostic(&request).await,
+        };
         let idempotency_key = auth_decline_idempotency_key(
             &self.run_context,
             request.activity_id,

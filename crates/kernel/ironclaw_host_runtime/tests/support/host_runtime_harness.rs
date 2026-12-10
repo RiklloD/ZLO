@@ -1637,6 +1637,34 @@ impl McpExecutor for ClientErrorMcpExecutor {
     }
 }
 
+/// An MCP lane that fails every call with the error `0` builds.
+pub(crate) struct FixedErrorMcpExecutor(pub(crate) fn() -> McpError);
+
+#[async_trait]
+impl McpExecutor for FixedErrorMcpExecutor {
+    async fn execute_extension_json(
+        &self,
+        _budget: &dyn RuntimeResourceBudget,
+        _request: McpExecutionRequest<'_>,
+    ) -> Result<McpExecutionResult, McpError> {
+        Err((self.0)())
+    }
+}
+
+/// An MCP server that accepts the call and never answers.
+pub(crate) struct HangingMcpExecutor;
+
+#[async_trait]
+impl McpExecutor for HangingMcpExecutor {
+    async fn execute_extension_json(
+        &self,
+        _budget: &dyn RuntimeResourceBudget,
+        _request: McpExecutionRequest<'_>,
+    ) -> Result<McpExecutionResult, McpError> {
+        std::future::pending().await
+    }
+}
+
 pub(crate) struct InvalidToolCatalogMcpExecutor;
 
 #[async_trait]

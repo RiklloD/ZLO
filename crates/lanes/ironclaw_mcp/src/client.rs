@@ -18,6 +18,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use ironclaw_extension_contracts::hosted_mcp::McpBearerError;
 use ironclaw_host_api::{
     action::NetworkMethod,
     dispatch::{ProviderDiagnostic, UntrustedProviderMessage},
@@ -28,7 +29,8 @@ use ironclaw_host_api::{
 use serde_json::Value;
 
 use crate::contract::{
-    McpClient, McpClientError, McpClientOutput, McpClientRequest, McpToolDiscoveryOutput,
+    McpClient, McpClientError, McpClientOutput, McpClientRequest, McpRefusal,
+    McpToolDiscoveryOutput,
 };
 use crate::diagnostics::{
     McpInvalidToolListCause, McpProviderRejectionCause, McpRequestDeniedCause,
@@ -44,8 +46,8 @@ use crate::egress::{
 };
 use crate::jsonrpc::{
     MCP_PROTOCOL_VERSION_HEADER, McpJsonRpcExchange, McpJsonRpcMethod, McpJsonRpcResponse,
-    encode_json_rpc_request, is_mcp_auth_response_status, json_rpc_initialize_params,
-    mcp_auth_challenge_from_response, mcp_session_id_from_response, parse_mcp_response,
+    encode_json_rpc_request, json_rpc_initialize_params, mcp_auth_challenge_from_response,
+    mcp_bearer_error_from_response, mcp_session_id_from_response, parse_mcp_response,
     protocol_version_from_initialize_response, validate_staged_credential_injections,
     validate_tools_call_credential_injections,
 };
@@ -301,7 +303,13 @@ where
         let usage = ResourceUsage::default().set_network_egress_bytes(response.request_bytes);
 
         if !(200..300).contains(&response.status) {
-            if is_mcp_auth_response_status(response.status) {
+            let bearer_error = mcp_bearer_error_from_response(&response);
+            // A 401, or a 403 whose Bearer challenge says the token is no
+            // longer valid, is a sign-in gate. Any other 403 is a refusal
+            // for the signed-in account that signing in again cannot fix.
+            if response.status == 401
+                || (response.status == 403 && bearer_error == Some(McpBearerError::InvalidToken))
+            {
                 // Bare `AuthRequired` when the response gives us nothing to
                 // act on; `AuthChallenge` only when it actually carries
                 // WWW-Authenticate/resource-metadata to resolve.
@@ -321,7 +329,17 @@ where
                     },
                 );
             }
-            return Err(McpClientError::ProviderRejected {
+            if response.status == 403 {
+                return Err(McpClientError::Refused {
+                    refusal: if bearer_error == Some(McpBearerError::InsufficientScope) {
+                        McpRefusal::InsufficientScope
+                    } else {
+                        McpRefusal::PermissionDenied
+                    },
+                    usage,
+                });
+            }
+            let rejected = McpClientError::ProviderRejected {
                 diagnostic: Box::new(ProviderDiagnostic {
                     code: Some(provider_error_code(McpProviderRejectionCause::HttpStatus(
                         response.status,
@@ -330,6 +348,14 @@ where
                     retry_after: None,
                 }),
                 usage,
+            };
+            // The server received the request and failed: it may have acted.
+            return Err(if response.status >= 500 {
+                McpClientError::SentWithoutResult {
+                    failure: Box::new(rejected),
+                }
+            } else {
+                rejected
             });
         }
         let session_id = mcp_session_id_from_response(&response).map_err(McpClientError::client)?;
@@ -475,7 +501,8 @@ where
                 McpJsonRpcMethod::Initialize,
                 Some(json_rpc_initialize_params()),
             )
-            .await?;
+            .await
+            .map_err(McpClientError::settled)?;
         accumulate_usage(&mut usage, initialize.usage);
         if let Some(error) = initialize.response.error {
             return Err(McpClientError::ProviderRejected {
@@ -502,7 +529,7 @@ where
                 None,
             )
             .await
-            .map_err(|error| mcp_client_error_with_prior_usage(error, usage.clone()))?;
+            .map_err(|error| mcp_client_error_with_prior_usage(error.settled(), usage.clone()))?;
         accumulate_usage(&mut usage, initialized.usage);
         self.update_session_id(session_key, initialized.session_id.clone())?;
         if let Some(error) = initialized.response.error {
@@ -559,16 +586,22 @@ where
             self.initialize_pooled_session(&request, &session_key)
                 .await?
         };
+        // Only a request that carried a server-issued session id can be
+        // answered "session expired".
+        let carried_session_id = self
+            .current_session(&session_key)?
+            .is_some_and(|session| session.session_id.is_some());
 
         let call = match self
             .send_planned_json_rpc(&request, &session_key, tool_call_plan)
             .await
         {
             Ok(call) => call,
-            // The server dropped a reused session (404 per the Streamable
-            // HTTP spec; some servers answer 400). Re-initialize once and
-            // retry transparently on a fresh handshake.
-            Err(error) if reused && is_stale_session_rejection(&error) => {
+            // The server dropped a reused session: per Streamable HTTP, a 404
+            // to a request carrying its session id. Re-initialize once and
+            // resend on a fresh handshake. Any other failure is surfaced, never
+            // silently resent — the call may have written.
+            Err(error) if reused && carried_session_id && is_stale_session_rejection(&error) => {
                 self.forget_session(&session_key);
                 accumulate_usage(&mut usage, mcp_client_error_usage(&error));
                 let retry_plan = self.plan_tool_call(&request, tool_call_params)?;
@@ -703,7 +736,8 @@ where
 
             let tools = self
                 .send_planned_json_rpc(&request, &session_key, tools_list_plan)
-                .await?;
+                .await
+                .map_err(McpClientError::settled)?;
             accumulate_usage(&mut usage, tools.usage);
             self.update_session_id(&session_key, tools.session_id.clone())?;
             if let Some(error) = tools.response.error {
@@ -819,16 +853,13 @@ fn evict_pooled_sessions_over_limit(
 }
 
 /// Whether a `tools/call` failure means the server no longer knows the
-/// session (Streamable HTTP answers 404; some servers answer 400).
+/// session (Streamable HTTP answers 404).
 fn is_stale_session_rejection(error: &McpClientError) -> bool {
     let McpClientError::ProviderRejected { diagnostic, .. } = error else {
         return false;
     };
-    let Some(code) = diagnostic.code.as_ref() else {
-        return false;
-    };
-    [404, 400].into_iter().any(|status| {
-        code.as_str() == provider_error_code(McpProviderRejectionCause::HttpStatus(status)).as_str()
+    diagnostic.code.as_ref().is_some_and(|code| {
+        code.as_str() == provider_error_code(McpProviderRejectionCause::HttpStatus(404)).as_str()
     })
 }
 
@@ -838,7 +869,9 @@ fn mcp_client_error_usage(error: &McpClientError) -> ResourceUsage {
         McpClientError::AuthRequired { usage }
         | McpClientError::AuthChallenge { usage, .. }
         | McpClientError::ProviderRejected { usage, .. }
+        | McpClientError::Refused { usage, .. }
         | McpClientError::InvalidToolResult { usage, .. } => usage.clone(),
+        McpClientError::SentWithoutResult { failure } => mcp_client_error_usage(failure),
         _ => ResourceUsage::default(),
     }
 }
@@ -873,6 +906,16 @@ fn mcp_client_error_with_prior_usage(
                 usage: prior_usage,
             }
         }
+        McpClientError::Refused { refusal, usage } => {
+            accumulate_usage(&mut prior_usage, usage);
+            McpClientError::Refused {
+                refusal,
+                usage: prior_usage,
+            }
+        }
+        McpClientError::SentWithoutResult { failure } => McpClientError::SentWithoutResult {
+            failure: Box::new(mcp_client_error_with_prior_usage(*failure, prior_usage)),
+        },
         other => other,
     }
 }

@@ -374,8 +374,9 @@ pub struct CapabilityAuthResume {
     pub resume_token: Option<CapabilityResumeToken>,
     /// A terminal user denial is carried through the same capability lifecycle
     /// seam as a successful auth resume. The host terminalizes the blocked
-    /// invocation without dispatching the capability.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// invocation without dispatching the capability. A denial's reason
+    /// (`denial_feedback`) becomes the declined call's model-visible cause.
+    #[serde(flatten, with = "ironclaw_host_api::turn::slot_disposition_fields")]
     pub disposition: Option<ironclaw_host_api::turn::GateResumeDisposition>,
     /// Present when the invocation previously passed a one-shot approval gate.
     /// The two sub-fields are always set together; see [`AuthResumeApprovalIdentity`].

@@ -70,6 +70,34 @@ First-party handlers that need process effects receive execution through the sel
 
 Docker user sandbox command mounts are derived from the request `MountView`, never from caller-supplied host paths. The transport only resolves a `MountGrant.target` when trusted composition configured a matching virtual-root-to-host-root mount source. Mount aliases become container mount targets, with `/workspace` replacing the default scoped workspace bind when explicitly granted. Read-only binds require read + list + execute and no write/delete; writable binds require read + list + execute + write + delete because Docker directory binds cannot enforce delete separately from write. Unsupported permission shapes, unconfigured virtual roots, container system-path aliases, non-directory targets, and source escapes fail closed before container creation.
 
+## Per-call deadline and unknown outcomes
+
+`RuntimeLaneExecutor` bounds every request/response lane call by a per-call
+deadline (`DEFAULT_CAPABILITY_CALL_DEADLINE`, 180 s;
+`HostRuntimeServices::with_capability_call_deadline`). The process lane and the
+host's `builtin.shell` / `builtin.spawn_subagent` are exempt. On expiry the lane
+future is dropped and the prepared reservation released. A read fails `Network`
+("did not respond within N s", retryable); a call whose descriptor declares a
+write effect (`CapabilityDescriptor::may_write`) fails `OutcomeUnknown`.
+
+`FailureKind::OutcomeUnknown` means a write may already have taken effect. Its
+fate is model-visible, never `Retry`, and its recovery hint is
+`VerifyOutcomeBeforeRetry`, so the loop never redispatches it. The MCP lane
+(5xx / connection broken after send) and the GSuite executor (Google 5xx /
+connection broken after send) report it for writes; reads keep their kinds.
+
+GSuite: any non-2xx Google answer other than 401 is a typed
+`GsuiteProviderFailure`, classified from the status and Google's documented
+reason codes only. `accessNotConfigured`/`SERVICE_DISABLED` and missing scopes
+are `SetupRequired` with fixed host remediation; rate/quota is `Resource`; a
+plain 403 is `PolicyDenied`; 404 is `OperationFailed`; 5xx is `Backend` (reads).
+Google's message reaches the model only for a residual rejection, on the
+diagnostic channel.
+
+A credential-store read fault while staging a credential
+(`CredentialStageError::Backend`) is `CredentialStoreUnavailable` →
+`FailureKind::Unavailable`: temporary, never a sign-in gate.
+
 ## Runtime HTTP egress
 
 Runtime HTTP remains host-mediated through `RuntimeHttpEgress` and `HostHttpEgressService`. Runtime requests carry the full `ResourceScope` and `CapabilityId` so `HostHttpEgressService` can borrow the matching staged policy from `NetworkObligationPolicyStore` immediately before outbound transport, while obligation completion/abort or process lifecycle cleanup owns final discard. The production constructor is fail-closed until a policy store is attached; request-embedded policy fallback is only available through an explicitly named test/legacy constructor. A missing scoped/capability policy fails before transport, and staged credential material is consumed before credential, request, network, or response failure can make it reusable. Runtime code must not perform ad-hoc DNS/private-IP checks or direct HTTP clients; `ironclaw_network` owns network policy enforcement and `ironclaw_secrets` owns secret lease/consume semantics.

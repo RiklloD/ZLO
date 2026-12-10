@@ -360,6 +360,13 @@ pub enum RuntimeDispatchErrorKind {
     UndeclaredCapability,
     UnsupportedRunner,
     Unknown,
+    /// A call that may write failed after its request was sent (host
+    /// deadline, a 5xx answer, a connection broken mid-call): it may already
+    /// have taken effect, so it is never retried quietly.
+    OutcomeUnknown,
+    /// A setup step outside the run must happen first (an API switched off,
+    /// a permission never granted); the failure's `HostRemediation` names it.
+    SetupRequired,
 }
 
 /// Fixed user-facing fallback for [`RuntimeDispatchErrorKind::InputEncode`].
@@ -404,6 +411,8 @@ impl From<RuntimeDispatchErrorKind> for crate::result_meta::FailureKind {
             RuntimeDispatchErrorKind::UndeclaredCapability => Self::UndeclaredCapability,
             RuntimeDispatchErrorKind::UnsupportedRunner => Self::UnsupportedRunner,
             RuntimeDispatchErrorKind::Unknown => Self::Unclassified,
+            RuntimeDispatchErrorKind::OutcomeUnknown => Self::OutcomeUnknown,
+            RuntimeDispatchErrorKind::SetupRequired => Self::SetupRequired,
         }
     }
 }
@@ -451,6 +460,8 @@ impl RuntimeDispatchErrorKind {
             Self::UndeclaredCapability => "UndeclaredCapability",
             Self::UnsupportedRunner => "UnsupportedRunner",
             Self::Unknown => "Unknown",
+            Self::OutcomeUnknown => "OutcomeUnknown",
+            Self::SetupRequired => "SetupRequired",
         }
     }
 
@@ -484,6 +495,10 @@ impl RuntimeDispatchErrorKind {
             Self::UndeclaredCapability => "the tool used an undeclared capability",
             Self::UnsupportedRunner => "the tool runner is not supported",
             Self::Unknown => "the tool failed for an unknown reason",
+            Self::OutcomeUnknown => {
+                "the tool may or may not have completed; check before calling it again"
+            }
+            Self::SetupRequired => "the tool needs a setup step before it can run",
         }
     }
 
@@ -513,6 +528,8 @@ impl RuntimeDispatchErrorKind {
             Self::UndeclaredCapability => "undeclared_capability",
             Self::UnsupportedRunner => "unsupported_runner",
             Self::Unknown => "unknown",
+            Self::OutcomeUnknown => "outcome_unknown",
+            Self::SetupRequired => "setup_required",
         }
     }
 }

@@ -4673,7 +4673,7 @@ impl AuthInteractionService for RecordingAuthInteractionService {
             .push(request.clone());
         let run_id = self.coordinator.cancel_blocked_run().await?;
         Ok(match request.decision {
-            AuthInteractionDecision::Deny => {
+            AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. } => {
                 ResolveAuthInteractionResponse::Canceled(CancelRunResponse {
                     run_id,
                     status: TurnStatus::Cancelled,
@@ -6670,12 +6670,12 @@ async fn generic_outbound_targets_tolerate_retired_installation_id_binding_refs(
 
 /// The generic hook hands a settled fire to the background-run notifier: the
 /// notifier is built from the assembly's OWN delivery services and codecs,
-/// resolves the creator's stored notification channels through the assembly's
-/// catalog, and the approval prompt lands on the harness egress with the
-/// delivered gate route recorded.
+/// declines the unattended approval gate through the assembly's approval
+/// service (no prompt is posted), and resolves the creator's stored
+/// notification channels through the assembly's catalog.
 #[tokio::test]
 async fn generic_triggered_hook_notifies_the_creators_notification_channels() {
-    let (harness, _approvals) = build_harness_for_delivered_route_tests().await;
+    let (harness, approvals) = build_harness_for_delivered_route_tests().await;
 
     // A blocked run the coordinator knows about (the hook's driver polls the
     // SAME coordinator the assembly wires).
@@ -6719,31 +6719,38 @@ async fn generic_triggered_hook_notifies_the_creators_notification_channels() {
     hook.on_trigger_submitted(fire, blocked_run_id, foreign_run_scope())
         .await;
 
-    // The routed slack driver posted the approval prompt to the creator's DM
-    // through the assembly's delivery coordinator (harness egress).
-    let approval_prompts = wait_for_approval_prompt_messages(&harness.egress, GATE).await;
-    assert_eq!(
-        approval_prompts.len(),
-        1,
-        "exactly one approval-prompt chat.postMessage: {approval_prompts:?}"
-    );
-    assert_eq!(approval_prompts[0]["channel"], CHANNEL);
-
-    // …and auto-recorded the delivered gate route into the assembly's store.
-    let route = wait_for_gate_route_matching(
-        harness.route_store.as_ref(),
-        &tenant,
-        &user,
-        GATE,
-        |record| record.run_id == blocked_run_id,
-    )
-    .await;
+    // Nobody is present to answer a scheduled run's approval, so the driver
+    // (built from the assembly's OWN services) declines it through the
+    // approval service instead of posting an approval prompt to the DM.
+    let decline = {
+        let mut found = None;
+        for _ in 0..500 {
+            found = approvals
+                .requests()
+                .into_iter()
+                .find(|request| request.run_id_hint == Some(blocked_run_id));
+            if found.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        found.expect("the unattended approval gate is declined") // safety: E2E test assertion.
+    };
+    assert_eq!(decline.gate_ref.as_str(), GATE);
     assert!(
-        route
-            .delivered_conversation_fingerprints
-            .contains(&dm_conversation_fingerprint()),
-        "driver route carries the DM conversation fingerprint: {:?}",
-        route.delivered_conversation_fingerprints
+        matches!(decline.decision, ApprovalInteractionDecision::Deny { .. }),
+        "an unattended gate is denied, never approved: {:?}",
+        decline.decision
+    );
+    assert!(
+        !harness
+            .slack_messages()
+            .iter()
+            .any(|payload| payload["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("approve") && text.contains(GATE))),
+        "no approval prompt is posted for an unattended run: {:?}",
+        harness.slack_messages()
     );
 
     // Fail closed on a vanished channel: a stored notification-channel id the

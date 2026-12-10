@@ -1986,4 +1986,3 @@ fn setup_challenge() -> AuthChallenge {
         message: "Authenticate to continue".to_string(),
     }
 }
-

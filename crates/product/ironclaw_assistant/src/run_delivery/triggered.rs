@@ -210,6 +210,9 @@ pub struct TriggeredRunDeliveryDriver {
     /// first fire must still decode its own targets. It is re-read on every
     /// fire.
     target_codecs: Arc<dyn ActivePreferenceTargetCodecs>,
+    /// Declines a gate the unattended run parks on (nobody is present to
+    /// answer it) instead of prompting for it.
+    unattended_gates: super::unattended_gates::UnattendedGateDecline,
 }
 
 impl TriggeredRunDeliveryDriver {
@@ -245,7 +248,19 @@ impl TriggeredRunDeliveryDriver {
             delivery_store,
             fallback_agent_id,
             target_codecs,
+            unattended_gates: Default::default(),
         }
+    }
+
+    /// Decline approval and sign-in gates the watched runs park on through
+    /// these services. Without them a parked gate is prompted for as usual.
+    pub fn with_unattended_gate_decline(
+        mut self,
+        approvals: Option<Arc<dyn crate::approval_interaction::ApprovalInteractionService>>,
+        auth: Option<Arc<dyn crate::auth_interaction::AuthInteractionService>>,
+    ) -> Self {
+        self.unattended_gates = super::unattended_gates::UnattendedGateDecline { approvals, auth };
+        self
     }
 
     /// Acquire a permit from the pending-delivery semaphore for testing:
@@ -307,6 +322,7 @@ impl TriggeredRunDeliveryDriver {
         let delivery_store = Arc::clone(&self.delivery_store);
         let target_codecs = Arc::clone(&self.target_codecs);
         let fallback_agent_id = self.fallback_agent_id.clone();
+        let unattended_gates = self.unattended_gates.clone();
 
         tokio::spawn(async move {
             // Hold the pending permit for the full task lifetime so it
@@ -336,6 +352,7 @@ impl TriggeredRunDeliveryDriver {
                 &*delivery_store,
                 target_codecs.as_ref(),
                 &fallback_agent_id,
+                &unattended_gates,
             )
             .await;
             tracing::debug!(
@@ -510,6 +527,7 @@ async fn notify_background_run(
     delivery_store: &dyn TriggeredRunDeliveryStore,
     target_codecs: &dyn ActivePreferenceTargetCodecs,
     fallback_agent_id: &AgentId,
+    unattended_gates: &super::unattended_gates::UnattendedGateDecline,
 ) -> TriggeredRunDeliveryOutcomeKind {
     let TriggeredRunDeliveryRequest {
         run_id,
@@ -585,6 +603,11 @@ async fn notify_background_run(
     }
 
     let mut observed_blocked_marker: Option<BlockedActionableMarker> = None;
+    // The blocked state the wait loop already handled. Usually the surfaced
+    // one, but an auto-declined unattended gate is handled without surfacing
+    // anything, so it must not count as "a prompt was shown" (that would skip
+    // the timeout notice and watch an Inbox item that was never published).
+    let mut handled_blocked_marker: Option<BlockedActionableMarker> = None;
     let mut external_delivery_succeeded = false;
     let mut external_delivery_unconfirmed = false;
     // (extension that carried it, message) — the notification set spans
@@ -618,7 +641,7 @@ async fn notify_background_run(
             &scope,
             run_id,
             settings,
-            observed_blocked_marker.as_ref(),
+            handled_blocked_marker.as_ref(),
         )
         .await
         {
@@ -825,6 +848,13 @@ async fn notify_background_run(
                 )
                 .await;
         }
+        // Nobody is present to answer an unattended run's approval or
+        // sign-in: decline it now (the model reads why) and keep watching the
+        // run it set moving, instead of prompting a channel or the Inbox.
+        if unattended_gates.decline(&actor, &state).await {
+            handled_blocked_marker = blocked_actionable_marker(&state);
+            continue;
+        }
         if let Some((kind, gate_ref)) = super::blocked_status_notification(&state) {
             services
                 .publish_inbox_notification(&creator_user_id, &scope, run_id, kind, Some(gate_ref))
@@ -852,6 +882,7 @@ async fn notify_background_run(
             // the full watcher must remain alive. It owns any auth-prompt
             // cleanup already queued and must still fan a later approval/auth
             // gate out to the configured notification channels.
+            handled_blocked_marker = Some(marker.clone());
             observed_blocked_marker = Some(marker);
             continue;
         }
@@ -860,6 +891,7 @@ async fn notify_background_run(
                 // The Inbox is itself a destination. Keep observing a WebUI-only
                 // gate so the stable item can be resolved when that gate is
                 // cleared or replaced, without attempting external delivery.
+                handled_blocked_marker = Some(marker.clone());
                 observed_blocked_marker = Some(marker);
                 continue;
             }
@@ -989,6 +1021,7 @@ async fn notify_background_run(
         if plan.keeps_run_parked
             && let Some(marker) = next_blocked_marker
         {
+            handled_blocked_marker = Some(marker.clone());
             observed_blocked_marker = Some(marker);
             continue;
         }

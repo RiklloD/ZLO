@@ -209,12 +209,56 @@ fn gsuite_error(
                     ironclaw_extension_support::HostRemediationText::GoogleBackendAuth.text(),
                 )
             }
-            _ => FirstPartyCapabilityError::new(error.kind()),
+            _ => gsuite_provider_error(&error),
         },
     };
     match usage {
         Some(u) => base.with_usage(u),
         None => base,
+    }
+}
+
+/// A Google refusal (or a write whose outcome is unknown): fixed host summary,
+/// fixed host remediation for a setup step, and Google's own message only on
+/// the diagnostic channel for a residual rejection.
+fn gsuite_provider_error(error: &GsuiteDispatchError) -> FirstPartyCapabilityError {
+    use ironclaw_extension_support::{GsuiteProviderFailure, HostRemediationText};
+    let kind = error.kind();
+    let Some(failure) = error.provider_failure() else {
+        return FirstPartyCapabilityError::new(kind);
+    };
+    // An unknown outcome keeps its kind's own summary ("check first").
+    if kind == RuntimeDispatchErrorKind::OutcomeUnknown {
+        return FirstPartyCapabilityError::new(kind);
+    }
+    let summary = Some(failure.summary().to_string());
+    match failure {
+        GsuiteProviderFailure::ApiNotEnabled => {
+            FirstPartyCapabilityError::dispatch_with_host_remediation(
+                kind,
+                summary,
+                HostRemediationText::GoogleApiNotEnabled.text(),
+            )
+        }
+        GsuiteProviderFailure::PermissionsNotGranted => {
+            FirstPartyCapabilityError::dispatch_with_host_remediation(
+                kind,
+                summary,
+                HostRemediationText::GoogleReconnectForPermissions.text(),
+            )
+        }
+        GsuiteProviderFailure::Rejected => match error.provider_message() {
+            Some(message) => {
+                FirstPartyCapabilityError::dispatch_with_diagnostic(kind, summary, message)
+            }
+            None => FirstPartyCapabilityError::with_safe_summary(kind, failure.summary()),
+        },
+        GsuiteProviderFailure::RateLimited
+        | GsuiteProviderFailure::PermissionDenied
+        | GsuiteProviderFailure::Unavailable
+        | GsuiteProviderFailure::NotFound => {
+            FirstPartyCapabilityError::with_safe_summary(kind, failure.summary())
+        }
     }
 }
 

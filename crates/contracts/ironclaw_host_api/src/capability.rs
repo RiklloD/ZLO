@@ -285,6 +285,14 @@ pub struct CapabilityDescriptor {
     pub standard_op: Option<StandardMessagingOp>,
 }
 
+impl CapabilityDescriptor {
+    /// Whether a call may change something: any declared write effect. A
+    /// write whose outcome is unknown is never retried quietly.
+    pub fn may_write(&self) -> bool {
+        self.effects.iter().any(|effect| effect.is_write())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeCredentialRequirement {
     pub handle: SecretHandle,

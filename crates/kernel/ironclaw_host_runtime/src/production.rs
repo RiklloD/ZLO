@@ -1845,6 +1845,11 @@ pub(crate) fn failure_kind_from(error: &CapabilityInvocationError) -> FailureKin
             ironclaw_capabilities::CapabilityObligationFailureKind::Secret => {
                 FailureKind::Authorization
             }
+            // A store fault while staging says nothing about the sign-in:
+            // temporary, retried after a wait, never a sign-in prompt.
+            ironclaw_capabilities::CapabilityObligationFailureKind::CredentialStoreUnavailable => {
+                FailureKind::Unavailable
+            }
             // A setup fault the model relays to the user — never the
             // `Authorization` kind, which would point the model at a sign-in
             // that cannot be started. `SetupRequired` hints `CompleteSetup`.

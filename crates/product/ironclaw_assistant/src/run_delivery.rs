@@ -65,6 +65,7 @@ mod observer;
 mod pre_submit_failure;
 pub(crate) mod prompts;
 mod triggered;
+mod unattended_gates;
 
 pub use observer::RunDeliveryObserver;
 pub use pre_submit_failure::PreSubmitFailureInboxNotifier;

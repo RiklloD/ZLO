@@ -1,4 +1,6 @@
-use ironclaw_extension_contracts::hosted_mcp::extract_mcp_auth_metadata_locations;
+use ironclaw_extension_contracts::hosted_mcp::{
+    MCP_BEARER_ERROR_HEADER, McpBearerError, extract_mcp_auth_metadata_locations,
+};
 use ironclaw_host_api::http::{
     RUNTIME_HTTP_REASON_RESPONSE_LEAK_BLOCKED, RuntimeHttpEgressError, RuntimeHttpEgressRequest,
     is_sensitive_runtime_request_header, is_sensitive_runtime_response_header,
@@ -147,6 +149,14 @@ pub(super) fn sanitize_runtime_response(
         if is_sensitive_runtime_response_header(&name) {
             redaction_applied = true;
             if preserve_mcp_auth_metadata && name.eq_ignore_ascii_case("www-authenticate") {
+                // Only a fixed token for the Bearer `error` crosses; the
+                // challenge text itself never does.
+                if let Some(error) = McpBearerError::from_www_authenticate(&value) {
+                    sanitized_headers.push((
+                        MCP_BEARER_ERROR_HEADER.to_string(),
+                        error.as_str().to_string(),
+                    ));
+                }
                 sanitized_headers.extend(
                     extract_mcp_auth_metadata_locations(&value)
                         .into_iter()
@@ -358,10 +368,16 @@ mod tests {
         assert!(redacted);
         assert_eq!(
             sanitized.headers,
-            vec![(
-                "protected-resource-metadata".to_string(),
-                "https://mcp.notion.com/.well-known/oauth-protected-resource/mcp".to_string(),
-            )]
+            vec![
+                (
+                    MCP_BEARER_ERROR_HEADER.to_string(),
+                    "invalid_token".to_string()
+                ),
+                (
+                    "protected-resource-metadata".to_string(),
+                    "https://mcp.notion.com/.well-known/oauth-protected-resource/mcp".to_string(),
+                ),
+            ]
         );
     }
 

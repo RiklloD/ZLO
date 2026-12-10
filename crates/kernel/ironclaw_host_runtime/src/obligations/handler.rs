@@ -816,7 +816,9 @@ fn credential_stage_error_to_obligation_error(
         CredentialStageError::ProviderNotConfigured { gap } => CapabilityObligationError::Failed {
             kind: CapabilityObligationFailureKind::ProviderNotConfigured { gap },
         },
-        CredentialStageError::Backend => secret_obligation_failed(),
+        CredentialStageError::Backend => CapabilityObligationError::Failed {
+            kind: CapabilityObligationFailureKind::CredentialStoreUnavailable,
+        },
     }
 }
 

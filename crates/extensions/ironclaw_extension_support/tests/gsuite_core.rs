@@ -697,7 +697,7 @@ async fn gsuite_handler_does_not_refresh_on_non_401_unauthenticated_response() {
         ),
     ]));
 
-    let output = dispatch_ok(
+    let error = dispatch_error(
         auth.clone(),
         scope.clone(),
         GMAIL_SEND_MESSAGE_CAPABILITY_ID,
@@ -706,8 +706,7 @@ async fn gsuite_handler_does_not_refresh_on_non_401_unauthenticated_response() {
     )
     .await;
 
-    assert_eq!(output["status"], 403);
-    assert_eq!(output["body"]["error"]["status"], "UNAUTHENTICATED");
+    assert_eq!(error.kind(), RuntimeDispatchErrorKind::PolicyDenied);
     assert_eq!(egress.requests().len(), 1);
     let account = ironclaw_auth::CredentialAccountService::select_unique_configured_account(
         auth.as_ref(),
@@ -1608,7 +1607,7 @@ async fn gsuite_handler_maps_runtime_egress_errors() {
                 request_bytes: 12,
                 response_bytes: 0,
             },
-            RuntimeDispatchErrorKind::NetworkDenied,
+            RuntimeDispatchErrorKind::OutcomeUnknown,
         ),
         (
             RuntimeHttpEgressError::Response {
@@ -2149,7 +2148,7 @@ async fn add_attendees_reports_failed_initial_get_network_usage() {
         .expect_err("initial GET failure should report egress usage");
 
     assert_eq!(egress.requests().len(), 1);
-    assert_eq!(error.kind(), RuntimeDispatchErrorKind::NetworkDenied);
+    assert_eq!(error.kind(), RuntimeDispatchErrorKind::Network);
     assert_eq!(
         error.usage().map(|usage| usage.network_egress_bytes),
         Some(101)

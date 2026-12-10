@@ -186,6 +186,8 @@ fn host_remediation_texts_name_their_operator_step() {
             HostRemediationText::GoogleNotConfigured => "config set google.client_id",
             HostRemediationText::GoogleBackendAuth => "config set google.client_secret",
             HostRemediationText::ApplyStep => "zlo service restart",
+            HostRemediationText::GoogleApiNotEnabled => "console.cloud.google.com/apis/library",
+            HostRemediationText::GoogleReconnectForPermissions => "Reconnect the Google account",
         };
         assert!(
             text.contains(expected),

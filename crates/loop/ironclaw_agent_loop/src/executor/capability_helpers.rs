@@ -73,7 +73,10 @@ pub(super) fn capability_invocation_from_auth_resume_candidate(
         pending_auth.disposition,
         Some(ironclaw_host_api::turn::GateResumeDisposition::Denied { .. })
     ) {
-        Some(CapabilityAuthResume::denied(pending_auth.gate_ref.clone()))
+        Some(CapabilityAuthResume {
+            disposition: pending_auth.disposition.clone(),
+            ..CapabilityAuthResume::denied(pending_auth.gate_ref.clone())
+        })
     } else {
         pending_auth.resume_token.as_ref().map(|token| {
             CapabilityAuthResume::resolved(
@@ -548,6 +551,9 @@ fn generic_failure_recovery(error_kind: FailureKind) -> ToolRecoveryObservation 
         // Unclassifiable: the constraint is unknown, so do not forbid a
         // retry the model judges worthwhile.
         | FailureKind::Unclassified
+        // Allowed only once the model has checked the call did not take
+        // effect; the hint (`VerifyOutcomeBeforeRetry`) names that step.
+        | FailureKind::OutcomeUnknown
         | FailureKind::StaleSurface => SameCallRetryConstraint::Allowed,
     };
     ToolRecoveryObservation::new(

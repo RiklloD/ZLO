@@ -223,13 +223,19 @@ impl RebornChannelWorkflowFactory {
             blocked_auth_prompts: delivery.blocked_auth_prompts.clone(),
             auth_flow_cancel: delivery.auth_flow_cancel.clone(),
         };
-        Some(Arc::new(TriggeredRunDeliveryDriver::with_settings(
-            services,
-            crate::run_delivery::triggered_run_delivery_settings(),
-            Arc::clone(&delivery.triggered_delivery_store),
-            target_codecs,
-            identity.agent_id.clone(),
-        )) as Arc<dyn TriggeredRunDelivery>)
+        Some(Arc::new(
+            TriggeredRunDeliveryDriver::with_settings(
+                services,
+                crate::run_delivery::triggered_run_delivery_settings(),
+                Arc::clone(&delivery.triggered_delivery_store),
+                target_codecs,
+                identity.agent_id.clone(),
+            )
+            .with_unattended_gate_decline(
+                self.services.approval_interaction.clone(),
+                self.services.auth_interaction.clone(),
+            ),
+        ) as Arc<dyn TriggeredRunDelivery>)
     }
 
     fn notice_scope(&self, notice_thread_id: ThreadId) -> TurnScope {

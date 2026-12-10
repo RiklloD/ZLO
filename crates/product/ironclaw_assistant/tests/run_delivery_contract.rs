@@ -104,6 +104,7 @@ struct ScriptedRunState {
     gate_ref: Option<TurnGateRef>,
     failure: Option<SanitizedFailure>,
     execution_outcome: Option<TurnExecutionOutcome>,
+    credential_requirements: Vec<ironclaw_host_api::decision::RuntimeCredentialAuthRequirement>,
 }
 
 fn scripted_state(status: TurnStatus, gate_ref: Option<&str>) -> ScriptedRunState {
@@ -112,6 +113,7 @@ fn scripted_state(status: TurnStatus, gate_ref: Option<&str>) -> ScriptedRunStat
         gate_ref: gate_ref.map(|s| TurnGateRef::new(s).expect("gate ref")),
         failure: None,
         execution_outcome: None,
+        credential_requirements: Vec::new(),
     }
 }
 
@@ -121,6 +123,7 @@ fn scripted_completed_outcome(execution_outcome: TurnExecutionOutcome) -> Script
         gate_ref: None,
         failure: None,
         execution_outcome: Some(execution_outcome),
+        credential_requirements: Vec::new(),
     }
 }
 
@@ -132,6 +135,7 @@ fn scripted_failed_state(status: TurnStatus, category: &str) -> ScriptedRunState
         gate_ref: None,
         failure: Some(SanitizedFailure::new(category.to_string()).expect("valid failure category")),
         execution_outcome: None,
+        credential_requirements: Vec::new(),
     }
 }
 
@@ -274,7 +278,7 @@ impl TurnCoordinator for ScriptedTurnCoordinator {
             checkpoint_id: None,
             gate_ref: scripted.gate_ref,
             blocked_activity_id: None,
-            credential_requirements: Vec::new(),
+            credential_requirements: scripted.credential_requirements,
             failure: scripted.failure,
             event_cursor: EventCursor(1),
             product_context: None,
@@ -4387,6 +4391,185 @@ async fn triggered_gate_prompt_fans_out_to_every_notification_target() {
     }
 }
 
+/// Stands in for the approval and auth interaction services: records every
+/// decline the notifier asks for and moves the scripted run on, as a real
+/// decline resumes it (approval → the run next parks on sign-in → done).
+struct RecordingGateDeclines {
+    turns: Arc<ScriptedTurnCoordinator>,
+    approvals: Mutex<Vec<ironclaw_assistant::ResolveApprovalInteractionRequest>>,
+    auth: Mutex<Vec<ironclaw_assistant::ResolveAuthInteractionRequest>>,
+}
+
+fn resumed_running(run_id: Option<TurnRunId>) -> ResumeTurnResponse {
+    ResumeTurnResponse {
+        run_id: run_id.expect("decline names the run"),
+        status: TurnStatus::Running,
+        event_cursor: EventCursor::default(),
+    }
+}
+
+#[async_trait]
+impl ironclaw_assistant::ApprovalInteractionService for RecordingGateDeclines {
+    async fn list_pending(
+        &self,
+        _request: ironclaw_assistant::ListPendingApprovalsRequest,
+    ) -> Result<
+        ironclaw_assistant::ListPendingApprovalsResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        Ok(ironclaw_assistant::ListPendingApprovalsResponse {
+            approvals: Vec::new(),
+        })
+    }
+
+    async fn resolve(
+        &self,
+        request: ironclaw_assistant::ResolveApprovalInteractionRequest,
+    ) -> Result<
+        ironclaw_assistant::ResolveApprovalInteractionResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        let run_id = request.run_id_hint;
+        self.approvals.lock().expect("approvals").push(request);
+        let mut parked_on_sign_in = scripted_state(
+            TurnStatus::BlockedAuth,
+            Some("gate:auth-00000000000000000000000000000032"),
+        );
+        parked_on_sign_in.credential_requirements = vec![
+            ironclaw_host_api::decision::RuntimeCredentialAuthRequirement {
+                provider: ironclaw_host_api::ids::VendorId::new("google").expect("vendor"),
+                setup: Default::default(),
+                requester_extension: ExtensionId::new("gmail").expect("extension"),
+                provider_scopes: Vec::new(),
+            },
+        ];
+        self.turns.set_state(parked_on_sign_in);
+        Ok(
+            ironclaw_assistant::ResolveApprovalInteractionResponse::Resumed(resumed_running(
+                run_id,
+            )),
+        )
+    }
+}
+
+#[async_trait]
+impl ironclaw_assistant::AuthInteractionService for RecordingGateDeclines {
+    async fn list_pending(
+        &self,
+        _request: ironclaw_assistant::ListPendingAuthInteractionsRequest,
+    ) -> Result<
+        ironclaw_assistant::ListPendingAuthInteractionsResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        Ok(ironclaw_assistant::ListPendingAuthInteractionsResponse {
+            auth_interactions: Vec::new(),
+        })
+    }
+
+    async fn resolve(
+        &self,
+        request: ironclaw_assistant::ResolveAuthInteractionRequest,
+    ) -> Result<
+        ironclaw_assistant::ResolveAuthInteractionResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        let run_id = request.run_id_hint;
+        self.auth.lock().expect("auth").push(request);
+        self.turns
+            .set_state(scripted_state(TurnStatus::Completed, None));
+        Ok(ironclaw_assistant::ResolveAuthInteractionResponse::Resumed(
+            resumed_running(run_id),
+        ))
+    }
+}
+
+/// Nobody is present for a trigger-fired run, so a gate it parks on is
+/// declined at once through the approval/auth deny paths, carrying a
+/// host-authored reason the model reads. Nothing prompts a channel or the
+/// Inbox for an answer nobody can give.
+#[tokio::test]
+async fn triggered_run_gates_are_declined_with_a_reason_instead_of_prompting() {
+    const APPROVAL_GATE: &str = "gate:approval-00000000000000000000000000000031";
+    let mut harness = build_triggered_harness(
+        vec![scripted_state(
+            TurnStatus::BlockedApproval,
+            Some(APPROVAL_GATE),
+        )],
+        None,
+        vec![DM_TARGET],
+    );
+    let declines = Arc::new(RecordingGateDeclines {
+        turns: Arc::clone(&harness.turns),
+        approvals: Mutex::new(Vec::new()),
+        auth: Mutex::new(Vec::new()),
+    });
+    harness.driver = harness.driver.with_unattended_gate_decline(
+        Some(Arc::clone(&declines) as Arc<dyn ironclaw_assistant::ApprovalInteractionService>),
+        Some(Arc::clone(&declines) as Arc<dyn ironclaw_assistant::AuthInteractionService>),
+    );
+    seed_notification_targets(&harness.store, &[DM_TARGET]).await;
+    let run_id = TurnRunId::new();
+
+    harness
+        .driver
+        .on_trigger_submitted(triggered_request(run_id, false))
+        .await;
+    wait_for_outcome(&harness.delivery_store, run_id).await;
+
+    let approvals = declines.approvals.lock().expect("approvals").clone();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(approvals[0].gate_ref.as_str(), APPROVAL_GATE);
+    assert_eq!(approvals[0].run_id_hint, Some(run_id));
+    let ironclaw_assistant::ApprovalInteractionDecision::Deny {
+        feedback: Some(reason),
+    } = &approvals[0].decision
+    else {
+        panic!(
+            "approval must be declined with a reason: {:?}",
+            approvals[0].decision
+        );
+    };
+    assert!(
+        reason.as_str().contains("needs approval") && reason.as_str().contains("interactively"),
+        "{reason:?}"
+    );
+
+    let auth = declines.auth.lock().expect("auth").clone();
+    assert_eq!(auth.len(), 1, "{auth:?}");
+    assert_eq!(
+        auth[0].gate_ref.as_str(),
+        "gate:auth-00000000000000000000000000000032"
+    );
+    let ironclaw_assistant::AuthInteractionDecision::DenyWithFeedback { feedback: reason } =
+        &auth[0].decision
+    else {
+        panic!(
+            "sign-in must be declined with a reason: {:?}",
+            auth[0].decision
+        );
+    };
+    assert!(
+        reason.as_str().contains("needs sign-in to gmail")
+            && reason.as_str().contains("Settings → Extensions"),
+        "{reason:?}"
+    );
+
+    assert!(
+        harness.adapter.texts().is_empty(),
+        "no approve/sign-in prompt for a gate nobody can answer: {:?}",
+        harness.adapter.texts()
+    );
+    let inbox = inbox_records(harness.notification_inbox.as_ref()).await;
+    assert!(
+        inbox.notifications.iter().all(|notification| !matches!(
+            notification.kind,
+            NotificationKind::ApprovalRequired | NotificationKind::AuthenticationRequired
+        )),
+        "{:?}",
+        inbox.notifications
+    );
+}
+
 /// The triggered/background lane keys gate prompts by gate ref exactly like
 /// the live observer: an automation run that parks on a SECOND approval gate
 /// must announce it. Before the fix, the second plan minted the identical
@@ -4968,6 +5151,81 @@ async fn triggered_cancelled_run_with_failure_category_still_delivers_cancellati
         !texts[0].contains("The run failed while calling the model"),
         "no failure summary for a cancelled run: {}",
         texts[0]
+    );
+}
+
+/// Declines an unattended approval and leaves the run running (it never
+/// finishes inside the notifier's wait).
+struct DeclineThenKeepRunning {
+    turns: Arc<ScriptedTurnCoordinator>,
+}
+
+#[async_trait]
+impl ironclaw_assistant::ApprovalInteractionService for DeclineThenKeepRunning {
+    async fn list_pending(
+        &self,
+        _request: ironclaw_assistant::ListPendingApprovalsRequest,
+    ) -> Result<
+        ironclaw_assistant::ListPendingApprovalsResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        Ok(ironclaw_assistant::ListPendingApprovalsResponse {
+            approvals: Vec::new(),
+        })
+    }
+
+    async fn resolve(
+        &self,
+        request: ironclaw_assistant::ResolveApprovalInteractionRequest,
+    ) -> Result<
+        ironclaw_assistant::ResolveApprovalInteractionResponse,
+        ironclaw_assistant::ProductSurfaceFailure,
+    > {
+        self.turns
+            .set_state(scripted_state(TurnStatus::Running, None));
+        Ok(
+            ironclaw_assistant::ResolveApprovalInteractionResponse::Resumed(resumed_running(
+                request.run_id_hint,
+            )),
+        )
+    }
+}
+
+/// An auto-declined unattended gate surfaced nothing, so a run that then
+/// outlasts the wait still gets the timeout notice (the decline must not be
+/// treated as "a blocked prompt was already shown").
+#[tokio::test]
+async fn triggered_run_that_outlasts_the_wait_after_a_declined_gate_still_delivers_timeout_notice()
+{
+    const GATE: &str = "gate:approval-00000000000000000000000000000041";
+    let mut harness = build_triggered_harness(
+        vec![scripted_state(TurnStatus::BlockedApproval, Some(GATE))],
+        None,
+        vec![DM_TARGET],
+    );
+    let decline = Arc::new(DeclineThenKeepRunning {
+        turns: Arc::clone(&harness.turns),
+    });
+    harness.driver = harness.driver.with_unattended_gate_decline(
+        Some(decline as Arc<dyn ironclaw_assistant::ApprovalInteractionService>),
+        None,
+    );
+    seed_notification_targets(&harness.store, &[DM_TARGET]).await;
+    let run_id = TurnRunId::new();
+
+    harness
+        .driver
+        .on_trigger_submitted(triggered_request(run_id, false))
+        .await;
+    let outcome = wait_for_outcome(&harness.delivery_store, run_id).await;
+
+    assert_eq!(outcome, TriggeredRunDeliveryOutcomeKind::Delivered);
+    let texts = harness.adapter.texts();
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("taking longer than expected")),
+        "the hung run still gets its timeout notice: {texts:?}"
     );
 }
 

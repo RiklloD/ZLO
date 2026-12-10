@@ -119,9 +119,27 @@ mission, thread), provider, and URL across invocations: the pooled entry holds
 only the `Mcp-Session-Id` and negotiated protocol version, never credentials,
 which the host still injects per request. Pooled sessions are bounded (least
 recently used evicted past 256), expire after five idle minutes, are dropped on
-any failed call, and a reused session the server rejects with HTTP 404 or 400
-is re-initialized and the call retried once. Discovery and the auth probe keep
-invocation-private sessions discarded on return.
+any failed call. `tools/call` is resent once, on a fresh handshake, only when
+the request carried a server-issued `Mcp-Session-Id` and the server answered
+404 (that session expired); every other failure (a 400, a 404 from a server
+that issues no session id) is surfaced, never silently resent. Discovery and
+the auth probe keep invocation-private sessions discarded on return.
+
+Failure classes (updated 2026-12-10):
+
+- A 401, or a 403 whose Bearer challenge says `error="invalid_token"`, is an
+  auth gate. The host egress sanitizer forwards only a fixed
+  `x-ironclaw-mcp-bearer-error` token (`invalid_token` / `insufficient_scope`,
+  `McpBearerError`) from `WWW-Authenticate`; challenge text never crosses.
+- Any other 403 is `McpError::Refused`: a plain 403 is a permission refusal
+  (`PolicyDenied`); `insufficient_scope` is `SetupRequired` with host
+  remediation to reconnect the extension granting every permission.
+- A `tools/call` that left the host and failed ambiguously (5xx, or the
+  connection broke after the request was sent) is `McpError::OutcomeUnknown`
+  when the capability declares a write effect, and keeps its plain failure
+  otherwise. A 429 is never an unknown outcome. A discovered hosted tool
+  declares `external_write` unless the server marked it `readOnlyHint` (with no
+  destructive/side-effect hint).
 
 For a successful `tools/call`, the concrete client projects the MCP
 `CallToolResult` before it leaves the protocol lane. The projection remains

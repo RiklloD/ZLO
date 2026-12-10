@@ -201,6 +201,29 @@ pub enum McpClientError {
         diagnostic: Box<ProviderDiagnostic>,
         usage: ResourceUsage,
     },
+    /// A hosted server refused the call for the signed-in account (a 403 that
+    /// is not an expired-token challenge). Signing in again cannot fix it.
+    Refused {
+        refusal: McpRefusal,
+        usage: ResourceUsage,
+    },
+    /// `tools/call` left the host and its outcome is unknown: the server
+    /// answered 5xx, or the connection broke after the request was sent.
+    /// `failure` is the same failure seen as a plain error; the lane reports
+    /// it as an unknown outcome when the capability may write.
+    SentWithoutResult {
+        failure: Box<McpClientError>,
+    },
+}
+
+/// Why a hosted MCP server refused a call for the signed-in account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpRefusal {
+    /// A plain 403: the account is not allowed to do this.
+    PermissionDenied,
+    /// A 403 Bearer challenge with `error="insufficient_scope"`: reconnecting
+    /// and granting the missing permission fixes it.
+    InsufficientScope,
 }
 
 impl McpClientError {
@@ -222,10 +245,24 @@ impl McpClientError {
             | Self::InvalidToolCatalog { reason }
             | Self::InvalidToolResult { reason, .. } => reason,
             Self::AuthRequired { .. } | Self::AuthChallenge { .. } => "auth_required",
+            Self::Refused { refusal, .. } => match refusal {
+                McpRefusal::PermissionDenied => "permission_denied",
+                McpRefusal::InsufficientScope => "insufficient_scope",
+            },
+            Self::SentWithoutResult { failure } => failure.stable_reason(),
             Self::ProviderRejected { diagnostic, .. } => diagnostic
                 .code
                 .as_ref()
                 .map_or("provider_rejected", |code| code.as_str()),
+        }
+    }
+
+    /// The failure as a plain error, dropping the "sent, outcome unknown"
+    /// marker (an idempotent handshake or listing is never a write).
+    pub fn settled(self) -> Self {
+        match self {
+            Self::SentWithoutResult { failure } => failure.settled(),
+            other => other,
         }
     }
 }
@@ -299,6 +336,11 @@ pub enum McpError {
     InvalidInvocation { reason: String },
     #[error("MCP output limit exceeded: limit {limit}, actual {actual}")]
     OutputLimitExceeded { limit: u64, actual: u64 },
+    #[error("MCP server refused the call for the signed-in account")]
+    Refused { refusal: McpRefusal },
+    /// A call that may write left the host and its outcome is unknown.
+    #[error("MCP tool call outcome is unknown")]
+    OutcomeUnknown,
 }
 
 impl From<RuntimeResourceError> for McpError {
