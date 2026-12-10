@@ -452,6 +452,32 @@ pub fn long(s: &mut State) {
     shell_with(s, rows, false);
 }
 
+/// A reply with a Mermaid diagram, a formula and a wide table: what rune-kit's
+/// `mermaid` and `math` features draw in place of code.
+pub fn diagram(s: &mut State) {
+    let rows = vec![
+        user("msg:u0", "How does a turn flow, and what is the back-off?"),
+        reply(
+            "msg:a0",
+            "A turn goes through four stages:\n\n\
+             ```mermaid\n\
+             flowchart LR\n\
+             \x20   A[Composer] --> B{Gate?}\n\
+             \x20   B -- approved --> C[Runner]\n\
+             \x20   B -- denied --> D[Parked]\n\
+             \x20   C --> E[Transcript]\n\
+             ```\n\n\
+             A failed wake backs off as\n\n\
+             ```math\n\
+             t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)\n\
+             ```\n\n\
+             so the third retry waits *eight* times the base delay.",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
 /// The finished conversation with a long unsent message in the composer
 /// (about 300 characters, several lines): sidebar and dock motion checks.
 pub fn long_draft(s: &mut State) {

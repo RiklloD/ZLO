@@ -320,8 +320,12 @@ fn edge(s: &State, dock: Dock, w: f32, dragging: bool, viewport: f32, chat: f32)
                     let max = (right - KEEP).clamp(min, WIDTH_MAX);
                     let to = (right - d.window_point()[0]).clamp(min, max);
                     if let Some(x) = side_mut(s)
-                        && x.drag.is_some()
+                        && let Some((_, was)) = x.drag
                     {
+                        // The edge meeting its narrowest or widest bumps once.
+                        if was != to && (to == min || to == max) {
+                            crate::design::motion::snap(tx);
+                        }
                         x.drag = Some((dock, to));
                     }
                 }

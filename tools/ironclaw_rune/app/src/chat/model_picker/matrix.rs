@@ -968,7 +968,7 @@ fn plot(
     }
 
     let drag_slot = slot.clone();
-    pad.on_drag(move |s: &mut State, d, _| matrix_drag(s, &drag_slot, d))
+    pad.on_drag(move |s: &mut State, d, tx| matrix_drag(s, &drag_slot, d, tx))
 }
 
 /// Connected models with no published score: plain two-column rows under
@@ -1053,7 +1053,7 @@ fn unrated_list(
 
 /// A press or drag on the plot scrubs to the nearest model; letting go
 /// picks it. Escape (a cancelled drag) leaves the pick as it was.
-fn matrix_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag) {
+fn matrix_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag, tx: &mut rune::Tx) {
     let Some(m) = slot.get(s) else { return };
     // The plot's layout box is fixed, so map the pointer into its points.
     let x = d.x / d.w.max(1.) * PLOT_W;
@@ -1062,6 +1062,10 @@ fn matrix_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag) {
     match d.phase {
         Phase::Down | Phase::Move => {
             if let Some(m) = slot.get_mut(s) {
+                // A tick as the scrub lands on another model.
+                if d.phase == Phase::Move && snapped.is_some() && m.matrix_drag != snapped {
+                    crate::design::motion::tick(tx);
+                }
                 m.matrix_drag = snapped;
             }
         }

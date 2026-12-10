@@ -7,7 +7,7 @@
 //! for all of it: `look::apply_motion` sets `Cx::reduced_motion`, under which
 //! travel snaps, loops hold their resting pose and colours take a short fade.
 
-use rune::{Color, Curve, Easing, Spring, SpringPair, Transition, Tx};
+use rune::{Color, Curve, Easing, Haptic, ImpactStrength, Spring, SpringPair, Transition, Tx};
 
 // ---- Curves -------------------------------------------------------------
 
@@ -124,6 +124,22 @@ pub const COLOR_MORPH: Spring = rune::tok::motion::CALM;
 pub fn color_morph(tx: &mut Tx) {
     tx.animated();
     tx.color_motion(COLOR_MORPH);
+}
+
+// ---- Haptics ------------------------------------------------------------
+
+/// A trackpad tick for a value that moved one step under the hand: a
+/// segment picked, a slider crossing a stop. Rune drops repeats inside
+/// 30 ms and the system's own haptics setting decides whether it is felt;
+/// off macOS it does nothing.
+pub fn tick(tx: &mut Tx) {
+    tx.haptic(Haptic::Selection);
+}
+
+/// A trackpad bump for something that landed or lined up: a dragged thread
+/// reaching a place it can drop, a pane's edge meeting its limit, a drop.
+pub fn snap(tx: &mut Tx) {
+    tx.haptic(Haptic::Impact(ImpactStrength::Light));
 }
 
 // ---- The working glyph and vocabulary -----------------------------------

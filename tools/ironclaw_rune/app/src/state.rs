@@ -67,6 +67,9 @@ pub enum Conn {
 
 pub struct State {
     pub rt: Rt,
+    /// This window's part in rune-kit's formula typesetting (LaTeX in
+    /// replies): woken when a formula finishes on its worker (`main::poll`).
+    pub math: rune_kit::math::Client,
     pub prefs: Prefs,
     /// Resolved from `prefs` and the system appearance; see `design::resolve`.
     pub palette: Palette,
@@ -126,6 +129,7 @@ impl State {
         workspace.sidebar = crate::workspace::sidebar_pane(&prefs);
         Self {
             rt,
+            math: Default::default(),
             prefs,
             palette,
             palette_rev: 0,

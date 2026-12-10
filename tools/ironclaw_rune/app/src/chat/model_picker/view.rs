@@ -370,7 +370,7 @@ fn model_popover(s: &State, m: &ModelPickerState, slot: &Slot, k: &Kit) -> El {
                     m.rail = Rail::Provider(k1.clone());
                 }
             })
-            .on_drag(move |s: &mut State, d, _| rail_drag(s, &s4, &k4, d)),
+            .on_drag(move |s: &mut State, d, tx| rail_drag(s, &s4, &k4, d, tx)),
         );
     }
 
@@ -506,11 +506,16 @@ fn search_edit<'a>(s: &'a mut State, slot: &Slot) -> &'a mut TextEdit {
 }
 
 /// Drag a rail icon over another to move it there.
-fn rail_drag(s: &mut State, slot: &Slot, key: &str, d: &mut rune::Drag) {
+fn rail_drag(s: &mut State, slot: &Slot, key: &str, d: &mut rune::Drag, tx: &mut rune::Tx) {
     match d.phase {
         Phase::Down => {}
         Phase::Move => {
             if let Some(m) = slot.get_mut(s) {
+                // A tick each time the icon passes another place in the rail.
+                let place = |dy: f32| (dy / RAIL_STEP).round() as i32;
+                if m.rail_drag.as_ref().is_some_and(|(_, was)| place(*was) != place(d.dy)) {
+                    design::motion::tick(tx);
+                }
                 m.rail_drag = Some((key.to_string(), d.dy));
             }
         }
@@ -882,7 +887,15 @@ fn thinking_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag, tx: &mut rune::
     let span = (d.w - 2. * INSET - 2.).max(1.);
     let frac = ((d.x - INSET - 1.) / span).clamp(0., 1.);
     match d.phase {
-        Phase::Down | Phase::Move => m.thinking_drag = Some(frac),
+        Phase::Down | Phase::Move => {
+            // A tick each time the knob crosses onto another stop.
+            let stops = thinking_choices(m).len().saturating_sub(1) as f32;
+            let stop = |f: f32| (f * stops).round() as i32;
+            if m.thinking_drag.is_some_and(|was| stop(was) != stop(frac)) {
+                design::motion::tick(tx);
+            }
+            m.thinking_drag = Some(frac);
+        }
         Phase::Up => {
             let choices = thinking_choices(m);
             if d.cancelled() || choices.len() < 2 {

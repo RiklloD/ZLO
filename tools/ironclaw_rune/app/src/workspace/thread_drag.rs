@@ -101,11 +101,15 @@ pub fn drag(s: &mut State, computer: &str, id: &str, title: &str, d: &Drag, tx: 
             if !was_live && !dragged.live {
                 tx.live_only();
             } else if was_live {
-                if hovered(s) != before {
+                let now = hovered(s);
+                if now != before {
                     // Crossing onto or off a target: its accent rim (or
                     // wash) fades; the ghost still lands under the pointer
-                    // (its own `Spring::NONE`).
+                    // (its own `Spring::NONE`). Reaching one bumps.
                     tx.animated();
+                    if now.is_some() {
+                        crate::design::motion::snap(tx);
+                    }
                 } else {
                     // The ghost tracks the pointer exactly; only its first
                     // appearance (the move that lifts it) plays an entrance.
@@ -124,6 +128,9 @@ pub fn drag(s: &mut State, computer: &str, id: &str, title: &str, d: &Drag, tx: 
             state.swallow_press = d.x >= 0. && d.y >= 0. && d.x <= d.w && d.y <= d.h;
             if d.cancelled() {
                 return;
+            }
+            if can_drop(s, &dragged) && target_at(s, at).is_some() {
+                crate::design::motion::snap(tx);
             }
             drop_at(s, Dragged { at, ..dragged });
         }

@@ -65,6 +65,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     workspace::view(s, cx)
 }
 
+/// Hands the window's waker to the formula typesetter, so a formula that
+/// finishes on its worker wakes [`poll`].
+fn setup(s: &mut State, wake: rune::Waker) {
+    s.math.set_waker(wake);
+}
+
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     use energy::{C, polled};
     energy::hit(C::PollCall);
@@ -96,6 +102,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= polled(C::PollSnapshot, snapshot::poll(s, tx));
     // Show, place and hide the native previews (QuickLook, WebKit).
     changed |= polled(C::PollNativeView, native_view::poll(s, tx));
+    // A formula finished typesetting: rows that drew its source build again.
+    changed |= s.math.changed();
     // Bench scenes' feeds (`bench.rs`); nothing outside them.
     changed |= bench::poll(s, clock, tx);
     changed
@@ -167,6 +175,7 @@ fn main() {
         min_size: Some((720.0, 480.0)),
         fonts: design::FONTS,
         families: design::FAMILIES,
+        setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: scenes::SCENES,

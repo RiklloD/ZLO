@@ -96,7 +96,10 @@ pub fn segmented(
             seg = seg
                 .cursor(Cursor::Pointer)
                 .hover_group()
-                .on_press(move |s: &mut State| pick(s, ix));
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                    motion::tick(tx);
+                    pick(s, ix)
+                });
         }
         bar = bar.child(seg);
     }
