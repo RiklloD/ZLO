@@ -486,6 +486,8 @@ fn p2_f_asleep_peer_re_evaluates_on_window_activation_and_computers_refresh() {
             host_name: "box-b".into(),
             online: false,
             addresses: Vec::new(),
+            os: "linux".into(),
+            is_self_owner: true,
         }],
         found: Vec::new(),
     });

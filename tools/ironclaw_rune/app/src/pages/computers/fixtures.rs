@@ -7,10 +7,10 @@ use zlo_client::environment_access::{
     DevicePairedBy, DeviceSummary, EnvironmentDescriptor, PairingMethod,
 };
 use zlo_client::environments::{Active, Route, RouteKind, SavedEnvironment};
-use zlo_client::tailnet::{Discovery, Found, Peer};
+use zlo_client::tailnet::{Discovery, Found, Peer, TailnetSelfInfo, TailscaleState};
 
 use crate::onboarding::gateway::Computer;
-use crate::remote::pairing::Issued;
+use crate::remote::pairing::{Issued, PairingScope};
 use crate::state::State;
 
 pub const STUDIO: &str = "0f6c2d0e-3b0a-4a51-9b7e-6b1c8f1f2a10";
@@ -53,6 +53,8 @@ fn peer(dns: &str, online: bool) -> Peer {
         host_name: dns.split('.').next().unwrap_or(dns).into(),
         online,
         addresses: Vec::new(),
+        os: "macOS".into(),
+        is_self_owner: true,
     }
 }
 
@@ -92,6 +94,15 @@ pub(crate) fn base(s: &mut State) {
             .into(),
     );
     r.page.tailscale = Some(true);
+    r.page.tailscale_state = Some(TailscaleState::Running(TailnetSelfInfo {
+        dns_name: "loriks-macbook-pro.tail9915dd.ts.net".into(),
+        host_name: "Loriks-MacBook-Pro".into(),
+        tailnet_name: "tail9915dd.ts.net".into(),
+        login_name: Some("lorik@example.com".into()),
+        ips: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(100, 101, 2, 3))],
+        https_ready: true,
+        version: "1.104.1".into(),
+    }));
     r.page.discovery = Some(Discovery {
         peers: vec![
             peer("studio.tail9915dd.ts.net", true),
@@ -133,6 +144,12 @@ pub fn computers(s: &mut State) {
         "Lorik's MacBook Pro",
         Some("https://loriks-macbook-pro.tail9915dd.ts.net"),
     ));
+    s.remote.page.issued = Some(Issued::new(
+        "7KQ2-M9XD-4TRA".into(),
+        Utc::now() + Duration::minutes(5),
+        "https://loriks-macbook-pro.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
+        PairingScope::Full,
+    ));
 }
 
 /// Working on Studio from a Mac that runs no backend of its own.
@@ -149,11 +166,12 @@ pub fn remote(s: &mut State) {
     if let Some(Ok(devices)) = &mut s.remote.page.devices {
         devices[0].current = true;
     }
-    s.remote.page.issued = Some(Issued {
-        code: "7KQ2-M9XD-4TRA".into(),
-        expires_at: Utc::now() + Duration::minutes(5),
-        link: "https://studio.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
-    });
+    s.remote.page.issued = Some(Issued::new(
+        "7KQ2-M9XD-4TRA".into(),
+        Utc::now() + Duration::minutes(5),
+        "https://studio.tail9915dd.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
+        PairingScope::Full,
+    ));
 }
 
 /// A one-click refusal: the code field takes over for Office.
@@ -174,6 +192,7 @@ pub fn light(s: &mut State) {
     s.remote.registry.environments.clear();
     s.remote.registry.active = Active::ThisMac;
     s.remote.page.tailscale = Some(false);
+    s.remote.page.tailscale_state = Some(TailscaleState::NotInstalled);
     s.remote.page.ssh_input = rune::TextEdit::new("lorik@studio.local");
     s.conn = crate::state::Conn::Failed {
         message: crate::remote::connect::NEEDS_COMPUTER.into(),

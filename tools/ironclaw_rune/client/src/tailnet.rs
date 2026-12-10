@@ -1,12 +1,15 @@
 //! Finding IronClaw on the user's tailnet: `tailscale status --json` lists
-//! the peers, and each online peer's descriptor is probed at
-//! `https://<MagicDNS name>/.well-known/ironclaw/environment` (the
+//! this machine's Tailscale state and peers, and each online peer's descriptor
+//! is probed at `https://<MagicDNS name>/.well-known/ironclaw/environment` (the
 //! `tailscale serve` URL `zlo remote enable` sets up).
 //!
-//! On macOS the CLI is the app's own binary
-//! (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`), not on `PATH`.
-//! Tailscale missing or stopped is not an error: discovery is simply empty.
+//! On macOS the CLI may be the app's own binary
+//! (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`) or a Homebrew
+//! binary (`/opt/homebrew/bin/tailscale`, `/usr/local/bin/tailscale`) that is
+//! not on a GUI app's minimal `PATH`. Tailscale missing or stopped is not an
+//! error: discovery is simply empty, and [`TailscaleState`] explains why.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ironclaw_product_contracts::environment_access::EnvironmentDescriptor;
@@ -15,6 +18,70 @@ use serde::Deserialize;
 use crate::environment_calls::{PROBE_TIMEOUT, fetch_descriptor};
 
 const MAC_APP_CLI: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+
+/// Standard fallback paths checked when `tailscale` is not on `PATH` (for
+/// example, when a macOS GUI app launches from Finder/Dock with a minimal
+/// `PATH`).
+const FALLBACK_CLIS: &[&str] = &[
+    MAC_APP_CLI,
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/usr/bin/tailscale",
+];
+
+/// This machine's Tailscale identity and capabilities when running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetSelfInfo {
+    /// MagicDNS name without the trailing dot (`studio.tail9915dd.ts.net`),
+    /// empty when MagicDNS is disabled.
+    pub dns_name: String,
+    pub host_name: String,
+    /// Tailnet DNS suffix (`tail9915dd.ts.net`), empty when MagicDNS is off.
+    pub tailnet_name: String,
+    /// Signed-in Tailscale login (`owner@example.com`), when reported.
+    pub login_name: Option<String>,
+    /// This machine's tailnet IP addresses.
+    pub ips: Vec<std::net::IpAddr>,
+    /// True when Tailscale HTTPS certificates are enabled (`CertDomains` is
+    /// non-empty), which `tailscale serve --https=...` requires.
+    pub https_ready: bool,
+    pub version: String,
+}
+
+/// Live state of Tailscale on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TailscaleState {
+    /// No `tailscale` CLI found on `PATH`, the macOS app bundle, or Homebrew.
+    NotInstalled,
+    /// Installed, but not signed in (`NeedsLogin` / `NeedsMachineAuth`).
+    NeedsLogin,
+    /// Starting up (`Starting`).
+    Starting,
+    /// Stopped or in another non-running state.
+    Stopped { state: String },
+    /// Running and connected to a tailnet.
+    Running(TailnetSelfInfo),
+}
+
+impl TailscaleState {
+    pub fn is_running(&self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    pub fn self_info(&self) -> Option<&TailnetSelfInfo> {
+        match self {
+            Self::Running(info) => Some(info),
+            _ => None,
+        }
+    }
+}
+
+/// Complete snapshot from one `tailscale status --json` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TailnetSnapshot {
+    pub state: TailscaleState,
+    pub peers: Vec<Peer>,
+}
 
 /// One machine on the tailnet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +92,10 @@ pub struct Peer {
     pub online: bool,
     /// Its tailnet addresses (`TailscaleIPs`).
     pub addresses: Vec<std::net::IpAddr>,
+    /// Reported OS (`macOS`, `linux`, `iOS`, `android`, `windows`, …).
+    pub os: String,
+    /// True when this peer belongs to the same Tailscale user as `Self`.
+    pub is_self_owner: bool,
 }
 
 impl Peer {
@@ -52,9 +123,19 @@ pub struct Discovery {
 #[serde(rename_all = "PascalCase")]
 struct Status {
     #[serde(default)]
-    backend_state: String,
+    version: String,
     #[serde(default)]
-    peer: Option<std::collections::HashMap<String, StatusPeer>>,
+    backend_state: String,
+    #[serde(default, rename = "MagicDNSSuffix")]
+    magic_dns_suffix: String,
+    #[serde(default)]
+    cert_domains: Vec<String>,
+    #[serde(default, rename = "Self")]
+    self_node: Option<StatusPeer>,
+    #[serde(default)]
+    peer: Option<HashMap<String, StatusPeer>>,
+    #[serde(default)]
+    user: Option<HashMap<String, StatusUser>>,
 }
 
 #[derive(Deserialize)]
@@ -64,47 +145,122 @@ struct StatusPeer {
     dns_name: String,
     #[serde(default)]
     host_name: String,
+    #[serde(default, rename = "OS")]
+    os: String,
     #[serde(default)]
     online: bool,
+    #[serde(default, rename = "UserID")]
+    user_id: Option<i64>,
     #[serde(default, rename = "TailscaleIPs")]
     tailscale_ips: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct StatusUser {
+    #[serde(default)]
+    login_name: Option<String>,
+}
+
+/// Parse a `tailscale status --json` document into a full [`TailnetSnapshot`].
+pub fn parse_snapshot(json: &[u8]) -> Result<TailnetSnapshot, serde_json::Error> {
+    let status: Status = serde_json::from_slice(json)?;
+    match status.backend_state.as_str() {
+        "Running" => {
+            let self_node = status.self_node.as_ref();
+            let self_user_id = self_node.and_then(|n| n.user_id);
+            let login_name = self_user_id
+                .and_then(|id| {
+                    status
+                        .user
+                        .as_ref()
+                        .and_then(|users| users.get(&id.to_string()))
+                })
+                .and_then(|u| u.login_name.clone())
+                .filter(|s| !s.is_empty());
+            let self_info = TailnetSelfInfo {
+                dns_name: self_node
+                    .map(|n| n.dns_name.trim_end_matches('.').to_ascii_lowercase())
+                    .unwrap_or_default(),
+                host_name: self_node.map(|n| n.host_name.clone()).unwrap_or_default(),
+                tailnet_name: status
+                    .magic_dns_suffix
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase(),
+                login_name,
+                ips: self_node
+                    .map(|n| {
+                        n.tailscale_ips
+                            .iter()
+                            .filter_map(|ip| ip.parse().ok())
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                https_ready: status.cert_domains.iter().any(|d| !d.trim().is_empty()),
+                version: status.version,
+            };
+            let mut peers: Vec<Peer> = status
+                .peer
+                .unwrap_or_default()
+                .into_values()
+                .filter_map(|p| {
+                    let dns = p.dns_name.trim_end_matches('.').to_ascii_lowercase();
+                    (!dns.is_empty()).then_some(Peer {
+                        dns_name: dns,
+                        host_name: p.host_name,
+                        online: p.online,
+                        addresses: p
+                            .tailscale_ips
+                            .iter()
+                            .filter_map(|ip| ip.parse().ok())
+                            .collect(),
+                        os: p.os,
+                        is_self_owner: self_user_id.is_some() && p.user_id == self_user_id,
+                    })
+                })
+                .collect();
+            peers.sort_by(|a, b| a.dns_name.cmp(&b.dns_name));
+            Ok(TailnetSnapshot {
+                state: TailscaleState::Running(self_info),
+                peers,
+            })
+        }
+        "NeedsLogin" | "NeedsMachineAuth" => Ok(TailnetSnapshot {
+            state: TailscaleState::NeedsLogin,
+            peers: Vec::new(),
+        }),
+        "Starting" => Ok(TailnetSnapshot {
+            state: TailscaleState::Starting,
+            peers: Vec::new(),
+        }),
+        other => Ok(TailnetSnapshot {
+            state: TailscaleState::Stopped {
+                state: if other.is_empty() {
+                    "Stopped".into()
+                } else {
+                    other.into()
+                },
+            },
+            peers: Vec::new(),
+        }),
+    }
 }
 
 /// The peers of a `tailscale status --json` document; `None` when
 /// Tailscale is not running (`BackendState` other than `Running`).
 pub fn parse_status(json: &[u8]) -> Result<Option<Vec<Peer>>, serde_json::Error> {
-    let status: Status = serde_json::from_slice(json)?;
-    if status.backend_state != "Running" {
-        return Ok(None);
-    }
-    let mut peers: Vec<Peer> = status
-        .peer
-        .unwrap_or_default()
-        .into_values()
-        .filter_map(|p| {
-            let dns = p.dns_name.trim_end_matches('.').to_ascii_lowercase();
-            (!dns.is_empty()).then_some(Peer {
-                dns_name: dns,
-                host_name: p.host_name,
-                online: p.online,
-                addresses: p
-                    .tailscale_ips
-                    .iter()
-                    .filter_map(|ip| ip.parse().ok())
-                    .collect(),
-            })
-        })
-        .collect();
-    peers.sort_by(|a, b| a.dns_name.cmp(&b.dns_name));
-    Ok(Some(peers))
+    let snap = parse_snapshot(json)?;
+    Ok(snap.state.is_running().then_some(snap.peers))
 }
 
-/// `tailscale` on `PATH`, else the macOS app's binary.
+/// `tailscale` on `PATH`, else the macOS app's binary or standard Homebrew /
+/// system paths.
 pub fn find_cli() -> Option<PathBuf> {
-    find_cli_in(std::env::var_os("PATH").as_deref(), Path::new(MAC_APP_CLI))
+    let fallbacks: Vec<&Path> = FALLBACK_CLIS.iter().map(Path::new).collect();
+    find_cli_in_paths(std::env::var_os("PATH").as_deref(), &fallbacks)
 }
 
-fn find_cli_in(path: Option<&std::ffi::OsStr>, app: &Path) -> Option<PathBuf> {
+fn find_cli_in_paths(path: Option<&std::ffi::OsStr>, fallbacks: &[&Path]) -> Option<PathBuf> {
     if let Some(path) = path {
         for dir in std::env::split_paths(path) {
             let candidate = dir.join("tailscale");
@@ -113,28 +269,64 @@ fn find_cli_in(path: Option<&std::ffi::OsStr>, app: &Path) -> Option<PathBuf> {
             }
         }
     }
-    app.is_file().then(|| app.to_path_buf())
+    fallbacks
+        .iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_path_buf())
+}
+
+#[cfg(test)]
+fn find_cli_in(path: Option<&std::ffi::OsStr>, app: &Path) -> Option<PathBuf> {
+    find_cli_in_paths(path, &[app])
+}
+
+/// Run `tailscale status --json` (blocking: call off the UI thread) and return
+/// the full [`TailnetSnapshot`] including why Tailscale is unavailable if not
+/// running.
+pub fn status_snapshot() -> TailnetSnapshot {
+    let Some(cli) = find_cli() else {
+        return TailnetSnapshot {
+            state: TailscaleState::NotInstalled,
+            peers: Vec::new(),
+        };
+    };
+    let out = match std::process::Command::new(&cli)
+        .args(["status", "--json"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) => {
+            tracing::debug!(error = %e, "tailscale status did not run");
+            return TailnetSnapshot {
+                state: TailscaleState::Stopped {
+                    state: "Unavailable".into(),
+                },
+                peers: Vec::new(),
+            };
+        }
+    };
+    // A stopped Tailscale exits non-zero but still prints its state JSON.
+    match parse_snapshot(&out.stdout) {
+        Ok(snap) => snap,
+        Err(e) => {
+            tracing::debug!(error = %e, "tailscale status unreadable");
+            TailnetSnapshot {
+                state: TailscaleState::Stopped {
+                    state: "Stopped".into(),
+                },
+                peers: Vec::new(),
+            }
+        }
+    }
 }
 
 /// Run `tailscale status --json` (blocking: call off the UI thread).
 /// `None` when Tailscale is missing, stopped, or its answer unreadable.
 pub fn status_peers() -> Option<Vec<Peer>> {
-    let cli = find_cli()?;
-    let out = std::process::Command::new(&cli)
-        .args(["status", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map_err(|e| tracing::debug!(error = %e, "tailscale status did not run"))
-        .ok()?;
-    // A stopped Tailscale exits non-zero but still prints its state.
-    match parse_status(&out.stdout) {
-        Ok(peers) => peers,
-        Err(e) => {
-            tracing::debug!(error = %e, "tailscale status unreadable");
-            None
-        }
-    }
+    let snap = status_snapshot();
+    snap.state.is_running().then_some(snap.peers)
 }
 
 /// Every address of every peer on this Mac's tailnet right now (blocking).
@@ -188,7 +380,7 @@ mod tests {
                "OS": "macOS", "Online": true, "UserID": 1, "TailscaleIPs": ["100.101.2.3"]},
       "Peer": {
         "nodekey:aa": {"DNSName": "studio.tail9915dd.ts.net.", "HostName": "studio", "OS": "macOS", "Online": true, "UserID": 1},
-        "nodekey:bb": {"DNSName": "mini.tail9915dd.ts.net.", "HostName": "mini", "OS": "linux", "Online": false, "UserID": 1},
+        "nodekey:bb": {"DNSName": "mini.tail9915dd.ts.net.", "HostName": "mini", "OS": "linux", "Online": false, "UserID": 2},
         "nodekey:cc": {"DNSName": "", "HostName": "phone", "OS": "iOS", "Online": true, "UserID": 1}
       },
       "User": {"1": {"LoginName": "rikllodal@gmail.com"}}
@@ -196,31 +388,66 @@ mod tests {
 
     #[test]
     fn status_lists_peers_with_the_trailing_dot_stripped() {
-        let peers = parse_status(STATUS.as_bytes()).unwrap().unwrap();
+        let snap = parse_snapshot(STATUS.as_bytes()).unwrap();
         assert_eq!(
-            peers,
+            snap.state,
+            TailscaleState::Running(TailnetSelfInfo {
+                dns_name: "loriks-macbook-pro.tail9915dd.ts.net".into(),
+                host_name: "Loriks-MacBook-Pro".into(),
+                tailnet_name: "tail9915dd.ts.net".into(),
+                login_name: Some("rikllodal@gmail.com".into()),
+                ips: vec!["100.101.2.3".parse().unwrap()],
+                https_ready: true,
+                version: "1.104.1".into(),
+            })
+        );
+        assert_eq!(
+            snap.peers,
             vec![
                 Peer {
                     dns_name: "mini.tail9915dd.ts.net".into(),
                     host_name: "mini".into(),
                     online: false,
                     addresses: Vec::new(),
+                    os: "linux".into(),
+                    is_self_owner: false,
                 },
                 Peer {
                     dns_name: "studio.tail9915dd.ts.net".into(),
                     host_name: "studio".into(),
                     online: true,
                     addresses: Vec::new(),
+                    os: "macOS".into(),
+                    is_self_owner: true,
                 },
             ]
         );
-        assert_eq!(peers[1].origin(), "https://studio.tail9915dd.ts.net");
+        assert_eq!(snap.peers[1].origin(), "https://studio.tail9915dd.ts.net");
     }
 
     #[test]
-    fn a_stopped_tailscale_has_no_peers() {
+    fn non_running_states_classify_cleanly() {
         let stopped = r#"{"BackendState": "Stopped", "Peer": null}"#;
+        assert_eq!(
+            parse_snapshot(stopped.as_bytes()).unwrap().state,
+            TailscaleState::Stopped {
+                state: "Stopped".into()
+            }
+        );
         assert_eq!(parse_status(stopped.as_bytes()).unwrap(), None);
+
+        let needs_login = r#"{"BackendState": "NeedsLogin"}"#;
+        assert_eq!(
+            parse_snapshot(needs_login.as_bytes()).unwrap().state,
+            TailscaleState::NeedsLogin
+        );
+
+        let starting = r#"{"BackendState": "Starting"}"#;
+        assert_eq!(
+            parse_snapshot(starting.as_bytes()).unwrap().state,
+            TailscaleState::Starting
+        );
+
         let no_peers = r#"{"BackendState": "Running"}"#;
         assert_eq!(parse_status(no_peers.as_bytes()).unwrap(), Some(vec![]));
         assert!(parse_status(b"not json").is_err());
@@ -247,6 +474,8 @@ mod tests {
             host_name: "mini".into(),
             online: false,
             addresses: Vec::new(),
+            os: "linux".into(),
+            is_self_owner: true,
         }];
         let d = probe(peers.clone()).await;
         assert_eq!(d.peers, peers);

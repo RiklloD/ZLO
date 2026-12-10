@@ -18,6 +18,15 @@ use serde::Deserialize;
 /// Where the sandboxed macOS app keeps its CLI-capable binary.
 pub(crate) const MACOS_APP_TAILSCALE: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 
+/// Additional standard locations checked when `PATH` is minimal (for example,
+/// when a GUI app launches `zlo` from Finder/launchd on macOS).
+const FALLBACK_TAILSCALE_PATHS: &[&str] = &[
+    MACOS_APP_TAILSCALE,
+    "/opt/homebrew/bin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/usr/bin/tailscale",
+];
+
 /// Captured output of one Tailscale CLI run.
 #[derive(Debug, Clone)]
 pub(crate) struct TailscaleOutput {
@@ -37,11 +46,12 @@ pub(crate) struct SystemTailscale {
 }
 
 impl SystemTailscale {
-    /// `tailscale` on `PATH`, else the macOS app binary. `None` when neither
-    /// exists.
+    /// `tailscale` on `PATH`, else the macOS app binary or standard Homebrew/system paths.
+    /// `None` when none exist.
     pub(crate) fn locate() -> Option<Self> {
         let path_var = std::env::var_os("PATH").unwrap_or_default();
-        locate_binary(&path_var, Path::new(MACOS_APP_TAILSCALE)).map(|binary| Self { binary })
+        let fallbacks: Vec<&Path> = FALLBACK_TAILSCALE_PATHS.iter().map(Path::new).collect();
+        locate_binary_in(&path_var, &fallbacks).map(|binary| Self { binary })
     }
 }
 
@@ -59,11 +69,21 @@ impl TailscaleCli for SystemTailscale {
     }
 }
 
-fn locate_binary(path_var: &std::ffi::OsStr, app_binary: &Path) -> Option<PathBuf> {
+fn locate_binary_in(path_var: &std::ffi::OsStr, fallbacks: &[&Path]) -> Option<PathBuf> {
     std::env::split_paths(path_var)
         .map(|dir| dir.join("tailscale"))
         .find(|candidate| candidate.is_file())
-        .or_else(|| app_binary.is_file().then(|| app_binary.to_path_buf()))
+        .or_else(|| {
+            fallbacks
+                .iter()
+                .find(|candidate| candidate.is_file())
+                .map(|candidate| candidate.to_path_buf())
+        })
+}
+
+#[cfg(test)]
+fn locate_binary(path_var: &std::ffi::OsStr, app_binary: &Path) -> Option<PathBuf> {
+    locate_binary_in(path_var, &[app_binary])
 }
 
 /// What `remote enable` needs from `tailscale status --json`.
@@ -74,6 +94,9 @@ pub(crate) struct TailnetSelf {
     pub(crate) dns_name: String,
     /// `User[Self.UserID].LoginName`.
     pub(crate) login_name: Option<String>,
+    /// Whether Tailscale HTTPS certificates are enabled for this tailnet
+    /// (`CertDomains` is non-empty).
+    pub(crate) https_ready: bool,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +107,8 @@ struct StatusJson {
     self_node: Option<SelfJson>,
     #[serde(default)]
     user: BTreeMap<String, UserJson>,
+    #[serde(default)]
+    cert_domains: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -115,10 +140,12 @@ pub(crate) fn parse_status(json: &str) -> anyhow::Result<TailnetSelf> {
         .and_then(|id| status.user.get(&id.to_string()))
         .and_then(|user| user.login_name.clone())
         .filter(|login| !login.is_empty());
+    let https_ready = status.cert_domains.iter().any(|d| !d.trim().is_empty());
     Ok(TailnetSelf {
         backend_state: status.backend_state,
         dns_name,
         login_name,
+        https_ready,
     })
 }
 
@@ -326,8 +353,14 @@ pub(crate) mod tests {
                 backend_state: "Running".into(),
                 dns_name: "studio.tail9915dd.ts.net".into(),
                 login_name: Some("owner@example.com".into()),
+                https_ready: true,
             }
         );
+        let no_certs = parse_status(
+            r#"{"BackendState":"Running","Self":{"DNSName":"studio.tail9915dd.ts.net.","UserID":1},"User":{"1":{"LoginName":"owner@example.com"}}}"#,
+        )
+        .expect("parses without cert domains");
+        assert!(!no_certs.https_ready);
         let stopped = parse_status(r#"{"BackendState":"Stopped","Self":null,"User":null}"#);
         assert!(stopped.is_err() || stopped.is_ok_and(|s| s.login_name.is_none()));
         let needs_login = parse_status(r#"{"BackendState":"NeedsLogin"}"#).expect("parses");
