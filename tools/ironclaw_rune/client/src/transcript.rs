@@ -496,6 +496,22 @@ fn preview_plan(capability: &str, kind: Option<&str>, preview: Option<&str>) -> 
         .flatten()
 }
 
+/// What a finished tool row says: what the output was when the backend
+/// described it, else what the call was. "json output" and "text output"
+/// name only the output's format, so the call's input reads instead.
+fn tool_detail(output: Option<String>, input: Option<String>) -> Option<String> {
+    let generic = |o: &String| matches!(o.trim(), "json output" | "text output");
+    match output {
+        Some(o) if !generic(&o) || input.is_none() => Some(o),
+        _ => input,
+    }
+}
+
+/// Invocation prefix of a tool row read from a CLI agent's stored history
+/// (`external::timeline_values`): its calls as recorded, without the ids
+/// the live stream used.
+const JOURNAL_TOOL: &str = "j:";
+
 /// Key prefix of the rows a fork shows from its source thread.
 pub const PREFIX_KEY: &str = "src:";
 
@@ -514,23 +530,65 @@ pub fn readable(text: &str, chips: &[AttachmentChip]) -> String {
 
 /// The engine's result-delivery turn (`result_turn_text` in the
 /// orchestrator): a title naming each task, and the results below it.
+/// Characters of a delegated result its card keeps: a few lines' worth.
+const RESULT_SUMMARY_CHARS: usize = 600;
+
 fn delegated_result(text: &str) -> Option<(String, String)> {
     let body = text.strip_prefix("Delegated work finished.")?;
     let body = body
         .trim_start()
         .strip_prefix("Use these results to continue.")
         .unwrap_or(body)
-        .trim()
-        .to_string();
-    let titles: Vec<&str> = body
-        .lines()
-        .filter(|l| l.starts_with("[T3 delegated task "))
-        .filter_map(|l| l.split('"').nth(1))
-        .collect();
+        .trim();
+    let mut titles: Vec<&str> = Vec::new();
+    let mut summaries: Vec<String> = Vec::new();
+    // Bold and heading marks would only cost the card's few lines.
+    let plain = |text: &str| {
+        let text = text.replace("**", "");
+        let lines: Vec<&str> = text
+            .lines()
+            .map(|l| l.trim_start().trim_start_matches('#'))
+            .collect();
+        plain_line(&lines.join("\n"), RESULT_SUMMARY_CHARS)
+    };
+    for part in body.split("\n\n---\n\n") {
+        let (head, rest) = part.split_once('\n').unwrap_or((part, ""));
+        let Some(head) = head.strip_prefix("[T3 delegated task ") else {
+            summaries.push(plain(part));
+            continue;
+        };
+        titles.extend(head.split('"').nth(1));
+        // "completed" reads from the card's title; any other end is said.
+        let status = head.split(']').next().unwrap_or_default();
+        let rest = plain(rest);
+        summaries.push(match status {
+            "completed" => rest,
+            _ if rest.to_ascii_lowercase().starts_with(status) => rest,
+            _ => {
+                let mut said = status.to_string();
+                if let Some(first) = said.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                format!("{said}: {rest}")
+            }
+        });
+    }
     let title = match titles.as_slice() {
         [] => "Delegated work finished".to_string(),
         list => format!("Delegated work finished: {}", list.join(", ")),
     };
+    // One paragraph per task: the card shows a few lines of each.
+    let named = titles.len() == summaries.len() && titles.len() > 1;
+    let body = summaries
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_empty())
+        .map(|(i, s)| match named {
+            true => format!("{}: {s}", titles[i]),
+            false => s.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     Some((title, body))
 }
 
@@ -677,6 +735,22 @@ impl Transcript {
         let Some(invocation) = field("invocation_id") else {
             return;
         };
+        // A stored CLI call is keyed by its row (unique across a stitched
+        // thread's segments), and gives way to the live rows of its run.
+        let invocation = if invocation.starts_with(JOURNAL_TOOL) {
+            let live_run = self.live.iter().any(|(k, e)| {
+                matches!(e.item, Live::Tool { .. })
+                    && !k.starts_with("tool:j:")
+                    && e.run.is_some()
+                    && e.run == m.turn_run_id
+            });
+            if live_run {
+                return;
+            }
+            format!("{JOURNAL_TOOL}{}", m.message_id)
+        } else {
+            invocation
+        };
         if let Some(plan) = preview_plan(
             field("capability_id").as_deref().unwrap_or_default(),
             field("output_kind").as_deref(),
@@ -706,7 +780,7 @@ impl Transcript {
             Some("failed" | "killed") => ToolStatus::Failed,
             _ => ToolStatus::Running,
         };
-        let detail = field("output_summary").or_else(|| field("input_summary"));
+        let detail = tool_detail(field("output_summary"), field("input_summary"));
         // A card the stream drew keeps its place; the stored row settles it
         // when the stream missed the completion.
         if let Some(entry) = self.live.get_mut(&key) {
@@ -1410,7 +1484,7 @@ impl Transcript {
             );
             return;
         }
-        let detail = p.output_summary.clone().or_else(|| p.input_summary.clone());
+        let detail = tool_detail(p.output_summary.clone(), p.input_summary.clone());
         self.note_delegate_result(
             format!("tool:{}", p.invocation_id),
             p.capability_id.as_str(),
@@ -1463,7 +1537,7 @@ impl Transcript {
             _ => (title, detail, status),
         };
         self.upsert(
-            key,
+            key.clone(),
             run,
             Live::Tool {
                 title,
@@ -1471,6 +1545,20 @@ impl Transcript {
                 status,
             },
         );
+        // The stream's own rows for a run replace the ones read from its
+        // stored history, which are the same calls without their ids.
+        if !key.starts_with("tool:j:")
+            && let Some(run) = self.live.get(&key).and_then(|e| e.run.clone())
+        {
+            let stale = |k: &String, e: &LiveEntry| {
+                k.starts_with("tool:j:") && e.run.as_deref() == Some(run.as_str())
+            };
+            if self.live.iter().any(|(k, e)| stale(k, e)) {
+                self.live.retain(|k, e| !stale(k, &*e));
+                let live = &self.live;
+                self.order.retain(|k| live.contains_key(k));
+            }
+        }
     }
 
     fn upsert(&mut self, key: String, run: Option<String>, item: Live) {
@@ -1532,7 +1620,11 @@ impl Transcript {
         self.durable
             .iter()
             .filter(|m| m.kind == MessageKind::User && m.is_visible())
-            .filter(|m| m.turn_run_id.as_deref().is_none_or(|run| started.insert(run)))
+            .filter(|m| {
+                m.turn_run_id
+                    .as_deref()
+                    .is_none_or(|run| started.insert(run))
+            })
             .filter_map(|m| {
                 Some(Prompt {
                     message_id: m.message_id.clone(),
@@ -2863,6 +2955,69 @@ mod tests {
                 "reply:Here it is.",
                 "result:Delegated work finished: Review page",
             ]
+        );
+    }
+
+    /// A CLI thread's stored calls show when it is opened again: named by
+    /// their input (never by "json output"), and only until the stream
+    /// draws the same run's calls itself.
+    #[test]
+    fn a_reopened_cli_thread_shows_its_stored_calls_once() {
+        let call = |id: &str, title: &str, input: &str| {
+            serde_json::json!({ "invocation_id": id, "capability_id": title, "title": title,
+                "status": "completed", "input_summary": input, "output_summary": "json output" })
+            .to_string()
+        };
+        let page = serde_json::json!({ "thread": { "thread_id": "t1" }, "messages": [
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "look it up" },
+            { "message_id": "j1", "sequence": 2, "kind": "capability_display_preview",
+              "status": "finalized", "turn_run_id": RUN,
+              "content": call("j:x", "cli.search_web", "hans diel arms") },
+            { "message_id": "j2", "sequence": 2, "kind": "capability_display_preview",
+              "status": "finalized", "turn_run_id": RUN,
+              "content": call("j:x", "cli.read_file", "notes.md") },
+        ]});
+        let page: TimelinePage = serde_json::from_value(page).expect("timeline decodes");
+        let tools = |t: &Transcript| -> Vec<String> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Tool { title, detail, .. } => {
+                        Some(format!("{title}:{}", detail.as_deref().unwrap_or("-")))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = Transcript::default();
+        t.set_timeline(page.clone());
+        assert_eq!(
+            tools(&t),
+            ["cli.search_web:hans diel arms", "cli.read_file:notes.md"],
+            "a stopped run with no reply still shows what it did"
+        );
+        // The stream replays the run: its rows stand in for the stored ones.
+        t.apply(tool("completed"));
+        assert_eq!(tools(&t).len(), 1);
+        t.set_timeline(page);
+        assert_eq!(tools(&t).len(), 1, "a reload adds no stored copy");
+    }
+
+    #[test]
+    fn a_delegated_result_card_is_a_short_plain_summary() {
+        let (title, body) = delegated_result(
+            "Delegated work finished. Use these results to continue.\n\n\
+             [T3 delegated task completed] \"A\" — task t1, glm / glm-5.4, 9s, child thread c1\n\n\
+             **Verdict:** none.\n\n## Facts\n\n- one\n\n---\n\n\
+             [T3 delegated task cancelled] \"B\" — task t2\n\nCancelled: found it.\n\nWork so far (3 tool calls): reading",
+        )
+        .expect("a result turn");
+        assert_eq!(title, "Delegated work finished: A, B");
+        assert_eq!(
+            body,
+            "A: Verdict: none. Facts one\n\
+             B: Cancelled: found it. Work so far (3 tool calls): reading"
         );
     }
 

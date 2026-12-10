@@ -290,9 +290,17 @@ fn mark_commentary(rows: &mut [TimelineRow]) {
     }
 }
 
-/// Every timeline row of a CLI history, oldest first, as timeline items.
+/// Every timeline row of a CLI history, oldest first, as timeline items:
+/// the text rows of [`timeline_rows`], and each recorded tool call as a
+/// stored tool preview, so a thread opened later still shows what its runs
+/// did (a stopped run with no answer most of all).
 pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> Vec<Value> {
-    timeline_rows(thread, history)
+    let created_at = |at: Option<i64>| {
+        at.and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+            .map(|at| at.to_rfc3339())
+    };
+    // (position in `history`, text before calls, item)
+    let mut items: Vec<(usize, u8, Value)> = timeline_rows(thread, history)
         .into_iter()
         .map(|row| {
             let commentary = row.commentary;
@@ -312,18 +320,71 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
                 "steer_id": row.steer_id,
                 // When the runtime recorded it: clients order steers and
                 // measure the work after one ("Continued for").
-                "created_at": row
-                    .at
-                    .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                    .map(|at| at.to_rfc3339()),
+                "created_at": created_at(row.at),
             });
             // Omitted when false so older clients and fixtures see no change.
             if commentary {
                 value["commentary"] = Value::Bool(true);
             }
-            value
+            (row.index, 1, value)
         })
-        .collect()
+        .collect();
+    let said =
+        |m: &HistoryMessage| !m.hidden && m.role == HistoryRole::Assistant && !m.text.is_empty();
+    for (i, m) in history.iter().enumerate() {
+        if m.hidden || m.role != HistoryRole::Assistant || m.tool_calls.is_empty() {
+            continue;
+        }
+        // Calls follow the words that made them, except on a run's last
+        // words: those are its answer, journaled with the calls before it
+        // (Codex, Muse and Antigravity record a turn's calls on its answer).
+        let moved_on = history[i + 1..]
+            .iter()
+            .any(|later| later.run_id == m.run_id && said(later));
+        let (order, at) = match moved_on {
+            true => (2, m.at.map(|at| at + 1)),
+            false => (0, m.at),
+        };
+        for (n, call) in m.tool_calls.iter().enumerate() {
+            let (name, hint) = call.split_once('(').unwrap_or((call, ""));
+            let hint = hint.strip_suffix(')').unwrap_or(hint).trim();
+            let title = format!("cli.{name}");
+            let message_id = Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{thread}:{i}:tool:{n}").as_bytes(),
+            );
+            let content = json!({
+                // `j:` marks a call read from the journal: the live stream
+                // knew it under another id (clients key it by its row).
+                "invocation_id": format!("j:{message_id}"),
+                "capability_id": title,
+                "title": title,
+                "status": "completed",
+                "input_summary": (!hint.is_empty()).then_some(hint),
+            });
+            items.push((
+                i,
+                order,
+                json!({
+                    "message_id": message_id,
+                    "thread_id": thread.as_str(),
+                    "sequence": i as u64 + 1,
+                    "kind": "capability_display_preview",
+                    "status": "finalized",
+                    "actor_id": null,
+                    "source_binding_id": null,
+                    "reply_target_binding_id": null,
+                    "turn_id": m.run_id,
+                    "turn_run_id": m.run_id,
+                    "content": content.to_string(),
+                    "redaction_ref": null,
+                    "created_at": created_at(at),
+                }),
+            ));
+        }
+    }
+    items.sort_by_key(|(index, order, _)| (*index, *order));
+    items.into_iter().map(|(_, _, value)| value).collect()
 }
 
 /// Mark a CLI timeline's steers from the engine's ledger (t3code's marker):
@@ -1051,5 +1112,87 @@ mod tests {
                 ("assistant", "r2", "Sure."),
             ]
         );
+    }
+
+    /// Recorded tool calls are stored tool previews in the timeline: after
+    /// the words that made them, before the answer journaled with them, and
+    /// there at all for a stopped run that never answered.
+    #[test]
+    fn recorded_tool_calls_are_timeline_rows_in_their_place() {
+        let thread = ThreadId::new("t").unwrap();
+        let calls = |role, text, run, calls: &[&str], at| HistoryMessage {
+            tool_calls: calls.iter().map(|c| c.to_string()).collect(),
+            at,
+            ..msg(role, text, run)
+        };
+        let history = [
+            msg(HistoryRole::User, "hi", "r1"),
+            calls(
+                HistoryRole::Assistant,
+                "Let me look.",
+                "r1",
+                &["Bash(ls -la)"],
+                Some(10),
+            ),
+            calls(HistoryRole::Assistant, "Done.", "r1", &[], Some(20)),
+            msg(HistoryRole::User, "again", "r2"),
+            calls(
+                HistoryRole::Assistant,
+                "Found.",
+                "r2",
+                &["search_web()", "read()"],
+                Some(30),
+            ),
+            msg(HistoryRole::User, "more", "r3"),
+            calls(
+                HistoryRole::Assistant,
+                "",
+                "r3",
+                &["search_web(hans diel)"],
+                None,
+            ),
+        ];
+        let rows = timeline_values(&thread, &history);
+        let shape: Vec<String> = rows
+            .iter()
+            .map(|r| match r["kind"].as_str().unwrap() {
+                "capability_display_preview" => {
+                    let c: Value = serde_json::from_str(r["content"].as_str().unwrap()).unwrap();
+                    assert!(c["invocation_id"].as_str().unwrap().starts_with("j:"));
+                    assert_eq!(c["status"], "completed");
+                    format!(
+                        "{} {}({})",
+                        r["turn_run_id"].as_str().unwrap(),
+                        c["title"].as_str().unwrap(),
+                        c["input_summary"].as_str().unwrap_or("")
+                    )
+                }
+                _ => r["content"].as_str().unwrap().to_string(),
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                "hi",
+                "Let me look.",
+                "r1 cli.Bash(ls -la)",
+                "Done.",
+                "again",
+                "r2 cli.search_web()",
+                "r2 cli.read()",
+                "Found.",
+                "more",
+                "r3 cli.search_web(hans diel)",
+            ]
+        );
+        // A call after commentary is timed after it; one on the answer, at it.
+        let at = |i: usize| rows[i]["created_at"].as_str().unwrap().to_string();
+        assert!(at(2) > at(1) && at(2) < at(3));
+        assert_eq!(at(5), at(7));
+        let ids: std::collections::HashSet<&str> = rows
+            .iter()
+            .map(|r| r["message_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), rows.len(), "every row has its own id");
     }
 }

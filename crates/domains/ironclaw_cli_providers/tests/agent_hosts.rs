@@ -1906,7 +1906,7 @@ async fn codex_starts_then_resumes_and_declines_without_a_bridge() {
     assert_eq!((t.context_max, t.cache_hit_rate), (Some(272000), Some(0.6)));
     let history = rt.history(&thread, 10).await.unwrap();
     assert_eq!(history.len(), 4);
-    assert_eq!(history[3].tool_calls, vec!["shell()".to_string()]);
+    assert_eq!(history[3].tool_calls, vec!["shell(rm -rf /)".to_string()]);
 }
 
 /// A Codex turn that reads one profile skill's SKILL.md (`sed` inside the

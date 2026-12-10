@@ -271,7 +271,10 @@ pub(super) async fn list(
                 automation: false,
             });
         // The list route computes titles; the engine's copy may be stale.
-        if s.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+        // Not a delegated child's: it keeps the title its parent gave it,
+        // where the list route would show its brief's first words.
+        let delegated = draft.parent_thread_id.is_some() && draft.title.is_some();
+        if !delegated && s.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
             draft.title = s.title;
         }
         draft.facts.last_activity_at = draft.facts.last_activity_at.max(activity);

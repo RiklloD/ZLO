@@ -79,6 +79,49 @@ async fn a_cancel_that_cannot_be_written_never_blocks_the_others() {
     assert_eq!(status(other).await, TaskStatus::Cancelled);
 }
 
+/// A child its parent stops reports what it had done: the parent's wake
+/// carries the reason, the run's tool calls and the child's last words.
+#[tokio::test]
+async fn a_cancelled_child_hands_back_its_work_so_far() {
+    use crate::runtime::{HistoryMessage, HistoryRole};
+    let h = harness().await;
+    let (id, child) = delegate_from(&h, "a", "look it up").await;
+    let said = |text: &str, calls: &[&str]| HistoryMessage {
+        tool_calls: calls.iter().map(|c| c.to_string()).collect(),
+        run_id: Some("r1".into()),
+        ..crate::tests::msg(HistoryRole::Assistant, text)
+    };
+    h.rt.history.lock().unwrap().insert(
+        child.clone(),
+        vec![
+            said("Two candidates so far.", &["search()", "read()"]),
+            said("", &["search()"]),
+        ],
+    );
+    h.engine
+        .cancel_task(&crate::tests::ctx("a"), &id, "found it myself")
+        .await
+        .unwrap();
+    h.engine
+        .store()
+        .set_turn_ended(&child, None, TurnState::Idle, None, now_ms())
+        .await
+        .unwrap();
+    h.engine.tick().await;
+    let task = h.engine.store().task(&id).await.unwrap().unwrap();
+    assert_eq!(task.status, TaskStatus::Cancelled);
+    assert_eq!(
+        task.result.as_deref(),
+        Some("Work so far (3 tool calls), its last words:\n\nTwo candidates so far.")
+    );
+    h.engine.tick().await;
+    let wake = h.rt.starts_on(&tid("a")).pop().unwrap_or_default();
+    assert!(
+        wake.contains("Cancelled: found it myself\n\nWork so far (3 tool calls)"),
+        "{wake}"
+    );
+}
+
 async fn running(h: &crate::tests::Harness, name: &str) -> ThreadRecord {
     let thread = tid(name);
     h.engine

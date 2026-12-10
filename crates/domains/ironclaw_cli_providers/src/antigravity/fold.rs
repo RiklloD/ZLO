@@ -65,7 +65,16 @@ impl PromptFold {
                     .iter()
                     .find_map(|k| update.get(*k).and_then(Value::as_str))
                     .unwrap_or("tool");
-                self.tools.push(format!("{title}()"));
+                // What the call is about: its input, else the agent's own
+                // line for it when that is more than the tool's name.
+                let about = update.get("title").and_then(Value::as_str);
+                let call = journal::tool_call(title, &update["rawInput"]);
+                self.tools.push(match about {
+                    Some(about) if call.ends_with("()") && about != title => {
+                        format!("{title}({})", journal::tool_hint(about))
+                    }
+                    _ => call,
+                });
                 // The answer is the text after the last tool call, unless
                 // the call came inside code: cutting there breaks both
                 // halves (t3code #44638).

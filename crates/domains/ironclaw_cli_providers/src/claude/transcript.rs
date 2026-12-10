@@ -162,9 +162,10 @@ pub(super) fn message(v: &Value) -> Option<HistoryMessage> {
                 }
                 text.push_str(block);
             }
-            Some("tool_use") => {
-                tool_calls.push(format!("{}()", b["name"].as_str().unwrap_or("tool")))
-            }
+            Some("tool_use") => tool_calls.push(crate::journal::tool_call(
+                b["name"].as_str().unwrap_or("tool"),
+                &b["input"],
+            )),
             Some("tool_result") => tool_result = true,
             _ => {}
         }
@@ -475,7 +476,7 @@ mod tests {
         let path = dir.path().join("s.jsonl");
         let lines = [
             r#"{"type":"user","uuid":"run-1","message":{"role":"user","content":"hi"}}"#,
-            r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Let me look."},{"type":"tool_use","name":"Bash"}]}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Let me look."},{"type":"tool_use","name":"Bash","input":{"command":"ls  -la\n| head"}}]}}"#,
             r#"{"type":"user","uuid":"x","message":{"content":[{"type":"tool_result","content":"ok"}]}}"#,
             r#"{"type":"attachment","uuid":"q","attachment":{"type":"queued_command","prompt":"steer","source_uuid":"steer-1"}}"#,
             r#"{"type":"assistant","uuid":"a2","message":{"content":[{"type":"text","text":"Done."}]}}"#,
@@ -483,6 +484,8 @@ mod tests {
         ];
         tokio::fs::write(&path, lines.join("\n")).await.unwrap();
         let rows = read(&path, 10).await.unwrap();
+        // A call is recorded with what it ran, on one line.
+        assert_eq!(rows[1].tool_calls, ["Bash(ls -la | head)"]);
         let runs: Vec<_> = rows.iter().map(|m| m.run_id.as_deref()).collect();
         // Neither the tool result nor a mid-turn steer starts a run.
         assert_eq!(

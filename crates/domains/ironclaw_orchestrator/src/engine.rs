@@ -969,6 +969,13 @@ impl Engine {
             Some(child) if !task.status.is_terminal() => self.settle_worktree(child).await?,
             _ => None,
         };
+        // A child stopped before it answered still reports what it did.
+        let result = match result {
+            None if status == TaskStatus::Cancelled && !task.status.is_terminal() => {
+                self.work_so_far(task).await
+            }
+            result => result,
+        };
         let result = match (result, worktree_note) {
             (Some(r), Some(note)) => Some(format!("{r}\n\n{note}")),
             (None, Some(note)) if status == TaskStatus::Completed => Some(note),

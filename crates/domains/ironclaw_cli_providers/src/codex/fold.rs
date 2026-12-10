@@ -175,7 +175,7 @@ impl TurnFold {
             "webSearch" => "web_search".to_string(),
             other => other.to_string(),
         };
-        self.tools.push(format!("{label}()"));
+        self.tools.push(journal::tool_call(&label, item));
     }
 
     /// Review mode markers: entering is scaffolding, exiting carries the
@@ -466,7 +466,7 @@ mod tests {
         );
         let entry = f.assistant_message().unwrap();
         assert_eq!(entry.text, "Hello");
-        assert_eq!(entry.tool_calls, vec!["shell()".to_string()]);
+        assert_eq!(entry.tool_calls, vec!["shell(ls)".to_string()]);
         assert_eq!(f.telemetry("codex").unwrap().context_max, Some(272000));
     }
 

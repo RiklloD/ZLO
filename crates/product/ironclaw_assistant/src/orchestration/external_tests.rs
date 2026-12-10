@@ -1008,8 +1008,10 @@ fn cli_timeline_marks_pre_tool_assistant_rows_as_commentary() {
             msg(HistoryRole::Assistant, "Still working on it", &[], "r2"),
         ],
     );
+    // The calls are rows of their own (tool previews), never commentary.
     let flags: Vec<(String, bool)> = rows
         .iter()
+        .filter(|r| r["kind"] != "capability_display_preview")
         .map(|r| {
             (
                 r["content"].as_str().unwrap().to_string(),

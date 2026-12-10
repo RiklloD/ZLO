@@ -110,7 +110,11 @@ impl Engine {
         if delivered {
             let now = now_ms();
             for t in tasks {
-                if let Err(error) = self.store.ack_delivery(&t.id, t.result.as_deref(), now).await {
+                if let Err(error) = self
+                    .store
+                    .ack_delivery(&t.id, t.result.as_deref(), now)
+                    .await
+                {
                     tracing::warn!(%error, task = %t.id, "delivered result acknowledgement failed");
                 }
                 if let Some(child) = &t.child_thread
@@ -188,6 +192,11 @@ pub(crate) fn result_turn_text(tasks: &[TaskRecord]) -> String {
                         .trim()
                         .to_string()
                 }
+                // A stopped child: why, then what it had done.
+                (TaskStatus::Cancelled, Some(reason)) if t.result.is_some() => format!(
+                    "Cancelled: {reason}\n\n{}",
+                    t.result.clone().unwrap_or_default()
+                ),
                 _ => t
                     .result
                     .clone()

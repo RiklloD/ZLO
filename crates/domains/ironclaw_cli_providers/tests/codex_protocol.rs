@@ -244,7 +244,7 @@ async fn a_turn_streams_thinking_text_command_output_and_its_diff() {
     assert_eq!(history.last().unwrap().text, "Fixed it.");
     assert_eq!(
         history.last().unwrap().tool_calls,
-        vec!["shell()".to_string()]
+        vec!["shell(cargo test)".to_string()]
     );
 }
 
