@@ -648,7 +648,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         k,
     )
     .help("Attach files")
-    .on_press_tx(pick_files);
+    .on_press(pick_files);
     // t3code's heading: the profile's name is part of the question and
     // opens the combobox ("What should we build in <project>?"). Muted at
     // rest, full ink on hover or while open; a chevron says it opens. A
@@ -728,6 +728,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
             .placeholder("Ask anything…", p.text_faint)
             .caret(p.text, k.selection())
             .label("Message")
+            .spellcheck(s.prefs.spellcheck)
             .pill_colors(p.hover, Some(p.text))
             .pill_icon(move |pill| inline_files::pill_icon_for(&snapshots, pill))
             .on_input_key(on_key)
@@ -807,7 +808,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         composer::dock_matched(s, card)
     };
     let mut card = card
-        .motion(crate::design::motion::DOCK)
+        .motion(crate::design::motion::dock())
         .max_w(HERO_WIDTH)
         .on_drawn_layout_tx(super::thread_drag::saw_draft)
         .on_drop_files(|s: &mut State, files, _| attach(s, files.to_vec()));

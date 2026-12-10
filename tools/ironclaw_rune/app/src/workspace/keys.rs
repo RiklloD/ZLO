@@ -54,6 +54,10 @@ const BINDINGS: &[Binding] = &[
         tx.animated();
         open_command_menu(s)
     }),
+    ("Find in Thread…", "mod+f", |s, tx| {
+        tx.animated();
+        crate::chat::find::open(s)
+    }),
     ("Model Picker…", "mod+shift+m", |s, tx| {
         tx.animated();
         crate::chat::model_picker::open(s)

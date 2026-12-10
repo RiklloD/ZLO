@@ -235,10 +235,10 @@ pub(super) fn trigger(s: &State, k: &Kit, layer: &mut Vec<El>, menu: Menu, summa
         .center_y()
         .radius(design::CONTROL_RADIUS)
         .border(1.0, if open { p.accent } else { p.border })
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .cursor(Cursor::Pointer)
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .child(
             styled(summary, sm(), p.text)
                 .truncate()
@@ -253,7 +253,7 @@ pub(super) fn trigger(s: &State, k: &Kit, layer: &mut Vec<El>, menu: Menu, summa
             p.text_muted,
         ))
         .on_press(move |s: &mut State| toggle_menu(s, menu))
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
 }
 
 /// A picker's menu as a layer entry under its trigger (keyed `anchor`),
@@ -512,8 +512,8 @@ pub(super) fn soul_import(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El>
             .cursor(Cursor::Pointer)
             .fill(if open { p.hover } else { Color::TRANSPARENT })
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
-            .press_scale(motion::PRESS)
+            .hover_motion(motion::hover(), motion::hover())
+            .press_scale(motion::press())
             .on_press(|s: &mut State| toggle_menu(s, Menu::Soul))
             .child(glyph(&icons::COPY, 12.0, p.text_muted))
             .child(styled("Copy from…", xs(), p.text_muted)),
@@ -699,7 +699,7 @@ fn pick_row(p: &Palette, key: String, text: String, on: bool) -> El {
 fn check_box(p: &Palette, key: &str, on: bool) -> El {
     let b = row()
         .key(format!("{key}-box"))
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .mt(2.0)
         .w(14.0)
         .h(14.0)

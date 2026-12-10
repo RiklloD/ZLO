@@ -45,12 +45,14 @@ pub(crate) fn reply(
     // without splitting (a copy of the whole reply) or a cache entry keyed
     // by it. `visual::split` finds blocks by this same opener.
     if !text.contains("```visual") {
-        return prose(s, thread, key, text, streaming, k);
+        return written(s, thread, key, Part::first(key), text, streaming, k).0;
     }
     let segments = segments(text, streaming);
     if let [Segment::Text(_)] = segments.as_slice() {
-        return prose(s, thread, key, text, streaming, k);
+        return written(s, thread, key, Part::first(key), text, streaming, k).0;
     }
+    // The find bar counts a row's matches across its prose parts in order.
+    let mut found = 0;
     let last = segments.len().saturating_sub(1);
     let mut out = col().key(format!("{key}-parts")).w_full().gap(12.);
     for (i, segment) in segments.iter().enumerate() {
@@ -60,8 +62,20 @@ pub(crate) fn reply(
             _ => format!("{key}-v{i}"),
         };
         out = out.child(match segment {
-            Segment::Text(text) => prose(s, thread, &id, text, streaming && i == last, k),
-            Segment::Visual(v) => card(s, &id, v),
+            Segment::Text(text) => {
+                let (part, n) = written(
+                    s,
+                    thread,
+                    &id,
+                    Part { row: key, found },
+                    text,
+                    streaming && i == last,
+                    k,
+                );
+                found += n;
+                part
+            }
+            Segment::Visual(v) => card(s, thread, &id, v, k),
             Segment::Invalid { error, source } => invalid(s, thread, &id, error, source, k),
             Segment::Pending => pending(s, &id, k),
         });
@@ -87,11 +101,27 @@ fn segments(text: &str, streaming: bool) -> Rc<Vec<Segment>> {
     parts
 }
 
+/// Where a piece of prose sits in its transcript row, for the find bar: the
+/// row's key, and how many matches the row's earlier pieces held.
+#[derive(Clone, Copy)]
+pub(crate) struct Part<'a> {
+    pub row: &'a str,
+    pub found: usize,
+}
+
+impl<'a> Part<'a> {
+    /// A row's first (or only) piece.
+    pub(crate) fn first(row: &'a str) -> Self {
+        Self { row, found: 0 }
+    }
+}
+
 /// The reply's Markdown style: Zeron's 14 px reading type on a 22 px line.
 pub(crate) fn markdown_style(s: &State, k: &Kit) -> MarkdownStyle {
     MarkdownStyle::from_kit(k)
         .syntax_theme(crate::design::syntax_theme(&s.palette, k))
         .body_font(flow::reading_type(s, 14., 22.))
+        .text_width(super::content_width(s))
 }
 
 /// The streamed words' fade-in, in seconds. While only word fades run, Rune
@@ -118,17 +148,83 @@ fn word_fade() -> f32 {
     }
 }
 
+/// A stretch of a reply's text: prose, with any structured blocks in it
+/// (callouts, `facts`, `steps`…; `chat::notes`) drawn by rune-kit in their
+/// place. Returns how many find matches its prose holds.
+fn written(
+    s: &State,
+    thread: &str,
+    id: &str,
+    part: Part,
+    text: &str,
+    streaming: bool,
+    k: &Kit,
+) -> (El, usize) {
+    if !super::notes::holds(text) {
+        return prose(s, thread, id, part, text, streaming, k);
+    }
+    let pieces = super::notes::split(text);
+    if !pieces
+        .iter()
+        .any(|p| matches!(p, super::notes::Piece::Block(_)))
+    {
+        return prose(s, thread, id, part, text, streaming, k);
+    }
+    let last = pieces.len().saturating_sub(1);
+    let mut found = part.found;
+    let mut out = col().key(format!("{id}-pieces")).w_full().gap(12.);
+    for (i, piece) in pieces.iter().enumerate() {
+        // The first piece keeps the id, so streamed text stays put.
+        let pid = match i {
+            0 => id.to_string(),
+            _ => format!("{id}-n{i}"),
+        };
+        out = out.child(match piece {
+            super::notes::Piece::Text(text) => {
+                let place = Part {
+                    row: part.row,
+                    found,
+                };
+                let (el, n) = prose(s, thread, &pid, place, text, streaming && i == last, k);
+                found += n;
+                el
+            }
+            super::notes::Piece::Block(source) => {
+                rune_kit::notes::render_note(&format!("{pid}-note"), source, k)
+            }
+        });
+    }
+    (out, found - part.found)
+}
+
 /// Markdown that streams in place; links open in the app (⌘ outside it).
-pub(crate) fn prose(s: &State, thread: &str, id: &str, text: &str, streaming: bool, k: &Kit) -> El {
+/// `part` places it in its transcript row for the find bar; it returns how
+/// many find matches it holds.
+pub(crate) fn prose(
+    s: &State,
+    thread: &str,
+    id: &str,
+    part: Part,
+    text: &str,
+    streaming: bool,
+    k: &Kit,
+) -> (El, usize) {
     // Mid-stream text only grows; paths link once it settles.
     let text = if streaming {
         text.to_string()
     } else {
         file_links::link_paths(text)
     };
+    let (marks, count) =
+        super::find::marks(super::chat_ref(s, thread), part.row, &text, part.found);
     let thread = thread.to_string();
-    Markdown::new(text)
+    let el = Markdown::new(text)
         .style(markdown_style(s, k))
+        .highlights(marks)
+        // A table wider than the column keeps its columns' natural widths
+        // and scrolls sideways, its sides fading; code still wraps.
+        .scroll_wide(true)
+        .wrap_code(true)
         .streaming(streaming)
         .reveal(if streaming { word_fade() } else { 0. })
         .selectable(true)
@@ -137,15 +233,19 @@ pub(crate) fn prose(s: &State, thread: &str, id: &str, text: &str, streaming: bo
             actions::open_link(s, &thread, href, external, tx);
         })
         .build(k)
-        .key(id.to_string())
+        .key(id.to_string());
+    (el, count)
 }
 
 /// Commentary (what the agent says between its calls): the reply's
 /// Markdown one step down, 13 px in muted ink, so only the answer reads at
 /// full weight (t3code's work entries).
 pub(crate) fn commentary(s: &State, thread: &str, id: &str, text: &str, k: &Kit) -> El {
+    let source = file_links::link_paths(text);
+    let (marks, _) = super::find::marks(super::chat_ref(s, thread), id, &source, 0);
     let thread = thread.to_string();
-    Markdown::new(file_links::link_paths(text))
+    Markdown::new(source)
+        .highlights(marks)
         .style(
             MarkdownStyle::from_kit(k)
                 .syntax_theme(crate::design::syntax_theme(&s.palette, k))
@@ -201,17 +301,21 @@ fn invalid(s: &State, thread: &str, id: &str, error: &str, source: &str, k: &Kit
                 .color(p.warning)
                 .wrap(),
         )
-        .child(prose(
-            s,
-            thread,
-            id,
-            &format!("```json\n{source}\n```"),
-            false,
-            k,
-        ))
+        .child(
+            prose(
+                s,
+                thread,
+                id,
+                Part::first(id),
+                &format!("```json\n{source}\n```"),
+                false,
+                k,
+            )
+            .0,
+        )
 }
 
-fn card(s: &State, id: &str, v: &Visual) -> El {
+fn card(s: &State, thread: &str, id: &str, v: &Visual, k: &Kit) -> El {
     let p = &s.palette;
     let mut frame = card_frame(s, format!("{id}-card"));
     if let Some(title) = &v.title {
@@ -228,7 +332,7 @@ fn card(s: &State, id: &str, v: &Visual) -> El {
                 .color(p.text_muted),
         );
     }
-    frame.child(body(s, id, v))
+    frame.child(body(s, thread, id, v, k))
 }
 
 /// Series `i`'s colour: the accent turned by `i` hue steps.
@@ -239,13 +343,12 @@ fn color(p: &Palette, i: usize) -> Color {
     Color::from_oklab([l, a * cos - b * sin, a * sin + b * cos, alpha])
 }
 
-fn body(s: &State, id: &str, v: &Visual) -> El {
+fn body(s: &State, thread: &str, id: &str, v: &Visual, k: &Kit) -> El {
     let p = &s.palette;
     let unit = v.unit.as_deref();
     match &v.body {
-        Body::Bar { x, series } => bars(s, id, x, series, unit),
-        Body::Line { x, series } if series.len() == 1 => plot(s, id, x, series, unit, false),
-        Body::Line { x, series } => with_legend(s, plot(s, id, x, series, unit, false), series),
+        Body::Bar { x, series } => bars(s, thread, id, x, series, unit, k),
+        Body::Line { x, series } => lines(s, thread, id, x, series, unit, k),
         Body::Area { x, series } => {
             let chart = plot(s, id, x, series, unit, true);
             match series.len() {
@@ -349,51 +452,79 @@ fn x_labels(s: &State, x: &[String]) -> El {
     out
 }
 
-fn bars(s: &State, id: &str, x: &[String], series: &Series, unit: Option<&str>) -> El {
-    let p = &s.palette;
-    let (lo, hi) = span(series.values.iter().copied());
-    let fill = color(p, 0);
-    let plot_h = CHART_HEIGHT - 20.;
-    let mut columns = row()
-        .key(format!("{id}-bars"))
-        .grow(1.)
-        .h(plot_h)
-        .gap(4.)
-        .items_end();
-    for (i, (label, value)) in x.iter().zip(series.values.iter()).enumerate() {
-        let h = ((value.max(0.) - lo.max(0.)) / (hi - lo)) as f32 * plot_h;
-        columns = columns.child(
-            col()
-                .key(format!("{id}-bar-{i}"))
-                .grow(1.)
-                .h_full()
-                .justify_end()
-                // The bar under the pointer gets a faint column behind it,
-                // fading in and out, as its tooltip comes up.
-                .radius(3.)
-                .hover(p.hover)
-                .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
-                .help(format!(
-                    "{label} · {}: {}",
-                    series.name,
-                    exact(*value, unit)
-                ))
-                .child(el().w_full().h(h.max(1.)).radius(3.).fill(fill)),
-        );
-    }
-    col()
-        .w_full()
-        .h(CHART_HEIGHT)
-        .child(
-            row()
-                .w_full()
-                .child(axis(s, lo, hi, unit, plot_h))
-                .child(columns),
-        )
-        .child(x_labels(s, x))
+/// The index under the pointer in chart `id`, when it is this chat's.
+fn hovered(s: &State, thread: &str, id: &str) -> Option<usize> {
+    super::chat_ref(s, thread)?
+        .chart_hover
+        .as_ref()
+        .filter(|(chart, _)| chart == id)
+        .map(|(_, ix)| *ix)
 }
 
-/// Line or area series over one x axis; several series share the axis.
+/// A chart's `on_hover`: remember the index for the next view run (the row's
+/// memo keys on it, `ChatState::chart_hover_in`).
+fn hover(thread: &str, id: &str) -> impl Fn(&mut State, Option<usize>) + 'static {
+    let (thread, id) = (thread.to_string(), id.to_string());
+    move |s: &mut State, ix: Option<usize>| {
+        if let Some(c) = super::chat_for(s, &thread) {
+            c.chart_hover = ix.map(|ix| (id.clone(), ix));
+        }
+    }
+}
+
+/// One series as rune-kit's bar chart: a value axis with round ticks, and
+/// the bar under the pointer read out exactly.
+fn bars(
+    s: &State,
+    thread: &str,
+    id: &str,
+    x: &[String],
+    series: &Series,
+    unit: Option<&str>,
+    k: &Kit,
+) -> El {
+    let unit = unit.map(str::to_string);
+    rune_kit::BarChart::new(format!("{id}-bars"))
+        .label(series.name.clone())
+        .bars(
+            x.iter()
+                .cloned()
+                .zip(series.values.iter().map(|v| *v as f32)),
+        )
+        .height(CHART_HEIGHT)
+        .color(color(&s.palette, 0))
+        .format(move |v| exact(f64::from(v), unit.as_deref()))
+        .hovered(hovered(s, thread, id))
+        .on_hover(hover(thread, id))
+        .build(k)
+}
+
+/// Line series over one x axis as rune-kit's line chart: its own legend, a
+/// guide at the pointer and every series' value there.
+fn lines(
+    s: &State,
+    thread: &str,
+    id: &str,
+    x: &[String],
+    series: &[Series],
+    unit: Option<&str>,
+    k: &Kit,
+) -> El {
+    let unit = unit.map(str::to_string);
+    let mut chart = rune_kit::LineChart::new(format!("{id}-plot"))
+        .labels(x.iter().cloned())
+        .height(CHART_HEIGHT)
+        .format(move |v| compact(f64::from(v), unit.as_deref()))
+        .hovered(hovered(s, thread, id))
+        .on_hover(hover(thread, id));
+    for (i, series) in series.iter().enumerate() {
+        let values: Vec<f32> = series.values.iter().map(|v| *v as f32).collect();
+        chart = chart.series_colored(series.name.clone(), values, color(&s.palette, i));
+    }
+    chart.build(k)
+}
+
+/// Area series over one x axis; several series share the axis.
 fn plot(
     s: &State,
     id: &str,
@@ -508,7 +639,10 @@ fn pie(s: &State, id: &str, x: &[String], series: &Series, unit: Option<&str>) -
                 .mx(-4.)
                 .radius(4.)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+                .hover_motion(
+                    crate::design::motion::hover(),
+                    crate::design::motion::hover(),
+                )
                 .help(format!("{label}: {}", exact(*value, unit))),
         );
     }

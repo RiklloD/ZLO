@@ -548,7 +548,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
             .on_press(|s: &mut State| super::go_to(s, super::Step::Memory))
             .build(k)
             .key("agents-continue")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     )
 }
 
@@ -602,7 +602,7 @@ fn agent_row(s: &State, k: &Kit, driver: Driver) -> El {
             .on_press(move |s: &mut State| press(s, driver, install))
             .build(k)
             .key(key)
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let action = |install: bool| {
         let command = if install {
@@ -737,7 +737,7 @@ fn install_shown(s: &State, k: &Kit, driver: Driver) -> Option<(String, El)> {
                         .on_press(move |s: &mut State| crate::cli_install::cancel(s, runtime))
                         .build(k)
                         .key(format!("agent-install-cancel-{runtime}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         ),
         Phase::Stopping => (
@@ -777,7 +777,7 @@ fn install_shown(s: &State, k: &Kit, driver: Driver) -> Option<(String, El)> {
                         restart
                             .build(k)
                             .key(format!("agent-install-restart-{runtime}"))
-                            .press_scale(motion::PRESS),
+                            .press_scale(motion::press()),
                     ),
             )
         }
@@ -793,7 +793,7 @@ fn install_shown(s: &State, k: &Kit, driver: Driver) -> Option<(String, El)> {
                         .on_press(move |s: &mut State| crate::cli_install::start(s, runtime))
                         .build(k)
                         .key(format!("agent-install-retry-{runtime}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     small("Open in Terminal", Look::Ghost)
@@ -804,7 +804,7 @@ fn install_shown(s: &State, k: &Kit, driver: Driver) -> Option<(String, El)> {
                         })
                         .build(k)
                         .key(format!("agent-install-terminal-{runtime}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         ),
     })
@@ -835,7 +835,7 @@ fn terminal_panel(s: &State, k: &Kit, t: &AgentTerminal) -> El {
                 .on_press(move |s: &mut State| open_terminal(s, driver, install))
                 .build(k)
                 .key("agent-terminal-retry")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     actions = actions.child(
@@ -847,7 +847,7 @@ fn terminal_panel(s: &State, k: &Kit, t: &AgentTerminal) -> El {
         .on_press(close_terminal)
         .build(k)
         .key("agent-terminal-close")
-        .press_scale(motion::PRESS),
+        .press_scale(motion::press()),
     );
     let mut caption = text(caption)
         .key("caption")

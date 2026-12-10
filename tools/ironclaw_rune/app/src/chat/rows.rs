@@ -183,12 +183,13 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                 .collect();
             let chips = parts.iter().any(|p| !matches!(p, Placed::Text(_)));
             let body = if !chips {
-                text(words.clone())
+                let body = text(words.clone())
                     .key(format!("{key}-text"))
                     .font(flow::type_at(s, 14., 22., 400.))
                     .color(p.text)
                     .wrap_anywhere()
-                    .selectable(true)
+                    .selectable(true);
+                super::find::mark_text(s, chat, key, words, body)
             } else {
                 placed_body(s, thread, key, &parts, attachments)
             };
@@ -614,7 +615,7 @@ fn placed_body(
                         let path = PathBuf::from(path);
                         pressable_card(s, card)
                             .on_press(move |s: &mut State| actions::open_backend_file(s, &path))
-                            .press_scale(crate::design::motion::PRESS_CARD)
+                            .press_scale(crate::design::motion::press_card())
                     }
                     _ => card,
                 };
@@ -670,10 +671,14 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
     }
     let (chip, thread) = (chip.clone(), thread.to_string());
     pressable_card(s, card)
-        .press_scale(crate::design::motion::PRESS_CARD)
+        .press_scale(crate::design::motion::press_card())
         .on_press(move |s: &mut State| {
             let remote = crate::remote::backend_is_remote(s);
             match (&chip.local_path, &chip.message_id) {
+                // A picture on this computer opens in the viewer.
+                (Some(path), _) if !remote && super::viewer::shows(&chip.filename) => {
+                    super::viewer::open_file(s, std::path::Path::new(path), &chip.filename)
+                }
                 (Some(path), _) if !remote => actions::open_with_system(std::path::Path::new(path)),
                 (_, Some(_)) => actions::open_attachment(s, &thread, chip.clone()),
                 (Some(path), None) => actions::open_backend_file(s, std::path::Path::new(path)),
@@ -687,7 +692,10 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
 fn pressable_card(s: &State, card: El) -> El {
     card.cursor(rune::Cursor::Pointer)
         .hover(s.palette.active)
-        .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+        .hover_motion(
+            crate::design::motion::hover(),
+            crate::design::motion::hover(),
+        )
 }
 
 /// A gate row's fields.
@@ -717,7 +725,7 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         Button::new(label.to_string())
             .variant(variant)
             .control_size(ControlSize::Regular)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 actions::resolve_gate(s, &thread, run.clone(), gate.clone(), decision, tx)
             })
             .build(k)

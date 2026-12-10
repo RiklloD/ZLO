@@ -103,6 +103,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(paper) = crate::design::look::paper_layer(s) {
         root = root.child(paper);
     }
+    // The tuning panel floats over everything; nothing while closed.
+    root = root.child(crate::design::tune::layer(s));
     command::view(s, &k, &mut layer);
     if s.workspace.quick_fixture {
         layer.push(
@@ -112,6 +114,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .child(super::quick::fixture_card(s)),
         );
     }
+    crate::chat::viewer::layer(s, cx, &k, &mut layer);
     confirm_delete(s, &k, &mut layer);
     super::inbox::custom_snooze::view(s, &k, &mut layer);
     update_button::preview_card(s, &k, &mut layer);

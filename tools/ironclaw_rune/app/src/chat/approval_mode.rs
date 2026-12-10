@@ -299,7 +299,7 @@ pub fn pill(s: &State, chat: &ChatState, _k: &Kit) -> El {
             rune_kit::RollingText::new(format!("{anchor}-label"), label_text)
                 .font(flow::type_at(s, 13., 18., 400.))
                 .color(p.text_muted)
-                .spring(crate::design::motion::ROLL)
+                .spring(crate::design::motion::roll())
                 .build(_k),
         );
     }
@@ -318,8 +318,8 @@ pub fn pill(s: &State, chat: &ChatState, _k: &Kit) -> El {
     if a.compact {
         pill = pill.help(format!("Approvals: {label_text}"));
     }
-    pill.press_scale(design::motion::PRESS)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+    pill.press_scale(design::motion::press())
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let Some(c) = chat_ref(s, &id) else { return };
             let read_only = super::computer::read_only_setting(s, &id);
             let menu = menu(&c.approval, current, read_only);

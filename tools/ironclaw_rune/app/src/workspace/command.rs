@@ -65,6 +65,7 @@ enum Cmd {
     Scheme(&'static str),
     StatusBar,
     ToggleScheme,
+    Tune,
     Browser,
     Triage,
 }
@@ -86,6 +87,7 @@ impl Cmd {
             Cmd::Scheme(value) => format!("scheme:{value}"),
             Cmd::StatusBar => "status-bar".into(),
             Cmd::ToggleScheme => "toggle-scheme".into(),
+            Cmd::Tune => "tune".into(),
             Cmd::Browser => "browser".into(),
             Cmd::Triage => "triage".into(),
         }
@@ -543,6 +545,14 @@ fn entries(s: &State) -> Vec<Entry> {
         profile: None,
     });
     out.push(Entry {
+        cmd: Cmd::Tune,
+        icon: &icons::SLIDERS_HORIZONTAL,
+        title: "Tune motion".into(),
+        hint: "⌃⌥⌘K".into(),
+        hit: None,
+        profile: None,
+    });
+    out.push(Entry {
         cmd: Cmd::Browser,
         icon: &icons::GLOBE,
         title: "Open the web UI in the browser".into(),
@@ -711,6 +721,7 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         }
         Cmd::StatusBar => super::toggle_status_bar(s),
         Cmd::ToggleScheme => super::toggle_scheme(s, tx),
+        Cmd::Tune => crate::design::tune::toggle(s, tx),
         Cmd::Browser => super::open_in_browser(s, tx),
         Cmd::Triage => super::triage::start(s),
     }
@@ -833,6 +844,7 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     ),
             ),
         );
+    let list = crate::design::look::scroll_bar(list);
     let input = TextInput::new(&menu.input)
         .width(None)
         .placeholder(if menu.adding {
@@ -1104,7 +1116,7 @@ fn entry_row(s: &State, ix: usize, e: &Entry, on: bool) -> El {
                 m.selected = ix;
             }
         })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| run(s, cmd.clone(), tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| run(s, cmd.clone(), tx))
         .child(match &e.profile {
             Some((id, name)) => el().size(MARK_SIZE, MARK_SIZE).center().child(profile_mark(
                 s,

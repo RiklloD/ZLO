@@ -52,9 +52,9 @@ fn lens_chip(s: &State, kind: Option<Kind>, count: usize, on: bool) -> El {
         .border(1., if on { p.border_strong } else { p.border })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS)
-        .motion(motion::SLIDE)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press())
+        .motion(motion::slide())
         .cursor(rune::Cursor::Pointer)
         .child(row().child(ui::line(
             kind.map_or("All", Kind::label),
@@ -292,9 +292,9 @@ fn card(s: &State, k: &Kit, o: &OutputsState, node: &Node, width: f32, pinned: b
         .border(1., if showing { p.border_strong } else { p.border })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .hover_group()
-        .press_scale(motion::PRESS_CARD)
+        .press_scale(motion::press_card())
         .cursor(rune::Cursor::Pointer)
         .transition(motion::fade());
     if let Some(window) = peek(s, o, node, width) {
@@ -377,7 +377,7 @@ fn heading(s: &State, section: &Section) -> El {
             .label(format!("Go to “{}”", section.title))
             .help("Show this message in the conversation")
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
+            .hover_motion(motion::hover(), motion::hover())
             .hover_group()
             .cursor(rune::Cursor::Pointer)
             // Always there, so the heading reads as a way back to its
@@ -412,7 +412,7 @@ fn working(s: &State, o: &OutputsState, section: &Section, width: f32) -> El {
                 .items_center()
                 .radius(crate::design::ROW_RADIUS)
                 .hover(p.hover)
-                .hover_motion(motion::HOVER, motion::HOVER)
+                .hover_motion(motion::hover(), motion::hover())
                 .cursor(rune::Cursor::Pointer)
                 .child(kit::chevron(
                     "chevron",

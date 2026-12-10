@@ -168,6 +168,10 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         title_of(row_data)
     );
     let open_id = row_id.clone();
+    // The row's title, and the header title that opening this thread mounts
+    // (`shell::frame::breadcrumb` keys it by its words).
+    let launch_from = format!("row-{row_key}/title");
+    let launch_to = format!("breadcrumb-leaf-{}", title_of(row_data));
     let menu_id = row_id.clone();
     let hover_id = row_id.clone();
     let warm_id = row_data.thread_id.clone();
@@ -193,11 +197,14 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .hover_group()
         // The wash and the hover actions fade in, and the card sinks a
         // hair while pressed (springing back as a drag leaves it).
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
-        .on_press(move |s: &mut State| {
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             details::close(s);
             if !thread_drag::take_press(s) {
+                // The header's new title starts on this row's and rises
+                // to its place (`Tx::launch`; the row keeps its own).
+                tx.launch(launch_from.clone(), launch_to.clone());
                 open_row(s, &open_id);
             }
         })
@@ -218,20 +225,18 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
             details::close(s);
             thread_drag::drag(s, &drag_computer, &drag_id, &drag_title, d, tx)
         })
-        .child(meta)
-        .child(
-            ui::side_tw(
-                title,
-                design::SIDEBAR_TITLE_SIZE,
-                if unread { SEMIBOLD } else { ui::MEDIUM },
-                ink,
-            )
-            // Full ink while the card is hovered, on its hover fade (paint
-            // only, no commit).
-            .group_color(p.text)
-            .truncate(),
-        )
-        .child(foot(s, entry));
+        .child(meta);
+    let title_el = ui::side_tw(
+        title,
+        design::SIDEBAR_TITLE_SIZE,
+        if unread { SEMIBOLD } else { ui::MEDIUM },
+        ink,
+    )
+    // Full ink while the card is hovered, on its hover fade (paint
+    // only, no commit).
+    .group_color(p.text)
+    .truncate();
+    card = card.child(title_el.key("title")).child(foot(s, entry));
     if focused && let Some(snippet) = message_snippet(s, &row_id, row_data) {
         card = card.child(snippet);
     }
@@ -243,7 +248,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     let mut out = col()
         .key(format!("card-box-{row_key}"))
         .w_full()
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         // The details card (`details`) anchors on this.
         .child(
             el().key(format!("{}-trigger", details::details_key(&row_id)))
@@ -422,8 +427,8 @@ pub(super) fn slim(
             ui::hover_wash(p)
         })
         .hover_group()
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .on_press(move |s: &mut State| open_row(s, &open_id))
         .on_secondary_press(move |s: &mut State, at, tx| {
             crate::workspace::inbox::open_row_menu(s, &menu_id, at, tx)
@@ -460,7 +465,7 @@ pub(super) fn slim(
     let mut out = col()
         .key(format!("slim-box-{row_key}"))
         .w_full()
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .child(slim);
     if let Some(line) = line {
         out = out.child(el().pl(34.).pb(4.).child(line));

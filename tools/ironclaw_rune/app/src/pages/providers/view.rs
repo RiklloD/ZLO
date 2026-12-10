@@ -226,7 +226,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .on_press(move |s: &mut State| super::toggle_models(s, provider.clone()))
                 .build(k)
                 .key(format!("models-{ix}"))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     if usable && pv.adapter != CODEX_ADAPTER {
@@ -240,7 +240,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
             )
             .build(k)
             .key(format!("test-{ix}"))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     if pv.adapter == CODEX_ADAPTER && !pv.active {
@@ -251,7 +251,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .on_press(move |s: &mut State| super::start_codex(s, id.clone()))
                 .build(k)
                 .key(format!("codex-login-{ix}"))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     if pv.accepts_api_key {
@@ -269,7 +269,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
             .on_press(move |s: &mut State| super::open_key_editor(s, id.clone()))
             .build(k)
             .key(format!("set-key-{ix}"))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     // Remove sits last. A built-in stays in the catalog: removing it drops
@@ -287,7 +287,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .on_press(move |s: &mut State| s.pages.providers.confirm_delete = Some(id.clone()))
                 .build(k)
                 .key(format!("delete-provider-{ix}"))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
 
@@ -327,7 +327,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
     // glide to their new places (`ROW_RESORT`) and a new one wipes in.
     let mut card = card(p)
         .key(format!("provider-{}", pv.id))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(
             row()
@@ -415,14 +415,14 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                         .on_press(move |s: &mut State| super::delete_provider(s, id.clone()))
                         .build(k)
                         .key(format!("confirm-delete-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
                         .on_press(|s: &mut State| s.pages.providers.confirm_delete = None)
                         .build(k)
                         .key(format!("cancel-delete-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }
@@ -456,17 +456,17 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                         .child(crate::design::kit::Spinner::new().size(12.).build(k))
                         .child(
                             button_sized("Open page", Look::Ghost, Size::Small)
-                                .on_press_tx(move |_: &mut State, tx| open_url(tx, &uri))
+                                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &uri))
                                 .build(k)
                                 .key(format!("codex-open-{ix}"))
-                                .press_scale(motion::PRESS),
+                                .press_scale(motion::press()),
                         )
                         .child(
                             button_sized("Cancel", Look::Ghost, Size::Small)
                                 .on_press(|s: &mut State| s.pages.providers.codex = None)
                                 .build(k)
                                 .key(format!("codex-cancel-{ix}"))
-                                .press_scale(motion::PRESS),
+                                .press_scale(motion::press()),
                         ),
                 )),
         );
@@ -502,14 +502,14 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                         .on_press(move |s: &mut State| super::save_key(s, provider.clone()))
                         .build(k)
                         .key(format!("save-key-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
                         .on_press(|s: &mut State| s.pages.providers.key_editor = None)
                         .build(k)
                         .key(format!("cancel-key-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }
@@ -690,7 +690,7 @@ fn render_quick_switch(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                             .build(k),
                     )
                     .key(format!("pinned-{model}"))
-                    .motion(motion::ROW_RESORT)
+                    .motion(motion::row_resort())
                     .transition(motion::glyph_pop())
                 })),
         );
@@ -783,7 +783,7 @@ fn render_tile(s: &State, pv: &LlmProviderView) -> El {
     // to its new cell; its open/closed rim morphs instead of flipping.
     col()
         .key(format!("tile-{}", pv.id))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .role("button")
         .label(display_name(&pv.id))
         .focusable(true)
@@ -794,10 +794,10 @@ fn render_tile(s: &State, pv: &LlmProviderView) -> El {
         .border(1., if open { p.accent } else { p.border })
         .fill(if open { p.active } else { base })
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut State| super::open_tile(s, &provider))
-        .press_scale(motion::PRESS_CARD)
+        .press_scale(motion::press_card())
         .child(
             row()
                 .w_full()

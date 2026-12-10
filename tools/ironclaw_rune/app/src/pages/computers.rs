@@ -396,7 +396,7 @@ pub fn add_computer(s: &State, k: &Kit) -> El {
             list = list.child(
                 row()
                     .key(format!("found-{}", f.peer.dns_name))
-                    .motion(motion::ROW_RESORT)
+                    .motion(motion::row_resort())
                     .transition(motion::reveal())
                     .w_full()
                     .gap(10.)
@@ -645,7 +645,7 @@ fn issued_code(s: &State, k: &Kit, issued: &Issued) -> El {
                         &crate::icons::COPY
                     })
                     .rolling("copy-link-label")
-                    .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         tx.copy(if link.is_empty() {
                             code.clone()
                         } else {
@@ -655,7 +655,7 @@ fn issued_code(s: &State, k: &Kit, issued: &Issued) -> El {
                     })
                     .build(k)
                     .key("copy-link")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 )
                 .child(press_button(
                     k,

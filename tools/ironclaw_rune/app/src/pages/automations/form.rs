@@ -790,7 +790,7 @@ pub fn render_form(
                     .on_press(save_form)
                     .build(k)
                     .key("form-save")
-                    .press_scale(crate::design::motion::PRESS),
+                    .press_scale(crate::design::motion::press()),
             ),
     )
 }

@@ -246,8 +246,8 @@ fn tool_group(
         .cursor(Cursor::Pointer)
         .fill(block_fill(p))
         .hover(hover_wash(p))
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .child(chevron(
             &format!("tool-group-{title}-chevron"),
             open,

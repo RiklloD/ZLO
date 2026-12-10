@@ -174,7 +174,7 @@ pub(super) fn submit(s: &mut State, sub: Submission, voice: Option<crate::voice:
                 // chat's transcript mounts in this same commit, so the prompt
                 // has no earlier place to climb from (the rise is the fade
                 // `prompt_rise` draws by time, which no commit spring touches).
-                tx.motion(crate::design::motion::DOCK);
+                tx.motion(crate::design::motion::dock());
             }
             Err(e) => {
                 if let Some(v) = voice {

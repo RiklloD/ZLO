@@ -271,7 +271,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
         .key(format!("agent-{}", m.key))
         // Live-sorted: a resort glides, an arrival wipes in, in commits
         // that animate.
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(rune::Transition::reveal(rune::Edge::Top))
         .w_full()
         .radius(8.)
@@ -294,7 +294,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
         .focus_ring(2., -2., crate::design::kit(p).c.border_focus)
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
         .on_secondary_press(move |s: &mut State, at, tx| super::lane_menu(s, &menu_key, at, tx))
         .on_press(move |s: &mut State| {
@@ -482,7 +482,7 @@ fn drawer(s: &State, k: &Kit, m: &Member<'_>, here: bool) -> El {
         actions = actions.child(
             ui::btn(if copied { "Copied" } else { "Copy" })
                 .icon(if copied { &icons::CHECK } else { &icons::COPY })
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.copy(copy.clone());
                     flash::flash(s, "agent-copy", tx);
                 })
@@ -630,7 +630,7 @@ pub(super) fn waiting(s: &State, fam: &[Member<'_>], open: Option<&str>) -> El {
                     .child(ui::line(name, sm(), p.text).grow(1.).min_w(0.))
                     .child(row().child(ui::line("Answer", xs(), p.text_muted)))
                     .child(icon(&icons::CORNER_UP_RIGHT, 12.).color(p.text_faint))
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         let nav = &mut s.workspace.agents;
                         nav.results = false;
                         nav.filter = None;

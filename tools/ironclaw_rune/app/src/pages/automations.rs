@@ -332,8 +332,8 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
             chip = chip
                 .cursor(Cursor::Pointer)
                 .hover(p.hover)
-                .hover_motion(motion::HOVER, motion::HOVER)
-                .press_scale(motion::PRESS)
+                .hover_motion(motion::hover(), motion::hover())
+                .press_scale(motion::press())
                 .on_press(open_thread(thread));
         }
         chip
@@ -348,7 +348,7 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
             })
             .build(k)
             .key("run-now")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     if !finished {
         let id = id.clone();
@@ -359,14 +359,14 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 .on_press(move |s: &mut State| act(s, id.clone(), AutomationAction::Resume))
                 .build(k)
                 .key("resume")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         } else {
             icon_button(&icons::PAUSE, "Pause schedule")
                 .disabled(busy)
                 .on_press(move |s: &mut State| act(s, id.clone(), AutomationAction::Pause))
                 .build(k)
                 .key("pause")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         });
     }
     buttons.push({
@@ -377,7 +377,7 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 .on_press(move |s: &mut State| act(s, id.clone(), AutomationAction::Delete))
                 .build(k)
                 .key("delete-confirm")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         } else {
             icon_button(&icons::DELETE, "Delete automation")
                 .disabled(busy)
@@ -386,7 +386,7 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
                 })
                 .build(k)
                 .key("delete")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         }
     });
 
@@ -451,7 +451,7 @@ fn render_row(s: &State, k: &Kit, a: &RebornAutomationInfo) -> El {
     // glides (`refresh_shown`); a background re-read lands at once.
     let mut c = card(p)
         .key(format!("automation-{id}"))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(
             row()
@@ -541,7 +541,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
             .on_press(|s: &mut State| form::open_form(s, None))
             .build(k)
             .key("new-automation")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         refresh_button(k, refresh),
     ]);
     let rows: Vec<El> = this.items.iter().map(|a| render_row(s, k, a)).collect();

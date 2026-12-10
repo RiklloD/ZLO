@@ -208,7 +208,7 @@ impl Ctx {
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .icon(&icons::CHEVRON_DOWN)
-                .on_press_tx(|s: &mut State, tx| {
+                .on_press(|s: &mut State, tx: &mut rune::Tx| {
                     tx.keep_on_screen("fold-settled");
                     s.workspace.inbox.settled_limit += SETTLED_PAGE;
                 })
@@ -226,7 +226,7 @@ impl Ctx {
             self.lines.get(i),
             Some(Line::Card { .. } | Line::Slim { .. })
         ) {
-            line = line.motion(motion::ROW_RESORT);
+            line = line.motion(motion::row_resort());
         }
         line
     }
@@ -338,7 +338,7 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
         kit: k.clone(),
     });
     let keys = ctx.clone();
-    col()
+    let viewport = col()
         .key(SCROLL)
         .w_full()
         .grow(1.0)
@@ -369,7 +369,8 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
                     move |s: &State, i| keys.key(s, i),
                     move |s: &State, i| ctx.build(s, i),
                 ),
-        )
+        );
+    crate::design::look::scroll_bar(viewport)
 }
 
 #[cfg(test)]

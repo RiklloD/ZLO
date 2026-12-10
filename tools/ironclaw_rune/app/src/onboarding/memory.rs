@@ -221,7 +221,7 @@ fn supermemory_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
                     .on_press(import_key)
                     .build(k)
                     .key("memory-import-key")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             );
         }
         actions = actions
@@ -243,15 +243,15 @@ fn supermemory_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
                     .on_press(save_key)
                     .build(k)
                     .key("memory-save-key")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             );
         if let Some(url) = key.docs_url.clone() {
             actions = actions.child(
                 button_sized("Get a key", Look::Ghost, Size::Small)
-                    .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                     .build(k)
                     .key("memory-get-key")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             );
         }
         block = block.child(actions);
@@ -282,7 +282,7 @@ fn wiki_row(s: &State, k: &Kit, wiki: &MemoryWikiStatus) -> El {
                 .on_press(build_wiki)
                 .build(k)
                 .key("memory-build-wiki")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
     };
     list_row(
@@ -364,7 +364,7 @@ pub fn view(s: &State, k: &Kit) -> StepView {
             .on_press(|s: &mut State| super::go_to(s, super::Step::Projects))
             .build(k)
             .key("memory-continue")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     )
 }
 

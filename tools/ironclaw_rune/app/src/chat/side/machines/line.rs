@@ -248,7 +248,7 @@ fn station(s: &State, k: &Kit, m: &Machine<'_>, open: bool, wide: bool) -> El {
         } else {
             p.surface_card.alpha(if p.light { 0.8 } else { 0.55 })
         })
-        .motion(crate::design::motion::SLIDE)
+        .motion(crate::design::motion::slide())
         .child(card::head(s, k, m, open, wide));
     if open && !wide {
         plate = plate.child(
@@ -350,7 +350,10 @@ fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
         ghost(s, "machines-add", "Add a computer".into(), sub.into(), None)
             .hover(p.hover)
             .press(p.hover)
-            .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+            .hover_motion(
+                crate::design::motion::hover(),
+                crate::design::motion::hover(),
+            )
             .cursor(rune::Cursor::Pointer)
             .role("button")
             .on_press(|s: &mut State| crate::workspace::show(s, Page::Computers)),

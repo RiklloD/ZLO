@@ -230,7 +230,7 @@ fn send_question(
 /// plate cutting in, and it sinks a little while pressed.
 fn option_chip(s: &State, chip: El) -> El {
     chip.motion(crate::design::styles::Style::of(&s.prefs).slide)
-        .press_scale(crate::design::motion::PRESS)
+        .press_scale(crate::design::motion::press())
 }
 
 fn small_button(label: &str, variant: ButtonVariant) -> Button {
@@ -327,7 +327,7 @@ pub(crate) fn render_question(
                 .gap(8.)
                 .child(
                     small_button("Submit", ButtonVariant::Contrast)
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                             send_question(s, &thread, run.clone(), gate.clone(), &form1, true, tx)
                         })
                         .build(k)
@@ -336,7 +336,7 @@ pub(crate) fn render_question(
                 .child(
                     small_button("Dismiss", ButtonVariant::Ghost)
                         .help("The agent reads that you declined to answer")
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                             send_question(
                                 s,
                                 &thread2,

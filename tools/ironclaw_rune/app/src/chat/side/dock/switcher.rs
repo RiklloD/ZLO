@@ -129,7 +129,7 @@ pub(super) fn switcher(s: &State, dock: Dock, w: f32) -> El {
 }
 
 /// The raised highlight under the tab in use, one element per dock: a
-/// switch glides it to the new tab on [`motion::PILL`], changing width as
+/// switch glides it to the new tab on [`motion::pill`], changing width as
 /// it goes (a dock resizing carries it with the tabs on the resize's
 /// spring). It comes last in the rail (absolute, so the tabs keep their
 /// places) and paints under them.
@@ -148,7 +148,7 @@ fn active_pill(s: &State, dock: Dock, x: f32, w: f32) -> El {
         .paint_order(-1)
         .a11y_hidden()
         .transition(Transition::none())
-        .motion(motion::PILL)
+        .motion(motion::pill())
 }
 
 /// What every tab of a rail shares: a keyboard-reachable button `width`
@@ -174,7 +174,7 @@ fn pill(s: &State, key: String, label: &str, active: bool, width: f32) -> El {
         .cursor(Cursor::Pointer)
         .hover_group()
         .hover_motion(st.hover, st.hover)
-        .motion(motion::PILL);
+        .motion(motion::pill());
     // The raised highlight is the rail's gliding `active_pill`.
     if active { pill } else { pill.hover(p.hover) }
 }

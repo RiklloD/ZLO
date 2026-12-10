@@ -255,7 +255,7 @@ fn button(
             .disabled(cx.busy)
             .on_press(press(cx, action, payload))
             .build(cx.k)
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     )
 }
 
@@ -343,15 +343,15 @@ fn list_item(cx: &Ctx, path: &str, item: &ListItem) -> El {
             // While the plugin answers a press the rows that act dim, and
             // light again as the answer lands, on the slide spring.
             .opacity(if cx.busy { BUSY_DIM } else { 1. })
-            .opacity_motion(motion::SLIDE);
+            .opacity_motion(motion::slide());
         if !cx.busy {
             // The hover wash fades and a press sinks the row a hair, as
             // the app's own rows do.
             out = out
                 .hover(design::kit::hover_wash(p))
                 .press(design::kit::hover_wash(p))
-                .hover_motion(motion::HOVER, motion::HOVER)
-                .press_scale(motion::PRESS_CARD)
+                .hover_motion(motion::hover(), motion::hover())
+                .press_scale(motion::press_card())
                 .on_press(press(cx, action, &item.payload));
         }
         out = out.child(

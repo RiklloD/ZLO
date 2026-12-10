@@ -770,7 +770,7 @@ fn profile_row(s: &State, ix: usize, profile: &InboxProfile, query: &str, on: bo
     if let Some(folder) = profile.folder.as_deref() {
         r = r.help(short_folder(folder));
     }
-    r.on_press_tx(move |s: &mut State, tx: &mut Tx| activate(s, ix, tx))
+    r.on_press(move |s: &mut State, tx: &mut Tx| activate(s, ix, tx))
 }
 
 fn add_row(s: &State, ix: usize, on: bool) -> El {
@@ -798,7 +798,7 @@ fn add_row(s: &State, ix: usize, on: bool) -> El {
                 .min_w(0.0)
                 .child(t("Add profile", SM, ink).truncate()),
         )
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| activate(s, ix, tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| activate(s, ix, tx))
 }
 
 /// The search field on top, as t3code's `ComboboxSearchInput`.

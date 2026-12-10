@@ -19,6 +19,7 @@ pub mod paper;
 pub mod prefs;
 pub mod styles;
 pub mod themes;
+pub mod tune;
 pub mod wallpaper;
 
 use rune::Color;

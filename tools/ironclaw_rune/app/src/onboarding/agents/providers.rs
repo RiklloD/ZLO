@@ -111,7 +111,7 @@ pub(super) fn section(s: &State, k: &Kit) -> El {
         ),
     )
     .hover(p.hover)
-    .hover_motion(motion::HOVER, motion::HOVER)
+    .hover_motion(motion::hover(), motion::hover())
     .cursor(rune::Cursor::Pointer)
     .role("button")
     .label("Connect a provider instead")
@@ -137,7 +137,7 @@ pub(super) fn section(s: &State, k: &Kit) -> El {
                     .on_press(|s: &mut State| crate::workspace::show(s, Page::Providers))
                     .build(k)
                     .key("agents-all-providers")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             ),
         );
     }
@@ -208,7 +208,7 @@ fn provider_card(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .on_press(move |s: &mut State| crate::pages::providers::start_codex(s, id.clone()))
                 .build(k)
                 .key(format!("onboarding-codex-{}", pv.id))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     } else if !codex && pv.accepts_api_key && ps.key_editor.as_deref() != Some(pv.id.as_str()) {
         line = line.child(
@@ -224,7 +224,7 @@ fn provider_card(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
             .on_press(move |s: &mut State| open_key(s, id.clone()))
             .build(k)
             .key(format!("onboarding-key-{}", pv.id))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     let name = display_name(&pv.id);
@@ -273,17 +273,17 @@ fn provider_card(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .child(el().grow(1.))
                 .child(
                     button_sized("Open page", Look::Ghost, Size::XSmall)
-                        .on_press_tx(move |_: &mut State, tx| open_url(tx, &uri))
+                        .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &uri))
                         .build(k)
                         .key("onboarding-codex-open")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::XSmall)
                         .on_press(|s: &mut State| s.pages.providers.codex = None)
                         .build(k)
                         .key("onboarding-codex-cancel")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }
@@ -318,14 +318,14 @@ fn provider_card(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                     )
                     .build(k)
                     .key("onboarding-key-save")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
                         .on_press(|s: &mut State| s.pages.providers.key_editor = None)
                         .build(k)
                         .key("onboarding-key-cancel")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }

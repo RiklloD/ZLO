@@ -80,6 +80,9 @@ pub struct Prefs {
     pub paper: String,
     /// macOS blurs the desktop through the sidebar and panels.
     pub translucent: bool,
+    /// Menus and popovers let a blur of what is under them show through
+    /// (Appearance → Frosted menus). On by default.
+    pub frosted_menus: bool,
     pub status_bar_hidden: bool,
     /// The model picker's last picks, newest first: (provider, model).
     pub recent_models: Vec<(String, String)>,
@@ -122,6 +125,12 @@ pub struct Prefs {
     /// Use the 2D Signal Matrix model picker (with Pareto frontier over
     /// connected providers) instead of the list (Settings → Threads → Composer).
     pub signal_matrix_picker: bool,
+    /// Mark misspelled words in the message field with the system's spell
+    /// checker (Settings → Threads → Composer). On by default.
+    pub spellcheck: bool,
+    /// Motion values moved off their defaults in the tuning panel
+    /// (`design::tune`, ⌃⌥⌘K), by knob name.
+    pub tuning: std::collections::BTreeMap<String, f32>,
     /// Where new threads start (Settings → Computers): `None` means the
     /// computer last used; `Some(key)` names a computer (`this-mac` or an
     /// `environment_id`).
@@ -160,6 +169,7 @@ impl Default for Prefs {
             wallpaper_interval: 0,
             paper: "auto".into(),
             translucent: false,
+            frosted_menus: true,
             status_bar_hidden: false,
             recent_models: Vec::new(),
             provider_order: Vec::new(),
@@ -179,6 +189,8 @@ impl Default for Prefs {
             open_in_editor: String::new(),
             thread_worktrees: false,
             signal_matrix_picker: false,
+            spellcheck: true,
+            tuning: Default::default(),
             default_computer: None,
             config_sync_off: Vec::new(),
             pinned_profiles: Vec::new(),

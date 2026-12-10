@@ -355,8 +355,8 @@ fn commit_row(s: &State, i: usize, graph_w: f32) -> El {
         .gap(4.)
         .items_center()
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .cursor(rune::Cursor::Pointer)
         .child(graph_cell(row_, graph_w, p))
         .child(

@@ -66,10 +66,10 @@ fn render_row(s: &State, k: &Kit, p_info: &ProfileInfo) -> El {
         .center_y()
         .cursor(Cursor::Pointer)
         .hover(hover_wash(p))
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .motion(motion::ROW_RESORT)
+        .hover_motion(motion::hover(), motion::hover())
+        .motion(motion::row_resort())
         .on_press(move |s: &mut State| select(s, Some(id.clone())))
-        .press_scale(motion::PRESS_CARD)
+        .press_scale(motion::press_card())
         .child(avatar(&p_info.profile_id, &p_info.settings.display_name))
         .child(
             col()
@@ -149,7 +149,7 @@ fn folder_row(s: &State, k: &Kit) -> El {
             .variant(rune_kit::ButtonVariant::Outline)
             .control_size(rune_kit::ControlSize::Regular)
             .icon(&icons::FOLDER_OPEN)
-            .on_press_tx(pickers::pick_folder)
+            .on_press(pickers::pick_folder)
             .build(k)
             .key("profile-folder-pick"),
     );
@@ -182,8 +182,8 @@ fn section_field(s: &State, k: &Kit) -> El {
                 .fill(p.hover)
                 .cursor(Cursor::Pointer)
                 .hover(hover_wash(p))
-                .hover_motion(motion::HOVER, motion::HOVER)
-                .press_scale(motion::PRESS)
+                .hover_motion(motion::hover(), motion::hover())
+                .press_scale(motion::press())
                 .on_press(move |s: &mut State| {
                     s.pages.profiles.section.replace_text(pick.clone());
                     save_section(s);
@@ -476,7 +476,7 @@ fn render_editor(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 fn notice_slide() -> rune::Transition {
     rune::Transition::offset(8., 0.)
         .combined(rune::Transition::opacity())
-        .springs(rune::SpringPair::with_exit_ratio(motion::SLIDE, 0.6))
+        .springs(rune::SpringPair::with_exit_ratio(motion::slide(), 0.6))
 }
 
 /// The detail view's top: back link, name, and a New thread button.
@@ -498,11 +498,11 @@ fn render_detail_header(s: &State, k: &Kit) -> El {
         // Hovered, the link brightens to the body ink (both glyph and
         // word, on the hover fade); pressed, it shrinks a hair.
         .hover_group()
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .child(glyph(&icons::CHEVRON_LEFT, 12.0, p.text_muted).group_color(p.text))
         .child(styled("Profiles", xs(), p.text_muted).group_color(p.text))
         .on_press(back)
-        .press_scale(motion::PRESS);
+        .press_scale(motion::press());
     let mut top = row().w_full().px(8.0).gap(12.0).center_y();
     if let Some(pi) = profile {
         top = top.child(avatar(&pi.profile_id, &pi.settings.display_name));

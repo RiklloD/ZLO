@@ -77,7 +77,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
                     .value(pick.len() as f64)
                     .font(xs())
                     .color(p.text_muted)
-                    .spring(motion::ROLL)
+                    .spring(motion::roll())
                     .build(k)
                     .grow(1.),
                 )
@@ -87,7 +87,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
                         .on_press(move |s: &mut State| set_keys(s, all_keys.clone(), true))
                         .build(k)
                         .key("projects-select-all")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Select none", Look::Ghost, Size::XSmall)
@@ -97,7 +97,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
                         })
                         .build(k)
                         .key("projects-select-none")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }
@@ -121,7 +121,7 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
                             .on_press(scan)
                             .build(k)
                             .key("projects-retry")
-                            .press_scale(motion::PRESS),
+                            .press_scale(motion::press()),
                     ),
             );
         }
@@ -177,14 +177,14 @@ pub(super) fn view(s: &State, k: &Kit) -> StepView {
                     .value(n as f64)
                     .font(font)
                     .color(ink)
-                    .spring(motion::ROLL)
+                    .spring(motion::roll())
                     .build(&kit)
             })
             .disabled(busy || n == 0)
             .on_press(run_import)
             .build(k)
             .key("projects-import")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     StepView::new(body)
         .action(skip_button(s, k, busy))
@@ -201,7 +201,7 @@ fn skip_button(s: &State, k: &Kit, busy: bool) -> El {
     .on_press(skip)
     .build(k)
     .key("projects-skip")
-    .press_scale(motion::PRESS)
+    .press_scale(motion::press())
 }
 
 fn group_open(s: &State, key: &str, default: bool) -> bool {
@@ -324,7 +324,7 @@ fn group_header(
         .radius(6.)
         .center_y()
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .child(
             Checkbox::new(all)
                 .indeterminate(chosen > 0 && !all)
@@ -342,7 +342,7 @@ fn group_header(
                 .gap(6.)
                 .center_y()
                 .cursor(rune::Cursor::Pointer)
-                .press_scale(motion::PRESS_CARD)
+                .press_scale(motion::press_card())
                 .on_press(move |s: &mut State| flip(s, flip_key.clone()))
                 .child(zkit::chevron(
                     &format!("group-chevron-{key}"),
@@ -424,8 +424,8 @@ fn candidate_row(
         .radius(6.)
         .center_y()
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .cursor(rune::Cursor::Pointer)
         .help(project.path.clone())
         .on_press(move |s: &mut State| {

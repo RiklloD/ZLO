@@ -176,9 +176,13 @@ fn render_service(s: &State, k: &Kit) -> El {
                     })
                     .build(k)
                     .key("service-status")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             )
-            .child(stop.build(k).key("stop-service").press_scale(motion::PRESS)),
+            .child(
+                stop.build(k)
+                    .key("stop-service")
+                    .press_scale(motion::press()),
+            ),
     );
     if let Some(svc) = &panel.service {
         let mut reported = col().w_full().gap(2.).child(muted(
@@ -251,7 +255,7 @@ fn render_diagnostics(s: &State, k: &Kit) -> El {
             .child(
                 run.build(k)
                     .key("run-diagnostics")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             ),
     );
     if let Some(d) = &panel.diagnostics {

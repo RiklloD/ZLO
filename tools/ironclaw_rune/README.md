@@ -25,6 +25,10 @@ handler and every async landing, and handlers mutate the root `State`
 | popovers, menus, dialogs | rune-kit components pushed into the view's `layer` |
 | a preference change | `s.update_prefs(\|p\| ..)` |
 | shortcuts | `workspace::on_key`, native menu items |
+| a motion value (a spring, a press scale) | a knob in `design::tune`, read through `design::motion`; ⌃⌥⌘K tunes it live |
+| a floating surface's fill | `design::look::frost(el, fill)` (Appearance → Frosted menus) |
+| a scroll bar on a list | `design::look::scroll_bar(viewport)` |
+| a trackpad tick or bump | `design::motion::tick(tx)` / `snap(tx)` |
 
 ## Rules
 

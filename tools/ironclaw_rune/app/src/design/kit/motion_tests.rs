@@ -107,6 +107,17 @@ fn segmented_view(s: &State, _: &mut Cx<State>) -> El {
 }
 
 #[test]
+fn picking_a_segment_ticks_the_trackpad() {
+    PICKED.set(0);
+    let mut rt = runtime(segmented_view);
+    rt.frame(1. / 60.);
+    assert!(rt.take_haptics().is_empty(), "nothing ticks at rest");
+    rt.click("seg-seg-1");
+    rt.frame(1. / 60.);
+    assert_eq!(rt.take_haptics(), vec![rune::Haptic::Selection]);
+}
+
+#[test]
 fn the_segmented_knob_glides_and_lands_on_a_wider_segment() {
     PICKED.set(0);
     let mut rt = runtime(segmented_view);
@@ -182,8 +193,8 @@ fn a_chevron_turns_open_on_a_spring() {
 
 #[test]
 fn default_prefs_keep_the_style_springs() {
-    // `motion::HOVER` / `SLIDE` are the style's: palette-only helpers and
+    // `motion::hover` / `SLIDE` are the style's: palette-only helpers and
     // `Style` move together.
     let st = crate::design::styles::Style::of(&Prefs::default());
-    assert_eq!(st.slide, crate::design::motion::SLIDE);
+    assert_eq!(st.slide, crate::design::motion::slide());
 }

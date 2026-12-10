@@ -241,7 +241,10 @@ const GLYPH_SPRING: rune::Spring = rune::Spring::new(0.2, 0.);
 pub(crate) fn round_pop() -> rune::Transition {
     rune::Transition::scale(0.75)
         .allow_small_scale()
-        .springs(rune::SpringPair::with_exit_ratio(design::styles::POP, 0.6))
+        .springs(rune::SpringPair::with_exit_ratio(
+            design::motion::pop_spring(),
+            0.6,
+        ))
 }
 
 /// An attachment card, the one look for staged and sent files: an icon
@@ -323,7 +326,7 @@ pub(crate) fn view(
     let attach_id = id.clone();
     let attach = round_button(s, "attach", &icons::PAPERCLIP, false, "Attach files", k)
         .help("Attach files")
-        .on_press_tx(move |_: &mut State, tx| actions::pick_files(&attach_id, tx));
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| actions::pick_files(&attach_id, tx));
     let snapshots = inline_files::snapshot_keys(s, &chat.staged);
     let style = flow::type_at(s, 14., 22.75, 400.);
     let (edit_id, key_id, change_id, submit_id, paste_id) =
@@ -342,6 +345,7 @@ pub(crate) fn view(
         )
         .caret(p.text, k.selection())
         .label("Message")
+        .spellcheck(s.prefs.spellcheck)
         .pill_colors(p.hover, Some(p.text))
         .pill_icon(move |pill| inline_files::pill_icon_for(&snapshots, pill))
         .on_edit(move |s: &mut State| super::composer_edit(s, &edit_id))
@@ -394,7 +398,7 @@ pub(crate) fn view(
         controls,
     );
     // The new-thread composer flies down to this dock and back on
-    // `motion::DOCK` (`dock_matched`).
+    // `motion::dock` (`dock_matched`).
     // Under the main chat's card, the line saying where it works (t3code's).
     match chat.embedded {
         false => col()
@@ -428,7 +432,7 @@ pub fn dock_matched(s: &State, card: El) -> El {
         card
     } else {
         card.matched(design::motion::composer_match(s.workspace.dock_flight))
-            .motion(design::motion::DOCK)
+            .motion(design::motion::dock())
     }
 }
 

@@ -284,7 +284,7 @@ fn schedule_rows(s: &State, k: &Kit, state: &RoutinesState) -> Vec<El> {
                         .radius(5.)
                         .hover(p.hover)
                         .hover_motion(hover_curve(s), hover_curve(s))
-                        .press_scale(crate::design::motion::PRESS_CARD)
+                        .press_scale(crate::design::motion::press_card())
                         .cursor(rune::Cursor::Pointer)
                         .on_press(move |s: &mut State| {
                             crate::workspace::open_thread(s, thread.clone())
@@ -475,7 +475,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
                     .radius(5.)
                     .hover(p.hover)
                     .hover_motion(hover_curve(s), hover_curve(s))
-                    .press_scale(crate::design::motion::PRESS_CARD)
+                    .press_scale(crate::design::motion::press_card())
                     .cursor(rune::Cursor::Pointer)
                     .child(icon(&icons::ARROW_RIGHT, 12.).color(p.text_muted))
                     .on_press(move |s: &mut State| {

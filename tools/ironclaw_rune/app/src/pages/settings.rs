@@ -87,7 +87,7 @@ pub struct SettingsState {
 }
 
 /// A count the person's own action changes ("3 changed"), rolling to its
-/// new figure (`RollingText` on [`motion::ROLL`]; `value` sets the
+/// new figure (`RollingText` on [`motion::roll`]; `value` sets the
 /// direction). `key` must be unique on the page: the label remembers its
 /// last text by it.
 fn roll(k: &Kit, key: String, text: String, value: f64, size: f32, color: Color) -> El {
@@ -95,7 +95,7 @@ fn roll(k: &Kit, key: String, text: String, value: f64, size: f32, color: Color)
         .font(font(size, 400.))
         .color(color)
         .value(value)
-        .spring(motion::ROLL)
+        .spring(motion::roll())
         .build(k)
 }
 
@@ -242,6 +242,13 @@ fn render_composer(s: &State, k: &Kit) -> El {
         "Signal Matrix model picker",
         |s: &mut State| s.update_prefs(|p| p.signal_matrix_picker = !p.signal_matrix_picker),
     );
+    let spelling = switch(
+        k,
+        s.prefs.spellcheck,
+        false,
+        "Check spelling",
+        |s: &mut State| s.update_prefs(|p| p.spellcheck = !p.spellcheck),
+    );
     rows_card(
         p,
         [
@@ -259,6 +266,15 @@ fn render_composer(s: &State, k: &Kit) -> El {
                      price, at the Thinking level you choose, instead of a list.",
                 ),
                 matrix.key("signal-matrix-picker"),
+            ),
+            setting_row(
+                p,
+                "Check spelling",
+                Some(
+                    "Underline misspelled words in the message field; right-click one \
+                     for suggestions.",
+                ),
+                spelling.key("composer-spellcheck"),
             ),
         ],
     )

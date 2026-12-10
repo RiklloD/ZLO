@@ -19,4 +19,15 @@ Types and their fields (`title`, `subtitle` and `unit` are optional on all of th
 
 Rules: every series has `name` and `values`, and `values` has exactly as many numbers as `x` has labels. Values are plain numbers with no units or thousands separators; put the unit in `unit` ("%", "$", "€", "ms"). Keep the JSON valid and do not put comments in it. The app picks colors and fonts, so do not specify any.
 
-When a visual needs more than these types (a diagram, a map, an interactive widget, a styled mock-up), write a single self-contained HTML file with inline CSS and JavaScript, and give its full path as a Markdown link in your reply. The app opens it in its side panel.
+The app also draws these, written as plain Markdown:
+
+- A diagram: a fenced `mermaid` block (flowchart, sequence, state, class, ER, gantt, pie, mindmap, timeline). Use one when structure or flow is the point.
+- A formula: `$…$` inline, or a fenced `math` block for a displayed one, in LaTeX.
+- A callout for the one thing the reader must not miss: a block quote whose first line is `> [!note]` or `> [!warning]`.
+- A fenced `facts` block for a few key facts, one `Label: value` per line.
+- A fenced `steps` block for where a piece of work stands, one `{built} Title · note` per line; the status in braces is `built`, `verified` or `proposed`.
+- A fenced `compare` block with a `Before: …` line and an `After: …` line.
+
+Use them sparingly, where they carry the answer better than a sentence would; most replies need none.
+
+When a visual needs more than all of these (a map, an interactive widget, a styled mock-up), write a single self-contained HTML file with inline CSS and JavaScript, and give its full path as a Markdown link in your reply. The app opens it in its side panel.

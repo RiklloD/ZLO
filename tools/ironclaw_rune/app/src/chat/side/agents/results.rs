@@ -74,7 +74,7 @@ fn card(s: &State, k: &Kit, m: &Member<'_>, width: f32) -> El {
                     .child(
                         ui::btn(if copied { "Copied" } else { "Copy" })
                             .icon(if copied { &icons::CHECK } else { &icons::COPY })
-                            .on_press_tx(move |s: &mut State, tx| {
+                            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                                 tx.copy(copy.clone());
                                 s.workspace.agents.copied = Some(card_key.clone());
                                 flash::flash(s, "agents-copy-card", tx);
@@ -119,7 +119,7 @@ pub(super) fn results(s: &State, k: &Kit, fam: &[Member<'_>], width: f32) -> El 
             row().w_full().child(ui::grow()).child(
                 ui::btn(if copied { "Copied" } else { "Copy all" })
                     .icon(if copied { &icons::CHECK } else { &icons::COPY })
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         tx.copy(all.clone());
                         flash::flash(s, "agents-copy-all", tx);
                     })

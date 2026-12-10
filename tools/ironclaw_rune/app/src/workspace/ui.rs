@@ -178,15 +178,15 @@ pub fn chip(
         })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .hover_group()
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(label.to_string())
         .child(t(label, XS, if on { p.text } else { p.text_muted }).group_color(p.text))
         .on_press(f)
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
 }
 
 /// `⌘N` in a key-cap, keyed `shortcut-badge` (one per row): it pops in
@@ -209,11 +209,21 @@ pub fn shortcut_badge(p: &Palette, index: usize) -> El {
 /// inside `rune_kit::popover::anchored` the anchor's instant open and fade
 /// win. A caller's own `.transition(..)` after this call replaces it.
 pub fn floating(p: &Palette, content: El, radius: f32) -> El {
+    let fill = p.surface_overlay;
+    crate::design::look::frost(floating_frame(p, content, radius), fill)
+}
+
+/// [`floating`] with a solid fill whatever the preference: for a card that
+/// is a window of its own (the quick composer), with no page under it.
+pub fn floating_solid(p: &Palette, content: El, radius: f32) -> El {
+    floating_frame(p, content, radius).fill(p.surface_overlay)
+}
+
+fn floating_frame(p: &Palette, content: El, radius: f32) -> El {
     content
         .radius(radius)
         .continuous_corners()
         .transition(motion::pop(-6.))
-        .fill(p.surface_overlay)
         .border(1., p.border_strong)
         .shadow(
             12.,

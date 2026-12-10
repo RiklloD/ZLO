@@ -205,7 +205,7 @@ pub(super) fn progress_bar(s: &State, width: f32) -> Option<El> {
             .h(2.)
             .w(width * fill)
             .fill(s.palette.accent)
-            .motion(crate::design::motion::PILL)
+            .motion(crate::design::motion::pill())
             .transition(rune::Transition::opacity()),
     )
 }
@@ -279,8 +279,8 @@ fn link_row(s: &State, key: String, url: String) -> El {
         .fill(p.surface_card.alpha(if p.light { 0.8 } else { 0.55 }))
         .border(1., p.border)
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .hover_group()
         .cursor(Cursor::Pointer)
         .child(
@@ -344,8 +344,8 @@ fn launchpad(s: &State, recent: &[String]) -> El {
             .fill(p.surface_card.alpha(if p.light { 0.8 } else { 0.55 }))
             .border(1., p.border)
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
-            .press_scale(motion::PRESS_CARD)
+            .hover_motion(motion::hover(), motion::hover())
+            .press_scale(motion::press_card())
             .hover_group()
             .cursor(Cursor::Pointer)
             .child(
@@ -498,7 +498,7 @@ pub(super) fn bar(s: &State, k: &Kit) -> El {
         toolbar = toolbar
             .child(
                 ui::ibtn(&icons::EXTERNAL_LINK, "Open in your browser")
-                    .on_press_tx(move |_: &mut State, tx| {
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                         let current = native_view::web_state()
                             .map(|s| s.url)
                             .filter(|u| !u.is_empty())
@@ -543,7 +543,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             ))
             .child(
                 ui::btn("Open it again")
-                    .on_press_tx(move |_: &mut State, tx| open_externally(&url, tx))
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| open_externally(&url, tx))
                     .build(k)
                     .key("web-open-again"),
             ),

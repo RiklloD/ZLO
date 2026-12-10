@@ -12,8 +12,8 @@
 //! the style's `hover_motion`, no commit), hover ink is `group_color` under a
 //! `hover_group`, and a selection change is a keyed element whose fill,
 //! border or offset springs on the style's `slide`. A press is an overlay
-//! plus a small shrink about the centre (`El::press_scale`, [`motion::PRESS`]
-//! on controls, [`motion::PRESS_CARD`] on rows and cards; layout and hit
+//! plus a small shrink about the centre (`El::press_scale`, [`motion::press`]
+//! on controls, [`motion::press_card`] on rows and cards; layout and hit
 //! testing keep the resting size, Reduce Motion turns it off). Surfaces
 //! round their corners on Apple's continuous curve (`continuous_corners`).
 //!
@@ -507,9 +507,9 @@ impl Button {
             .hover_group()
             .hover_motion(st.hover, st.hover)
             .press(if p.light { black(0.05) } else { white(0.05) })
-            .press_scale(motion::PRESS);
+            .press_scale(motion::press());
         match self.on_press {
-            Some(f) => b.on_press_tx(move |s: &mut State, tx: &mut Tx| f(s, tx)),
+            Some(f) => b.on_press(move |s: &mut State, tx: &mut Tx| f(s, tx)),
             None => b,
         }
     }
@@ -529,7 +529,7 @@ pub fn row_ink(s: &State, active: bool) -> (Color, Color) {
 /// A sidebar or list row with a fading hover wash and a selection that
 /// morphs in (the wash alone marks it, no ring or tick, as in Zeron). Give
 /// its text [`row_ink`] with `.group_color(..)`; the caller adds `.on_press`.
-/// It sinks a little while pressed ([`motion::PRESS_CARD`]).
+/// It sinks a little while pressed ([`motion::press_card`]).
 pub fn row(s: &State, key: &str, active: bool) -> El {
     let st = Style::of(&s.prefs);
     let p = &s.palette;
@@ -554,7 +554,7 @@ pub fn row(s: &State, key: &str, active: bool) -> El {
         .hover_motion(st.hover, st.hover)
         .hover_group()
         .cursor(Cursor::Pointer)
-        .press_scale(motion::PRESS_CARD)
+        .press_scale(motion::press_card())
         .motion(st.slide)
 }
 
@@ -610,13 +610,13 @@ pub fn slide_pill_sized(s: &State, key: &str, top: Option<f32>, height: f32) -> 
             .continuous_corners()
             .fill(selected_wash(&s.palette))
             .a11y_hidden()
-            .motion(motion::PILL)
+            .motion(motion::pill())
             .transition(Transition::opacity()),
     )
 }
 
 /// A toggle chip (filters, tags) with animated on/off; it shrinks while
-/// pressed ([`motion::PRESS`]). The caller adds `.on_press`.
+/// pressed ([`motion::press`]). The caller adds `.on_press`.
 pub fn chip(s: &State, key: &str, label: &str, on: bool) -> El {
     let st = Style::of(&s.prefs);
     let p = &s.palette;
@@ -635,7 +635,7 @@ pub fn chip(s: &State, key: &str, label: &str, on: bool) -> El {
         })
         .hover(p.hover)
         .press(p.hover)
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
         .hover_motion(st.hover, st.hover)
         .hover_group()
         .cursor(Cursor::Pointer)
@@ -681,12 +681,12 @@ pub fn popover(s: &State, key: &str, content: El) -> El {
                 .radius(st.panel_radius.clamp(6., 12.)),
         )
         .transition(motion::pop(-6.));
-    // Translucent only with the window's vibrancy: then blur what shows
-    // through, as a macOS menu does.
+    // Translucent with the window's vibrancy: then blur what shows
+    // through, as a macOS menu does. Otherwise Frosted menus decides.
     if st.vibrancy {
         card.backdrop_blur(16.)
     } else {
-        card
+        super::look::frost(card, s.palette.surface_overlay)
     }
 }
 

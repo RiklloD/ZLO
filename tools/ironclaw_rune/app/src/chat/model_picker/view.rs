@@ -128,7 +128,7 @@ pub fn pills_for(s: &State, slot: Slot, cx: &mut Cx<State>, k: &Kit, layer: &mut
                 }
             }
         })
-        .press_scale(design::motion::PRESS);
+        .press_scale(design::motion::press());
     let (placement, gap) = placement(m, &slot, cx);
     if m.open {
         let closing = slot.clone();
@@ -152,7 +152,7 @@ fn rolling(k: &Kit, key: String, label: String, color: Color) -> El {
     rune_kit::RollingText::new(key, label)
         .font(rune::TextStyle::new(rem(SM), 400.))
         .color(color)
-        .spring(design::motion::ROLL)
+        .spring(design::motion::roll())
         .build(k)
 }
 
@@ -370,7 +370,7 @@ fn model_popover(s: &State, m: &ModelPickerState, slot: &Slot, k: &Kit) -> El {
                     m.rail = Rail::Provider(k1.clone());
                 }
             })
-            .on_drag(move |s: &mut State, d, _| rail_drag(s, &s4, &k4, d)),
+            .on_drag(move |s: &mut State, d, tx| rail_drag(s, &s4, &k4, d, tx)),
         );
     }
 
@@ -493,7 +493,7 @@ fn rail_pill(p: &Palette, ix: usize) -> El {
         .fill(p.active)
         .a11y_hidden()
         .inert()
-        .motion(design::motion::PILL)
+        .motion(design::motion::pill())
 }
 
 /// The search box's `TextEdit`, wherever the picker lives. A late edit
@@ -506,11 +506,19 @@ fn search_edit<'a>(s: &'a mut State, slot: &Slot) -> &'a mut TextEdit {
 }
 
 /// Drag a rail icon over another to move it there.
-fn rail_drag(s: &mut State, slot: &Slot, key: &str, d: &mut rune::Drag) {
+fn rail_drag(s: &mut State, slot: &Slot, key: &str, d: &mut rune::Drag, tx: &mut rune::Tx) {
     match d.phase {
         Phase::Down => {}
         Phase::Move => {
             if let Some(m) = slot.get_mut(s) {
+                // A tick each time the icon passes another place in the rail.
+                let place = |dy: f32| (dy / RAIL_STEP).round() as i32;
+                if m.rail_drag
+                    .as_ref()
+                    .is_some_and(|(_, was)| place(*was) != place(d.dy))
+                {
+                    design::motion::tick(tx);
+                }
                 m.rail_drag = Some((key.to_string(), d.dy));
             }
         }
@@ -555,6 +563,17 @@ fn group_header(p: &Palette, title: String, provider: Option<&RouteProvider>) ->
         .pb(4.)
         .h(30.)
         .center_y()
+        // The title holds at the top of the list while its models scroll
+        // under it, until the next group's title pushes it out; a hairline
+        // shows under it only while it is held.
+        .w_full()
+        .fill(crate::design::kit::compact::composer_surface(p).0)
+        .sticky_top(0.)
+        .stuck_shadow(rune::Shadow {
+            y: 0.5,
+            color: p.border,
+            ..Default::default()
+        })
         .child(txt_medium(title, XS, p.text_faint).truncate().grow(1.))
 }
 
@@ -882,7 +901,15 @@ fn thinking_drag(s: &mut State, slot: &Slot, d: &mut rune::Drag, tx: &mut rune::
     let span = (d.w - 2. * INSET - 2.).max(1.);
     let frac = ((d.x - INSET - 1.) / span).clamp(0., 1.);
     match d.phase {
-        Phase::Down | Phase::Move => m.thinking_drag = Some(frac),
+        Phase::Down | Phase::Move => {
+            // A tick each time the knob crosses onto another stop.
+            let stops = thinking_choices(m).len().saturating_sub(1) as f32;
+            let stop = |f: f32| (f * stops).round() as i32;
+            if m.thinking_drag.is_some_and(|was| stop(was) != stop(frac)) {
+                design::motion::tick(tx);
+            }
+            m.thinking_drag = Some(frac);
+        }
         Phase::Up => {
             let choices = thinking_choices(m);
             if d.cancelled() || choices.len() < 2 {

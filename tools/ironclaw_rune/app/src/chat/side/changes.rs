@@ -607,7 +607,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
         }
         let pick = ui::outline("Choose another folder…")
             .icon(&icons::FOLDER_PLUS)
-            .on_press_tx(|_: &mut State, tx| super::pick_project_folder(tx))
+            .on_press(|_: &mut State, tx: &mut rune::Tx| super::pick_project_folder(tx))
             .build(k)
             .key("changes-pick-folder");
         return ui::empty_card(
@@ -1049,7 +1049,7 @@ fn turn_card(s: &State, k: &Kit, state: &ChangesState, files: usize, add: usize,
                     .key("turn-undo")
                     // Arming widens it to "Undo? Click again": it grows
                     // rather than jumps.
-                    .motion(motion::SLIDE),
+                    .motion(motion::slide()),
                 ),
         )
 }

@@ -989,7 +989,7 @@ pub fn render_turn_fold(s: &State, thread: &str, key: &str, label: &str, open: b
                     12.,
                     p.text_muted,
                 ))
-                .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     let Some(c) = super::chat_for(s, &thread_id) else {
                         return;
                     };
@@ -1054,7 +1054,7 @@ pub fn render_tasks(
             12.,
             p.text_muted,
         ))
-        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let Some(c) = super::chat_for(s, &thread_id) else {
                 return;
             };
@@ -1345,7 +1345,7 @@ fn activity_header(
         ))
         .child(el().min_w(0.).shrink().child(title))
         // The header stays under the pointer while its rows open or shut.
-        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let Some(c) = super::chat_for(s, &thread_id) else {
                 return;
             };
@@ -1417,7 +1417,7 @@ fn tree_row(
             .cursor(rune::Cursor::Pointer)
             .hover(p.hover)
             .radius(design_radius())
-            .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 let Some(c) = super::chat_for(s, &thread_id) else {
                     return;
                 };

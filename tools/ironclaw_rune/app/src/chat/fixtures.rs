@@ -452,6 +452,88 @@ pub fn long(s: &mut State) {
     shell_with(s, rows, false);
 }
 
+/// A reply with rune-kit's structured blocks: a callout, facts, steps, a
+/// before and after, and a diffstat.
+pub fn notes(s: &mut State) {
+    let rows = vec![
+        user(
+            "msg:u0",
+            "Ship the wake back-off and tell me where it stands.",
+        ),
+        reply(
+            "msg:a0",
+            "The back-off is in.\n\n\
+             > [!warning]\n\
+             > The ledger migration is one-way: take a backup before you install.\n\n\
+             ```facts\n\
+             Branch: `t3/wake-backoff`\n\
+             Tests: {verified} 909 passed\n\
+             Worst wait: 64 s\n\
+             ```\n\n\
+             ```steps\n\
+             {built} Back-off schedule · capped at 64 s\n\
+             {built} Ack ledger\n\
+             {proposed} Surface a stuck wake in the sidebar\n\
+             ```\n\n\
+             ```compare\n\
+             Before: A dead parent was retried every tick, forever.\n\
+             After: Each failure doubles the wait, and an ack clears it.\n\
+             ```\n\n\
+             ```size\n\
+             app +212 −40 · tests +96 −0 · 7 files\n\
+             ```\n\n\
+             Say the word and I'll do the sidebar part.",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
+/// A reply with a bar chart and a two-series line chart (`visual` blocks),
+/// drawn by rune-kit's charts.
+pub fn charts(s: &mut State) {
+    let rows = vec![
+        user("msg:u0", "Chart last week's runs and latency."),
+        reply(
+            "msg:a0",
+            "Runs per day:\n\n```visual\n{\"type\":\"bar\",\"title\":\"Runs\",\"x\":[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"],\"series\":[{\"name\":\"Runs\",\"values\":[12,30,22,41,35]}]}\n```\n\nAnd latency:\n\n```visual\n{\"type\":\"line\",\"title\":\"Latency\",\"unit\":\"ms\",\"x\":[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"],\"series\":[{\"name\":\"p50\",\"values\":[120,135,128,140,131]},{\"name\":\"p95\",\"values\":[310,420,380,460,400]}]}\n```",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
+/// A reply with a Mermaid diagram, a formula and a wide table: what rune-kit's
+/// `mermaid` and `math` features draw in place of code.
+pub fn diagram(s: &mut State) {
+    let rows = vec![
+        user("msg:u0", "How does a turn flow, and what is the back-off?"),
+        reply(
+            "msg:a0",
+            "A turn goes through four stages:\n\n\
+             ```mermaid\n\
+             flowchart LR\n\
+             \x20   A[Composer] --> B{Gate?}\n\
+             \x20   B -- approved --> C[Runner]\n\
+             \x20   B -- denied --> D[Parked]\n\
+             \x20   C --> E[Transcript]\n\
+             ```\n\n\
+             A failed wake backs off as\n\n\
+             ```math\n\
+             t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)\n\
+             ```\n\n\
+             so the third retry waits *eight* times the base delay.\n\n\
+             | Stage | Owner | What it checks before the turn moves on | Fails with | Retries | Typical time | Notes for whoever is on call |\n\
+             |---|---|---|---|---|---|---|\n\
+             | Composer | `ironclaw_webui` | The message is bounded and its files are staged | `payload_too_large` | never | 2 ms | Nothing leaves the client until this passes |\n\
+             | Gate | `ironclaw_approvals` | A lease covers every capability the plan names | `approval_required` | on resume | 40 ms | A parked run keeps its place in the queue |\n\
+             | Runner | `ironclaw_turn_runner` | The lane is free and the budget holds | `lane_busy` | 3 with back-off | 1.2 s | Watch the wake ledger when this climbs |",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
 /// The finished conversation with a long unsent message in the composer
 /// (about 300 characters, several lines): sidebar and dock motion checks.
 pub fn long_draft(s: &mut State) {

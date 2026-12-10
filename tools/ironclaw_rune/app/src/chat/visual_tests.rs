@@ -21,7 +21,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let text = TEXT.with(|t| t.borrow().clone());
     col()
         .w(600.)
-        .child(super::prose(s, "t1", "m1", &text, true, &k))
+        .child(super::prose(s, "t1", "m1", super::Part::first("m1"), &text, true, &k).0)
 }
 
 /// Streams more words into a reply under `reduce_motion` (with the OS

@@ -159,6 +159,12 @@ pub(crate) fn column(
     if let Some(rail) = (!chat.embedded).then(|| outline::view(s, chat)).flatten() {
         area = area.child(rail);
     }
+    if let Some(pin) = (!chat.embedded).then(|| outline::pin(s, chat)).flatten() {
+        area = area.child(pin);
+    }
+    if let Some(bar) = super::find::bar(s, chat, k) {
+        area = area.child(bar);
+    }
     // The reserve reads as "scrolled up"; no jump arrow for empty room.
     if chat.far_from_bottom && chat.reserve.is_none() {
         area = area.child(jump_button(s, chat));
@@ -288,7 +294,7 @@ fn jump_button(s: &State, chat: &ChatState) -> El {
         .pin(Some(0.), None, Some(0.), Some(12.))
         .justify_center()
         .transition(crate::design::motion::pop(8.))
-        .child(pill.on_press_tx(move |s: &mut State, tx| {
+        .child(pill.on_press(move |s: &mut State, tx: &mut rune::Tx| {
             if let Some(c) = chat_for(s, &id) {
                 c.far_from_bottom = false;
             }

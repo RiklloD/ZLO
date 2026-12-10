@@ -98,7 +98,7 @@ fn new_thread_button(k: &Kit) -> El {
         .control_size(ControlSize::Large)
         .label("New thread")
         .help("New thread (⌘N)\nShift-click: in the current profile (⇧⌘N)")
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| {
+        .on_press(|s: &mut State, tx: &mut rune::Tx| {
             tx.animated();
             picker::new_thread(s, tx.mods().shift);
         })
@@ -248,7 +248,7 @@ pub(super) fn fold(
                     ui::REGULAR,
                 ))
                 .color(p.text_faint)
-                .spring(design::motion::ROLL)
+                .spring(design::motion::roll())
                 .build(k),
         )
         .child(el().grow(1.0))
@@ -261,7 +261,7 @@ pub(super) fn fold(
         ))
         // The header holds its place while its rows grow open or shut
         // under it (a growth list lands rows at once otherwise).
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             tx.keep_on_screen(format!("fold-{key}"));
             let i = &mut s.workspace.inbox;
             match key {

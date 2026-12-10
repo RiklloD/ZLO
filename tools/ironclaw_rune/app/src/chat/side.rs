@@ -35,7 +35,7 @@
 //! - `side::toggle_right_pane(s)` (⌥⌘B), `side::toggle_work_panel(s)` (⌘J),
 //!   `side::new_side_chat(s)` (⌥⌘N). Off the chat page the toggles only flip
 //!   the preference. Call `side::dock_slide(s, tx)` first so the docks
-//!   slide on `panels::REVEAL`.
+//!   slide on `panels::reveal`.
 //! - `side::dock_widths(s, viewport, chat)` for the wallpaper's conversation area.
 //! - `side::expanded(s)`: the dock expanded over the conversation, if any.
 //! - `main.rs`: `native_view::poll` in `poll`, `native_view::on_window` on
@@ -534,7 +534,7 @@ fn toggle_dock(s: &mut State, dock: Dock) {
 
 /// Ready `tx` for a commit that opens, closes or resizes a dock, as the
 /// sidebar's fold does (`workspace::toggle_sidebar`): every column it moves
-/// rides [`panels::REVEAL`](crate::design::panels::REVEAL), rows pinned to
+/// rides [`panels::reveal`](crate::design::panels::reveal()), rows pinned to
 /// the transcript's end ride its edge, and the follow-ups land the
 /// conversation's rewrapped rows once the slide has started
 /// (`workspace::settle_sidebar_slide`). Callers outside the chat's own
@@ -542,7 +542,7 @@ fn toggle_dock(s: &mut State, dock: Dock) {
 /// [`toggle_work_panel`].
 pub fn dock_slide(s: &State, tx: &mut Tx) {
     tx.animated();
-    tx.motion(crate::design::panels::REVEAL);
+    tx.motion(crate::design::panels::reveal());
     tx.follow_edge();
     s.workspace.sidebar_slid.set(true);
 }

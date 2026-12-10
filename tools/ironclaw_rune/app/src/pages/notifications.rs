@@ -567,10 +567,10 @@ fn render_row(s: &State, k: &Kit, item: &ProductNotification) -> El {
         .center_y()
         .cursor(Cursor::Pointer)
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         // Keyed by id: an archived row folds away and the rest glide up.
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .on_press(move |s: &mut State| open(s, &open_id))
         .child(glyph(icon, 16., tint))
@@ -591,7 +591,7 @@ fn render_row(s: &State, k: &Kit, item: &ProductNotification) -> El {
             icon_button(&icons::INBOX, "Archive")
                 .on_press(move |s: &mut State| archive(s, archive_id.clone()))
                 .build(k)
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         ),
     )
 }
@@ -647,9 +647,9 @@ fn render_peer_row(
         .center_y()
         .cursor(Cursor::Pointer)
         .hover(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
-        .motion(motion::ROW_RESORT)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .on_press(move |s: &mut State| {
             open_peer(
@@ -679,7 +679,7 @@ fn render_peer_row(
                     archive_peer(s, archive_computer.clone(), archive_id.clone())
                 })
                 .build(k)
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         ),
     )
 }
@@ -718,7 +718,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                 .on_press(mark_all_read)
                 .build(k)
                 .key("mark-all-read")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     head.push(refresh_button(k, refresh));

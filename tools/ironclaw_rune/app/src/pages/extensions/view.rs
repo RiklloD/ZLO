@@ -37,21 +37,21 @@ pub fn page(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
             .on_press(|s: &mut State| super::toggle_mcp(s))
             .build(k)
             .key("add-mcp")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         loading(
             button_sized("Import bundle", Look::Outline, Size::Small)
                 .help("Upload a tool bundle .zip (operator only)")
-                .on_press_tx(super::import_bundle),
+                .on_press(super::import_bundle),
             ext.importing,
         )
         .build(k)
         .key("import-bundle")
-        .press_scale(motion::PRESS),
+        .press_scale(motion::press()),
         refresh_icon()
             .on_press(|s: &mut State| super::refresh(s))
             .build(k)
             .key("refresh-extensions")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     let computer = render_computer(s, k);
     let computer_installed = ext.computer.installed();
@@ -133,7 +133,7 @@ fn render_pairing(s: &State, k: &Kit, pr: &Pairing) -> El {
                 )
                 .build(k)
                 .key("unpair")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
             ),
         Some(st) => match &st.pending {
             Some(code) => {
@@ -142,10 +142,10 @@ fn render_pairing(s: &State, k: &Kit, pr: &Pairing) -> El {
                     actions = actions.child(
                         button_sized("Open in chat app", Look::Outline, Size::Small)
                             .icon(&icons::EXTERNAL_LINK)
-                            .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                            .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                             .build(k)
                             .key("pair-link")
-                            .press_scale(motion::PRESS),
+                            .press_scale(motion::press()),
                     );
                 }
                 actions = actions
@@ -157,7 +157,7 @@ fn render_pairing(s: &State, k: &Kit, pr: &Pairing) -> El {
                         )
                         .build(k)
                         .key("pair-new")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                     )
                     .child(waiting(s, p.text_muted));
                 col()
@@ -199,7 +199,7 @@ fn render_pairing(s: &State, k: &Kit, pr: &Pairing) -> El {
                     )
                     .build(k)
                     .key("pair-mint")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 ),
         },
     };
@@ -242,7 +242,7 @@ fn render_mcp(s: &State, k: &Kit, form: &McpForm) -> El {
             })
             .build(k)
             .key(format!("mcp-auth-{ix}"))
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     });
     card(p)
         .key("mcp-form")
@@ -257,7 +257,7 @@ fn render_mcp(s: &State, k: &Kit, form: &McpForm) -> El {
                 .on_edit(|s: &mut State| super::mcp_input(s, false))
                 .build(k)
                 .key("mcp-name")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
         .child(
             input(&form.endpoint)
@@ -266,7 +266,7 @@ fn render_mcp(s: &State, k: &Kit, form: &McpForm) -> El {
                 .on_submit(|s: &mut State, _| super::submit_mcp(s))
                 .build(k)
                 .key("mcp-endpoint")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
         .child(
             row()
@@ -286,14 +286,14 @@ fn render_mcp(s: &State, k: &Kit, form: &McpForm) -> El {
                     )
                     .build(k)
                     .key("mcp-add")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
                         .on_press(|s: &mut State| super::toggle_mcp(s))
                         .build(k)
                         .key("mcp-cancel")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         )
 }
@@ -383,27 +383,27 @@ fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
             )
             .build(k)
             .key("submit-setup")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     if needs_browser {
         buttons = buttons.child(
             button_sized("Sign in via browser", Look::Outline, Size::Small)
                 .icon(&icons::EXTERNAL_LINK)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &browser))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &browser))
                 .build(k)
                 .key("setup-in-browser")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     if let Some(url) = setup_url {
         buttons = buttons.child(
             button_sized("Where to get it", Look::Ghost, Size::Small)
                 .icon(&icons::EXTERNAL_LINK)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                 .build(k)
                 .key("setup-url")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     let mut c = col()
@@ -438,7 +438,7 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
             .on_press(move |s: &mut State| super::remove(s, id.clone()))
             .build(k)
             .key(format!("confirm-remove-{ix}"))
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     } else {
         let id = id.clone();
         icon_button_sized(&icons::DELETE, "Remove", Size::Small)
@@ -446,7 +446,7 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
             .on_press(move |s: &mut State| s.pages.extensions.confirm_remove = Some(id.clone()))
             .build(k)
             .key(format!("remove-{ix}"))
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let mut head = row()
         .w_full()
@@ -485,7 +485,7 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
             .on_press(move |s: &mut State| super::toggle_pairing(s, pair_id.clone()))
             .build(k)
             .key(format!("pair-{ix}"))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     let setup_id = id.clone();
@@ -500,7 +500,7 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
             .on_press(move |s: &mut State| super::open_setup(s, setup_id.clone()))
             .build(k)
             .key(format!("setup-{ix}"))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     let open_id = id.clone();
@@ -511,14 +511,14 @@ fn render_installed(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> El
                 .on_press(move |s: &mut State| super::plugin::open_detail(s, open_id.clone()))
                 .build(k)
                 .key(format!("open-{ix}"))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
         .child(remove_button);
     // Keyed by id: a plugin arriving or leaving after the person's own
     // install or remove wipes in or out, and the cards below glide.
     let mut c = card(p)
         .key(format!("ext-{id}"))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(head)
         .child(
@@ -563,7 +563,7 @@ fn render_catalog(s: &State, k: &Kit, ix: usize, entry: &RebornExtensionRegistry
     let e = entry.clone();
     col()
         .key(format!("catalog-{}", entry.package_ref.id.as_str()))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .w_full()
         .child(
@@ -597,7 +597,7 @@ fn render_catalog(s: &State, k: &Kit, ix: usize, entry: &RebornExtensionRegistry
                     )
                     .build(k)
                     .key(format!("install-{ix}"))
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 ),
         )
         .child(rule(p))
@@ -647,7 +647,7 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                 )
                 .build(k)
                 .key("computer-install")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
             );
         }
         ComputerUsePluginState::Installed => {
@@ -668,14 +668,14 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                 )
                 .build(k)
                 .key("computer-confirm-remove")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
             } else {
                 icon_button_sized(&icons::DELETE, "Remove", Size::Small)
                     .disabled(busy)
                     .on_press(|s: &mut State| computer::ask_remove(s))
                     .build(k)
                     .key("computer-remove")
-                    .press_scale(motion::PRESS)
+                    .press_scale(motion::press())
             };
             head = head.child(remove);
         }
@@ -706,7 +706,7 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
                     )
                     .build(k)
                     .key("computer-restart")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 ),
             );
         } else {
@@ -736,13 +736,13 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
     Some(if plugin.installed() {
         card(p)
             .key("ext-computer-use")
-            .motion(motion::ROW_RESORT)
+            .motion(motion::row_resort())
             .transition(motion::reveal())
             .child(body)
     } else {
         col()
             .key("catalog-computer-use")
-            .motion(motion::ROW_RESORT)
+            .motion(motion::row_resort())
             .transition(motion::reveal())
             .w_full()
             .child(col().w_full().py(8.).child(body))
@@ -792,7 +792,7 @@ fn render_engine_offer(
         )
         .build(k)
         .key(format!("computer-engine-{}", offer.engine))
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
     };
     line = if in_use && offer.update_available {
         // The release may be one the engine's repository published after

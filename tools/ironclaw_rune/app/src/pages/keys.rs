@@ -284,7 +284,7 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
             .on_press(move |s: &mut State| import(s, id.clone()))
             .build(k)
             .key(format!("import-{}", key.id))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     {
@@ -303,7 +303,7 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
             .on_press(move |s: &mut State| open_editor(s, id.clone()))
             .build(k)
             .key(format!("edit-{}", key.id))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     if key.stored {
@@ -329,16 +329,16 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
             })
             .build(k)
             .key(format!("remove-{}", key.id))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     if let Some(url) = key.docs_url.clone() {
         actions = actions.child(
             button_sized("Get a key", Look::Ghost, Size::Small)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                 .build(k)
                 .key(format!("docs-{}", key.id))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     let mut block = col().key(format!("key-{}", key.id)).w_full().child(
@@ -386,7 +386,7 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
                         .on_press(|s: &mut State| save(s))
                         .build(k)
                         .key(format!("save-{}", key.id))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
@@ -397,7 +397,7 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
                         })
                         .build(k)
                         .key(format!("cancel-{}", key.id))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }
@@ -450,7 +450,7 @@ fn plugin_row(s: &State, k: &Kit, ext: &InstalledExtension) -> El {
             })
             .build(k)
             .key(format!("plugin-setup-{}", ext.id()))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         )
 }
 
@@ -483,7 +483,7 @@ fn provider_rows(s: &State, k: &Kit) -> Vec<El> {
                         .on_press(|s: &mut State| crate::workspace::show(s, Page::Providers))
                         .build(k)
                         .key(format!("provider-manage-{}", provider.id))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
         })
         .collect()
@@ -497,7 +497,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             .on_press(|s: &mut State| opened(s))
             .build(k)
             .key("refresh-keys")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     let mut body = col().w_full().child(header_with(p, "Keys", actions));
     if let Some(e) = &ks.error {

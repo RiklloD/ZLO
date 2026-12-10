@@ -27,8 +27,11 @@ ironclaw_extension_contracts = { path = "../../crates/contracts/ironclaw_extensi
 ironclaw_config = { path = "../../crates/app/ironclaw_config" }
 
 # Pinned rev of Rune's fast-forward-only `dev` branch. Bump on purpose.
-rune = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff", features = ["markdown"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9", features = ["native-file-dialog"] }
+# The live tuning panel (`design::tune`), with its panel compiled in: ZLO
+# ships it, so motion can be tuned in the installed app.
+rune-knobs = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9", features = ["panel"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9", features = ["markdown", "mermaid", "math"] }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs"] }
 futures = "0.3"
@@ -64,12 +67,8 @@ opt-level = 1
 # repeats them; keep this list and rev in step with the `[patch.crates-io]`
 # block in Rune's root Cargo.toml on every bump.
 [patch.crates-io]
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-winit = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
-accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "52f087ad5e5bbbc0c65b2c05275a571ffc0439ff" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "0a03e53ab53fc3fb67d4964200183da511a838c9" }

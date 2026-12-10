@@ -30,7 +30,7 @@ fn thread_key(id: &str) -> String {
 }
 
 /// The selection pill behind the thread list: the selected row's own wash
-/// and corners, gliding (`motion::PILL`) to the row the person picks.
+/// and corners, gliding (`motion::pill`) to the row the person picks.
 /// Rows are one line each with no gap, so the selected row sits `ix` row
 /// heights down; the height is the rows' as laid out last frame. Before the
 /// first layout there is no pill and the selected row paints its own fill.
@@ -48,7 +48,7 @@ fn thread_pill(s: &State, cx: &Cx<State>, panel: &InspectorPanel) -> Option<El> 
             .radius(CONTROL_RADIUS)
             .fill(s.palette.accent_wash)
             .a11y_hidden()
-            .motion(motion::PILL)
+            .motion(motion::pill())
             .transition(rune::Transition::opacity())
     })
 }
@@ -83,7 +83,8 @@ fn render_picker(s: &State, cx: &Cx<State>, k: &Kit, panel: &InspectorPanel) -> 
                     .min_w(0.),
             );
         r = if !selected {
-            r.hover(p.hover).hover_motion(motion::HOVER, motion::HOVER)
+            r.hover(p.hover)
+                .hover_motion(motion::hover(), motion::hover())
         } else if has_pill {
             r
         } else {
@@ -122,7 +123,7 @@ fn render_picker(s: &State, cx: &Cx<State>, k: &Kit, panel: &InspectorPanel) -> 
             .on_press(move |s: &mut State| super::select_run(s, id.clone()))
             .build(k)
             .key(format!("inspect-run-{}", r.id))
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
         });
         let mut line = row()
             .w_full()
@@ -166,7 +167,7 @@ fn render_toolbar(s: &State, k: &Kit, panel: &InspectorPanel) -> El {
                 .on_press(move |s: &mut State| crate::workspace::open_thread(s, thread.clone()))
                 .build(k)
                 .key("open-inspected-thread")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     r
@@ -465,7 +466,7 @@ fn render_prompt(s: &State, k: &Kit, panel: &InspectorPanel) -> El {
     col()
         .w_full()
         .gap(8.)
-        .child(row().child(load.press_scale(motion::PRESS)))
+        .child(row().child(load.press_scale(motion::press())))
         .children(body.map(|b| b.key("prompt-body").transition(motion::reveal())))
 }
 

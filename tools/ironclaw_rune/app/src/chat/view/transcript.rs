@@ -341,8 +341,14 @@ impl Rows {
                 // A finished reply only changes with its text, its copy
                 // check, whether it is the answer and the look: keep its
                 // parsed Markdown.
-                let version = (text.as_str(), copied, answer, self.look);
-                memo(format!("{key}-group"), version, || {
+                let found = super::super::find::version(chat, key);
+                // A chart of this reply under the pointer draws its readout.
+                let chart = chat
+                    .chart_hover
+                    .as_ref()
+                    .filter(|(id, _)| id.starts_with(key.as_str()));
+                let version = (text.as_str(), copied, answer, self.look, found, chart);
+                math_memo(format!("{key}-group"), text, version, || {
                     let body = rows::render_row(s, chat, row_, k);
                     match answer {
                         Some(a) => rows::with_actions(chat, key, text, false, a.fork, body, k),
@@ -358,7 +364,10 @@ impl Rows {
             Row::User {
                 key, text, pending, ..
             } => {
-                let version = user_version(chat, row_, self.look);
+                let version = (
+                    user_version(chat, row_, self.look),
+                    super::super::find::version(chat, key),
+                );
                 if !*pending && !text.is_empty() {
                     memo(format!("{key}-group"), version, || {
                         rows::with_actions(
@@ -391,9 +400,14 @@ impl Rows {
             // neither re-parses nor fades in again.
             // Commentary only changes with its text and the look: keep its
             // parsed Markdown across the pacer's re-folds.
-            Row::Narration { key, text } => memo(
+            Row::Narration { key, text } => math_memo(
                 format!("{key}-commentary"),
-                (text.as_str(), self.look),
+                text,
+                (
+                    text.as_str(),
+                    self.look,
+                    super::super::find::version(chat, key),
+                ),
                 || super::super::visual::commentary(s, id, key, text, k),
             ),
             Row::Question {
@@ -406,6 +420,26 @@ impl Rows {
             _ => rows::render_row(s, chat, row_, k),
         }
     }
+}
+
+/// [`memo`] for a row of Markdown that may hold math. A formula typesets off
+/// the main thread and shows its source until it is ready, so such a row
+/// also keys on rune-kit's math version for it: it builds once more when a
+/// formula it drew finishes. Rows without math skip the lookup.
+fn math_memo<V: std::hash::Hash>(
+    key: String,
+    text: &str,
+    version: V,
+    build: impl FnOnce() -> El,
+) -> El {
+    if !rune_kit::math::may_have_math(text) {
+        return memo(key, version, build);
+    }
+    let math = rune_kit::math::version(&key);
+    let collect_key = key.clone();
+    memo(key, (version, math), || {
+        rune_kit::math::collect(&collect_key, build)
+    })
 }
 
 /// What a person's message row shows, hashed for its memo: its words and

@@ -199,7 +199,7 @@ pub fn count_pill(s: &State, count: usize, active: bool, accent: bool) -> El {
         .radius(8.)
         .center()
         .fill(bg)
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .child(rolling(s, "count", label, count as f64, micro_semi(), fg))
 }
 
@@ -217,7 +217,7 @@ fn rolling(s: &State, key: &str, label: String, value: f64, font: TextStyle, col
             .font(font)
             .color(color)
             .value(value)
-            .spring(motion::ROLL)
+            .spring(motion::roll())
             .build(k)
     })
 }
@@ -294,7 +294,7 @@ pub fn scroll(key: impl Into<String>, content: El) -> El {
             stick_bottom: false,
         })
         .child(col().w_full().pb(12.).child(content));
-    keeps_offset(viewport, key)
+    crate::design::look::scroll_bar(keeps_offset(viewport, key))
 }
 
 /// [`scroll`] over a long list as Rune virtual rows: `count` rows, row `i`
@@ -337,7 +337,7 @@ pub fn virtual_scroll(
                     },
                 ),
         );
-    keeps_offset(viewport, scroll_key)
+    crate::design::look::scroll_bar(keeps_offset(viewport, scroll_key))
 }
 
 /// A column that fills the rest of a tab (`v_flex().flex_1().min_h_0()`).
@@ -387,7 +387,7 @@ pub fn busy(b: Button, loading: bool) -> Button {
 pub fn selected(s: &State, button: El, on: bool) -> El {
     el().radius(crate::design::CONTROL_RADIUS)
         .continuous_corners()
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .fill(if on {
             s.palette.active
         } else {
@@ -397,11 +397,11 @@ pub fn selected(s: &State, button: El, on: bool) -> El {
 }
 
 /// `kit::row`: a pressable row with the hover wash, which fades in and out;
-/// a press washes and sinks it a little (`motion::PRESS_CARD`). Give its
+/// a press washes and sinks it a little (`motion::press_card`). Give its
 /// text `.group_color(..)` to brighten with the hover.
 pub fn hover_row(s: &State, key: impl Into<String>) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_h(28.)
         .px(8.)
@@ -410,10 +410,10 @@ pub fn hover_row(s: &State, key: impl Into<String>) -> El {
         .radius(crate::design::ROW_RADIUS)
         .hover(s.palette.hover)
         .press(s.palette.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .hover_group()
-        .motion(motion::SLIDE)
-        .press_scale(motion::PRESS_CARD)
+        .motion(motion::slide())
+        .press_scale(motion::press_card())
         .cursor(rune::Cursor::Pointer)
 }
 

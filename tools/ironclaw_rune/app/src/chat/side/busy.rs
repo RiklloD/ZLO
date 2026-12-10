@@ -35,7 +35,7 @@ pub(super) fn icon_button(
             .on_press(on_press)
             .build(k)
             .key(key)
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         Busy::Blocked => ui::ibtn(glyph, tip).disabled(true).build(k).key(key),
         Busy::Running => {
             let ink = kit::icon_ink(k, IconButtonVariant::GhostMuted);

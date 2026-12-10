@@ -253,7 +253,7 @@ fn view(s: &State, k: &Kit, panel: &LogsPanel) -> El {
             .on_press(move |s: &mut State| set_level(s, level))
             .build(k)
             .key(format!("log-level-{label}"))
-            .press_scale(crate::design::motion::PRESS)
+            .press_scale(crate::design::motion::press())
     }));
     let mut c = col().w_full().gap(8.);
     if let Some(e) = &panel.error {

@@ -228,7 +228,7 @@ fn render_group(s: &State, k: &Kit, ix: usize, g: &GroupForm) -> El {
             )
             .build(k)
             .key(format!("save-ext-config-{ix}"))
-            .press_scale(crate::design::motion::PRESS),
+            .press_scale(crate::design::motion::press()),
         ),
     )
 }

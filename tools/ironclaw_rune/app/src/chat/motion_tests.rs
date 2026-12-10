@@ -329,6 +329,18 @@ fn many_prompts(s: &mut State) {
     sync_items(s, "t1", &mut tx);
 }
 
+/// A thread opened at its end: the prompt being answered at the top is
+/// rows above, so its one-line chip is pinned under the header.
+#[test]
+fn a_prompt_scrolled_away_is_pinned_at_the_top() {
+    let run = Run::new(many_prompts);
+    assert!(
+        run.path("prompt-pin-chip").is_some(),
+        "the chip stands in for the prompt above"
+    );
+    assert!(run.path("prompt-pin-text").is_some());
+}
+
 #[test]
 fn one_outline_card_glides_along_the_rail() {
     let mut run = Run::new(many_prompts);

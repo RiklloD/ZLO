@@ -131,8 +131,8 @@ fn option_card(
         .items_center()
         .gap(8.)
         .cursor(Cursor::Pointer)
-        .on_press_tx(on_press)
-        .press_scale(motion::PRESS_CARD)
+        .on_press(on_press)
+        .press_scale(motion::press_card())
         .child(
             col()
                 .key("card")
@@ -256,8 +256,8 @@ fn accent_swatches(s: &State) -> El {
             .hover(p.text.alpha(0.06))
             .help(name)
             .cursor(Cursor::Pointer)
-            .press_scale(motion::PRESS)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .press_scale(motion::press())
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 motion::color_morph(tx);
                 let id = id_owned.clone();
                 s.update_prefs(|p| p.accent = id);
@@ -271,7 +271,7 @@ fn accent_swatches(s: &State) -> El {
 }
 
 /// The ring around the picked accent: one element that glides from swatch
-/// to swatch (`motion::PILL`) instead of the old ring vanishing and a new
+/// to swatch (`motion::pill`) instead of the old ring vanishing and a new
 /// one appearing. Positioned from the swatches' fixed size, not `matched`,
 /// which would fly it above the open menus.
 fn accent_ring(p: &Palette, ix: usize) -> El {
@@ -282,11 +282,11 @@ fn accent_ring(p: &Palette, ix: usize) -> El {
         .border(2., p.text.alpha(0.85))
         .inert()
         .a11y_hidden()
-        .motion(motion::PILL)
+        .motion(motion::pill())
 }
 
 /// The accent edge on the picked scheme card, gliding between the cards
-/// (`motion::PILL`). The cards share the row equally, `CARD_GAP` apart, so
+/// (`motion::pill`). The cards share the row equally, `CARD_GAP` apart, so
 /// over a frame `CARD_GAP` wider than the row each card's slot is a third
 /// of it: the lead spacer's share sets where the ring sits.
 fn scheme_ring(p: &Palette, ix: usize) -> El {
@@ -301,7 +301,7 @@ fn scheme_ring(p: &Palette, ix: usize) -> El {
             el().key("scheme-ring-lead")
                 .h_full()
                 .w_frac(ix as f32 * third)
-                .motion(motion::PILL),
+                .motion(motion::pill()),
         )
         .child(
             el().key("scheme-ring-slot")
@@ -314,7 +314,7 @@ fn scheme_ring(p: &Palette, ix: usize) -> El {
                         .h_full()
                         .radius(CARD_RADIUS)
                         .border(1., p.accent)
-                        .motion(motion::PILL),
+                        .motion(motion::pill()),
                 ),
         )
 }
@@ -629,6 +629,14 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         "Translucent window",
         move |s: &mut State| s.update_prefs(|p| p.translucent = !translucent_on),
     );
+    let frosted_on = prefs.frosted_menus;
+    let frosted = switch(
+        k,
+        frosted_on,
+        false,
+        "Frosted menus",
+        move |s: &mut State| s.update_prefs(|p| p.frosted_menus = !frosted_on),
+    );
     let material_rows = rows_card(
         p,
         [
@@ -679,6 +687,12 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 "Translucent window",
                 Some(translucent_detail(prefs)),
                 translucent,
+            ),
+            setting_row(
+                p,
+                "Frosted menus",
+                Some("Menus and popovers show a blur of what is under them."),
+                frosted,
             ),
         ]),
     );

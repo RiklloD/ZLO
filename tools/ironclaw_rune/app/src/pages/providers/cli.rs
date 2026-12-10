@@ -90,7 +90,7 @@ fn cli_row(s: &State, k: &Kit, r: CliRow) -> El {
             )
             .on_press(move |s: &mut State| super::set_cli_removed(s, provider.clone(), true))
             .build(k)
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
         };
         line = line.child(b.key(format!("cli-remove-{}", r.id)));
     }
@@ -98,7 +98,7 @@ fn cli_row(s: &State, k: &Kit, r: CliRow) -> El {
     // slide spring rather than in one frame.
     let mut c = card(p)
         .key(format!("cli-{}", r.id))
-        .opacity_motion(motion::SLIDE)
+        .opacity_motion(motion::slide())
         .opacity(if hidden { 0.6 } else { 1. })
         .child(line);
     if let Some(below) = r.below {
@@ -201,7 +201,7 @@ fn not_found(s: &State, k: &Kit, known: &'static KnownCli) -> (El, Option<El>, O
                     icon_button_sized(&icons::CLOSE, "Dismiss", Size::XSmall)
                         .on_press(move |s: &mut State| crate::cli_install::dismiss(s, runtime))
                         .build(k)
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .transition(motion::reveal());
             (
@@ -242,7 +242,7 @@ fn not_found(s: &State, k: &Kit, known: &'static KnownCli) -> (El, Option<El>, O
                     icon_button_sized(&icons::CLOSE, "Dismiss", Size::XSmall)
                         .on_press(move |s: &mut State| crate::cli_install::dismiss(s, runtime))
                         .build(k)
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 )
                 .transition(motion::reveal());
             (

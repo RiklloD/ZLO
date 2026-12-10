@@ -110,7 +110,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             .on_press(|s: &mut State| refresh(s))
             .build(k)
             .key("refresh-hooks")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     // The spinner gives way to the catalog with a fade.
     let content = match &h.catalog {

@@ -356,7 +356,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
             .on_press(move |s: &mut State| toggle_content(s, name.clone()))
             .build(k)
             .key(format!("view-{}", x.name))
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     if x.can_edit && matches!(open, Some(Some(_))) && !editing {
@@ -366,7 +366,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                 .on_press(move |s: &mut State| open_editor(s, name.clone()))
                 .build(k)
                 .key(format!("edit-{}", x.name))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     if x.can_delete {
@@ -377,14 +377,14 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                 .on_press(move |s: &mut State| remove(s, name.clone()))
                 .build(k)
                 .key(format!("confirm-remove-skill-{}", x.name))
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         } else {
             icon_button_sized(&icons::DELETE, "Remove skill", Size::Small)
                 .label(format!("Remove {}", x.name))
                 .on_press(move |s: &mut State| st(s).confirm_remove = Some(name.clone()))
                 .build(k)
                 .key(format!("remove-skill-{}", x.name))
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         });
     }
 
@@ -392,7 +392,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
     // folds away and the rest glide.
     let mut c = card(p)
         .key(format!("skill-{}", x.name))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(head);
     if let Some(line) = listing::control(s, k, &x.name) {
@@ -430,7 +430,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                                     .on_press(|s: &mut State| st(s).editor = None)
                                     .build(k)
                                     .key(format!("cancel-edit-{}", x.name))
-                                    .press_scale(motion::PRESS),
+                                    .press_scale(motion::press()),
                             )
                             .child(
                                 loading(
@@ -440,7 +440,7 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                                 )
                                 .build(k)
                                 .key(format!("save-edit-{}", x.name))
-                                .press_scale(motion::PRESS),
+                                .press_scale(motion::press()),
                             ),
                     ),
                 (None, false) => spinner(k),
@@ -500,7 +500,7 @@ fn render_results(s: &State, k: &Kit) -> Option<El> {
                             )
                             .build(k)
                             .key(format!("install-skill-{}", hit.name))
-                            .press_scale(motion::PRESS)
+                            .press_scale(motion::press())
                         }),
                 )
                 .child(rule(p))
@@ -516,7 +516,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             .on_press(|s: &mut State| refresh(s))
             .build(k)
             .key("refresh-skills")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     let mut body = col().w_full().child(header_with(p, "Skills", actions));
     if let Some(e) = &sk.error {

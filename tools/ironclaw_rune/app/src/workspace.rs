@@ -295,7 +295,7 @@ pub use sidebar_pane::{set_sidebar_open, sidebar_pane};
 /// so follow-ups queued from here could land in the slide's own commit
 /// and their `instant()` would cancel it.
 pub fn toggle_sidebar(s: &mut State, tx: &mut rune::Tx) {
-    tx.motion(crate::design::panels::REVEAL);
+    tx.motion(crate::design::panels::reveal());
     tx.follow_edge();
     s.workspace.sidebar.toggle();
     persist_sidebar(s);
@@ -311,7 +311,7 @@ pub(crate) fn settle_sidebar_slide(s: &State) {
     s.rt.handle.update(|s, tx| {
         tx.instant();
         s.rt.handle.update(|_, tx| {
-            tx.motion(crate::design::panels::REVEAL);
+            tx.motion(crate::design::panels::reveal());
             tx.follow_edge();
         });
     });
@@ -436,6 +436,9 @@ fn dismiss(s: &mut State) -> bool {
     }
     // Closing a chat's picker hands the keys back to that chat's composer.
     if crate::chat::model_picker::close_open(s) || inbox::picker::close(s) {
+        return true;
+    }
+    if crate::chat::viewer::close(s) || crate::chat::find::close(s) {
         return true;
     }
     if let Some(d) = s.workspace.draft.as_mut()
@@ -686,7 +689,7 @@ mod tests {
     fn asked_motion_reads_the_flag() {
         let mut tx = Tx::default();
         assert!(!asked_motion(&tx) && !asked_color_motion(&tx));
-        tx.motion(crate::design::motion::DOCK);
+        tx.motion(crate::design::motion::dock());
         assert!(!asked_motion(&tx), "a spring alone leaves it unprompted");
         tx.animated();
         assert!(asked_motion(&tx));

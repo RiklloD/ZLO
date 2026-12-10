@@ -236,7 +236,7 @@ fn render_row(
                 .on_press(move |s: &mut State| edit(s, key.clone()))
                 .build(k)
                 .key(format!("edit-key-{ix}"))
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     let mut c = col()
@@ -260,7 +260,7 @@ fn render_row(
                             .on_edit(editor_edit)
                             .build(k)
                             .key(format!("key-editor-{ix}"))
-                            .press_scale(motion::PRESS),
+                            .press_scale(motion::press()),
                     ),
                 )
                 .child(
@@ -272,7 +272,7 @@ fn render_row(
                     )
                     .build(k)
                     .key(format!("save-key-{ix}"))
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
                 )
                 .child(
                     button_sized("Cancel", Look::Ghost, Size::Small)
@@ -283,7 +283,7 @@ fn render_row(
                         })
                         .build(k)
                         .key(format!("cancel-edit-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
         if editor.confirming {
@@ -355,7 +355,7 @@ pub fn view(s: &State, k: &Kit, panel: &ConfigPanel) -> El {
             .on_edit(filter_edit)
             .build(k)
             .key("config-filter")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     );
     if !loaded {
         c = c.child(spinner(k));

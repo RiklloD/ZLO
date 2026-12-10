@@ -146,9 +146,8 @@ pub fn install(app: App<State>) -> (App<State>, AppHandle<QuickState>) {
             }
         });
     let mut app = app.global_shortcut(SHORTCUT, |s, _| toggle(s));
-    let (handle, _window) = app.window(
-        WindowSpec::from_app("quick", quick).configured_options(WindowOptions::launcher_panel()),
-    );
+    let (handle, _window) =
+        app.window(WindowSpec::from_app("quick", quick).options(WindowOptions::launcher_panel()));
     (app, handle)
 }
 
@@ -231,8 +230,10 @@ fn reduce_motion(s: &State) -> Option<bool> {
 /// and no exit (see the module's Motion notes).
 fn card_entrance() -> rune::Transition {
     rune::Transition::asymmetric(
-        rune::Transition::scale(0.97)
-            .springs(rune::SpringPair::with_exit_ratio(design::styles::POP, 0.6)),
+        rune::Transition::scale(0.97).springs(rune::SpringPair::with_exit_ratio(
+            design::motion::pop_spring(),
+            0.6,
+        )),
         rune::Transition::none(),
     )
 }
@@ -387,7 +388,7 @@ fn view(q: &QuickState, cx: &mut Cx<QuickState>) -> El {
         .padding(8.)
         .fill(Color::TRANSPARENT)
         .child(
-            ui::floating(p, card, 16.)
+            ui::floating_solid(p, card, 16.)
                 .key(format!("quick-card-{}", q.opens))
                 .transition(card_entrance()),
         )
@@ -438,7 +439,7 @@ pub fn fixture_card(s: &State) -> El {
         },
         |mic| mic,
     );
-    ui::floating(
+    ui::floating_solid(
         p,
         card(p, input, Some(controls))
             .w(WIDTH - 16.)

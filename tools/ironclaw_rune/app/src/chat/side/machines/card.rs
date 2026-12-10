@@ -249,7 +249,7 @@ pub(super) fn head(s: &State, k: &Kit, m: &Machine<'_>, open: bool, wide: bool) 
         .expanded(open)
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
         .on_secondary_press(move |s: &mut State, at, tx| super::menu(s, &menu_key, at, tx))
         .on_press(move |s: &mut State| super::pick(s, &key, wide))
@@ -410,7 +410,7 @@ fn running(s: &State, m: &Machine<'_>) -> Vec<El> {
         let mut line = ui::hover_row(s, format!("machine-thread-{}-{}", m.key, r.thread_id))
             // Live-sorted: a resort glides, an arrival or a finished
             // thread wipes in and out, in commits that animate.
-            .motion(motion::ROW_RESORT)
+            .motion(motion::row_resort())
             .transition(rune::Transition::reveal(rune::Edge::Top))
             .min_h(if child { 32. } else { 40. })
             .py(4.)
@@ -613,10 +613,10 @@ fn fact(s: &State, key: String, name: &str, value: String, ink: Color, copy: boo
     line.child(icon(&icons::COPY, 11.).color(p.text_faint))
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
         .help("Copy")
-        .on_press_tx(move |_: &mut State, tx| tx.copy(value.clone()))
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.copy(value.clone()))
 }
 
 fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {

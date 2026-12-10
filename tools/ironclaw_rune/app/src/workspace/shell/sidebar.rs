@@ -34,7 +34,7 @@ fn swap(dx: f32) -> rune::Transition {
     rune::Transition::opacity()
         .combined(rune::Transition::offset(dx, 0.))
         .springs(rune::SpringPair::with_exit_ratio(
-            design::motion::SLIDE,
+            design::motion::slide(),
             0.6,
         ))
 }
@@ -156,7 +156,7 @@ fn peer_status(s: &State, p: &Palette) -> Option<El> {
             .cursor(Cursor::Pointer)
             .hover(ui::hover_wash(p))
             .hover_group()
-            .hover_motion(design::motion::HOVER, design::motion::HOVER)
+            .hover_motion(design::motion::hover(), design::motion::hover())
             .on_press(|s: &mut State| super::super::show(s, Page::Computers))
             .child(
                 ui::side_t(label, design::SIDEBAR_META_SIZE, p.text_muted)
@@ -186,8 +186,8 @@ fn footer(s: &State, p: &Palette) -> El {
             } else {
                 Color::WHITE.alpha(0.10)
             })
-            .hover_motion(design::motion::HOVER, design::motion::HOVER)
-            .press_scale(design::motion::PRESS)
+            .hover_motion(design::motion::hover(), design::motion::hover())
+            .press_scale(design::motion::press())
             .child(ui::glyph(i, 16., p.text_muted))
     };
     let mut bell = el().child(

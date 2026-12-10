@@ -3,22 +3,22 @@
   {
    "t": 0.3,
    "type": "tap",
-   "key": "row-t2"
+   "key": "row-this-mac:t2"
   },
   {
    "t": 1.3,
    "type": "tap",
-   "key": "row-t1"
+   "key": "row-this-mac:t1"
   },
   {
    "t": 2.3,
    "type": "tap",
-   "key": "row-t2"
+   "key": "row-this-mac:t2"
   },
   {
    "t": 3.3,
    "type": "tap",
-   "key": "row-t1"
+   "key": "row-this-mac:t1"
   }
  ]
 }

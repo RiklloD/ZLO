@@ -67,7 +67,7 @@ pub(in crate::chat::side) fn no_folder(s: &State, k: &Kit, tab: Tab) -> El {
     let p = &s.palette;
     let pick_btn = ui::primary("Choose folder…")
         .icon(&icons::FOLDER_PLUS)
-        .on_press_tx(|_: &mut State, tx| pick_project_folder(tx))
+        .on_press(|_: &mut State, tx: &mut rune::Tx| pick_project_folder(tx))
         .build(k)
         .key("side-pick-folder");
 
