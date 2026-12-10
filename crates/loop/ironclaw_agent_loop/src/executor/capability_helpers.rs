@@ -73,7 +73,10 @@ pub(super) fn capability_invocation_from_auth_resume_candidate(
         pending_auth.disposition,
         Some(ironclaw_host_api::turn::GateResumeDisposition::Denied { .. })
     ) {
-        Some(CapabilityAuthResume::denied(pending_auth.gate_ref.clone()))
+        Some(CapabilityAuthResume {
+            disposition: pending_auth.disposition.clone(),
+            ..CapabilityAuthResume::denied(pending_auth.gate_ref.clone())
+        })
     } else {
         pending_auth.resume_token.as_ref().map(|token| {
             CapabilityAuthResume::resolved(

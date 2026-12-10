@@ -45,7 +45,7 @@ impl AuthInteractionService for RecordingAuthInteractionService {
                     event_cursor: EventCursor(29),
                 })
             }
-            AuthInteractionDecision::Deny => {
+            AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. } => {
                 ResolveAuthInteractionResponse::Canceled(CancelRunResponse {
                     run_id,
                     status: TurnStatus::Cancelled,

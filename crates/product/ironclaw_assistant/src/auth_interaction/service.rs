@@ -206,7 +206,7 @@ impl DefaultAuthInteractionService {
             AuthInteractionDecision::CallbackCompleted { callback_ref } => {
                 AuthCompletionRef::CallbackCompleted(callback_ref)
             }
-            AuthInteractionDecision::Deny => {
+            AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. } => {
                 return Err(auth_rejected(
                     AuthInteractionRejectionKind::UnsupportedResult,
                 ));
@@ -334,8 +334,8 @@ impl DefaultAuthInteractionService {
         run_id: TurnRunId,
     ) -> Result<ResolveAuthInteractionResponse, ProductSurfaceFailure> {
         self.cancel_auth_flow_if_active(&gate).await?;
-        self.resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
-            .await
+        let denial = request.decision.denial();
+        self.resume_auth_gate(request, run_id, denial).await
     }
 
     async fn replay_denied_auth(
@@ -349,8 +349,8 @@ impl DefaultAuthInteractionService {
         // check, so this is idempotent regardless of current run state.  A
         // fresh key on a finished run still errors via the precondition
         // (correctly StaleAuth).
-        self.resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
-            .await
+        let denial = request.decision.denial();
+        self.resume_auth_gate(request, run_id, denial).await
     }
 
     async fn resume_denied_auth_without_flow(
@@ -364,8 +364,8 @@ impl DefaultAuthInteractionService {
                 return Err(auth_rejected(AuthInteractionRejectionKind::MissingAuth));
             }
         }
-        self.resume_auth_gate(request, run_id, Some(GateResumeDisposition::denied()))
-            .await
+        let denial = request.decision.denial();
+        self.resume_auth_gate(request, run_id, denial).await
     }
 }
 
@@ -412,7 +412,7 @@ impl AuthInteractionService for DefaultAuthInteractionService {
             Ok(gate) => gate,
             Err(ProductSurfaceFailure::AuthInteractionRejected {
                 kind: AuthInteractionRejectionKind::MissingAuth,
-            }) if matches!(request.decision, AuthInteractionDecision::Deny) => {
+            }) if request.decision.denial().is_some() => {
                 let Some(run_id) = request.run_id_hint else {
                     return Err(auth_rejected(AuthInteractionRejectionKind::MissingAuth));
                 };
@@ -425,7 +425,10 @@ impl AuthInteractionService for DefaultAuthInteractionService {
             self.turn_gate_state(&request, run_id).await?,
             request.decision.clone(),
         ) {
-            (BlockedGateState::ParkedOnGate, AuthInteractionDecision::Deny) => {
+            (
+                BlockedGateState::ParkedOnGate,
+                AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. },
+            ) => {
                 let gate = self.refresh_gate(&gate).await?;
                 self.resume_denied_auth(request, gate, run_id).await
             }
@@ -451,7 +454,10 @@ impl AuthInteractionService for DefaultAuthInteractionService {
                 let gate = self.refresh_gate(&gate).await?;
                 self.resume_completed_auth(request, gate, run_id).await
             }
-            (BlockedGateState::NotParkedOnGate, AuthInteractionDecision::Deny) => {
+            (
+                BlockedGateState::NotParkedOnGate,
+                AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. },
+            ) => {
                 let gate = self.refresh_gate(&gate).await?;
                 if gate.status() != AuthFlowStatus::Canceled {
                     return Err(auth_rejected(AuthInteractionRejectionKind::StaleAuth));

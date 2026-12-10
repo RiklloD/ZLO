@@ -210,6 +210,9 @@ pub struct TriggeredRunDeliveryDriver {
     /// first fire must still decode its own targets. It is re-read on every
     /// fire.
     target_codecs: Arc<dyn ActivePreferenceTargetCodecs>,
+    /// Declines a gate the unattended run parks on (nobody is present to
+    /// answer it) instead of prompting for it.
+    unattended_gates: super::unattended_gates::UnattendedGateDecline,
 }
 
 impl TriggeredRunDeliveryDriver {
@@ -245,7 +248,19 @@ impl TriggeredRunDeliveryDriver {
             delivery_store,
             fallback_agent_id,
             target_codecs,
+            unattended_gates: Default::default(),
         }
+    }
+
+    /// Decline approval and sign-in gates the watched runs park on through
+    /// these services. Without them a parked gate is prompted for as usual.
+    pub fn with_unattended_gate_decline(
+        mut self,
+        approvals: Option<Arc<dyn crate::approval_interaction::ApprovalInteractionService>>,
+        auth: Option<Arc<dyn crate::auth_interaction::AuthInteractionService>>,
+    ) -> Self {
+        self.unattended_gates = super::unattended_gates::UnattendedGateDecline { approvals, auth };
+        self
     }
 
     /// Acquire a permit from the pending-delivery semaphore for testing:
@@ -307,6 +322,7 @@ impl TriggeredRunDeliveryDriver {
         let delivery_store = Arc::clone(&self.delivery_store);
         let target_codecs = Arc::clone(&self.target_codecs);
         let fallback_agent_id = self.fallback_agent_id.clone();
+        let unattended_gates = self.unattended_gates.clone();
 
         tokio::spawn(async move {
             // Hold the pending permit for the full task lifetime so it
@@ -336,6 +352,7 @@ impl TriggeredRunDeliveryDriver {
                 &*delivery_store,
                 target_codecs.as_ref(),
                 &fallback_agent_id,
+                &unattended_gates,
             )
             .await;
             tracing::debug!(
@@ -510,6 +527,7 @@ async fn notify_background_run(
     delivery_store: &dyn TriggeredRunDeliveryStore,
     target_codecs: &dyn ActivePreferenceTargetCodecs,
     fallback_agent_id: &AgentId,
+    unattended_gates: &super::unattended_gates::UnattendedGateDecline,
 ) -> TriggeredRunDeliveryOutcomeKind {
     let TriggeredRunDeliveryRequest {
         run_id,
@@ -824,6 +842,13 @@ async fn notify_background_run(
                     previous.gate_ref.as_deref(),
                 )
                 .await;
+        }
+        // Nobody is present to answer an unattended run's approval or
+        // sign-in: decline it now (the model reads why) and keep watching the
+        // run it set moving, instead of prompting a channel or the Inbox.
+        if unattended_gates.decline(&actor, &state).await {
+            observed_blocked_marker = blocked_actionable_marker(&state);
+            continue;
         }
         if let Some((kind, gate_ref)) = super::blocked_status_notification(&state) {
             services

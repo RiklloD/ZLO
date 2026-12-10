@@ -790,9 +790,21 @@ async fn denied_auth_resume_terminalizes_through_runtime_without_dispatch() {
         input_ref: CapabilityInputRef::new("input:removed-capability-denial")
             .expect("valid input ref"),
         approval_resume: None,
-        auth_resume: Some(CapabilityAuthResume::denied(
-            LoopGateRef::new("gate:auth-runtime-decline").expect("valid auth gate ref"),
-        )),
+        // A host-authored reason (an unattended run nobody could sign in
+        // for) is what the model reads for the declined call.
+        auth_resume: Some(CapabilityAuthResume {
+            disposition: Some(ironclaw_turns::GateResumeDisposition::Denied {
+                feedback: Some(
+                    ironclaw_host_api::turn::DenialFeedback::new(
+                        "needs sign-in to gmail; reconnect it in Settings",
+                    )
+                    .expect("valid feedback"),
+                ),
+            }),
+            ..CapabilityAuthResume::denied(
+                LoopGateRef::new("gate:auth-runtime-decline").expect("valid auth gate ref"),
+            )
+        }),
     };
 
     let unavailable = port
@@ -826,6 +838,10 @@ async fn denied_auth_resume_terminalizes_through_runtime_without_dispatch() {
         Resolution::Done(done)
             if done.verdict.error_kind() == Some(&FailureKind::GateDeclined)
     ));
+    assert!(
+        format!("{outcome:?}").contains("needs sign-in to gmail; reconnect it in Settings"),
+        "the denial reason is the declined call's model-visible cause: {outcome:?}"
+    );
     let requests = runtime.auth_decline_requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[1].0.invocation_id, expected_invocation_id);

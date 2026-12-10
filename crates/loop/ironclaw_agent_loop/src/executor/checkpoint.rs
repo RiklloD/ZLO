@@ -134,6 +134,10 @@ impl CheckpointStage {
         kind: CheckpointKind,
         gate_ref: Option<LoopGateRef>,
     ) -> Result<CheckpointWrite, AgentLoopExecutorError> {
+        if kind == CheckpointKind::BeforeBlock {
+            // The run parks here; its wall clock stops until the resume.
+            state.budget_ledger.pause_wall_clock(chrono::Utc::now());
+        }
         state.last_checkpoint = Some(crate::state::CheckpointMarker {
             kind,
             iteration_at_checkpoint: state.iteration,

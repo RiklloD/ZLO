@@ -304,7 +304,8 @@ pub struct PendingAuthResume {
     pub prior_approval: Option<AuthResumeApprovalIdentity>,
     /// Set when the user denied this auth gate. The loop surfaces a
     /// model-visible failure for the parked call instead of re-dispatching.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A host-authored reason rides the additive `denial_feedback` key.
+    #[serde(flatten, with = "ironclaw_host_api::turn::slot_disposition_fields")]
     pub disposition: Option<ironclaw_host_api::turn::GateResumeDisposition>,
 }
 
