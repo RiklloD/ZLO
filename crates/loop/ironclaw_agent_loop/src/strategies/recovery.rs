@@ -630,6 +630,8 @@ fn capability_retry_attempt_class(kind: FailureKind) -> Option<RecoveryAttemptCl
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Unclassified
+        // Never redispatched: a write may already have happened.
+        | FailureKind::OutcomeUnknown
         | FailureKind::AuthRequired
         | FailureKind::Cancelled => None,
     }
@@ -704,6 +706,7 @@ pub(crate) fn capability_error_to_failure_kind(kind: FailureKind) -> LoopFailure
         | FailureKind::Client
         | FailureKind::Executor
         | FailureKind::Unclassified
+        | FailureKind::OutcomeUnknown
         | FailureKind::Cancelled => LoopFailureKind::CapabilityProtocolError,
     }
 }
@@ -1412,6 +1415,24 @@ mod tests {
                     );
                 }
             }
+        }
+
+        /// A write whose outcome is unknown must never take the loop's
+        /// redispatch path — that can run it twice. It surfaces to the model,
+        /// whose hint says to check before calling again.
+        #[tokio::test]
+        async fn unknown_outcome_is_never_redispatched_by_the_loop() {
+            let outcome = DefaultRecoveryStrategy::default()
+                .on_capability_error(
+                    &state_with_no_attempts(),
+                    &cap_err(FailureKind::OutcomeUnknown),
+                    None,
+                )
+                .await;
+            assert!(
+                matches!(outcome, RecoveryOutcome::ToolErrorResult { .. }),
+                "an unknown outcome must surface to the model, got {outcome:?}"
+            );
         }
 
         #[tokio::test]

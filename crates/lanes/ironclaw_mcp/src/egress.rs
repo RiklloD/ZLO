@@ -17,7 +17,7 @@ use ironclaw_host_api::{
     http::{
         CapabilityHostHttpRequest, RUNTIME_HTTP_REASON_RESPONSE_LEAK_BLOCKED,
         RuntimeCredentialInjection, RuntimeHttpEgress, RuntimeHttpEgressError,
-        RuntimeHttpEgressResponse,
+        RuntimeHttpEgressReasonCode, RuntimeHttpEgressResponse,
     },
     ids::{CapabilityId, ExtensionId},
     resource::ResourceScope,
@@ -34,7 +34,12 @@ pub type McpHostHttpResponse = RuntimeHttpEgressResponse;
 #[derive(Debug, Error)]
 pub enum McpHostHttpError {
     #[error("MCP host HTTP error: {reason}")]
-    Egress { reason: String },
+    Egress {
+        reason: String,
+        /// The connection failed after the request was sent, so the server
+        /// may have acted on it.
+        sent: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +67,7 @@ where
         .await
         .map_err(|_| McpHostHttpError::Egress {
             reason: egress_failure(McpEgressCause::RuntimeEgressPanicked),
+            sent: false,
         })?
         .map_err(mcp_http_error)
     }
@@ -85,7 +91,11 @@ fn mcp_http_error(error: RuntimeHttpEgressError) -> McpHostHttpError {
         response_bytes = error.response_bytes(),
         "MCP host HTTP egress failed"
     );
-    McpHostHttpError::Egress { reason: mcp_reason }
+    McpHostHttpError::Egress {
+        reason: mcp_reason,
+        sent: error.reason_code() == RuntimeHttpEgressReasonCode::NetworkError
+            && error.request_bytes() > 0,
+    }
 }
 
 #[async_trait]
@@ -189,7 +199,13 @@ impl McpHostHttpEgressPlanner for StaticMcpHostHttpEgressPlanner {
 
 pub(crate) fn mcp_client_http_error(error: McpHostHttpError) -> McpClientError {
     match error {
-        McpHostHttpError::Egress { reason } => McpClientError::client(reason),
+        McpHostHttpError::Egress {
+            reason,
+            sent: false,
+        } => McpClientError::client(reason),
+        McpHostHttpError::Egress { reason, sent: true } => McpClientError::SentWithoutResult {
+            failure: Box::new(McpClientError::client(reason)),
+        },
     }
 }
 

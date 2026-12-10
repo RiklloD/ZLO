@@ -2401,6 +2401,8 @@ fn capability_failure_http_class(kind: FailureKind) -> CapabilityFailureHttpClas
         | FailureKind::Executor
         | FailureKind::Internal
         | FailureKind::Unclassified
+        // Not retryable: a write may already have happened.
+        | FailureKind::OutcomeUnknown
         | FailureKind::Cancelled => CapabilityFailureHttpClass::Internal,
     }
 }

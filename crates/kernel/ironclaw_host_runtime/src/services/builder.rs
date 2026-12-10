@@ -67,6 +67,7 @@ where
             script_runtime,
             mcp_runtime,
             first_party_runtime,
+            capability_call_deadline,
             wasm_runtime,
             turn_state,
             run_profile_resolver,
@@ -112,6 +113,7 @@ where
             script_runtime,
             mcp_runtime,
             first_party_runtime,
+            capability_call_deadline,
             wasm_runtime,
             turn_state,
             run_profile_resolver,
@@ -169,6 +171,7 @@ where
             script_runtime,
             mcp_runtime,
             first_party_runtime,
+            capability_call_deadline,
             wasm_runtime,
             turn_state,
             run_profile_resolver,
@@ -216,6 +219,7 @@ where
             script_runtime,
             mcp_runtime,
             first_party_runtime,
+            capability_call_deadline,
             wasm_runtime,
             turn_state,
             run_profile_resolver,
@@ -826,6 +830,14 @@ where
     {
         self.component_types.mcp_runtime = Some(ProductionComponentType::of::<T>());
         self.mcp_runtime = Some(runtime);
+        self
+    }
+
+    /// Bound on one request/response capability call (default
+    /// [`DEFAULT_CAPABILITY_CALL_DEADLINE`](super::DEFAULT_CAPABILITY_CALL_DEADLINE));
+    /// the host's process, shell, and subagent tools are exempt.
+    pub fn with_capability_call_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.capability_call_deadline = deadline;
         self
     }
 

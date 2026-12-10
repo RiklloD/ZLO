@@ -875,29 +875,19 @@ async fn bundled_gsuite_handler_projects_stage_backend_to_first_party_dispatch_b
         Some(RuntimeDispatchErrorKind::Backend),
         "stage Backend must produce Dispatch {{ kind: Backend }}"
     );
-    // `BackendAuth`-reasoned dispatch errors (Google account resolved, but
-    // the provider itself rejected the request) must read as "configured but
-    // rejected" — distinct from both `AuthRequired` (asserted above) and the
-    // not-configured pre-dispatch tool result asserted below, which has no
-    // account to resolve in the first place.
+    // A credential-store read fault while staging is temporary host trouble
+    // (retried after a wait): it must not send anyone to reset the OAuth
+    // client secret, which is what the old `BackendAuth` remediation said.
     let FirstPartyCapabilityError::Dispatch { detail, .. } = error else {
         panic!("expected Dispatch variant");
     };
-    let detail = detail.expect("BackendAuth dispatch error must carry remediation detail");
-    // The TRUSTED host-remediation channel: this text is a fixed
-    // `HostRemediationText` constant naming `config set google.client_secret`,
-    // and the untrusted diagnostic channel would collapse it to the
-    // safe-summary placeholder at the host_api boundary (#6299).
-    let DispatchFailureDetail::HostRemediation { text } = *detail else {
-        panic!("expected HostRemediation detail, got {detail:?}");
-    };
-    let text = text.as_str();
-    assert!(text.contains("rejected"), "text: {text}");
     assert!(
-        text.contains("config set google.client_secret"),
-        "text: {text}"
+        !matches!(
+            detail.as_deref(),
+            Some(DispatchFailureDetail::HostRemediation { .. })
+        ),
+        "a store fault carries no setup remediation; got {detail:?}"
     );
-    assert!(text.contains("zlo service restart"), "text: {text}");
 }
 
 #[tokio::test]

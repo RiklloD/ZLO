@@ -45,6 +45,82 @@ use crate::{
 };
 use ironclaw_extension_registry::settings::ExtensionSettingsReader;
 
+/// Default bound on one request/response capability call. Generous: it exists
+/// so nothing hangs forever, not to police slow-but-working tools.
+pub(crate) const DEFAULT_CAPABILITY_CALL_DEADLINE: std::time::Duration =
+    std::time::Duration::from_secs(180);
+
+/// Host-owned built-ins whose work is not request/response (their own process
+/// timeout, background processes, a child run). Exempt from the deadline, as
+/// is the whole process lane.
+const DEADLINE_EXEMPT_BUILTINS: &[&str] = &[
+    crate::first_party_tools::SHELL_CAPABILITY_ID,
+    crate::first_party_tools::SPAWN_SUBAGENT_CAPABILITY_ID,
+];
+
+/// A failure the host classified itself: a fixed public summary plus, when
+/// there is a next step outside the run, host-authored remediation. Both are
+/// host text only — never provider output.
+pub(super) fn host_classified_rejection(
+    runtime: RuntimeKind,
+    kind: RuntimeDispatchErrorKind,
+    summary: &str,
+    remediation: Option<String>,
+) -> DispatchError {
+    let remediation = remediation.and_then(|text| {
+        ironclaw_host_api::host_remediation::HostRemediation::new(text)
+            .map_err(|error| tracing::debug!(%error, "host remediation failed its value guard"))
+            .ok()
+            .map(
+                |text| ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation { text },
+            )
+    });
+    let detail = match ironclaw_host_api::safe_summary::SafeSummary::new(summary) {
+        Ok(summary) => Some(
+            ironclaw_host_api::dispatch::DispatchFailureDetail::HostSummary {
+                summary,
+                detail: remediation.map(Box::new),
+            },
+        ),
+        Err(error) => {
+            tracing::debug!(%error, "host failure summary failed the safe-summary rule");
+            remediation
+        }
+    };
+    DispatchError::Rejected {
+        runtime: Some(runtime),
+        kind: DispatchFailureKind::Runtime(kind),
+        diagnostic: None,
+        detail,
+    }
+}
+
+/// The failure for a call cut off at the host deadline. A call that may write
+/// may already have taken effect, so it is an unknown outcome the model must
+/// check, never a quiet retry; a read stays retryable.
+fn deadline_exceeded_error(
+    runtime: RuntimeKind,
+    may_write: bool,
+    deadline: std::time::Duration,
+) -> DispatchError {
+    let secs = deadline.as_secs().max(1);
+    let (kind, summary) = if may_write {
+        (
+            RuntimeDispatchErrorKind::OutcomeUnknown,
+            format!(
+                "the tool did not respond within {secs} s; it may or may not have completed, \
+                 so check before calling it again"
+            ),
+        )
+    } else {
+        (
+            RuntimeDispatchErrorKind::Network,
+            format!("the tool did not respond within {secs} s"),
+        )
+    };
+    host_classified_rejection(runtime, kind, &summary, None)
+}
+
 /// Builds a provider-rejection `DispatchError` for the first-party lane.
 /// `safe_summary` rides the typed diagnostic channel like other lanes'
 /// causes; `detail`, when the caller already has a structured
@@ -228,9 +304,7 @@ pub(super) struct ServiceResolvedRuntimeAdapter<T> {
     invocation_services: Arc<dyn InvocationServicesResolver>,
 }
 
-// arch-exempt: large_file, runtime adapter composition is still centralized
-// in HostRuntimeServices until the Reborn architecture decomposition tracked
-// by nearai/ironclaw#3231 splits runtime wiring into focused modules.
+// arch-exempt: large_file, runtime adapter composition stays centralized in HostRuntimeServices until runtime wiring splits into focused modules, plan #3231
 impl<T> ServiceResolvedRuntimeAdapter<T> {
     pub(super) fn new(
         inner: Arc<T>,
@@ -306,6 +380,7 @@ where
     wasm: Option<ServiceResolvedRuntimeAdapter<WasmRuntimeAdapter>>,
     mcp: Option<ServiceResolvedRuntimeAdapter<McpRuntimeAdapter>>,
     process: Option<ServiceResolvedRuntimeAdapter<ScriptRuntimeAdapter>>,
+    call_deadline: std::time::Duration,
     #[cfg(test)]
     test_adapters: HashMap<RuntimeLane, Arc<dyn RuntimeAdapter<F, G>>>,
     marker: PhantomData<fn() -> (F, G)>,
@@ -327,10 +402,16 @@ where
             wasm,
             mcp,
             process,
+            call_deadline: DEFAULT_CAPABILITY_CALL_DEADLINE,
             #[cfg(test)]
             test_adapters: HashMap::new(),
             marker: PhantomData,
         }
+    }
+
+    pub(super) fn with_call_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.call_deadline = deadline;
+        self
     }
 
     #[cfg(test)]
@@ -356,7 +437,44 @@ where
         }
     }
 
+    /// Dispatch one call on `lane`, bounded by the per-call deadline. On expiry
+    /// the lane future is dropped (cancelling the call in flight) and the
+    /// prepared reservation is released. The process lane and the host's
+    /// shell/subagent built-ins are exempt.
     pub(super) async fn dispatch_json(
+        &self,
+        lane: RuntimeLane,
+        request: RuntimeLaneRequest<'_, F, G>,
+    ) -> Result<RuntimeAdapterResult, DispatchError> {
+        let exempt = lane == RuntimeLane::Process
+            || (lane == RuntimeLane::FirstParty
+                && request.descriptor.provider.as_str()
+                    == crate::first_party_tools::BUILTIN_FIRST_PARTY_PROVIDER
+                && DEADLINE_EXEMPT_BUILTINS.contains(&request.descriptor.id.as_str()));
+        if exempt {
+            return self.dispatch_lane(lane, request).await;
+        }
+        let governor = request.governor;
+        let reservation_id = request
+            .resource_reservation
+            .as_ref()
+            .map(|reservation| reservation.id);
+        let runtime = request.descriptor.runtime;
+        let may_write = request.descriptor.may_write();
+        match tokio::time::timeout(self.call_deadline, self.dispatch_lane(lane, request)).await {
+            Ok(result) => result,
+            Err(_elapsed) => {
+                release_adapter_reservation(governor, reservation_id);
+                Err(deadline_exceeded_error(
+                    runtime,
+                    may_write,
+                    self.call_deadline,
+                ))
+            }
+        }
+    }
+
+    async fn dispatch_lane(
         &self,
         lane: RuntimeLane,
         request: RuntimeLaneRequest<'_, F, G>,
@@ -555,6 +673,31 @@ where
                         model_visible_cause: None,
                     }),
                 },
+                McpError::Refused {
+                    refusal: ironclaw_mcp::McpRefusal::PermissionDenied,
+                } => host_classified_rejection(
+                    RuntimeKind::Mcp,
+                    RuntimeDispatchErrorKind::PolicyDenied,
+                    "the connected account is not allowed to do this; signing in again will not change it",
+                    None,
+                ),
+                McpError::Refused {
+                    refusal: ironclaw_mcp::McpRefusal::InsufficientScope,
+                } => host_classified_rejection(
+                    RuntimeKind::Mcp,
+                    RuntimeDispatchErrorKind::SetupRequired,
+                    "the connected account has not granted a permission this tool needs",
+                    Some(format!(
+                        "Reconnect {} and approve every permission it asks for, then try again.",
+                        request.package.id
+                    )),
+                ),
+                McpError::OutcomeUnknown => host_classified_rejection(
+                    RuntimeKind::Mcp,
+                    RuntimeDispatchErrorKind::OutcomeUnknown,
+                    "the tool's service failed after receiving the call; it may or may not have completed, so check before calling it again",
+                    None,
+                ),
                 McpError::ProviderRejected(rejection) => DispatchError::Rejected {
                     runtime: Some(RuntimeKind::Mcp),
                     kind: ironclaw_host_api::dispatch::DispatchFailureKind::Runtime(
@@ -1450,6 +1593,8 @@ fn mcp_error_kind(error: &McpError) -> RuntimeDispatchErrorKind {
         McpError::DescriptorMismatch { .. } => RuntimeDispatchErrorKind::Manifest,
         McpError::InvalidInvocation { .. } => RuntimeDispatchErrorKind::InputEncode,
         McpError::OutputLimitExceeded { .. } => RuntimeDispatchErrorKind::OutputTooLarge,
+        McpError::Refused { .. } => RuntimeDispatchErrorKind::PolicyDenied,
+        McpError::OutcomeUnknown => RuntimeDispatchErrorKind::OutcomeUnknown,
     }
 }
 

@@ -175,6 +175,10 @@ fn classify_mcp_client_error(error: ironclaw_mcp::McpClientError) -> HostedMcpDi
         ironclaw_mcp::McpClientError::InvalidToolCatalog { reason } => {
             HostedMcpDiscoveryError::Permanent(reason)
         }
+        // The account is signed in but refused: retrying cannot change it.
+        ironclaw_mcp::McpClientError::Refused { .. } => {
+            HostedMcpDiscoveryError::Permanent(error.stable_reason().to_string())
+        }
         ironclaw_mcp::McpClientError::Client { ref reason }
             if matches!(
                 reason.as_str(),

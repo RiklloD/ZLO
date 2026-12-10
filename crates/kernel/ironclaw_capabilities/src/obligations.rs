@@ -70,6 +70,10 @@ pub enum CapabilityObligationFailureKind {
     ProviderNotConfigured {
         gap: ironclaw_host_api::dispatch::CredentialSetupGap,
     },
+    /// The credential store could not be read while staging the call's
+    /// credential (`CredentialStageError::Backend`). Temporary host trouble:
+    /// nothing says the user's sign-in is wrong.
+    CredentialStoreUnavailable,
 }
 
 impl std::fmt::Display for CapabilityObligationFailureKind {
@@ -82,6 +86,7 @@ impl std::fmt::Display for CapabilityObligationFailureKind {
             Self::Resource => "Resource",
             Self::Secret => "Secret",
             Self::ProviderNotConfigured { .. } => "ProviderNotConfigured",
+            Self::CredentialStoreUnavailable => "CredentialStoreUnavailable",
         })
     }
 }

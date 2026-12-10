@@ -37,6 +37,8 @@ struct McpAuthContext {
 struct PreparedMcpClientRequest {
     request: McpClientRequest,
     auth_context: McpAuthContext,
+    /// The capability declares a write effect.
+    may_write: bool,
 }
 
 /// Runtime for executing manifest-declared MCP capabilities through a host adapter.
@@ -68,6 +70,7 @@ where
     {
         let client_request = self.prepare_client_request(&request)?;
         let auth_context = client_request.auth_context;
+        let may_write = client_request.may_write;
         let client_request = client_request.request;
         let transport = client_request.transport.clone();
         if requires_host_http_egress(&transport) && !self.client.uses_host_mediated_http_egress() {
@@ -83,6 +86,12 @@ where
         let output = match self.client.call_tool(client_request).await {
             Ok(output) => output,
             Err(error) => {
+                // A call that cannot write keeps its plain failure; only a
+                // possible write becomes an unknown outcome.
+                let error = match error {
+                    McpClientError::SentWithoutResult { failure } if !may_write => *failure,
+                    other => other,
+                };
                 if let Some(usage) = mcp_client_attempt_usage(&error) {
                     let usage = usage.clone();
                     let receipt = budget.reconcile(reservation.id, usage.clone())?;
@@ -213,8 +222,10 @@ where
         }
 
         let auth_context = mcp_auth_context(&descriptor.provider, &descriptor.runtime_credentials);
+        let may_write = descriptor.may_write();
 
         Ok(PreparedMcpClientRequest {
+            may_write,
             request: McpClientRequest {
                 provider: request.extension.clone(),
                 capability_id: request.capability_id.clone(),
@@ -248,6 +259,8 @@ fn mcp_error_from_client_error(error: McpClientError, auth_context: McpAuthConte
         McpClientError::ProviderRejected { .. } => McpError::Client {
             reason: request_denied(McpRequestDeniedCause::AccountingInvariant),
         },
+        McpClientError::Refused { refusal, .. } => McpError::Refused { refusal },
+        McpClientError::SentWithoutResult { .. } => McpError::OutcomeUnknown,
     }
 }
 
@@ -256,7 +269,9 @@ fn mcp_client_attempt_usage(error: &McpClientError) -> Option<&ResourceUsage> {
         McpClientError::AuthRequired { usage }
         | McpClientError::AuthChallenge { usage, .. }
         | McpClientError::ProviderRejected { usage, .. }
+        | McpClientError::Refused { usage, .. }
         | McpClientError::InvalidToolResult { usage, .. } => Some(usage),
+        McpClientError::SentWithoutResult { failure } => mcp_client_attempt_usage(failure),
         McpClientError::Client { .. } | McpClientError::InvalidToolCatalog { .. } => None,
     }
 }

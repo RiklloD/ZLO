@@ -3,6 +3,15 @@
     "code": 403,
     "status": "PERMISSION_DENIED",
     "message": "Request had insufficient authentication scopes.",
-    "details": [{ "reason": "insufficient_scope" }]
+    "errors": [
+      { "message": "Insufficient Permission", "domain": "global", "reason": "insufficientPermissions" }
+    ],
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+        "domain": "googleapis.com"
+      }
+    ]
   }
 }

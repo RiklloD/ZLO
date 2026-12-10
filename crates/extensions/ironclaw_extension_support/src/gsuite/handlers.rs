@@ -21,8 +21,7 @@ use ironclaw_host_api::{
     dispatch::RuntimeDispatchErrorKind,
     http::{
         RuntimeCredentialInjection, RuntimeCredentialSource, RuntimeCredentialTarget,
-        RuntimeHttpEgress, RuntimeHttpEgressError, RuntimeHttpEgressReasonCode,
-        RuntimeHttpEgressRequest,
+        RuntimeHttpEgress, RuntimeHttpEgressRequest,
     },
     ids::{CapabilityId, ExtensionId},
     resource::{ResourceScope, ResourceUsage},
@@ -46,8 +45,12 @@ use crate::latency::{
 
 mod calendar_list_events;
 mod gmail_message;
+mod provider_errors;
 mod stage_errors;
 
+pub use provider_errors::GsuiteProviderFailure;
+
+use provider_errors::map_egress_error;
 use stage_errors::map_stage_error;
 
 pub const CALENDAR_LIST_CALENDARS_CAPABILITY_ID: &str = "google-calendar.list_calendars";
@@ -135,6 +138,18 @@ impl GsuiteExecutor {
     }
 
     pub async fn dispatch(
+        &self,
+        request: GsuiteDispatchRequest<'_>,
+    ) -> Result<GsuiteDispatchResult, GsuiteDispatchError> {
+        let may_write = find_gsuite_capability(request.capability_id.as_str()).is_some_and(
+            |(_, capability)| capability.effects.iter().any(|effect| effect.is_write()),
+        );
+        self.dispatch_call(request)
+            .await
+            .map_err(|error| error.for_call(may_write))
+    }
+
+    async fn dispatch_call(
         &self,
         request: GsuiteDispatchRequest<'_>,
     ) -> Result<GsuiteDispatchResult, GsuiteDispatchError> {
@@ -578,6 +593,13 @@ pub struct GsuiteDispatchError {
     kind: RuntimeDispatchErrorKind,
     reason: Option<GsuiteCredentialDispatchReason>,
     usage: Option<ResourceUsage>,
+    /// Google's refusal and, for a residual rejection only, its bounded
+    /// message (untrusted; diagnostic channel only). Boxed to keep the error
+    /// small.
+    provider: Option<Box<(GsuiteProviderFailure, Option<String>)>>,
+    /// The request left the host and failed without a usable answer (Google
+    /// answered 5xx, or the connection broke after sending).
+    sent_without_result: bool,
 }
 
 impl GsuiteDispatchError {
@@ -586,6 +608,8 @@ impl GsuiteDispatchError {
             kind,
             reason: None,
             usage: None,
+            provider: None,
+            sent_without_result: false,
         }
     }
 
@@ -735,12 +759,19 @@ async fn execute_add_attendees(
         ),
         Arc::clone(&request.runtime_http_egress),
     )
-    .await?;
+    .await
+    .map_err(GsuiteDispatchError::before_write)?;
     let mut network_egress_bytes = current_response.request_bytes;
     if is_google_auth_expired_response(&current_response) {
         return Ok(CapabilityExecutionOutcome::AuthExpired {
             network_egress_bytes,
         });
+    }
+    if !(200..300).contains(&current_response.status) {
+        return Err(add_network_usage(
+            provider_errors::provider_failure_error(&current_response).before_write(),
+            network_egress_bytes,
+        ));
     }
     let current = response_body_json(&current_response)
         .map_err(|error| add_network_usage(error, network_egress_bytes))?;
@@ -819,10 +850,11 @@ async fn response_output(
     operation: GsuiteCapabilityOperation,
     response: &ironclaw_host_api::http::RuntimeHttpEgressResponse,
 ) -> Result<Value, GsuiteDispatchError> {
+    if !(200..300).contains(&response.status) {
+        return Err(provider_errors::provider_failure_error(response));
+    }
     let mut body = response_body_json(response)?;
-    if (200..300).contains(&response.status)
-        && operation == GsuiteCapabilityOperation::GmailGetMessage
-    {
+    if operation == GsuiteCapabilityOperation::GmailGetMessage {
         body = tokio::task::spawn_blocking(move || gmail_message::normalize(body))
             .await
             .map_err(|error| {
@@ -1268,21 +1300,6 @@ fn map_credential_error(error: GoogleCredentialError) -> GsuiteDispatchError {
                 .with_reason(GsuiteCredentialDispatchReason::HostApi)
         }
     }
-}
-
-fn map_egress_error(error: RuntimeHttpEgressError) -> GsuiteDispatchError {
-    let kind = match error.reason_code() {
-        RuntimeHttpEgressReasonCode::CredentialUnavailable => RuntimeDispatchErrorKind::Client,
-        RuntimeHttpEgressReasonCode::RequestDenied => RuntimeDispatchErrorKind::InputEncode,
-        RuntimeHttpEgressReasonCode::PolicyDenied => RuntimeDispatchErrorKind::PolicyDenied,
-        RuntimeHttpEgressReasonCode::NetworkError => RuntimeDispatchErrorKind::NetworkDenied,
-        RuntimeHttpEgressReasonCode::ResponseError => RuntimeDispatchErrorKind::OutputDecode,
-        RuntimeHttpEgressReasonCode::ResponseBodyLimitExceeded => {
-            RuntimeDispatchErrorKind::OutputTooLarge
-        }
-    };
-    GsuiteDispatchError::new(kind)
-        .with_usage(ResourceUsage::default().set_network_egress_bytes(error.request_bytes()))
 }
 
 fn map_recovery_kind(recovery: &CredentialRecoveryProjection) -> RuntimeDispatchErrorKind {
@@ -1736,78 +1753,6 @@ mod tests {
         // No reason at all -> None.
         let no_reason = GsuiteDispatchError::new(RuntimeDispatchErrorKind::Client);
         assert_eq!(no_reason.auth_requirement(), None);
-    }
-
-    #[test]
-    fn map_egress_error_tests() {
-        let cases = [
-            (
-                RuntimeHttpEgressError::Credential {
-                    reason: "missing".to_string(),
-                },
-                RuntimeDispatchErrorKind::Client,
-                0,
-            ),
-            (
-                RuntimeHttpEgressError::Request {
-                    reason: "denied".to_string(),
-                    request_bytes: 11,
-                    response_bytes: 0,
-                },
-                RuntimeDispatchErrorKind::InputEncode,
-                11,
-            ),
-            (
-                RuntimeHttpEgressError::Network {
-                    reason: "policy_denied".to_string(),
-                    request_bytes: 12,
-                    response_bytes: 0,
-                },
-                RuntimeDispatchErrorKind::PolicyDenied,
-                12,
-            ),
-            (
-                RuntimeHttpEgressError::Network {
-                    reason: "offline".to_string(),
-                    request_bytes: 13,
-                    response_bytes: 0,
-                },
-                RuntimeDispatchErrorKind::NetworkDenied,
-                13,
-            ),
-            (
-                RuntimeHttpEgressError::Response {
-                    reason: "bad response".to_string(),
-                    request_bytes: 14,
-                    response_bytes: 1,
-                },
-                RuntimeDispatchErrorKind::OutputDecode,
-                14,
-            ),
-            (
-                RuntimeHttpEgressError::Network {
-                    reason:
-                        ironclaw_host_api::http::RUNTIME_HTTP_REASON_RESPONSE_BODY_LIMIT_EXCEEDED
-                            .to_string(),
-                    request_bytes: 15,
-                    response_bytes: 1024,
-                },
-                RuntimeDispatchErrorKind::OutputTooLarge,
-                15,
-            ),
-        ];
-
-        for (error, expected_kind, expected_request_bytes) in cases {
-            let mapped = map_egress_error(error);
-            assert_eq!(mapped.kind(), expected_kind);
-            assert_eq!(
-                mapped
-                    .usage()
-                    .map(|usage| usage.network_egress_bytes)
-                    .unwrap_or_default(),
-                expected_request_bytes
-            );
-        }
     }
 
     #[test]

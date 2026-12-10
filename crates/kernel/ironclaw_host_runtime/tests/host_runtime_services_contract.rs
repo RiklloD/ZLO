@@ -7346,3 +7346,192 @@ async fn host_runtime_services_wasm_tool_context_carries_the_users_effective_set
         other => panic!("expected completed outcome, got {other:?}"),
     }
 }
+
+const MCP_READ_WRITE_MANIFEST: &str = r#"
+id = "mcp"
+name = "MCP Notes"
+version = "0.1.0"
+description = "MCP integration extension"
+trust = "third_party"
+
+[runtime]
+kind = "mcp"
+transport = "http"
+url = "https://mcp.example.test/rpc"
+
+[[capabilities]]
+id = "mcp.search"
+description = "Search through MCP"
+effects = ["dispatch_capability", "network"]
+default_permission = "ask"
+parameters_schema = { type = "object" }
+
+[[capabilities]]
+id = "mcp.create_note"
+description = "Create a note through MCP"
+effects = ["dispatch_capability", "network", "external_write"]
+default_permission = "ask"
+parameters_schema = { type = "object" }
+"#;
+
+/// A call that never answers is cut off at the host deadline and its prepared
+/// reservation released. A read stays retryable and says how long it waited;
+/// a write may already have happened, so it is an unknown outcome the loop
+/// never redispatches.
+#[tokio::test]
+async fn host_runtime_services_bounds_each_call_and_never_retries_a_timed_out_write() {
+    for (capability, expected_kind) in [
+        ("mcp.search", FailureKind::Network),
+        ("mcp.create_note", FailureKind::OutcomeUnknown),
+    ] {
+        let capability_id = CapabilityId::new(capability).unwrap();
+        let governor = Arc::new(InMemoryResourceGovernor::new());
+        let scope = sample_scope(InvocationId::new());
+        let account = ResourceAccount::tenant(scope.tenant_id.clone());
+        governor
+            .set_limit(
+                account.clone(),
+                ResourceLimits::default().set_max_concurrency_slots(1),
+            )
+            .unwrap();
+        let services = HostRuntimeServices::new(
+            Arc::new(registry_with_manifest(MCP_READ_WRITE_MANIFEST)),
+            Arc::new(DiskFilesystem::new()),
+            Arc::clone(&governor),
+            Arc::new(ObligatingAuthorizer::new(vec![
+                Obligation::ReserveResources {
+                    reservation_id: ResourceReservationId::new(),
+                },
+            ])),
+            ironclaw_processes::in_memory_backed_process_services(),
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+        )
+        .with_trust_policy(Arc::new(local_manifest_trust_policy(
+            "mcp",
+            vec![
+                EffectKind::DispatchCapability,
+                EffectKind::Network,
+                EffectKind::ExternalWrite,
+            ],
+        )))
+        .with_runtime_http_egress(Arc::new(RecordingRuntimeHttpEgress::new()))
+        .with_mcp_runtime(Arc::new(HangingMcpExecutor))
+        .with_capability_call_deadline(std::time::Duration::from_millis(50));
+
+        let outcome = services
+            .host_runtime_for_local_testing()
+            .invoke_capability((
+                execution_context_with_dispatch_grant_for_scope(capability_id.clone(), scope),
+                capability_id,
+                ResourceEstimate::default().set_concurrency_slots(1),
+                json!({"title": "hello"}),
+            ))
+            .await
+            .unwrap();
+
+        let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+            panic!("{capability}: expected a failed outcome, got {outcome:?}");
+        };
+        assert_eq!(failure.kind, expected_kind, "{capability}");
+        assert_eq!(
+            failure.kind.is_retryable(),
+            expected_kind == FailureKind::Network,
+            "{capability}"
+        );
+        assert!(
+            failure
+                .message
+                .as_deref()
+                .is_some_and(|message| message.contains("did not respond within")),
+            "{capability}: {:?}",
+            failure.message
+        );
+        assert_eq!(
+            governor.reserved_for(&account),
+            Default::default(),
+            "{capability}: the cancelled call's reservation must be released"
+        );
+    }
+}
+
+/// What the MCP lane classified reaches the model with a host-named next
+/// step: a plain 403 is a permission refusal (never a sign-in), a missing
+/// scope names the reconnect, and a write with an unknown outcome is never a
+/// retryable kind.
+#[tokio::test]
+async fn host_runtime_services_maps_classified_mcp_failures_to_model_visible_kinds() {
+    type Case = (
+        fn() -> ironclaw_mcp::McpError,
+        FailureKind,
+        Option<&'static str>,
+    );
+    let cases: [Case; 3] = [
+        (
+            || ironclaw_mcp::McpError::Refused {
+                refusal: ironclaw_mcp::McpRefusal::PermissionDenied,
+            },
+            FailureKind::PolicyDenied,
+            None,
+        ),
+        (
+            || ironclaw_mcp::McpError::Refused {
+                refusal: ironclaw_mcp::McpRefusal::InsufficientScope,
+            },
+            FailureKind::SetupRequired,
+            Some("Reconnect mcp and approve every permission it asks for"),
+        ),
+        (
+            || ironclaw_mcp::McpError::OutcomeUnknown,
+            FailureKind::OutcomeUnknown,
+            None,
+        ),
+    ];
+    for (error, expected_kind, remediation) in cases {
+        let services = HostRuntimeServices::new(
+            Arc::new(registry_with_manifest(MCP_MANIFEST)),
+            Arc::new(DiskFilesystem::new()),
+            Arc::new(InMemoryResourceGovernor::new()),
+            Arc::new(ObligatingAuthorizer::new(Vec::new())),
+            ironclaw_processes::in_memory_backed_process_services(),
+            CapabilitySurfaceVersion::new("surface-v1").unwrap(),
+        )
+        .with_runtime_http_egress(Arc::new(RecordingRuntimeHttpEgress::new()))
+        .with_mcp_runtime(Arc::new(FixedErrorMcpExecutor(error)));
+
+        let outcome = services
+            .host_runtime_for_local_testing()
+            .invoke_capability((
+                execution_context_with_dispatch_grant(mcp_capability_id()),
+                mcp_capability_id(),
+                ResourceEstimate::default(),
+                json!({"query": "q"}),
+            ))
+            .await
+            .unwrap();
+
+        let RuntimeCapabilityOutcome::Failed(failure) = outcome else {
+            panic!("{expected_kind:?}: expected a failed outcome, got {outcome:?}");
+        };
+        assert_eq!(failure.kind, expected_kind);
+        assert!(!failure.kind.is_retryable(), "{expected_kind:?}");
+        assert_ne!(failure.kind, FailureKind::AuthRequired);
+        match remediation {
+            Some(expected) => {
+                let Some(ironclaw_host_api::dispatch::DispatchFailureDetail::HostRemediation {
+                    text,
+                }) = failure.detail.as_ref()
+                else {
+                    panic!(
+                        "{expected_kind:?}: expected remediation, got {:?}",
+                        failure.detail
+                    );
+                };
+                assert!(text.as_str().contains(expected), "{}", text.as_str());
+            }
+            None => assert!(
+                failure.message.is_some(),
+                "{expected_kind:?}: the host summary reaches the model"
+            ),
+        }
+    }
+}

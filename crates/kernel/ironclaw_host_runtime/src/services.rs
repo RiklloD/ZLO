@@ -107,6 +107,7 @@ pub use production_wiring::{
     ProductionEventStoreWiringError, ProductionWiringComponent, ProductionWiringConfig,
     ProductionWiringIssue, ProductionWiringIssueKind, ProductionWiringReport,
 };
+pub(crate) use runtime_adapters::DEFAULT_CAPABILITY_CALL_DEADLINE;
 #[cfg(test)]
 use runtime_adapters::RuntimeAdapter;
 use runtime_adapters::{
@@ -167,6 +168,9 @@ where
     script_runtime: Option<Arc<dyn ScriptExecutor>>,
     mcp_runtime: Option<Arc<dyn McpExecutor>>,
     first_party_runtime: Option<Arc<FirstPartyCapabilityRegistry>>,
+    /// Bound on one request/response lane call; see
+    /// [`RuntimeLaneExecutor::dispatch_json`].
+    capability_call_deadline: std::time::Duration,
     wasm_runtime: Option<Arc<WasmRuntimeAdapter>>,
     turn_state: Option<Arc<dyn AgentTurnRuntimePort>>,
     run_profile_resolver: Option<Arc<dyn RunProfileResolver>>,
@@ -482,6 +486,7 @@ where
             script_runtime: None,
             mcp_runtime: None,
             first_party_runtime: None,
+            capability_call_deadline: DEFAULT_CAPABILITY_CALL_DEADLINE,
             wasm_runtime: None,
             turn_state: None,
             run_profile_resolver: None,
@@ -671,7 +676,10 @@ where
                 Arc::clone(&invocation_services),
             )
         });
-        Arc::new(RuntimeLaneExecutor::new(first_party, wasm, mcp, process))
+        Arc::new(
+            RuntimeLaneExecutor::new(first_party, wasm, mcp, process)
+                .with_call_deadline(self.capability_call_deadline),
+        )
     }
 
     /// Builds the upper service without production validation.
