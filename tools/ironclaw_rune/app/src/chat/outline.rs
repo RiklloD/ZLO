@@ -16,6 +16,12 @@ use zlo_client::transcript::{self, Row};
 use super::{ChatState, Item, flow};
 use crate::state::State;
 
+/// How far above the viewport's top a prompt's row starts before the
+/// pinned chip stands in for it.
+const PIN_PAST: f32 = 24.;
+/// The pinned chip's top inside the transcript area, under the header.
+const PIN_TOP: f32 = 8.;
+const PIN_MAX_WIDTH: f32 = 520.;
 const BAR_HEIGHT: f32 = 2.;
 const BAR_WIDTH: f32 = 11.;
 const BAR_WIDTH_LIFTED: f32 = 24.;
@@ -58,6 +64,9 @@ pub(crate) struct OutlineState {
     pub(super) hovered: Option<usize>,
     /// The prompt at the top of the viewport.
     active: Option<usize>,
+    /// The active prompt's own row has scrolled off the top: the pinned
+    /// chip ([`pin`]) stands in for it.
+    pinned: bool,
     /// Where each prompt row was laid out last (window y), by key.
     tops: HashMap<String, f32>,
     /// The transcript viewport: its top (window y), width and height.
@@ -115,6 +124,21 @@ impl OutlineState {
             self.tops.retain(|k, _| prompts.iter().any(|p| p.key == *k));
             self.prompts = prompts;
             self.active = self.compute_active();
+            self.pinned = self.compute_pinned();
+        }
+    }
+
+    /// Whether the active prompt's row starts above the viewport ([`PIN_PAST`]
+    /// or more), or is not laid out at all (virtualized away above).
+    fn compute_pinned(&self) -> bool {
+        let Some(p) = self.active.and_then(|ix| self.prompts.get(ix)) else {
+            return false;
+        };
+        match self.tops.get(&p.key) {
+            Some(y) => *y < self.viewport[0] - PIN_PAST,
+            // No row for it: above the rows the list keeps, once the list
+            // has been laid out at all (a thread opened at its end).
+            None => self.viewport[2] > 0.,
         }
     }
 
@@ -141,13 +165,79 @@ pub(crate) fn saw(s: &mut State, thread: &str, key: &str, y: f32, tx: &mut Tx) {
         tx.live_only();
         return;
     };
-    c.outline.tops.insert(key.to_string(), y);
+    let seen = c.outline.tops.insert(key.to_string(), y).is_some();
     let active = c.outline.compute_active();
-    if active == c.outline.active {
+    let moved = active != c.outline.active;
+    c.outline.active = active;
+    let pinned = c.outline.compute_pinned();
+    if pinned != c.outline.pinned {
+        // The chip rises in and drops away with the hand's scroll; a row's
+        // first layout (a thread opening) lands it with everything else.
+        c.outline.pinned = pinned;
+        if seen {
+            tx.animated();
+        }
+    } else if !moved {
         tx.live_only();
-    } else {
-        c.outline.active = active;
     }
+}
+
+/// The prompt being answered on screen, pinned as one line at the top of
+/// the transcript once its own row has scrolled away: what a sticky section
+/// header is to a list (the rows are virtual, so the row itself cannot
+/// stick). A click goes back to the prompt.
+pub(crate) fn pin(s: &State, chat: &ChatState) -> Option<El> {
+    let o = &chat.outline;
+    if !o.compute_pinned() {
+        return None;
+    }
+    let prompt = o.prompts.get(o.active?)?;
+    if prompt.label.is_empty() {
+        return None;
+    }
+    let p = &s.palette;
+    let thread = chat.thread_id.clone();
+    let target = super::view::row_key(&prompt.key);
+    let chip = row()
+        .key("prompt-pin-chip")
+        .role("button")
+        .label(format!("Your message: {}", prompt.label))
+        .h(28.)
+        .max_w(PIN_MAX_WIDTH)
+        .min_w(0.)
+        .px(12.)
+        .gap(8.)
+        .center_y()
+        .radius(14.)
+        .fill(p.surface_overlay)
+        .border(1., p.border_strong)
+        .hover(p.hover)
+        .cursor(rune::Cursor::Pointer)
+        .press_scale(crate::design::motion::PRESS)
+        .child(rune::icon(&crate::icons::ARROW_UP, 12.).color(p.text_faint))
+        .child(
+            text(prompt.label.clone())
+                .key("prompt-pin-text")
+                .font(flow::type_at(s, 12., 16., 400.))
+                .color(p.text_muted)
+                .single_line()
+                .truncate()
+                .min_w(0.),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| {
+            if let Some(c) = super::chat_for(s, &thread) {
+                c.climb_until = None;
+            }
+            tx.scroll_into_view(target.clone());
+        });
+    Some(
+        row()
+            .key("prompt-pin")
+            .pin(Some(48.), Some(PIN_TOP), Some(48.), None)
+            .justify_center()
+            .transition(crate::design::motion::pop(-6.))
+            .child(chip),
+    )
 }
 
 /// Each sent message's row and the reply its outline card previews: the
@@ -397,6 +487,30 @@ mod tests {
             text: text.into(),
             streaming: true,
         }))
+    }
+
+    /// The pinned chip stands in for the prompt on screen only once that
+    /// prompt's own row has scrolled off the top (or was never built).
+    #[test]
+    fn the_prompt_pins_once_its_row_has_left_the_top() {
+        let mut o = OutlineState::default();
+        o.sync(&[user("u1", "first"), reply("a1", "answer"), user("u2", "second")]);
+        assert!(!o.compute_pinned(), "nothing is laid out yet");
+        o.viewport = [50., 800., 600.];
+        o.tops.insert("u1".into(), 60.);
+        o.tops.insert("u2".into(), 900.);
+        o.active = o.compute_active();
+        assert_eq!(o.active, Some(0));
+        assert!(!o.compute_pinned(), "the prompt is in view");
+        o.tops.insert("u1".into(), 50. - PIN_PAST - 1.);
+        assert!(o.compute_pinned(), "its row starts above the viewport");
+        o.tops.remove("u1");
+        assert!(o.compute_pinned(), "its row is not built: it is above");
+        // The next prompt reaches the top: it is on screen, so no chip.
+        o.tops.insert("u2".into(), 70.);
+        o.active = o.compute_active();
+        assert_eq!(o.active, Some(1));
+        assert!(!o.compute_pinned());
     }
 
     /// The outline follows the items by pointer: a fold that moved no

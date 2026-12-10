@@ -159,6 +159,9 @@ pub(crate) fn column(
     if let Some(rail) = (!chat.embedded).then(|| outline::view(s, chat)).flatten() {
         area = area.child(rail);
     }
+    if let Some(pin) = (!chat.embedded).then(|| outline::pin(s, chat)).flatten() {
+        area = area.child(pin);
+    }
     // The reserve reads as "scrolled up"; no jump arrow for empty room.
     if chat.far_from_bottom && chat.reserve.is_none() {
         area = area.child(jump_button(s, chat));

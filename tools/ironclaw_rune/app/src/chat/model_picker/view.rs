@@ -560,6 +560,17 @@ fn group_header(p: &Palette, title: String, provider: Option<&RouteProvider>) ->
         .pb(4.)
         .h(30.)
         .center_y()
+        // The title holds at the top of the list while its models scroll
+        // under it, until the next group's title pushes it out; a hairline
+        // shows under it only while it is held.
+        .w_full()
+        .fill(crate::design::kit::compact::composer_surface(p).0)
+        .sticky_top(0.)
+        .stuck_shadow(rune::Shadow {
+            y: 0.5,
+            color: p.border,
+            ..Default::default()
+        })
         .child(txt_medium(title, XS, p.text_faint).truncate().grow(1.))
 }
 
