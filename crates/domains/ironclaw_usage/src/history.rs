@@ -1,22 +1,18 @@
 //! Token history for the Usage page: what each coding CLI spent, by day,
 //! provider and model, priced at list rates. Ported from t3code (MIT,
-//! `apps/server/src/usage`): the CLIs' own transcripts are the record, read
-//! line by line, and only lines that can carry usage are parsed.
+//! `apps/server/src/usage` and the provider drivers' usage readers): the
+//! CLIs' own records are the source, read line by line where they are
+//! transcripts, and only lines that can carry usage are parsed.
 //!
-//! - Claude CLI writes one assistant record per content block, each repeating
-//!   the message's full `usage`; records are de-duplicated by message and
-//!   request id across files, keeping the first.
-//! - Codex writes `token_count` events without a model; the model comes from
-//!   the latest `turn_context`. Cumulative counters drop repeated events, and
-//!   a forked rollout's copied parent history (written in one burst right
-//!   after `session_meta`) is skipped.
-//!
-//! - Antigravity keeps one SQLite store per conversation; see
-//!   [`antigravity`].
+//! - Claude CLI: [`claude`]. Codex: [`codex`]. Antigravity's per-conversation
+//!   SQLite stores: [`antigravity`]. Prices: [`pricing`] (LiteLLM).
+//! - Copies of one billed call share a dedupe key across the whole scan and
+//!   merge keeping each token count's maximum and the first copy's time,
+//!   model and session; a Codex session found in more than one file (a moved
+//!   rollout) is keyed by its events' content.
 //!
 //! Files are memoised by size and mtime, and a grown file resumes from where
 //! the last scan stopped when the bytes before that point are unchanged.
-//! Prices come from models.dev's public catalog, cached on disk for a day.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
@@ -30,20 +26,17 @@ use ironclaw_product_contracts::usage::{
     UsageBucket, UsageCostSource, UsageHistory, UsageHistorySource, UsagePricing,
     UsagePricingStatus, UsageSourceStatus, UsageTokenTotals,
 };
-use serde::Deserialize;
 use tokio::sync::Mutex;
 
 use crate::http;
 
 mod antigravity;
+mod claude;
+mod codex;
+mod pricing;
 
-const PRICES_HOST: &str = "models.dev";
-const PRICES_URL: &str = "https://models.dev/api.json";
 const PRICES_TTL: Duration = Duration::from_secs(24 * 3600);
 const PRICES_BODY_LIMIT: u64 = 16 * 1024 * 1024;
-/// A forked rollout's copied history lands in one burst (observed gaps under
-/// 40 ms); the child's own first event only follows a real model turn.
-const FORK_COPY_MAX_GAP_MS: i64 = 1000;
 /// Bytes before a resume point that must still match for a grown file to
 /// resume instead of being read again.
 const GUARD: u64 = 64;
@@ -129,6 +122,15 @@ impl Totals {
     }
 }
 
+/// The speed a request was billed at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+enum Speed {
+    #[default]
+    Standard,
+    Fast,
+    Ultrafast,
+}
+
 #[derive(Debug, Clone)]
 struct Record {
     at_ms: i64,
@@ -138,20 +140,38 @@ struct Record {
     rate_model: Option<Arc<str>>,
     session: Arc<str>,
     totals: Totals,
+    /// The part of `totals.cache_write` written with a 1-hour TTL.
+    cache_write_1h: u64,
+    speed: Speed,
     reported_cost: Option<f64>,
     dedupe: Option<Box<str>>,
 }
 
-/// What earlier lines of a Codex rollout established.
-#[derive(Debug, Clone, Default)]
-struct CodexState {
-    model: Arc<str>,
-    session: Arc<str>,
-    saw_meta: bool,
-    last_signature: Option<[u64; 5]>,
-    last_cumulative: Option<[u64; 5]>,
-    suppressing_fork: bool,
-    fork_anchor_ms: i64,
+impl Record {
+    /// Partial copies of one billed call: each token count's maximum and the
+    /// larger reported cost, keeping the first copy's time, model, session
+    /// and speed.
+    fn merge_copy(&mut self, copy: &Record) {
+        let (a, b) = (&mut self.totals, &copy.totals);
+        a.uncached = a.uncached.max(b.uncached);
+        a.cached = a.cached.max(b.cached);
+        a.cache_write = a.cache_write.max(b.cache_write);
+        a.output = a.output.max(b.output);
+        a.reasoning = a.reasoning.max(b.reasoning);
+        self.cache_write_1h = self.cache_write_1h.max(copy.cache_write_1h);
+        self.reported_cost = match (self.reported_cost, copy.reported_cost) {
+            (Some(x), Some(y)) => Some(x.max(y)),
+            (x, y) => x.or(y),
+        };
+    }
+}
+
+/// A JSON token count: a finite positive number, truncated; anything else 0.
+fn token_count(value: Option<&serde_json::Value>) -> u64 {
+    value
+        .and_then(serde_json::Value::as_f64)
+        .filter(|n| n.is_finite() && *n > 0.)
+        .map_or(0, |n| n.trunc() as u64)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -163,21 +183,13 @@ struct FileMemo {
     /// and the Codex state at that point.
     resume: u64,
     guard: u64,
-    codex: CodexState,
+    codex: codex::State,
 }
 
 struct RateTable {
-    rates: HashMap<String, Rate>,
+    rates: pricing::RateTable,
     status: UsagePricingStatus,
     fetched_at: Option<i64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Rate {
-    input: f64,
-    output: f64,
-    cache_read: f64,
-    cache_write: f64,
 }
 
 pub(crate) struct HistoryScanner {
@@ -256,34 +268,54 @@ impl HistoryScanner {
         }
 
         let prices = self.prices(egress).await;
-        let mut buckets: HashMap<(String, String, String), Bucket> = HashMap::new();
+        let rates = prices.as_ref().map(|p| &p.rates);
+        let day_of = |at_ms: i64| {
+            Local
+                .timestamp_millis_opt(at_ms)
+                .single()
+                .map(|t| t.date_naive())
+                .filter(|d| *d >= since && *d <= today)
+        };
+        let mut buckets: HashMap<BucketKey, Bucket> = HashMap::new();
+        // Keyed calls across the whole scan: the merged record and its
+        // bucket, `None` when the first copy fell outside the window.
+        let mut keyed: HashMap<Box<str>, (Record, Option<BucketKey>)> = HashMap::new();
+        let mut order: Vec<Box<str>> = Vec::new();
         let mut sources = Vec::new();
         for (provider, label, scan) in scanned {
             let mut sessions = HashSet::new();
-            for record in &scan.records {
-                let day = Local
-                    .timestamp_millis_opt(record.at_ms)
-                    .single()
-                    .map(|t| t.date_naive());
-                let Some(day) = day.filter(|d| *d >= since && *d <= today) else {
-                    continue;
-                };
-                sessions.insert(record.session.clone());
-                let key = (
-                    day.format("%Y-%m-%d").to_string(),
-                    provider.clone(),
-                    // Effort and routing variants share their base model's
-                    // row, as they share its price.
-                    record
-                        .rate_model
-                        .as_deref()
-                        .unwrap_or(&record.model)
-                        .to_string(),
-                );
-                buckets
-                    .entry(key)
-                    .or_default()
-                    .add(record, prices.as_ref().map(|p| &p.rates));
+            for record in scan.keyed_records() {
+                let key = day_of(record.at_ms).map(|day| {
+                    (
+                        day.format("%Y-%m-%d").to_string(),
+                        provider.clone(),
+                        // Effort and routing variants share their base
+                        // model's row, as they share its price.
+                        record
+                            .rate_model
+                            .as_deref()
+                            .unwrap_or(&record.model)
+                            .to_string(),
+                    )
+                });
+                if let Some(dedupe) = &record.dedupe {
+                    if let Some((held, bucket)) = keyed.get_mut(dedupe) {
+                        if bucket.is_some() {
+                            held.merge_copy(&record);
+                        }
+                        continue;
+                    }
+                    keyed.insert(dedupe.clone(), (record.clone(), key.clone()));
+                    order.push(dedupe.clone());
+                }
+                let Some(key) = key else { continue };
+                if !record.session.is_empty() {
+                    sessions.insert(record.session.clone());
+                }
+                // Keyed calls are counted once every copy is merged.
+                if record.dedupe.is_none() {
+                    buckets.entry(key).or_default().add(&record, rates);
+                }
             }
             sources.push(UsageHistorySource {
                 provider,
@@ -293,6 +325,11 @@ impl HistoryScanner {
                 distinct_sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
                 message: scan.message,
             });
+        }
+        for dedupe in order {
+            if let Some((record, Some(key))) = keyed.remove(&dedupe) {
+                buckets.entry(key).or_default().add(&record, rates);
+            }
         }
         let mut buckets: Vec<UsageBucket> = buckets
             .into_iter()
@@ -353,7 +390,7 @@ impl HistoryScanner {
             && fresh(Some(*at))
         {
             *held = Some(RateTable {
-                rates: parse_rates(body),
+                rates: pricing::parse(body),
                 status: UsagePricingStatus::Cached,
                 fetched_at: Some(*at),
             });
@@ -374,7 +411,7 @@ impl HistoryScanner {
                     }
                 }
                 *held = Some(RateTable {
-                    rates: parse_rates(&body),
+                    rates: pricing::parse(&body),
                     status: UsagePricingStatus::Fresh,
                     fetched_at: Some(now),
                 });
@@ -382,7 +419,7 @@ impl HistoryScanner {
             None => {
                 if let Some((body, at)) = disk {
                     *held = Some(RateTable {
-                        rates: parse_rates(&body),
+                        rates: pricing::parse(&body),
                         status: UsagePricingStatus::Cached,
                         fetched_at: Some(at),
                     });
@@ -409,8 +446,8 @@ async fn read_price_file(file: &Path) -> Option<(Vec<u8>, i64)> {
 async fn fetch_prices(egress: &dyn NetworkHttpEgress) -> Option<Vec<u8>> {
     let response = http::get_with_limit(
         egress,
-        PRICES_HOST,
-        PRICES_URL.to_string(),
+        pricing::PRICES_HOST,
+        pricing::PRICES_URL.to_string(),
         Vec::new(),
         PRICES_BODY_LIMIT,
     )
@@ -423,158 +460,8 @@ async fn fetch_prices(egress: &dyn NetworkHttpEgress) -> Option<Vec<u8>> {
     Some(response.body)
 }
 
-/// models.dev: `{provider: {models: {id: {cost: {input, output, cache_read,
-/// cache_write}}}}}`, dollars per million tokens. Each model is keyed by its
-/// lowercased id. A bare id takes its maker's price for Anthropic and
-/// OpenAI models, and otherwise the price most providers list ([`most_listed`]):
-/// resellers mirror the maker's list price, so one undercutting reseller
-/// cannot set it. A model without both input and
-/// output prices is left unpriced (half a price would under-report).
-fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
-    #[derive(Deserialize)]
-    struct Provider {
-        #[serde(default)]
-        models: HashMap<String, Model>,
-    }
-    #[derive(Deserialize)]
-    struct Model {
-        cost: Option<Cost>,
-    }
-    #[derive(Deserialize)]
-    struct Cost {
-        input: Option<f64>,
-        output: Option<f64>,
-        cache_read: Option<f64>,
-        cache_write: Option<f64>,
-    }
-    let mut rates = HashMap::new();
-    let Ok(catalog) = serde_json::from_slice::<HashMap<String, Provider>>(body) else {
-        tracing::debug!("price table did not parse");
-        return rates;
-    };
-    let mut providers: Vec<(String, Provider)> = catalog.into_iter().collect();
-    providers.sort_by(|a, b| a.0.cmp(&b.0));
-    // Each provider's listing of each bare id (one vote per provider: an
-    // aggregator listing several upstreams counts once, its first id wins).
-    let mut listed: HashMap<String, Vec<Listing>> = HashMap::new();
-    for (provider_id, provider) in providers {
-        let maker = matches!(provider_id.as_str(), "anthropic" | "openai");
-        let mut models: Vec<(String, Model)> = provider.models.into_iter().collect();
-        models.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut voted = HashSet::new();
-        for (id, model) in models {
-            let Some(cost) = model.cost else { continue };
-            let (Some(input), Some(output)) = (cost.input, cost.output) else {
-                continue;
-            };
-            let per = 1e-6;
-            let listing = Listing {
-                maker,
-                input: input * per,
-                output: output * per,
-                cache_read: cost.cache_read.map(|r| r * per),
-                cache_write: cost.cache_write.map(|w| w * per),
-            };
-            let key = id.trim().to_ascii_lowercase();
-            let bare = key.rsplit('/').next().unwrap_or(&key).to_string();
-            if key != bare {
-                rates.entry(key).or_insert(listing.rate());
-            }
-            if voted.insert(bare.clone()) {
-                listed.entry(bare).or_default().push(listing);
-            }
-        }
-    }
-    for (bare, listings) in listed {
-        let maker = listings.iter().find(|l| l.maker).map(Listing::rate);
-        if let Some(rate) = maker.or_else(|| most_listed(&listings)) {
-            rates.insert(bare, rate);
-        }
-    }
-    rates
-}
-
-/// One provider's price for a model; cache prices only when it lists them.
-#[derive(Clone, Copy)]
-struct Listing {
-    maker: bool,
-    input: f64,
-    output: f64,
-    cache_read: Option<f64>,
-    cache_write: Option<f64>,
-}
-
-impl Listing {
-    /// A cache price the provider leaves out is charged as input.
-    fn rate(&self) -> Rate {
-        Rate {
-            input: self.input,
-            output: self.output,
-            cache_read: self.cache_read.unwrap_or(self.input),
-            cache_write: self.cache_write.unwrap_or(self.input),
-        }
-    }
-}
-
-/// The input and output prices most providers share (the first on a tie),
-/// with the cache prices most of those providers list; a cache price none of
-/// them lists is charged as input. Free listings (promotions, free tiers)
-/// count only when every listing is free.
-fn most_listed(listings: &[Listing]) -> Option<Rate> {
-    let free = |l: &&Listing| l.input == 0. && l.output == 0.;
-    let paid: Vec<&Listing> = listings.iter().filter(|l| !free(l)).collect();
-    let pool: Vec<&Listing> = if paid.is_empty() {
-        listings.iter().collect()
-    } else {
-        paid
-    };
-    let price = |l: &Listing| (l.input.to_bits(), l.output.to_bits());
-    let winner = modal(pool.iter().map(|l| price(l)))?;
-    let group: Vec<&&Listing> = pool.iter().filter(|l| price(l) == winner).collect();
-    let first = group.first()?;
-    let cache = |pick: fn(&Listing) -> Option<f64>| {
-        modal(group.iter().filter_map(|l| pick(l).map(f64::to_bits))).map(f64::from_bits)
-    };
-    Some(Rate {
-        input: first.input,
-        output: first.output,
-        cache_read: cache(|l| l.cache_read).unwrap_or(first.input),
-        cache_write: cache(|l| l.cache_write).unwrap_or(first.input),
-    })
-}
-
-/// The most frequent value, the first seen on a tie.
-fn modal<T: Copy + Eq + std::hash::Hash>(values: impl Iterator<Item = T> + Clone) -> Option<T> {
-    let mut counts: HashMap<T, usize> = HashMap::new();
-    for v in values.clone() {
-        *counts.entry(v).or_default() += 1;
-    }
-    let mut best: Option<(usize, T)> = None;
-    for v in values {
-        let count = counts.get(&v).copied().unwrap_or(0);
-        if best.is_none_or(|(most, _)| count > most) {
-            best = Some((count, v));
-        }
-    }
-    best.map(|(_, v)| v)
-}
-
-/// `None` for ids that name no single model: `<synthetic>` placeholders and
-/// bare family names. A bracketed tier suffix (`[1m]`) prices at the base.
-fn lookup<'a>(rates: &'a HashMap<String, Rate>, model: &str) -> Option<&'a Rate> {
-    let key = model.trim().to_ascii_lowercase();
-    let key = key.split('[').next().unwrap_or(&key);
-    let bare = key.rsplit('/').next().unwrap_or(key);
-    if bare.is_empty()
-        || matches!(
-            bare,
-            "<synthetic>" | "synthetic" | "opus" | "sonnet" | "haiku" | "fable"
-        )
-    {
-        return None;
-    }
-    rates.get(key).or_else(|| rates.get(bare))
-}
+/// `(day, provider, model)`.
+type BucketKey = (String, String, String);
 
 #[derive(Default)]
 struct Bucket {
@@ -588,28 +475,19 @@ struct Bucket {
 }
 
 impl Bucket {
-    fn add(&mut self, record: &Record, rates: Option<&HashMap<String, Rate>>) {
+    fn add(&mut self, record: &Record, rates: Option<&pricing::RateTable>) {
         self.totals.add(&record.totals);
         self.records += 1;
-        self.sessions.insert(record.session.clone());
-        let priced_as = record.rate_model.as_deref().unwrap_or(&record.model);
-        let rate = rates.and_then(|r| lookup(r, priced_as));
-        let t = &record.totals;
-        match (record.reported_cost, rate) {
-            (Some(cost), _) => {
-                self.cost += cost;
-                self.reported += 1;
-            }
-            (None, Some(r)) => {
-                self.cost += t.uncached as f64 * r.input
-                    + t.cached as f64 * r.cache_read
-                    + t.cache_write as f64 * r.cache_write
-                    + t.output as f64 * r.output;
-            }
-            (None, None) => self.unpriced += 1,
+        if !record.session.is_empty() {
+            self.sessions.insert(record.session.clone());
         }
-        if let Some(r) = rate {
-            self.savings += t.cached as f64 * (r.input - r.cache_read);
+        let priced = pricing::price(rates, record);
+        self.cost += priced.cost;
+        self.savings += priced.savings;
+        match priced.source {
+            pricing::CostSource::ProviderReported => self.reported += 1,
+            pricing::CostSource::Unpriced => self.unpriced += 1,
+            pricing::CostSource::ModelPriced => {}
         }
     }
 
@@ -644,9 +522,60 @@ impl Bucket {
 #[derive(Default)]
 struct SourceScan {
     records: Vec<Record>,
+    /// Where each file's records start in `records`, for transcript sources
+    /// whose sessions can sit in several files (a moved Codex rollout).
+    file_starts: Vec<usize>,
     status: UsageSourceStatus,
     scanned_files: u32,
     message: Option<String>,
+}
+
+impl SourceScan {
+    /// The records, with a content key on each event of a session found in
+    /// more than one file: moved copies merge, while equal events within a
+    /// file stay apart (numbered by occurrence).
+    fn keyed_records(&self) -> Vec<Record> {
+        let file_of = |index: usize| self.file_starts.partition_point(|s| *s <= index);
+        let mut first_file: HashMap<&str, usize> = HashMap::new();
+        let mut shared: HashSet<&str> = HashSet::new();
+        for (index, r) in self.records.iter().enumerate() {
+            if r.session.is_empty() || self.file_starts.is_empty() {
+                continue;
+            }
+            let file = file_of(index);
+            if *first_file.entry(&r.session).or_insert(file) != file {
+                shared.insert(&r.session);
+            }
+        }
+        let mut occurrences: HashMap<(usize, String), u32> = HashMap::new();
+        self.records
+            .iter()
+            .enumerate()
+            .map(|(index, r)| {
+                let mut r = r.clone();
+                if r.dedupe.is_none() && shared.contains(&*r.session) {
+                    let t = &r.totals;
+                    let key = format!(
+                        "{}|{}|{}|{}|{}|{}|{}|{}",
+                        r.session,
+                        r.at_ms,
+                        r.model,
+                        t.uncached,
+                        t.cached,
+                        t.cache_write,
+                        t.output,
+                        t.reasoning
+                    );
+                    let n = occurrences
+                        .entry((file_of(index), key.clone()))
+                        .or_default();
+                    *n += 1;
+                    r.dedupe = Some(format!("{key}:{n}").into_boxed_str());
+                }
+                r
+            })
+            .collect()
+    }
 }
 
 fn scan_source(
@@ -674,8 +603,8 @@ fn scan_source(
     let since =
         SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(since_ms).unwrap_or(0));
     let mut records = Vec::new();
+    let mut file_starts = Vec::new();
     let mut scanned = 0u32;
-    let mut seen_keys: HashSet<Box<str>> = HashSet::new();
     for path in paths {
         let Ok(meta) = std::fs::metadata(&path) else {
             failed += 1;
@@ -704,20 +633,26 @@ fn scan_source(
                     }
                 }
             };
-        for record in current.records.iter().filter(|r| r.at_ms >= since_ms) {
-            if let Some(key) = &record.dedupe
-                && !seen_keys.insert(key.clone())
-            {
-                continue;
-            }
-            records.push(record.clone());
+        // Only Codex sessions can span files (a moved rollout).
+        if format == Format::Codex {
+            file_starts.push(records.len());
         }
+        // A keyed copy from before the window still claims its call, so a
+        // later copy of it is not counted in the window.
+        records.extend(
+            current
+                .records
+                .iter()
+                .filter(|r| r.dedupe.is_some() || r.at_ms >= since_ms)
+                .cloned(),
+        );
         if let Ok(mut m) = memo.lock() {
             m.insert(path, current);
         }
     }
     SourceScan {
         records,
+        file_starts,
         status: if failed > 0 {
             UsageSourceStatus::Partial
         } else {
@@ -787,8 +722,8 @@ fn read_file(
     while let Some(nl) = bytes[start..].iter().position(|b| *b == b'\n') {
         let line = &bytes[start..start + nl];
         match format {
-            Format::Claude => memo.records.extend(parse_claude(line)),
-            Format::Codex => memo.records.extend(parse_codex(line, &mut memo.codex)),
+            Format::Claude => memo.records.extend(claude::parse(line)),
+            Format::Codex => memo.records.extend(codex::parse(line, &mut memo.codex)),
             // Read by `antigravity::scan`, never line by line.
             Format::Antigravity => {}
         }
@@ -821,296 +756,124 @@ fn parse_ms(value: &str) -> Option<i64> {
         .map(|t| t.timestamp_millis())
 }
 
-fn parse_claude(line: &[u8]) -> Option<Record> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Line {
-        #[serde(rename = "type")]
-        kind: Option<String>,
-        timestamp: Option<String>,
-        request_id: Option<String>,
-        session_id: Option<String>,
-        #[serde(rename = "costUSD")]
-        cost_usd: Option<f64>,
-        message: Option<Message>,
-    }
-    #[derive(Deserialize)]
-    struct Message {
-        id: Option<String>,
-        model: Option<String>,
-        usage: Option<Usage>,
-    }
-    #[derive(Deserialize)]
-    struct Usage {
-        input_tokens: Option<u64>,
-        cache_read_input_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
-    }
-    if !contains(line, b"\"usage\"") {
-        return None;
-    }
-    let parsed: Line = serde_json::from_slice(line).ok()?;
-    if parsed.kind.as_deref() != Some("assistant") {
-        return None;
-    }
-    let message = parsed.message?;
-    let usage = message.usage?;
-    let model = message
-        .model
-        .filter(|m| !m.is_empty() && m != "<synthetic>")?;
-    let at_ms = parse_ms(parsed.timestamp.as_deref()?)?;
-    let dedupe = (message.id.is_some() || parsed.request_id.is_some()).then(|| {
-        format!(
-            "{}:{}",
-            message.id.unwrap_or_default(),
-            parsed.request_id.unwrap_or_default()
-        )
-        .into_boxed_str()
-    });
-    let totals = Totals {
-        uncached: usage.input_tokens.unwrap_or(0),
-        cached: usage.cache_read_input_tokens.unwrap_or(0),
-        cache_write: usage.cache_creation_input_tokens.unwrap_or(0),
-        output: usage.output_tokens.unwrap_or(0),
-        // Anthropic folds thinking into output.
-        reasoning: 0,
-    };
-    (totals.sum() > 0).then(|| Record {
-        at_ms,
-        model: model.into(),
-        rate_model: None,
-        session: parsed.session_id.unwrap_or_default().into(),
-        totals,
-        reported_cost: parsed.cost_usd.filter(|c| c.is_finite()),
-        dedupe,
-    })
-}
-
-fn parse_codex(line: &[u8], state: &mut CodexState) -> Option<Record> {
-    #[derive(Deserialize)]
-    struct Line {
-        #[serde(rename = "type")]
-        kind: Option<String>,
-        timestamp: Option<String>,
-        payload: Option<serde_json::Value>,
-    }
-    #[derive(Deserialize, Clone, Copy)]
-    struct Usage {
-        input_tokens: u64,
-        #[serde(default)]
-        cached_input_tokens: u64,
-        #[serde(default)]
-        cache_write_input_tokens: u64,
-        output_tokens: u64,
-        #[serde(default)]
-        reasoning_output_tokens: u64,
-    }
-    impl Usage {
-        fn fields(&self) -> [u64; 5] {
-            [
-                self.input_tokens,
-                self.cached_input_tokens,
-                self.cache_write_input_tokens,
-                self.output_tokens,
-                self.reasoning_output_tokens,
-            ]
-        }
-    }
-    let relevant = [
-        b"\"token_count\"".as_slice(),
-        b"\"turn_context\"",
-        b"\"session_meta\"",
-    ];
-    if !relevant.iter().any(|m| contains(line, m)) {
-        return None;
-    }
-    let parsed: Line = serde_json::from_slice(line).ok()?;
-    let payload = parsed.payload?;
-    let at_ms = parsed.timestamp.as_deref().and_then(parse_ms);
-    match parsed.kind.as_deref() {
-        Some("session_meta") => {
-            if state.saw_meta {
-                return None;
-            }
-            state.saw_meta = true;
-            if let Some(id) = payload
-                .get("id")
-                .or_else(|| payload.get("session_id"))
-                .and_then(|v| v.as_str())
-            {
-                state.session = id.into();
-            }
-            let forked = payload.get("forked_from_id").is_some_and(|v| v.is_string())
-                || payload
-                    .pointer("/source/subagent/thread_spawn/parent_thread_id")
-                    .is_some_and(|v| v.is_string());
-            if forked && let Some(at) = at_ms {
-                state.suppressing_fork = true;
-                state.fork_anchor_ms = at;
-            }
-            return None;
-        }
-        Some("turn_context") => {
-            if let Some(model) = payload.get("model").and_then(|v| v.as_str()) {
-                state.model = model.into();
-            }
-            return None;
-        }
-        _ => {}
-    }
-    if payload.get("type").and_then(|v| v.as_str()) != Some("token_count") {
-        return None;
-    }
-    let at_ms = at_ms?;
-    if state.model.is_empty() {
-        return None;
-    }
-    let info = payload.get("info")?;
-    let last: Usage = serde_json::from_value(info.get("last_token_usage")?.clone()).ok()?;
-    let cumulative: Option<Usage> = info
-        .get("total_token_usage")
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
-    let previous = state.last_cumulative;
-    if let Some(c) = cumulative {
-        state.last_cumulative = Some(c.fields());
-    }
-    if state.suppressing_fork {
-        if at_ms - state.fork_anchor_ms < FORK_COPY_MAX_GAP_MS {
-            state.fork_anchor_ms = at_ms;
-            state.last_signature = Some(last.fields());
-            return None;
-        }
-        state.suppressing_fork = false;
-        state.last_signature = None;
-    }
-    if last.input_tokens + last.output_tokens == 0 {
-        state.last_signature = None;
-        return None;
-    }
-    // A repeated event: the running total did not move.
-    if let (Some(c), Some(p)) = (cumulative, previous)
-        && c.fields() == p
-    {
-        return None;
-    }
-    if cumulative.is_none() && state.last_signature == Some(last.fields()) {
-        return None;
-    }
-    state.last_signature = Some(last.fields());
-    let cached = last.cached_input_tokens.min(last.input_tokens);
-    let cache_write = last
-        .cache_write_input_tokens
-        .min(last.input_tokens - cached);
-    Some(Record {
-        at_ms,
-        model: state.model.clone(),
-        rate_model: None,
-        session: state.session.clone(),
-        totals: Totals {
-            uncached: last.input_tokens - cached - cache_write,
-            cached,
-            cache_write,
-            output: last.output_tokens,
-            reasoning: last.reasoning_output_tokens.min(last.output_tokens),
-        },
-        reported_cost: None,
-        dedupe: None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_records_repeat_per_block_and_dedupe_by_message() {
-        let line = br#"{"type":"assistant","timestamp":"2026-10-24T10:00:00Z","requestId":"r1","sessionId":"s1","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_read_input_tokens":100,"cache_creation_input_tokens":5,"output_tokens":20}}}"#;
-        let record = parse_claude(line).unwrap();
-        assert_eq!(record.totals.sum(), 135);
-        assert_eq!(record.dedupe.as_deref(), Some("m1:r1"));
-        let synthetic = br#"{"type":"assistant","timestamp":"2026-10-24T10:00:00Z","message":{"model":"<synthetic>","usage":{"output_tokens":1}}}"#;
-        assert!(parse_claude(synthetic).is_none());
+    /// No network: the price table comes from a fresh file on disk.
+    struct NoEgress;
+
+    #[async_trait::async_trait]
+    impl NetworkHttpEgress for NoEgress {
+        async fn execute(
+            &self,
+            _request: ironclaw_network::NetworkHttpRequest,
+        ) -> Result<ironclaw_network::NetworkHttpResponse, ironclaw_network::NetworkHttpError>
+        {
+            panic!("the fresh price file must be used");
+        }
     }
 
-    #[test]
-    fn codex_takes_the_model_from_turn_context_and_drops_repeats() {
-        let mut state = CodexState::default();
-        let lines: [&[u8]; 4] = [
-            br#"{"type":"session_meta","timestamp":"2026-10-24T10:00:00Z","payload":{"id":"s1"}}"#,
-            br#"{"type":"turn_context","timestamp":"2026-10-24T10:00:01Z","payload":{"model":"gpt-6.1-sol"}}"#,
-            br#"{"type":"event_msg","timestamp":"2026-10-24T10:00:05Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4},"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4}}}}"#,
-            br#"{"type":"event_msg","timestamp":"2026-10-24T10:00:06Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4},"total_token_usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":10,"reasoning_output_tokens":4}}}}"#,
-        ];
-        let records: Vec<Record> = lines
-            .iter()
-            .filter_map(|l| parse_codex(l, &mut state))
-            .collect();
-        assert_eq!(records.len(), 1, "the repeated event is dropped");
-        let r = &records[0];
-        assert_eq!(&*r.model, "gpt-6.1-sol");
-        assert_eq!(&*r.session, "s1");
+    #[tokio::test]
+    async fn copies_merge_at_their_largest_and_a_moved_rollout_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now();
+        let at = |secs: i64| (now - chrono::Duration::seconds(secs)).to_rfc3339();
+        let claude = |output: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{}","requestId":"r1","sessionId":"s1","message":{{"id":"m1","model":"claude-opus-5-5","usage":{{"input_tokens":10,"output_tokens":{output}}}}}}}"#,
+                at(60)
+            ) + "\n"
+        };
+        // A call first written before the window stays out of it, even when
+        // a later copy lands inside (the window starts at local midnight a
+        // day ago, so three days back is always outside).
+        let straddling = |secs: i64, output: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{}","requestId":"r0","sessionId":"s0","message":{{"id":"m0","model":"claude-opus-5-5","usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#,
+                at(secs)
+            ) + "\n"
+        };
+        // A subagent's stream start, then its final usage in a resumed copy.
+        let projects = dir.path().join("claude");
+        std::fs::create_dir_all(projects.join("p")).unwrap();
+        std::fs::write(projects.join("p/a.jsonl"), claude(1)).unwrap();
+        std::fs::write(projects.join("p/b.jsonl"), claude(90)).unwrap();
+        std::fs::write(
+            projects.join("p/c.jsonl"),
+            straddling(3 * 86_400, 5) + &straddling(30, 70),
+        )
+        .unwrap();
+        let rollout = [
+            format!(r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"c1"}}}}"#, at(50)),
+            format!(r#"{{"type":"turn_context","timestamp":"{}","payload":{{"model":"gpt-6.2-sol"}}}}"#, at(49)),
+            format!(r#"{{"type":"event_msg","timestamp":"{}","payload":{{"type":"token_count","info":{{"last_token_usage":{{"input_tokens":100,"output_tokens":5}},"total_token_usage":{{"input_tokens":100,"output_tokens":5}}}}}}}}"#, at(48)),
+        ]
+        .join("\n")
+            + "\n";
+        // Codex moved the rollout to its archive; both copies remain.
+        for sub in ["sessions/2026", "archived_sessions"] {
+            std::fs::create_dir_all(dir.path().join(sub)).unwrap();
+            std::fs::write(dir.path().join(sub).join("rollout-c1.jsonl"), &rollout).unwrap();
+        }
+        let prices = dir.path().join("prices.json");
+        std::fs::write(
+            &prices,
+            r#"{"claude-opus-5-5":{"input_cost_per_token":5e-6,"output_cost_per_token":25e-6},
+               "openai/gpt-6.2-sol":{"input_cost_per_token":2e-6,"output_cost_per_token":1e-5}}"#,
+        )
+        .unwrap();
+        let scanner = HistoryScanner::new(
+            vec![
+                HistorySource {
+                    provider: "claude_cli".into(),
+                    label: "Claude CLI".into(),
+                    format: Format::Claude,
+                    roots: vec![projects],
+                },
+                HistorySource {
+                    provider: "codex".into(),
+                    label: "Codex".into(),
+                    format: Format::Codex,
+                    roots: vec![
+                        dir.path().join("sessions"),
+                        dir.path().join("archived_sessions"),
+                    ],
+                },
+            ],
+            Some(prices),
+        );
+        let history = scanner.history(&NoEgress, 2).await;
+        let row = |provider: &str| {
+            history
+                .buckets
+                .iter()
+                .filter(|b| b.provider == provider)
+                .map(|b| {
+                    (
+                        b.model.as_str(),
+                        b.totals.output_tokens,
+                        b.records,
+                        b.cost_usd,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let claude = row("claude_cli");
+        assert_eq!(claude.len(), 1, "{claude:?}");
         assert_eq!(
-            (r.totals.uncached, r.totals.cached, r.totals.output),
-            (40, 60, 10)
+            (claude[0].0, claude[0].1, claude[0].2),
+            ("claude-opus-5-5", 90, 1)
         );
-    }
-
-    #[test]
-    fn a_forked_rollout_skips_its_copied_history() {
-        let mut state = CodexState::default();
-        let lines: [&[u8]; 4] = [
-            br#"{"type":"session_meta","timestamp":"2026-10-24T10:00:00.000Z","payload":{"id":"child","forked_from_id":"parent"}}"#,
-            br#"{"type":"turn_context","timestamp":"2026-10-24T10:00:00.010Z","payload":{"model":"gpt-6.1-sol"}}"#,
-            br#"{"type":"event_msg","timestamp":"2026-10-24T10:00:00.020Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":500,"output_tokens":50}}}}"#,
-            br#"{"type":"event_msg","timestamp":"2026-10-24T10:00:09.000Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3}}}}"#,
-        ];
-        let records: Vec<Record> = lines
-            .iter()
-            .filter_map(|l| parse_codex(l, &mut state))
-            .collect();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].totals.sum(), 33);
-    }
-
-    #[test]
-    fn prices_cover_cache_rates_and_skip_family_names() {
-        let body = br#"{"anthropic":{"models":{"claude-opus-5-5":{"cost":{"input":5,"output":25,"cache_read":0.5,"cache_write":6.25}}}},"reseller":{"models":{"anthropic/claude-opus-5-5":{"cost":{"input":9,"output":9}}}}}"#;
-        let rates = parse_rates(body);
-        let rate = lookup(&rates, "claude-opus-5-5[1m]").unwrap();
-        assert!(
-            (rate.input - 5e-6).abs() < 1e-12,
-            "the maker's price wins the bare id"
+        assert!((claude[0].3 - (10. * 5e-6 + 90. * 25e-6)).abs() < 1e-12);
+        let codex = row("codex");
+        assert_eq!(codex.len(), 1, "{codex:?}");
+        assert_eq!(
+            (codex[0].1, codex[0].2),
+            (5, 1),
+            "the moved copy counts once"
         );
-        assert!(lookup(&rates, "opus").is_none());
-
-        // An alphabetically first reseller must not undercut the list
-        // price the maker and its mirrors share.
-        let body = br#"{"a-cheap":{"models":{"gemini-4-neon":{"cost":{"input":1.5,"output":7.5}}}},"maker":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},"mirror":{"models":{"vendor/gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}"#;
-        let rates = parse_rates(body);
-        let rate = lookup(&rates, "gemini-4-neon").unwrap();
-        assert!(
-            (rate.input - 3e-6).abs() < 1e-12,
-            "the shared list price wins"
-        );
-        assert!((rate.cache_read - 0.15e-6).abs() < 1e-12);
-
-        // Free listings never outvote a paid list price.
-        let body = br#"{"a":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"b":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"c":{"models":{"m-1":{"cost":{"input":2,"output":8}}}}}"#;
-        let rate = *lookup(&parse_rates(body), "m-1").unwrap();
-        assert!((rate.output - 8e-6).abs() < 1e-12, "the paid price wins");
-
-        // The first provider with the winning price omits its cache price;
-        // the cache price the rest of that group lists is used, not input.
-        let body = br#"{"a-first":{"models":{"m-2":{"cost":{"input":0.5,"output":3}}}},"b":{"models":{"m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}},"c":{"models":{"v/m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}}}"#;
-        let rate = *lookup(&parse_rates(body), "m-2").unwrap();
-        assert!((rate.cache_read - 0.05e-6).abs() < 1e-12, "{rate:?}");
-        assert!((rate.cache_write - 0.5e-6).abs() < 1e-12, "unlisted: input");
-
-        // An aggregator listing one model under several upstreams votes once.
-        let body = br#"{"agg":{"models":{"x/m-3":{"cost":{"input":1,"output":1}},"y/m-3":{"cost":{"input":1,"output":1}}}},"p":{"models":{"m-3":{"cost":{"input":2,"output":2}}}},"q":{"models":{"m-3":{"cost":{"input":2,"output":2}}}}}"#;
-        let rate = *lookup(&parse_rates(body), "m-3").unwrap();
-        assert!((rate.input - 2e-6).abs() < 1e-12, "{rate:?}");
+        assert!(codex[0].3 > 0., "priced through the bare alias");
     }
 
     #[test]

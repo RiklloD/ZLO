@@ -623,7 +623,7 @@ fn share_bar(
 fn sources_note(p: &Palette, history: &UsageHistory) -> El {
     let pricing = match history.pricing.status {
         UsagePricingStatus::Fresh | UsagePricingStatus::Cached => format!(
-            "List prices from models.dev ({} models){}.",
+            "List prices from LiteLLM ({} models){}.",
             history.pricing.known_models,
             history
                 .pricing
