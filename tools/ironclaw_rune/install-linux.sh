@@ -88,13 +88,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 # The app is its own workspace; both follow CARGO_TARGET_DIR when it is set.
 # Cargo reads a relative one from each build's own folder, so it is made
-# absolute here (from where the script was started) and passed to both
-# builds explicitly.
+# absolute here (from where the script was started) and split into separate
+# subdirs so backend and app builds run in parallel without locking or
+# overwriting each other's `release/zlo`.
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   mkdir -p "$CARGO_TARGET_DIR"
   shared_target=$(cd "$CARGO_TARGET_DIR" && pwd)
-  app_target=$shared_target
-  backend_target=$shared_target
+  app_target="$shared_target/app"
+  backend_target="$shared_target/backend"
 else
   app_target="$here/target"
   backend_target="$repo/target"
@@ -110,16 +111,38 @@ else
   entry=zlo
 fi
 
+stage=$(mktemp -d)
+backend_pid=
+cleanup() {
+  if [ -n "$backend_pid" ]; then
+    kill "$backend_pid" 2>/dev/null || true
+    wait "$backend_pid" 2>/dev/null || true
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
 mkdir -p "$dest"
 if [ -z "$light" ]; then
-  echo "Building the backend…"
-  (cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" cargo build --release --locked -p ironclaw --bin zlo)
-  # Staged at once: the app's binary is also named zlo, and under a shared
-  # CARGO_TARGET_DIR its build would overwrite this one.
+  echo "Building the backend and app in parallel…"
+  (
+    cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" \
+      exec cargo build --release --locked -p ironclaw --bin zlo
+  ) >"$stage/backend.log" 2>&1 &
+  backend_pid=$!
+else
+  echo "Building the app…"
+fi
+(cd "$here" && CARGO_TARGET_DIR="$app_target" cargo build --release --locked -p ironclaw_rune)
+if [ -n "$backend_pid" ]; then
+  backend_rc=0
+  wait "$backend_pid" || backend_rc=$?
+  backend_pid=
+  cat "$stage/backend.log"
+  [ "$backend_rc" -eq 0 ] || exit "$backend_rc"
   install -m 0755 "$backend_target/release/zlo" "$dest/zlo-backend.new"
 fi
-echo "Building the app…"
-(cd "$here" && CARGO_TARGET_DIR="$app_target" cargo build --release --locked -p ironclaw_rune)
 
 # Replace, never write into a running binary.
 install -m 0755 "$app_target/release/zlo" "$dest/zlo.new" && mv -f "$dest/zlo.new" "$dest/zlo"

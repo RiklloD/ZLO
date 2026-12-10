@@ -83,43 +83,71 @@ engine_name="computer-use-engine"
 
 # The app is its own workspace; both follow CARGO_TARGET_DIR when it is set.
 # Cargo reads a relative one from each build's own folder, so it is made
-# absolute here (from where the script was started) and passed to both
-# builds explicitly.
+# absolute here (from where the script was started) and split into separate
+# subdirs so backend and app builds run in parallel without locking or
+# overwriting each other's `release/zlo`.
 if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   mkdir -p "$CARGO_TARGET_DIR"
   shared_target=$(cd "$CARGO_TARGET_DIR" && pwd)
-  app_target=$shared_target
-  backend_target=$shared_target
+  app_target="$shared_target/app"
+  backend_target="$shared_target/backend"
 else
   app_target="$here/target"
   backend_target="$repo/target"
 fi
 
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+backend_pid=
+cleanup() {
+  if [ -n "$backend_pid" ]; then
+    kill "$backend_pid" 2>/dev/null || true
+    wait "$backend_pid" 2>/dev/null || true
+  fi
+  rm -rf "$stage"
+}
+trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+copy_fast() {
+  cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2"
+}
+
+backend="${ZLO_BACKEND:-}"
 if [ -z "$light" ]; then
-  backend="${ZLO_BACKEND:-}"
   if [ -z "$backend" ]; then
-    (cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" cargo build --release --locked -p ironclaw --bin zlo)
-    backend="$backend_target/release/zlo"
+    (
+      cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" \
+        exec cargo build --release --locked -p ironclaw --bin zlo
+    ) >"$stage/backend.log" 2>&1 &
+    backend_pid=$!
+  else
+    [ -f "$backend" ] || { echo "no backend binary at $backend" >&2; exit 1; }
+    # Stage before `rm -rf "$app"` in case ZLO_BACKEND points inside the old $app.
+    copy_fast "$backend" "$stage/zlo-backend"
+    backend="$stage/zlo-backend"
   fi
-  [ -f "$backend" ] || { echo "no backend binary at $backend" >&2; exit 1; }
-  # Staged at once: the app's binary is also named zlo, and under a shared
-  # CARGO_TARGET_DIR its build would overwrite this one. (Staging also keeps
-  # a ZLO_BACKEND inside the old $app alive past the rm -rf below.)
-  cp "$backend" "$stage/zlo-backend"
 fi
+
 (cd "$here" && CARGO_TARGET_DIR="$app_target" cargo build --release --locked -p ironclaw_rune)
+
+if [ -n "$backend_pid" ]; then
+  backend_rc=0
+  wait "$backend_pid" || backend_rc=$?
+  backend_pid=
+  cat "$stage/backend.log"
+  [ "$backend_rc" -eq 0 ] || exit "$backend_rc"
+  backend="$backend_target/release/zlo"
+  [ -f "$backend" ] || { echo "no backend binary at $backend" >&2; exit 1; }
+fi
+
 cd "$here"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$app_target/release/$EXE" "$app/Contents/MacOS/$EXE"
+copy_fast "$app_target/release/$EXE" "$app/Contents/MacOS/$EXE"
 if [ -z "$light" ]; then
-  cp "$stage/zlo-backend" "$app/Contents/MacOS/zlo-backend"
+  copy_fast "$backend" "$app/Contents/MacOS/zlo-backend"
 fi
 
 # Engine: only a local build is bundled; otherwise the Computer Use plugin
@@ -137,14 +165,22 @@ if [ -z "$light" ] && [ -n "${ZLO_ENGINE_PACKAGE:-}" ]; then
 fi
 
 # Icon: every size macOS asks for, scaled from the 1024 px app icon.
-iconset="$stage/AppIcon.iconset"
-mkdir -p "$iconset"
-for size in 16 32 128 256 512; do
-  sips -z $size $size "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z $double $double "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
-done
-iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+# Cached beside the build artifacts so rebuilds skip sips + iconutil when
+# icon.png has not changed.
+cached_icns="$app_target/AppIcon.icns"
+if [ ! -f "$cached_icns" ] || [ "$icon_src" -nt "$cached_icns" ]; then
+  iconset="$stage/AppIcon.iconset"
+  mkdir -p "$iconset"
+  for size in 16 32 128 256 512; do
+    sips -z $size $size "$icon_src" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    double=$((size * 2))
+    sips -z $double $double "$icon_src" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$stage/AppIcon.icns"
+  mkdir -p "$app_target"
+  mv -f "$stage/AppIcon.icns" "$cached_icns"
+fi
+copy_fast "$cached_icns" "$app/Contents/Resources/AppIcon.icns"
 
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

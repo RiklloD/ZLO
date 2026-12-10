@@ -574,7 +574,19 @@ opt-level = 3
 [profile.dev.package.similar]
 opt-level = 3
 
+# Fast local/source-install release profile (`cargo build --release`,
+# `bundle.sh`, `install-linux.sh`, `zlo update`). Official release binaries
+# and stress benchmarks use `[profile.dist]` below.
+#
+# `opt-level = 1` + `codegen-units = 256` + `incremental = true` cuts warm
+# backend rebuilds from ~2–3 min down to ~7s while keeping debug assertions
+# and overflow checks off. Hot C/asm and compute-bound dependencies stay at
+# `opt-level = 2`/`3` via the per-package overrides below.
 [profile.release]
+opt-level = 1
+codegen-units = 256
+incremental = true
+lto = false
 # Already cargo's built-in default (debug info is off by default in
 # release); made explicit because ironclaw-stress.yml restated it three
 # times as CARGO_PROFILE_RELEASE_DEBUG=0 workflow/job env — this line makes
@@ -582,10 +594,60 @@ opt-level = 3
 debug = 0
 strip = true          # Remove debug symbols from release binaries
 
-# The profile that 'cargo dist' will build with
+[profile.release.package."*"]
+opt-level = 1
+codegen-units = 64
+
+# Keep hot C/asm and compute-bound dependencies at higher optimization:
+# SQLite/libSQL, TLS/crypto, JSON, regex, and compression.
+[profile.release.package.aws-lc-sys]
+opt-level = 3
+
+[profile.release.package.libsql-ffi]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.zstd-sys]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 2
+
+[profile.release.package.regex-automata]
+opt-level = 2
+
+[profile.release.package.sha2]
+opt-level = 2
+
+[profile.release.package.aes-gcm]
+opt-level = 2
+
+[profile.release.package.blake3]
+opt-level = 2
+
+[profile.release.package.flate2]
+opt-level = 2
+
+[profile.release.package.miniz_oxide]
+opt-level = 2
+
+[profile.release.package.brotli]
+opt-level = 2
+
+# The profile that 'cargo dist' and CI release/stress lanes build with:
+# full opt-level=3 + thin LTO, non-incremental for deterministic CI caches.
 [profile.dist]
 inherits = "release"
+opt-level = 3
+codegen-units = 16
+incremental = false
 lto = "thin"
+
+[profile.dist.package."*"]
+opt-level = 3
+codegen-units = 16
 
 # Config for 'dist'
 [workspace.metadata.dist]
