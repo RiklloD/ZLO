@@ -85,6 +85,23 @@ pub fn google_backend_auth_text() -> String {
     )
 }
 
+/// Google answered that the API a tool uses is switched off for the OAuth
+/// client's project (`accessNotConfigured` / `SERVICE_DISABLED`).
+fn google_api_not_enabled_text() -> String {
+    "The Google API this tool uses is not enabled in the Google Cloud project that holds this \
+     install's OAuth client. Enable it at https://console.cloud.google.com/apis/library (the \
+     Gmail API for Gmail tools, the Google Calendar API for Calendar tools), wait a few minutes, \
+     then try again."
+        .to_string()
+}
+
+/// Google answered that the signed-in account never granted a scope the call
+/// needs.
+fn google_reconnect_for_permissions_text() -> String {
+    "Reconnect the Google account and approve every permission it asks for, then try again."
+        .to_string()
+}
+
 /// Every FIXED host-authored remediation text in the Reborn stack, enumerated
 /// so remediation coverage cannot silently lapse.
 ///
@@ -109,6 +126,10 @@ pub enum HostRemediationText {
     GoogleBackendAuth,
     /// The shared "restart to apply" follow-up sentence.
     ApplyStep,
+    /// `gsuite`: the Google API is not enabled for the OAuth project.
+    GoogleApiNotEnabled,
+    /// `gsuite`: the account did not grant a permission the call needs.
+    GoogleReconnectForPermissions,
 }
 
 impl HostRemediationText {
@@ -118,6 +139,8 @@ impl HostRemediationText {
             Self::GoogleNotConfigured => google_not_configured_text(),
             Self::GoogleBackendAuth => google_backend_auth_text(),
             Self::ApplyStep => apply_step_text().to_string(),
+            Self::GoogleApiNotEnabled => google_api_not_enabled_text(),
+            Self::GoogleReconnectForPermissions => google_reconnect_for_permissions_text(),
         }
     }
 
@@ -131,10 +154,12 @@ impl HostRemediationText {
     /// annotation on `ALL` is the second guard: adding an entry without
     /// bumping it fails to compile.
     pub fn all() -> Vec<Self> {
-        const ALL: [HostRemediationText; 3] = [
+        const ALL: [HostRemediationText; 5] = [
             HostRemediationText::GoogleNotConfigured,
             HostRemediationText::GoogleBackendAuth,
             HostRemediationText::ApplyStep,
+            HostRemediationText::GoogleApiNotEnabled,
+            HostRemediationText::GoogleReconnectForPermissions,
         ];
         for entry in ALL {
             // Exhaustiveness witness — one arm per variant, no catch-all. A new
@@ -144,6 +169,8 @@ impl HostRemediationText {
                 Self::GoogleNotConfigured => {}
                 Self::GoogleBackendAuth => {}
                 Self::ApplyStep => {}
+                Self::GoogleApiNotEnabled => {}
+                Self::GoogleReconnectForPermissions => {}
             }
         }
         ALL.to_vec()
@@ -228,6 +255,8 @@ https://console.cloud.google.com/apis/credentials. {APPLY}"
                 HostRemediationText::GoogleNotConfigured,
                 HostRemediationText::GoogleBackendAuth,
                 HostRemediationText::ApplyStep,
+                HostRemediationText::GoogleApiNotEnabled,
+                HostRemediationText::GoogleReconnectForPermissions,
             ]
         );
     }

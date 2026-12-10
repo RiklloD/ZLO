@@ -3509,3 +3509,270 @@ visibility = "api"
 input_schema_ref = "schemas/script/echo.input.v1.json"
 output_schema_ref = "schemas/script/echo.output.v1.json"
 "#;
+
+/// How the scripted server answers one `tools/call`.
+#[derive(Clone)]
+enum ToolCallAnswer {
+    Ok,
+    Status(u16, Vec<(String, String)>),
+    /// The connection broke after the request was sent.
+    BrokenAfterSend,
+}
+
+/// A server that completes the handshake (issuing `session_id` when set) and
+/// answers successive `tools/call` requests from a script; the last answer
+/// repeats.
+#[derive(Clone)]
+struct ScriptedToolCallEgress {
+    session_id: Option<&'static str>,
+    answers: Arc<Vec<ToolCallAnswer>>,
+    requests: Arc<Mutex<Vec<RuntimeHttpEgressRequest>>>,
+}
+
+impl ScriptedToolCallEgress {
+    fn new(session_id: Option<&'static str>, answers: Vec<ToolCallAnswer>) -> Self {
+        Self {
+            session_id,
+            answers: Arc::new(answers),
+            requests: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn tool_calls(&self) -> usize {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| json_rpc_method(&request.body) == "tools/call")
+            .count()
+    }
+}
+
+#[async_trait::async_trait]
+impl RuntimeHttpEgress for ScriptedToolCallEgress {
+    async fn execute(
+        &self,
+        request: RuntimeHttpEgressRequest,
+    ) -> Result<RuntimeHttpEgressResponse, RuntimeHttpEgressError> {
+        let method = json_rpc_method(&request.body);
+        let request_bytes = request.body.len() as u64;
+        let call_index = self.tool_calls();
+        self.requests.lock().unwrap().push(request.clone());
+        let status = |status: u16, headers: Vec<(String, String)>| RuntimeHttpEgressResponse {
+            status,
+            headers,
+            body: vec![],
+            saved_body: None,
+            request_bytes,
+            response_bytes: 0,
+            redaction_applied: false,
+        };
+        match method.as_str() {
+            "initialize" => Ok(runtime_json_response(
+                json_rpc_id(&request.body),
+                json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "mock-mcp", "version": "1.0.0"}
+                }),
+                self.session_id
+                    .map(|id| vec![("Mcp-Session-Id".to_string(), id.to_string())])
+                    .unwrap_or_default(),
+                request_bytes,
+            )),
+            "notifications/initialized" => Ok(status(202, vec![])),
+            "tools/call" => {
+                let answer = self
+                    .answers
+                    .get(call_index)
+                    .or(self.answers.last())
+                    .cloned()
+                    .unwrap_or(ToolCallAnswer::Ok);
+                match answer {
+                    ToolCallAnswer::Ok => Ok(runtime_json_response(
+                        json_rpc_id(&request.body),
+                        json!({"content":[{"type":"text","text":"ok"}],"isError":false}),
+                        vec![],
+                        request_bytes,
+                    )),
+                    ToolCallAnswer::Status(code, headers) => Ok(status(code, headers)),
+                    ToolCallAnswer::BrokenAfterSend => Err(RuntimeHttpEgressError::Network {
+                        reason: "connection_reset".to_string(),
+                        request_bytes,
+                        response_bytes: 0,
+                    }),
+                }
+            }
+            other => panic!("unexpected MCP JSON-RPC method {other}"),
+        }
+    }
+}
+
+const MCP_READ_WRITE_MANIFEST: &str = r#"schema_version = "reborn.extension_manifest.v2"
+id = "github-mcp"
+name = "GitHub MCP"
+version = "0.1.0"
+description = "GitHub MCP adapter"
+trust = "third_party"
+
+[runtime]
+kind = "mcp"
+transport = "http"
+url = "https://mcp.example.test/mcp"
+
+[[host_api]]
+id = "ironclaw.capability_provider/v1"
+section = "capability_provider.tools"
+
+[capability_provider.tools]
+
+[[capability_provider.tools.capabilities]]
+id = "github-mcp.search"
+description = "Search GitHub"
+effects = ["network", "dispatch_capability"]
+default_permission = "ask"
+visibility = "api"
+input_schema_ref = "schemas/github-mcp/search.input.v1.json"
+output_schema_ref = "schemas/github-mcp/search.output.v1.json"
+
+[[capability_provider.tools.capabilities]]
+id = "github-mcp.create_issue"
+description = "Create a GitHub issue"
+effects = ["network", "dispatch_capability", "external_write"]
+default_permission = "ask"
+visibility = "api"
+input_schema_ref = "schemas/github-mcp/create_issue.input.v1.json"
+output_schema_ref = "schemas/github-mcp/create_issue.output.v1.json"
+"#;
+
+/// A `tools/call` that left the host and failed ambiguously (5xx, connection
+/// broken after send) is an unknown outcome when the capability may write,
+/// and keeps its plain failure when it only reads; a 429 never is. A 403 is a
+/// sign-in gate only for an expired-token Bearer challenge; otherwise it is a
+/// refusal the host can name.
+#[tokio::test]
+async fn mcp_runtime_classifies_tool_call_failures_by_answer_and_write_effect() {
+    let bearer = |error: &str| vec![("x-ironclaw-mcp-bearer-error".to_string(), error.to_string())];
+    let (read, write) = ("github-mcp.search", "github-mcp.create_issue");
+    let cases = [
+        (
+            write,
+            ToolCallAnswer::Status(503, vec![]),
+            "outcome_unknown",
+        ),
+        (
+            read,
+            ToolCallAnswer::Status(503, vec![]),
+            "provider_rejected",
+        ),
+        (write, ToolCallAnswer::BrokenAfterSend, "outcome_unknown"),
+        (read, ToolCallAnswer::BrokenAfterSend, "client"),
+        (
+            write,
+            ToolCallAnswer::Status(429, vec![]),
+            "provider_rejected",
+        ),
+        (
+            write,
+            ToolCallAnswer::Status(403, vec![]),
+            "permission_denied",
+        ),
+        (
+            write,
+            ToolCallAnswer::Status(403, bearer("insufficient_scope")),
+            "insufficient_scope",
+        ),
+        (
+            write,
+            ToolCallAnswer::Status(403, bearer("invalid_token")),
+            "auth_required",
+        ),
+    ];
+    let package = package_from_manifest(MCP_READ_WRITE_MANIFEST);
+    for (capability, answer, expected) in cases {
+        let egress = ScriptedToolCallEgress::new(Some("session-1"), vec![answer]);
+        let runtime = McpRuntime::new(
+            McpRuntimeConfig::for_testing(),
+            McpHostHttpClient::new(
+                McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
+                StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
+            ),
+        );
+        let governor = InMemoryResourceGovernor::new();
+        let error = runtime
+            .execute_extension_json(
+                &GovernorRuntimeBudget::new(&governor),
+                McpExecutionRequest {
+                    extension: &package.id,
+                    capabilities: &package.capabilities,
+                    runtime: &package.manifest.runtime,
+                    capability_id: &CapabilityId::new(capability).unwrap(),
+                    tool_name: None,
+                    scope: sample_scope(),
+                    estimate: ResourceEstimate::default(),
+                    resource_reservation: None,
+                    invocation: McpInvocation {
+                        input: json!({"title": "t"}),
+                    },
+                },
+            )
+            .await
+            .expect_err("the scripted tool call fails");
+        let class = match error {
+            McpError::OutcomeUnknown => "outcome_unknown",
+            McpError::ProviderRejected(_) => "provider_rejected",
+            McpError::Client { .. } => "client",
+            McpError::Refused {
+                refusal: McpRefusal::PermissionDenied,
+            } => "permission_denied",
+            McpError::Refused {
+                refusal: McpRefusal::InsufficientScope,
+            } => "insufficient_scope",
+            McpError::AuthRequired { .. } => "auth_required",
+            ref other => panic!("{capability}: unexpected {other:?}"),
+        };
+        assert_eq!(class, expected, "{capability}");
+        assert_eq!(egress.tool_calls(), 1, "{capability}: never resent");
+    }
+}
+
+/// `tools/call` is resent only when the request carried a server-issued
+/// session id and the server answered 404 (that session expired). A 400, or
+/// a 404 from a server that issues no session id, is surfaced as is.
+#[tokio::test]
+async fn concrete_mcp_http_client_resends_only_for_an_expired_server_session() {
+    for (session_id, status) in [(Some("session-1"), 400), (None, 404)] {
+        let egress = ScriptedToolCallEgress::new(
+            session_id,
+            vec![ToolCallAnswer::Ok, ToolCallAnswer::Status(status, vec![])],
+        );
+        let client = McpHostHttpClient::new(
+            McpRuntimeHttpAdapter::new(Arc::new(egress.clone())),
+            StaticMcpHostHttpEgressPlanner::new(host_http_plan()),
+        );
+        let call = || McpClientRequest {
+            provider: ExtensionId::new("github-mcp").unwrap(),
+            capability_id: CapabilityId::new("github-mcp.search").unwrap(),
+            tool_name: None,
+            scope: sample_scope(),
+            transport: "http".to_string(),
+            command: None,
+            args: vec![],
+            url: Some("https://mcp.example.test/mcp".to_string()),
+            input: json!({"query": "q"}),
+            max_output_bytes: 4096,
+        };
+
+        client.call_tool(call()).await.unwrap();
+        let error = client
+            .call_tool(call())
+            .await
+            .expect_err("the second call fails");
+
+        assert!(
+            matches!(error, McpClientError::ProviderRejected { .. }),
+            "{session_id:?}/{status}: {error:?}"
+        );
+        assert_eq!(egress.tool_calls(), 2, "{session_id:?}/{status}: no resend");
+    }
+}

@@ -221,6 +221,11 @@ declare_failure_kinds! {
     /// The user declined the gate. Model-visible so the loop can pursue
     /// another approach; wire tag is load-bearing in the WebUI frontend.
     GateDeclined => "gate_declined",
+    /// A call that may write failed after its request left the host (it hit
+    /// the host deadline, the service answered 5xx, or the connection broke
+    /// mid-call), so it may already have taken effect. Never retried
+    /// quietly: a blind retry can run the write twice.
+    OutcomeUnknown => "outcome_unknown",
 
     // ── Retry quietly: the world hiccuped, the model did nothing wrong ──
     /// Transport-level network failure (timeout, connection reset) — distinct
@@ -341,6 +346,9 @@ pub enum CapabilityRecoveryHint {
     /// Permanently refused. Neither this call nor a variation of it will be
     /// permitted; change the plan rather than the arguments.
     ReviseApproach,
+    /// The call may already have taken effect. Check whether it did (read the
+    /// affected item back) before calling it again.
+    VerifyOutcomeBeforeRetry,
 }
 
 impl CapabilityRecoveryHint {
@@ -394,6 +402,9 @@ impl CapabilityRecoveryHint {
             | FailureKind::Manifest
             | FailureKind::SetupRequired => Self::CompleteSetup,
 
+            // It may have happened; find out before repeating it.
+            FailureKind::OutcomeUnknown => Self::VerifyOutcomeBeforeRetry,
+
             // Refused, and no amount of rewording changes that.
             FailureKind::PolicyDenied
             | FailureKind::NetworkDenied
@@ -431,6 +442,7 @@ impl CapabilityRecoveryHint {
         Self::CompleteSetup,
         Self::UseDifferentCapability,
         Self::ReviseApproach,
+        Self::VerifyOutcomeBeforeRetry,
     ];
 
     /// Whether this hint names a concrete next move.
@@ -492,6 +504,7 @@ impl FailureKind {
             | Self::Authorization
             | Self::StaleSurface
             | Self::GateDeclined
+            | Self::OutcomeUnknown
             | Self::Guest
             | Self::ExitFailure
             | Self::OutputDecode

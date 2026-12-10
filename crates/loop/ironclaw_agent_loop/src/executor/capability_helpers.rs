@@ -548,6 +548,9 @@ fn generic_failure_recovery(error_kind: FailureKind) -> ToolRecoveryObservation 
         // Unclassifiable: the constraint is unknown, so do not forbid a
         // retry the model judges worthwhile.
         | FailureKind::Unclassified
+        // Allowed only once the model has checked the call did not take
+        // effect; the hint (`VerifyOutcomeBeforeRetry`) names that step.
+        | FailureKind::OutcomeUnknown
         | FailureKind::StaleSurface => SameCallRetryConstraint::Allowed,
     };
     ToolRecoveryObservation::new(

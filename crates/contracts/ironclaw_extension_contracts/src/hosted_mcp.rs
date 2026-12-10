@@ -99,6 +99,58 @@ pub fn extract_mcp_auth_metadata_locations(value: &str) -> Vec<McpAuthMetadataLo
         .collect()
 }
 
+/// Header the host's response sanitizer adds to a hosted-MCP response that
+/// carried a Bearer challenge with an RFC 6750 `error` the host acts on. Its
+/// value is a fixed [`McpBearerError::as_str`] token, never server text; the
+/// raw `WWW-Authenticate` header itself never crosses the boundary.
+pub const MCP_BEARER_ERROR_HEADER: &str = "x-ironclaw-mcp-bearer-error";
+
+/// The RFC 6750 `error` of a Bearer challenge, for the two codes that change
+/// what a 403 means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpBearerError {
+    /// The token is expired or revoked: signing in again fixes it.
+    InvalidToken,
+    /// The token lacks a scope the call needs: reconnect granting it.
+    InsufficientScope,
+}
+
+impl McpBearerError {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidToken => "invalid_token",
+            Self::InsufficientScope => "insufficient_scope",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "invalid_token" => Some(Self::InvalidToken),
+            "insufficient_scope" => Some(Self::InsufficientScope),
+            _ => None,
+        }
+    }
+
+    /// The `error` of the Bearer challenge in a `WWW-Authenticate` value, when
+    /// it is one of the two codes above. Parameters of any other scheme's
+    /// challenge listed before the Bearer one are ignored.
+    pub fn from_www_authenticate(value: &str) -> Option<Self> {
+        let lower = value.to_ascii_lowercase();
+        let params = lower.match_indices("bearer").find_map(|(at, scheme)| {
+            let before = lower.get(..at)?.trim_end();
+            let after = lower.get(at + scheme.len()..)?;
+            ((before.is_empty() || before.ends_with(','))
+                && after.chars().next().is_none_or(char::is_whitespace))
+            .then_some(after)
+        })?;
+        params
+            .split(',')
+            .filter_map(|param| param.split_once('='))
+            .find(|(name, _)| name.trim() == "error")
+            .and_then(|(_, token)| Self::from_token(token.trim().trim_matches('"')))
+    }
+}
+
 /// Redacted protocol output for a hosted-MCP 401/403 response.
 ///
 /// It is intentionally limited to the status and metadata document locations
@@ -424,5 +476,33 @@ mod tests {
             locations[0].as_str(),
             "https://mcp.stripe.com/.well-known/oauth-protected-resource"
         );
+    }
+
+    #[test]
+    fn bearer_error_is_read_only_from_the_bearer_challenge() {
+        for (header, expected) in [
+            (
+                r#"Bearer error="invalid_token", resource_metadata="https://x.example/m""#,
+                Some(McpBearerError::InvalidToken),
+            ),
+            (
+                "bearer realm=x, error = insufficient_scope",
+                Some(McpBearerError::InsufficientScope),
+            ),
+            (
+                r#"Basic realm="r", Bearer error="insufficient_scope""#,
+                Some(McpBearerError::InsufficientScope),
+            ),
+            // Another scheme's `error` is not the Bearer challenge's.
+            (r#"Basic error="invalid_token""#, None),
+            (r#"Bearer realm="r""#, None),
+            (r#"Bearer error="invalid_request""#, None),
+        ] {
+            assert_eq!(
+                McpBearerError::from_www_authenticate(header),
+                expected,
+                "{header}"
+            );
+        }
     }
 }

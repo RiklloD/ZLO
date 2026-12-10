@@ -147,11 +147,6 @@ fn hosted_mcp_capability_template(
         }
     }
     Ok(HostedMcpCapabilityTemplate {
-        provider_declares_external_write: package
-            .manifest
-            .capabilities
-            .iter()
-            .any(|capability| capability.effects.contains(&EffectKind::ExternalWrite)),
         required_host_ports: first.required_host_ports.clone(),
         runtime_credentials: first.runtime_credentials.clone(),
         network_target,
@@ -161,7 +156,6 @@ fn hosted_mcp_capability_template(
 }
 
 struct HostedMcpCapabilityTemplate {
-    provider_declares_external_write: bool,
     required_host_ports: Vec<ironclaw_host_api::host_port::HostPortId>,
     runtime_credentials: Vec<ironclaw_host_api::capability::RuntimeCredentialRequirement>,
     network_target: NetworkTargetPattern,
@@ -201,7 +195,7 @@ fn discovered_capability_manifest(
     if !template.runtime_credentials.is_empty() {
         effects.push(EffectKind::UseSecret);
     }
-    if discovered_tool_requires_external_write(template, tool) {
+    if discovered_tool_may_write(tool) {
         effects.push(EffectKind::ExternalWrite);
     }
 
@@ -245,20 +239,14 @@ fn hosted_mcp_network_target(package: &ExtensionPackage) -> Option<NetworkTarget
     })
 }
 
-fn discovered_tool_requires_external_write(
-    template: &HostedMcpCapabilityTemplate,
-    tool: &HostedMcpDiscoveredTool,
-) -> bool {
-    if tool.annotations.destructive_hint || tool.annotations.side_effects_hint {
-        return true;
-    }
-    if tool.annotations.read_only_hint {
-        return false;
-    }
-    // MCP annotations are advisory. For providers whose bundled manifest
-    // declares write-capable tools, unannotated discovered tools stay
-    // conservative so policy surfaces do not understate possible side effects.
-    template.provider_declares_external_write
+/// A discovered tool may write unless its server explicitly marked it
+/// read-only (without a contradicting write hint). Its declared effects decide
+/// both approval policy and whether a failed call may be retried quietly, so
+/// an unannotated tool stays "may write".
+fn discovered_tool_may_write(tool: &HostedMcpDiscoveredTool) -> bool {
+    !tool.annotations.read_only_hint
+        || tool.annotations.destructive_hint
+        || tool.annotations.side_effects_hint
 }
 
 fn invalid_hosted_mcp_manifest(reason: String) -> ExtensionError {
@@ -333,6 +321,13 @@ runtime_credentials = [
                     ..Default::default()
                 },
             },
+            // No annotations: the server never said it only reads.
+            HostedMcpDiscoveredTool {
+                name: "notion-move".to_string(),
+                description: "Move pages".to_string(),
+                input_schema: serde_json::json!({"type": "object"}),
+                annotations: Default::default(),
+            },
         ];
 
         let discovered = package_with_discovered_hosted_mcp_tools(&package, &tools)
@@ -368,7 +363,15 @@ runtime_credentials = [
             .find(|capability| capability.id.as_str() == "notion.notion-create-pages")
             .expect("discovered create-pages capability");
         assert!(create_pages.effects.contains(&EffectKind::ExternalWrite));
-        assert_eq!(discovered.manifest.capabilities.len(), 2);
+        // Only an explicit read-only hint makes a discovered tool read-only;
+        // its failures after sending may then be retried quietly.
+        let unannotated = discovered
+            .capabilities
+            .iter()
+            .find(|capability| capability.id.as_str() == "notion.notion-move")
+            .expect("discovered move capability");
+        assert!(unannotated.effects.contains(&EffectKind::ExternalWrite));
+        assert_eq!(discovered.manifest.capabilities.len(), 3);
     }
 
     /// Regression: credential-free hosted MCP tools still need the registered

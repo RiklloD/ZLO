@@ -21,9 +21,11 @@ pub(super) fn map_stage_error(
         GsuiteCredentialStageError::ProviderNotConfigured { .. } => {
             GsuiteDispatchError::new(RuntimeDispatchErrorKind::OperationFailed)
         }
+        // The credential store could not be read: temporary host trouble,
+        // retried after a wait. Not a sign-in problem, and not the OAuth
+        // client misconfiguration `BackendAuth` names.
         GsuiteCredentialStageError::Backend => {
             GsuiteDispatchError::new(RuntimeDispatchErrorKind::Backend)
-                .with_reason(GsuiteCredentialDispatchReason::BackendAuth)
         }
     }
 }

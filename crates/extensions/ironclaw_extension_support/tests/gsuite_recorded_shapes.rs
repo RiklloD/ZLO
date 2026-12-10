@@ -16,7 +16,7 @@ use ironclaw_extension_support::{
     CALENDAR_UPDATE_EVENT_CAPABILITY_ID, GMAIL_CREATE_DRAFT_CAPABILITY_ID,
     GMAIL_GET_MESSAGE_CAPABILITY_ID, GMAIL_LIST_MESSAGES_CAPABILITY_ID,
     GMAIL_REPLY_TO_MESSAGE_CAPABILITY_ID, GMAIL_SEND_MESSAGE_CAPABILITY_ID,
-    GMAIL_TRASH_MESSAGE_CAPABILITY_ID,
+    GMAIL_TRASH_MESSAGE_CAPABILITY_ID, GsuiteProviderFailure,
 };
 use ironclaw_host_api::{
     action::NetworkMethod,
@@ -61,6 +61,20 @@ impl GsuiteShapeCase {
         let egress = Arc::new(RecordingEgress::with_responses(self.responses));
         let output = dispatch_ok(auth, scope, self.capability, self.input, egress.clone()).await;
         (output, egress.requests())
+    }
+
+    async fn dispatch_error(self) -> ironclaw_extension_support::GsuiteDispatchError {
+        let scope = scope();
+        let auth = auth_with_google_account(
+            &scope,
+            self.provider_scopes
+                .iter()
+                .map(|scope| provider_scope(scope))
+                .collect(),
+        )
+        .await;
+        let egress = Arc::new(RecordingEgress::with_responses(self.responses));
+        dispatch_error(auth, scope, self.capability, self.input, egress).await
     }
 }
 
@@ -247,29 +261,64 @@ async fn calendar_write_handlers_use_recorded_google_api_shapes() {
     );
 }
 
+/// A Google refusal is a typed failure, never a success carrying an error
+/// body, and only Google's documented reason codes pick its class. A 5xx on a
+/// read stays retryable; on a write it is an unknown outcome.
 #[tokio::test]
-async fn calendar_handler_preserves_insufficient_scope_response() {
-    let (output, requests) = GsuiteShapeCase::new(
+async fn gsuite_handlers_classify_google_refusals_by_documented_reason() {
+    use GsuiteProviderFailure as F;
+    use RuntimeDispatchErrorKind as K;
+    let reason = |reason: &str| json!({"error": {"code": 403, "errors": [{"reason": reason}]}});
+    let free_text = json!({"error": {"message": "accessNotConfigured"}});
+    let (read, write) = (
         CALENDAR_LIST_CALENDARS_CAPABILITY_ID,
-        json!({}),
-        &[GOOGLE_CALENDAR_READONLY_SCOPE],
-        vec![RecordingEgress::json_status(
+        CALENDAR_DELETE_EVENT_CAPABILITY_ID,
+    );
+    let cases = [
+        (
+            read,
             403,
             fixture("calendar", "insufficient_scope.json"),
-        )],
-    )
-    .dispatch()
-    .await;
-
-    assert_eq!(output["status"], 403);
-    assert_eq!(output["body"]["error"]["status"], "PERMISSION_DENIED");
-    assert_eq!(
-        output["body"]["error"]["details"][0]["reason"],
-        "insufficient_scope"
-    );
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].method, NetworkMethod::Get);
-    assert!(requests[0].url.ends_with("/users/me/calendarList"));
+            K::SetupRequired,
+            F::PermissionsNotGranted,
+        ),
+        (
+            read,
+            403,
+            reason("accessNotConfigured"),
+            K::SetupRequired,
+            F::ApiNotEnabled,
+        ),
+        (
+            read,
+            403,
+            reason("userRateLimitExceeded"),
+            K::Resource,
+            F::RateLimited,
+        ),
+        (read, 429, json!({}), K::Resource, F::RateLimited),
+        (read, 403, free_text, K::PolicyDenied, F::PermissionDenied),
+        (read, 404, json!({}), K::OperationFailed, F::NotFound),
+        (read, 503, json!({}), K::Backend, F::Unavailable),
+        (write, 503, json!({}), K::OutcomeUnknown, F::Unavailable),
+    ];
+    for (capability, status, body, expected_kind, expected_failure) in cases {
+        let error = GsuiteShapeCase::new(
+            capability,
+            json!({"calendar_id": "primary", "event_id": "evt-1"}),
+            &[GOOGLE_CALENDAR_READONLY_SCOPE, GOOGLE_CALENDAR_EVENTS_SCOPE],
+            vec![RecordingEgress::json_status(status, body)],
+        )
+        .dispatch_error()
+        .await;
+        assert_eq!(error.kind(), expected_kind, "{capability}");
+        assert_eq!(
+            error.provider_failure(),
+            Some(expected_failure),
+            "{capability}"
+        );
+        assert!(!error.is_auth_required(), "{capability}");
+    }
 }
 
 #[tokio::test]
@@ -660,22 +709,28 @@ async fn gmail_get_message_reports_encrypted_content_without_exposing_ciphertext
     assert_eq!(mixed_inline["body"]["body"]["text"], "Later readable body");
 }
 
+/// Google's own message survives only for a residual rejection the model
+/// can correct, and only on the untrusted diagnostic channel.
 #[tokio::test]
-async fn gmail_get_message_preserves_provider_error_shape() {
-    let provider_error = json!({
-        "error": { "code": 403, "message": "Gmail API denied this request" }
-    });
-    let (output, _) = GsuiteShapeCase::new(
+async fn gmail_get_message_keeps_provider_message_only_for_a_residual_rejection() {
+    let error = GsuiteShapeCase::new(
         GMAIL_GET_MESSAGE_CAPABILITY_ID,
-        json!({ "message_id": "msg-denied" }),
+        json!({ "message_id": "msg-bad" }),
         &[GOOGLE_GMAIL_READONLY_SCOPE],
-        vec![RecordingEgress::json_status(403, provider_error.clone())],
+        vec![RecordingEgress::json_status(
+            400,
+            json!({"error": {"code": 400, "message": "Invalid id value"}}),
+        )],
     )
-    .dispatch()
+    .dispatch_error()
     .await;
 
-    assert_eq!(output["status"], 403);
-    assert_eq!(output["body"], provider_error);
+    assert_eq!(error.kind(), RuntimeDispatchErrorKind::OperationFailed);
+    assert_eq!(
+        error.provider_failure(),
+        Some(GsuiteProviderFailure::Rejected)
+    );
+    assert_eq!(error.provider_message(), Some("Invalid id value"));
 }
 
 #[tokio::test]

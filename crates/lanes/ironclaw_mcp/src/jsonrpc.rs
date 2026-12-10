@@ -7,7 +7,9 @@
 //! auth-challenge headers. Session *state* belongs to `client`; tool-shape
 //! rules belong to `discovery`.
 
-use ironclaw_extension_contracts::hosted_mcp::McpAuthChallenge;
+use ironclaw_extension_contracts::hosted_mcp::{
+    MCP_BEARER_ERROR_HEADER, McpAuthChallenge, McpBearerError,
+};
 use ironclaw_host_api::{
     http::{RuntimeCredentialInjection, RuntimeCredentialSource},
     resource::ResourceUsage,
@@ -111,8 +113,16 @@ pub(crate) fn validate_staged_credential_injections(
     Ok(())
 }
 
-pub(crate) fn is_mcp_auth_response_status(status: u16) -> bool {
-    matches!(status, 401 | 403)
+/// The Bearer `error` the host's response sanitizer forwarded (as a fixed
+/// token header) from the server's `WWW-Authenticate` challenge.
+pub(crate) fn mcp_bearer_error_from_response(
+    response: &McpHostHttpResponse,
+) -> Option<McpBearerError> {
+    response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(MCP_BEARER_ERROR_HEADER))
+        .and_then(|(_, value)| McpBearerError::from_token(value))
 }
 
 pub(crate) fn mcp_auth_challenge_from_response(response: &McpHostHttpResponse) -> McpAuthChallenge {

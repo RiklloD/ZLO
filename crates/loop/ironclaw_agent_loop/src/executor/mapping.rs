@@ -331,7 +331,8 @@ pub(super) fn capability_error_failure_category(
         | FailureKind::SetupRequired
         | FailureKind::Client
         | FailureKind::Executor
-        | FailureKind::Unclassified => "capability_operation_failed",
+        | FailureKind::Unclassified
+        | FailureKind::OutcomeUnknown => "capability_operation_failed",
     })
 }
 
