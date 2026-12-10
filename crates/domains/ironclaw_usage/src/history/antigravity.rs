@@ -138,7 +138,9 @@ const VARIANT_SUFFIXES: &[&str] = &[
 
 /// The conversation folders under `home`: `ANTIGRAVITY_DATA_DIR` or agy's
 /// own folders, then the profiles IronClaw's driver runs agy in (the same
-/// list the quota card reads its sign-in from).
+/// list the quota card reads its sign-in from), then every profile T3 Code
+/// runs agy in (`~/.t3/userdata/providers/antigravity/<instance>`), which
+/// t3code itself counts.
 pub(crate) fn default_roots(home: &Path, data_dir: Option<&str>) -> Vec<PathBuf> {
     let configured: Vec<PathBuf> = data_dir
         .unwrap_or_default()
@@ -156,6 +158,17 @@ pub(crate) fn default_roots(home: &Path, data_dir: Option<&str>) -> Vec<PathBuf>
         configured
     };
     roots.extend(crate::antigravity::profile_app_dirs(home));
+    let t3 = home.join(".t3/userdata/providers/antigravity");
+    // silent-ok: no T3 Code profiles is the common case.
+    if let Ok(entries) = std::fs::read_dir(&t3) {
+        let mut profiles: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path().join("antigravity-acp"))
+            .filter(|p| p.is_dir())
+            .collect();
+        profiles.sort();
+        roots.extend(profiles);
+    }
     roots
 }
 
@@ -355,6 +368,8 @@ pub(crate) async fn scan(
         .collect();
     SourceScan {
         records,
+        // Calls are already merged across stores.
+        file_starts: Vec::new(),
         status: if failed > 0 {
             UsageSourceStatus::Partial
         } else {
@@ -1275,6 +1290,8 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
                 model: Arc::clone(&c.model),
                 session: Arc::clone(&c.session),
                 totals: c.totals,
+                cache_write_1h: 0,
+                speed: super::Speed::Standard,
                 reported_cost: None,
                 dedupe: c.keys.first().cloned(),
             }

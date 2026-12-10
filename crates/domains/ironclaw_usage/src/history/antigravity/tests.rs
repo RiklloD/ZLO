@@ -194,18 +194,11 @@ async fn effort_and_routing_variants_price_at_their_base_model() {
     );
 
     // Priced through the shared bucket at the base model's rate.
-    let rate = |input: f64, output: f64| crate::history::Rate {
-        input: input * 1e-6,
-        output: output * 1e-6,
-        cache_read: input * 1e-6,
-        cache_write: input * 1e-6,
-    };
-    let rates: HashMap<String, crate::history::Rate> = [
-        ("gemini-3.7-flash".to_string(), rate(0.75, 3.75)),
-        ("gemini-3.8-flash".to_string(), rate(0.75, 3.75)),
-        ("gemini-3.5-flash".to_string(), rate(0.5, 3.0)),
-    ]
-    .into();
+    let rates = crate::history::pricing::parse(
+        br#"{"gemini/gemini-3.7-flash":{"input_cost_per_token":0.75e-6,"output_cost_per_token":3.75e-6},
+            "gemini/gemini-3.8-flash":{"input_cost_per_token":0.75e-6,"output_cost_per_token":3.75e-6},
+            "gemini/gemini-3.5-flash":{"input_cost_per_token":0.5e-6,"output_cost_per_token":3e-6}}"#,
+    );
     for (record, expected) in scanned.records.iter().zip([7.5e-6, 8.25e-6, 6e-6, 75e-6]) {
         let mut bucket = crate::history::Bucket::default();
         bucket.add(record, Some(&rates));
@@ -595,7 +588,7 @@ async fn the_history_prices_antigravity_variants_in_their_base_models_row() {
     let prices = dir.path().join("model-prices.json");
     std::fs::write(
         &prices,
-        r#"{"maker":{"models":{"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}}}"#,
+        r#"{"gemini/gemini-4-neon":{"input_cost_per_token":3e-6,"output_cost_per_token":15e-6,"cache_read_input_token_cost":1.5e-7}}"#,
     )
     .unwrap();
     let scanner = crate::history::HistoryScanner::new(

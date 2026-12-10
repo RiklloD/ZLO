@@ -43,15 +43,15 @@ it every Keychain read.
 ## Token history (Cost and Tokens views)
 
 `history.rs` prices what each CLI spent, by day and model, from the CLIs' own
-records (ported from t3code): Claude CLI and Codex transcripts (`*.jsonl`),
-and Antigravity's per-conversation SQLite stores (`history/antigravity.rs`),
-read through the system `sqlite3` in read-only mode from agy's folders
-(`~/.gemini/antigravity*`, `~/.config/antigravity`, or
-`ANTIGRAVITY_DATA_DIR`) and the profiles IronClaw's driver uses. Antigravity
-calls that share a response id count once; effort and routing variants
-(`gemini-4-neon-medium`) are priced at their base model. Prices are
-models.dev list rates: a bare id takes its maker's price for Anthropic and
-OpenAI models, else the price most providers list.
+records, ported from t3code's usage readers: Claude CLI transcripts
+(`history/claude.rs`), Codex rollouts in `sessions` and `archived_sessions`
+(`history/codex.rs`), and Antigravity's per-conversation SQLite stores
+(`history/antigravity.rs`), read through the system `sqlite3` from agy's
+folders, IronClaw's driver profiles and T3 Code's agy profiles. Copies of one
+billed call merge across the whole scan at each token count's maximum.
+Prices are LiteLLM's list rates (`history/pricing.rs`): a bare model name
+takes its maker's price, with 1-hour cache writes, fast speeds and
+long-context tiers.
 
 ## Public surface
 

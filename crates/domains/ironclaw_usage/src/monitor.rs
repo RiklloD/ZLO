@@ -107,7 +107,7 @@ impl UsageMonitor {
             Some(
                 home.join(".ironclaw")
                     .join("usage")
-                    .join("model-prices.json"),
+                    .join("litellm-prices.json"),
             ),
         );
         monitor
