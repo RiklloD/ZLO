@@ -242,6 +242,13 @@ fn render_composer(s: &State, k: &Kit) -> El {
         "Signal Matrix model picker",
         |s: &mut State| s.update_prefs(|p| p.signal_matrix_picker = !p.signal_matrix_picker),
     );
+    let spelling = switch(
+        k,
+        s.prefs.spellcheck,
+        false,
+        "Check spelling",
+        |s: &mut State| s.update_prefs(|p| p.spellcheck = !p.spellcheck),
+    );
     rows_card(
         p,
         [
@@ -259,6 +266,15 @@ fn render_composer(s: &State, k: &Kit) -> El {
                      price, at the Thinking level you choose, instead of a list.",
                 ),
                 matrix.key("signal-matrix-picker"),
+            ),
+            setting_row(
+                p,
+                "Check spelling",
+                Some(
+                    "Underline misspelled words in the message field; right-click one \
+                     for suggestions.",
+                ),
+                spelling.key("composer-spellcheck"),
             ),
         ],
     )

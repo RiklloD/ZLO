@@ -122,6 +122,9 @@ pub struct Prefs {
     /// Use the 2D Signal Matrix model picker (with Pareto frontier over
     /// connected providers) instead of the list (Settings → Threads → Composer).
     pub signal_matrix_picker: bool,
+    /// Mark misspelled words in the message field with the system's spell
+    /// checker (Settings → Threads → Composer). On by default.
+    pub spellcheck: bool,
     /// Where new threads start (Settings → Computers): `None` means the
     /// computer last used; `Some(key)` names a computer (`this-mac` or an
     /// `environment_id`).
@@ -179,6 +182,7 @@ impl Default for Prefs {
             open_in_editor: String::new(),
             thread_worktrees: false,
             signal_matrix_picker: false,
+            spellcheck: true,
             default_computer: None,
             config_sync_off: Vec::new(),
             pinned_profiles: Vec::new(),

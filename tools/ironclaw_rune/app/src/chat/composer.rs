@@ -342,6 +342,7 @@ pub(crate) fn view(
         )
         .caret(p.text, k.selection())
         .label("Message")
+        .spellcheck(s.prefs.spellcheck)
         .pill_colors(p.hover, Some(p.text))
         .pill_icon(move |pill| inline_files::pill_icon_for(&snapshots, pill))
         .on_edit(move |s: &mut State| super::composer_edit(s, &edit_id))

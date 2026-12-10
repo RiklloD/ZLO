@@ -294,7 +294,7 @@ pub fn scroll(key: impl Into<String>, content: El) -> El {
             stick_bottom: false,
         })
         .child(col().w_full().pb(12.).child(content));
-    keeps_offset(viewport, key)
+    crate::design::look::scroll_bar(keeps_offset(viewport, key))
 }
 
 /// [`scroll`] over a long list as Rune virtual rows: `count` rows, row `i`
@@ -337,7 +337,7 @@ pub fn virtual_scroll(
                     },
                 ),
         );
-    keeps_offset(viewport, scroll_key)
+    crate::design::look::scroll_bar(keeps_offset(viewport, scroll_key))
 }
 
 /// A column that fills the rest of a tab (`v_flex().flex_1().min_h_0()`).

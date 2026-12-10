@@ -130,7 +130,7 @@ pub fn setting_row(p: &Palette, title: &str, description: Option<&str>, control:
 
 /// Centered, width-capped page body that scrolls.
 pub fn page_body(key: &str, content: El) -> El {
-    col()
+    let viewport = col()
         .key(key.to_string())
         .w_full()
         .h_full()
@@ -146,7 +146,8 @@ pub fn page_body(key: &str, content: El) -> El {
                 .pt(28.)
                 .pb(48.)
                 .child(col().w_full().max_w(PAGE_MAX_WIDTH).child(content)),
-        )
+        );
+    crate::design::look::scroll_bar(viewport)
 }
 
 /// [`page_body`] for a page that ends in a long list: the page is one
@@ -161,7 +162,7 @@ pub fn page_body_virtual(
     key: impl Fn(&State, usize) -> String + 'static,
     build: impl Fn(&State, usize) -> El + 'static,
 ) -> El {
-    col()
+    let viewport = col()
         .key(page_key.to_string())
         .w_full()
         .h_full()
@@ -189,7 +190,8 @@ pub fn page_body_virtual(
                             .child(col().w_full().max_w(PAGE_MAX_WIDTH).child(build(s, i)))
                     },
                 ),
-        )
+        );
+    crate::design::look::scroll_bar(viewport)
 }
 
 /// A quiet centered line for empty lists and placeholders. It fades in and

@@ -833,6 +833,7 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     ),
             ),
         );
+    let list = crate::design::look::scroll_bar(list);
     let input = TextInput::new(&menu.input)
         .width(None)
         .placeholder(if menu.adding {

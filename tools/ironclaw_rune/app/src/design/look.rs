@@ -78,6 +78,26 @@ pub fn on_focus(s: &mut State, focused: bool, _tx: &mut Tx) {
 thread_local! {
     /// This view run's reduced motion, as [`apply_motion`] set it.
     static MOTION_REDUCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This view run's scroll thumb inks (rest, under the pointer) and
+    /// whether the palette is light, as [`apply_motion`] set them.
+    static SCROLL_INK: std::cell::Cell<(rune::Color, rune::Color, bool)> =
+        const { std::cell::Cell::new((rune::Color::WHITE, rune::Color::WHITE, false)) };
+}
+
+/// A thin scroll bar over `viewport` (a keyed `El::scroll` column), in the
+/// palette's ink: rune-kit's bar, which follows the system's "Show scroll
+/// bars" setting (with a trackpad it shows only while the list scrolls), is
+/// dragged by its thumb and never rebuilds the view. Call it last, on the
+/// finished viewport; the wrapper takes the viewport's sizing.
+#[track_caller]
+pub fn scroll_bar(viewport: El) -> El {
+    use rune_kit::ScrollBar;
+    let (rest, hover, light) = SCROLL_INK.with(std::cell::Cell::get);
+    viewport.scroll_bar_styled(
+        rune_kit::ScrollBarStyle::neutral(!light)
+            .thumb(rest)
+            .thumb_hover(hover),
+    )
 }
 
 /// Set this commit's reduced motion. Call it at the top of every view run
@@ -85,6 +105,8 @@ thread_local! {
 pub fn apply_motion(s: &State, cx: &mut Cx<State>) {
     let reduced = battery::reduced(&s.prefs, &s.look.battery, cx.system_reduced_motion());
     MOTION_REDUCED.with(|m| m.set(reduced));
+    let p = &s.palette;
+    SCROLL_INK.with(|i| i.set((p.text.alpha(0.24), p.text.alpha(0.44), p.light)));
     cx.reduced_motion(reduced);
 }
 

@@ -338,7 +338,7 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
         kit: k.clone(),
     });
     let keys = ctx.clone();
-    col()
+    let viewport = col()
         .key(SCROLL)
         .w_full()
         .grow(1.0)
@@ -369,7 +369,8 @@ pub(super) fn list(s: &State, k: &Kit) -> El {
                     move |s: &State, i| keys.key(s, i),
                     move |s: &State, i| ctx.build(s, i),
                 ),
-        )
+        );
+    crate::design::look::scroll_bar(viewport)
 }
 
 #[cfg(test)]
