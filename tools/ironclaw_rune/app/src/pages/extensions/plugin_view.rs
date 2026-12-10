@@ -28,7 +28,7 @@ use crate::state::State;
 fn save_slide() -> rune::Transition {
     rune::Transition::offset(-8., 0.)
         .combined(rune::Transition::opacity())
-        .springs(rune::SpringPair::with_exit_ratio(motion::SLIDE, 0.6))
+        .springs(rune::SpringPair::with_exit_ratio(motion::slide(), 0.6))
 }
 
 /// The lifecycle state as a tag on the plugin's card.
@@ -53,7 +53,7 @@ pub fn held_note(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> Optio
             .on_press(move |s: &mut State| plugin::open_consent(s, id.clone()))
             .build(k)
             .key(format!("review-{ix}"))
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let (line, ink, buttons) = match e.installation_state {
         PluginState::ConsentRequired => (
@@ -72,7 +72,7 @@ pub fn held_note(s: &State, k: &Kit, ix: usize, e: &InstalledExtension) -> Optio
                         .on_press(move |s: &mut State| super::remove(s, remove_id.clone()))
                         .build(k)
                         .key(format!("tampered-remove-{ix}"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ],
             )
         }
@@ -186,7 +186,7 @@ pub fn consent_sheet(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 })
                 .build(k)
                 .key("consent-remove")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     buttons = buttons
@@ -196,7 +196,7 @@ pub fn consent_sheet(s: &State, k: &Kit, layer: &mut Vec<El>) {
                 .on_press(|s: &mut State| plugin::close_consent(s))
                 .build(k)
                 .key("consent-deny")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
         .child(
             loading(
@@ -207,7 +207,7 @@ pub fn consent_sheet(s: &State, k: &Kit, layer: &mut Vec<El>) {
             )
             .build(k)
             .key("consent-allow")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     Dialog::new("plugin-consent", title)
         .open(true)
@@ -237,7 +237,7 @@ pub fn detail_page(s: &State, k: &Kit, d: &Detail) -> El {
                 .on_press(|s: &mut State| plugin::close_detail(s))
                 .build(k)
                 .key("plugin-back")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         )
         .child(label(name.to_string(), XL, 500., p.text).grow(1.).min_w(0.))
         .child(
@@ -245,7 +245,7 @@ pub fn detail_page(s: &State, k: &Kit, d: &Detail) -> El {
                 .on_press(move |s: &mut State| plugin::open_detail(s, reopen.clone()))
                 .build(k)
                 .key("plugin-refresh")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     let mut body = col().w_full().child(head);
     if let Some(n) = &ext.notice {
@@ -413,7 +413,7 @@ fn setting(s: &State, k: &Kit, d: &Detail, x: &PluginSetting) -> El {
                         })
                         .build(k)
                         .key(format!("{key}-input"))
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 );
                 if changed || this_saving {
                     // The dirty field's Save slides in beside it, and out
@@ -427,7 +427,7 @@ fn setting(s: &State, k: &Kit, d: &Detail, x: &PluginSetting) -> El {
                         )
                         .build(k)
                         .key(format!("{key}-save"))
-                        .press_scale(motion::PRESS)
+                        .press_scale(motion::press())
                         .transition(save_slide()),
                     );
                 }

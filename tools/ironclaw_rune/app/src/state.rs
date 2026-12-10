@@ -70,6 +70,8 @@ pub struct State {
     /// This window's part in rune-kit's formula typesetting (LaTeX in
     /// replies): woken when a formula finishes on its worker (`main::poll`).
     pub math: rune_kit::math::Client,
+    /// The live tuning panel and its values (`design::tune`).
+    pub knobs: rune_knobs::Knobs,
     pub prefs: Prefs,
     /// Resolved from `prefs` and the system appearance; see `design::resolve`.
     pub palette: Palette,
@@ -130,6 +132,7 @@ impl State {
         Self {
             rt,
             math: Default::default(),
+            knobs: design::tune::restore(&prefs.tuning),
             prefs,
             palette,
             palette_rev: 0,

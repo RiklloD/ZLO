@@ -4,7 +4,7 @@
 //!
 //! The morph and the slide are layout: the glyph's inner panel and the
 //! column's clipping wrapper are keyed elements whose width springs on
-//! [`GLYPH`] / [`REVEAL`] when `open` flips, and a second click reverses from
+//! [`GLYPH`] / [`reveal`] when `open` flips, and a second click reverses from
 //! the drawn width (Rune retargets keep position and velocity).
 //!
 //! Public API:
@@ -12,7 +12,7 @@
 //! - [`card_glyph`]`(key, open, size, color) -> El`
 //! - [`toggle`]`(s, key, open, right, label) -> El` (caller adds `.on_press`)
 //! - [`toggle_with`]`(s, key, label, glyph) -> El`
-//! - consts [`GLYPH`], [`REVEAL`], [`TOGGLE_SIZE`], [`TOGGLE_RADIUS`], [`GLYPH_PX`]
+//! - consts [`GLYPH`], [`reveal`], [`TOGGLE_SIZE`], [`TOGGLE_RADIUS`], [`GLYPH_PX`]
 
 use rune::{Color, El, Spring, el};
 
@@ -22,8 +22,14 @@ use crate::state::State;
 /// Zeron Icons' state morph: 280 ms on `cubic-bezier(.22, 1, .36, 1)`.
 pub const GLYPH: Spring = Spring::new(0.28, 0.0);
 /// A column opening or closing. Set on the toggle's commit (`Tx::motion`), so
-/// everything the column moves rides the one curve.
-pub const REVEAL: Spring = Spring::new(0.24, 0.0);
+/// everything the column moves rides the one curve. Read from the tuning
+/// panel (`design::tune`).
+pub fn reveal() -> Spring {
+    Spring::new(
+        super::tune::get(&super::tune::REVEAL),
+        super::tune::get(&super::tune::REVEAL_BOUNCE),
+    )
+}
 /// Titlebar button target and its glyph.
 pub const TOGGLE_SIZE: f32 = 28.;
 /// Its corner radius, and the active wash's under it.
@@ -126,7 +132,7 @@ pub fn toggle(s: &State, key: &str, open: bool, right: bool, label: &str) -> El 
 
 /// [`toggle`] around any glyph (draw it in `p.text_muted` with
 /// `.group_color(p.text)` so it brightens with the hover). It shrinks a
-/// little while pressed (`motion::PRESS`).
+/// little while pressed (`motion::press`).
 pub fn toggle_with(s: &State, key: &str, label: &str, glyph: El) -> El {
     let p = &s.palette;
     let st = Style::of(&s.prefs);
@@ -146,7 +152,7 @@ pub fn toggle_with(s: &State, key: &str, label: &str, glyph: El) -> El {
         .cursor(rune::Cursor::Pointer)
         .hover(wash)
         .press(wash)
-        .press_scale(super::motion::PRESS)
+        .press_scale(super::motion::press())
         .hover_motion(st.hover, st.hover)
         .hover_group()
         .no_window_drag()

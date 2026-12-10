@@ -808,7 +808,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         composer::dock_matched(s, card)
     };
     let mut card = card
-        .motion(crate::design::motion::DOCK)
+        .motion(crate::design::motion::dock())
         .max_w(HERO_WIDTH)
         .on_drawn_layout_tx(super::thread_drag::saw_draft)
         .on_drop_files(|s: &mut State, files, _| attach(s, files.to_vec()));

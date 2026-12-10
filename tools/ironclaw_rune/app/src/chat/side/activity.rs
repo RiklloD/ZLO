@@ -438,8 +438,8 @@ fn step_row(s: &State, row_: &Row) -> El {
         let toggle_key = key.to_string();
         line = line
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
-            .press_scale(motion::PRESS_CARD)
+            .hover_motion(motion::hover(), motion::hover())
+            .press_scale(motion::press_card())
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut State| {
                 if let Some(x) = side_mut(s)

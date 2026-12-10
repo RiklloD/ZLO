@@ -372,7 +372,7 @@ fn bars(s: &State, id: &str, x: &[String], series: &Series, unit: Option<&str>) 
                 // fading in and out, as its tooltip comes up.
                 .radius(3.)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+                .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
                 .help(format!(
                     "{label} · {}: {}",
                     series.name,
@@ -508,7 +508,7 @@ fn pie(s: &State, id: &str, x: &[String], series: &Series, unit: Option<&str>) -
                 .mx(-4.)
                 .radius(4.)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+                .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
                 .help(format!("{label}: {}", exact(*value, unit))),
         );
     }

@@ -525,8 +525,8 @@ pub(super) fn entry(s: &State, o: &OutputsState, node: &Node, shape: Shape<'_>) 
         })
         .hover(if showing { p.active } else { p.hover })
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .cursor(rune::Cursor::Pointer);
     if shape.has_dirs {
         line = line.child(if node.dir {
@@ -777,8 +777,8 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
                 })
                 .border(1., if o.diffing { p.border_strong } else { p.border })
                 .hover(p.hover)
-                .hover_motion(motion::HOVER, motion::HOVER)
-                .press_scale(motion::PRESS)
+                .hover_motion(motion::hover(), motion::hover())
+                .press_scale(motion::press())
                 .cursor(rune::Cursor::Pointer)
                 .child(row().child(ui::line(format!("+{added}"), ui::xs_med(), p.success)))
                 .child(row().child(ui::line(format!("−{removed}"), ui::xs_med(), p.danger)))

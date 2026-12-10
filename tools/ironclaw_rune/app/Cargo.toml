@@ -17,6 +17,7 @@ ironclaw_config.workspace = true
 ironclaw_host_api.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
+rune-knobs.workspace = true
 tokio.workspace = true
 futures.workspace = true
 serde.workspace = true

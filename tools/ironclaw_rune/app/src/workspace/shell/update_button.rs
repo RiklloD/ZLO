@@ -332,8 +332,8 @@ pub fn button(s: &State, p: &Palette) -> El {
             _ => Cursor::Pointer,
         })
         .hover(hover_wash)
-        .hover_motion(design::motion::HOVER, design::motion::HOVER)
-        .press_scale(design::motion::PRESS)
+        .hover_motion(design::motion::hover(), design::motion::hover())
+        .press_scale(design::motion::press())
         .on_press(press);
     // With something to preview, resting on the button opens the card;
     // otherwise the plain tooltip. The hover is followed in every state, so

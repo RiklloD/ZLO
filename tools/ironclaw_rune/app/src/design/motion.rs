@@ -9,6 +9,8 @@
 
 use rune::{Color, Curve, Easing, Haptic, ImpactStrength, Spring, SpringPair, Transition, Tx};
 
+use super::tune;
+
 // ---- Curves -------------------------------------------------------------
 
 /// Tailwind's `transition-colors` curve.
@@ -18,19 +20,13 @@ pub const TAILWIND: Easing = Easing::cubic(0.4, 0., 0.2, 1.);
 
 /// The working glyph's wave period.
 pub const GRADIENT_SPIN_MS: u64 = 750;
-/// Segmented-control highlight slide: Zeron's 150 ms tab slide.
-pub const TAB_SLIDE: Spring = Spring::new(0.14, 0.0);
 // ---- Springs for rows, pills and the composer dock ----------------------
 
 /// A resorted row settling in its new place.
 pub const ROW_RESORT: Spring = Spring::new(0.26, 0.0);
-/// A selection pill moving between tabs or rows.
-pub const PILL: Spring = Spring::new(0.22, 0.0);
-/// The composer reaching its dock.
-pub const DOCK: Spring = Spring::new(0.34, 0.0);
 /// `El::matched` id both composers carry, so the new-thread composer flies to
 /// the chat's dock on the first message and back. Put
-/// `.matched(COMPOSER_MATCH).motion(DOCK)` on the hero and docked composer
+/// `.matched(COMPOSER_MATCH).motion(dock())` on the hero and docked composer
 /// cards; Rune animates frame, radius and fill between them.
 pub const COMPOSER_MATCH: &str = "composer";
 
@@ -42,32 +38,62 @@ pub fn composer_match(generation: u64) -> String {
     format!("{COMPOSER_MATCH}:{generation}")
 }
 
-// ---- Press, hover and selection (the style's springs as constants) -------
+// ---- Press, hover and selection, as the tuning panel has them ------------
+//
+// Each reads its knob (`design::tune`, where the defaults live), so a value
+// moved in the panel reaches every call site on the next view run.
 
 /// How far a control shrinks while a press on it is held (`El::press_scale`),
 /// as iOS and macOS buttons do. For buttons, chips, toggles, icon buttons:
-/// `.on_press(..).press_scale(motion::PRESS)`. Layout and hit testing keep
+/// `.on_press(..).press_scale(motion::press())`. Layout and hit testing keep
 /// the resting size; Reduce Motion turns it off.
-pub const PRESS: f32 = 0.97;
-/// [`PRESS`] for large surfaces (cards, full-width rows), which read as
-/// pressed at a smaller travel: `.press_scale(motion::PRESS_CARD)`.
-pub const PRESS_CARD: f32 = 0.985;
+pub fn press() -> f32 {
+    tune::get(&tune::PRESS)
+}
+/// [`press`] for large surfaces (cards, full-width rows), which read as
+/// pressed at a smaller travel.
+pub fn press_card() -> f32 {
+    tune::get(&tune::PRESS_CARD)
+}
 /// The hover wash's fade (`Style::hover`), for helpers that only have a
-/// palette: `.hover_motion(motion::HOVER, motion::HOVER)`.
-pub const HOVER: Curve = Curve::tween(0.110, TAILWIND);
+/// palette: `.hover_motion(motion::hover(), motion::hover())`.
+pub fn hover() -> Curve {
+    Curve::tween(tune::get(&tune::HOVER), TAILWIND)
+}
 /// Sliding selections and toggled fills (`Style::slide`), for helpers that
-/// only have a palette: `.motion(motion::SLIDE)`.
-pub const SLIDE: Spring = Spring::new(0.22, 0.0);
-
+/// only have a palette: `.motion(motion::slide())`.
+pub fn slide() -> Spring {
+    Spring::new(tune::get(&tune::SLIDE), 0.0)
+}
 /// A `rune_kit::RollingText` figure rolling to its new value without the
-/// kit's overshoot: `RollingText::new(..).spring(motion::ROLL)`. Only for
+/// kit's overshoot: `RollingText::new(..).spring(motion::roll())`. Only for
 /// figures that change on events (a count, a total), never on a clock.
-pub const ROLL: Spring = Spring::new(0.3, 0.0);
+pub fn roll() -> Spring {
+    Spring::new(tune::get(&tune::ROLL), 0.0)
+}
+/// Segmented-control highlight slide: Zeron's 150 ms tab slide.
+pub fn tab_slide() -> Spring {
+    Spring::new(tune::get(&tune::TAB_SLIDE), 0.0)
+}
+/// A resorted row settling in its new place ([`ROW_RESORT`] is its default,
+/// for `const` contexts).
+pub fn row_resort() -> Spring {
+    Spring::new(tune::get(&tune::ROW_RESORT), 0.0)
+}
+/// A selection pill moving between tabs or rows.
+pub fn pill() -> Spring {
+    Spring::new(tune::get(&tune::PILL), tune::get(&tune::PILL_BOUNCE))
+}
+/// The composer reaching its dock.
+pub fn dock() -> Spring {
+    Spring::new(tune::get(&tune::DOCK), tune::get(&tune::DOCK_BOUNCE))
+}
+/// Popovers and menus: a hair under critical, settles without a wobble.
+pub fn pop_spring() -> Spring {
+    Spring::new(tune::get(&tune::POP), tune::get(&tune::POP_BOUNCE))
+}
 
 // ---- Presence transitions ------
-
-/// The scale a popover grows from as it pops in ([`pop`]).
-const POP_SCALE: f32 = 0.97;
 
 /// Popover and menu entrance: fades in and grows from a hair smaller while
 /// travelling `from` points toward its resting place (negative starts above
@@ -79,9 +105,9 @@ const POP_SCALE: f32 = 0.97;
 /// caused (Rune applies others at once).
 pub fn pop(from: f32) -> Transition {
     Transition::opacity()
-        .combined(Transition::scale(POP_SCALE))
+        .combined(Transition::scale(tune::get(&tune::POP_SCALE)))
         .combined(Transition::offset(0., from))
-        .springs(SpringPair::with_exit_ratio(super::styles::POP, 0.6))
+        .springs(SpringPair::with_exit_ratio(pop_spring(), 0.6))
 }
 
 /// A banner, error or notice line arriving in a column: wipes open from its
@@ -90,14 +116,17 @@ pub fn pop(from: f32) -> Transition {
 pub fn reveal() -> Transition {
     Transition::reveal(rune::Edge::Top)
         .combined(Transition::opacity())
-        .springs(SpringPair::with_exit_ratio(Spring::new(0.24, 0.0), 0.7))
+        .springs(SpringPair::with_exit_ratio(
+            Spring::new(tune::get(&tune::BANNER), 0.0),
+            0.7,
+        ))
 }
 
 /// A quiet in-place fade for content swapping with a placeholder (a
 /// spinner giving way to its list, an empty line): in on the style's
 /// slide, out faster. `el.transition(motion::fade())`.
 pub fn fade() -> Transition {
-    Transition::opacity().springs(SpringPair::with_exit_ratio(SLIDE, 0.6))
+    Transition::opacity().springs(SpringPair::with_exit_ratio(slide(), 0.6))
 }
 
 /// A small glyph popping in and out (a `⌘1` keycap while ⌘ is held, a

@@ -12,7 +12,7 @@
 //! - Each dock opens with its tab rail (`switcher`): one slim row where the
 //!   tab in use spells its name and the others rest as icons, until the dock
 //!   is wide enough to name them all.
-//! - Each dock slides via a clipped width animation (`panels::REVEAL`) while
+//! - Each dock slides via a clipped width animation (`panels::reveal`) while
 //!   its inner column keeps its full width so nothing rewraps mid-slide.
 
 use rune::{Color, Cursor, Cx, El, Phase, Spring, SpringPair, Transition, col, el};
@@ -45,7 +45,7 @@ const SIDE_MIN: f32 = 300.;
 pub(super) const WIDEST: f32 = 2560.;
 
 /// How long a closed dock's column stays drawn: until its clip is within
-/// half a point of shut. The clip rides [`panels::REVEAL`] whoever closes
+/// half a point of shut. The clip rides [`panels::reveal`] whoever closes
 /// it: the shell's split view sets that spring on the whole main column
 /// (`workspace/shell/frame.rs`), and the chat's own buttons name it too
 /// (`side::dock_slide`). Measured for the widest column a window gives
@@ -53,7 +53,7 @@ pub(super) const WIDEST: f32 = 2560.;
 /// frames nobody can see; less would drop the column while its clip still
 /// shows.
 pub(super) fn close_hold() -> f64 {
-    f64::from(panels::REVEAL.settling_duration(0.5 / WIDEST))
+    f64::from(panels::reveal().settling_duration(0.5 / WIDEST))
 }
 
 /// A dock's narrowest width with `room` left for it.

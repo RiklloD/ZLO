@@ -170,7 +170,7 @@ pub fn outlined_tag(p: &Palette, tone: Tone, label: impl Into<String>) -> El {
 /// A list row as the pickers draw it: a hoverable list row,
 /// washed when `active`. The hover wash fades, a selection change morphs on
 /// the slide spring, and a press washes and sinks it a little
-/// (`motion::PRESS_CARD`); give its text `.group_color(p.text)` to brighten
+/// (`motion::press_card`); give its text `.group_color(p.text)` to brighten
 /// with the hover.
 pub fn hover_row(p: &Palette, key: String, active: bool) -> El {
     row()
@@ -184,10 +184,10 @@ pub fn hover_row(p: &Palette, key: String, active: bool) -> El {
         .fill(if active { p.active } else { Color::TRANSPARENT })
         .hover(design::kit::hover_wash(p))
         .press(design::kit::hover_wash(p))
-        .hover_motion(design::motion::HOVER, design::motion::HOVER)
+        .hover_motion(design::motion::hover(), design::motion::hover())
         .hover_group()
-        .motion(design::motion::SLIDE)
-        .press_scale(design::motion::PRESS_CARD)
+        .motion(design::motion::slide())
+        .press_scale(design::motion::press_card())
         .cursor(Cursor::Pointer)
 }
 

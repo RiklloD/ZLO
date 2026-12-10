@@ -315,7 +315,7 @@ pub(super) fn render(s: &State, k: &Kit) -> El {
             )
             // The picked plate fades across instead of jumping (the chips
             // wrap, so a gliding pill has no fixed track to run on).
-            .motion(motion::SLIDE),
+            .motion(motion::slide()),
         );
     }
     let primary = status.binding.as_ref().map(|b| b.primary_container.clone());
@@ -347,7 +347,7 @@ pub(super) fn render(s: &State, k: &Kit) -> El {
                 false,
                 move |s: &mut State| pick_container(s, t.clone()),
             )
-            .motion(motion::SLIDE),
+            .motion(motion::slide()),
         );
     }
     let writable = current.is_some() && current == primary;
@@ -596,7 +596,7 @@ fn render_documents(s: &State, k: &Kit, page: &SupermemoryDocumentPage, writable
                     .font(xs())
                     .color(p.text_muted)
                     .value(f64::from(current_page))
-                    .spring(motion::ROLL)
+                    .spring(motion::roll())
                     .build(k),
             )
             .child(next),

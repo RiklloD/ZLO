@@ -193,8 +193,8 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         .hover_group()
         // The wash and the hover actions fade in, and the card sinks a
         // hair while pressed (springing back as a drag leaves it).
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .on_press(move |s: &mut State| {
             details::close(s);
             if !thread_drag::take_press(s) {
@@ -243,7 +243,7 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
     let mut out = col()
         .key(format!("card-box-{row_key}"))
         .w_full()
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         // The details card (`details`) anchors on this.
         .child(
             el().key(format!("{}-trigger", details::details_key(&row_id)))
@@ -422,8 +422,8 @@ pub(super) fn slim(
             ui::hover_wash(p)
         })
         .hover_group()
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS_CARD)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press_card())
         .on_press(move |s: &mut State| open_row(s, &open_id))
         .on_secondary_press(move |s: &mut State, at, tx| {
             crate::workspace::inbox::open_row_menu(s, &menu_id, at, tx)
@@ -460,7 +460,7 @@ pub(super) fn slim(
     let mut out = col()
         .key(format!("slim-box-{row_key}"))
         .w_full()
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .child(slim);
     if let Some(line) = line {
         out = out.child(el().pl(34.).pb(4.).child(line));

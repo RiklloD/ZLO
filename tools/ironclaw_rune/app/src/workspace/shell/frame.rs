@@ -8,7 +8,7 @@
 //!
 //! Kept ZLO's own: the sidebar button (Zeron's morphing glyph with the
 //! titlebar toggles' active fill, fixed past the traffic lights) floats over
-//! the frame as before, and the panes slide on [`panels::REVEAL`].
+//! the frame as before, and the panes slide on [`panels::reveal`].
 
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ pub(super) fn ready(
         .hide_sidebar_toggle()
         .frame_inset(0.)
         .toolbar_in_panel()
-        .pane_motion(PaneMotion::new().spring(panels::REVEAL).fade_tail(0.15))
+        .pane_motion(PaneMotion::new().spring(panels::reveal()).fade_tail(0.15))
         .sidebar_peek(
             SidebarPeek::new()
                 .edge(16., Duration::from_millis(40))

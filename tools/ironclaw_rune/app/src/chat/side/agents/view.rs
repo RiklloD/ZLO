@@ -268,9 +268,9 @@ fn chip(s: &State, root: &str, group: Option<Group>, count: usize, on: bool) -> 
         .border(1., if on { p.border_strong } else { p.border })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS)
-        .motion(motion::SLIDE)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press())
+        .motion(motion::slide())
         .cursor(rune::Cursor::Pointer);
     if let Some(group) = group {
         chip = chip.child(ui::dot(group.color(p), 6.));
@@ -371,7 +371,7 @@ fn overview(s: &State, k: &Kit, plan: &Plan<'_>) -> El {
                         Group::Stopped => p.border_strong,
                         other => other.color(p),
                     })
-                    .motion(motion::SLIDE),
+                    .motion(motion::slide()),
             );
         }
     }

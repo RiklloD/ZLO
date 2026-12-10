@@ -59,6 +59,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Appearance → UI font size scales every shared text style this build.
     design::styles::set_type_scale(&s.prefs);
     design::look::apply_motion(s, cx);
+    design::tune::sync(&s.knobs);
     if let Some(preview) = design::gallery::preview(s, cx) {
         return preview;
     }
@@ -102,6 +103,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= polled(C::PollSnapshot, snapshot::poll(s, tx));
     // Show, place and hide the native previews (QuickLook, WebKit).
     changed |= polled(C::PollNativeView, native_view::poll(s, tx));
+    // A value moved in the tuning panel: saved, and rows build again.
+    changed |= design::tune::poll(s);
     // A formula finished typesetting: rows that drew its source build again.
     changed |= s.math.changed();
     // Bench scenes' feeds (`bench.rs`); nothing outside them.
@@ -120,6 +123,10 @@ fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.is_command('q') && !ev.mods.shift {
         workspace::quit(s, tx);
+        return true;
+    }
+    // The tuning panel's shortcut, and its own keys while it is open.
+    if design::tune::key(s, ev, tx) {
         return true;
     }
     // Nothing under the launch intro's stage takes keys until it opens.

@@ -213,7 +213,7 @@ pub(crate) fn pin(s: &State, chat: &ChatState) -> Option<El> {
         .border(1., p.border_strong)
         .hover(p.hover)
         .cursor(rune::Cursor::Pointer)
-        .press_scale(crate::design::motion::PRESS)
+        .press_scale(crate::design::motion::press())
         .child(rune::icon(&crate::icons::ARROW_UP, 12.).color(p.text_faint))
         .child(
             text(prompt.label.clone())

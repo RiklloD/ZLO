@@ -29,7 +29,7 @@ pub enum Turn {
 }
 
 /// One chevron glyph that turns between closed and open instead of
-/// swapping two icons, on the style's slide spring (`motion::SLIDE`).
+/// swapping two icons, on the style's slide spring (`motion::slide`).
 /// `key` must be stable for the row it sits in (`format!("{id}-chevron")`):
 /// the rotation only springs when the same keyed glyph changes.
 ///
@@ -46,7 +46,7 @@ pub fn chevron(key: &str, open: bool, turn: Turn, size: f32, color: Color) -> El
         .key(key.to_string())
         .color(color)
         .a11y_hidden()
-        .rotate_motion(motion::SLIDE)
+        .rotate_motion(motion::slide())
         .rotate(angle)
 }
 
@@ -131,7 +131,7 @@ pub fn icon_ink(k: &Kit, variant: IconButtonVariant) -> Color {
 /// accessible name `tip`) around a glyph of the caller's (a [`copy_glyph`],
 /// a [`busy_glyph`], a [`chevron`]), which kit's own button cannot animate.
 /// Draw the glyph at 16 pt in [`icon_ink`]`(k, variant)`. It shrinks while
-/// pressed (`motion::PRESS`).
+/// pressed (`motion::press`).
 ///
 /// ```ignore
 /// let ink = kit::icon_ink(k, IconButtonVariant::GhostMuted);
@@ -168,7 +168,7 @@ pub fn glyph_button_sized(
         .on_press(on_press)
         .build(k)
         .key(key.to_string())
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
         .child(
             el().key("glyph")
                 .pin(Some(0.), Some(0.), Some(0.), Some(0.))

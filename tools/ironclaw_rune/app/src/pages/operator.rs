@@ -136,7 +136,7 @@ fn top(s: &State, k: &Kit) -> El {
             .on_press(|s: &mut State| refresh(s))
             .build(k)
             .key("refresh-operator")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
     ];
     let tabs = crate::pages::common::tab_bar_still(k, "operator-tabs", &TABS, o.tab, show).pb(16.);
     col()
@@ -223,8 +223,8 @@ fn confirm_row(s: &State, k: &Kit, message: String, confirm: Button, cancel: But
                 .grow(1.)
                 .min_w(0.),
         )
-        .child(confirm.build(k).key("confirm").press_scale(motion::PRESS))
-        .child(cancel.build(k).key("cancel").press_scale(motion::PRESS))
+        .child(confirm.build(k).key("confirm").press_scale(motion::press()))
+        .child(cancel.build(k).key("cancel").press_scale(motion::press()))
 }
 
 fn diagnostic_row(s: &State, d: &RebornOperatorConfigDiagnostic) -> El {

@@ -273,11 +273,11 @@ fn link_chip(p: &Palette, key: &str, i: &'static Icon, label: String, open: Stri
         .center_y()
         .cursor(rune::Cursor::Pointer)
         .hover_group()
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .child(ico(i, ICON_XS, p.text_muted).group_color(p.text))
         .child(txt(label, XS, p.text_muted).group_color(p.text))
         .on_press(move |s: &mut State| crate::workspace::open_thread(s, open.clone()))
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
 }
 
 fn text_chip(p: &Palette, key: String, i: &'static Icon, label: impl Into<String>) -> El {
@@ -497,11 +497,11 @@ pub fn subagent_row(
         line = line
             .child(ico(&icons::CHEVRON_RIGHT, ICON_XS, p.text_faint).group_color(p.text_muted))
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
+            .hover_motion(motion::hover(), motion::hover())
             .cursor(rune::Cursor::Pointer)
             .role("button")
             .on_press(move |s: &mut State| crate::workspace::open_thread(s, child.clone()))
-            .press_scale(motion::PRESS_CARD);
+            .press_scale(motion::press_card());
     }
     line
 }

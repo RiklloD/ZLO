@@ -742,7 +742,7 @@ pub(super) fn matrix_popover(s: &State, m: &ModelPickerState, slot: &Slot, k: &K
         RollingText::new("matrix-active-model", head_name)
             .font(TextStyle::new(rem(13.), 500.))
             .color(p.text)
-            .spring(design::motion::ROLL)
+            .spring(design::motion::roll())
             .trailing()
             .build(k),
     );
@@ -759,7 +759,7 @@ pub(super) fn matrix_popover(s: &State, m: &ModelPickerState, slot: &Slot, k: &K
             RollingText::new("matrix-active-stats", stats)
                 .font(TextStyle::new(rem(11.5), 450.))
                 .color(p.text_muted)
-                .spring(design::motion::ROLL)
+                .spring(design::motion::roll())
                 .trailing()
                 .build(k),
         );

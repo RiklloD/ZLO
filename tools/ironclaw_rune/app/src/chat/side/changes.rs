@@ -1049,7 +1049,7 @@ fn turn_card(s: &State, k: &Kit, state: &ChangesState, files: usize, add: usize,
                     .key("turn-undo")
                     // Arming widens it to "Undo? Click again": it grows
                     // rather than jumps.
-                    .motion(motion::SLIDE),
+                    .motion(motion::slide()),
                 ),
         )
 }

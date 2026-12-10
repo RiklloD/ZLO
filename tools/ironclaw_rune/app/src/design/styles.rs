@@ -27,9 +27,6 @@ use rune::{Curve, Spring, TextStyle};
 
 use super::prefs::Prefs;
 
-/// Popovers and menus: a hair under critical, settles without a wobble.
-pub const POP: Spring = Spring::new(0.22, 0.06);
-
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
     /// Ask macOS for the blurred window backdrop (`crate::backdrop`).
@@ -66,10 +63,10 @@ impl Style {
             row_height: super::ROW_HEIGHT,
             font_size: 16.,
             elevation: 1.,
-            hover: super::motion::HOVER,
+            hover: super::motion::hover(),
             enter: Spring::new(0.32, 0.0),
             enter_rise: 8.,
-            slide: super::motion::SLIDE,
+            slide: super::motion::slide(),
         }
     }
 

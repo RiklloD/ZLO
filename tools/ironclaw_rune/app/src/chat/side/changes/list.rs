@@ -229,7 +229,7 @@ pub(super) fn view(s: &State, k: &Kit, state: &ChangesState) -> El {
         .gap(4.)
         .items_center()
         .cursor(rune::Cursor::Pointer)
-        .press_scale(motion::PRESS_CARD)
+        .press_scale(motion::press_card())
         .child(kit::chevron(
             "changes-list-chevron",
             !hidden,

@@ -614,7 +614,7 @@ fn placed_body(
                         let path = PathBuf::from(path);
                         pressable_card(s, card)
                             .on_press(move |s: &mut State| actions::open_backend_file(s, &path))
-                            .press_scale(crate::design::motion::PRESS_CARD)
+                            .press_scale(crate::design::motion::press_card())
                     }
                     _ => card,
                 };
@@ -670,7 +670,7 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
     }
     let (chip, thread) = (chip.clone(), thread.to_string());
     pressable_card(s, card)
-        .press_scale(crate::design::motion::PRESS_CARD)
+        .press_scale(crate::design::motion::press_card())
         .on_press(move |s: &mut State| {
             let remote = crate::remote::backend_is_remote(s);
             match (&chip.local_path, &chip.message_id) {
@@ -687,7 +687,7 @@ fn openable(s: &State, card: El, thread: &str, chip: &AttachmentChip) -> El {
 fn pressable_card(s: &State, card: El) -> El {
     card.cursor(rune::Cursor::Pointer)
         .hover(s.palette.active)
-        .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
+        .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
 }
 
 /// A gate row's fields.

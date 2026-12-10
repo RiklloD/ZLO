@@ -87,7 +87,7 @@ pub struct SettingsState {
 }
 
 /// A count the person's own action changes ("3 changed"), rolling to its
-/// new figure (`RollingText` on [`motion::ROLL`]; `value` sets the
+/// new figure (`RollingText` on [`motion::roll`]; `value` sets the
 /// direction). `key` must be unique on the page: the label remembers its
 /// last text by it.
 fn roll(k: &Kit, key: String, text: String, value: f64, size: f32, color: Color) -> El {
@@ -95,7 +95,7 @@ fn roll(k: &Kit, key: String, text: String, value: f64, size: f32, color: Color)
         .font(font(size, 400.))
         .color(color)
         .value(value)
-        .spring(motion::ROLL)
+        .spring(motion::roll())
         .build(k)
 }
 

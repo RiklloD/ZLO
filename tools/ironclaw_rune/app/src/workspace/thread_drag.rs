@@ -239,7 +239,7 @@ pub fn ghost(s: &State) -> Option<El> {
             // Lifts in a hair small and settles; shrinks away on the drop.
             .transition(
                 rune::Transition::scale(0.95).springs(rune::SpringPair::with_exit_ratio(
-                    crate::design::styles::POP,
+                    crate::design::motion::pop_spring(),
                     0.6,
                 )),
             )

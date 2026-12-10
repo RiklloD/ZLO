@@ -232,7 +232,7 @@ fn reduce_motion(s: &State) -> Option<bool> {
 fn card_entrance() -> rune::Transition {
     rune::Transition::asymmetric(
         rune::Transition::scale(0.97)
-            .springs(rune::SpringPair::with_exit_ratio(design::styles::POP, 0.6)),
+            .springs(rune::SpringPair::with_exit_ratio(design::motion::pop_spring(), 0.6)),
         rune::Transition::none(),
     )
 }

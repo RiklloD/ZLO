@@ -241,7 +241,7 @@ fn header(s: &State, k: &Kit) -> El {
                         .on_press(close)
                         .build(k)
                         .key("onboarding-close")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         )
         .child(super::stepper::steps(s))
@@ -470,7 +470,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
             )
             .cursor(rune::Cursor::Pointer)
             .hover(p.hover)
-            .hover_motion(motion::HOVER, motion::HOVER)
+            .hover_motion(motion::hover(), motion::hover())
             .on_press(move |s: &mut State| pick(s, row_target.clone())),
         );
     }
@@ -534,7 +534,7 @@ fn pairing(s: &State, k: &Kit) -> El {
     .label("Add a computer")
     .cursor(rune::Cursor::Pointer)
     .hover(p.hover)
-    .hover_motion(motion::HOVER, motion::HOVER)
+    .hover_motion(motion::hover(), motion::hover())
     .on_press(|s: &mut State| {
         if s.remote.page.busy.is_some() {
             return;

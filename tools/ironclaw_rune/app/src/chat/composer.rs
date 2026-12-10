@@ -241,7 +241,7 @@ const GLYPH_SPRING: rune::Spring = rune::Spring::new(0.2, 0.);
 pub(crate) fn round_pop() -> rune::Transition {
     rune::Transition::scale(0.75)
         .allow_small_scale()
-        .springs(rune::SpringPair::with_exit_ratio(design::styles::POP, 0.6))
+        .springs(rune::SpringPair::with_exit_ratio(design::motion::pop_spring(), 0.6))
 }
 
 /// An attachment card, the one look for staged and sent files: an icon
@@ -395,7 +395,7 @@ pub(crate) fn view(
         controls,
     );
     // The new-thread composer flies down to this dock and back on
-    // `motion::DOCK` (`dock_matched`).
+    // `motion::dock` (`dock_matched`).
     // Under the main chat's card, the line saying where it works (t3code's).
     match chat.embedded {
         false => col()
@@ -429,7 +429,7 @@ pub fn dock_matched(s: &State, card: El) -> El {
         card
     } else {
         card.matched(design::motion::composer_match(s.workspace.dock_flight))
-            .motion(design::motion::DOCK)
+            .motion(design::motion::dock())
     }
 }
 

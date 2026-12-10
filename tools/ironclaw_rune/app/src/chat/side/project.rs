@@ -362,7 +362,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
                 })
                 .build(k)
                 .key("project-attach")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
         // "Attached ✓" beside the button for a moment, popping in and out.
         if attached {

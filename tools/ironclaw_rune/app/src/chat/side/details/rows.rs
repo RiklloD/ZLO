@@ -96,7 +96,7 @@ pub(super) fn pressable(s: &State, e: El) -> El {
         .hover(p.hover)
         .press(p.active)
         .hover_motion(st.hover, st.hover)
-        .press_scale(crate::design::motion::PRESS_CARD)
+        .press_scale(crate::design::motion::press_card())
         .focusable(true)
         .focus_fill(p.hover)
         .no_focus_ring()
@@ -173,6 +173,6 @@ pub(super) fn surface(s: &State, card: El) -> El {
         .apply(card.radius(st.panel_radius.clamp(10., 12.)))
         .transition(
             Transition::scale_anchor(0.95, Vec2::new(1., 0.))
-                .springs(SpringPair::with_exit_ratio(crate::design::styles::POP, 0.6)),
+                .springs(SpringPair::with_exit_ratio(crate::design::motion::pop_spring(), 0.6)),
         )
 }

@@ -333,7 +333,7 @@ fn many_prompts(s: &mut State) {
 /// rows above, so its one-line chip is pinned under the header.
 #[test]
 fn a_prompt_scrolled_away_is_pinned_at_the_top() {
-    let mut run = Run::new(many_prompts);
+    let run = Run::new(many_prompts);
     assert!(
         run.path("prompt-pin-chip").is_some(),
         "the chip stands in for the prompt above"

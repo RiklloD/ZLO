@@ -24,14 +24,14 @@ use crate::state::State;
 pub(super) const MORPH: Spring = rune::tok::motion::CALM;
 
 /// A figure that rolls to its new value (`RollingText` on
-/// [`motion::ROLL`]); `value` sets the direction. `key` must be unique on
+/// [`motion::roll`]); `value` sets the direction. `key` must be unique on
 /// the page: the label remembers its last text by it.
 fn roll(k: &Kit, key: String, text: String, value: f64, font: TextStyle, color: Color) -> El {
     RollingText::new(key, text)
         .font(font)
         .color(color)
         .value(value)
-        .spring(motion::ROLL)
+        .spring(motion::roll())
         .build(k)
 }
 
@@ -198,7 +198,7 @@ pub fn view(s: &State, k: &Kit, history: &UsageHistory, metric: Metric, loading:
             .child(
                 el().key("usage-figure-dim")
                     .opacity(if loading { 0.55 } else { 1.0 })
-                    .opacity_motion(motion::SLIDE)
+                    .opacity_motion(motion::slide())
                     .child(roll(
                         k,
                         "usage-figure".into(),
@@ -222,7 +222,7 @@ pub fn view(s: &State, k: &Kit, history: &UsageHistory, metric: Metric, loading:
                 .w_full()
                 .gap(2.0)
                 // Shares re-rank when the metric or period changes.
-                .motion(motion::ROW_RESORT)
+                .motion(motion::row_resort())
                 .child(
                     row()
                         .w_full()
@@ -402,7 +402,7 @@ pub fn view(s: &State, k: &Kit, history: &UsageHistory, metric: Metric, loading:
         table = table.child(rule(p).key(format!("model-rule-{ix}"))).child(
             row()
                 .key(format!("usage-model-{provider}-{model}"))
-                .motion(motion::ROW_RESORT)
+                .motion(motion::row_resort())
                 .w_full()
                 .px(12.0)
                 .py(8.0)

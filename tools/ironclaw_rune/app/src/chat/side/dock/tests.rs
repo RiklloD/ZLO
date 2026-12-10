@@ -279,7 +279,7 @@ fn the_active_tab_highlight_sits_on_its_pill_and_glides_on_a_switch() {
     assert!(on(&rt, "side", "machines"), "it follows a resize");
 }
 
-/// A dock slides on `panels::REVEAL`, the sidebar's spring: the
+/// A dock slides on `panels::reveal`, the sidebar's spring: the
 /// shell's split view sets it on the whole main column, so a toggle
 /// from anywhere rides it, and the chat's own buttons also queue the
 /// sidebar's follow-ups (`dock_slide`) that land the rewrapped
@@ -321,10 +321,10 @@ fn a_dock_slides_on_the_reveal_spring() {
     let at = |spring: rune::Spring, frames: f32| full * spring.sample(0., 0., 1., frames / 60.).0;
     let drawn = seen[7];
     assert!(
-        at(panels::REVEAL, 7.) - 1. <= drawn && drawn <= at(panels::REVEAL, 9.) + 1.,
+        at(panels::reveal(), 7.) - 1. <= drawn && drawn <= at(panels::reveal(), 9.) + 1.,
         "{drawn} is not on REVEAL ({}–{})",
-        at(panels::REVEAL, 7.),
-        at(panels::REVEAL, 9.)
+        at(panels::reveal(), 7.),
+        at(panels::reveal(), 9.)
     );
 }
 
@@ -336,7 +336,7 @@ fn the_close_hold_covers_the_reveal_slide() {
     let hold = super::close_hold();
     assert!((0.2..0.5).contains(&hold), "{hold}");
     let widest = super::WIDEST;
-    let left = widest * (1. - panels::REVEAL.sample(0., 0., 1., hold as f32).0);
+    let left = widest * (1. - panels::reveal().sample(0., 0., 1., hold as f32).0);
     assert!(left.abs() <= 0.5, "within half a point of shut: {left}");
 }
 

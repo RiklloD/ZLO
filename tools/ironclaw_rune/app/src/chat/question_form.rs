@@ -230,7 +230,7 @@ fn send_question(
 /// plate cutting in, and it sinks a little while pressed.
 fn option_chip(s: &State, chip: El) -> El {
     chip.motion(crate::design::styles::Style::of(&s.prefs).slide)
-        .press_scale(crate::design::motion::PRESS)
+        .press_scale(crate::design::motion::press())
 }
 
 fn small_button(label: &str, variant: ButtonVariant) -> Button {

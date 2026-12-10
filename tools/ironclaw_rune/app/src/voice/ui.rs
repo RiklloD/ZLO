@@ -263,8 +263,8 @@ fn round_button(
         .cursor(Cursor::Pointer)
         .fill(fill)
         .hover(hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
-        .press_scale(motion::PRESS)
+        .hover_motion(motion::hover(), motion::hover())
+        .press_scale(motion::press())
         .child(icon(glyph, 14.).color(ink))
 }
 
@@ -291,7 +291,7 @@ fn status_pill<S: 'static>(
         })
         .cursor(Cursor::Pointer)
         .px(2.)
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
         .child(
             icon(
                 if speaking {
@@ -312,7 +312,7 @@ fn status_pill<S: 'static>(
     let label = RollingText::new("voice-pill-label", label)
         .font(PILL_TEXT)
         .color(p.text)
-        .spring(motion::ROLL)
+        .spring(motion::roll())
         .build(&crate::design::kit(p));
     row()
         .key("voice-pill")
@@ -402,7 +402,7 @@ fn notice_pill<S: 'static>(p: &Palette, notice: &Notice, on: &impl Fn(Press) -> 
             .role("button")
             .label("Dismiss")
             .cursor(Cursor::Pointer)
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
             .child(icon(&icons::CLOSE, 11.).color(p.text_muted))
             .on_press({
                 let dismiss = on(Press::DismissNotice);

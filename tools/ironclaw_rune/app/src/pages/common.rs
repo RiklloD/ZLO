@@ -273,7 +273,7 @@ pub fn refresh_busy(
 
 /// The card: the neutral raised plate (a faint lit fill, a hairline
 /// rim), 12 px padding, rows 8 px apart, on continuous corners. A card the
-/// person can press also takes `.press_scale(motion::PRESS_CARD)`.
+/// person can press also takes `.press_scale(motion::press_card)`.
 pub fn card(p: &Palette) -> El {
     let (fill, rim) = if p.light {
         (p.surface_card, Color::BLACK.alpha(0.07))
@@ -301,7 +301,7 @@ pub enum Tone {
 
 /// A small status tag: a tinted pill, no rim, one line. Every status in the
 /// app (Active, Paused, Needs setup, Ready, On) wears this one look. A tone
-/// change on a kept tag morphs its tint (`motion::SLIDE`).
+/// change on a kept tag morphs its tint (`motion::slide`).
 pub fn tag(p: &Palette, s: &str, tone: Tone) -> El {
     let ink = match tone {
         Tone::Success => p.success,
@@ -316,7 +316,7 @@ pub fn tag(p: &Palette, s: &str, tone: Tone) -> El {
         .radius(crate::design::CONTROL_RADIUS)
         .continuous_corners()
         .fill(ink.alpha(if tone == Tone::Secondary { 0.12 } else { 0.15 }))
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .child(label(s, XS, 500., ink).single_line())
 }
 
@@ -335,7 +335,7 @@ pub enum Btn {
 
 /// A small labelled button; chain `on_press`, `disabled`, `icon` and
 /// `build(k)`. It returns kit's builder, so the press shrink goes on the built
-/// element: `button(..).on_press(f).build(k).press_scale(motion::PRESS)`, or
+/// element: `button(..).on_press(f).build(k).press_scale(motion::press)`, or
 /// use [`pressable`]. The keyed `controls::press_*` helpers already do.
 pub fn button(s: &str, kind: Btn) -> Button {
     Button::new(s)
@@ -375,7 +375,7 @@ pub fn choice(s: &str, on: bool) -> Button {
 /// A built kit button (or icon button) that shrinks while pressed, as
 /// every ZLO control does: `pressable(choice("Week", on).on_press(f).build(k))`.
 pub fn pressable(built: El) -> El {
-    built.press_scale(motion::PRESS)
+    built.press_scale(motion::press())
 }
 
 /// [`choice`]'s look, for callers that build their own button.

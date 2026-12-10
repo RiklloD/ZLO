@@ -178,15 +178,15 @@ pub fn chip(
         })
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .hover_group()
-        .motion(motion::SLIDE)
+        .motion(motion::slide())
         .cursor(rune::Cursor::Pointer)
         .role("button")
         .label(label.to_string())
         .child(t(label, XS, if on { p.text } else { p.text_muted }).group_color(p.text))
         .on_press(f)
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
 }
 
 /// `⌘N` in a key-cap, keyed `shortcut-badge` (one per row): it pops in

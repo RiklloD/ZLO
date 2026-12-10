@@ -204,8 +204,8 @@ fn render_crumbs(s: &State) -> El {
                 crumb
                     .cursor(Cursor::Pointer)
                     .hover(p.hover)
-                    .hover_motion(motion::HOVER, motion::HOVER)
-                    .press_scale(motion::PRESS)
+                    .hover_motion(motion::hover(), motion::hover())
+                    .press_scale(motion::press())
                     .on_press(move |s: &mut State| navigate(s, mount, path.clone()))
                     .child(label(name, XS, 400., p.text_muted))
             };
@@ -238,7 +238,7 @@ fn render_list(s: &State) -> El {
             .radius(crate::design::CONTROL_RADIUS)
             .center_y()
             .cursor(Cursor::Pointer)
-            .press_scale(motion::PRESS_CARD)
+            .press_scale(motion::press_card())
             .on_press(move |s: &mut State| select(s, &pick))
             .child(glyph(
                 if dir { &icons::FOLDER } else { &icons::FILE },
@@ -248,7 +248,7 @@ fn render_list(s: &State) -> El {
             .child(label(name, SM, 400., p.text).truncate().grow(1.0).min_w(0.));
         // The selected row's fill is the pill under it.
         if !selected {
-            r = r.hover(p.hover).hover_motion(motion::HOVER, motion::HOVER);
+            r = r.hover(p.hover).hover_motion(motion::hover(), motion::hover());
         }
         r
     });
@@ -407,8 +407,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             .on_press(move |s: &mut State| navigate(s, mount, String::new()))
             .build(k)
             .key(format!("mount-{}", m.label))
-            .motion(motion::SLIDE)
-            .press_scale(motion::PRESS)
+            .motion(motion::slide())
+            .press_scale(motion::press())
     }));
     let mut top = col()
         .key("files-top")

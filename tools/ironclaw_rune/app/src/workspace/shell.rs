@@ -103,6 +103,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(paper) = crate::design::look::paper_layer(s) {
         root = root.child(paper);
     }
+    // The tuning panel floats over everything; nothing while closed.
+    root = root.child(crate::design::tune::layer(s));
     command::view(s, &k, &mut layer);
     if s.workspace.quick_fixture {
         layer.push(

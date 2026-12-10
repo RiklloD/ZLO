@@ -44,7 +44,7 @@ fn card(s: &State, k: &Kit, r: &AgentRequestView, from: bool) -> El {
     // person answers folds away and the rest glide up.
     let mut body = col()
         .key(format!("agent-request-{id}"))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .w_full()
         .padding(14.)
@@ -267,7 +267,7 @@ fn secret_panel(s: &State, k: &Kit, id: &str, busy: bool, ask: SecretAsk<'_>) ->
                 .gap(3.)
                 .center_y()
                 .cursor(rune::Cursor::Pointer)
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
                 .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                     super::common::controls::open_url(tx, &target)
                 })
@@ -378,7 +378,7 @@ fn secret_field(
             .on_press(move |s: &mut State| linked::toggle_reveal(s, &toggle_key))
             .build(k)
             .key("reveal")
-            .press_scale(motion::PRESS),
+            .press_scale(motion::press()),
         );
     }
     let mut out = input.build(k).key(format!("secret-input-{key}"));
@@ -477,7 +477,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                 card = card.child(
                     row()
                         .key(format!("link-{env}"))
-                        .motion(motion::ROW_RESORT)
+                        .motion(motion::row_resort())
                         .w_full()
                         .gap(10.)
                         .center_y()
@@ -620,7 +620,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                         })
                         .build(k)
                         .key("copy-link-code")
-                        .press_scale(motion::PRESS),
+                        .press_scale(motion::press()),
                 ),
         );
     }

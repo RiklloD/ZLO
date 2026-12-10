@@ -499,7 +499,7 @@ pub(super) fn line_of(style: rune::TextStyle) -> f32 {
 
 /// The pill behind a list's selected row: the rows' own selected fill and
 /// corners, gliding between rows on the selection spring
-/// (`motion::PILL`) instead of jumping, and fading out where it was when
+/// (`motion::pill`) instead of jumping, and fading out where it was when
 /// nothing is selected. `top` is the selected row's offset in its column;
 /// the rows over it draw no selected fill of their own.
 /// (`kit::slide_pill_sized` draws the sidebars' lighter wash and 8 pt
@@ -519,7 +519,7 @@ pub(super) fn list_pill(
             .radius(radius)
             .fill(p.active)
             .a11y_hidden()
-            .motion(crate::design::motion::PILL)
+            .motion(crate::design::motion::pill())
             .transition(rune::Transition::opacity()),
     )
 }
@@ -573,8 +573,8 @@ fn render_local(s: &State, k: &Kit) -> El {
                 .center_y()
                 .cursor(Cursor::Pointer)
                 .hover(p.hover)
-                .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
-                .press_scale(crate::design::motion::PRESS_CARD)
+                .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+                .press_scale(crate::design::motion::press_card())
                 .child(
                     styled(entry.path.clone(), sm(), p.text)
                         .truncate()
@@ -782,7 +782,7 @@ fn render_open(s: &State, k: &Kit) -> Option<El> {
     let mut card = col()
         .key("memory-open")
         .transition(crate::design::motion::reveal())
-        .motion(crate::design::motion::SLIDE)
+        .motion(crate::design::motion::slide())
         .w_full()
         .gap(8.0)
         .mt(16.0)

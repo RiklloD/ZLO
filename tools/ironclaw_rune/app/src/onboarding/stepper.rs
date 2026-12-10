@@ -107,7 +107,7 @@ pub fn steps(s: &State) -> El {
         } else {
             rune::Color::WHITE.alpha(0.12)
         })
-        .motion(motion::PILL);
+        .motion(motion::pill());
     if p.light {
         knob = knob.shadow(1., 2., rune::Color::BLACK.alpha(0.05));
     }
@@ -150,7 +150,7 @@ pub fn steps(s: &State) -> El {
             .center()
             .fill(if here { p.text } else { p.text.alpha(0.) })
             .border(1., if here { p.text } else { p.border_strong })
-            .motion(motion::SLIDE)
+            .motion(motion::slide())
             .child(mark);
         let mut item = row()
             .key(format!("onboarding-step-{ix}"))
@@ -176,8 +176,8 @@ pub fn steps(s: &State) -> El {
                 .focusable(true)
                 .cursor(rune::Cursor::Pointer)
                 .hover(crate::design::kit::hover_wash(p))
-                .hover_motion(motion::HOVER, motion::HOVER)
-                .press_scale(motion::PRESS)
+                .hover_motion(motion::hover(), motion::hover())
+                .press_scale(motion::press())
                 .on_press(move |s: &mut State| super::go_to(s, step));
         }
         list = list.child(item);

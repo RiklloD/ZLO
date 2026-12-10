@@ -65,6 +65,7 @@ enum Cmd {
     Scheme(&'static str),
     StatusBar,
     ToggleScheme,
+    Tune,
     Browser,
     Triage,
 }
@@ -86,6 +87,7 @@ impl Cmd {
             Cmd::Scheme(value) => format!("scheme:{value}"),
             Cmd::StatusBar => "status-bar".into(),
             Cmd::ToggleScheme => "toggle-scheme".into(),
+            Cmd::Tune => "tune".into(),
             Cmd::Browser => "browser".into(),
             Cmd::Triage => "triage".into(),
         }
@@ -543,6 +545,14 @@ fn entries(s: &State) -> Vec<Entry> {
         profile: None,
     });
     out.push(Entry {
+        cmd: Cmd::Tune,
+        icon: &icons::SLIDERS_HORIZONTAL,
+        title: "Tune motion".into(),
+        hint: "⌃⌥⌘K".into(),
+        hit: None,
+        profile: None,
+    });
+    out.push(Entry {
         cmd: Cmd::Browser,
         icon: &icons::GLOBE,
         title: "Open the web UI in the browser".into(),
@@ -711,6 +721,7 @@ fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         }
         Cmd::StatusBar => super::toggle_status_bar(s),
         Cmd::ToggleScheme => super::toggle_scheme(s, tx),
+        Cmd::Tune => crate::design::tune::toggle(s, tx),
         Cmd::Browser => super::open_in_browser(s, tx),
         Cmd::Triage => super::triage::start(s),
     }

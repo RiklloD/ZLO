@@ -128,7 +128,7 @@ pub fn pills_for(s: &State, slot: Slot, cx: &mut Cx<State>, k: &Kit, layer: &mut
                 }
             }
         })
-        .press_scale(design::motion::PRESS);
+        .press_scale(design::motion::press());
     let (placement, gap) = placement(m, &slot, cx);
     if m.open {
         let closing = slot.clone();
@@ -152,7 +152,7 @@ fn rolling(k: &Kit, key: String, label: String, color: Color) -> El {
     rune_kit::RollingText::new(key, label)
         .font(rune::TextStyle::new(rem(SM), 400.))
         .color(color)
-        .spring(design::motion::ROLL)
+        .spring(design::motion::roll())
         .build(k)
 }
 
@@ -493,7 +493,7 @@ fn rail_pill(p: &Palette, ix: usize) -> El {
         .fill(p.active)
         .a11y_hidden()
         .inert()
-        .motion(design::motion::PILL)
+        .motion(design::motion::pill())
 }
 
 /// The search box's `TextEdit`, wherever the picker lives. A late edit

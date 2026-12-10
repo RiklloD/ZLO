@@ -125,6 +125,9 @@ pub struct Prefs {
     /// Mark misspelled words in the message field with the system's spell
     /// checker (Settings → Threads → Composer). On by default.
     pub spellcheck: bool,
+    /// Motion values moved off their defaults in the tuning panel
+    /// (`design::tune`, ⌃⌥⌘K), by knob name.
+    pub tuning: std::collections::BTreeMap<String, f32>,
     /// Where new threads start (Settings → Computers): `None` means the
     /// computer last used; `Some(key)` names a computer (`this-mac` or an
     /// `environment_id`).
@@ -183,6 +186,7 @@ impl Default for Prefs {
             thread_worktrees: false,
             signal_matrix_picker: false,
             spellcheck: true,
+            tuning: Default::default(),
             default_computer: None,
             config_sync_off: Vec::new(),
             pinned_profiles: Vec::new(),

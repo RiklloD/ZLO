@@ -394,7 +394,7 @@ fn subagent_row(s: &State, kid: &Kid, depth: usize, active: bool, now: i64, k: &
         .key(format!("subagent-row-{row_key}"))
         // A subagent that moves in its parent's list glides there, as the
         // inbox's rows do.
-        .motion(crate::design::motion::ROW_RESORT)
+        .motion(crate::design::motion::row_resort())
         .role("button")
         .label(format!("Subagent: {}", title_of(row_data)))
         .w_full()
@@ -412,8 +412,8 @@ fn subagent_row(s: &State, kid: &Kid, depth: usize, active: bool, now: i64, k: &
         })
         .hover(crate::workspace::ui::hover_wash(p))
         .hover_group()
-        .hover_motion(crate::design::motion::HOVER, crate::design::motion::HOVER)
-        .press_scale(crate::design::motion::PRESS_CARD)
+        .hover_motion(crate::design::motion::hover(), crate::design::motion::hover())
+        .press_scale(crate::design::motion::press_card())
         .on_press(move |s: &mut State| open_row(s, &open_id))
         .on_secondary_press(move |s: &mut State, at, tx| super::open_row_menu(s, &menu_id, at, tx))
         // Resting on it warms the thread for the click (`chat::prewarm`, focused only).

@@ -97,7 +97,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
             .on_press(move |s: &mut State| schedule_act(s, id.clone(), ScheduleAction::RunNow))
             .build(k)
             .key("run-now")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let pause = {
         let id = id.clone();
@@ -107,14 +107,14 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                 .on_press(move |s: &mut State| schedule_act(s, id.clone(), ScheduleAction::Pause))
                 .build(k)
                 .key("pause")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         } else {
             button("Resume", Btn::Outline)
                 .disabled(busy)
                 .on_press(move |s: &mut State| schedule_act(s, id.clone(), ScheduleAction::Resume))
                 .build(k)
                 .key("resume")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         }
     };
     let edit = {
@@ -124,7 +124,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
             .on_press(move |s: &mut State| form::open_form(s, Some(row.clone())))
             .build(k)
             .key("edit")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let delete = {
         let id = id.clone();
@@ -134,7 +134,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                 .on_press(move |s: &mut State| schedule_act(s, id.clone(), ScheduleAction::Delete))
                 .build(k)
                 .key("delete-confirm")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         } else {
             icon_button(&icons::DELETE, "Delete automation")
                 .disabled(busy)
@@ -143,7 +143,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                 })
                 .build(k)
                 .key("delete")
-                .press_scale(motion::PRESS)
+                .press_scale(motion::press())
         }
     };
 
@@ -173,7 +173,7 @@ pub(super) fn render_schedule(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
     // (`refresh_shown`); a background re-read lands at once.
     let mut c = card(p)
         .key(format!("schedule-{id}"))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(title_row)
         .child(
@@ -233,7 +233,7 @@ fn render_webhook(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
         .on_press(move |s: &mut State| toggle_reveal(s, id.clone()))
         .build(k)
         .key("reveal")
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
     };
     // The copy icon turns into a check once the copy landed, and back.
     let copy_button = |what: CopyWhat| {
@@ -284,7 +284,7 @@ fn render_webhook(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                     })
                     .build(k)
                     .key("rotate-confirm")
-                    .press_scale(motion::PRESS)
+                    .press_scale(motion::press())
             } else {
                 icon_button(&icons::REFRESH_CW, "Rotate secret")
                     .disabled(busy)
@@ -293,7 +293,7 @@ fn render_webhook(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
                     })
                     .build(k)
                     .key("rotate")
-                    .press_scale(motion::PRESS)
+                    .press_scale(motion::press())
             }
         };
         d = d.child(line(
@@ -346,7 +346,7 @@ fn render_webhook(st: &State, k: &Kit, s: &ScheduleInfo) -> El {
         })
         .build(k)
         .key("curl-toggle")
-        .press_scale(motion::PRESS)
+        .press_scale(motion::press())
     });
     if curl_open {
         curl_row = curl_row.child(copy_button(CopyWhat::Curl));

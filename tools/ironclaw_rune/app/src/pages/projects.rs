@@ -159,7 +159,7 @@ fn render_row(s: &State, k: &Kit, pr: &RebornProjectInfo) -> El {
             .on_press(move |s: &mut State| set_state(s, id.clone(), next))
             .build(k)
             .key("state")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     let delete_button = if s.pages.projects.confirm_delete.as_deref() == Some(id.as_str()) {
         let id = id.clone();
@@ -167,14 +167,14 @@ fn render_row(s: &State, k: &Kit, pr: &RebornProjectInfo) -> El {
             .on_press(move |s: &mut State| delete(s, id.clone()))
             .build(k)
             .key("delete-confirm")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     } else {
         let id = id.clone();
         icon_button(&icons::DELETE, "Delete project")
             .on_press(move |s: &mut State| s.pages.projects.confirm_delete = Some(id.clone()))
             .build(k)
             .key("delete")
-            .press_scale(motion::PRESS)
+            .press_scale(motion::press())
     };
     head = head.child(actions([state_button, delete_button]));
     // Keyed by id: it arrives, leaves and glides to a new place when the
@@ -182,7 +182,7 @@ fn render_row(s: &State, k: &Kit, pr: &RebornProjectInfo) -> El {
     // at once).
     let mut c = card(p)
         .key(format!("project-{id}"))
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(motion::reveal())
         .child(head);
     if !pr.description.trim().is_empty() {
@@ -220,7 +220,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                 })
                 .build(k)
                 .key("show-archived")
-                .press_scale(motion::PRESS),
+                .press_scale(motion::press()),
         );
     }
     head.push(refresh_button(k, refresh));
@@ -251,7 +251,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     .on_press(create)
                     .build(k)
                     .key("create")
-                    .press_scale(motion::PRESS),
+                    .press_scale(motion::press()),
             ),
         );
 

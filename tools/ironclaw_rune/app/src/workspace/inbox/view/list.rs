@@ -226,7 +226,7 @@ impl Ctx {
             self.lines.get(i),
             Some(Line::Card { .. } | Line::Slim { .. })
         ) {
-            line = line.motion(motion::ROW_RESORT);
+            line = line.motion(motion::row_resort());
         }
         line
     }

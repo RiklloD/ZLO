@@ -271,7 +271,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
         .key(format!("agent-{}", m.key))
         // Live-sorted: a resort glides, an arrival wipes in, in commits
         // that animate.
-        .motion(motion::ROW_RESORT)
+        .motion(motion::row_resort())
         .transition(rune::Transition::reveal(rune::Edge::Top))
         .w_full()
         .radius(8.)
@@ -294,7 +294,7 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
         .focus_ring(2., -2., crate::design::kit(p).c.border_focus)
         .hover(p.hover)
         .press(p.hover)
-        .hover_motion(motion::HOVER, motion::HOVER)
+        .hover_motion(motion::hover(), motion::hover())
         .cursor(rune::Cursor::Pointer)
         .on_secondary_press(move |s: &mut State, at, tx| super::lane_menu(s, &menu_key, at, tx))
         .on_press(move |s: &mut State| {

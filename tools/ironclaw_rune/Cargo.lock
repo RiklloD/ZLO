@@ -1855,6 +1855,7 @@ dependencies = [
  "raw-window-handle",
  "rune",
  "rune-kit",
+ "rune-knobs",
  "serde",
  "serde_json",
  "tempfile",
@@ -3736,6 +3737,14 @@ dependencies = [
  "wasm-bindgen",
  "wasmi",
  "web-sys",
+]
+
+[[package]]
+name = "rune-knobs"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=0a03e53ab53fc3fb67d4964200183da511a838c9#0a03e53ab53fc3fb67d4964200183da511a838c9"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

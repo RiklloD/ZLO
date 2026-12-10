@@ -1547,7 +1547,7 @@ fn meter(s: &State, key: String, name: &str, fill: Option<f64>, tone: Color, val
                         el().key("fill")
                             .grow(f.max(0.01))
                             .min_w(if f > 0. { 6. } else { 0. })
-                            .motion(crate::design::motion::PILL)
+                            .motion(crate::design::motion::pill())
                             .h(4.)
                             .radius(2.)
                             .fill(if f > 0. { tone } else { Color::TRANSPARENT }),
@@ -1555,7 +1555,7 @@ fn meter(s: &State, key: String, name: &str, fill: Option<f64>, tone: Color, val
                     .child(
                         el().key("rest")
                             .grow((100. - f).max(0.01))
-                            .motion(crate::design::motion::PILL),
+                            .motion(crate::design::motion::pill()),
                     ),
             );
         }

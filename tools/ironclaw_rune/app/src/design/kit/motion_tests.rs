@@ -193,8 +193,8 @@ fn a_chevron_turns_open_on_a_spring() {
 
 #[test]
 fn default_prefs_keep_the_style_springs() {
-    // `motion::HOVER` / `SLIDE` are the style's: palette-only helpers and
+    // `motion::hover` / `SLIDE` are the style's: palette-only helpers and
     // `Style` move together.
     let st = crate::design::styles::Style::of(&Prefs::default());
-    assert_eq!(st.slide, crate::design::motion::SLIDE);
+    assert_eq!(st.slide, crate::design::motion::slide());
 }

@@ -248,7 +248,7 @@ pub(super) fn fold(
                     ui::REGULAR,
                 ))
                 .color(p.text_faint)
-                .spring(design::motion::ROLL)
+                .spring(design::motion::roll())
                 .build(k),
         )
         .child(el().grow(1.0))

@@ -31,7 +31,7 @@ pub fn segment_width(label: &str, px: f32) -> f32 {
 /// picked segment instead of jumping. Each segment is as wide as its label
 /// needs (at least 54 pt), so "System / Light / Dark" and "Cost / Tokens"
 /// both fit; segments of short labels share the 54 pt width. The knob
-/// springs on `motion::TAB_SLIDE`; Reduce Motion lands it.
+/// springs on `motion::tab_slide`; Reduce Motion lands it.
 ///
 /// ```ignore
 /// kit::segmented(s, "usage-metric", &["Cost", "Tokens"], ix, false, |s, ix| ..)
@@ -70,7 +70,7 @@ pub fn segmented(
                 white(0.12)
             })
             .a11y_hidden()
-            .motion(motion::TAB_SLIDE);
+            .motion(motion::tab_slide());
         if p.light {
             knob = knob.shadow(1., 2., black(0.05));
         }

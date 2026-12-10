@@ -201,7 +201,7 @@ fn set_days(s: &mut State, days: u32) {
 fn period_slide() -> Transition {
     Transition::opacity()
         .combined(Transition::offset(-12.0, 0.0))
-        .springs(SpringPair::with_exit_ratio(motion::SLIDE, 0.6))
+        .springs(SpringPair::with_exit_ratio(motion::slide(), 0.6))
 }
 
 /// `options`' labels and the index of `current` among them, for
@@ -453,7 +453,7 @@ fn window_row(p: &Palette, k: &Kit, provider: &str, window: &UsageWindow, now: i
         .font(sm())
         .color(p.text)
         .value(pct.round())
-        .spring(motion::ROLL)
+        .spring(motion::roll())
         .build(k),
     );
     if let Some(r) = resets {
