@@ -183,12 +183,13 @@ pub(crate) fn render_row(s: &State, chat: &ChatState, row_: &Row, k: &Kit) -> El
                 .collect();
             let chips = parts.iter().any(|p| !matches!(p, Placed::Text(_)));
             let body = if !chips {
-                text(words.clone())
+                let body = text(words.clone())
                     .key(format!("{key}-text"))
                     .font(flow::type_at(s, 14., 22., 400.))
                     .color(p.text)
                     .wrap_anywhere()
-                    .selectable(true)
+                    .selectable(true);
+                super::find::mark_text(s, chat, key, words, body)
             } else {
                 placed_body(s, thread, key, &parts, attachments)
             };

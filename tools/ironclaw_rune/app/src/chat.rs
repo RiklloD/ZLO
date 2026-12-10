@@ -26,6 +26,7 @@ mod dispatch;
 pub(crate) use dispatch::FOLLOW_UPS_HELP;
 pub(crate) mod downloads;
 mod file_links;
+pub(crate) mod find;
 mod fix_it;
 pub mod flow;
 mod glyphs;
@@ -270,6 +271,11 @@ pub struct ChatState {
     /// step is due keeps the pacer at its tick (`pace_tick`) however fast frames come.
     pace_due: Option<Instant>,
     pub(crate) outline: outline::OutlineState,
+    /// The chart in a reply the pointer is over, and the index under it
+    /// (`chat::visual`'s bar and line charts read it back).
+    pub(crate) chart_hover: Option<(String, usize)>,
+    /// The find bar (⌘F) while it is open.
+    pub(crate) find: Option<find::FindState>,
     /// Whether the transcript ends with the tail row (work, goal, queue).
     pub(crate) has_tail: bool,
     /// The reader scrolled away from the end (the jump button shows).
@@ -383,6 +389,8 @@ impl ChatState {
             pacing: false,
             pace_due: None,
             outline: Default::default(),
+            find: None,
+            chart_hover: None,
             has_tail: false,
             far_from_bottom: false,
             drop_over: false,
@@ -1160,7 +1168,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn poll_one(s: &mut State, id: &str, tx: &mut Tx) -> bool {
-    poll_chat(s, id, tx.input_waiting(), tx)
+    let changed = poll_chat(s, id, tx.input_waiting(), tx);
+    // After the fold, so the matches follow the rows this frame shows.
+    find::poll(s, id, tx) | changed
 }
 
 /// How long the stream's fold and the pacer's step may wait behind the

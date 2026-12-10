@@ -135,6 +135,7 @@ pub const SCENES: &[Scene] = &[
     ("chat-sign-in", crate::chat::fixtures::sign_in),
     ("chat-long", crate::chat::fixtures::long),
     ("chat-diagram", crate::chat::fixtures::diagram),
+    ("chat-charts", crate::chat::fixtures::charts),
     ("chat-large-type", |s| {
         crate::chat::side::fixtures::activity(s);
         s.prefs.ui_font_size = LARGE_TYPE;

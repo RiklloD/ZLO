@@ -341,7 +341,13 @@ impl Rows {
                 // A finished reply only changes with its text, its copy
                 // check, whether it is the answer and the look: keep its
                 // parsed Markdown.
-                let version = (text.as_str(), copied, answer, self.look);
+                let found = super::super::find::version(chat, key);
+                // A chart of this reply under the pointer draws its readout.
+                let chart = chat
+                    .chart_hover
+                    .as_ref()
+                    .filter(|(id, _)| id.starts_with(key.as_str()));
+                let version = (text.as_str(), copied, answer, self.look, found, chart);
                 math_memo(format!("{key}-group"), text, version, || {
                     let body = rows::render_row(s, chat, row_, k);
                     match answer {
@@ -358,7 +364,10 @@ impl Rows {
             Row::User {
                 key, text, pending, ..
             } => {
-                let version = user_version(chat, row_, self.look);
+                let version = (
+                    user_version(chat, row_, self.look),
+                    super::super::find::version(chat, key),
+                );
                 if !*pending && !text.is_empty() {
                     memo(format!("{key}-group"), version, || {
                         rows::with_actions(
@@ -394,7 +403,11 @@ impl Rows {
             Row::Narration { key, text } => math_memo(
                 format!("{key}-commentary"),
                 text,
-                (text.as_str(), self.look),
+                (
+                    text.as_str(),
+                    self.look,
+                    super::super::find::version(chat, key),
+                ),
                 || super::super::visual::commentary(s, id, key, text, k),
             ),
             Row::Question {

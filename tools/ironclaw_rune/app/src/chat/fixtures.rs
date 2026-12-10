@@ -452,6 +452,20 @@ pub fn long(s: &mut State) {
     shell_with(s, rows, false);
 }
 
+/// A reply with a bar chart and a two-series line chart (`visual` blocks),
+/// drawn by rune-kit's charts.
+pub fn charts(s: &mut State) {
+    let rows = vec![
+        user("msg:u0", "Chart last week's runs and latency."),
+        reply(
+            "msg:a0",
+            "Runs per day:\n\n```visual\n{\"type\":\"bar\",\"title\":\"Runs\",\"x\":[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"],\"series\":[{\"name\":\"Runs\",\"values\":[12,30,22,41,35]}]}\n```\n\nAnd latency:\n\n```visual\n{\"type\":\"line\",\"title\":\"Latency\",\"unit\":\"ms\",\"x\":[\"Mon\",\"Tue\",\"Wed\",\"Thu\",\"Fri\"],\"series\":[{\"name\":\"p50\",\"values\":[120,135,128,140,131]},{\"name\":\"p95\",\"values\":[310,420,380,460,400]}]}\n```",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
 /// A reply with a Mermaid diagram, a formula and a wide table: what rune-kit's
 /// `mermaid` and `math` features draw in place of code.
 pub fn diagram(s: &mut State) {

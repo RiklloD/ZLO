@@ -438,6 +438,9 @@ fn dismiss(s: &mut State) -> bool {
     if crate::chat::model_picker::close_open(s) || inbox::picker::close(s) {
         return true;
     }
+    if crate::chat::find::close(s) {
+        return true;
+    }
     if let Some(d) = s.workspace.draft.as_mut()
         && d.runs_on_open
     {
