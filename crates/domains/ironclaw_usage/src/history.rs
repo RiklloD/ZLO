@@ -272,7 +272,13 @@ impl HistoryScanner {
                 let key = (
                     day.format("%Y-%m-%d").to_string(),
                     provider.clone(),
-                    record.model.to_string(),
+                    // Effort and routing variants share their base model's
+                    // row, as they share its price.
+                    record
+                        .rate_model
+                        .as_deref()
+                        .unwrap_or(&record.model)
+                        .to_string(),
                 );
                 buckets
                     .entry(key)

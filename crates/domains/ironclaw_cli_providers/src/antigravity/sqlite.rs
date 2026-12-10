@@ -41,13 +41,59 @@ pub(crate) fn tool() -> Option<PathBuf> {
     crate::rpc::find_on_path(&home, "sqlite3")
 }
 
-/// Run one read-only query, bounded.
+/// `db` as an `immutable` URI. agy checkpoints and deletes a conversation's
+/// `-wal` and `-shm` when it closes it, and a WAL-mode store without them
+/// cannot be opened read-only ("unable to open database file", error 14:
+/// SQLite would have to create them). With no `-wal` the main file holds
+/// every row. `ironclaw_usage`'s history reader does the same (peer crates,
+/// so each keeps its own copy).
+fn immutable_uri(db: &Path) -> std::ffi::OsString {
+    let mut uri = String::from("file:");
+    for c in db.to_string_lossy().chars() {
+        match c {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            c => uri.push(c),
+        }
+    }
+    uri.push_str("?immutable=1");
+    uri.into()
+}
+
+fn sibling(db: &Path, suffix: &str) -> bool {
+    let mut path = db.as_os_str().to_owned();
+    path.push(suffix);
+    Path::new(&path).exists()
+}
+
+/// Run one read-only query, bounded. A normal (locking) open comes first;
+/// only a closed store that cannot be opened that way is read `immutable`,
+/// and if agy reopens it meanwhile (a `-wal` appears) the read is redone
+/// normally, so a live store is never read unlocked.
 pub(crate) async fn query(db: &Path, sql: &str) -> Result<String, QueryError> {
+    match run(db.as_os_str(), sql).await {
+        Err(QueryError::Failed { stderr, .. })
+            if stderr.contains("unable to open database file")
+                && !sibling(db, "-wal")
+                && !sibling(db, "-journal") =>
+        {
+            let read = run(&immutable_uri(db), sql).await;
+            if sibling(db, "-wal") {
+                return run(db.as_os_str(), sql).await;
+            }
+            read
+        }
+        read => read,
+    }
+}
+
+async fn run(target: &std::ffi::OsStr, sql: &str) -> Result<String, QueryError> {
     let tool = tool().ok_or(QueryError::NoTool)?;
     let run = Command::new(tool)
         .args(["-readonly", "-batch", "-noheader", "-separator", "|"])
         .args(["-cmd", ".timeout 100"])
-        .arg(db)
+        .arg(target)
         .arg(sql)
         .env_clear()
         .stdin(std::process::Stdio::null())
@@ -97,6 +143,30 @@ mod tests {
             matches!(&schema, QueryError::Failed { stderr, .. } if stderr.contains("no such table")),
             "{schema:?}"
         );
+        // agy's closed conversation: WAL mode, side files deleted.
+        let closed = dir.path().join("closed #1.db");
+        assert!(
+            std::process::Command::new(&sqlite)
+                .arg(&closed)
+                .arg("PRAGMA journal_mode=WAL; CREATE TABLE steps (idx); INSERT INTO steps VALUES (3);")
+                .status()
+                .unwrap()
+                .success()
+        );
+        for side in ["-wal", "-shm"] {
+            let mut path = closed.as_os_str().to_owned();
+            path.push(side);
+            // silent-ok: the CLI may have removed it already.
+            let _removed = std::fs::remove_file(path);
+        }
+        assert_eq!(
+            query(&closed, "SELECT max(idx) FROM steps;")
+                .await
+                .unwrap()
+                .trim(),
+            "3"
+        );
+
         let junk = dir.path().join("junk.db");
         std::fs::write(&junk, vec![7u8; 4096]).unwrap();
         let corrupt = query(&junk, "SELECT 1 FROM steps;").await.unwrap_err();

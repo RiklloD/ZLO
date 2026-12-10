@@ -287,7 +287,11 @@ const WS0_COMPOSITION_SHARE_BP: usize = 642;
 /// the pre-wave tree measured 34_926; owner-crate evictions, the four-stage
 /// `runtime/assembly.rs` split and the seven vertical `RuntimeModule`s under
 /// `src/modules/` bring the merged tree to 30_958. Breakdown in the manifest.
-const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 30_958;
+/// ✎ Re-measured 30_958 -> 31_531 on 2026-12-10: the 2026-12-03 and
+/// 2026-12-09 merges raised the manifest ceiling to 31_531 (multi-agent
+/// scalability, host_management + image_gen module wiring) without moving
+/// this record. Breakdown in the manifest.
+const COMPOSITION_ABSOLUTE_SRC_LOC: usize = 31_531;
 
 /// Composition dispatch, from the same `--print` run: "composition dispatch:
 /// 827 Arc<dyn> (governed prod, excl slack/extension_host)".

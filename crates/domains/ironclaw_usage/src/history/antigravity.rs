@@ -9,7 +9,11 @@
 //! cache read, `9` thinking, `10` reply, and `11`/`12`/`7` response ids. The
 //! same call is often written to both tables and to a subagent's own store,
 //! so calls sharing a response id merge into one, keeping the most specific
-//! model name and time.
+//! model name and time. Older stores carry no response ids and repeat a call
+//! up to three times (the generation, an identical retry copy, the step), so
+//! every call also merges on its conversation and exact token counts, which
+//! never repeat for distinct calls (cached input grows call by call). t3code
+//! keys id-less calls by position and counts those copies separately.
 //!
 //! The stores are read with the system `sqlite3` tool in read-only mode (no
 //! SQLite driver is linked here: `reborn_persistence_driver_boundary.rs`),
@@ -496,18 +500,15 @@ async fn read_database(
     db: &Path,
     fallback_ms: i64,
 ) -> Result<Option<DbData>, ReadError> {
-    let target = open_target(db);
-    let mut tables = HashSet::new();
-    query(
-        sqlite,
-        &target,
-        "SELECT name FROM sqlite_master WHERE type = 'table';",
-        |name| {
-            tables.insert(name.to_string());
-            Ok(())
-        },
-    )
-    .await?;
+    let mut target = db.as_os_str().to_owned();
+    let tables = match tables(sqlite, &target).await {
+        Err(error) if cannot_open(&error) && !wal_path(db).exists() => {
+            target = immutable_uri(db);
+            tables(sqlite, &target).await?
+        }
+        read => read?,
+    };
+    let immutable = target != db.as_os_str();
     let has = |t: &str| tables.contains(t);
     if !has("gen_metadata") && !has("steps") {
         return Ok(None);
@@ -557,6 +558,11 @@ async fn read_database(
         Ok(())
     })
     .await?;
+    // agy reopened the store mid-read: the rows may predate its `-wal`.
+    // Not memoised, so the next scan reads it normally.
+    if immutable && wal_path(db).exists() {
+        return Err(ReadError::Output("store reopened while read".into()));
+    }
     let session: Arc<str> = db
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -578,16 +584,12 @@ async fn read_database(
     }))
 }
 
-/// What `sqlite3` opens. A WAL-mode store whose `-wal` and `-shm` are gone
-/// (agy checkpoints and removes them on close) cannot be opened read-only:
-/// SQLite would have to create them. Without a `-wal` there is nothing
-/// beyond the main file to read, so it is opened `immutable`; a write that
-/// starts meanwhile brings a `-wal`, which changes the fingerprint and reads
-/// the store again next time.
-fn open_target(db: &Path) -> std::ffi::OsString {
-    if wal_path(db).exists() {
-        return db.as_os_str().to_owned();
-    }
+/// `db` as an `immutable` URI. agy checkpoints and deletes a store's `-wal`
+/// and `-shm` on close, and a WAL-mode store without them cannot be opened
+/// read-only ("unable to open database file", error 14: SQLite would have
+/// to create them). With no `-wal` the main file holds every row, so such a
+/// store is read `immutable`, and only after a normal open failed that way.
+fn immutable_uri(db: &Path) -> std::ffi::OsString {
     let mut uri = String::from("file:");
     for c in db.to_string_lossy().chars() {
         match c {
@@ -599,6 +601,25 @@ fn open_target(db: &Path) -> std::ffi::OsString {
     }
     uri.push_str("?immutable=1");
     uri.into()
+}
+
+fn cannot_open(error: &ReadError) -> bool {
+    matches!(error, ReadError::Failed { stderr, .. } if stderr.contains("unable to open database file"))
+}
+
+async fn tables(sqlite: &Path, target: &std::ffi::OsStr) -> Result<HashSet<String>, ReadError> {
+    let mut tables = HashSet::new();
+    query(
+        sqlite,
+        target,
+        "SELECT name FROM sqlite_master WHERE type = 'table';",
+        |name| {
+            tables.insert(name.to_string());
+            Ok(())
+        },
+    )
+    .await?;
+    Ok(tables)
 }
 
 fn unhex(hex: &str) -> Option<Vec<u8>> {
@@ -985,8 +1006,8 @@ fn candidates(
     let by_idx: HashMap<i64, &Metadata> = generations.iter().map(|(i, m)| (*i, m)).collect();
     let mut out = Vec::new();
     for (source, entries) in [("step", steps), ("generation", generations)] {
-        for (index, (idx, entry)) in entries.iter().enumerate() {
-            for (usage_index, usage) in entry.usages.iter().enumerate() {
+        for (idx, entry) in entries {
+            for usage in &entry.usages {
                 let model_id = if usage.model_id != 0 {
                     usage.model_id
                 } else {
@@ -1015,12 +1036,13 @@ fn candidates(
                     continue;
                 }
                 let mut keys = usage.keys.clone();
-                if keys.is_empty() {
-                    keys.push(
-                        format!("antigravity:{session}:{source}:{index}:{usage_index}")
-                            .into_boxed_str(),
-                    );
-                }
+                keys.push(
+                    format!(
+                        "{TOKENS_KEY}{session}:{}:{}:{}:{}",
+                        totals.uncached, totals.cached, totals.cache_write, totals.output
+                    )
+                    .into_boxed_str(),
+                );
                 out.push(Candidate {
                     at_ms: entry.at_ms.or(trajectory_ms).unwrap_or(fallback_ms),
                     model: model.into(),
@@ -1049,9 +1071,15 @@ fn candidates(
     out
 }
 
+/// The prefix of a call's content key (conversation and token counts); every
+/// other key is a response id.
+const TOKENS_KEY: &str = "antigravity-tokens:";
+
 /// Name every call, then merge calls that share a response id across all
 /// stores (union-find): the larger token count of each kind, the best model
-/// and time, and the first store's ownership.
+/// and time, and the first store's ownership. A content key never joins two
+/// calls that both carry response ids and share none. Last, a call no copy
+/// named or numbered takes the model its own conversation used most.
 fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
     let mut models: HashMap<u64, Option<Arc<str>>> = HashMap::new();
     for store in stores {
@@ -1064,6 +1092,10 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
         parent: usize,
         size: usize,
         owner: usize,
+        /// Every response id the merged copies carry.
+        ids: Vec<Box<str>>,
+        /// Whether any merged copy carried a model number.
+        numbered: bool,
     }
     fn find(groups: &mut [Group], mut index: usize) -> usize {
         let mut root = index;
@@ -1093,7 +1125,12 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
         };
         let (t, s) = (&target.candidate, &source.candidate);
         let best_model = if s.model_quality == t.model_quality {
-            &first.candidate
+            // An unnamed copy (named last, below) never beats a named one.
+            match (&*t.model, &*s.model) {
+                ("", _) => s,
+                (_, "") => t,
+                _ => &first.candidate,
+            }
         } else if s.model_quality > t.model_quality {
             s
         } else {
@@ -1124,6 +1161,9 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
         };
         let owner = first.owner;
         let size = groups[a].size + groups[b].size;
+        let ids = std::mem::take(&mut groups[b].ids);
+        groups[a].ids.extend(ids);
+        groups[a].numbered |= groups[b].numbered;
         groups[a].candidate = merged;
         groups[a].owner = owner;
         groups[a].size = size;
@@ -1157,7 +1197,8 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
                     candidate.model_quality,
                 )
             } else {
-                ("antigravity-unknown".into(), candidate.model_quality)
+                // Named after merging: by a copy, else the conversation.
+                ("".into(), candidate.model_quality)
             };
             let index = groups.len();
             groups.push(Group {
@@ -1169,20 +1210,64 @@ fn resolve(stores: &[Arc<DbData>]) -> Vec<Record> {
                 parent: index,
                 size: 1,
                 owner: index,
+                ids: candidate
+                    .keys
+                    .iter()
+                    .filter(|k| !k.starts_with(TOKENS_KEY))
+                    .cloned()
+                    .collect(),
+                numbered: candidate.model_id > 0,
             });
             for key in &candidate.keys {
-                if let Some(existing) = identities.insert(key.clone(), index) {
-                    merge(&mut groups, index, existing);
+                let Some(existing) = identities.insert(key.clone(), index) else {
+                    continue;
+                };
+                if key.starts_with(TOKENS_KEY) {
+                    let (a, b) = (find(&mut groups, index), find(&mut groups, existing));
+                    let (x, y) = (&groups[a].ids, &groups[b].ids);
+                    if !x.is_empty() && !y.is_empty() && !x.iter().any(|id| y.contains(id)) {
+                        continue;
+                    }
                 }
+                merge(&mut groups, index, existing);
             }
         }
     }
-    groups
+    let roots: Vec<&Group> = groups
         .iter()
         .enumerate()
         .filter(|(i, g)| g.parent == *i)
-        .map(|(_, g)| {
-            let c = &g.candidate;
+        .map(|(_, g)| g)
+        .collect();
+    let mut usual: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
+    for g in &roots {
+        if g.candidate.model_quality == 4 {
+            *usual
+                .entry(&g.candidate.session)
+                .or_default()
+                .entry(&g.candidate.model)
+                .or_default() += 1;
+        }
+    }
+    let usual: HashMap<&str, Arc<str>> = usual
+        .into_iter()
+        .filter_map(|(session, counts)| {
+            counts
+                .into_iter()
+                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+                .map(|(model, _)| (session, Arc::from(model)))
+        })
+        .collect();
+    roots
+        .iter()
+        .map(|g| {
+            let mut c = g.candidate.clone();
+            if c.model.is_empty() {
+                c.model = match usual.get(&*c.session) {
+                    Some(model) if !g.numbered => Arc::clone(model),
+                    _ => "antigravity-unknown".into(),
+                };
+            }
             let rate = rate_model(&c.model);
             Record {
                 at_ms: c.at_ms,
