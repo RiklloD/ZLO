@@ -4673,7 +4673,7 @@ impl AuthInteractionService for RecordingAuthInteractionService {
             .push(request.clone());
         let run_id = self.coordinator.cancel_blocked_run().await?;
         Ok(match request.decision {
-            AuthInteractionDecision::Deny => {
+            AuthInteractionDecision::Deny | AuthInteractionDecision::DenyWithFeedback { .. } => {
                 ResolveAuthInteractionResponse::Canceled(CancelRunResponse {
                     run_id,
                     status: TurnStatus::Cancelled,
