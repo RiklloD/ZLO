@@ -338,9 +338,10 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
         // Calls follow the words that made them, except on a run's last
         // words: those are its answer, journaled with the calls before it
         // (Codex, Muse and Antigravity record a turn's calls on its answer).
-        let moved_on = history[i + 1..]
-            .iter()
-            .any(|later| later.run_id == m.run_id && said(later));
+        let moved_on = m.run_id.is_some()
+            && history[i + 1..]
+                .iter()
+                .any(|later| later.run_id == m.run_id && said(later));
         let (order, at) = match moved_on {
             true => (2, m.at.map(|at| at + 1)),
             false => (0, m.at),

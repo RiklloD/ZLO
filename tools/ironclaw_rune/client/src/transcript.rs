@@ -554,7 +554,11 @@ fn delegated_result(text: &str) -> Option<(String, String)> {
     for part in body.split("\n\n---\n\n") {
         let (head, rest) = part.split_once('\n').unwrap_or((part, ""));
         let Some(head) = head.strip_prefix("[T3 delegated task ") else {
-            summaries.push(plain(part));
+            // A rule inside a result, not the next task: its text goes on.
+            match summaries.last_mut() {
+                Some(last) => *last = plain(&format!("{last}\n{part}")),
+                None => summaries.push(plain(part)),
+            }
             continue;
         };
         titles.extend(head.split('"').nth(1));
@@ -1662,9 +1666,11 @@ impl Transcript {
                 Some((m.turn_run_id.as_deref()?, m.created_at?.timestamp_millis()))
             }));
         let seen = latest(
+            // Not a stored call's: its time, if it has one, is stored.
             self.live
-                .values()
-                .filter_map(|e| Some((e.run.as_deref()?, e.at))),
+                .iter()
+                .filter(|(k, _)| !k.starts_with("tool:j:"))
+                .filter_map(|(_, e)| Some((e.run.as_deref()?, e.at))),
         );
         let active = self.active_run();
         let mut started: HashSet<&str> = HashSet::new();
@@ -1899,6 +1905,34 @@ impl Transcript {
                         })
                         .collect();
                     let (text, attachments) = attached::split(&text, uploads);
+                    // An earlier run read back from stored history with no
+                    // reply to anchor it (stopped before it answered): its
+                    // calls go above the prompt that started the next run,
+                    // stored times or not.
+                    for (run, keys) in &groups {
+                        let Some(r) = run.as_deref() else { continue };
+                        let next_run = message
+                            .turn_run_id
+                            .as_deref()
+                            .is_some_and(|m| m != r && !started_runs.contains(m));
+                        if !next_run
+                            || emitted.contains(run)
+                            || !started_runs.contains(r)
+                            || durable_reply_runs.contains(r)
+                            || !keys.iter().all(|k| k.starts_with("tool:j:"))
+                        {
+                            continue;
+                        }
+                        let rest: Vec<&str> = keys
+                            .iter()
+                            .copied()
+                            .filter(|k| !shown.contains(k))
+                            .collect();
+                        self.activity_rows(&rest, Some(""), &mut rows);
+                        shown.extend(rest);
+                        emitted.insert(run.clone());
+                        self.notice_row(r, &mut rows);
+                    }
                     // A run already working when this was sent: what it did
                     // before goes above the message, the rest below.
                     if let Some(sent) = sent {
@@ -2997,6 +3031,26 @@ mod tests {
             ["cli.search_web:hans diel arms", "cli.read_file:notes.md"],
             "a stopped run with no reply still shows what it did"
         );
+        // A later run's prompt goes below the stopped run's calls.
+        let mut later = page.clone();
+        later.messages.push(
+            serde_json::from_value(serde_json::json!({ "message_id": "m2", "sequence": 3,
+                "kind": "user", "status": "accepted", "turn_run_id": "run-2",
+                "content": "and now?" }))
+            .expect("a message"),
+        );
+        let mut t2 = Transcript::default();
+        t2.set_timeline(later);
+        let kinds: Vec<&str> = t2
+            .rows()
+            .iter()
+            .filter_map(|r| match r {
+                Row::User { .. } => Some("user"),
+                Row::Tool { .. } => Some("tool"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kinds, ["user", "tool", "tool", "user"]);
         // The stream replays the run: its rows stand in for the stored ones.
         t.apply(tool("completed"));
         assert_eq!(tools(&t).len(), 1);
@@ -3009,7 +3063,7 @@ mod tests {
         let (title, body) = delegated_result(
             "Delegated work finished. Use these results to continue.\n\n\
              [T3 delegated task completed] \"A\" — task t1, glm / glm-5.4, 9s, child thread c1\n\n\
-             **Verdict:** none.\n\n## Facts\n\n- one\n\n---\n\n\
+             **Verdict:** none.\n\n---\n\n## Facts\n\n- one\n\n---\n\n\
              [T3 delegated task cancelled] \"B\" — task t2\n\nCancelled: found it.\n\nWork so far (3 tool calls): reading",
         )
         .expect("a result turn");
