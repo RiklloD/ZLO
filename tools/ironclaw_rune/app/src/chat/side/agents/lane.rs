@@ -12,7 +12,7 @@ use rune_kit::{Kit, TextInput};
 
 use super::super::flash;
 use super::super::ui::{self, sm, sm_med, tiny, xs};
-use super::view::{Group, Plan, engine, mark, run_of, span, status, title};
+use super::view::{Group, Plan, engine, mark, outcome_ink, run_of, span, status, title};
 use super::{Beat, Member, cancel, open_tracked, send_reply};
 use crate::design::kit;
 use crate::design::motion;
@@ -215,9 +215,10 @@ pub(super) fn lane(s: &State, k: &Kit, m: &Member<'_>, open: Option<&str>, plan:
     let latest = steps.iter().rev().find(|b| !b.mine);
     let progress = m.task.filter(|_| live).and_then(|t| t.progress.as_ref());
     let (note, ink) = match m.task {
-        Some(t) if t.error.as_deref().is_some_and(|e| !e.trim().is_empty()) => {
-            (t.error.clone().unwrap_or_default(), p.danger)
-        }
+        Some(t) if t.error.as_deref().is_some_and(|e| !e.trim().is_empty()) => (
+            t.error.clone().unwrap_or_default(),
+            outcome_ink(p, group, p.text_muted),
+        ),
         _ if group == Group::Needs => ("Waiting for you".to_string(), p.warning),
         _ if quiet.is_some() => (
             format!("No new output · {}", span(quiet.unwrap_or(0) / 1000)),
@@ -402,7 +403,11 @@ fn drawer(s: &State, k: &Kit, m: &Member<'_>, here: bool) -> El {
             kit::selectable(k, text.clone())
                 .key(format!("agent-{}-result", m.key))
                 .font(xs())
-                .color(if *failed { p.danger } else { p.text })
+                .color(if *failed {
+                    outcome_ink(p, group, p.text)
+                } else {
+                    p.text
+                })
                 .wrap()
                 .w_full()
                 .max_lines(60),

@@ -7,7 +7,7 @@ use super::super::bridge;
 use super::super::flash;
 use super::super::ui::{self, sm_med, xs};
 use super::Member;
-use super::view::{Group, elapsed, engine, mark, status, title};
+use super::view::{Group, elapsed, engine, mark, outcome_ink, status, title};
 use crate::icons;
 use crate::state::State;
 
@@ -53,7 +53,11 @@ fn card(s: &State, k: &Kit, m: &Member<'_>, width: f32) -> El {
             card = card.child(
                 crate::design::kit::selectable(k, text.clone())
                     .font(xs())
-                    .color(if failed { p.danger } else { p.text_muted })
+                    .color(if failed {
+                        outcome_ink(p, group, p.text_muted)
+                    } else {
+                        p.text_muted
+                    })
                     .wrap()
                     .w_full()
                     .max_lines(18),

@@ -72,6 +72,17 @@ impl Group {
     }
 }
 
+/// The ink for what came of an agent (its error field or summary): a
+/// stop's reason ("answer found by parent") is news, not an alarm, so only
+/// a real failure reads red; everything else keeps `calm`.
+pub(super) fn outcome_ink(p: &Palette, group: Group, calm: Color) -> Color {
+    if group == Group::Failed {
+        p.danger
+    } else {
+        calm
+    }
+}
+
 /// What an agent is doing now: its group, and the words for it. The inbox
 /// says what the thread is doing now (a follow-up in a subagent's chat can
 /// fail after its task completed), so it wins while it has something to

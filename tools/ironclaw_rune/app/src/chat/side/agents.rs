@@ -1102,6 +1102,24 @@ mod tests {
     }
 
     #[test]
+    fn only_a_failure_reads_red() {
+        use super::view::outcome_ink;
+        let s = crate::chat::fixtures::test_state();
+        let p = &s.palette;
+        // A parent stopping a child once the answer is in is good news.
+        let mut stopped = task("t1", "main", Some("a"), "cancelled", "Neon");
+        stopped.error = Some("Answer found by parent: GNM".into());
+        let (_, group) = status(&s, None, Some(&stopped));
+        assert_eq!(group, Group::Stopped);
+        assert_eq!(outcome_ink(p, group, p.text_muted), p.text_muted);
+        // A still-running child the stop has not reached yet stays calm too.
+        assert_eq!(outcome_ink(p, Group::Working, p.text_muted), p.text_muted);
+        let failed = task("t2", "main", Some("b"), "failed", "GLM");
+        let (_, group) = status(&s, None, Some(&failed));
+        assert_eq!(outcome_ink(p, group, p.text_muted), p.danger);
+    }
+
+    #[test]
     fn a_failed_follow_up_outranks_a_completed_task() {
         let mut s = state("main");
         s.workspace.inbox.list.rows[1].status = Some(InboxStatus::Failed);
