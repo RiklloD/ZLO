@@ -485,7 +485,12 @@ pub fn diagram(s: &mut State) {
              ```math\n\
              t_n = \\min\\left(t_{max},\\; t_0 \\cdot 2^{n}\\right)\n\
              ```\n\n\
-             so the third retry waits *eight* times the base delay.",
+             so the third retry waits *eight* times the base delay.\n\n\
+             | Stage | Owner | What it checks before the turn moves on | Fails with | Retries | Typical time | Notes for whoever is on call |\n\
+             |---|---|---|---|---|---|---|\n\
+             | Composer | `ironclaw_webui` | The message is bounded and its files are staged | `payload_too_large` | never | 2 ms | Nothing leaves the client until this passes |\n\
+             | Gate | `ironclaw_approvals` | A lease covers every capability the plan names | `approval_required` | on resume | 40 ms | A parked run keeps its place in the queue |\n\
+             | Runner | `ironclaw_turn_runner` | The lane is free and the budget holds | `lane_busy` | 3 with back-off | 1.2 s | Watch the wake ledger when this climbs |",
             false,
         ),
     ];

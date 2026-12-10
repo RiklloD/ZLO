@@ -114,6 +114,7 @@ pub(crate) fn markdown_style(s: &State, k: &Kit) -> MarkdownStyle {
     MarkdownStyle::from_kit(k)
         .syntax_theme(crate::design::syntax_theme(&s.palette, k))
         .body_font(flow::reading_type(s, 14., 22.))
+        .text_width(super::content_width(s))
 }
 
 /// The streamed words' fade-in, in seconds. While only word fades run, Rune
@@ -163,6 +164,10 @@ pub(crate) fn prose(
     let el = Markdown::new(text)
         .style(markdown_style(s, k))
         .highlights(marks)
+        // A table wider than the column keeps its columns' natural widths
+        // and scrolls sideways, its sides fading; code still wraps.
+        .scroll_wide(true)
+        .wrap_code(true)
         .streaming(streaming)
         .reveal(if streaming { word_fade() } else { 0. })
         .selectable(true)

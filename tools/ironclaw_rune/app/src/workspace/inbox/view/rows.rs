@@ -168,6 +168,10 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         title_of(row_data)
     );
     let open_id = row_id.clone();
+    // The row's title, and the header title that opening this thread mounts
+    // (`shell::frame::breadcrumb` keys it by its words).
+    let launch_from = format!("row-{row_key}/title");
+    let launch_to = format!("breadcrumb-leaf-{}", title_of(row_data));
     let menu_id = row_id.clone();
     let hover_id = row_id.clone();
     let warm_id = row_data.thread_id.clone();
@@ -195,9 +199,12 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
         // hair while pressed (springing back as a drag leaves it).
         .hover_motion(motion::hover(), motion::hover())
         .press_scale(motion::press_card())
-        .on_press(move |s: &mut State| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             details::close(s);
             if !thread_drag::take_press(s) {
+                // The header's new title starts on this row's and rises
+                // to its place (`Tx::launch`; the row keeps its own).
+                tx.launch(launch_from.clone(), launch_to.clone());
                 open_row(s, &open_id);
             }
         })
@@ -218,8 +225,8 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
             details::close(s);
             thread_drag::drag(s, &drag_computer, &drag_id, &drag_title, d, tx)
         })
-        .child(meta)
-        .child(
+        .child(meta);
+    let title_el =
             ui::side_tw(
                 title,
                 design::SIDEBAR_TITLE_SIZE,
@@ -229,9 +236,8 @@ pub(super) fn card(s: &State, tree: &Tree, entry: &Entry<'_>, meta_flags: RowMet
             // Full ink while the card is hovered, on its hover fade (paint
             // only, no commit).
             .group_color(p.text)
-            .truncate(),
-        )
-        .child(foot(s, entry));
+            .truncate();
+    card = card.child(title_el.key("title")).child(foot(s, entry));
     if focused && let Some(snippet) = message_snippet(s, &row_id, row_data) {
         card = card.child(snippet);
     }
