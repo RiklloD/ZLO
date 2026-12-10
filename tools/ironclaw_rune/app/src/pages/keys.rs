@@ -335,7 +335,7 @@ fn service_row(s: &State, k: &Kit, key: &ServiceKeyStatus) -> El {
     if let Some(url) = key.docs_url.clone() {
         actions = actions.child(
             button_sized("Get a key", Look::Ghost, Size::Small)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                 .build(k)
                 .key(format!("docs-{}", key.id))
                 .press_scale(motion::PRESS),

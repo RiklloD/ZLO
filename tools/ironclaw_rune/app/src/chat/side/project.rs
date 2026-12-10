@@ -356,7 +356,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
         let mut bar = row().px(12.).pt(8.).gap(6.).items_center().child(
             ui::btn("Attach to next message")
                 .icon(&icons::PAPERCLIP)
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     bridge::attach(s, vec![attach.clone()]);
                     flash::flash(s, "project-attach", tx);
                 })

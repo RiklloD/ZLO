@@ -268,7 +268,7 @@ fn secret_panel(s: &State, k: &Kit, id: &str, busy: bool, ask: SecretAsk<'_>) ->
                 .center_y()
                 .cursor(rune::Cursor::Pointer)
                 .press_scale(motion::PRESS)
-                .on_press_tx(move |_: &mut State, tx: &mut rune::Tx| {
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                     super::common::controls::open_url(tx, &target)
                 })
                 .child(styled(link_host(url), sm(), p.text))
@@ -614,7 +614,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                             &crate::icons::COPY
                         })
                         .rolling("copy-link-code-label")
-                        .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                             tx.copy(shown.clone());
                             flash::flash(s, "copy-link-code", tx);
                         })

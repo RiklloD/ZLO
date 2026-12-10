@@ -741,7 +741,7 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
             .icon(&icons::CORNER_UP_RIGHT)
             // With a passage selected on the stage, the question is
             // about that passage.
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 let passage = tx
                     .text_selection()
                     .map(|sel| sel.text().to_string())

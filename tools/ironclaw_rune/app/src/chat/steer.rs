@@ -1041,7 +1041,7 @@ pub(crate) fn render_send(
             )
             .help(look.help)
             .transition(super::composer::round_pop())
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 let alternate = tx.mods().cmd;
                 press_send(s, &id, resume, alternate, tx)
             }),
@@ -1061,7 +1061,7 @@ pub(crate) fn render_send(
             )
             .help("Stop")
             .transition(super::composer::round_pop())
-            .on_press_tx(move |s: &mut State, tx| press_stop(s, &stop_id, tx)),
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| press_stop(s, &stop_id, tx)),
         );
     }
     group

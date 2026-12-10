@@ -126,7 +126,7 @@ fn sidebar_toggle(s: &State) -> El {
     let open = s.workspace.sidebar.is_open();
     let label = if open { "Hide sidebar" } else { "Show sidebar" };
     panels::toggle(s, "sidebar-toggle", open, false, label)
-        .on_press_tx(|s: &mut State, tx: &mut rune::Tx| super::super::toggle_sidebar(s, tx))
+        .on_press(|s: &mut State, tx: &mut rune::Tx| super::super::toggle_sidebar(s, tx))
 }
 
 /// The panel's toolbar: where you are, t3code's "project / thread", and the

@@ -648,7 +648,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         k,
     )
     .help("Attach files")
-    .on_press_tx(pick_files);
+    .on_press(pick_files);
     // t3code's heading: the profile's name is part of the question and
     // opens the combobox ("What should we build in <project>?"). Muted at
     // rest, full ink on hover or while open; a chevron says it opens. A

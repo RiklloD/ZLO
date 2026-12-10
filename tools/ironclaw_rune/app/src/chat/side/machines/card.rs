@@ -616,7 +616,7 @@ fn fact(s: &State, key: String, name: &str, value: String, ink: Color, copy: boo
         .hover_motion(motion::HOVER, motion::HOVER)
         .cursor(rune::Cursor::Pointer)
         .help("Copy")
-        .on_press_tx(move |_: &mut State, tx| tx.copy(value.clone()))
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.copy(value.clone()))
 }
 
 fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {

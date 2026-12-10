@@ -645,7 +645,7 @@ fn issued_code(s: &State, k: &Kit, issued: &Issued) -> El {
                         &crate::icons::COPY
                     })
                     .rolling("copy-link-label")
-                    .on_press_tx(move |s: &mut State, tx: &mut rune::Tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         tx.copy(if link.is_empty() {
                             code.clone()
                         } else {

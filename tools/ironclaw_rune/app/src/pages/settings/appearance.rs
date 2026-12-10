@@ -131,7 +131,7 @@ fn option_card(
         .items_center()
         .gap(8.)
         .cursor(Cursor::Pointer)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .press_scale(motion::PRESS_CARD)
         .child(
             col()
@@ -257,7 +257,7 @@ fn accent_swatches(s: &State) -> El {
             .help(name)
             .cursor(Cursor::Pointer)
             .press_scale(motion::PRESS)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+            .on_press(move |s: &mut State, tx: &mut Tx| {
                 motion::color_morph(tx);
                 let id = id_owned.clone();
                 s.update_prefs(|p| p.accent = id);

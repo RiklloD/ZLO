@@ -273,7 +273,7 @@ fn provider_card(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                 .child(el().grow(1.))
                 .child(
                     button_sized("Open page", Look::Ghost, Size::XSmall)
-                        .on_press_tx(move |_: &mut State, tx| open_url(tx, &uri))
+                        .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &uri))
                         .build(k)
                         .key("onboarding-codex-open")
                         .press_scale(motion::PRESS),

@@ -381,7 +381,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
                     .cursor(rune::Cursor::Pointer)
                     .child(ui::line("$", MONO_XS, p.accent))
                     .child(ui::line(cmd, MONO_XS, p.text))
-                    .on_press_tx(move |s: &mut State, tx| run_preset(s, cmd, tx)),
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| run_preset(s, cmd, tx)),
             );
         }
         lines = lines.child(
@@ -434,7 +434,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             .key("console-stop")
     } else {
         ui::ibtn(&icons::PLAY, "Run")
-            .on_press_tx(run)
+            .on_press(run)
             .build(k)
             .key("console-run")
     };

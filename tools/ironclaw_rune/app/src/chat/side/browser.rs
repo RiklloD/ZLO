@@ -498,7 +498,7 @@ pub(super) fn bar(s: &State, k: &Kit) -> El {
         toolbar = toolbar
             .child(
                 ui::ibtn(&icons::EXTERNAL_LINK, "Open in your browser")
-                    .on_press_tx(move |_: &mut State, tx| {
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| {
                         let current = native_view::web_state()
                             .map(|s| s.url)
                             .filter(|u| !u.is_empty())
@@ -543,7 +543,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
             ))
             .child(
                 ui::btn("Open it again")
-                    .on_press_tx(move |_: &mut State, tx| open_externally(&url, tx))
+                    .on_press(move |_: &mut State, tx: &mut rune::Tx| open_externally(&url, tx))
                     .build(k)
                     .key("web-open-again"),
             ),

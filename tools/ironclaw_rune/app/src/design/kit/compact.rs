@@ -18,11 +18,11 @@ pub const ICON_SM: f32 = 14.;
 
 /// A line at `size` (at the 16 px base, scaled to the UI font size).
 pub fn txt(s: impl Into<String>, size: f32, color: Color) -> El {
-    text(s).font(TextStyle::new(rem(size), 400.)).color(color)
+    text(s.into()).font(TextStyle::new(rem(size), 400.)).color(color)
 }
 
 pub fn txt_medium(s: impl Into<String>, size: f32, color: Color) -> El {
-    text(s).font(TextStyle::new(rem(size), 500.)).color(color)
+    text(s.into()).font(TextStyle::new(rem(size), 500.)).color(color)
 }
 
 pub fn ico(i: &'static Icon, size: f32, color: Color) -> El {
@@ -44,7 +44,7 @@ pub fn ghost_icon(
         .help(tip)
         .on_press(press)
         .build(k)
-        .key(key)
+        .key(key.into())
 }
 
 /// [`ghost_icon`] whose press also gets the transaction.
@@ -60,9 +60,9 @@ pub fn ghost_icon_tx(
         .control_size(ControlSize::Small)
         .label(tip)
         .help(tip)
-        .on_press_tx(press)
+        .on_press(press)
         .build(k)
-        .key(key)
+        .key(key.into())
 }
 
 /// A ghost labelled button, optionally with a leading icon. `press` is dropped
@@ -94,7 +94,7 @@ pub fn variant_button(
     if let Some(i) = i {
         b = b.icon(i);
     }
-    b.on_press(press).build(k).key(key)
+    b.on_press(press).build(k).key(key.into())
 }
 
 /// A small spinner in `color`.

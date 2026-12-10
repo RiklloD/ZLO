@@ -207,7 +207,7 @@ fn change_row(
             )
             .child(ui::line(name, xs(), p.text).max_w(180.))
             .child(ui::line(dir, xs(), p.text_faint).grow(1.).min_w(0.))
-            .on_press_tx(move |s: &mut State, tx| jump(s, &to, tx))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| jump(s, &to, tx))
             .child(actions)
     }
 }

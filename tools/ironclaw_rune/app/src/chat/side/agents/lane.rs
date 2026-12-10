@@ -482,7 +482,7 @@ fn drawer(s: &State, k: &Kit, m: &Member<'_>, here: bool) -> El {
         actions = actions.child(
             ui::btn(if copied { "Copied" } else { "Copy" })
                 .icon(if copied { &icons::CHECK } else { &icons::COPY })
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     tx.copy(copy.clone());
                     flash::flash(s, "agent-copy", tx);
                 })
@@ -630,7 +630,7 @@ pub(super) fn waiting(s: &State, fam: &[Member<'_>], open: Option<&str>) -> El {
                     .child(ui::line(name, sm(), p.text).grow(1.).min_w(0.))
                     .child(row().child(ui::line("Answer", xs(), p.text_muted)))
                     .child(icon(&icons::CORNER_UP_RIGHT, 12.).color(p.text_faint))
-                    .on_press_tx(move |s: &mut State, tx| {
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                         let nav = &mut s.workspace.agents;
                         nav.results = false;
                         nav.filter = None;

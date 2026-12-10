@@ -34,12 +34,12 @@ pub const XL: f32 = 20.;
 
 /// A line of text in one size, weight and colour.
 pub fn label(s: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
-    text(s).font(font(size, weight)).color(color)
+    text(s.into()).font(font(size, weight)).color(color)
 }
 
 /// Like [`label`], wrapping.
 pub fn para(s: impl Into<String>, size: f32, color: Color) -> El {
-    text(s).font(font(size, 400.)).color(color).wrap()
+    text(s.into()).font(font(size, 400.)).color(color).wrap()
 }
 
 /// Title row with page-level actions on the right: Zeron's 20 px medium

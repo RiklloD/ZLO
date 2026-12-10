@@ -41,7 +41,7 @@ pub fn page(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
         loading(
             button_sized("Import bundle", Look::Outline, Size::Small)
                 .help("Upload a tool bundle .zip (operator only)")
-                .on_press_tx(super::import_bundle),
+                .on_press(super::import_bundle),
             ext.importing,
         )
         .build(k)
@@ -142,7 +142,7 @@ fn render_pairing(s: &State, k: &Kit, pr: &Pairing) -> El {
                     actions = actions.child(
                         button_sized("Open in chat app", Look::Outline, Size::Small)
                             .icon(&icons::EXTERNAL_LINK)
-                            .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                            .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                             .build(k)
                             .key("pair-link")
                             .press_scale(motion::PRESS),
@@ -390,7 +390,7 @@ fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
         buttons = buttons.child(
             button_sized("Sign in via browser", Look::Outline, Size::Small)
                 .icon(&icons::EXTERNAL_LINK)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &browser))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &browser))
                 .build(k)
                 .key("setup-in-browser")
                 .press_scale(motion::PRESS),
@@ -400,7 +400,7 @@ fn render_setup(s: &State, k: &Kit, setup: &Setup) -> El {
         buttons = buttons.child(
             button_sized("Where to get it", Look::Ghost, Size::Small)
                 .icon(&icons::EXTERNAL_LINK)
-                .on_press_tx(move |_: &mut State, tx| open_url(tx, &url))
+                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &url))
                 .build(k)
                 .key("setup-url")
                 .press_scale(motion::PRESS),

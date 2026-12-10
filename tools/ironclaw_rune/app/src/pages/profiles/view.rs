@@ -149,7 +149,7 @@ fn folder_row(s: &State, k: &Kit) -> El {
             .variant(rune_kit::ButtonVariant::Outline)
             .control_size(rune_kit::ControlSize::Regular)
             .icon(&icons::FOLDER_OPEN)
-            .on_press_tx(pickers::pick_folder)
+            .on_press(pickers::pick_folder)
             .build(k)
             .key("profile-folder-pick"),
     );

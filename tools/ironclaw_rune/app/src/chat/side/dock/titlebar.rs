@@ -92,7 +92,7 @@ pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
         )
         .group_color(p.text),
     )
-    .on_press_tx(|s: &mut State, tx| {
+    .on_press(|s: &mut State, tx: &mut rune::Tx| {
         super::super::dock_slide(s, tx);
         super::super::toggle_work_panel(s);
     });
@@ -117,7 +117,7 @@ pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
         )
         .group_color(p.text),
     )
-    .on_press_tx(|s: &mut State, tx| {
+    .on_press(|s: &mut State, tx: &mut rune::Tx| {
         super::super::dock_slide(s, tx);
         super::super::toggle_right_pane(s);
     });

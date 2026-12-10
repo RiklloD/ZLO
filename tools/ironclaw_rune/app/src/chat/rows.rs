@@ -717,7 +717,7 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         Button::new(label.to_string())
             .variant(variant)
             .control_size(ControlSize::Regular)
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 actions::resolve_gate(s, &thread, run.clone(), gate.clone(), decision, tx)
             })
             .build(k)

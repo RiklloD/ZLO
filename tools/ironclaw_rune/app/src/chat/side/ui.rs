@@ -401,7 +401,7 @@ pub fn selected(s: &State, button: El, on: bool) -> El {
 /// text `.group_color(..)` to brighten with the hover.
 pub fn hover_row(s: &State, key: impl Into<String>) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .w_full()
         .min_h(28.)
         .px(8.)

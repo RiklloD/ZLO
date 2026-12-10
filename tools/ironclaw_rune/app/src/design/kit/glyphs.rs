@@ -165,7 +165,7 @@ pub fn glyph_button_sized(
         .control_size(size)
         .label(tip)
         .help(tip)
-        .on_press_tx(on_press)
+        .on_press(on_press)
         .build(k)
         .key(key.to_string())
         .press_scale(motion::PRESS)

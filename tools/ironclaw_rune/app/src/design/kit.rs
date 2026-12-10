@@ -509,7 +509,7 @@ impl Button {
             .press(if p.light { black(0.05) } else { white(0.05) })
             .press_scale(motion::PRESS);
         match self.on_press {
-            Some(f) => b.on_press_tx(move |s: &mut State, tx: &mut Tx| f(s, tx)),
+            Some(f) => b.on_press(move |s: &mut State, tx: &mut Tx| f(s, tx)),
             None => b,
         }
     }

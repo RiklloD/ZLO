@@ -147,7 +147,7 @@ pub fn install(app: App<State>) -> (App<State>, AppHandle<QuickState>) {
         });
     let mut app = app.global_shortcut(SHORTCUT, |s, _| toggle(s));
     let (handle, _window) = app.window(
-        WindowSpec::from_app("quick", quick).configured_options(WindowOptions::launcher_panel()),
+        WindowSpec::from_app("quick", quick).options(WindowOptions::launcher_panel()),
     );
     (app, handle)
 }

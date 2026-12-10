@@ -310,7 +310,7 @@ pub(crate) fn view(s: &State, chat: &ChatState) -> Option<El> {
                     }
                 }
             })
-            .on_press_tx(move |s: &mut State, tx| {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                 if let Some(c) = super::chat_for(s, &thread) {
                     c.outline.hovered = None;
                     // Somewhere to go: a send's climb stops chasing the end.

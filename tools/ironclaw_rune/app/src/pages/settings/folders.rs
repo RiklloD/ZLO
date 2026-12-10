@@ -37,7 +37,7 @@ pub fn view(s: &State, k: &Kit) -> El {
         })
         .collect();
     let add = button_xs("Add folder…", Btn::Primary)
-        .on_press_tx(|_: &mut State, tx: &mut Tx| pick(tx))
+        .on_press(|_: &mut State, tx: &mut Tx| pick(tx))
         .build(k)
         .key("folder-add");
     if folder_access::pending() {

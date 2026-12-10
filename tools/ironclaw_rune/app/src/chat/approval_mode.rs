@@ -319,7 +319,7 @@ pub fn pill(s: &State, chat: &ChatState, _k: &Kit) -> El {
         pill = pill.help(format!("Approvals: {label_text}"));
     }
     pill.press_scale(design::motion::PRESS)
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let Some(c) = chat_ref(s, &id) else { return };
             let read_only = super::computer::read_only_setting(s, &id);
             let menu = menu(&c.approval, current, read_only);

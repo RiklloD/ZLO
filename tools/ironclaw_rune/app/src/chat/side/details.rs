@@ -549,7 +549,7 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
                     .press(p.active)
                     .hover_motion(st.hover, st.hover)
                     .focusable(false)
-                    .on_press_tx(|s: &mut State, tx| {
+                    .on_press(|s: &mut State, tx: &mut rune::Tx| {
                         copy_path(s, tx);
                     })
                     .child(
@@ -711,7 +711,7 @@ fn version_control(c: &Ctx, menus: &mut Vec<El>) -> Option<Section> {
                     pr.title,
                     pr.state_label()
                 ))
-                .on_press_tx(move |s: &mut State, tx| {
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
                     close(s);
                     if let Err(e) = tx.open_url(&url) {
                         tracing::warn!(error = ?e, "could not open the pull request");

@@ -25,7 +25,7 @@ const RADIUS: f32 = 7.;
 
 pub(super) fn base(key: impl Into<String>) -> El {
     row()
-        .key(key)
+        .key(key.into())
         .w_full()
         .h(ROW_H)
         .px(PAD)

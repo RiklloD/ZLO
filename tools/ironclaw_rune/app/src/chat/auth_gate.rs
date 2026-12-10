@@ -138,7 +138,7 @@ pub(crate) fn render_actions(s: &State, chat: &ChatState, g: &AuthGate<'_>, k: &
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Regular)
             .help("Decline this sign-in; the agent goes on without it")
-            .on_press_tx(move |s: &mut State, tx| cancel(s, &thread, run.clone(), gate.clone(), tx))
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| cancel(s, &thread, run.clone(), gate.clone(), tx))
             .build(k)
             .key(format!("{}-cancel", g.key)),
     );
@@ -167,7 +167,7 @@ fn show_in_browser(k: &Kit, key: &str, thread: &str) -> El {
     Button::new("Show the code in the browser")
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Regular)
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
             let Some(backend) = &s.rt.backend else {
                 return;
             };
@@ -241,7 +241,7 @@ fn token_field(
             Button::new(submit_label.unwrap_or("Connect").to_string())
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Regular)
-                .on_press_tx(move |s: &mut State, tx| submit(s, press.clone(), tx))
+                .on_press(move |s: &mut State, tx: &mut rune::Tx| submit(s, press.clone(), tx))
                 .build(k)
                 .key(format!("{}-token-send", g.key)),
         )

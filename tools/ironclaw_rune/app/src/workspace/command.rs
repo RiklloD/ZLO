@@ -1104,7 +1104,7 @@ fn entry_row(s: &State, ix: usize, e: &Entry, on: bool) -> El {
                 m.selected = ix;
             }
         })
-        .on_press_tx(move |s: &mut State, tx: &mut Tx| run(s, cmd.clone(), tx))
+        .on_press(move |s: &mut State, tx: &mut Tx| run(s, cmd.clone(), tx))
         .child(match &e.profile {
             Some((id, name)) => el().size(MARK_SIZE, MARK_SIZE).center().child(profile_mark(
                 s,

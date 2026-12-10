@@ -188,10 +188,7 @@ fn main() {
             traffic_lights: Some((16.0, 17.0)),
             drag_regions: true,
         })
-        .window_options(WindowOptions {
-            transparent: translucent,
-            ..WindowOptions::default()
-        })
+        .window_options(WindowOptions::default().transparent(translucent))
         .keep_running()
         // On macOS, motion nobody steers (a reply streaming in, the list
         // following it) draws at most 60 frames a second once input has

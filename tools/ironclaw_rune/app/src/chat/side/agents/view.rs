@@ -423,7 +423,7 @@ fn overview(s: &State, k: &Kit, plan: &Plan<'_>) -> El {
             } else {
                 ui::btn("Stop all")
             }
-            .on_press_tx(super::stop_all)
+            .on_press(super::stop_all)
             .build(k)
             .key("agents-stop-all"),
         );

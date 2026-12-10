@@ -46,7 +46,7 @@ fn folder_chip(s: &State, dock: Dock, folder: &std::path::Path) -> El {
         .child(icon(&icons::FOLDER, 12.5).color(p.text_muted))
         .child(ui::line(name, xs_med(), p.text).shrink())
         .child(icon(&icons::CHEVRON_DOWN, 11.).color(p.text_faint))
-        .on_press_tx(|_: &mut State, tx| pick_project_folder(tx))
+        .on_press(|_: &mut State, tx: &mut rune::Tx| pick_project_folder(tx))
 }
 
 /// Compact branch pill for threads bound to their own git worktree.
@@ -91,7 +91,7 @@ fn header_content(s: &State, k: &Kit, dock: Dock) -> El {
             "Expand pane over the conversation"
         },
     )
-    .on_press_tx(move |s: &mut State, tx| {
+    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
         super::super::dock_slide(s, tx);
         if let Some(x) = side_mut(s) {
             // One dock expands at a time; the other keeps its width.

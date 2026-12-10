@@ -323,7 +323,7 @@ pub(crate) fn view(
     let attach_id = id.clone();
     let attach = round_button(s, "attach", &icons::PAPERCLIP, false, "Attach files", k)
         .help("Attach files")
-        .on_press_tx(move |_: &mut State, tx| actions::pick_files(&attach_id, tx));
+        .on_press(move |_: &mut State, tx: &mut rune::Tx| actions::pick_files(&attach_id, tx));
     let snapshots = inline_files::snapshot_keys(s, &chat.staged);
     let style = flow::type_at(s, 14., 22.75, 400.);
     let (edit_id, key_id, change_id, submit_id, paste_id) =

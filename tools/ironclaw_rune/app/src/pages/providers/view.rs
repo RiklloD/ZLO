@@ -456,7 +456,7 @@ fn render_provider(s: &State, k: &Kit, pv: &LlmProviderView) -> El {
                         .child(crate::design::kit::Spinner::new().size(12.).build(k))
                         .child(
                             button_sized("Open page", Look::Ghost, Size::Small)
-                                .on_press_tx(move |_: &mut State, tx| open_url(tx, &uri))
+                                .on_press(move |_: &mut State, tx: &mut rune::Tx| open_url(tx, &uri))
                                 .build(k)
                                 .key(format!("codex-open-{ix}"))
                                 .press_scale(motion::PRESS),
