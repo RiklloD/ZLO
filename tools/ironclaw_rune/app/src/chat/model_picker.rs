@@ -65,6 +65,8 @@ pub use view::{pills, pills_for, provider_mark};
 pub(crate) const NATIVE: &str = "ironclaw";
 /// Recent picks shown first in "All", after MonoCode's `pickers.rs`.
 const RECENTS: usize = 6;
+/// The thinking level a new thread starts on.
+const DRAFT_EFFORT: &str = "medium";
 
 /// What the picker tells its owner.
 pub enum PickerEvent {
@@ -122,6 +124,9 @@ pub struct ModelPickerState {
     profile_req: Option<String>,
     /// The user picked on the new-thread screen.
     touched: bool,
+    /// The user picked a thinking level on the new-thread screen; until
+    /// then the draft sits on [`DRAFT_EFFORT`] when the model offers it.
+    effort_picked: bool,
     /// A model + effort pick carried across a computer switch on the draft
     /// screen: validated against the new computer's catalog when `route_loaded`
     /// lands, and dropped (falling back to that computer's default) if absent.
@@ -230,6 +235,21 @@ impl ModelPickerState {
         self.current
             .as_ref()
             .map_or(NATIVE, |(provider, _)| provider)
+    }
+
+    /// A new thread starts on [`DRAFT_EFFORT`] (Auto when the model has no
+    /// such level) until the user picks a level by hand. Threads that exist
+    /// keep the effort their route reports.
+    fn settle_draft_effort(&mut self) {
+        if self.thread_id.is_some() || self.effort_picked {
+            return;
+        }
+        let model = self.current_model().unwrap_or("default");
+        self.effort = self
+            .efforts_of(self.current_provider(), model)
+            .iter()
+            .find(|e| *e == DRAFT_EFFORT)
+            .cloned();
     }
 
     /// The efforts `model` on `provider` takes; empty when it has no knob.
@@ -528,6 +548,7 @@ fn route_loaded(
         if offered {
             let effort = effort.filter(|e| p.efforts_of(&provider, &model).contains(e));
             p.current = Some((provider, model));
+            p.effort_picked = effort.is_some();
             p.effort = effort;
             p.touched = true;
         } else {
@@ -539,6 +560,7 @@ fn route_loaded(
         // A draft re-picks once the catalog is in: the profile may have loaded first.
         p.current = p.default_pick(&recent);
     }
+    p.settle_draft_effort();
     if hidden && p.shows_pill() {
         tx.animated();
     }
@@ -572,6 +594,7 @@ pub fn set_profile(s: &mut State, slot: Slot, profile_id: String) {
             if !p.touched {
                 p.current = p.default_pick(&recent);
             }
+            p.settle_draft_effort();
             // The pill's first appearance eases in, as in `route_loaded`.
             if hidden && p.shows_pill() {
                 tx.animated();
@@ -619,6 +642,7 @@ pub(crate) fn pick_effort(s: &mut State, slot: Slot, effort: Option<String>) {
     p.effort_seq += 1;
     let seq = p.effort_seq;
     let Some(thread_id) = p.thread_id.clone() else {
+        p.effort_picked = true;
         return;
     };
     let generation = p.generation;
@@ -664,6 +688,7 @@ pub(crate) fn pick(s: &mut State, slot: Slot, provider: String, model: String) {
         p.touched = true;
         p.current = Some((provider, model));
         p.effort = effort;
+        p.settle_draft_effort();
         return;
     };
     if p.busy {
@@ -1141,6 +1166,55 @@ mod tests {
             !crate::workspace::asked_motion(&tx),
             "a refresh with the pill shown lands as it is"
         );
+    }
+
+    /// A new thread starts on Medium thinking, not Auto; a level picked by
+    /// hand (Auto included) sticks across model picks, and a model with no
+    /// Medium falls back to Auto.
+    #[test]
+    fn a_new_thread_starts_on_medium_thinking() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::workspace::fixtures::fixture_draft(&mut s);
+        let slot = super::DRAFT;
+        let mut route = super::fixture().route.expect("fixture route");
+        route.effort = None;
+        s.prefs.recent_models = vec![("anthropic".into(), "claude-opus-5-5".into())];
+        let generation = {
+            let m = slot.get_mut(&mut s).expect("draft picker");
+            m.effort = None;
+            m.effort_picked = false;
+            m.current = None;
+            m.generation
+        };
+        let mut tx = rune::Tx::default();
+        super::route_loaded(&mut s, &slot, generation, false, Ok(route), &mut tx);
+        let m = slot.get_mut(&mut s).expect("draft picker");
+        assert_eq!(m.current_provider(), "anthropic");
+        assert_eq!(m.pending_effort().as_deref(), Some("medium"));
+
+        // Codex in the fixture has no Medium: Auto.
+        super::pick(&mut s, slot.clone(), "codex".into(), "gpt-6.1-sol".into());
+        let m = slot.get_mut(&mut s).expect("draft picker");
+        assert_eq!(m.pending_effort(), None);
+        super::pick(
+            &mut s,
+            slot.clone(),
+            "anthropic".into(),
+            "claude-opus-5-5".into(),
+        );
+        let m = slot.get_mut(&mut s).expect("draft picker");
+        assert_eq!(m.pending_effort().as_deref(), Some("medium"));
+
+        // Auto picked by hand stays Auto.
+        super::pick_effort(&mut s, slot.clone(), None);
+        super::pick(
+            &mut s,
+            slot.clone(),
+            "anthropic".into(),
+            "claude-sonnet-5-5".into(),
+        );
+        let m = slot.get_mut(&mut s).expect("draft picker");
+        assert_eq!(m.pending_effort(), None);
     }
 
     /// In a thread the panel opens above the composer and clears the whole
