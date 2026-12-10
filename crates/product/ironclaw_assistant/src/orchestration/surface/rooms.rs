@@ -250,7 +250,11 @@ impl OrchestratedProductSurface {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> Result<ThreadId, ProductSurfaceError> {
-        let create = build_room_thread_create_request(caller);
+        let create = ProductCreateThreadRequest {
+            client_action_id: None,
+            requested_thread_id: None,
+            project_id: caller.project_id.as_ref().map(|p| p.as_str().to_string()),
+        };
         let input = serde_json::to_value(create).map_err(ProductSurfaceError::internal_from)?;
         let operation_id = CapabilityId::new(CREATE_THREAD_COMMAND_ID)
             .map_err(ProductSurfaceError::internal_from)?;
@@ -290,41 +294,5 @@ impl OrchestratedProductSurface {
             .await,
         )?;
         Ok(thread)
-    }
-}
-
-fn build_room_thread_create_request(caller: &ProductSurfaceCaller) -> ProductCreateThreadRequest {
-    ProductCreateThreadRequest {
-        client_action_id: Some(format!("room-thread-{}", uuid::Uuid::new_v4().simple())),
-        requested_thread_id: None,
-        project_id: caller.project_id.as_ref().map(|p| p.as_str().to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ironclaw_host_api::ids::{TenantId, UserId};
-
-    #[test]
-    fn room_thread_create_request_sets_client_action_id() {
-        let caller = ProductSurfaceCaller::new(
-            TenantId::new("t1").unwrap(),
-            UserId::new("u1").unwrap(),
-            None,
-            None,
-        );
-        let first = build_room_thread_create_request(&caller);
-        let second = build_room_thread_create_request(&caller);
-        let first_id = first
-            .client_action_id
-            .as_deref()
-            .expect("room thread creation must supply client_action_id");
-        let second_id = second
-            .client_action_id
-            .as_deref()
-            .expect("room thread creation must supply client_action_id");
-        assert!(!first_id.is_empty());
-        assert_ne!(first_id, second_id);
     }
 }
