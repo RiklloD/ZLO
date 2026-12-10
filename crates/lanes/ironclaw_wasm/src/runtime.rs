@@ -1,4 +1,4 @@
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use ironclaw_safety::LeakDetector;
@@ -68,6 +68,9 @@ fn scrub_guest_error_opt(error: Option<String>) -> Option<String> {
 #[derive(Clone)]
 pub struct WitToolRuntime {
     engine: Engine,
+    /// Shared component linker pre-populated with WASI p2 and `near:agent`
+    /// host bindings so executions never rebuild the linker per call.
+    linker: Arc<Linker<StoreData>>,
     /// Epoch ticker for `engine`; parked at 0 Hz unless an execution holds
     /// an activity guard.
     ticker: EpochTicker,
@@ -79,8 +82,10 @@ impl WitToolRuntime {
         let (engine, ticker) = component_engine("reborn-wasm-epoch-ticker").map_err(
             |SandboxError::EngineCreationFailed(reason)| WasmError::EngineCreationFailed(reason),
         )?;
+        let linker = Arc::new(create_linker(&engine)?);
         Ok(Self {
             engine,
+            linker,
             ticker,
             config,
         })
@@ -97,14 +102,39 @@ impl WitToolRuntime {
     pub fn prepare(&self, name: &str, wasm_bytes: &[u8]) -> Result<PreparedWitTool, WasmError> {
         let component = wasmtime::component::Component::new(&self.engine, wasm_bytes)
             .map_err(|error| WasmError::CompilationFailed(error.to_string()))?;
+        let instance_pre = self.pre_instantiate(&component)?;
         let limits = self.config.default_limits.clone();
-        let (description, schema) = self.extract_metadata(&component, &limits)?;
+        let (description, schema) = self.extract_metadata(&instance_pre, &limits)?;
 
         Ok(PreparedWitTool {
             name: name.to_string(),
             description,
             schema,
-            component,
+            instance_pre,
+            limits,
+        })
+    }
+
+    /// Compile and link a WIT tool component for execution without spinning up
+    /// a throwaway store to call `description()`/`schema()`. Callers that take
+    /// tool metadata from manifest/schema assets (like the host runtime
+    /// adapter) avoid an extra guest instantiation on first dispatch while
+    /// still type-checking every WIT import and export contract up front.
+    pub fn prepare_for_execution(
+        &self,
+        name: &str,
+        wasm_bytes: &[u8],
+    ) -> Result<PreparedWitTool, WasmError> {
+        let component = wasmtime::component::Component::new(&self.engine, wasm_bytes)
+            .map_err(|error| WasmError::CompilationFailed(error.to_string()))?;
+        let instance_pre = self.pre_instantiate(&component)?;
+        let limits = self.config.default_limits.clone();
+
+        Ok(PreparedWitTool {
+            name: name.to_string(),
+            description: String::new(),
+            schema: serde_json::Value::Null,
+            instance_pre,
             limits,
         })
     }
@@ -119,7 +149,7 @@ impl WitToolRuntime {
         // Keep the epoch ticker running for the whole guest execution.
         let _epoch_activity = self.ticker.activate();
         let (mut store, instance) =
-            self.instantiate(&prepared.component, host, &prepared.limits)?;
+            self.instantiate_pre(&prepared.instance_pre, host, &prepared.limits)?;
         let tool = instance.near_agent_tool();
         let wit_request = bindings::exports::near::agent::tool::Request {
             params: request.params_json,
@@ -177,11 +207,12 @@ impl WitToolRuntime {
 
     fn extract_metadata(
         &self,
-        component: &wasmtime::component::Component,
+        instance_pre: &bindings::SandboxedToolPre<StoreData>,
         limits: &SandboxLimits,
     ) -> Result<(String, serde_json::Value), WasmError> {
         let _epoch_activity = self.ticker.activate();
-        let (mut store, instance) = self.instantiate(component, WitToolHost::deny_all(), limits)?;
+        let (mut store, instance) =
+            self.instantiate_pre(instance_pre, WitToolHost::deny_all(), limits)?;
         let tool = instance.near_agent_tool();
         let description = tool
             .call_description(&mut store)
@@ -199,9 +230,21 @@ impl WitToolRuntime {
         Ok((description, schema))
     }
 
-    fn instantiate(
+    fn pre_instantiate(
         &self,
         component: &wasmtime::component::Component,
+    ) -> Result<bindings::SandboxedToolPre<StoreData>, WasmError> {
+        let raw_pre = self
+            .linker
+            .instantiate_pre(component)
+            .map_err(|error| classify_instantiation_error(error.to_string()))?;
+        bindings::SandboxedToolPre::new(raw_pre)
+            .map_err(|error| classify_instantiation_error(error.to_string()))
+    }
+
+    fn instantiate_pre(
+        &self,
+        instance_pre: &bindings::SandboxedToolPre<StoreData>,
         host: WitToolHost,
         limits: &SandboxLimits,
     ) -> Result<(Store<StoreData>, bindings::SandboxedTool), WasmError> {
@@ -210,8 +253,8 @@ impl WitToolRuntime {
             StoreData::new(host, limits.memory_bytes, limits.timeout),
         );
         configure_store(&mut store, limits)?;
-        let linker = create_linker(&self.engine)?;
-        let instance = bindings::SandboxedTool::instantiate(&mut store, component, &linker)
+        let instance = instance_pre
+            .instantiate(&mut store)
             .map_err(|error| classify_instantiation_error(error.to_string()))?;
         Ok((store, instance))
     }

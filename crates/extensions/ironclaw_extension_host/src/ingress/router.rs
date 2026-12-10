@@ -271,6 +271,7 @@ impl ExtensionIngressRouter {
             deployment_channels: Arc::clone(&deployment_channels),
             deps: deps.clone(),
             recovery_started: Arc::new(AtomicBool::new(false)),
+            recovery_wake: Arc::new(tokio::sync::Notify::new()),
             admission_deadline: config.request_deadline,
         };
         Self {
@@ -699,6 +700,7 @@ struct InboundBatchProcessor {
     deployment_channels: Arc<DeploymentChannelRegistry>,
     deps: ExtensionIngressRouterDeps,
     recovery_started: Arc<AtomicBool>,
+    recovery_wake: Arc<tokio::sync::Notify>,
     admission_deadline: Duration,
 }
 
@@ -730,6 +732,7 @@ impl InboundBatchProcessor {
         };
         match self.deps.inbound_batches.stage(request).await {
             Ok(InboundBatchStageOutcome::Pending(schedule)) => {
+                self.recovery_wake.notify_one();
                 self.spawn_schedule(schedule);
                 // The fragment itself is now durable. Providers that serialize
                 // a logical batch may send the next webhook immediately.
@@ -892,20 +895,38 @@ impl InboundBatchProcessor {
         let processor = self.clone();
         tokio::spawn(async move {
             loop {
-                processor.recover_pending().await;
+                let wake = processor.recovery_wake.notified();
+                tokio::pin!(wake);
+                // Register before scanning so batches staged concurrently are never missed.
+                wake.as_mut().enable();
+
+                let has_pending = processor.recover_pending().await;
+                if !has_pending {
+                    // Zero pending batches: park with 0 Hz idle wakeups until a batch is staged.
+                    wake.await;
+                }
+                // Wait a full recovery interval before the next sweep (including after
+                // unparking from idle): staged batches are already scheduled inline by
+                // `stage_and_schedule`, so a burst of webhook fragments must not trigger
+                // immediate full-catalog recovery rescans.
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
         });
     }
 
-    async fn recover_pending(&self) {
+    /// Returns `true` if pending batches were found or the scan errored (so a
+    /// timed retry is warranted); `false` when the queue is completely empty.
+    async fn recover_pending(&self) -> bool {
         let schedules = match self.deps.inbound_batches.pending(Utc::now()).await {
             Ok(schedules) => schedules,
             Err(error) => {
                 tracing::debug!(error = %error, "inbound batch recovery scan failed");
-                return;
+                return true;
             }
         };
+        if schedules.is_empty() {
+            return false;
+        }
         for schedule in schedules {
             if !self.recovery_binding_matches(&schedule) {
                 tracing::debug!(
@@ -916,6 +937,7 @@ impl InboundBatchProcessor {
             }
             self.spawn_schedule(schedule);
         }
+        true
     }
 
     fn recovery_binding_matches(&self, schedule: &InboundBatchSchedule) -> bool {

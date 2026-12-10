@@ -10,8 +10,8 @@ use crate::runtime_projection::RuntimeProjectionState;
 /// them per scope (x 256 scopes) dominated resident memory; the newest few
 /// serve the head fold and recent page replays, and an older cursor folds
 /// forward from the nearest one kept (or the origin).
-const RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE: usize = 8;
-const RUNTIME_PROJECTION_CHECKPOINT_SCOPES: usize = 256;
+const RUNTIME_PROJECTION_CHECKPOINTS_PER_SCOPE: usize = 4;
+const RUNTIME_PROJECTION_CHECKPOINT_SCOPES: usize = 128;
 
 #[derive(Clone)]
 pub(crate) struct RuntimeProjectionCheckpoint {

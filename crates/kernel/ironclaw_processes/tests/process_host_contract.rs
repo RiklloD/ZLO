@@ -331,6 +331,59 @@ async fn process_host_subscribe_fails_closed_for_unknown_or_other_scope_process(
     assert!(matches!(hidden, ProcessError::UnknownProcess { process_id: id } if id == process_id));
 }
 
+#[tokio::test]
+async fn process_host_wakes_via_notify_without_waiting_for_poll_interval() {
+    let (process_services, store) = process_services_and_runtime();
+    // Set an intentionally huge fallback poll interval so any reliance on polling would time out.
+    let host = process_services
+        .host()
+        .with_poll_interval(Duration::from_secs(30));
+    let invocation_id = InvocationId::new();
+    let process_id = ProcessId::new();
+    let scope = sample_scope(invocation_id, "tenant1", "user1");
+
+    submit_capability_process(
+        store.as_ref(),
+        process_start(process_id, invocation_id, scope.clone()),
+    )
+    .await
+    .unwrap();
+
+    let mut subscription = host.subscribe(&scope, process_id).await.unwrap();
+    assert_eq!(
+        subscription.next().await.unwrap().unwrap().status,
+        ProcessStatus::Running
+    );
+
+    let store_for_task = Arc::clone(&store);
+    let results_for_task = process_services.result_store();
+    let scope_for_task = scope.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        results_for_task
+            .complete(&scope_for_task, process_id, json!({"ok": true}))
+            .await
+            .unwrap();
+        complete_capability_process(store_for_task.as_ref(), &scope_for_task, process_id)
+            .await
+            .unwrap();
+    });
+
+    let (result, exit, sub_next) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            host.await_result(&scope, process_id),
+            host.await_process(&scope, process_id),
+            subscription.next(),
+        )
+    })
+    .await
+    .expect("ProcessHost must wake immediately via Notify rather than waiting 30s");
+
+    assert_eq!(result.unwrap().status, ProcessStatus::Completed);
+    assert_eq!(exit.unwrap().status, ProcessStatus::Completed);
+    assert_eq!(sub_next.unwrap().unwrap().status, ProcessStatus::Completed);
+}
+
 fn process_services_and_runtime() -> (ProcessServices, Arc<dyn ProcessRuntimePort>) {
     let process_services = in_memory_process_services();
     let runtime = process_services.process_runtime();

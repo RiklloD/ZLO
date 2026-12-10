@@ -27,6 +27,7 @@ mod host;
 mod invocation_state;
 mod journal;
 mod journal_store;
+mod notify;
 mod result_store;
 mod services;
 mod supervisor;
@@ -77,6 +78,7 @@ pub use journal_store::{
     DEFAULT_PROCESS_LEASE_DURATION, MAX_CRASH_RECOVERY_RECLAIMS, ProcessJournalStore,
     ProcessJournalStoreError,
 };
+pub use notify::ProcessChangeNotifier;
 pub use result_store::ProcessResultStore;
 pub use services::{
     BackgroundErrorHandler, BackgroundFailure, BackgroundFailureStage, BackgroundProcessManager,
@@ -117,4 +119,8 @@ pub trait ProcessRuntimePort:
     + Send
     + Sync
 {
+    /// Optional in-process change notifier woken on committed journal transitions.
+    fn change_notifier(&self) -> Option<std::sync::Arc<ProcessChangeNotifier>> {
+        None
+    }
 }

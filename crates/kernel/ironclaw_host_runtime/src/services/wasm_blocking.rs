@@ -101,7 +101,7 @@ pub(super) async fn run_wasm_prepare_blocking(
         .map_err(|_| WasmBlockingError::executor("wasm preparation gate closed"))?;
     let prepared = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        runtime.prepare(&package_id, &wasm_bytes)
+        runtime.prepare_for_execution(&package_id, &wasm_bytes)
     })
     .await
     .map_err(|_| WasmBlockingError::executor("wasm preparation task panicked"))?;

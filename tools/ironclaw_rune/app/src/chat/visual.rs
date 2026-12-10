@@ -23,13 +23,19 @@ const CHART_HEIGHT: f32 = 220.;
 const PIE_HEIGHT: f32 = 180.;
 /// Hue step between series, about 47°: six series stay apart.
 const HUE_STEP: f32 = 0.13;
-const CACHE_LIMIT: usize = 256;
+const CACHE_LIMIT: usize = 128;
 /// The left gutter of a chart's value axis.
 const AXIS_WIDTH: f32 = 44.;
 
+#[derive(Default)]
+struct VisualCache {
+    entries: HashMap<String, (u64, Rc<Vec<Segment>>)>,
+    tick: u64,
+}
+
 thread_local! {
     /// Finished replies by text, so a view run doesn't parse the specs again.
-    static CACHE: RefCell<HashMap<String, Rc<Vec<Segment>>>> = RefCell::default();
+    static CACHE: RefCell<VisualCache> = RefCell::default();
 }
 
 /// An assistant reply: Markdown, with each visual block drawn in its place.
@@ -73,16 +79,34 @@ fn segments(text: &str, streaming: bool) -> Rc<Vec<Segment>> {
     if streaming {
         return Rc::new(visual::split(text, true));
     }
-    if let Some(hit) = CACHE.with(|c| c.borrow().get(text).cloned()) {
+    if let Some(hit) = CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.tick = c.tick.wrapping_add(1);
+        let tick = c.tick;
+        c.entries.get_mut(text).map(|(used, parts)| {
+            *used = tick;
+            Rc::clone(parts)
+        })
+    }) {
         return hit;
     }
     let parts = Rc::new(visual::split(text, false));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
-        if c.len() >= CACHE_LIMIT {
-            c.clear();
+        c.tick = c.tick.wrapping_add(1);
+        let tick = c.tick;
+        if c.entries.len() >= CACHE_LIMIT
+            && !c.entries.contains_key(text)
+            && let Some(oldest) = c
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            c.entries.remove(&oldest);
         }
-        c.insert(text.to_string(), parts.clone());
+        c.entries
+            .insert(text.to_string(), (tick, Rc::clone(&parts)));
     });
     parts
 }

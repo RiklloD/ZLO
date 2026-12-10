@@ -307,6 +307,11 @@ pub trait ProcessResultStorePort: Send + Sync {
             .await?
             .and_then(|record| record.output))
     }
+
+    /// Optional in-process change notifier woken when a result record is stored.
+    fn change_notifier(&self) -> Option<std::sync::Arc<crate::ProcessChangeNotifier>> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

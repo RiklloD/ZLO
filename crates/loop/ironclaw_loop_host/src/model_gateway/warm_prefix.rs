@@ -75,7 +75,7 @@ pub struct WarmPrefixCache {
 
 impl WarmPrefixCache {
     /// Threads tracked at once.
-    pub const DEFAULT_MAX_ENTRIES: usize = 32;
+    pub const DEFAULT_MAX_ENTRIES: usize = 16;
     /// Largest single recording kept (message text plus tool schemas).
     pub const DEFAULT_MAX_RECORDING_BYTES: usize = 4 * 1024 * 1024;
 

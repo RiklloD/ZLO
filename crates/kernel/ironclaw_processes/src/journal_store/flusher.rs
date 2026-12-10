@@ -512,7 +512,10 @@ where
                     // The committed entries are the delivery payload: observers
                     // are fed from memory instead of paging the journal back
                     // out of the backend.
+                    let changed_ids: Vec<ironclaw_host_api::ids::ProcessId> =
+                        entries.iter().map(|entry| entry.process_id).collect();
                     release_committed_batch(store, pending, committed_batch(entries), deliveries);
+                    store.change_notifier.notify_many(changed_ids);
                     return Ok(());
                 }
                 Err(error) if rows::retryable_transaction_error(&error) => {

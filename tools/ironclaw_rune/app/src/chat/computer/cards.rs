@@ -97,6 +97,35 @@ pub(super) fn sync_cards(s: &mut State, id: &str) {
     }
 }
 
+/// Restart any computer-use cards that parked when the window lost focus.
+pub(super) fn resume_on_focus(s: &mut State) {
+    if !crate::workspace::window_active(s) {
+        return;
+    }
+    let mut ids: Vec<String> = s.chat.iter().map(|c| c.thread_id.clone()).collect();
+    ids.extend(crate::chat::side::side_chat_ids(s));
+    let mut to_start: Vec<(String, Generation, u32)> = Vec::new();
+    for id in ids {
+        let Some(c) = crate::chat::chat_for(s, &id) else {
+            continue;
+        };
+        let cu = &mut c.computer;
+        if cu.paused() {
+            continue;
+        }
+        let generation = cu.generation;
+        for (&window, card) in &mut cu.cards {
+            if card.mode != Mode::Off && !card.fetching {
+                card.fetching = true;
+                to_start.push((id.clone(), generation, window));
+            }
+        }
+    }
+    for (thread_id, generation, window) in to_start {
+        fetch(s, thread_id, generation, window);
+    }
+}
+
 /// One loop per card: it follows the card's current mode and size, and ends
 /// when the card stops fetching.
 pub(super) fn fetch(s: &mut State, thread_id: String, generation: Generation, window: u32) {
@@ -112,10 +141,9 @@ pub(super) fn fetch(s: &mut State, thread_id: String, generation: Generation, wi
         return;
     }
     if !active {
-        // Nobody is watching: no capture until the window is back.
-        jobs::after(s, Duration::from_secs(1), move |s, _| {
-            fetch(s, thread_id, generation, window)
-        });
+        // Nobody is watching: park with zero background wakeups until
+        // `resume_on_focus` restarts active cards when the window regains focus.
+        card.fetching = false;
         return;
     }
     let mode = card.mode;

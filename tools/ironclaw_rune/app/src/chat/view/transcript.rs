@@ -334,6 +334,22 @@ impl Rows {
             Row::Assistant {
                 key,
                 text,
+                streaming: true,
+            } => {
+                // Keep the streaming Markdown element built across unrelated
+                // view() runs (typing, hovering, clock ticks, side-pane edits)
+                // and share the `{key}-group` key so settling never remounts.
+                let version = (text.as_str(), true, self.look);
+                memo(format!("{key}-group"), version, || {
+                    col()
+                        .key(format!("{key}-group"))
+                        .w_full()
+                        .child(rows::render_row(s, chat, row_, k))
+                })
+            }
+            Row::Assistant {
+                key,
+                text,
                 streaming: false,
             } => {
                 let answer = self.answers.get(ix).copied().flatten();
@@ -341,7 +357,7 @@ impl Rows {
                 // A finished reply only changes with its text, its copy
                 // check, whether it is the answer and the look: keep its
                 // parsed Markdown.
-                let version = (text.as_str(), copied, answer, self.look);
+                let version = (text.as_str(), false, copied, answer, self.look);
                 memo(format!("{key}-group"), version, || {
                     let body = rows::render_row(s, chat, row_, k);
                     match answer {

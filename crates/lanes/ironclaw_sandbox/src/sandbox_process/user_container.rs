@@ -68,10 +68,30 @@ impl UserContainerSweeper {
             .clamp(Duration::from_millis(50), Duration::from_secs(60));
         let task_docker = docker.clone();
         let task_managed_egress = managed_egress.clone();
+        let activity_wake = registry.activity_wake();
         let task = tokio::spawn(async move {
             let mut ticker = tokio::time::interval(interval);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
+                // Park with 0 Hz wakeups while no user containers are tracked.
+                if registry.is_empty() {
+                    let wake = activity_wake.notified();
+                    tokio::pin!(wake);
+                    wake.as_mut().enable();
+                    if registry.is_empty() {
+                        tokio::select! {
+                            () = &mut wake => {
+                                ticker.reset();
+                            }
+                            changed = receiver.changed() => {
+                                if changed.is_err() || *receiver.borrow() {
+                                    break;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 tokio::select! {
                     _ = ticker.tick() => {
                         sweep_idle_user_containers(

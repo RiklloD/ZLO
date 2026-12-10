@@ -1679,7 +1679,7 @@ fn build_sse_stream(
                                 _ = slot_guard.cancelled() => return,
                                 result = tokio::time::timeout(
                                     remaining,
-                                    subscription.next(),
+                                    subscription.next_outbound(),
                                 ) => result,
                                 _ = tokio::time::sleep(SSE_KEEPALIVE_INTERVAL) => {
                                     // Axum's comment keep-alive keeps proxies
@@ -1691,8 +1691,8 @@ fn build_sse_stream(
                                     continue;
                                 }
                             };
-                            let response = match next {
-                                Ok(Some(Ok(response))) => response,
+                            let events = match next {
+                                Ok(Some(Ok(events))) => events,
                                 Ok(Some(Err(error))) => {
                                     yield Ok(sse_error_event(error));
                                     return;
@@ -1703,13 +1703,6 @@ fn build_sse_stream(
                                         target: "ironclaw_webui_v2::sse",
                                         "stream_events subscription pending past SSE_MAX_LIFETIME; closing stream"
                                     );
-                                    return;
-                                }
-                            };
-                            let events = match decode_product_outbound_events(response.events) {
-                                Ok(events) => events,
-                                Err(error) => {
-                                    yield Ok(sse_error_event(error));
                                     return;
                                 }
                             };

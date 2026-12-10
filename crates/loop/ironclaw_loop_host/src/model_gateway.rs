@@ -14,7 +14,7 @@
 //! port adapter strictly needs" nowhere else in the crate.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -44,13 +44,13 @@ use ironclaw_llm::{
 use ironclaw_loop_contracts::LoopModelUsage;
 use ironclaw_loop_contracts::{
     AgentLoopHostError, AgentLoopHostErrorKind, EphemeralInstructionMaterializationStore,
-    InMemoryLoopHostMilestoneSink, InstructionMaterializationStore, InstructionSafetyContext,
-    LoopModelGateway, LoopModelGatewayError, LoopModelGatewayRequest, LoopModelPort,
-    LoopModelProgressSink, LoopModelRequest, LoopModelResponse, LoopPromptBundleRequest,
-    LoopPromptPort, LoopRunContext, LoopSafeSummary, LoopStreamedCapabilityCallObserver,
-    ModelProfileId, ModelVisibleToolObservation, PromptMode, ProviderToolCall,
-    ProviderToolDefinition, RegisterProviderToolCallRequest, ToolObservationDetail,
-    ToolObservationStatus, sanitize_model_visible_text,
+    InMemoryLoopHostMilestoneSink, IncrementalModelTextSanitizer, InstructionMaterializationStore,
+    InstructionSafetyContext, LoopModelGateway, LoopModelGatewayError, LoopModelGatewayRequest,
+    LoopModelPort, LoopModelProgressSink, LoopModelRequest, LoopModelResponse,
+    LoopPromptBundleRequest, LoopPromptPort, LoopRunContext, LoopSafeSummary,
+    LoopStreamedCapabilityCallObserver, ModelProfileId, ModelVisibleToolObservation, PromptMode,
+    ProviderToolCall, ProviderToolDefinition, RegisterProviderToolCallRequest,
+    ToolObservationDetail, ToolObservationStatus, sanitize_model_visible_text,
 };
 use ironclaw_observability::live_latency_started_at;
 use ironclaw_safety::{
@@ -1773,7 +1773,7 @@ const REASONING_COALESCE_MAX_BYTES: usize = 256;
 const REASONING_COALESCE_MAX_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
 struct ProviderStreamSinkState {
-    accumulated_text: String,
+    accumulated_text: IncrementalModelTextSanitizer,
     pending_deltas: u32,
     pending_bytes: usize,
     last_emit: Instant,
@@ -1823,7 +1823,7 @@ impl ProviderStreamSink {
         Self {
             inner,
             state: Mutex::new(ProviderStreamSinkState {
-                accumulated_text: String::new(),
+                accumulated_text: IncrementalModelTextSanitizer::new(),
                 pending_deltas: 0,
                 pending_bytes: 0,
                 last_emit: Instant::now(),
@@ -1861,15 +1861,14 @@ impl ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
                 guard.last_emit = Instant::now();
-                guard.accumulated_text.clone()
+                guard.accumulated_text.snapshot()
             });
             (reasoning, text)
         };
         if let Some(reasoning) = reasoning {
             self.emit_reasoning(reasoning).await;
         }
-        if let Some(accumulated_text) = accumulated_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
+        if let Some(safe_text) = accumulated_text {
             self.inner.safe_text_update(safe_text).await;
         }
     }
@@ -1927,7 +1926,7 @@ impl CompletionStreamSink for ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
             }
-            guard.accumulated_text.push_str(&delta);
+            guard.accumulated_text.push_delta(&delta);
             guard.pending_deltas = guard.pending_deltas.saturating_add(1);
             guard.pending_bytes = guard.pending_bytes.saturating_add(delta.len());
             // The first delta of a retry/failover replacement must emit
@@ -1943,7 +1942,7 @@ impl CompletionStreamSink for ProviderStreamSink {
                 guard.pending_deltas = 0;
                 guard.pending_bytes = 0;
                 guard.last_emit = Instant::now();
-                Some(guard.accumulated_text.clone())
+                Some(guard.accumulated_text.snapshot())
             } else {
                 None
             };
@@ -1952,8 +1951,7 @@ impl CompletionStreamSink for ProviderStreamSink {
         if let Some(reasoning) = pending_reasoning {
             self.emit_reasoning(reasoning).await;
         }
-        if let Some(accumulated_text) = pending_text {
-            let safe_text = sanitize_model_visible_text(accumulated_text);
+        if let Some(safe_text) = pending_text {
             self.inner.safe_text_update(safe_text).await;
         }
     }
@@ -2090,18 +2088,13 @@ where
                 ),
                 None => None,
             };
-            let mut recovery_tool_names = Vec::with_capacity(tool_definitions.len());
-            let mut advertised_tool_names = HashSet::with_capacity(tool_definitions.len());
-            let mut llm_tool_definitions = tool_definitions
-                .into_iter()
-                .map(|definition| {
-                    recovery_tool_names.push(definition.name.as_str().to_string());
-                    advertised_tool_names.insert(definition.name.clone());
-                    provider_tool_definition_to_llm(definition)
-                })
-                .collect::<Vec<_>>();
             let tool_redaction_started_at = Instant::now();
-            let tool_redaction_count = redact_tool_definitions(&mut llm_tool_definitions);
+            let prepared = prepare_redacted_tool_surface(tool_definitions);
+            let tool_redaction_count = prepared.redaction_count;
+            let recovery_tool_names = prepared.recovery_tool_names;
+            let advertised_tool_names = prepared.advertised_tool_names;
+            let llm_tool_definitions = prepared.llm_tool_definitions;
+            let tool_definitions_hash = prepared.tool_definitions_hash;
             if tracing::enabled!(target: CONTEXT_SHADOW_TARGET, tracing::Level::DEBUG) {
                 debug!(
                     target: CONTEXT_SHADOW_TARGET,
@@ -2117,7 +2110,6 @@ where
                     "reborn model gateway redacted provider-bound tool metadata"
                 );
             }
-            let tool_definitions_hash = tool_definitions_cache_signature(&recovery_tool_names);
             let mut tool_request =
                 ToolCompletionRequest::from_completion_request(completion, llm_tool_definitions);
             tool_request.tool_choice = forced_provider_tool_name;
@@ -2461,6 +2453,75 @@ fn recover_textual_tool_calls_from_tool_response(
         reasoning: response.reasoning,
         reasoning_details: response.reasoning_details,
     })
+}
+
+#[derive(Clone)]
+struct PreparedToolSurface {
+    llm_tool_definitions: Vec<ToolDefinition>,
+    recovery_tool_names: Vec<String>,
+    advertised_tool_names: HashSet<ProviderToolName>,
+    tool_definitions_hash: u64,
+    redaction_count: usize,
+}
+
+const TOOL_SURFACE_REDACTION_CACHE_CAP: usize = 8;
+
+/// Convert and redact a visible provider tool surface, memoizing recent exact
+/// tool-definition lists so multi-iteration agent turns skip re-running
+/// leak-detector regexes over every tool JSON schema on iterations 2..N.
+type ToolSurfaceCacheEntry = (Vec<ProviderToolDefinition>, PreparedToolSurface);
+
+fn prepare_redacted_tool_surface(
+    tool_definitions: Vec<ProviderToolDefinition>,
+) -> PreparedToolSurface {
+    static CACHE: std::sync::OnceLock<Mutex<VecDeque<ToolSurfaceCacheEntry>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
+    {
+        let mut guard = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = guard.iter().position(|(key, _)| *key == tool_definitions)
+            && let Some(entry) = guard.remove(pos)
+        {
+            let prepared = entry.1.clone();
+            guard.push_back(entry);
+            return prepared;
+        }
+    }
+
+    let key = tool_definitions.clone();
+    let mut recovery_tool_names = Vec::with_capacity(tool_definitions.len());
+    let mut advertised_tool_names = HashSet::with_capacity(tool_definitions.len());
+    let mut llm_tool_definitions = tool_definitions
+        .into_iter()
+        .map(|definition| {
+            recovery_tool_names.push(definition.name.as_str().to_string());
+            advertised_tool_names.insert(definition.name.clone());
+            provider_tool_definition_to_llm(definition)
+        })
+        .collect::<Vec<_>>();
+    let redaction_count = redact_tool_definitions(&mut llm_tool_definitions);
+    let tool_definitions_hash = tool_definitions_cache_signature(&recovery_tool_names);
+    let prepared = PreparedToolSurface {
+        llm_tool_definitions,
+        recovery_tool_names,
+        advertised_tool_names,
+        tool_definitions_hash,
+        redaction_count,
+    };
+
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(pos) = guard.iter().position(|(existing, _)| *existing == key) {
+        guard.remove(pos);
+    }
+    while guard.len() >= TOOL_SURFACE_REDACTION_CACHE_CAP {
+        guard.pop_front();
+    }
+    guard.push_back((key, prepared.clone()));
+    prepared
 }
 
 fn provider_tool_definition_to_llm(definition: ProviderToolDefinition) -> ToolDefinition {

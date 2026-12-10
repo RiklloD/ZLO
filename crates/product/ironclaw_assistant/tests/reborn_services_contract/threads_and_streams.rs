@@ -473,6 +473,57 @@ async fn product_surface_subscription_revalidates_visibility_without_blocking_ev
     assert_eq!(error.code, ProductSurfaceErrorCode::NotFound);
 }
 
+#[tokio::test(start_paused = true)]
+async fn direct_thread_subscription_terminates_immediately_on_delete_via_access_watch() {
+    let caller = caller();
+    let thread_service = Arc::new(InMemorySessionThreadService::default());
+    let (event_stream, sender) = ControlledSubscribingProjectionStream::new();
+    let services = session_services(thread_service, Arc::new(FakeTurnCoordinator::default()))
+        .with_event_stream(Arc::new(event_stream));
+    let thread_id = "thread-watch-revocation";
+    create_thread_for(&services, caller.clone(), thread_id).await;
+
+    sender
+        .send(Ok(keep_alive_outbound("cursor-initial")))
+        .await
+        .expect("subscription receiver remains open");
+    let mut response = ProductSurface::stream_events(
+        &services,
+        caller.clone(),
+        ProductSurfaceStreamRequest {
+            stream_id: Some(thread_id.to_string()),
+            after_cursor: None,
+        },
+    )
+    .await
+    .expect("direct owner thread subscribes");
+    assert_eq!(response.events.len(), 1);
+    let subscription = response
+        .subscription
+        .take()
+        .expect("stream response carries its live continuation");
+
+    // Delete the thread through RebornServices; the access-generation watch
+    // must terminate the stream immediately without waiting for the 60 s
+    // safety-net interval.
+    services
+        .delete_thread(
+            caller,
+            RebornDeleteThreadRequest {
+                thread_id: thread_id.to_string(),
+            },
+        )
+        .await
+        .expect("delete thread");
+
+    let error = tokio::time::timeout(Duration::from_millis(500), subscription.next_outbound())
+        .await
+        .expect("access watch must terminate subscription well before 60 s fallback")
+        .expect("revocation is surfaced")
+        .expect_err("deleted thread must terminate subscription");
+    assert_eq!(error.code, ProductSurfaceErrorCode::NotFound);
+}
+
 #[tokio::test]
 async fn get_timeline_rejects_cross_user_access() {
     let services = session_services(

@@ -11,6 +11,7 @@
 //! (`ThemeSeed::night`), "on" on every theme, "off" never.
 
 use std::cell::OnceCell;
+use std::sync::Mutex;
 
 use rune::{El, Pixels, el};
 
@@ -38,6 +39,50 @@ pub fn enabled(prefs: &Prefs, night: bool) -> bool {
     }
 }
 
+/// Prewarmed 512×512 tile bytes, consumed (moved, not copied) when `layer()`
+/// first creates its `Pixels` texture so we never keep a duplicate 1 MiB copy.
+static PREWARMED_DARK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+static PREWARMED_LIGHT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+fn take_or_build_tile(light: bool) -> Vec<u8> {
+    let slot = if light {
+        &PREWARMED_LIGHT
+    } else {
+        &PREWARMED_DARK
+    };
+    if let Some(bytes) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        return bytes;
+    }
+    tile(TILE, light)
+}
+
+/// Pre-generate the 512×512 retina paper grain tile on a background worker
+/// during app launch when the theme brightness is explicitly configured
+/// (`prefs.scheme != "system"`), so frame 1 pays zero hashing cost on the UI
+/// thread without speculating the wrong brightness for `"system"`.
+pub fn prewarm_background(prefs: &Prefs) {
+    if prefs.paper == "off" || prefs.scheme == "system" {
+        return;
+    }
+    let palette = crate::design::resolve(prefs, prefs.scheme == "dark");
+    if !enabled(prefs, palette.night) {
+        return;
+    }
+    let light = palette.light;
+    let _ = zlo_client::spawn_blocking(move || {
+        let bytes = tile(TILE, light);
+        let slot = if light {
+            &PREWARMED_LIGHT
+        } else {
+            &PREWARMED_DARK
+        };
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(bytes);
+        }
+    });
+}
+
 /// The texture over the whole window: pinned to its container's edges,
 /// inert and hidden from accessibility. Add it as the container's last
 /// child so it lies over the content.
@@ -53,7 +98,7 @@ pub fn layer(s: &State) -> Option<El> {
     };
     let pixels = cell.get_or_init(|| {
         let pixels = Pixels::new();
-        pixels.set(TILE, TILE, tile(TILE, light));
+        pixels.set(TILE, TILE, take_or_build_tile(light));
         pixels
     });
     Some(

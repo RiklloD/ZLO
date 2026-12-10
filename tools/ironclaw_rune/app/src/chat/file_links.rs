@@ -7,7 +7,9 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 const EXTENSIONS: &[&str] = &[
     "pdf", "doc", "docx", "rtf", "odt", "pages", "xls", "xlsx", "csv", "tsv", "ods", "numbers",
@@ -15,30 +17,103 @@ const EXTENSIONS: &[&str] = &[
     "jpeg", "gif", "webp", "svg", "heic", "mp3", "wav", "m4a", "mp4", "mov",
 ];
 
-/// Rewritten texts by source, so a frame doesn't redo the scan and the
-/// disk checks. Cleared when full.
-const CACHE_LIMIT: usize = 512;
+/// Bounded per-path existence cache, keyed by resolved filesystem path rather
+/// than full reply bodies. Avoids repeated `stat()` calls across growing
+/// prefixes and re-renders while letting newly created or deleted files
+/// reflect within [`PATH_CACHE_TTL`].
+const PATH_CACHE_LIMIT: usize = 1024;
+const PATH_CACHE_TTL: Duration = Duration::from_secs(5);
+
+struct PathEntry {
+    exists: bool,
+    checked_at: Instant,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct PathCache {
+    entries: HashMap<String, PathEntry>,
+    tick: u64,
+}
+
+impl PathCache {
+    fn is_file_with(
+        &mut self,
+        path: &str,
+        now: Instant,
+        ttl: Duration,
+        limit: usize,
+        probe: impl FnOnce(&Path) -> bool,
+    ) -> bool {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some(entry) = self.entries.get_mut(path)
+            && now.saturating_duration_since(entry.checked_at) < ttl
+        {
+            entry.last_used = tick;
+            return entry.exists;
+        }
+        let exists = probe(Path::new(path));
+        if self.entries.len() >= limit && !self.entries.contains_key(path) {
+            self.evict(now, ttl, limit);
+        }
+        self.entries.insert(
+            path.to_string(),
+            PathEntry {
+                exists,
+                checked_at: now,
+                last_used: tick,
+            },
+        );
+        exists
+    }
+
+    fn evict(&mut self, now: Instant, ttl: Duration, limit: usize) {
+        self.entries
+            .retain(|_, entry| now.saturating_duration_since(entry.checked_at) < ttl);
+        if self.entries.len() < limit {
+            return;
+        }
+        let target = limit.saturating_sub(limit / 4).max(1);
+        let drop_count = self.entries.len().saturating_sub(target - 1);
+        if drop_count == 0 {
+            return;
+        }
+        let mut by_age: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (v.last_used, k.clone()))
+            .collect();
+        by_age.sort_unstable_by_key(|(used, _)| *used);
+        for (_, key) in by_age.into_iter().take(drop_count) {
+            self.entries.remove(&key);
+        }
+    }
+}
 
 thread_local! {
-    static CACHE: RefCell<HashMap<String, String>> = RefCell::default();
+    static PATH_CACHE: RefCell<PathCache> = RefCell::default();
+}
+
+fn home_dir() -> Option<&'static PathBuf> {
+    static HOME: OnceLock<Option<PathBuf>> = OnceLock::new();
+    HOME.get_or_init(dirs::home_dir).as_ref()
+}
+
+fn path_is_file(path: &str) -> bool {
+    let now = Instant::now();
+    PATH_CACHE.with(|cache| {
+        cache
+            .borrow_mut()
+            .is_file_with(path, now, PATH_CACHE_TTL, PATH_CACHE_LIMIT, Path::is_file)
+    })
 }
 
 pub(super) fn link_paths(text: &str) -> String {
     if !text.contains('/') {
         return text.to_string();
     }
-    if let Some(hit) = CACHE.with(|c| c.borrow().get(text).cloned()) {
-        return hit;
-    }
-    let out = rewrite(text).unwrap_or_else(|| text.to_string());
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if c.len() >= CACHE_LIMIT {
-            c.clear();
-        }
-        c.insert(text.to_string(), out.clone());
-    });
-    out
+    rewrite(text).unwrap_or_else(|| text.to_string())
 }
 
 /// `None` when nothing changed.
@@ -145,10 +220,10 @@ fn href_for(path: &str) -> Option<String> {
         return None;
     }
     let full = match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir()?.join(rest).to_string_lossy().into_owned(),
+        Some(rest) => home_dir()?.join(rest).to_string_lossy().into_owned(),
         None => path.to_string(),
     };
-    if full.starts_with('/') && !full.starts_with("/workspace/") && !Path::new(&full).is_file() {
+    if full.starts_with('/') && !full.starts_with("/workspace/") && !path_is_file(&full) {
         return None;
     }
     Some(
@@ -177,7 +252,10 @@ fn push_link(out: &mut String, path: &str, href: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::rewrite;
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    use super::{PathCache, link_paths, rewrite};
 
     #[test]
     fn paths_become_links() {
@@ -194,5 +272,84 @@ mod tests {
         assert_eq!(rewrite("```\n/workspace/a.pdf\n```\n"), None);
         assert_eq!(rewrite("`/nope/missing.pdf`"), None);
         assert_eq!(rewrite("edit `src/main.rs` and https://x.io/a.pdf"), None);
+    }
+
+    #[test]
+    fn per_path_cache_reuses_result_within_ttl_and_refreshes_after_ttl() {
+        let mut cache = PathCache::default();
+        let probes = Cell::new(0usize);
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(5);
+
+        let first = cache.is_file_with("/tmp/report.pdf", t0, ttl, 16, |_| {
+            probes.set(probes.get() + 1);
+            false
+        });
+        assert!(!first);
+        assert_eq!(probes.get(), 1);
+
+        // Same path queried again within TTL does not re-stat.
+        let second = cache.is_file_with(
+            "/tmp/report.pdf",
+            t0 + Duration::from_secs(2),
+            ttl,
+            16,
+            |_| {
+                probes.set(probes.get() + 1);
+                true
+            },
+        );
+        assert!(!second);
+        assert_eq!(probes.get(), 1);
+
+        // After TTL expires, probe runs again and picks up the new file.
+        let third = cache.is_file_with(
+            "/tmp/report.pdf",
+            t0 + Duration::from_secs(6),
+            ttl,
+            16,
+            |_| {
+                probes.set(probes.get() + 1);
+                true
+            },
+        );
+        assert!(third);
+        assert_eq!(probes.get(), 2);
+    }
+
+    #[test]
+    fn per_path_cache_evicts_least_recently_used_without_clearing_hot_entries() {
+        let mut cache = PathCache::default();
+        let t0 = Instant::now();
+        let ttl = Duration::from_secs(60);
+
+        for i in 0..4 {
+            let p = format!("/tmp/file-{i}.pdf");
+            assert!(cache.is_file_with(&p, t0, ttl, 4, |_| true));
+        }
+        // Touch file-0 so file-1 becomes the oldest.
+        assert!(cache.is_file_with("/tmp/file-0.pdf", t0, ttl, 4, |_| false));
+        // Inserting a 5th entry evicts the LRU entry (file-1) while keeping hot file-0.
+        assert!(cache.is_file_with("/tmp/file-4.pdf", t0, ttl, 4, |_| true));
+
+        let probes = Cell::new(0usize);
+        assert!(cache.is_file_with("/tmp/file-0.pdf", t0, ttl, 4, |_| {
+            probes.set(probes.get() + 1);
+            false
+        }));
+        assert_eq!(probes.get(), 0, "hot entry must survive bounded eviction");
+        assert!(cache.entries.len() <= 4);
+    }
+
+    #[test]
+    fn growing_prefixes_link_existing_local_file_without_thrashing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("summary.pdf");
+        std::fs::write(&file, b"%PDF").unwrap();
+        let path_str = file.to_string_lossy();
+        let prefix = format!("See `{path_str}`");
+        let longer = format!("See `{path_str}` for details");
+        assert!(link_paths(&prefix).contains("[summary.pdf]("));
+        assert!(link_paths(&longer).contains("[summary.pdf]("));
     }
 }

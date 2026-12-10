@@ -62,4 +62,7 @@ pub use transcript::{
     AppendCapabilityResultRef, CapabilityResultIntrinsicOutcome, FinalizeAssistantMessage,
     LoopTranscriptPort,
 };
-pub use validate::{sanitize_model_visible_text, validate_model_route_component_value};
+pub use validate::{
+    IncrementalModelTextSanitizer, sanitize_model_visible_text,
+    validate_model_route_component_value,
+};

@@ -38,7 +38,7 @@ const LIBSQL_WRITE_CONNECTION_PRAGMAS: &str = "\
     PRAGMA cache_size = -16000;\
     PRAGMA mmap_size = 268435456;\
     PRAGMA wal_autocheckpoint = 1000;";
-/// Read lanes keep a smaller page cache (4 MB vs the writer's 16 MB): there
+/// Read lanes keep a smaller page cache (2 MB vs the writer's 16 MB): there
 /// are several read connections, reads are mostly served from the shared
 /// mmap, and every pooled connection's cache counted toward resident memory.
 /// `synchronous` and `wal_autocheckpoint` only affect writes, so a
@@ -46,7 +46,7 @@ const LIBSQL_WRITE_CONNECTION_PRAGMAS: &str = "\
 const LIBSQL_READ_CONNECTION_PRAGMAS: &str = "\
     PRAGMA busy_timeout = 5000;\
     PRAGMA temp_store = MEMORY;\
-    PRAGMA cache_size = -4000;\
+    PRAGMA cache_size = -2000;\
     PRAGMA mmap_size = 268435456;\
     PRAGMA query_only = ON;";
 
@@ -686,7 +686,7 @@ mod tests {
             .query("PRAGMA cache_size", ())
             .await
             .expect("reader cache_size");
-        assert_eq!(first_int(rows).await, -4000);
+        assert_eq!(first_int(rows).await, -2000);
         assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("synchronous"));
         assert!(!LIBSQL_READ_CONNECTION_PRAGMAS.contains("wal_autocheckpoint"));
     }

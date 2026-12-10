@@ -66,7 +66,7 @@ pub use host::{
     CapabilityDeniedReasonKind, CapabilityDeniedReasonKindValue, CapabilityDescriptionTrust,
     CapabilityDescriptorView, CapabilityFailure, CapabilityInputRef, CapabilityProgress,
     CapabilityResultIntrinsicOutcome, CapabilityResultMessage, CapabilityResumeToken,
-    CapabilitySurfaceVersion, FinalizeAssistantMessage,
+    CapabilitySurfaceVersion, FinalizeAssistantMessage, IncrementalModelTextSanitizer,
     LOOP_CONTEXT_SNIPPET_MODEL_CONTENT_MAX_BYTES, LOOP_CONTEXT_TOTAL_MODEL_CONTENT_MAX_BYTES,
     LoadCheckpointPayloadRequest, LoadedCheckpointPayload, LoopCancelReasonKind,
     LoopCancellationPort, LoopCancellationSignal, LoopCapabilityPort, LoopCheckpointKind,

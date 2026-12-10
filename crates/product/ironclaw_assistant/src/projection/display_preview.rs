@@ -88,15 +88,44 @@ pub struct CapabilityDisplayPreviewStore {
     completed: Mutex<CapabilityDisplayCompletedPreviews>,
 }
 
+const MAX_TRACKED_PREVIEW_RUNS: usize = 256;
+
 #[derive(Default)]
 struct CapabilityDisplayPendingInputs {
     by_ref: HashMap<String, CapabilityDisplayInputPreview>,
     refs_by_run: HashMap<String, Vec<String>>,
+    run_order: std::collections::VecDeque<String>,
     /// `invocation_id -> input_ref`, established when the invocation starts
     /// executing (the activity frame only knows the invocation id, but the
     /// input was recorded under its ref at registration). Lets the
     /// still-running activity frame surface the input before the result lands.
     input_ref_by_invocation: HashMap<String, String>,
+}
+
+impl CapabilityDisplayPendingInputs {
+    fn touch_run(&mut self, run_id: &str) {
+        if !self.refs_by_run.contains_key(run_id) {
+            self.run_order.retain(|existing| existing != run_id);
+            self.run_order.push_back(run_id.to_string());
+        }
+        while self.refs_by_run.len() > MAX_TRACKED_PREVIEW_RUNS {
+            let Some(oldest) = self.run_order.pop_front() else {
+                break;
+            };
+            if oldest == run_id {
+                self.run_order.push_back(oldest);
+                break;
+            }
+            if let Some(input_refs) = self.refs_by_run.remove(&oldest) {
+                let pruned: std::collections::HashSet<String> = input_refs.into_iter().collect();
+                for input_ref in &pruned {
+                    self.by_ref.remove(input_ref);
+                }
+                self.input_ref_by_invocation
+                    .retain(|_, input_ref| !pruned.contains(input_ref));
+            }
+        }
+    }
 }
 
 /// The input a still-running invocation shows in its activity row.
@@ -110,6 +139,30 @@ pub(super) struct CapabilityRunningInput {
 struct CapabilityDisplayCompletedPreviews {
     by_invocation: HashMap<String, CapabilityDisplayPreviewRecord>,
     invocations_by_run: HashMap<String, Vec<String>>,
+    run_order: std::collections::VecDeque<String>,
+}
+
+impl CapabilityDisplayCompletedPreviews {
+    fn touch_run(&mut self, run_id: &str) {
+        if !self.invocations_by_run.contains_key(run_id) {
+            self.run_order.retain(|existing| existing != run_id);
+            self.run_order.push_back(run_id.to_string());
+        }
+        while self.invocations_by_run.len() > MAX_TRACKED_PREVIEW_RUNS {
+            let Some(oldest) = self.run_order.pop_front() else {
+                break;
+            };
+            if oldest == run_id {
+                self.run_order.push_back(oldest);
+                break;
+            }
+            if let Some(invocation_ids) = self.invocations_by_run.remove(&oldest) {
+                for invocation_id in invocation_ids {
+                    self.by_invocation.remove(&invocation_id);
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -197,6 +250,7 @@ impl CapabilityDisplayPreviewStore {
         };
         let input_ref = input_ref.as_str().to_string();
         pending.by_ref.insert(input_ref.clone(), input);
+        pending.touch_run(run_id);
         pending
             .refs_by_run
             .entry(run_id.to_string())
@@ -268,6 +322,7 @@ impl CapabilityDisplayPreviewStore {
         completed
             .by_invocation
             .insert(invocation_id.clone(), record);
+        completed.touch_run(result.run_id);
         completed
             .invocations_by_run
             .entry(result.run_id.to_string())
@@ -325,6 +380,7 @@ impl CapabilityDisplayPreviewStore {
         completed
             .by_invocation
             .insert(invocation_id.clone(), record);
+        completed.touch_run(run_id);
         completed
             .invocations_by_run
             .entry(run_id.to_string())
@@ -343,6 +399,7 @@ impl CapabilityDisplayPreviewStore {
                 .input_ref_by_invocation
                 .retain(|_, input_ref| !pruned.contains(input_ref));
         }
+        pending.run_order.retain(|existing| existing != run_id);
         drop(pending);
 
         let mut completed = self.lock_completed_previews();
@@ -351,6 +408,7 @@ impl CapabilityDisplayPreviewStore {
                 completed.by_invocation.remove(&invocation_id);
             }
         }
+        completed.run_order.retain(|existing| existing != run_id);
     }
 
     pub fn record_for_invocation(
@@ -1142,5 +1200,37 @@ mod tests {
             .expect("input preview should be recorded after poisoned lock recovery");
         assert_eq!(input.title, "shell");
         assert_eq!(input.input_summary.as_deref(), Some("command: echo hi"));
+    }
+
+    #[test]
+    fn prune_run_keeps_run_order_bounded_across_thousand_runs() {
+        let store = CapabilityDisplayPreviewStore::default();
+        let capability_id = CapabilityId::new("builtin.shell").expect("capability id");
+        for idx in 0..1_000 {
+            let run_id = format!("run-{idx}");
+            let input_ref =
+                CapabilityInputRef::new(format!("input:bounded-{idx}")).expect("input ref");
+            let invocation_id = InvocationId::new();
+            store.record_input(&run_id, &input_ref, "shell", &json!({ "command": "pwd" }));
+            store.record_failure_preview(&run_id, invocation_id, &capability_id, "failed");
+            store.prune_run(&run_id);
+        }
+
+        let pending = store.lock_pending_inputs();
+        assert!(
+            pending.run_order.is_empty(),
+            "pending run_order leaked {} entries",
+            pending.run_order.len()
+        );
+        assert!(pending.refs_by_run.is_empty());
+        drop(pending);
+
+        let completed = store.lock_completed_previews();
+        assert!(
+            completed.run_order.is_empty(),
+            "completed run_order leaked {} entries",
+            completed.run_order.len()
+        );
+        assert!(completed.invocations_by_run.is_empty());
     }
 }

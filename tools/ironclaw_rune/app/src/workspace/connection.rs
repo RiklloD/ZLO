@@ -141,9 +141,20 @@ pub(crate) fn connect_failed(s: &mut State, problem: crate::remote::connect::Pro
         && crate::remote::runs_local_backend(s)
         && s.launched.elapsed() < STARTUP_GRACE
     {
-        // Still booting: stay on the loading screen and knock again soon.
+        // Still booting: stay on the loading screen and knock again soon,
+        // probing quickly right after launch (localhost ECONNREFUSED is <1 ms)
+        // so the UI connects within ~15 ms of the backend binding its port,
+        // then backing off to `STARTUP_POLL`.
         s.conn = Conn::Connecting;
-        jobs::after(s, STARTUP_POLL, move |s, _| {
+        let elapsed = s.launched.elapsed();
+        let delay = if elapsed < Duration::from_millis(500) {
+            Duration::from_millis(30)
+        } else if elapsed < Duration::from_millis(1500) {
+            Duration::from_millis(60)
+        } else {
+            STARTUP_POLL
+        };
+        jobs::after(s, delay, move |s, _| {
             if s.workspace.connect_gen == generation && matches!(s.conn, Conn::Connecting) {
                 connect(s);
             }

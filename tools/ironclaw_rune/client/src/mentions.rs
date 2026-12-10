@@ -117,6 +117,8 @@ impl<K> Default for IndexCache<K> {
     }
 }
 
+const MAX_CACHED_INDEXES: usize = 16;
+
 impl<K: Clone + Eq + std::hash::Hash> IndexCache<K> {
     /// The cached listing (possibly stale) and whether a rebuild should start.
     pub fn get(&mut self, key: &K) -> (Option<Arc<FileIndex>>, bool) {
@@ -129,6 +131,16 @@ impl<K: Clone + Eq + std::hash::Hash> IndexCache<K> {
     /// Store `index` as `key`'s listing.
     pub fn put_as(&mut self, key: K, index: FileIndex) {
         self.building.remove(&key);
+        if self.entries.len() >= MAX_CACHED_INDEXES
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
         self.entries.insert(key, (Instant::now(), Arc::new(index)));
     }
 

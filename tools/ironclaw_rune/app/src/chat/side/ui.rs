@@ -217,11 +217,46 @@ pub fn heading(s: &State, content: impl Into<String>) -> El {
         .child(line(content, xs_med(), s.palette.text_faint))
 }
 
+const SCROLL_CACHE_LIMIT: usize = 128;
+
+#[derive(Default)]
+struct ScrollCache {
+    entries: HashMap<String, (u64, f32)>,
+    tick: u64,
+}
+
+impl ScrollCache {
+    fn get(&mut self, key: &str) -> Option<f32> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        self.entries.get_mut(key).map(|(used, y)| {
+            *used = tick;
+            *y
+        })
+    }
+
+    fn insert(&mut self, key: String, y: f32) {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if self.entries.len() >= SCROLL_CACHE_LIMIT
+            && !self.entries.contains_key(&key)
+            && let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(key, (tick, y));
+    }
+}
+
 thread_local! {
     /// Where each tab's scrolling column was last scrolled to, by its key.
     /// Rune drops a viewport's offset when it unmounts (a tab switch, a dock
     /// closing), so the tab puts it back when it mounts again.
-    static SCROLL_AT: RefCell<HashMap<String, f32>> = RefCell::new(HashMap::new());
+    static SCROLL_AT: RefCell<ScrollCache> = RefCell::default();
 }
 
 /// Makes the scroll viewport keyed `key` keep its offset across unmounts:
@@ -236,7 +271,7 @@ fn keeps_offset(viewport: El, key: String) -> El {
             }
         })
         .on_mount(move |_: &mut State, tx: &mut Tx| {
-            let y = SCROLL_AT.with(|m| m.borrow().get(&key).copied());
+            let y = SCROLL_AT.with(|m| m.borrow_mut().get(&key));
             if let Some(y) = y.filter(|y| *y > 0.) {
                 tx.scroll_to_instant(key.clone(), 0., y);
             }

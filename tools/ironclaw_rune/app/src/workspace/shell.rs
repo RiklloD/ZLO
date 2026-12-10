@@ -21,6 +21,28 @@ pub(super) mod update_button;
 
 use frame::ready;
 
+/// Cache the `rune_kit::Kit` across `view()` runs so palette/font token scaling
+/// is recomputed only when the palette or UI font size changes.
+fn cached_kit(p: &Palette, palette_rev: u64, ui_font_size: f32, first_override: bool) -> Kit {
+    use std::cell::RefCell;
+    type KitKey = (u64, u32, bool);
+    thread_local! {
+        static KIT: RefCell<Option<(KitKey, Kit)>> = const { RefCell::new(None) };
+    }
+    let key = (palette_rev, ui_font_size.to_bits(), first_override);
+    KIT.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        if let Some((cached_key, kit)) = guard.as_ref()
+            && *cached_key == key
+        {
+            return kit.clone();
+        }
+        let built = design::kit(p);
+        *guard = Some((key, built.clone()));
+        built
+    })
+}
+
 pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     // Follow the system appearance. Only the view can read it (`Cx`), so a
     // change is queued back into the state: `s.system_dark` and
@@ -38,13 +60,14 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
             apply_system_dark(s, dark);
         });
     }
-    let p = if dark == s.system_dark || !first {
+    let first_override = dark != s.system_dark && first;
+    let p = if !first_override {
         s.palette
     } else {
         design::resolve(&s.prefs, dark)
     };
     note_field_focus(s, cx);
-    let k = design::kit(&p);
+    let k = cached_kit(&p, s.palette_rev, s.prefs.ui_font_size, first_override);
     let mut layer: Vec<El> = Vec::new();
     let intro = s.intro.playing();
     if intro {

@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
+
 use ironclaw_extension_contracts::recipe::VendorAuthRecipe;
 use ironclaw_extension_contracts::runtime::ExtensionAssetPath;
 use ironclaw_extension_registry::{
@@ -31,15 +33,40 @@ pub async fn materialize_available_extension<F>(
 where
     F: RootFilesystem + ?Sized,
 {
+    let digest = extension_assets_digest(&extension.assets);
+    let marker_path = materialized_digest_marker_path(&extension.package.id)?;
+    let (marker_matched, mut had_prior_marker) =
+        materialized_marker_state(fs, &marker_path, &digest, extension).await?;
+    if marker_matched {
+        return Ok(());
+    }
+
     let mut written_paths = Vec::new();
     for asset in &extension.assets {
         let path = extension_asset_path(&extension.package.id, &asset.path)?;
         let AvailableExtensionAssetContent::Bytes(bytes) = &asset.content;
-        let bytes = bytes.clone();
-        if existing_asset_matches(fs, &path, &bytes).await {
+        if existing_asset_matches(fs, &path, bytes).await {
             continue;
         }
-        if let Err(error) = fs.write_file(&path, &bytes).await {
+        // Invalidate any prior digest marker before mutating assets so a failed
+        // write or marker update can never leave an older digest matching later
+        // same-length files.
+        if had_prior_marker {
+            had_prior_marker = false;
+            if let Err(error) = fs.delete(&marker_path).await
+                && !matches!(
+                    error,
+                    FilesystemError::NotFound { .. } | FilesystemError::MountNotFound { .. }
+                )
+            {
+                tracing::debug!(
+                    extension_id = extension.package.id.as_str(),
+                    ?error,
+                    "best-effort extension materialization marker invalidation failed"
+                );
+            }
+        }
+        if let Err(error) = fs.write_file(&path, bytes).await {
             for written_path in written_paths.iter().rev() {
                 if let Err(error) = fs.delete(written_path).await {
                     tracing::debug!(
@@ -57,7 +84,75 @@ where
         }
         written_paths.push(path);
     }
+    if let Err(error) = fs.write_file(&marker_path, digest.as_bytes()).await {
+        tracing::debug!(
+            extension_id = extension.package.id.as_str(),
+            ?error,
+            "best-effort extension materialization digest marker write failed"
+        );
+    }
     Ok(())
+}
+
+fn materialized_digest_marker_path(
+    extension_id: &ExtensionId,
+) -> Result<VirtualPath, ProductOperationFailure> {
+    VirtualPath::new(format!(
+        "/system/extensions/.materialized/{}.sha256",
+        extension_id.as_str()
+    ))
+    .map_err(map_binding_error)
+}
+
+fn extension_assets_digest(assets: &[AvailableExtensionAsset]) -> String {
+    let mut entries: Vec<(&str, &[u8])> = assets
+        .iter()
+        .map(|asset| {
+            let AvailableExtensionAssetContent::Bytes(bytes) = &asset.content;
+            (asset.path.as_str(), bytes.as_ref())
+        })
+        .collect();
+    entries.sort_unstable_by_key(|(path, _)| *path);
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"ironclaw-materialized-v1\n");
+    for (path, bytes) in entries {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(Sha256::digest(bytes));
+    }
+    hex::encode(hasher.finalize())
+}
+
+/// Fast path on restart: returns `(matched, marker_existed)`. When the package
+/// digest marker matches AND every declared asset still exists on the
+/// filesystem with the exact expected byte length via `stat()`, skip reading
+/// back megabytes of `.wasm`/schema blobs.
+async fn materialized_marker_state<F>(
+    fs: &F,
+    marker_path: &VirtualPath,
+    expected_digest: &str,
+    extension: &AvailableExtensionPackage,
+) -> Result<(bool, bool), ProductOperationFailure>
+where
+    F: RootFilesystem + ?Sized,
+{
+    let Ok(existing_marker) = fs.read_file(marker_path).await else {
+        return Ok((false, false));
+    };
+    if existing_marker != expected_digest.as_bytes() {
+        return Ok((false, true));
+    }
+    for asset in &extension.assets {
+        let path = extension_asset_path(&extension.package.id, &asset.path)?;
+        let AvailableExtensionAssetContent::Bytes(bytes) = &asset.content;
+        match fs.stat(&path).await {
+            Ok(stat) if stat.file_type == FileType::File && stat.len == bytes.len() as u64 => {}
+            _ => return Ok((false, true)),
+        }
+    }
+    Ok((true, true))
 }
 
 async fn existing_asset_matches<F>(fs: &F, path: &VirtualPath, bytes: &[u8]) -> bool
@@ -1022,5 +1117,96 @@ output_schema_ref = "schemas/run.output.json"
         async fn read_file(&self, _path: &VirtualPath) -> Result<Vec<u8>, FilesystemError> {
             Ok(b"asset".to_vec())
         }
+    }
+
+    #[tokio::test]
+    async fn materialize_fast_path_skips_reading_unchanged_assets_on_restart() {
+        let fs =
+            ironclaw_filesystem::FaultInjecting::new(ironclaw_filesystem::InMemoryBackend::new());
+        let package = imported_extension_package(importable_tool_bundle_files("fast-boot"), &[])
+            .expect("valid package");
+
+        materialize_available_extension(&fs, &package)
+            .await
+            .expect("initial materialize");
+        let reads_after_first = fs.recorded_paths(FilesystemOperation::ReadFile).len();
+
+        materialize_available_extension(&fs, &package)
+            .await
+            .expect("second materialize hits marker fast path");
+
+        let new_reads: Vec<String> = fs
+            .recorded_paths(FilesystemOperation::ReadFile)
+            .into_iter()
+            .skip(reads_after_first)
+            .map(|path| path.as_str().to_string())
+            .collect();
+        assert_eq!(
+            new_reads,
+            vec!["/system/extensions/.materialized/fast-boot.sha256".to_string()],
+            "restart must read only the digest marker, never re-read .wasm/schema assets"
+        );
+
+        // If an asset is deleted externally, stat() catches it and re-materializes.
+        let wasm_path = VirtualPath::new("/system/extensions/fast-boot/wasm/tool.wasm").unwrap();
+        fs.delete(&wasm_path).await.unwrap();
+        materialize_available_extension(&fs, &package)
+            .await
+            .expect("re-materialize after missing asset");
+        assert!(
+            fs.read_file(&wasm_path).await.is_ok(),
+            "missing asset must be restored even when digest marker still exists"
+        );
+    }
+
+    #[tokio::test]
+    async fn materialize_stamps_marker_for_preexisting_install_without_rewriting_assets() {
+        let fs =
+            ironclaw_filesystem::FaultInjecting::new(ironclaw_filesystem::InMemoryBackend::new());
+        let package = imported_extension_package(importable_tool_bundle_files("legacy-boot"), &[])
+            .expect("valid package");
+        for asset in &package.assets {
+            let path = extension_asset_path(&package.package.id, &asset.path).unwrap();
+            let AvailableExtensionAssetContent::Bytes(bytes) = &asset.content;
+            fs.write_file(&path, bytes).await.unwrap();
+        }
+        let writes_before = fs.recorded_paths(FilesystemOperation::WriteFile).len();
+
+        // First boot on an already-materialized install stamps only the marker
+        // without rewriting any extension asset.
+        materialize_available_extension(&fs, &package)
+            .await
+            .expect("first boot stamps marker");
+        let new_writes: Vec<String> = fs
+            .recorded_paths(FilesystemOperation::WriteFile)
+            .into_iter()
+            .skip(writes_before)
+            .map(|p| p.as_str().to_string())
+            .collect();
+        assert_eq!(
+            new_writes,
+            vec!["/system/extensions/.materialized/legacy-boot.sha256".to_string()]
+        );
+
+        // Next boot hits the fast path: zero asset reads, zero writes.
+        let reads_before = fs.recorded_paths(FilesystemOperation::ReadFile).len();
+        let writes_before_second = fs.recorded_paths(FilesystemOperation::WriteFile).len();
+        materialize_available_extension(&fs, &package)
+            .await
+            .expect("second boot hits fast path");
+        let second_reads: Vec<String> = fs
+            .recorded_paths(FilesystemOperation::ReadFile)
+            .into_iter()
+            .skip(reads_before)
+            .map(|p| p.as_str().to_string())
+            .collect();
+        assert_eq!(
+            second_reads,
+            vec!["/system/extensions/.materialized/legacy-boot.sha256".to_string()]
+        );
+        assert_eq!(
+            fs.recorded_paths(FilesystemOperation::WriteFile).len(),
+            writes_before_second
+        );
     }
 }

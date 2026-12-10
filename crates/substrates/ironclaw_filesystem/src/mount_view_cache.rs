@@ -37,13 +37,13 @@ impl TenantUserMountViewCache {
         self.views.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The cached view for `scope`'s tenant and user, or `build(tenant, user)`
-    /// (cached on success).
-    pub fn get_or_build(
+    /// The cached shared view for `scope`'s tenant and user, or `build(tenant, user)`
+    /// (cached on success). Returns an `Arc<MountView>` without cloning grants on hit.
+    pub fn get_or_build_shared(
         &self,
         scope: &ResourceScope,
         build: impl FnOnce(&str, &str) -> Result<MountView, HostApiError>,
-    ) -> Result<MountView, HostApiError> {
+    ) -> Result<Arc<MountView>, HostApiError> {
         let (tenant, user) = (scope.tenant_id.as_str(), scope.user_id.as_str());
         let cached = self
             .lock()
@@ -52,9 +52,9 @@ impl TenantUserMountViewCache {
             .and_then(|users| users.get(user))
             .cloned();
         if let Some(view) = cached {
-            return Ok(MountView::clone(&view));
+            return Ok(view);
         }
-        let view = build(tenant, user)?;
+        let view = Arc::new(build(tenant, user)?);
         let mut table = self.lock();
         if table.1 >= Self::MAX_ENTRIES {
             *table = (HashMap::new(), 0);
@@ -63,11 +63,22 @@ impl TenantUserMountViewCache {
             .0
             .entry(tenant.to_string())
             .or_default()
-            .insert(user.to_string(), Arc::new(view.clone()));
+            .insert(user.to_string(), Arc::clone(&view));
         if previous.is_none() {
             table.1 += 1;
         }
         Ok(view)
+    }
+
+    /// The cached view for `scope`'s tenant and user, or `build(tenant, user)`
+    /// (cached on success).
+    pub fn get_or_build(
+        &self,
+        scope: &ResourceScope,
+        build: impl FnOnce(&str, &str) -> Result<MountView, HostApiError>,
+    ) -> Result<MountView, HostApiError> {
+        self.get_or_build_shared(scope, build)
+            .map(|view| MountView::clone(&view))
     }
 }
 

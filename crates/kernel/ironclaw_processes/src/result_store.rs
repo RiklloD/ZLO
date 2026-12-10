@@ -23,6 +23,7 @@ where
     F: RootFilesystem,
 {
     filesystem: Arc<ScopedFilesystem<F>>,
+    change_notifier: Arc<crate::ProcessChangeNotifier>,
 }
 
 impl<F> ProcessResultStore<F>
@@ -30,7 +31,10 @@ where
     F: RootFilesystem,
 {
     pub fn new(filesystem: Arc<ScopedFilesystem<F>>) -> Self {
-        Self { filesystem }
+        Self {
+            filesystem,
+            change_notifier: Arc::new(crate::ProcessChangeNotifier::new()),
+        }
     }
 
     pub fn from_arc(filesystem: Arc<ScopedFilesystem<F>>) -> Self {
@@ -44,6 +48,7 @@ where
         self.filesystem
             .put(&record.scope, &path, entry, CasExpectation::Any)
             .await?;
+        self.change_notifier.notify(record.process_id);
         Ok(())
     }
 
@@ -181,6 +186,10 @@ where
             return Ok(None);
         };
         deserialize::<Value>(&versioned.entry.body).map(Some)
+    }
+
+    fn change_notifier(&self) -> Option<Arc<crate::ProcessChangeNotifier>> {
+        Some(Arc::clone(&self.change_notifier))
     }
 }
 

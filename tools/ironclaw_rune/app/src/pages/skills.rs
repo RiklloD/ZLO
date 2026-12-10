@@ -444,11 +444,18 @@ fn render_skill(s: &State, k: &Kit, x: &RebornSkillInfo) -> El {
                             ),
                     ),
                 (None, false) => spinner(k),
-                (Some(body), false) => col().w_full().gap(8.).child(rule(p)).child(
-                    Markdown::new(body.clone())
-                        .build(k)
-                        .key(format!("skill-md-{}", x.name)),
-                ),
+                (Some(body), false) => {
+                    let version = (body.as_str(), s.palette_rev, s.prefs.ui_font_size.to_bits());
+                    col().w_full().gap(8.).child(rule(p)).child(rune::memo(
+                        format!("skill-md-memo:{}", x.name),
+                        version,
+                        || {
+                            Markdown::new(body.as_str())
+                                .build(k)
+                                .key(format!("skill-md-{}", x.name))
+                        },
+                    ))
+                }
             }
             .key(part)
             .transition(motion::reveal()),

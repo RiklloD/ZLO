@@ -206,16 +206,29 @@ fn draw(cx: &Ctx, node: &Node, path: &str, in_row: bool) -> El {
             style,
         } => button(cx, path, label, action, payload, *style),
         Node::List { items } => list(cx, path, items),
-        Node::Markdown { source } => el().key(path.to_string()).w_full().child(
-            Markdown::new(source.clone())
-                .style(
-                    MarkdownStyle::from_kit(cx.k)
-                        .syntax_theme(crate::design::syntax_theme(&cx.s.palette, cx.k))
-                        .body_font(cx.density.body_with_leading()),
-                )
-                .selectable(true)
-                .build(cx.k),
-        ),
+        Node::Markdown { source } => {
+            let body_font = cx.density.body_with_leading();
+            let version = (
+                source.as_str(),
+                cx.s.palette_rev,
+                cx.s.prefs.ui_font_size.to_bits(),
+                body_font.size.to_bits(),
+            );
+            el().key(path.to_string()).w_full().child(rune::memo(
+                format!("plugin-md:{path}"),
+                version,
+                || {
+                    Markdown::new(source.as_str())
+                        .style(
+                            MarkdownStyle::from_kit(cx.k)
+                                .syntax_theme(crate::design::syntax_theme(&cx.s.palette, cx.k))
+                                .body_font(body_font),
+                        )
+                        .selectable(true)
+                        .build(cx.k)
+                },
+            ))
+        }
         Node::Divider => el()
             .key(path.to_string())
             .w_full()

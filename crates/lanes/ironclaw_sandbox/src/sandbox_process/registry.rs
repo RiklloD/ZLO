@@ -97,6 +97,7 @@ pub(crate) fn existing_container_decision(
 #[derive(Debug, Default)]
 pub struct SandboxActivityRegistry {
     state: Mutex<HashMap<RebornSandboxUserKey, ActivityEntry>>,
+    activity_wake: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Debug)]
@@ -115,6 +116,14 @@ const MAX_TRACKED_USERS: usize = 4096;
 impl SandboxActivityRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    pub(super) fn activity_wake(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.activity_wake)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<RebornSandboxUserKey, ActivityEntry>> {
@@ -156,6 +165,7 @@ impl SandboxActivityRegistry {
             stopped_at: None,
             egress_suspended: false,
         });
+        self.activity_wake.notify_one();
         entry.active_execs = entry.active_execs.saturating_add(1);
         entry.last_activity = Instant::now();
         entry.stopped_at = None;
@@ -228,6 +238,7 @@ impl SandboxActivityRegistry {
                 egress_suspended: false,
             },
         );
+        self.activity_wake.notify_one();
         Ok(())
     }
 

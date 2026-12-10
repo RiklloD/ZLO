@@ -1077,10 +1077,18 @@ pub(crate) fn set_error(s: &mut State, id: &str, message: impl Into<String>) {
 /// seconds and the copy check turning back, for the open chat and its side
 /// chats.
 pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let mut ids: Vec<String> = s.chat.iter().map(|c| c.thread_id.clone()).collect();
-    ids.extend(side::side_chat_ids(s));
+    let side_ids = side::side_chat_ids(s);
+    if side_ids.is_empty() {
+        let Some(main_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) else {
+            return false;
+        };
+        return poll_one(s, &main_id, tx);
+    }
     let mut changed = false;
-    for id in ids {
+    if let Some(main_id) = s.chat.as_ref().map(|c| c.thread_id.clone()) {
+        changed |= poll_one(s, &main_id, tx);
+    }
+    for id in side_ids {
         changed |= poll_one(s, &id, tx);
     }
     changed

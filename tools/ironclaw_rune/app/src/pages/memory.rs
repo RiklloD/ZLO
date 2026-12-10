@@ -772,10 +772,19 @@ fn render_open(s: &State, k: &Kit) -> Option<El> {
             })
             .build(k)
             .key(format!("memory-editor-{}", open.generation)),
-        None => Markdown::new(doc.content.clone())
-            .selectable(true)
-            .build(k)
-            .key(format!("memory:{}", doc.path)),
+        None => {
+            let version = (
+                doc.content.as_str(),
+                s.palette_rev,
+                s.prefs.ui_font_size.to_bits(),
+            );
+            rune::memo(format!("memory-md-memo:{}", doc.path), version, || {
+                Markdown::new(doc.content.as_str())
+                    .selectable(true)
+                    .build(k)
+                    .key(format!("memory:{}", doc.path))
+            })
+        }
     };
     // Opens under the list with a wipe, and its height springs as the
     // editor takes the reader's place (and back).
