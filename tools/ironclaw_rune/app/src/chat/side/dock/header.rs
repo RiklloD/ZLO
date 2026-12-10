@@ -129,11 +129,10 @@ fn header_content(s: &State, k: &Kit, dock: Dock) -> El {
         bar = bar.child(session::chat_actions(s));
     } else if tab.coding() {
         if let Some(x) = side(s) {
-            if let Some(folder) = &x.folder {
+            if let Some(wt) = x.worktree.as_ref().filter(|w| w.bound()) {
+                bar = bar.child(worktree_chip(s, dock, wt));
+            } else if let Some(folder) = &x.folder {
                 bar = bar.child(folder_chip(s, dock, folder));
-                if let Some(wt) = &x.worktree {
-                    bar = bar.child(worktree_chip(s, dock, wt));
-                }
             } else {
                 bar = bar.child(
                     row()

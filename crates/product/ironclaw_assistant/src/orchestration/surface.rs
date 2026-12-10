@@ -1221,16 +1221,24 @@ impl ProductSurface for OrchestratedProductSurface {
             }
             THREAD_DELETE_CAPABILITY_ID => {
                 // A CLI thread may have background work (idle compaction)
-                // even when no turn runs; end it before the thread goes.
+                // even when no turn runs; end it before the thread goes, and
+                // remove an empty worktree so deleting a thread leaves no
+                // unused folder behind (worktrees with changes or commits
+                // are kept).
                 if let Some(id) = request
                     .input
                     .get("thread_id")
                     .and_then(Value::as_str)
                     .and_then(|raw| ThreadId::new(raw).ok())
-                    && self.engine.owned_thread(&id, &scope).await.is_ok()
-                    && let Some(thread) = self.external(&id, &scope).await
+                    && let Ok(owned) = self.engine.owned_thread(&id, &scope).await
                 {
-                    soft("delete cleanup", self.engine.forget_external(&thread).await);
+                    if let Some(thread) = self.external(&id, &scope).await {
+                        soft("delete cleanup", self.engine.forget_external(&thread).await);
+                    }
+                    soft(
+                        "worktree delete cleanup",
+                        self.engine.clean_worktree(&owned).await,
+                    );
                 }
                 self.inner.invoke(caller, request).await
             }

@@ -288,7 +288,11 @@ pub(super) fn new_draft_card(s: &State, k: &Kit) -> Option<El> {
         .unwrap_or_else(|| DEFAULT_PROFILE_ID.into());
     let profile = s.workspace.inbox.profile(&profile_id);
     let name = profile.map_or_else(|| profile_id.clone(), |p| p.display_name.clone());
-    let branch = profile.and_then(|p| p.git_branch.clone());
+    let branch = match s.workspace.draft.as_ref() {
+        Some(open) if draft::in_worktree(s, open) => Some("New branch".to_string()),
+        Some(open) => draft::draft_git_branch(s, open),
+        None => profile.and_then(|p| p.git_branch.clone()),
+    };
     let wash = if active {
         ui::selected_wash(p)
     } else {

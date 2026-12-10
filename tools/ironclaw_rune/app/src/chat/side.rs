@@ -647,7 +647,7 @@ fn load(s: &mut State, tab: Tab) {
 
 /// A thread bound to its own git worktree works there: point the coding
 /// tabs at it (without remembering it as the thread's project folder).
-fn worktree_load(s: &mut State) {
+pub(super) fn worktree_load(s: &mut State) {
     let Some(thread) = thread_id(s) else { return };
     let asked = thread.clone();
     jobs::run(
@@ -661,11 +661,34 @@ fn worktree_load(s: &mut State) {
                 x.worktree = Some(view);
                 set_folder(s, path, false);
             }
-            Ok(_) => {}
+            Ok(_) => {
+                if let Some(x) = side_of(s, &thread) {
+                    x.worktree = None;
+                }
+            }
             // Older gateways have no worktree route.
             Err(e) => tracing::debug!(error = %e, "worktree status unavailable"),
         },
     );
+}
+
+/// The thread's worktree was removed: clear the binding, point the coding
+/// tabs back at the source checkout or profile folder, and refresh the inbox.
+pub(super) fn worktree_removed(s: &mut State, thread: &str, source_dir: Option<PathBuf>) {
+    if let Some(x) = side_of(s, thread) {
+        x.worktree = None;
+        x.folder = None;
+        x.from_profile = false;
+    }
+    if thread_id(s).as_deref() == Some(thread) {
+        adopt_profile_folder(s, thread);
+        if side(s).is_some_and(|x| x.folder.is_none())
+            && let Some(dir) = source_dir.filter(|d| d.is_dir())
+        {
+            set_folder(s, dir, false);
+        }
+    }
+    crate::workspace::thread_updated(s);
 }
 
 /// Point the coding tabs at `folder`. `remember` saves it for this thread.

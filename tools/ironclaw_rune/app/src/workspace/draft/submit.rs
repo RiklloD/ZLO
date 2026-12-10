@@ -33,6 +33,9 @@ pub(super) struct Submission {
     pick: Option<(String, String)>,
     effort: Option<String>,
     worktree: Option<Option<String>>,
+    /// True when the person explicitly chose "New worktree" on the draft
+    /// screen (never silently dropped back to Local).
+    explicit_worktree: bool,
 }
 
 impl Submission {
@@ -44,21 +47,7 @@ impl Submission {
         files: Vec<StagedFile>,
         origin: Origin,
     ) -> Self {
-        // A profile with its own git folder branches from that folder (the
-        // backend's default); others from the last project folder used.
-        let profile_is_git = s
-            .workspace
-            .inbox
-            .profile(&draft.profile)
-            .is_some_and(|p| p.git_branch.is_some());
-        let worktree_dir = if profile_is_git {
-            None
-        } else {
-            s.prefs
-                .last_project
-                .clone()
-                .map(|p| p.to_string_lossy().into_owned())
-        };
+        let worktree_dir = super::worktree_source_dir(s, draft);
         Self {
             origin,
             content,
@@ -68,6 +57,7 @@ impl Submission {
             pick: crate::chat::model_picker::pending(&draft.picker),
             effort: crate::chat::model_picker::pending_effort(&draft.picker),
             worktree: super::in_worktree(s, draft).then_some(worktree_dir),
+            explicit_worktree: draft.worktree == Some(true),
         }
     }
 
@@ -157,10 +147,13 @@ pub(super) fn submit(s: &mut State, sub: Submission, voice: Option<crate::voice:
     let pick = sub.pick.clone();
     let effort = sub.effort.clone();
     let worktree = sub.worktree.clone();
+    let explicit_worktree = sub.explicit_worktree;
     jobs::run(
         s,
         "new thread",
-        move |c| async move { create(&c, &profile, pick, effort, worktree).await },
+        move |c| async move {
+            create(&c, &profile, pick, effort, worktree, explicit_worktree).await
+        },
         move |s, result, tx| match result {
             Ok(id) => {
                 // The person sent it: this reply is a queued update, which
@@ -210,6 +203,7 @@ async fn create(
     pick: Option<(String, String)>,
     effort: Option<String>,
     worktree: Option<Option<String>>,
+    explicit_worktree: bool,
 ) -> Result<String, ClientError> {
     let id = match c.create_profile_thread(profile).await {
         Ok(created) => created.thread_id,
@@ -228,10 +222,12 @@ async fn create(
         (None, None) => {}
     }
     // Made before the first message, so every turn runs there; only on a
-    // runtime that can work there. The thread's own route decides, not the
-    // screen's pill, which may still show the previous profile's default.
+    // runtime that can work there. When the worktree came from the automatic
+    // default setting (not an explicit user pick), an unsupported runtime
+    // falls back to Local; an explicit "New worktree" pick refuses rather
+    // than silently editing main.
     let worktree = match worktree {
-        Some(_) if runtime_refuses_worktrees(c, &id).await => {
+        Some(_) if !explicit_worktree && runtime_refuses_worktrees(c, &id).await => {
             tracing::debug!("new thread's runtime cannot run in a worktree; it works Local");
             None
         }
@@ -401,7 +397,16 @@ mod tests {
         });
         assert_eq!(sent(&s).worktree, None, "nothing to branch from");
 
-        s.prefs.last_project = Some("/Users/you/code/site".into());
+        let site = std::env::temp_dir().join(format!(
+            "zlo-submit-worktree-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(site.join(".git")).unwrap();
+        std::fs::write(site.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        s.prefs.last_project = Some(site.clone());
         s.workspace.draft = Some({
             let mut d = empty_draft("default");
             d.input.replace_text("hello");
@@ -410,9 +415,10 @@ mod tests {
         set_worktree(&mut s, true);
         assert_eq!(
             sent(&s).worktree,
-            Some(Some("/Users/you/code/site".into())),
+            Some(Some(site.to_string_lossy().into_owned())),
             "no git folder of its own: the last project folder"
         );
+        let _ = std::fs::remove_dir_all(&site);
     }
 
     /// A worktree the backend refuses (the model's runtime cannot run in
@@ -441,7 +447,7 @@ mod tests {
             .expect("runtime");
         let c = backend.client();
 
-        let refused = rt.block_on(create(c, "work", None, None, Some(None)));
+        let refused = rt.block_on(create(c, "work", None, None, Some(None), false));
         let Err(ClientError::Refused { code, message }) = refused else {
             panic!("refused: {refused:?}")
         };
@@ -451,7 +457,7 @@ mod tests {
         assert_eq!(gateway.requests_to("/threads/t9/worktree"), 1);
         assert_eq!(gateway.requests_to("/threads/t9"), 0, "nothing is deleted");
 
-        let local = rt.block_on(create(c, "work", None, None, None));
+        let local = rt.block_on(create(c, "work", None, None, None, false));
         assert_eq!(local.ok().as_deref(), Some("t9"));
         assert_eq!(
             gateway.requests_to("/threads/t9/worktree"),
@@ -469,12 +475,23 @@ mod tests {
                 r#"{"threadId":"t9","runtime":"codex","provider":"codex","providers":[{"provider":"codex","name":"Codex","runtime":"codex","worktrees":false},{"provider":"claude-cli","name":"Claude CLI","runtime":"claude-cli","worktrees":true}]}"#,
             ),
         );
-        let switched = rt.block_on(create(c, "work", None, None, Some(None)));
+        let switched = rt.block_on(create(c, "work", None, None, Some(None), false));
         assert_eq!(switched.ok().as_deref(), Some("t9"));
         assert_eq!(
             gateway.requests_to("/threads/t9/worktree"),
             1,
-            "no worktree asked on Codex"
+            "automatic default falls back to Local on an unsupported runtime"
+        );
+        // An explicit "New worktree" choice is never silently dropped to Local.
+        let explicit_refused = rt.block_on(create(c, "work", None, None, Some(None), true));
+        assert!(matches!(
+            explicit_refused,
+            Err(ClientError::Refused { ref code, .. }) if code == "worktree_unavailable"
+        ));
+        assert_eq!(
+            gateway.requests_to("/threads/t9/worktree"),
+            2,
+            "explicit New worktree asks the backend instead of silently editing main"
         );
         // On a runtime that can, it is asked for.
         gateway.route(
@@ -487,9 +504,9 @@ mod tests {
             "/threads/t9/worktree",
             Answer::ok(r#"{"path":"/wt/t9","branch":"zlo/t9","state":"active","exists":true}"#),
         );
-        let made = rt.block_on(create(c, "work", None, None, Some(None)));
+        let made = rt.block_on(create(c, "work", None, None, Some(None), true));
         assert_eq!(made.ok().as_deref(), Some("t9"));
-        assert_eq!(gateway.requests_to("/threads/t9/worktree"), 2);
+        assert_eq!(gateway.requests_to("/threads/t9/worktree"), 3);
     }
 
     #[test]

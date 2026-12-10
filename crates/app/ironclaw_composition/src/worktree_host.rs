@@ -110,17 +110,20 @@ impl HostCommandRunner for HostProcessCommands {
 }
 
 /// Turn on worktree isolation for `engine`: worktrees under
-/// `$HOME/.ironclaw/worktrees`, project setup hooks approved through
-/// `approver` (the CLI bridge's gate). Without `HOME` the engine refuses
-/// `isolation='worktree'` model-visibly.
+/// `$ZLO_HOME/worktrees` (default `~/.zlo/worktrees`), project setup hooks
+/// approved through `approver` (the CLI bridge's gate). Without `HOME` the
+/// engine refuses `isolation='worktree'` model-visibly.
 pub(crate) fn wire_worktrees<A: HookApprover + 'static>(engine: &Engine, approver: Arc<A>) {
     let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) else {
         return; // silent-ok: no home folder means no worktree root; delegation reports it
     };
     let home = PathBuf::from(home);
+    let root = ironclaw_config::RebornHome::resolve_from_env()
+        .map(|h| h.path().join("worktrees"))
+        .unwrap_or_else(|_| home.join(".zlo").join("worktrees"));
     engine.set_worktree_host(WorktreeHost {
-        runner: Arc::new(HostProcessCommands::new(home.clone())),
-        root: home.join(".ironclaw").join("worktrees"),
+        runner: Arc::new(HostProcessCommands::new(home)),
+        root,
         approver,
     });
 }

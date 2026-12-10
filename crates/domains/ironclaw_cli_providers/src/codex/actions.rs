@@ -98,7 +98,7 @@ pub(super) async fn run_compaction(
         Ok(None) => config.work_dir.clone(),
         Err(_) => return Compacted::Failed("workspace_unavailable".into()),
     };
-    let (mut child, pgid) = match spawn_app_server(config) {
+    let (mut child, pgid) = match spawn_app_server(config, &cwd) {
         Ok(spawned) => spawned,
         Err(error) => return Compacted::Failed(error.code().into()),
     };

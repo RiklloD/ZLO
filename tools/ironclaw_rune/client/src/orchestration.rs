@@ -412,6 +412,30 @@ pub struct WorktreeView {
     pub setup_log: Option<String>,
 }
 
+/// Outcome of `POST /threads/{id}/worktree` with `action: "merge"`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeResult {
+    #[serde(default)]
+    pub merged: bool,
+    #[serde(default)]
+    pub branch: String,
+    #[serde(default)]
+    pub commits: u64,
+    #[serde(default)]
+    pub message: String,
+}
+
+/// Outcome of `POST /threads/{id}/worktree` with `action: "remove"`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeRemoveResult {
+    #[serde(default)]
+    pub branch_kept: bool,
+    #[serde(default)]
+    pub message: String,
+}
+
 impl WorktreeView {
     /// The thread works in it now.
     pub fn bound(&self) -> bool {
@@ -641,6 +665,38 @@ impl Client {
         }
         self.orch_post(format!("{V2}/threads/{}/worktree", seg(thread_id)), body)
             .await
+    }
+
+    /// Merge the thread's worktree branch into the checkout it came from.
+    /// Nothing is ever forced or committed on the user's behalf.
+    pub async fn merge_thread_worktree(
+        &self,
+        thread_id: &str,
+        strategy: Option<&str>,
+        on_conflict: Option<&str>,
+    ) -> Result<WorktreeMergeResult, ClientError> {
+        let mut body = json!({"action": "merge"});
+        if let Some(s) = strategy {
+            body["strategy"] = json!(s);
+        }
+        if let Some(c) = on_conflict {
+            body["on_conflict"] = json!(c);
+        }
+        self.orch_post(format!("{V2}/threads/{}/worktree", seg(thread_id)), body)
+            .await
+    }
+
+    /// Remove the thread's worktree folder; refused when dirty, and unmerged
+    /// commits keep their branch and archive ref.
+    pub async fn remove_thread_worktree(
+        &self,
+        thread_id: &str,
+    ) -> Result<WorktreeRemoveResult, ClientError> {
+        self.orch_post(
+            format!("{V2}/threads/{}/worktree", seg(thread_id)),
+            json!({"action": "remove"}),
+        )
+        .await
     }
 
     /// Merge a fork back; the target defaults to the thread it came from.

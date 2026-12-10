@@ -31,8 +31,8 @@ pub fn view(s: &State, k: &Kit) -> El {
                 "New threads in their own worktree",
                 Some(
                     "For profiles whose folder is a git checkout: each new thread gets its own \
-                     worktree and branch, made from main. Off: threads work in the profile's \
-                     folder. The new-thread screen can still switch either way.",
+                     worktree and branch, made from the default branch. Off: threads work in the \
+                     profile's folder. The new-thread screen can still switch either way.",
                 ),
                 own.key("worktrees-own"),
             ),
