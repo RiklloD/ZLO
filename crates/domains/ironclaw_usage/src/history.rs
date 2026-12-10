@@ -420,9 +420,9 @@ async fn fetch_prices(egress: &dyn NetworkHttpEgress) -> Option<Vec<u8>> {
 /// models.dev: `{provider: {models: {id: {cost: {input, output, cache_read,
 /// cache_write}}}}}`, dollars per million tokens. Each model is keyed by its
 /// lowercased id. A bare id takes its maker's price for Anthropic and
-/// OpenAI models, and otherwise the price most providers list: resellers
-/// mirror the maker's list price, so one undercutting reseller cannot set it
-/// (ties go to the first provider by id). A model without both input and
+/// OpenAI models, and otherwise the price most providers list ([`most_listed`]):
+/// resellers mirror the maker's list price, so one undercutting reseller
+/// cannot set it. A model without both input and
 /// output prices is left unpriced (half a price would under-report).
 fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
     #[derive(Deserialize)]
@@ -448,32 +448,39 @@ fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
     };
     let mut providers: Vec<(String, Provider)> = catalog.into_iter().collect();
     providers.sort_by(|a, b| a.0.cmp(&b.0));
-    // Every listing of each bare id, flagged when it is the maker's own.
-    let mut listed: HashMap<String, Vec<(bool, Rate)>> = HashMap::new();
+    // Each provider's listing of each bare id (one vote per provider: an
+    // aggregator listing several upstreams counts once, its first id wins).
+    let mut listed: HashMap<String, Vec<Listing>> = HashMap::new();
     for (provider_id, provider) in providers {
         let maker = matches!(provider_id.as_str(), "anthropic" | "openai");
-        for (id, model) in provider.models {
+        let mut models: Vec<(String, Model)> = provider.models.into_iter().collect();
+        models.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut voted = HashSet::new();
+        for (id, model) in models {
             let Some(cost) = model.cost else { continue };
             let (Some(input), Some(output)) = (cost.input, cost.output) else {
                 continue;
             };
             let per = 1e-6;
-            let rate = Rate {
+            let listing = Listing {
+                maker,
                 input: input * per,
                 output: output * per,
-                cache_read: cost.cache_read.unwrap_or(input) * per,
-                cache_write: cost.cache_write.unwrap_or(input) * per,
+                cache_read: cost.cache_read.map(|r| r * per),
+                cache_write: cost.cache_write.map(|w| w * per),
             };
             let key = id.trim().to_ascii_lowercase();
             let bare = key.rsplit('/').next().unwrap_or(&key).to_string();
             if key != bare {
-                rates.entry(key).or_insert(rate);
+                rates.entry(key).or_insert(listing.rate());
             }
-            listed.entry(bare).or_default().push((maker, rate));
+            if voted.insert(bare.clone()) {
+                listed.entry(bare).or_default().push(listing);
+            }
         }
     }
     for (bare, listings) in listed {
-        let maker = listings.iter().find(|(maker, _)| *maker).map(|(_, r)| *r);
+        let maker = listings.iter().find(|l| l.maker).map(Listing::rate);
         if let Some(rate) = maker.or_else(|| most_listed(&listings)) {
             rates.insert(bare, rate);
         }
@@ -481,34 +488,69 @@ fn parse_rates(body: &[u8]) -> HashMap<String, Rate> {
     rates
 }
 
-/// The listing whose input and output prices the most providers share; the
-/// first such listing on a tie. Free listings (promotions, free tiers) count
-/// only when every listing is free.
-fn most_listed(listings: &[(bool, Rate)]) -> Option<Rate> {
-    let free = |r: &Rate| r.input == 0. && r.output == 0.;
-    let paid: Vec<Rate> = listings
-        .iter()
-        .map(|(_, r)| *r)
-        .filter(|r| !free(r))
-        .collect();
-    let pool = if paid.is_empty() {
-        listings.iter().map(|(_, r)| *r).collect()
+/// One provider's price for a model; cache prices only when it lists them.
+#[derive(Clone, Copy)]
+struct Listing {
+    maker: bool,
+    input: f64,
+    output: f64,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+}
+
+impl Listing {
+    /// A cache price the provider leaves out is charged as input.
+    fn rate(&self) -> Rate {
+        Rate {
+            input: self.input,
+            output: self.output,
+            cache_read: self.cache_read.unwrap_or(self.input),
+            cache_write: self.cache_write.unwrap_or(self.input),
+        }
+    }
+}
+
+/// The input and output prices most providers share (the first on a tie),
+/// with the cache prices most of those providers list; a cache price none of
+/// them lists is charged as input. Free listings (promotions, free tiers)
+/// count only when every listing is free.
+fn most_listed(listings: &[Listing]) -> Option<Rate> {
+    let free = |l: &&Listing| l.input == 0. && l.output == 0.;
+    let paid: Vec<&Listing> = listings.iter().filter(|l| !free(l)).collect();
+    let pool: Vec<&Listing> = if paid.is_empty() {
+        listings.iter().collect()
     } else {
         paid
     };
-    let price = |r: &Rate| (r.input.to_bits(), r.output.to_bits());
-    let mut counts: HashMap<(u64, u64), usize> = HashMap::new();
-    for rate in &pool {
-        *counts.entry(price(rate)).or_default() += 1;
+    let price = |l: &Listing| (l.input.to_bits(), l.output.to_bits());
+    let winner = modal(pool.iter().map(|l| price(l)))?;
+    let group: Vec<&&Listing> = pool.iter().filter(|l| price(l) == winner).collect();
+    let first = group.first()?;
+    let cache = |pick: fn(&Listing) -> Option<f64>| {
+        modal(group.iter().filter_map(|l| pick(l).map(f64::to_bits))).map(f64::from_bits)
+    };
+    Some(Rate {
+        input: first.input,
+        output: first.output,
+        cache_read: cache(|l| l.cache_read).unwrap_or(first.input),
+        cache_write: cache(|l| l.cache_write).unwrap_or(first.input),
+    })
+}
+
+/// The most frequent value, the first seen on a tie.
+fn modal<T: Copy + Eq + std::hash::Hash>(values: impl Iterator<Item = T> + Clone) -> Option<T> {
+    let mut counts: HashMap<T, usize> = HashMap::new();
+    for v in values.clone() {
+        *counts.entry(v).or_default() += 1;
     }
-    let mut best: Option<(usize, Rate)> = None;
-    for rate in pool {
-        let count = counts.get(&price(&rate)).copied().unwrap_or(0);
+    let mut best: Option<(usize, T)> = None;
+    for v in values {
+        let count = counts.get(&v).copied().unwrap_or(0);
         if best.is_none_or(|(most, _)| count > most) {
-            best = Some((count, rate));
+            best = Some((count, v));
         }
     }
-    best.map(|(_, rate)| rate)
+    best.map(|(_, v)| v)
 }
 
 /// `None` for ids that name no single model: `<synthetic>` placeholders and
@@ -1051,6 +1093,18 @@ mod tests {
         let body = br#"{"a":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"b":{"models":{"m-1":{"cost":{"input":0,"output":0}}}},"c":{"models":{"m-1":{"cost":{"input":2,"output":8}}}}}"#;
         let rate = *lookup(&parse_rates(body), "m-1").unwrap();
         assert!((rate.output - 8e-6).abs() < 1e-12, "the paid price wins");
+
+        // The first provider with the winning price omits its cache price;
+        // the cache price the rest of that group lists is used, not input.
+        let body = br#"{"a-first":{"models":{"m-2":{"cost":{"input":0.5,"output":3}}}},"b":{"models":{"m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}},"c":{"models":{"v/m-2":{"cost":{"input":0.5,"output":3,"cache_read":0.05}}}}}"#;
+        let rate = *lookup(&parse_rates(body), "m-2").unwrap();
+        assert!((rate.cache_read - 0.05e-6).abs() < 1e-12, "{rate:?}");
+        assert!((rate.cache_write - 0.5e-6).abs() < 1e-12, "unlisted: input");
+
+        // An aggregator listing one model under several upstreams votes once.
+        let body = br#"{"agg":{"models":{"x/m-3":{"cost":{"input":1,"output":1}},"y/m-3":{"cost":{"input":1,"output":1}}}},"p":{"models":{"m-3":{"cost":{"input":2,"output":2}}}},"q":{"models":{"m-3":{"cost":{"input":2,"output":2}}}}}"#;
+        let rate = *lookup(&parse_rates(body), "m-3").unwrap();
+        assert!((rate.input - 2e-6).abs() < 1e-12, "{rate:?}");
     }
 
     #[test]

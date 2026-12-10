@@ -364,3 +364,51 @@ fn names_normalise_and_variants_share_a_price() {
     assert_eq!(rate_model("gemini-3-flash"), "gemini-3-flash-preview");
     assert_eq!(rate_model("claude-opus-4-6"), "claude-opus-4-6");
 }
+
+#[tokio::test]
+async fn a_store_from_before_the_window_still_dates_the_call_it_shares() {
+    let Some(sqlite) = sqlite_tool() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let before = 1_780_000_000u64;
+    // The subagent's own store, closed before the window, dates the call.
+    let old = dir.path().join("child.db");
+    seed(
+        &sqlite,
+        &old,
+        &format!(
+            "{TABLES}{}",
+            step_row(
+                0,
+                &[
+                    msg(9, &[num(1, 1533), num(2, 40), text(11, "r-x")].concat()),
+                    msg(8, &num(1, before)),
+                ]
+                .concat()
+            )
+        ),
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&old)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(before))
+        .unwrap();
+    // The parent's copy has no time of its own, so it falls back to now.
+    seed(
+        &sqlite,
+        &dir.path().join("parent.db"),
+        &format!(
+            "{TABLES}{}",
+            step_row(0, &msg(9, &[num(2, 40), text(11, "r-x")].concat()))
+        ),
+    );
+    let since_ms = i64::try_from(before + 3600).unwrap() * 1000;
+    let scanned = read(dir.path(), since_ms, Some(&sqlite), &Cache::default()).await;
+    assert!(
+        scanned.records.is_empty(),
+        "the shared call happened before the window: {:?}",
+        models(&scanned)
+    );
+    let all = read(dir.path(), 0, Some(&sqlite), &Cache::default()).await;
+    assert_eq!(models(&all), ["gemini-4-neon"], "named by the older store");
+}

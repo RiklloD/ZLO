@@ -270,8 +270,6 @@ pub(crate) async fn scan(
         memo.retain(|path, _| visited.contains(path));
     }
 
-    let since =
-        SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(since_ms).unwrap_or(0));
     let mut work = Vec::new();
     for path in paths {
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -285,10 +283,10 @@ pub(crate) async fn scan(
             db: Stamp::of(&meta),
             wal,
         };
-        // A store last written before the window holds nothing in it.
-        if fingerprint.newest().is_some_and(|m| m < since) {
-            continue;
-        }
+        // Every store is resolved, however old: a call a store before the
+        // window shares with a newer one must merge to keep its own time, and
+        // older stores name model numbers newer ones leave bare. The memo
+        // keeps the cost to one read per changed store.
         work.push((path, fingerprint));
     }
     let scanned = u32::try_from(work.len()).unwrap_or(u32::MAX);
@@ -831,11 +829,11 @@ fn metadata(bytes: &[u8], step: bool) -> Result<Metadata, ReadError> {
         id => id,
     };
     let at_ms = if step {
-        timestamp(&nested(&data, 8, Some(TIMESTAMP_FIELDS))?).or(timestamp(&nested(
-            &data,
-            1,
-            Some(TIMESTAMP_FIELDS),
-        )?))
+        // Field 1 is decoded only when field 8 has no time, as in t3code.
+        match timestamp(&nested(&data, 8, Some(TIMESTAMP_FIELDS))?) {
+            Some(at) => Some(at),
+            None => timestamp(&nested(&data, 1, Some(TIMESTAMP_FIELDS))?),
+        }
     } else {
         let wrapper = nested(&data, 9, Some(TIME_WRAPPER_FIELDS))?;
         timestamp(&nested(&wrapper, 4, Some(TIMESTAMP_FIELDS))?)
