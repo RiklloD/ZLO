@@ -309,7 +309,9 @@ impl HistoryScanner {
                     order.push(dedupe.clone());
                 }
                 let Some(key) = key else { continue };
-                sessions.insert(record.session.clone());
+                if !record.session.is_empty() {
+                    sessions.insert(record.session.clone());
+                }
                 // Keyed calls are counted once every copy is merged.
                 if record.dedupe.is_none() {
                     buckets.entry(key).or_default().add(&record, rates);
@@ -476,7 +478,9 @@ impl Bucket {
     fn add(&mut self, record: &Record, rates: Option<&pricing::RateTable>) {
         self.totals.add(&record.totals);
         self.records += 1;
-        self.sessions.insert(record.session.clone());
+        if !record.session.is_empty() {
+            self.sessions.insert(record.session.clone());
+        }
         let priced = pricing::price(rates, record);
         self.cost += priced.cost;
         self.savings += priced.savings;
@@ -629,12 +633,17 @@ fn scan_source(
                     }
                 }
             };
-        file_starts.push(records.len());
+        // Only Codex sessions can span files (a moved rollout).
+        if format == Format::Codex {
+            file_starts.push(records.len());
+        }
+        // A keyed copy from before the window still claims its call, so a
+        // later copy of it is not counted in the window.
         records.extend(
             current
                 .records
                 .iter()
-                .filter(|r| r.at_ms >= since_ms)
+                .filter(|r| r.dedupe.is_some() || r.at_ms >= since_ms)
                 .cloned(),
         );
         if let Ok(mut m) = memo.lock() {
@@ -776,11 +785,25 @@ mod tests {
                 at(60)
             ) + "\n"
         };
+        // A call first written before the window stays out of it, even when
+        // a later copy lands inside (the window starts at local midnight a
+        // day ago, so three days back is always outside).
+        let straddling = |secs: i64, output: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{}","requestId":"r0","sessionId":"s0","message":{{"id":"m0","model":"claude-opus-5-5","usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#,
+                at(secs)
+            ) + "\n"
+        };
         // A subagent's stream start, then its final usage in a resumed copy.
         let projects = dir.path().join("claude");
         std::fs::create_dir_all(projects.join("p")).unwrap();
         std::fs::write(projects.join("p/a.jsonl"), claude(1)).unwrap();
         std::fs::write(projects.join("p/b.jsonl"), claude(90)).unwrap();
+        std::fs::write(
+            projects.join("p/c.jsonl"),
+            straddling(3 * 86_400, 5) + &straddling(30, 70),
+        )
+        .unwrap();
         let rollout = [
             format!(r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"c1"}}}}"#, at(50)),
             format!(r#"{{"type":"turn_context","timestamp":"{}","payload":{{"model":"gpt-6.2-sol"}}}}"#, at(49)),

@@ -62,12 +62,17 @@ pub(super) struct State {
     fork_anchor_ms: i64,
 }
 
+/// JavaScript's largest safe integer.
+const MAX_SAFE: f64 = 9_007_199_254_740_991.;
+
 fn count(value: Option<&Value>, default: u64) -> Option<u64> {
     match value {
         None => Some(default),
         Some(v) => {
             let n = v.as_f64()?;
-            (n.is_finite() && n >= 0. && n.fract() == 0.).then_some(n as u64)
+            // A safe integer, as t3code's schema demands; larger ones drop
+            // the record.
+            (n.is_finite() && (0. ..=MAX_SAFE).contains(&n) && n.fract() == 0.).then_some(n as u64)
         }
     }
 }
@@ -83,21 +88,24 @@ fn read_usage(value: Option<&Value>) -> Option<Usage> {
         count(raw.get("cache_write_input_tokens"), 0)?,
         output,
         count(raw.get("reasoning_output_tokens"), 0)?,
-        count(raw.get("total_tokens"), input + output)?,
+        count(raw.get("total_tokens"), input.checked_add(output)?)?,
     ];
     valid(usage)
 }
 
 fn valid(u: Usage) -> Option<Usage> {
-    (u[CACHED] + u[CACHE_WRITE] <= u[INPUT]
-        && u[REASONING] <= u[OUTPUT]
-        && u[TOTAL] >= u[INPUT] + u[OUTPUT])
-        .then_some(u)
+    let cached = u[CACHED].checked_add(u[CACHE_WRITE])?;
+    let billed = u[INPUT].checked_add(u[OUTPUT])?;
+    (cached <= u[INPUT] && u[REASONING] <= u[OUTPUT] && u[TOTAL] >= billed).then_some(u)
 }
 
 fn add(previous: Option<Usage>, last: &Usage) -> Option<Usage> {
     let base = previous.unwrap_or_default();
-    valid(std::array::from_fn(|k| base[k] + last[k]))
+    let mut out = [0; 6];
+    for k in 0..6 {
+        out[k] = base[k].checked_add(last[k])?;
+    }
+    valid(out)
 }
 
 /// `a - b`, when every part stays non-negative and the result is valid.
@@ -188,8 +196,10 @@ fn bridge(
     let (previous, pending) = (previous?, pending?);
     let (finale, rest) = pending.split_last()?;
     let explained = (0..6).all(|k| {
-        let sum: u64 = pending.iter().map(|p| p.usage[k]).sum();
-        cumulative[k].checked_sub(previous[k]) == Some(sum)
+        let sum = pending
+            .iter()
+            .try_fold(0u64, |sum, p| sum.checked_add(p.usage[k]));
+        sum.is_some() && cumulative[k].checked_sub(previous[k]) == sum
     });
     if !explained {
         return None;
@@ -248,6 +258,7 @@ pub(super) fn parse(line: &[u8], state: &mut State) -> Vec<Record> {
         state.saw_meta = true;
         if let Some(id) = payload
             .get("id")
+            .filter(|v| !v.is_null())
             .or_else(|| payload.get("session_id"))
             .and_then(Value::as_str)
         {
@@ -476,6 +487,20 @@ mod tests {
             (r.totals.uncached, r.totals.cached, r.totals.output),
             (40, 60, 10)
         );
+    }
+
+    #[test]
+    fn unsafe_counts_drop_the_record_and_a_null_id_falls_back() {
+        let records = run(&[
+            r#"{"type":"session_meta","timestamp":"2026-10-24T10:00:00Z","payload":{"id":null,"session_id":"s1"}}"#,
+            r#"{"type":"turn_context","timestamp":"2026-10-24T10:00:01Z","payload":{"model":"gpt-6.2-sol"}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-10-24T10:00:02Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":1e20,"cache_write_input_tokens":1,"output_tokens":0,"total_tokens":100}}}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-10-24T10:00:03Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1e20,"output_tokens":1}}}}"#,
+            r#"{"type":"event_msg","timestamp":"2026-10-24T10:00:04Z","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":30,"output_tokens":3}}}}"#,
+        ]);
+        assert_eq!(records.len(), 1, "only the sane event");
+        assert_eq!(&*records[0].session, "s1");
+        assert_eq!(records[0].totals.sum(), 33);
     }
 
     #[test]
