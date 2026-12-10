@@ -1143,10 +1143,11 @@ pub(super) fn open_local(s: &mut State, path: PathBuf) {
 }
 
 fn read_into(s: &State, thread: String, generation: Generation, local: PathBuf, fetched: bool) {
+    let max_px = preview::max_pane_px(s);
     jobs::blocking(
         s,
         move || {
-            let read = preview::read(&local);
+            let read = preview::read(&local, max_px);
             (read, local)
         },
         move |s, (read, local), tx| {

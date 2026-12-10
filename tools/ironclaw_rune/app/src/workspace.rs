@@ -92,6 +92,9 @@ pub struct Timers {
     pub session_import: Option<Instant>,
     /// The background read of every computer's update status.
     pub updates: Option<Instant>,
+    /// Earliest wake already requested from Rune via `tx.wake_after`, avoiding
+    /// redundant timer re-arms on every frame.
+    pub wake_asked: Option<Instant>,
 }
 
 pub struct WorkspaceState {
@@ -571,10 +574,12 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     // Timers that rest while the window is in the back (the status bar's,
     // a live chat's seconds) start again from the poll: ask for one now.
     if focused {
+        s.workspace.timers.wake_asked = None;
         tx.wake_after(Duration::ZERO);
         crate::remote::peers::wake_asleep(s);
         crate::remote::peers::refresh(s);
         crate::remote::config_sync::window_active(s);
+        crate::chat::computer::on_focus(s);
     }
     if !matches!(s.conn, Conn::Ready) {
         return;

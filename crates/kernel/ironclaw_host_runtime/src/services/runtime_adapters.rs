@@ -1224,39 +1224,62 @@ where
     }
 }
 
+/// Cap on compiled WIT components kept hot in `WasmRuntimeAdapter`'s in-memory
+/// cache. Each compiled component retains JIT code pages in RAM; LRU eviction
+/// bounds steady-state memory on hosts with many extensions.
+const MAX_PREPARED_WASM_MODULES: usize = 32;
+
+#[derive(Default)]
+struct PreparedWasmCache {
+    entries: HashMap<String, Arc<PreparedWitTool>>,
+    order: VecDeque<String>,
+}
+
+impl PreparedWasmCache {
+    fn get(&mut self, key: &str) -> Option<Arc<PreparedWitTool>> {
+        let prepared = self.entries.get(key).cloned()?;
+        if let Some(pos) = self.order.iter().position(|existing| existing == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key.to_string());
+        Some(prepared)
+    }
+
+    fn insert_or_get(
+        &mut self,
+        key: String,
+        prepared: Arc<PreparedWitTool>,
+    ) -> Arc<PreparedWitTool> {
+        if let Some(existing) = self.get(&key) {
+            return existing;
+        }
+        while self.entries.len() >= MAX_PREPARED_WASM_MODULES {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, Arc::clone(&prepared));
+        prepared
+    }
+}
+
 pub(super) struct WasmRuntimeAdapter {
-    runtime: WitToolRuntime,
+    config: WitToolRuntimeConfig,
+    /// Lazily initialized on first WASM tool dispatch so startup allocates no
+    /// `wasmtime::Engine` or epoch-ticker OS thread when no WASM tool runs.
+    runtime: tokio::sync::OnceCell<WitToolRuntime>,
     host: WitToolHost,
     network_policy_store: Arc<NetworkObligationPolicyStore>,
     runtime_http_egress: SharedRuntimeHttpEgress,
     credential_provider: Option<Arc<dyn WasmRuntimeCredentialProvider>>,
     secret_injections: Arc<RuntimeSecretInjectionStore>,
     extension_settings: Arc<dyn ExtensionSettingsReader>,
-    prepared: Mutex<HashMap<String, Arc<PreparedWitTool>>>,
+    prepared: Mutex<PreparedWasmCache>,
 }
 
 impl WasmRuntimeAdapter {
-    pub(crate) fn new(
-        runtime: WitToolRuntime,
-        host: WitToolHost,
-        network_policy_store: Arc<NetworkObligationPolicyStore>,
-        runtime_http_egress: SharedRuntimeHttpEgress,
-        credential_provider: Option<Arc<dyn WasmRuntimeCredentialProvider>>,
-        secret_injections: Arc<RuntimeSecretInjectionStore>,
-        extension_settings: Arc<dyn ExtensionSettingsReader>,
-    ) -> Self {
-        Self {
-            runtime,
-            host,
-            network_policy_store,
-            runtime_http_egress,
-            credential_provider,
-            secret_injections,
-            extension_settings,
-            prepared: Mutex::new(HashMap::new()),
-        }
-    }
-
     pub(crate) fn try_new(
         config: WitToolRuntimeConfig,
         host: WitToolHost,
@@ -1266,20 +1289,46 @@ impl WasmRuntimeAdapter {
         secret_injections: Arc<RuntimeSecretInjectionStore>,
         extension_settings: Arc<dyn ExtensionSettingsReader>,
     ) -> Result<Self, WasmError> {
-        Ok(Self::new(
-            WitToolRuntime::new(config)?,
+        Ok(Self {
+            config,
+            runtime: tokio::sync::OnceCell::new(),
             host,
             network_policy_store,
             runtime_http_egress,
             credential_provider,
             secret_injections,
             extension_settings,
-        ))
+            prepared: Mutex::new(PreparedWasmCache::default()),
+        })
     }
 
-    fn prepared_guard(
-        &self,
-    ) -> Result<MutexGuard<'_, HashMap<String, Arc<PreparedWitTool>>>, DispatchError> {
+    async fn runtime(&self) -> Result<WitToolRuntime, DispatchError> {
+        let runtime = self
+            .runtime
+            .get_or_try_init(|| {
+                let config = self.config.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || WitToolRuntime::new(config))
+                        .await
+                        .map_err(|error| {
+                            WasmError::EngineCreationFailed(format!(
+                                "wasm runtime initialization task failed: {error}"
+                            ))
+                        })?
+                }
+            })
+            .await
+            .map_err(|error| {
+                dispatch_error_for_runtime(
+                    RuntimeKind::Wasm,
+                    wasm_error_kind(&error),
+                    Some(error.to_string()),
+                )
+            })?;
+        Ok(runtime.clone())
+    }
+
+    fn prepared_guard(&self) -> Result<MutexGuard<'_, PreparedWasmCache>, DispatchError> {
         self.prepared.lock().map_err(|error| {
             dispatch_error_for_runtime(
                 RuntimeKind::Wasm,
@@ -1387,11 +1436,11 @@ where
             Some(hash) => format!("{}#{hash}", module_path.as_str()),
             None => module_path.as_str().to_string(),
         };
-        let prepared = self.prepared_guard()?.get(&cache_key).cloned();
+        let runtime = self.runtime().await?;
+        let prepared = self.prepared_guard()?.get(&cache_key);
         if let Some(prepared) = prepared {
             let host = self.host_for_scope(&request.scope, request.capability_id);
-            return execute_prepared_wasm(self.runtime.clone(), prepared, host, request, settings)
-                .await;
+            return execute_prepared_wasm(runtime, prepared, host, request, settings).await;
         }
 
         let wasm_bytes = request
@@ -1412,7 +1461,7 @@ where
         }
         let prepared = Arc::new(
             run_wasm_prepare_blocking(
-                self.runtime.clone(),
+                runtime.clone(),
                 request.package.id.as_str().to_string(),
                 wasm_bytes,
             )
@@ -1425,17 +1474,9 @@ where
                 )
             })?,
         );
-        let prepared = {
-            let mut prepared_cache = self.prepared_guard()?;
-            if let Some(existing) = prepared_cache.get(&cache_key).cloned() {
-                existing
-            } else {
-                prepared_cache.insert(cache_key, Arc::clone(&prepared));
-                prepared
-            }
-        };
+        let prepared = self.prepared_guard()?.insert_or_get(cache_key, prepared);
         let host = self.host_for_scope(&request.scope, request.capability_id);
-        execute_prepared_wasm(self.runtime.clone(), prepared, host, request, settings).await
+        execute_prepared_wasm(runtime, prepared, host, request, settings).await
     }
 }
 

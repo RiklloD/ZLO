@@ -185,6 +185,10 @@ impl LeakScanResult {
 /// Detector for secret leaks in output data.
 #[derive(Clone)]
 pub struct LeakDetector {
+    inner: std::sync::Arc<LeakDetectorInner>,
+}
+
+struct LeakDetectorInner {
     patterns: Vec<RegisteredLeakPattern>,
     /// Literal-prefix pre-filter selecting which patterns can match.
     prefilter: LeakPrefilter,
@@ -194,7 +198,7 @@ impl LeakDetector {
     /// Create a new detector with default patterns.
     ///
     /// The default pattern set is compiled once per process; each call hands
-    /// out a cheap copy that shares the compiled regexes and prefix matcher.
+    /// out an O(1) `Arc` clone sharing the compiled regexes and prefix matcher.
     pub fn new() -> Self {
         static DEFAULT: LazyLock<LeakDetector> =
             LazyLock::new(|| LeakDetector::with_pattern_policies(default_patterns()));
@@ -226,8 +230,10 @@ impl LeakDetector {
                 .map(|registered| registered.pattern.regex.as_str()),
         );
         Self {
-            patterns,
-            prefilter,
+            inner: std::sync::Arc::new(LeakDetectorInner {
+                patterns,
+                prefilter,
+            }),
         }
     }
 
@@ -237,11 +243,14 @@ impl LeakDetector {
         let mut should_block = false;
         let mut redact_ranges = Vec::new();
 
-        let candidate_indices = self.prefilter.candidates(content, self.patterns.len());
+        let candidate_indices = self
+            .inner
+            .prefilter
+            .candidates(content, self.inner.patterns.len());
 
         // Check candidate patterns
         for idx in candidate_indices {
-            let registered = &self.patterns[idx];
+            let registered = &self.inner.patterns[idx];
             let pattern = &registered.pattern;
             for mat in pattern.regex.find_iter(content) {
                 let matched_text = mat.as_str();
@@ -888,18 +897,25 @@ mod tests {
 
         for pattern_name in ["pem_private_key", "ssh_private_key", "pgp_private_key"] {
             let pattern_index = detector
+                .inner
                 .patterns
                 .iter()
                 .position(|registered| registered.pattern.name == pattern_name)
                 .expect("default private-key pattern should exist");
 
             assert!(
-                extract_literal_prefix(detector.patterns[pattern_index].pattern.regex.as_str())
-                    .as_deref()
+                extract_literal_prefix(
+                    detector.inner.patterns[pattern_index]
+                        .pattern
+                        .regex
+                        .as_str()
+                )
+                .as_deref()
                     == Some("-----BEGIN")
                     && !detector
+                        .inner
                         .prefilter
-                        .candidates("no key material here", detector.patterns.len())
+                        .candidates("no key material here", detector.inner.patterns.len())
                         .contains(&pattern_index),
                 "{pattern_name} should be eliminated before regex matching when the input has no private-key sentinel"
             );

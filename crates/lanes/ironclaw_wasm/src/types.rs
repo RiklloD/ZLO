@@ -1,13 +1,16 @@
 use ironclaw_host_api::resource::ResourceUsage;
 
+use crate::bindings;
+use crate::store::StoreData;
 use crate::wasm_sandbox_core::SandboxLimits;
 
-/// Compiled WIT tool component plus metadata extracted from its WIT exports.
+/// Compiled WIT tool component plus pre-resolved linker instance and optional
+/// metadata extracted from its WIT exports.
 pub struct PreparedWitTool {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) schema: serde_json::Value,
-    pub(crate) component: wasmtime::component::Component,
+    pub(crate) instance_pre: bindings::SandboxedToolPre<StoreData>,
     pub(crate) limits: SandboxLimits,
 }
 

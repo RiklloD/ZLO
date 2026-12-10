@@ -337,7 +337,14 @@ fn render_preview(s: &State, k: &Kit) -> El {
         })) => {
             let (shown, cut) = clip(body);
             let content = if *markdown {
-                Markdown::new(shown).selectable(true).build(k)
+                let version = (
+                    shown.as_str(),
+                    s.palette_rev,
+                    s.prefs.ui_font_size.to_bits(),
+                );
+                rune::memo(format!("file-preview-md:{path}"), version, || {
+                    Markdown::new(shown.as_str()).selectable(true).build(k)
+                })
             } else {
                 text(shown)
                     .font(font(XS, 400.).mono())

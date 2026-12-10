@@ -30,6 +30,9 @@ use crate::{
 pub type MountViewResolver =
     dyn Fn(&ResourceScope) -> Result<MountView, HostApiError> + Send + Sync;
 
+type SharedMountViewResolver =
+    dyn Fn(&ResourceScope) -> Result<Arc<MountView>, HostApiError> + Send + Sync;
+
 /// Invocation-scoped filesystem view.
 ///
 /// Every operation takes the caller's [`ResourceScope`]. The configured
@@ -46,7 +49,7 @@ pub type MountViewResolver =
 #[derive(Clone)]
 pub struct ScopedFilesystem<F: ?Sized> {
     root: Arc<F>,
-    resolver: Arc<MountViewResolver>,
+    resolver: Arc<SharedMountViewResolver>,
 }
 
 impl<F: ?Sized> std::fmt::Debug for ScopedFilesystem<F> {
@@ -222,6 +225,19 @@ where
     {
         Self {
             root,
+            resolver: Arc::new(move |scope| resolver(scope).map(Arc::new)),
+        }
+    }
+
+    /// Construct a scope-aware filesystem backed by a shared-view resolver
+    /// (such as [`TenantUserMountViewCache::get_or_build_shared`]), avoiding a
+    /// [`MountView`] deep-clone on every operation.
+    pub fn with_shared_resolver<R>(root: Arc<F>, resolver: R) -> Self
+    where
+        R: Fn(&ResourceScope) -> Result<Arc<MountView>, HostApiError> + Send + Sync + 'static,
+    {
+        Self {
+            root,
             resolver: Arc::new(resolver),
         }
     }
@@ -229,10 +245,11 @@ where
     /// Construct a single-tenant filesystem whose resolver ignores `scope`
     /// and always returns `view`. Intended for tests, single-tenant CLI
     /// fixtures, and bootstrap paths that own the `RootFilesystem` directly.
-    /// Production multi-tenant composition uses [`Self::new`] with
-    /// `invocation_mount_view`.
+    /// Production multi-tenant composition uses [`Self::with_shared_resolver`] with
+    /// `invocation_mount_view_shared`.
     pub fn with_fixed_view(root: Arc<F>, view: MountView) -> Self {
-        Self::new(root, move |_scope| Ok(view.clone()))
+        let view = Arc::new(view);
+        Self::with_shared_resolver(root, move |_scope| Ok(Arc::clone(&view)))
     }
 
     /// Resolve `path` for `scope` to the backend-facing [`VirtualPath`]
@@ -243,15 +260,24 @@ where
         scope: &ResourceScope,
         path: &ScopedPath,
     ) -> Result<VirtualPath, FilesystemError> {
-        let view = self.mount_view(scope)?;
+        let view = self.mount_view_shared(scope)?;
         view.resolve(path).map_err(FilesystemError::from)
+    }
+
+    /// Return the shared per-scope [`MountView`] without cloning its grant list.
+    pub fn mount_view_shared(
+        &self,
+        scope: &ResourceScope,
+    ) -> Result<Arc<MountView>, FilesystemError> {
+        (self.resolver)(scope).map_err(FilesystemError::from)
     }
 
     /// Return the per-scope [`MountView`] used to authorize ops at this
     /// scope. Each call resolves the view fresh; callers that need to inspect
     /// it repeatedly should cache the returned value.
     pub fn mount_view(&self, scope: &ResourceScope) -> Result<MountView, FilesystemError> {
-        (self.resolver)(scope).map_err(FilesystemError::from)
+        self.mount_view_shared(scope)
+            .map(|view| MountView::clone(&view))
     }
 
     /// Capabilities advertised by the underlying [`RootFilesystem`].
@@ -381,7 +407,7 @@ where
         prefix: &ScopedPath,
     ) -> Result<Box<dyn StorageTxn>, FilesystemError> {
         let started_at = live_latency_started_at();
-        let view = self.mount_view(scope)?;
+        let view = self.mount_view_shared(scope)?;
         let virtual_path =
             resolve_with_permission_view(&view, prefix, FilesystemOperation::BeginTxn)?;
         let result = self.root.begin(&virtual_path).await;
@@ -407,7 +433,7 @@ where
             .iter()
             .map(|item| item.entry.body.len())
             .sum::<usize>();
-        let view = self.mount_view(scope)?;
+        let view = self.mount_view_shared(scope)?;
         let virtual_prefix =
             resolve_with_permission_view(&view, prefix, FilesystemOperation::CreateSubtreeAtomic)?;
         let mut virtual_entries = Vec::with_capacity(entries.len());
@@ -799,7 +825,7 @@ where
         path: &ScopedPath,
         operation: FilesystemOperation,
     ) -> Result<VirtualPath, FilesystemError> {
-        let view = self.mount_view(scope)?;
+        let view = self.mount_view_shared(scope)?;
         resolve_with_permission_view(&view, path, operation)
     }
 
@@ -819,7 +845,7 @@ where
         path: &ScopedPath,
         operation: FilesystemOperation,
     ) -> Result<(VirtualPath, bool), FilesystemError> {
-        let view = self.mount_view(scope)?;
+        let view = self.mount_view_shared(scope)?;
         let virtual_path = resolve_with_permission_view(&view, path, operation)?;
         let is_mount_root = view.mounts.iter().any(|mount| mount.target == virtual_path);
         Ok((virtual_path, is_mount_root))

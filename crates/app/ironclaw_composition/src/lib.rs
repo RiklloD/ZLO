@@ -532,8 +532,14 @@ const SYSTEM_SUBROOTS: [&str; 3] = ["/system/settings", "/system/extensions", "/
 pub fn invocation_mount_view(
     scope: &ResourceScope,
 ) -> Result<MountView, ironclaw_host_api::error::HostApiError> {
+    invocation_mount_view_shared(scope).map(|view| MountView::clone(&view))
+}
+
+fn invocation_mount_view_shared(
+    scope: &ResourceScope,
+) -> Result<Arc<MountView>, ironclaw_host_api::error::HostApiError> {
     static VIEWS: LazyLock<TenantUserMountViewCache> = LazyLock::new(Default::default);
-    VIEWS.get_or_build(scope, |tenant, user| {
+    VIEWS.get_or_build_shared(scope, |tenant, user| {
         invocation_mount_view_for_segments(
             resource_scope_path_segment(tenant),
             resource_scope_path_segment(user),
@@ -623,7 +629,10 @@ pub fn wrap_scoped<F>(root: Arc<F>) -> Arc<ScopedFilesystem<F>>
 where
     F: RootFilesystem,
 {
-    Arc::new(ScopedFilesystem::new(root, invocation_mount_view))
+    Arc::new(ScopedFilesystem::with_shared_resolver(
+        root,
+        invocation_mount_view_shared,
+    ))
 }
 
 /// Process-journal filesystem handle with read-only access to deployed

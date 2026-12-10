@@ -272,14 +272,14 @@ pub fn run_rerouted<F, Fut, T>(
     });
 }
 
-/// Run blocking work (disk, decoding) on a plain thread, then land it.
+/// Run blocking work (disk, decoding) on the shared blocking thread pool, then land it.
 pub fn blocking<T: Send + 'static>(
     s: &State,
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(&mut State, T, &mut Tx) + Send + 'static,
 ) {
     let delivery = s.rt.delivery();
-    std::thread::spawn(move || {
+    let task = move || {
         let out = work();
         delivery.deliver(move |s, tx| {
             crate::energy::hit(crate::energy::C::UpdateBlocking);
@@ -288,7 +288,10 @@ pub fn blocking<T: Send + 'static>(
             }
             true
         });
-    });
+    };
+    if let Err(task) = zlo_client::spawn_blocking(task) {
+        std::thread::spawn(task);
+    }
 }
 
 /// Run `f` on the UI thread after `delay`. For polls and retries; check in

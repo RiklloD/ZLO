@@ -180,6 +180,7 @@ where
     observers: Arc<StdMutex<Vec<RegisteredProcessObserver>>>,
     /// Group-commit funnel, started on the first write so `new` stays sync.
     flusher: Arc<OnceCell<flusher::FlusherHandle>>,
+    change_notifier: Arc<crate::ProcessChangeNotifier>,
     lease_duration: Duration,
     concurrency_limits: ProcessConcurrencyLimits,
 }
@@ -195,6 +196,7 @@ where
             materialized_ready: Arc::clone(&self.materialized_ready),
             observers: Arc::clone(&self.observers),
             flusher: Arc::clone(&self.flusher),
+            change_notifier: Arc::clone(&self.change_notifier),
             lease_duration: self.lease_duration,
             concurrency_limits: self.concurrency_limits.clone(),
         }
@@ -212,6 +214,7 @@ where
             materialized_ready: Arc::new(AtomicBool::new(false)),
             observers: Arc::new(StdMutex::new(Vec::new())),
             flusher: Arc::new(OnceCell::new()),
+            change_notifier: Arc::new(crate::ProcessChangeNotifier::new()),
             lease_duration: DEFAULT_PROCESS_LEASE_DURATION,
             concurrency_limits: ProcessConcurrencyLimits::default(),
         }
@@ -1488,8 +1491,14 @@ where
     }
 }
 
-impl<F> ProcessRuntimePort for ProcessJournalStore<F> where F: RootFilesystem + Send + Sync + 'static
-{}
+impl<F> ProcessRuntimePort for ProcessJournalStore<F>
+where
+    F: RootFilesystem + Send + Sync + 'static,
+{
+    fn change_notifier(&self) -> Option<Arc<crate::ProcessChangeNotifier>> {
+        Some(Arc::clone(&self.change_notifier))
+    }
+}
 
 impl ProcessJournalEntry {
     fn from_snapshot(

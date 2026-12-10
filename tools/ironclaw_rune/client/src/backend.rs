@@ -37,6 +37,21 @@ pub(crate) fn shared_runtime() -> Result<&'static Runtime, ClientError> {
     .map_err(|e| ClientError::Config(format!("cannot start network runtime: {e}")))
 }
 
+/// Run a blocking closure on the shared runtime's blocking thread pool,
+/// reusing worker threads instead of spawning a fresh OS thread per job.
+/// Returns the unconsumed closure on error so callers can fall back to
+/// `std::thread::spawn` without dropping the job.
+pub fn spawn_blocking<F, T>(f: F) -> Result<JoinHandle<T>, F>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    match shared_runtime() {
+        Ok(rt) => Ok(rt.spawn_blocking(f)),
+        Err(_) => Err(f),
+    }
+}
+
 #[derive(Clone)]
 pub struct Backend {
     runtime: &'static Runtime,

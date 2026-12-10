@@ -546,9 +546,12 @@ where
                 false,
             ));
         };
-        self.automation_service
+        let response = self
+            .automation_service
             .delete_automation(caller, automation_id)
-            .await
+            .await?;
+        self.notify_access_changed();
+        Ok(response)
     }
 }
 

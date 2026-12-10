@@ -5,7 +5,16 @@ use super::*;
 
 pub(super) const PRODUCT_STREAM_FIRST_EVENT_WAIT: Duration = Duration::from_secs(1);
 
-pub(super) const PRODUCT_STREAM_ACCESS_REVALIDATION_INTERVAL: Duration = Duration::from_secs(1);
+/// Safety-net fallback revalidation interval for direct-owner streams.
+/// Local deletions and permission mutations wake active streams immediately
+/// via `RebornServices::access_generation` (`watch::Receiver<u64>`), while this
+/// bounded interval still catches cross-process revocations promptly.
+pub(super) const PRODUCT_STREAM_ACCESS_REVALIDATION_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Tighter safety-net revalidation interval for delegated (automation-owned)
+/// streams whose visibility may be revoked out-of-band by an external trigger
+/// store without passing through `RebornServices`.
+const PRODUCT_STREAM_DELEGATED_ACCESS_REVALIDATION_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(super) async fn open_product_surface_event_subscription<I, V>(
     services: &RebornServices<I, V>,
@@ -16,6 +25,11 @@ where
     I: ProductCapabilityInvoker + Clone + 'static,
     V: RebornViewProvider + Clone + 'static,
 {
+    let mut access_watch = services.subscribe_access_generation();
+    // Subscribe and mark the current generation seen BEFORE the initial access
+    // probe so any mutation landing concurrently with or right after the probe
+    // triggers immediate revalidation instead of waiting for the fallback tick.
+    access_watch.borrow_and_update();
     let (access, subscription_request) = services
         .resolve_projection_subscription_request(caller.clone(), request)
         .await?;
@@ -35,6 +49,11 @@ where
 
     let subscribed_actor = access.run_actor.clone();
     let subscribed_scope = access.scope.clone();
+    let revalidation_interval = if access.via_automation {
+        PRODUCT_STREAM_DELEGATED_ACCESS_REVALIDATION_INTERVAL
+    } else {
+        PRODUCT_STREAM_ACCESS_REVALIDATION_INTERVAL
+    };
     let mut subscription = event_stream
         .subscribe(subscription_request)
         .await
@@ -49,14 +68,19 @@ where
     let access_thread_id = thread_id.clone();
     let access_actor = actor.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PRODUCT_STREAM_ACCESS_REVALIDATION_INTERVAL);
+        let mut interval = tokio::time::interval(revalidation_interval);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The subscription-open probe is the initial validation. The first
-        // periodic probe should run one interval later, not immediately.
+        // periodic safety-net probe runs one interval later, not immediately.
         interval.tick().await;
         loop {
             tokio::select! {
                 _ = access_error_sender.closed() => return,
+                changed = access_watch.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                }
                 _ = interval.tick() => {}
             }
             let revalidated = services
@@ -108,9 +132,7 @@ where
                 return;
             };
             let response = match item {
-                Ok(event) => encode_product_surface_stream_response(RebornStreamEventsResponse {
-                    events: vec![event],
-                }),
+                Ok(event) => Ok(vec![event]),
                 Err(error) => Err(map_projection_error(error)),
             };
             let stop = response.is_err();
@@ -120,7 +142,11 @@ where
             }
         }
     });
-    Ok(ironclaw_product_contracts::surface::ProductSurfaceEventSubscription::new(receiver))
+    Ok(
+        ironclaw_product_contracts::surface::ProductSurfaceEventSubscription::from_outbound(
+            receiver,
+        ),
+    )
 }
 
 pub(super) fn decode_product_surface_stream_request(

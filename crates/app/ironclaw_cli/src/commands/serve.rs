@@ -478,6 +478,19 @@ impl ServeCommand {
             .map_err(anyhow::Error::from)?;
         let mut rt_builder = tokio::runtime::Builder::new_multi_thread();
         rt_builder.enable_all();
+        // Single-user standalone `zlo serve` does not benefit from spawning
+        // 16–64 worker threads and thread-local arenas on high-core machines.
+        if matches!(
+            profile,
+            ironclaw_config::RebornProfile::Standalone
+                | ironclaw_config::RebornProfile::StandaloneUnrestricted
+        ) {
+            let workers = std::thread::available_parallelism()
+                .map(usize::from)
+                .unwrap_or(4)
+                .clamp(2, 8);
+            rt_builder.worker_threads(workers);
+        }
         // The agent loop executes a deep async dispatch chain (turn runner ->
         // planned driver -> canonical executor -> capability stage -> host
         // dispatch -> first-party tool); a single poll of one capability

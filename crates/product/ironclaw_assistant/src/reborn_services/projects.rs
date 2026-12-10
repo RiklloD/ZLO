@@ -256,7 +256,9 @@ where
         service
             .delete_project(project_caller(&caller), request)
             .await
-            .map_err(map_project_service_error)
+            .map_err(map_project_service_error)?;
+        self.notify_access_changed();
+        Ok(())
     }
 
     pub(super) async fn list_project_members(
@@ -289,10 +291,12 @@ where
         request: RebornUpdateMemberRoleRequest,
     ) -> Result<RebornProjectMemberInfo, ProductSurfaceError> {
         let service = self.require_project_service()?;
-        service
+        let member = service
             .update_member_role(project_caller(&caller), request)
             .await
-            .map_err(map_project_service_error)
+            .map_err(map_project_service_error)?;
+        self.notify_access_changed();
+        Ok(member)
     }
 
     pub(super) async fn remove_project_member(
@@ -304,7 +308,9 @@ where
         service
             .remove_member(project_caller(&caller), request)
             .await
-            .map_err(map_project_service_error)
+            .map_err(map_project_service_error)?;
+        self.notify_access_changed();
+        Ok(())
     }
 
     pub(super) fn require_project_filesystem(

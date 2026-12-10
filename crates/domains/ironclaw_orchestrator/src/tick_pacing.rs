@@ -25,8 +25,11 @@ use crate::store::{Cols, Result, Store};
 /// a change are measured from it.
 pub(crate) const HOT_WINDOW_MS: Millis = 90_000;
 
-/// The longest an idle engine sleeps between ticks.
-pub(crate) const IDLE_CEILING: Duration = Duration::from_secs(30);
+/// The longest an idle engine sleeps between ticks. Any write through
+/// `Store` wakes the loop immediately via `StoreActivity::note_write`; 60 s
+/// keeps cross-process writes and non-deadline steps responsive while halving
+/// idle wakeups compared to 30 s.
+pub(crate) const IDLE_CEILING: Duration = Duration::from_secs(60);
 
 /// A write signal burst (a transaction per statement) is folded into one
 /// tick after this pause.

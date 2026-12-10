@@ -2529,9 +2529,17 @@ handle = "web_token"
             .await
             .expect("matching assets already materialized");
 
+        let rewritten_assets: Vec<String> = fs
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| !path.starts_with("/system/extensions/.materialized/"))
+            .cloned()
+            .collect();
         assert!(
-            fs.writes.lock().unwrap().is_empty(),
-            "restore should not rewrite already materialized matching assets"
+            rewritten_assets.is_empty(),
+            "restore should not rewrite already materialized matching assets: {rewritten_assets:?}"
         );
     }
 

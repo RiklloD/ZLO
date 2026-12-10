@@ -193,14 +193,20 @@ pub struct ProductSurfaceStreamResponse {
     pub subscription: Option<ProductSurfaceEventSubscription>,
 }
 
+enum SubscriptionReceiver {
+    Encoded(mpsc::Receiver<Result<ProductSurfaceStreamResponse, ProductSurfaceError>>),
+    Outbound(
+        mpsc::Receiver<Result<Vec<crate::outbound::ProductOutboundEnvelope>, ProductSurfaceError>>,
+    ),
+}
+
 /// One continuous, caller-scoped product event subscription.
 ///
 /// HTTP transports keep this receiver alive for the lifetime of the client
 /// connection. This avoids the event-loss window created by repeatedly
 /// tearing down and recreating one-event subscriptions.
 pub struct ProductSurfaceEventSubscription {
-    receiver:
-        Arc<AsyncMutex<mpsc::Receiver<Result<ProductSurfaceStreamResponse, ProductSurfaceError>>>>,
+    receiver: Arc<AsyncMutex<SubscriptionReceiver>>,
 }
 
 impl ProductSurfaceEventSubscription {
@@ -208,12 +214,60 @@ impl ProductSurfaceEventSubscription {
         receiver: mpsc::Receiver<Result<ProductSurfaceStreamResponse, ProductSurfaceError>>,
     ) -> Self {
         Self {
-            receiver: Arc::new(AsyncMutex::new(receiver)),
+            receiver: Arc::new(AsyncMutex::new(SubscriptionReceiver::Encoded(receiver))),
+        }
+    }
+
+    /// Construct a typed in-process subscription carrying [`ProductOutboundEnvelope`]
+    /// batches directly, avoiding an intermediate `serde_json::Value` round-trip
+    /// when consumed via [`Self::next_outbound`].
+    pub fn from_outbound(
+        receiver: mpsc::Receiver<
+            Result<Vec<crate::outbound::ProductOutboundEnvelope>, ProductSurfaceError>,
+        >,
+    ) -> Self {
+        Self {
+            receiver: Arc::new(AsyncMutex::new(SubscriptionReceiver::Outbound(receiver))),
         }
     }
 
     pub async fn next(&self) -> Option<Result<ProductSurfaceStreamResponse, ProductSurfaceError>> {
-        self.receiver.lock().await.recv().await
+        let mut guard = self.receiver.lock().await;
+        match &mut *guard {
+            SubscriptionReceiver::Encoded(rx) => rx.recv().await,
+            SubscriptionReceiver::Outbound(rx) => rx.recv().await.map(|item| {
+                let events = item?
+                    .into_iter()
+                    .map(serde_json::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(ProductSurfaceError::internal_from)?;
+                Ok(ProductSurfaceStreamResponse {
+                    events,
+                    next_cursor: None,
+                    subscription: None,
+                })
+            }),
+        }
+    }
+
+    /// Receive the next batch of typed [`ProductOutboundEnvelope`]s without
+    /// allocating an intermediate `serde_json::Value` tree when backed by
+    /// [`Self::from_outbound`].
+    pub async fn next_outbound(
+        &self,
+    ) -> Option<Result<Vec<crate::outbound::ProductOutboundEnvelope>, ProductSurfaceError>> {
+        let mut guard = self.receiver.lock().await;
+        match &mut *guard {
+            SubscriptionReceiver::Outbound(rx) => rx.recv().await,
+            SubscriptionReceiver::Encoded(rx) => rx.recv().await.map(|item| {
+                item?
+                    .events
+                    .into_iter()
+                    .map(serde_json::from_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(ProductSurfaceError::internal_from)
+            }),
+        }
     }
 }
 

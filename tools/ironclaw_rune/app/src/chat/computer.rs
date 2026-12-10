@@ -56,6 +56,11 @@ pub use fixtures::scene;
 pub use pointer::poll;
 pub use view::view;
 
+/// Restart any cards that parked while the window was unfocused.
+pub fn on_focus(s: &mut State) {
+    cards::resume_on_focus(s);
+}
+
 use self::cards::{Card, Mode, click_card, close_big, sync_cards};
 #[cfg(test)]
 use self::control::{HANDED_BACK, control_landed, read_only_landed};

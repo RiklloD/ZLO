@@ -423,6 +423,7 @@ where
             .set_status(&caller.tenant_id, &user_id, request.status)
             .await
             .map_err(map_admin_user_error)?;
+        self.notify_access_changed();
         Ok(RebornAdminUserResponse { user })
     }
 
@@ -447,6 +448,7 @@ where
             .set_role(&caller.tenant_id, &user_id, request.role)
             .await
             .map_err(map_admin_user_error)?;
+        self.notify_access_changed();
         Ok(RebornAdminUserResponse { user })
     }
 
@@ -469,6 +471,7 @@ where
             .delete_user(&caller.tenant_id, &user_id)
             .await
             .map_err(map_admin_user_error)?;
+        self.notify_access_changed();
         Ok(RebornAdminUserDeletedResponse {
             user_id,
             deleted: true,

@@ -224,20 +224,70 @@ fn token_contains_sensitive_marker(token: &str, marker: &str) -> bool {
 /// loop surfaces.
 pub fn sanitize_model_visible_text(value: impl Into<String>) -> String {
     let value = value.into();
-    let mut sanitized = String::with_capacity(value.len());
-    let mut token = String::new();
+    let mut incremental = IncrementalModelTextSanitizer::with_capacity(value.len());
+    incremental.push_delta(&value);
+    incremental.snapshot()
+}
 
-    for character in value.chars() {
-        if character.is_whitespace() {
-            flush_sanitized_model_token(&mut sanitized, &mut token);
-            sanitized.push(character);
-        } else {
-            token.push(character);
+/// Streaming token-by-token model-visible text sanitizer.
+///
+/// Because [`sanitize_model_visible_text`] evaluates every whitespace-delimited
+/// token independently, keeping the sanitized prefix through the last completed
+/// whitespace boundary plus the unfinished trailing token lets streaming sinks
+/// produce the exact byte-for-byte output of `sanitize_model_visible_text` in
+/// O(delta) work per chunk instead of rescanning the full prefix on every emit.
+#[derive(Debug, Default, Clone)]
+pub struct IncrementalModelTextSanitizer {
+    sanitized_prefix: String,
+    pending_token: String,
+}
+
+impl IncrementalModelTextSanitizer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            sanitized_prefix: String::with_capacity(capacity),
+            pending_token: String::new(),
         }
     }
-    flush_sanitized_model_token(&mut sanitized, &mut token);
 
-    sanitized
+    pub fn push_delta(&mut self, delta: &str) {
+        for character in delta.chars() {
+            if character.is_whitespace() {
+                flush_sanitized_model_token(&mut self.sanitized_prefix, &mut self.pending_token);
+                self.sanitized_prefix.push(character);
+            } else {
+                self.pending_token.push(character);
+            }
+        }
+    }
+
+    pub fn snapshot(&self) -> String {
+        if self.pending_token.is_empty() {
+            return self.sanitized_prefix.clone();
+        }
+        let tail = if model_token_needs_redaction(&self.pending_token) {
+            "[redacted]"
+        } else {
+            self.pending_token.as_str()
+        };
+        let mut out = String::with_capacity(self.sanitized_prefix.len() + tail.len());
+        out.push_str(&self.sanitized_prefix);
+        out.push_str(tail);
+        out
+    }
+
+    pub fn clear(&mut self) {
+        self.sanitized_prefix.clear();
+        self.pending_token.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sanitized_prefix.is_empty() && self.pending_token.is_empty()
+    }
 }
 
 fn flush_sanitized_model_token(sanitized: &mut String, token: &mut String) {
@@ -328,6 +378,31 @@ mod tests {
                 !sanitized.contains(secret),
                 "`{secret}` leaked through sanitization: {sanitized}"
             );
+        }
+    }
+
+    #[test]
+    fn incremental_sanitizer_matches_whole_text_across_arbitrary_chunk_splits() {
+        let corpus = "Hello café! Here is a key: sk-LIVEsecret1234567890,\n\
+            and github ghp_0123456789abcdefABCDEF0123456789abcd\t\
+            plus AKIAIOSFODNN7EXAMPLE (my_api_key=value) and trailing_normal_word";
+        let chars: Vec<char> = corpus.chars().collect();
+        for chunk_size in [1usize, 2, 3, 5, 7, 13, 32, chars.len()] {
+            let mut incremental = IncrementalModelTextSanitizer::new();
+            let mut raw_prefix = String::new();
+            for chunk in chars.chunks(chunk_size) {
+                let delta: String = chunk.iter().collect();
+                raw_prefix.push_str(&delta);
+                incremental.push_delta(&delta);
+                assert_eq!(
+                    incremental.snapshot(),
+                    sanitize_model_visible_text(raw_prefix.clone()),
+                    "chunk_size={chunk_size} diverged at prefix len {}",
+                    raw_prefix.len()
+                );
+            }
+            incremental.clear();
+            assert_eq!(incremental.snapshot(), "");
         }
     }
 }

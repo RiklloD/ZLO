@@ -27,6 +27,7 @@ pub(super) type ThreadOperationLocks = StdMutex<HashMap<String, Weak<AsyncMutex<
 pub(super) struct ResolvedThreadAccess {
     pub(super) scope: TurnScope,
     pub(super) run_actor: TurnActor,
+    pub(super) via_automation: bool,
 }
 
 /// Ownership probes must collapse "thread does not exist" and "thread exists
@@ -482,6 +483,7 @@ where
             .delete_thread(&thread_scope, &thread_id)
             .await
             .map_err(map_ownership_probe_error)?;
+        self.notify_access_changed();
         self.inbox_hints
             .notify_caller(&caller, Some(thread_id.as_str().to_string()));
         Ok(RebornDeleteThreadResponse {
@@ -593,6 +595,7 @@ where
                 Some(trigger_scope.creator_user_id),
             ),
             run_actor,
+            via_automation: true,
         })
     }
 
@@ -718,6 +721,7 @@ where
             Ok(_) => Ok(ResolvedThreadAccess {
                 scope,
                 run_actor: actor.clone(),
+                via_automation: false,
             }),
             Err(
                 SessionThreadError::UnknownThread { .. }
@@ -731,6 +735,7 @@ where
                 Ok(ResolvedThreadAccess {
                     scope: access.scope,
                     run_actor: access.run_actor,
+                    via_automation: true,
                 })
             }
             Err(err) => Err(map_ownership_probe_error(err)),

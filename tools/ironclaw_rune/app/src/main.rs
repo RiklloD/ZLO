@@ -172,7 +172,7 @@ fn main() {
     if let Some(launch) = &launch {
         service::set_allowed(launch.runs_local_backend());
         // Folders granted one by one, opened before the backend starts so
-        // its process inherits them (`folder_access.rs`).
+        // both the app's early reads and the backend inherit them (`folder_access.rs`).
         folder_access::restore();
         service::start();
         service::stop_on_terminate();
@@ -197,6 +197,7 @@ fn main() {
     let translucent = !headless && prefs.translucent;
     if !headless {
         design::styles::set_window_translucent(translucent);
+        design::paper::prewarm_background(&prefs);
     }
     // Content runs under a transparent titlebar; the sidebar keeps its top
     // strip free (`.window_drag()`) so the window still drags from it.

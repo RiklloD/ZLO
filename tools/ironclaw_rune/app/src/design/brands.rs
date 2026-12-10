@@ -218,11 +218,17 @@ fn model_family(key: &str) -> Option<Logo> {
 }
 
 /// Decoded logos, kept alive here (the cache only shares live handles).
+const LOGO_CACHE_LIMIT: usize = 128;
+
+type LogoCacheKey = (&'static str, String, u32);
+type LogoCacheMap = HashMap<LogoCacheKey, (u64, Image)>;
+
 #[derive(Default)]
 pub struct Logos {
     cache: Option<ImageCache>,
-    /// (file, colour hex, size in points × 4) → image.
-    images: RefCell<HashMap<(&'static str, String, u32), Image>>,
+    /// (file, colour hex, size in points × 4) → (last_used tick, image).
+    images: RefCell<LogoCacheMap>,
+    tick: std::cell::Cell<u64>,
 }
 
 impl Logos {
@@ -240,7 +246,10 @@ impl Logos {
             color.hex()
         };
         let key = (logo.file, hex, (size * 4.).round() as u32);
-        if let Some(image) = self.images.borrow().get(&key) {
+        let tick = self.tick.get().wrapping_add(1);
+        self.tick.set(tick);
+        if let Some((used, image)) = self.images.borrow_mut().get_mut(&key) {
+            *used = tick;
             return Some(image.clone());
         }
         let bytes = FILES.iter().find(|(f, _)| *f == logo.file)?.1;
@@ -250,10 +259,15 @@ impl Logos {
             cache.svg(recolor(bytes, &key.1), size, RASTER_SCALE)
         };
         let mut images = self.images.borrow_mut();
-        if images.len() > 512 {
-            images.clear();
+        if images.len() >= LOGO_CACHE_LIMIT
+            && let Some(oldest) = images
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            images.remove(&oldest);
         }
-        images.insert(key, image.clone());
+        images.insert(key, (tick, image.clone()));
         Some(image)
     }
 }

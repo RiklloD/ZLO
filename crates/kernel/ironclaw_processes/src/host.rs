@@ -8,6 +8,7 @@ use std::{fmt, sync::Arc};
 
 use ironclaw_host_api::{ids::ProcessId, resource::ResourceScope};
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::time::{Duration, sleep};
 
 use crate::capability_process::{map_process_journal_error, process_record_from_snapshot};
@@ -21,11 +22,16 @@ pub struct ProcessHost {
     poll_interval: Duration,
 }
 
+/// Safety-net fallback poll interval when local change notifications are wired.
+const DEFAULT_FALLBACK_POLL_INTERVAL: Duration = Duration::from_secs(1);
+/// Short grace period when a process is already terminal before reporting its result unavailable.
+const TERMINAL_RESULT_GRACE_INTERVAL: Duration = Duration::from_millis(25);
+
 impl ProcessHost {
     pub(crate) fn new(process_services: ProcessServices) -> Self {
         Self {
             process_services,
-            poll_interval: Duration::from_millis(10),
+            poll_interval: DEFAULT_FALLBACK_POLL_INTERVAL,
         }
     }
 
@@ -144,8 +150,28 @@ impl ProcessHost {
         scope: &ResourceScope,
         process_id: ProcessId,
     ) -> Result<ProcessResultRecord, ProcessError> {
+        let journal_notify = self
+            .process_services
+            .process_runtime()
+            .change_notifier()
+            .map(|notifier| notifier.subscribe(process_id))
+            .unwrap_or_else(|| Arc::new(Notify::new()));
+        let result_notify = self
+            .process_services
+            .result_store()
+            .change_notifier()
+            .map(|notifier| notifier.subscribe(process_id))
+            .unwrap_or_else(|| Arc::new(Notify::new()));
         let mut terminal_without_result_seen = false;
         loop {
+            let j_wait = journal_notify.notified();
+            let r_wait = result_notify.notified();
+            tokio::pin!(j_wait);
+            tokio::pin!(r_wait);
+            // Register waiters before reading storage so concurrent commits cannot be missed.
+            j_wait.as_mut().enable();
+            r_wait.as_mut().enable();
+
             if let Some(result) = self.result(scope, process_id).await? {
                 return Ok(result);
             }
@@ -161,7 +187,22 @@ impl ProcessHost {
             } else {
                 terminal_without_result_seen = false;
             }
-            sleep(self.poll_interval).await;
+            if terminal_without_result_seen {
+                // Once terminal is observed without a result yet, wait only on
+                // the result notifier or the short grace deadline — unrelated
+                // journal notifications must not collapse the grace window.
+                let grace = self.poll_interval.min(TERMINAL_RESULT_GRACE_INTERVAL);
+                tokio::select! {
+                    () = &mut r_wait => {}
+                    () = sleep(grace) => {}
+                }
+            } else {
+                tokio::select! {
+                    () = &mut j_wait => {}
+                    () = &mut r_wait => {}
+                    () = sleep(self.poll_interval) => {}
+                }
+            }
         }
     }
 
@@ -170,7 +211,17 @@ impl ProcessHost {
         scope: &ResourceScope,
         process_id: ProcessId,
     ) -> Result<ProcessExit, ProcessError> {
+        let journal_notify = self
+            .process_services
+            .process_runtime()
+            .change_notifier()
+            .map(|notifier| notifier.subscribe(process_id))
+            .unwrap_or_else(|| Arc::new(Notify::new()));
         loop {
+            let j_wait = journal_notify.notified();
+            tokio::pin!(j_wait);
+            j_wait.as_mut().enable();
+
             let record = self
                 .process_record(scope, process_id)
                 .await?
@@ -178,7 +229,10 @@ impl ProcessHost {
             if record.status.is_terminal() {
                 return Ok(ProcessExit::from_terminal(record));
             }
-            sleep(self.poll_interval).await;
+            tokio::select! {
+                () = &mut j_wait => {}
+                () = sleep(self.poll_interval) => {}
+            }
         }
     }
 
@@ -187,12 +241,18 @@ impl ProcessHost {
         scope: &ResourceScope,
         process_id: ProcessId,
     ) -> Result<ProcessSubscription, ProcessError> {
+        let runtime = self.process_services.process_runtime();
+        let journal_notify = runtime
+            .change_notifier()
+            .map(|notifier| notifier.subscribe(process_id))
+            .unwrap_or_else(|| Arc::new(Notify::new()));
         let initial_record = self
             .process_record(scope, process_id)
             .await?
             .ok_or(ProcessError::UnknownProcess { process_id })?;
         Ok(ProcessSubscription {
-            runtime: self.process_services.process_runtime(),
+            runtime,
+            journal_notify,
             scope: scope.clone(),
             process_id,
             poll_interval: self.poll_interval,
@@ -206,6 +266,7 @@ impl ProcessHost {
 /// Scoped subscription over process lifecycle status changes.
 pub struct ProcessSubscription {
     runtime: Arc<dyn ProcessRuntimePort>,
+    journal_notify: Arc<Notify>,
     scope: ResourceScope,
     process_id: ProcessId,
     poll_interval: Duration,
@@ -244,6 +305,10 @@ impl ProcessSubscription {
         }
 
         loop {
+            let j_wait = self.journal_notify.notified();
+            tokio::pin!(j_wait);
+            j_wait.as_mut().enable();
+
             let record = match self
                 .runtime
                 .get_process_snapshot(GetProcessSnapshotRequest {
@@ -262,7 +327,10 @@ impl ProcessSubscription {
                 }
                 return Ok(Some(record));
             }
-            sleep(self.poll_interval).await;
+            tokio::select! {
+                () = &mut j_wait => {}
+                () = sleep(self.poll_interval) => {}
+            }
         }
     }
 }

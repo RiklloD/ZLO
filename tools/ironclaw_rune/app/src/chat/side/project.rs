@@ -221,6 +221,13 @@ fn toggle(s: &mut State, dir: PathBuf) {
     let Some(x) = side_mut(s) else { return };
     let state = &mut x.project;
     if state.expanded.remove(&dir) {
+        if state.children.len() > 64 {
+            let expanded = &state.expanded;
+            let root = x.folder.as_deref();
+            state
+                .children
+                .retain(|path, _| root == Some(path.as_path()) || expanded.contains(path));
+        }
         return;
     }
     state.expanded.insert(dir.clone());
@@ -280,12 +287,13 @@ pub(super) fn open(s: &mut State, path: PathBuf) {
     if crate::remote::backend_is_remote(s) {
         return open_remote(s, thread, title, path);
     }
+    let max_px = preview::max_pane_px(s);
     let Some(x) = side_mut(s) else { return };
     x.project.opened = Some(Opened::loading(title, path.clone()));
     let generation = x.project.open_gen.bump();
     jobs::blocking(
         s,
-        move || preview::read(&path),
+        move || preview::read(&path, max_px),
         move |s, read, tx| {
             if let Some(x) = side_of(s, &thread).filter(|x| x.project.open_gen == generation)
                 && let Some(opened) = x.project.opened.as_mut()
@@ -302,6 +310,7 @@ fn open_remote(s: &mut State, thread: String, title: String, path: PathBuf) {
     let remote = path.to_string_lossy().into_owned();
     let file = crate::chat::downloads::file_name(&remote);
     let dir = crate::chat::downloads::dir_for("project", &[&thread, &remote]);
+    let max_px = preview::max_pane_px(s);
     let Some(x) = side_mut(s) else { return };
     x.project.opened = Some(Opened::loading(title, dir.join(&file)));
     let generation = x.project.open_gen.bump();
@@ -314,7 +323,9 @@ fn open_remote(s: &mut State, thread: String, title: String, path: PathBuf) {
             let local = crate::chat::downloads::save_async(dir, file, bytes)
                 .await
                 .map_err(|e| ClientError::Decode(format!("Couldn't save the file: {e}")))?;
-            Ok::<_, ClientError>(tokio::task::spawn_blocking(move || preview::read(&local)).await)
+            Ok::<_, ClientError>(
+                tokio::task::spawn_blocking(move || preview::read(&local, max_px)).await,
+            )
         },
         move |s, result, tx| {
             let read = match result {

@@ -72,8 +72,26 @@ impl LibSqlRootFilesystem {
         }
     }
 
+    /// Monotonic schema version stamped into SQLite's `PRAGMA user_version` at the
+    /// end of `run_migrations`. Bump whenever `run_libsql_migrations_inner` adds or
+    /// alters schema objects so warm boots can skip acquiring a write lock and
+    /// re-running DDL/introspection pragmas.
+    const SCHEMA_VERSION: i64 = 1;
+
     pub async fn run_migrations(&self) -> Result<(), FilesystemError> {
         let conn = self.migration_write_connection().await?;
+        // Fast path on warm boots: check `PRAGMA user_version` before switching
+        // journal mode or opening a `BEGIN IMMEDIATE` DDL transaction. Done on
+        // the migration connection rather than checking out a read connection
+        // first, so a fresh database never gets a pre-WAL reader cached in the
+        // read pool before `PRAGMA journal_mode = WAL` runs below.
+        if let Ok(mut rows) = conn.query("PRAGMA user_version", ()).await
+            && let Ok(Some(row)) = rows.next().await
+            && let Ok(version) = row.get::<i64>(0)
+            && version == Self::SCHEMA_VERSION
+        {
+            return Ok(());
+        }
         // Switch the database to WAL journaling once, here, before any
         // transaction is opened. WAL is persisted in the database header, so
         // a single successful run sticks for the life of the file and for
@@ -113,6 +131,15 @@ impl LibSqlRootFilesystem {
                 infrastructure_libsql_error(FilesystemOperation::CreateDirAll, error)
             })?;
         run_libsql_migrations_inner(&transaction).await?;
+        transaction
+            .execute(
+                &format!("PRAGMA user_version = {}", Self::SCHEMA_VERSION),
+                (),
+            )
+            .await
+            .map_err(|error| {
+                infrastructure_libsql_error(FilesystemOperation::CreateDirAll, error)
+            })?;
         transaction
             .commit()
             .await
@@ -4215,11 +4242,15 @@ mod tests {
     #[tokio::test]
     async fn connect_applies_performance_pragmas() {
         let (fs, _dir) = fresh_backend().await;
-        let conn = fs.read_connection().await.unwrap();
 
-        let mut rows = conn.query("PRAGMA synchronous", ()).await.unwrap();
+        let writer = fs.migration_write_connection().await.unwrap();
+        let mut rows = writer.query("PRAGMA synchronous", ()).await.unwrap();
         let synchronous: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
-        assert_eq!(synchronous, 1, "synchronous must be NORMAL (1)");
+        assert_eq!(synchronous, 1, "writer synchronous must be NORMAL (1)");
+        drop(rows);
+        drop(writer);
+
+        let conn = fs.read_connection().await.unwrap();
 
         let mut rows = conn.query("PRAGMA temp_store", ()).await.unwrap();
         let temp_store: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();

@@ -89,7 +89,7 @@ use ironclaw_turns::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch};
 use url::Url;
 use uuid::Uuid;
 
@@ -642,6 +642,10 @@ pub struct RebornServices<
     diagnostic_store: Arc<dyn crate::inspector_store::DiagnosticStorePort>,
     pub(crate) suggestions: Option<SuggestionsServices>,
     thread_operation_locks: Arc<ThreadOperationLocks>,
+    /// Monotonic generation bumped whenever thread, automation, project, or
+    /// user access changes locally, waking open projection subscriptions for
+    /// immediate revalidation instead of polling storage every second.
+    access_generation: Arc<watch::Sender<u64>>,
     // arch-exempt: optional_arc, native `ask_user` answers go to the run's external-tool catalog; graphs without a loop runtime (product-only tests) have none and refuse "answered", plan #plan-forms
     external_tool_catalog: Option<Arc<dyn ironclaw_turns::ExternalToolCatalog>>,
 }
@@ -729,7 +733,19 @@ where
             diagnostic_store: Arc::new(crate::inspector_store::InMemoryDiagnosticStore::default()),
             suggestions: None,
             thread_operation_locks: Arc::new(StdMutex::new(HashMap::new())),
+            access_generation: Arc::new(watch::channel(0_u64).0),
         }
+    }
+
+    /// Notify active event-stream subscriptions that thread, automation,
+    /// project, or user access may have changed so they revalidate immediately.
+    pub fn notify_access_changed(&self) {
+        self.access_generation
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
+    }
+
+    pub(super) fn subscribe_access_generation(&self) -> watch::Receiver<u64> {
+        self.access_generation.subscribe()
     }
 
     async fn invoke_json_capability<T>(

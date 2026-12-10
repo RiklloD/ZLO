@@ -458,16 +458,39 @@ async fn run_supervisor_loop(
             }
             Some(command) = command_rx.recv() => {
                 idle_polls = 0;
-                rearm_poll(poll_sleep.as_mut(), poll_base);
                 match command {
                     SupervisorCommand::Wake(scope) => {
-                        drain_or_retry(&context, Some(scope), &mut tasks, &mut active, &mut claim_retry_pending).await;
-                        drain_or_retry(&context, None, &mut tasks, &mut active, &mut claim_retry_pending).await;
+                        let claimed = drain_or_retry(
+                            &context,
+                            Some(scope),
+                            &mut tasks,
+                            &mut active,
+                            &mut claim_retry_pending,
+                        )
+                        .await;
+                        if !claimed {
+                            // Unfiltered drain ran: reset the safety-net poll.
+                            // When a scoped claim succeeded and skipped the
+                            // unfiltered drain, leave `poll_sleep` armed so
+                            // steady traffic on one scope cannot starve other
+                            // scopes waiting for the unfiltered safety-net poll.
+                            rearm_poll(poll_sleep.as_mut(), poll_base);
+                            drain_or_retry(
+                                &context,
+                                None,
+                                &mut tasks,
+                                &mut active,
+                                &mut claim_retry_pending,
+                            )
+                            .await;
+                        }
                     }
                     SupervisorCommand::Drain => {
+                        rearm_poll(poll_sleep.as_mut(), poll_base);
                         drain_or_retry(&context, None, &mut tasks, &mut active, &mut claim_retry_pending).await;
                     }
                     SupervisorCommand::RetryDrain => {
+                        rearm_poll(poll_sleep.as_mut(), poll_base);
                         claim_retry_pending = false;
                         drain_or_retry(&context, None, &mut tasks, &mut active, &mut claim_retry_pending).await;
                     }
@@ -542,7 +565,8 @@ async fn drain_queued(
     let mut outcome = DrainOutcome::default();
     loop {
         let permits = acquire_claim_permits(&context.semaphore);
-        if permits.is_empty() {
+        let requested = permits.len();
+        if requested == 0 {
             return outcome;
         }
         match context
@@ -552,7 +576,7 @@ async fn drain_queued(
                 scope_filter: scope_filter.clone(),
                 process_id_filter: None,
                 process_kind_filter: Some(context.process_kind.clone()),
-                max_processes: permits.len(),
+                max_processes: requested,
             })
             .await
         {
@@ -949,6 +973,7 @@ mod tests {
         fail_attempts: AtomicUsize,
         fail_requests: Mutex<Vec<FailProcessRequest>>,
         relinquishes: AtomicUsize,
+        unfiltered_claim_calls: AtomicUsize,
         slow_heartbeats_remaining: AtomicUsize,
         heartbeat_delay: Duration,
     }
@@ -968,6 +993,7 @@ mod tests {
                 fail_attempts: AtomicUsize::new(0),
                 fail_requests: Mutex::new(Vec::new()),
                 relinquishes: AtomicUsize::new(0),
+                unfiltered_claim_calls: AtomicUsize::new(0),
                 slow_heartbeats_remaining: AtomicUsize::new(0),
                 heartbeat_delay: Duration::ZERO,
             }
@@ -1007,6 +1033,9 @@ mod tests {
             &self,
             request: ClaimProcessesRequest,
         ) -> Result<Vec<ClaimedProcess>, Self::Error> {
+            if request.scope_filter.is_none() {
+                self.unfiltered_claim_calls.fetch_add(1, Ordering::SeqCst);
+            }
             if self
                 .claim_errors_remaining
                 .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
@@ -2045,6 +2074,88 @@ mod tests {
         assert!(heartbeat.is_running());
         heartbeat.abort();
         assert!(heartbeat.is_idle());
+    }
+
+    #[tokio::test]
+    async fn wake_scope_skips_redundant_unfiltered_drain_when_scoped_claim_succeeds() {
+        let store = Arc::new(crate::ProcessJournalStore::new(
+            in_memory_backed_processes_filesystem(),
+        ));
+        let fault_runtime = Arc::new(FaultRuntime::new(
+            Arc::clone(&store),
+            HeartbeatFault::None,
+            0,
+        ));
+        let runtime: Arc<dyn ProcessTransitionPort<Error = ProcessJournalStoreError>> =
+            Arc::clone(&fault_runtime)
+                as Arc<dyn ProcessTransitionPort<Error = ProcessJournalStoreError>>;
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let executor = Arc::new(GateExecutor {
+            runtime: Arc::clone(&runtime),
+            started: Arc::clone(&started),
+            release: Arc::clone(&release),
+        });
+        let config = ProcessSupervisorConfig::default()
+            .with_poll_interval(Duration::from_secs(60))
+            .with_lease_recovery_interval(Duration::from_secs(60))
+            .with_heartbeat_interval(Duration::from_secs(60));
+        let handle =
+            ProcessSupervisor::new(runtime, executor, ProcessKind::Internal, config).start();
+        // Wait for the initial startup poll to settle.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let unfiltered_before_wake = fault_runtime.unfiltered_claim_calls.load(Ordering::SeqCst);
+
+        let process_id = submit(&store, ProcessKind::Internal).await;
+        handle
+            .wake_notifier()
+            .notify_scope(scope())
+            .expect("wake supervisor");
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("executor starts");
+        // Let any follow-up drain on the same Wake(scope) settle before asserting.
+        tokio::time::sleep(Duration::from_millis(25)).await;
+
+        let unfiltered_for_wake =
+            fault_runtime.unfiltered_claim_calls.load(Ordering::SeqCst) - unfiltered_before_wake;
+        assert_eq!(
+            unfiltered_for_wake, 0,
+            "Wake(scope) claiming a process must skip the redundant unfiltered drain"
+        );
+        release.notify_one();
+        let snapshot = wait_for_status(&store, process_id, ProcessLifecycleStatus::Completed).await;
+        assert_eq!(snapshot.status, ProcessLifecycleStatus::Completed);
+        handle.shutdown().await;
+    }
+
+    struct GateExecutor {
+        runtime: Arc<dyn ProcessTransitionPort<Error = ProcessJournalStoreError>>,
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait]
+    impl JournalProcessExecutor for GateExecutor {
+        async fn execute_claimed_process(
+            &self,
+            claimed: ClaimedProcess,
+        ) -> Result<(), ProcessExecutorFailure> {
+            self.started.notify_one();
+            self.release.notified().await;
+            self.runtime
+                .complete_process(ProcessStateTransitionRequest {
+                    lease: ProcessLeaseRequest {
+                        process_id: claimed.state.process_id,
+                        worker_id: claimed.worker_id,
+                        lease_token: claimed.lease_token,
+                    },
+                    metadata: None,
+                })
+                .await
+                .map_err(|_| ProcessExecutorFailure::new("completion_failed"))?;
+            Ok(())
+        }
     }
 
     fn fast_config() -> ProcessSupervisorConfig {

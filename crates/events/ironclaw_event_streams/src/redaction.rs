@@ -14,22 +14,45 @@ use crate::{
 
 pub trait ProjectionRedactionValidator: Send + Sync {
     fn validate(&self, envelope: &ProductProjectionEnvelope) -> Result<(), ProjectionStreamError>;
+
+    /// Validate using pre-serialized UTF-8 JSON for `envelope` when available,
+    /// avoiding a second serialization pass on the projection hot path.
+    /// Custom validators inherit [`Self::validate`] automatically.
+    fn validate_serialized(
+        &self,
+        envelope: &ProductProjectionEnvelope,
+        _serialized_json: &str,
+    ) -> Result<(), ProjectionStreamError> {
+        self.validate(envelope)
+    }
 }
 
 #[derive(Default)]
 pub struct NoExposureProjectionRedactionValidator;
 
+fn validate_no_exposure_json(rendered: &str) -> Result<(), ProjectionStreamError> {
+    if NO_EXPOSURE_SENTINELS
+        .iter()
+        .any(|sentinel| rendered.contains(sentinel))
+    {
+        return Err(ProjectionStreamError::Redaction);
+    }
+    Ok(())
+}
+
 impl ProjectionRedactionValidator for NoExposureProjectionRedactionValidator {
     fn validate(&self, envelope: &ProductProjectionEnvelope) -> Result<(), ProjectionStreamError> {
         let rendered =
             serde_json::to_string(envelope).map_err(|_| ProjectionStreamError::Source)?;
-        if NO_EXPOSURE_SENTINELS
-            .iter()
-            .any(|sentinel| rendered.contains(sentinel))
-        {
-            return Err(ProjectionStreamError::Redaction);
-        }
-        Ok(())
+        validate_no_exposure_json(&rendered)
+    }
+
+    fn validate_serialized(
+        &self,
+        _envelope: &ProductProjectionEnvelope,
+        serialized_json: &str,
+    ) -> Result<(), ProjectionStreamError> {
+        validate_no_exposure_json(serialized_json)
     }
 }
 
@@ -135,7 +158,11 @@ impl ProjectionValidationCache {
         validator: &dyn ProjectionRedactionValidator,
         envelope: &ProductProjectionEnvelope,
     ) -> Result<(), ProjectionStreamError> {
-        let key = validation_cache_key(envelope)?;
+        // Serialize once and reuse the exact JSON bytes for both cache-key
+        // digesting and redaction validation.
+        let rendered =
+            serde_json::to_string(envelope).map_err(|_| ProjectionStreamError::Source)?;
+        let key = validation_cache_key_from_bytes(envelope, rendered.as_bytes());
         if self
             .allowed
             .lock()
@@ -145,7 +172,7 @@ impl ProjectionValidationCache {
             return Ok(());
         }
 
-        validator.validate(envelope)?;
+        validator.validate_serialized(envelope, &rendered)?;
         let mut allowed = self
             .allowed
             .lock()
@@ -195,19 +222,19 @@ impl ProjectionValidationCache {
     }
 }
 
-fn validation_cache_key(
+fn validation_cache_key_from_bytes(
     envelope: &ProductProjectionEnvelope,
-) -> Result<ProjectionValidationCacheKey, ProjectionStreamError> {
-    let payload = serde_json::to_vec(envelope).map_err(|_| ProjectionStreamError::Source)?;
+    payload: &[u8],
+) -> ProjectionValidationCacheKey {
     let payload_len = payload.len();
-    let payload_digest = sha256_digest_token(&payload);
-    Ok(ProjectionValidationCacheKey {
+    let payload_digest = sha256_digest_token(payload);
+    ProjectionValidationCacheKey {
         variant: envelope_kind(envelope),
         scope: projection_scope_key(envelope.scope()),
         cursor: envelope.cursor().runtime.as_u64(),
         payload_len,
         payload_digest,
-    })
+    }
 }
 
 fn validation_live_cache_key(
@@ -233,7 +260,13 @@ fn envelope_kind(envelope: &ProductProjectionEnvelope) -> ProjectionEnvelopeKind
 
 #[cfg(test)]
 mod tests {
-    use super::BoundedValidationSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{
+        BoundedValidationSet, NO_EXPOSURE_SENTINELS, NoExposureProjectionRedactionValidator,
+        ProjectionRedactionValidator, ProjectionValidationCache, validate_no_exposure_json,
+    };
+    use crate::error::ProjectionStreamError;
 
     #[test]
     fn bounded_validation_set_evicts_oldest_without_clearing_everything() {
@@ -252,5 +285,70 @@ mod tests {
         assert!(!cache.entries.contains(&2));
         assert!(cache.entries.contains(&3));
         assert!(cache.entries.contains(&4));
+    }
+
+    #[test]
+    fn no_exposure_serialized_validator_rejects_every_sentinel_and_accepts_clean_json() {
+        assert!(validate_no_exposure_json(r#"{"text":"hello world"}"#).is_ok());
+        for sentinel in NO_EXPOSURE_SENTINELS {
+            let payload = format!(r#"{{"text":"prefix {sentinel} suffix"}}"#);
+            assert!(
+                matches!(
+                    validate_no_exposure_json(&payload),
+                    Err(ProjectionStreamError::Redaction)
+                ),
+                "sentinel {sentinel} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn validation_cache_uses_single_serialized_pass_for_validators() {
+        struct SerializedOnlySpy {
+            validate_calls: AtomicUsize,
+            serialized_calls: AtomicUsize,
+        }
+        impl ProjectionRedactionValidator for SerializedOnlySpy {
+            fn validate(
+                &self,
+                _envelope: &crate::types::ProductProjectionEnvelope,
+            ) -> Result<(), ProjectionStreamError> {
+                self.validate_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn validate_serialized(
+                &self,
+                _envelope: &crate::types::ProductProjectionEnvelope,
+                serialized_json: &str,
+            ) -> Result<(), ProjectionStreamError> {
+                self.serialized_calls.fetch_add(1, Ordering::SeqCst);
+                validate_no_exposure_json(serialized_json)
+            }
+        }
+
+        let scope = ironclaw_event_projections::ProjectionScope::from_resource_scope(
+            &ironclaw_host_api::resource::ResourceScope::system(),
+        );
+        let cursor = ironclaw_event_projections::ProjectionCursor::origin_for_scope(scope);
+        let envelope =
+            crate::types::ProductProjectionEnvelope::Debug(crate::types::DebugProjectionPayload {
+                cursor,
+                redacted_summary: "ok".to_string(),
+            });
+
+        let spy = SerializedOnlySpy {
+            validate_calls: AtomicUsize::new(0),
+            serialized_calls: AtomicUsize::new(0),
+        };
+        let cache = ProjectionValidationCache::default();
+        cache.validate(&spy, &envelope).unwrap();
+        // Second call hits the cache and does not re-validate.
+        cache.validate(&spy, &envelope).unwrap();
+        assert_eq!(spy.validate_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(spy.serialized_calls.load(Ordering::SeqCst), 1);
+
+        let no_exposure = NoExposureProjectionRedactionValidator;
+        cache.validate(&no_exposure, &envelope).unwrap();
     }
 }

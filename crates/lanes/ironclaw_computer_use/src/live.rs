@@ -30,6 +30,9 @@ const TAKEOVER_TTL: Duration = Duration::from_secs(30);
 /// Windows remembered per session (the viewer shows the newest few).
 const MAX_APPS: usize = 6;
 const MAX_VIEWERS: usize = 64;
+/// Total RAM budget across all cached window screenshots in `Live`.
+/// Keeps active open cards populated while bounding idle/multi-window memory.
+const MAX_SNAPSHOT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Calls that never change or show a window: no activity in the viewer.
 pub(crate) const QUIET: &[&str] = &["list_apps"];
@@ -363,6 +366,23 @@ impl Live {
         window_id: u32,
         picture: Vec<u8>,
     ) {
+        self.remember_snapshot_with_budget(
+            key,
+            owner,
+            window_id,
+            picture,
+            MAX_SNAPSHOT_CACHE_BYTES,
+        );
+    }
+
+    fn remember_snapshot_with_budget(
+        &self,
+        key: &ComputerUseSession,
+        owner: u64,
+        window_id: u32,
+        picture: Vec<u8>,
+        max_bytes: usize,
+    ) {
         if !self.enabled || picture.is_empty() {
             return;
         }
@@ -371,11 +391,44 @@ impl Live {
             .sessions
             .get(key)
             .is_some_and(|session| session.owner == owner && !session.closed);
-        if current {
-            state.snapshots.insert(
-                (key.clone(), window_id),
-                (Arc::new(picture), owner, Instant::now()),
-            );
+        if !current {
+            return;
+        }
+        let inserted_key = (key.clone(), window_id);
+        state.snapshots.insert(
+            inserted_key.clone(),
+            (Arc::new(picture), owner, Instant::now()),
+        );
+        // Evict the oldest snapshots until total cached screenshot bytes fit
+        // within `max_bytes`, preferring other windows of the SAME session
+        // first so one busy session cannot blank another session's open card,
+        // and keeping the newly recorded snapshot intact.
+        let mut total_bytes: usize = state
+            .snapshots
+            .values()
+            .map(|(bytes, _, _)| bytes.len())
+            .sum();
+        while total_bytes > max_bytes && state.snapshots.len() > 1 {
+            let oldest_same_session = state
+                .snapshots
+                .iter()
+                .filter(|(k, _)| k.0 == inserted_key.0 && *k != &inserted_key)
+                .min_by_key(|(_, (_, _, at))| *at)
+                .map(|(k, _)| k.clone());
+            let oldest_key = oldest_same_session.or_else(|| {
+                state
+                    .snapshots
+                    .iter()
+                    .filter(|(k, _)| *k != &inserted_key)
+                    .min_by_key(|(_, (_, _, at))| *at)
+                    .map(|(k, _)| k.clone())
+            });
+            let Some(victim) = oldest_key else {
+                break;
+            };
+            if let Some((removed, _, _)) = state.snapshots.remove(&victim) {
+                total_bytes = total_bytes.saturating_sub(removed.len());
+            }
         }
     }
 
@@ -815,5 +868,79 @@ pub(crate) fn describe(action: &str, args: &Value, element: Option<&str>) -> Str
                 first.to_uppercase().collect::<String>() + chars.as_str()
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_budget_tests {
+    use ironclaw_host_api::ids::ThreadId;
+
+    use super::*;
+
+    fn test_session(thread: &str) -> ComputerUseSession {
+        ComputerUseSession {
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            user_id: UserId::new("user-a").unwrap(),
+            thread_id: ThreadId::new(thread).unwrap(),
+        }
+    }
+
+    #[test]
+    fn snapshot_cache_evicts_oldest_entries_beyond_byte_budget() {
+        let live = Live::new(true);
+        let session = test_session("thread-1");
+        live.activity_start(&session, 1, "click", "Click");
+
+        // Budget holds two 100-byte snapshots.
+        live.remember_snapshot_with_budget(&session, 1, 10, vec![1u8; 100], 200);
+        std::thread::sleep(Duration::from_millis(2));
+        live.remember_snapshot_with_budget(&session, 1, 20, vec![2u8; 100], 200);
+        assert!(live.snapshot_picture(&session, 10).is_some());
+        assert!(live.snapshot_picture(&session, 20).is_some());
+
+        // Adding a third 100-byte snapshot evicts the oldest (window 10) while
+        // keeping windows 20 and 30 intact.
+        std::thread::sleep(Duration::from_millis(2));
+        live.remember_snapshot_with_budget(&session, 1, 30, vec![3u8; 100], 200);
+        assert!(live.snapshot_picture(&session, 10).is_none());
+        assert!(live.snapshot_picture(&session, 20).is_some());
+        assert!(live.snapshot_picture(&session, 30).is_some());
+    }
+
+    #[test]
+    fn snapshot_cache_never_evicts_newly_inserted_oversized_frame() {
+        let live = Live::new(true);
+        let session = test_session("thread-2");
+        live.activity_start(&session, 1, "click", "Click");
+
+        live.remember_snapshot_with_budget(&session, 1, 10, vec![1u8; 50], 100);
+        live.remember_snapshot_with_budget(&session, 1, 20, vec![2u8; 250], 100);
+        assert!(live.snapshot_picture(&session, 10).is_none());
+        assert_eq!(
+            live.snapshot_picture(&session, 20).map(|b| b.len()),
+            Some(250)
+        );
+    }
+
+    #[test]
+    fn snapshot_cache_evicts_same_session_before_other_sessions() {
+        let live = Live::new(true);
+        let session_a = test_session("thread-a");
+        let session_b = test_session("thread-b");
+        live.activity_start(&session_a, 1, "click", "Click");
+        live.activity_start(&session_b, 1, "click", "Click");
+
+        // Session B takes the oldest snapshot overall.
+        live.remember_snapshot_with_budget(&session_b, 1, 1, vec![1u8; 100], 200);
+        std::thread::sleep(Duration::from_millis(2));
+        // Session A takes window 10, then window 20 (exceeding 200 bytes).
+        live.remember_snapshot_with_budget(&session_a, 1, 10, vec![2u8; 100], 200);
+        std::thread::sleep(Duration::from_millis(2));
+        live.remember_snapshot_with_budget(&session_a, 1, 20, vec![3u8; 100], 200);
+
+        // Session A's older window 10 is evicted instead of blanking Session B's card.
+        assert!(live.snapshot_picture(&session_b, 1).is_some());
+        assert!(live.snapshot_picture(&session_a, 10).is_none());
+        assert!(live.snapshot_picture(&session_a, 20).is_some());
     }
 }

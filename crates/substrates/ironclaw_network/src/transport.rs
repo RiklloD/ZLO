@@ -19,13 +19,21 @@ use crate::{
 };
 
 const MAX_REQWEST_CLIENT_CACHE_ENTRIES: usize = 128;
+const REQWEST_POOL_MAX_IDLE_PER_HOST: usize = 4;
+const REQWEST_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+struct ClientCacheState {
+    entries: HashMap<ReqwestClientKey, (u64, reqwest::Client)>,
+    tick: u64,
+}
 
 #[derive(Clone)]
 pub struct ReqwestNetworkTransport {
     timeout: Duration,
     /// The most any response may carry, whatever a request asks for.
     max_response_body: u64,
-    client_cache: Arc<Mutex<HashMap<ReqwestClientKey, reqwest::Client>>>,
+    client_cache: Arc<Mutex<ClientCacheState>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -33,7 +41,6 @@ struct ReqwestClientKey {
     host: String,
     port: u16,
     resolved_addrs: Vec<SocketAddr>,
-    timeout: Duration,
 }
 
 impl std::fmt::Debug for ReqwestNetworkTransport {
@@ -56,7 +63,7 @@ impl ReqwestNetworkTransport {
         Self {
             timeout,
             max_response_body: MAX_RESPONSE_BODY_LIMIT,
-            client_cache: Arc::new(Mutex::new(HashMap::new())),
+            client_cache: Arc::new(Mutex::new(ClientCacheState::default())),
         }
     }
 
@@ -78,7 +85,7 @@ impl ReqwestNetworkTransport {
         request_bytes: u64,
     ) -> Result<reqwest::Client, NetworkHttpError> {
         {
-            let cache = self
+            let mut cache = self
                 .client_cache
                 .lock()
                 .map_err(|_| NetworkHttpError::Transport {
@@ -86,8 +93,11 @@ impl ReqwestNetworkTransport {
                     request_bytes,
                     response_bytes: 0,
                 })?;
-            if let Some(client) = cache.get(&key).cloned() {
-                return Ok(client);
+            cache.tick = cache.tick.wrapping_add(1);
+            let tick = cache.tick;
+            if let Some((last_used, client)) = cache.entries.get_mut(&key) {
+                *last_used = tick;
+                return Ok(client.clone());
             }
         }
 
@@ -113,17 +123,28 @@ impl ReqwestNetworkTransport {
                 request_bytes,
                 response_bytes: 0,
             })?;
-        if cache.len() >= MAX_REQWEST_CLIENT_CACHE_ENTRIES {
-            cache.clear();
+        cache.tick = cache.tick.wrapping_add(1);
+        let tick = cache.tick;
+        if cache.entries.len() >= MAX_REQWEST_CLIENT_CACHE_ENTRIES
+            && !cache.entries.contains_key(&key)
+            && let Some(oldest) = cache
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            cache.entries.remove(&oldest);
         }
-        Ok(cache.entry(key).or_insert(client).clone())
+        let (_, entry) = cache.entries.entry(key).or_insert((tick, client));
+        Ok(entry.clone())
     }
 }
 
 fn build_reqwest_client(key: &ReqwestClientKey) -> Result<reqwest::Client, reqwest::Error> {
     let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(key.timeout);
+        .pool_max_idle_per_host(REQWEST_POOL_MAX_IDLE_PER_HOST)
+        .pool_idle_timeout(REQWEST_POOL_IDLE_TIMEOUT);
     if !key.resolved_addrs.is_empty() {
         builder = builder.resolve_to_addrs(&key.host, &key.resolved_addrs);
     }
@@ -199,13 +220,13 @@ impl NetworkHttpTransport for ReqwestNetworkTransport {
             .copied()
             .map(|resolved_ip| SocketAddr::new(resolved_ip, port))
             .collect::<Vec<_>>();
+        let request_timeout = effective_request_timeout(request.timeout_ms, self.timeout);
         let client = self
             .client_for(
                 ReqwestClientKey {
                     host,
                     port,
                     resolved_addrs,
-                    timeout: effective_request_timeout(request.timeout_ms, self.timeout),
                 },
                 request_bytes,
             )
@@ -214,6 +235,7 @@ impl NetworkHttpTransport for ReqwestNetworkTransport {
         let mut headers = Zeroizing::new(std::mem::take(&mut request.headers));
         let mut req = client
             .request(reqwest_method(request.method), url)
+            .timeout(request_timeout)
             .body(std::mem::take(&mut request.body));
         req = apply_request_headers(req, &mut headers[..]);
         let mut response = req
@@ -498,12 +520,11 @@ mod tests {
                 IpAddr::V4(std::net::Ipv4Addr::new(93, 184, 216, 34)),
                 443,
             )],
-            timeout: Duration::from_secs(1),
         };
 
         let _ = transport.client_for(key.clone(), 0).await.unwrap();
         let _ = transport.client_for(key, 0).await.unwrap();
 
-        assert_eq!(transport.client_cache.lock().unwrap().len(), 1);
+        assert_eq!(transport.client_cache.lock().unwrap().entries.len(), 1);
     }
 }

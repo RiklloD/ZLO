@@ -60,7 +60,12 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let now = Instant::now();
     let due = |at: Option<Instant>| at.is_some_and(|at| at <= now);
     let mut changed = false;
-    if due(s.workspace.timers.unread) {
+    // The focused computer's inbox stream re-reads the count on every change:
+    // disarm the unread timer completely while the stream is open so idle
+    // frames never wake every 15 s for a no-op tick.
+    if crate::remote::inbox_stream::focused_open(s) {
+        s.workspace.timers.unread = None;
+    } else if s.workspace.timers.unread.is_none() || due(s.workspace.timers.unread) {
         // Unfocused, this poll is what posts system notifications, so it
         // slows down rather than stopping.
         let every = if jobs::resting(s) {
@@ -68,10 +73,9 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
         } else {
             UNREAD_POLL
         };
+        let was_due = due(s.workspace.timers.unread);
         s.workspace.timers.unread = Some(now + every);
-        // The focused computer's inbox stream re-reads the count on every
-        // change: polling beside it only repeats the answer.
-        if !crate::remote::inbox_stream::focused_open(s) {
+        if was_due {
             refresh_unread(s);
         }
     }
@@ -128,10 +132,20 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     .chain(s.workspace.message_search.due())
     .min();
     if let Some(next) = next {
-        tx.wake_after(
-            next.saturating_duration_since(now)
-                .max(Duration::from_millis(5)),
-        );
+        let needs_wake = s
+            .workspace
+            .timers
+            .wake_asked
+            .is_none_or(|prev| prev <= now || next < prev);
+        if needs_wake {
+            s.workspace.timers.wake_asked = Some(next);
+            tx.wake_after(
+                next.saturating_duration_since(now)
+                    .max(Duration::from_millis(5)),
+            );
+        }
+    } else {
+        s.workspace.timers.wake_asked = None;
     }
     changed
 }
