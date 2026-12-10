@@ -580,16 +580,14 @@ pub(crate) fn refresh_extras(s: &mut State, id: &str) {
     orchestration::refresh(s, id);
 }
 
-/// The gateway's live-stream slots the chats use: one for the open chat,
-/// one for its side chat and one for the open room's Main Bot. Opening the next thread in a pane takes over its
+/// The gateway's live-stream slots the chats use: one for the open chat and
+/// one for its side chat. Opening the next thread in a pane takes over its
 /// slot at once, so switching threads never piles up slots the gateway has
 /// not yet seen closed (it allows three per person, then answers 429).
 #[derive(Default)]
 pub struct StreamLanes {
     main: zlo_client::StreamLane,
     side: zlo_client::StreamLane,
-    /// The open room's Main Bot (`workspace::rooms`).
-    lead: zlo_client::StreamLane,
 }
 
 /// The thread's live event stream: a task on the network runtime forwards
@@ -601,9 +599,6 @@ pub(crate) fn open_stream(s: &mut State, id: &str) {
     };
     let handle = s.rt.handle.clone();
     let lane = match chat_ref(s, id) {
-        Some(_) if crate::workspace::rooms::lead_id(s).as_deref() == Some(id) => {
-            s.stream_lanes.lead.clone()
-        }
         Some(c) if c.embedded => s.stream_lanes.side.clone(),
         Some(_) => s.stream_lanes.main.clone(),
         None => return,
@@ -671,10 +666,12 @@ pub(crate) fn stream_gens(s: &State) -> Vec<u64> {
 /// use (the same computer came back on another route: the old streams keep
 /// retrying the old one).
 pub fn resubscribe_open(s: &mut State) {
-    let mut ids: Vec<String> = s.chat.iter().map(|c| c.thread_id.clone()).collect();
-    ids.extend(side::side_chat_ids(s));
-    for id in ids {
-        open_stream(s, &id);
+    let Some(c) = s.chat.as_ref() else { return };
+    let main = c.thread_id.clone();
+    let side = c.side.chat.as_ref().map(|side| side.thread_id.clone());
+    open_stream(s, &main);
+    if let Some(side) = side {
+        open_stream(s, &side);
     }
 }
 

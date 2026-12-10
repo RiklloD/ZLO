@@ -333,9 +333,7 @@ pub(crate) fn view(
         .w_full()
         .color(p.text)
         .placeholder(
-            if crate::workspace::rooms::lead_id(s).as_deref() == Some(chat.thread_id.as_str()) {
-                "Ask the Main Bot…"
-            } else if chat.embedded {
+            if chat.embedded {
                 "Ask anything about this chat…"
             } else {
                 "Ask anything…"

@@ -153,7 +153,6 @@ pub(crate) fn reset_for_switch(s: &mut State) {
     s.workspace.message_search.reset_for_switch();
     s.workspace.inbox.sent.clear();
     s.workspace.thread_drag.reset_for_switch();
-    super::rooms::reset_for_switch(s);
 }
 
 /// Recompute the bell badge count from the focused computer plus every ready

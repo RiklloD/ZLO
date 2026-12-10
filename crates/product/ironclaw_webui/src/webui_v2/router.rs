@@ -50,10 +50,7 @@ use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_OPERATOR_EXTENSION_CONFIGURATION_GROUP, WEBUI_V2_PATTERN_OPERATOR_LOGS,
     WEBUI_V2_PATTERN_OPERATOR_SERVICE_LIFECYCLE, WEBUI_V2_PATTERN_OPERATOR_SETUP,
     WEBUI_V2_PATTERN_OPERATOR_STATUS, WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS,
-    WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN, WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DETAIL,
-    WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFT, WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFTS,
-    WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_LEAD, WEBUI_V2_PATTERN_ORCHESTRATOR_ROOMS,
-    WEBUI_V2_PATTERN_ORCHESTRATOR_TASK,
+    WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN, WEBUI_V2_PATTERN_ORCHESTRATOR_TASK,
     WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ACTION,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_CONTEXT, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_FORK,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_LINEAGE, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_MERGE_BACK,
@@ -609,26 +606,6 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
         .route(
             WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS,
             get(handlers::orchestrator_providers),
-        )
-        .route(
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOMS,
-            get(handlers::orchestrator_rooms_list).post(handlers::orchestrator_room_create),
-        )
-        .route(
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DETAIL,
-            get(handlers::orchestrator_room_detail).post(handlers::orchestrator_room_update),
-        )
-        .route(
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFTS,
-            post(handlers::orchestrator_room_draft_add),
-        )
-        .route(
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFT,
-            post(handlers::orchestrator_room_draft_update),
-        )
-        .route(
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_LEAD,
-            post(handlers::orchestrator_room_lead_start),
         )
         .route(
             WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_FORK,

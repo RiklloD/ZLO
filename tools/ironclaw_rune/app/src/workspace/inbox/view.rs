@@ -39,10 +39,6 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
     if inbox.filters_open {
         column = column.child(filters(s, k));
     }
-    // The rooms, above the regular threads.
-    if let Some(rooms) = crate::workspace::rooms::view::sidebar_section(s, k) {
-        column = column.child(rooms);
-    }
     column.child(list::list(s, k))
 }
 

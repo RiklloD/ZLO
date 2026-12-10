@@ -53,7 +53,6 @@ mod repo;
 mod repo_tests;
 pub mod resources;
 pub mod restart;
-pub mod rooms;
 pub mod runtime;
 pub mod schedule_reads;
 pub mod schedule_webhooks;

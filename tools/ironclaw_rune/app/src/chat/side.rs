@@ -277,43 +277,39 @@ impl SideChat {
     }
 }
 
-/// The embedded chat showing `thread_id`: the open chat's side chat, or
-/// the open room's Main Bot (`workspace::rooms`). `chat::chat_for` finds
-/// embedded chats through this.
+/// The open chat's side chat when it shows `thread_id` (`chat::chat_for`
+/// finds embedded chats through this).
 pub fn side_chat_mut<'a>(
     s: &'a mut State,
     thread_id: &str,
 ) -> Option<&'a mut crate::chat::ChatState> {
-    let in_pane = s
+    s.chat
+        .as_mut()?
+        .side
         .chat
-        .as_ref()
-        .and_then(|c| c.side.chat.as_ref())
-        .is_some_and(|c| c.thread_id == thread_id);
-    if in_pane {
-        return s.chat.as_mut()?.side.chat.as_mut().map(|c| &mut *c.state);
-    }
-    crate::workspace::rooms::lead_chat_mut(s, thread_id)
+        .as_mut()
+        .filter(|c| c.thread_id == thread_id)
+        .map(|c| &mut *c.state)
 }
 
 /// Read-only [`side_chat_mut`].
 pub fn side_chat<'a>(s: &'a State, thread_id: &str) -> Option<&'a crate::chat::ChatState> {
     s.chat
+        .as_ref()?
+        .side
+        .chat
         .as_ref()
-        .and_then(|c| c.side.chat.as_ref())
         .filter(|c| c.thread_id == thread_id)
         .map(|c| &*c.state)
-        .or_else(|| crate::workspace::rooms::lead_chat(s, thread_id))
 }
 
-/// The thread ids of the embedded chats: the open side chat (at most one)
-/// and the open room's Main Bot.
+/// The thread ids of the open side chats (at most one).
 pub fn side_chat_ids(s: &State) -> Vec<String> {
     s.chat
         .as_ref()
         .and_then(|c| c.side.chat.as_ref())
         .map(|c| c.thread_id.clone())
         .into_iter()
-        .chain(crate::workspace::rooms::lead_id(s))
         .collect()
 }
 

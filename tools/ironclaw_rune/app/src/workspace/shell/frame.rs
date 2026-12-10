@@ -42,11 +42,12 @@ pub(super) fn ready(
     layer: &mut Vec<El>,
 ) -> El {
     super::super::settle_sidebar_slide(s);
-    let mut main = el().key("panel").w_full().h_full().min_w(0.0).child({
-        let area = main_area(s, p, cx, k, layer);
-        // An open room draws its strip and Main Bot pane around it.
-        super::super::rooms::view::wrap(s, cx, k, layer, area)
-    });
+    let mut main = el()
+        .key("panel")
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .child(main_area(s, p, cx, k, layer));
     // The open chat lays the conversation's and the right pane's wallpaper
     // over its own regions (`chat::view`); without it the conversation is
     // the whole panel, up over the breadcrumb.
@@ -136,14 +137,9 @@ fn breadcrumb(s: &State, p: &Palette, cx: &mut Cx<State>, k: &Kit, layer: &mut V
         Page::Chat => {
             let id = active_id(s).unwrap_or("");
             let row_data = s.workspace.inbox.row(id);
-            // In a room the crumb's home is the room.
-            let profile = super::super::rooms::shown(s)
-                .map(|room| room.title.clone())
-                .or_else(|| {
-                    row_data
-                        .and_then(|r| s.workspace.inbox.profile(&r.profile_id))
-                        .map(|p| p.display_name.clone())
-                })
+            let profile = row_data
+                .and_then(|r| s.workspace.inbox.profile(&r.profile_id))
+                .map(|p| p.display_name.clone())
                 .unwrap_or_else(|| "Default".into());
             let title = row_data
                 .map(|r| super::super::row_title(r).to_string())

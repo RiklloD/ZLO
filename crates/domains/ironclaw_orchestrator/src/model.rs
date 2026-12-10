@@ -71,7 +71,6 @@ record_id!(TurnLogId, "turn");
 record_id!(RuntimeId, "rt");
 record_id!(ProfileId, "profile");
 record_id!(ScheduleId, "sch");
-record_id!(RoomId, "room");
 
 fn validate_token(kind: &str, raw: &str) -> Result<(), OrchestratorError> {
     if raw.is_empty() || raw.len() > 200 || raw.chars().any(char::is_control) {

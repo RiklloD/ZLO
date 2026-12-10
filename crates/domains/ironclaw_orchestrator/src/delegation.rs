@@ -672,8 +672,6 @@ impl Engine {
             )
             .await?;
         task.child_thread = Some(child.thread_id.clone());
-        self.auto_attach_delegated_child_to_room(&parent.thread_id, &child.thread_id)
-            .await;
         self.store
             .insert_transfer(&TransferRecord {
                 id: TransferId::generate(),

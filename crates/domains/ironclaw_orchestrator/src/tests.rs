@@ -339,7 +339,6 @@ async fn task_status(engine: &Engine, id: &str) -> TaskStatus {
 mod delegation_and_queue;
 mod providers_and_worktrees;
 mod recovery_and_profiles;
-mod rooms;
 mod schedule_desktop;
 mod schedule_reads;
 mod schedules_and_goals;

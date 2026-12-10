@@ -191,16 +191,6 @@ pub const WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN: &str =
     "webui.v2.orchestrator.providers_rescan";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_TASK: &str = "webui.v2.orchestrator.task";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_TASK_CANCEL: &str = "webui.v2.orchestrator.task_cancel";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOMS_LIST: &str = "webui.v2.orchestrator.rooms_list";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_CREATE: &str = "webui.v2.orchestrator.room_create";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DETAIL: &str = "webui.v2.orchestrator.room_detail";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_UPDATE: &str = "webui.v2.orchestrator.room_update";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DRAFT_ADD: &str =
-    "webui.v2.orchestrator.room_draft_add";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DRAFT_UPDATE: &str =
-    "webui.v2.orchestrator.room_draft_update";
-pub const WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_LEAD_START: &str =
-    "webui.v2.orchestrator.room_lead_start";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS: &str =
     "/api/webchat/v2/threads/{thread_id}/tasks";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_QUEUE: &str =
@@ -237,13 +227,6 @@ pub const WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN: &str = "/api/webchat/v
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_TASK: &str = "/api/webchat/v2/tasks/{task_id}";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL: &str =
     "/api/webchat/v2/tasks/{task_id}/cancel";
-pub const WEBUI_V2_PATTERN_ORCHESTRATOR_ROOMS: &str = "/api/webchat/v2/rooms";
-pub const WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DETAIL: &str = "/api/webchat/v2/rooms/{room_id}";
-pub const WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFTS: &str =
-    "/api/webchat/v2/rooms/{room_id}/drafts";
-pub const WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFT: &str =
-    "/api/webchat/v2/rooms/{room_id}/drafts/{thread_id}";
-pub const WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_LEAD: &str = "/api/webchat/v2/rooms/{room_id}/lead";
 pub const WEBUI_V2_ROUTE_SCHEDULES_LIST: &str = "webui.v2.schedules.list";
 pub const WEBUI_V2_ROUTE_SCHEDULE_CREATE: &str = "webui.v2.schedules.create";
 pub const WEBUI_V2_ROUTE_SCHEDULE_PREVIEW: &str = "webui.v2.schedules.preview";
@@ -591,46 +574,6 @@ pub fn webui_v2_routes_with_artifact_flags(
         orchestrator_thread_action_descriptor(),
         orchestrator_task_descriptor(),
         orchestrator_task_cancel_descriptor(),
-        read_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOMS_LIST,
-            NetworkMethod::Get,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOMS,
-        ),
-        mutation_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_CREATE,
-            NetworkMethod::Post,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOMS,
-            16,
-        ),
-        read_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DETAIL,
-            NetworkMethod::Get,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DETAIL,
-        ),
-        mutation_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_UPDATE,
-            NetworkMethod::Post,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DETAIL,
-            16,
-        ),
-        mutation_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DRAFT_ADD,
-            NetworkMethod::Post,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFTS,
-            16,
-        ),
-        mutation_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_DRAFT_UPDATE,
-            NetworkMethod::Post,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_DRAFT,
-            16,
-        ),
-        mutation_route(
-            WEBUI_V2_ROUTE_ORCHESTRATOR_ROOM_LEAD_START,
-            NetworkMethod::Post,
-            WEBUI_V2_PATTERN_ORCHESTRATOR_ROOM_LEAD,
-            16,
-        ),
         profile_route_descriptor(
             WEBUI_V2_ROUTE_SCHEDULES_LIST,
             NetworkMethod::Get,

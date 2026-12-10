@@ -60,7 +60,6 @@ use ironclaw_product_contracts::workspace_views::{
 };
 
 mod outgoing;
-mod rooms;
 
 use outgoing::Outgoing;
 
@@ -529,9 +528,6 @@ impl OrchestratedProductSurface {
                 )
             }
             v if v == ORCHESTRATOR_PROVIDERS_VIEW.id => answer(engine.providers_view(scope).await),
-            v if v == ORCHESTRATOR_ROOMS_VIEW.id || v == ORCHESTRATOR_ROOM_DETAIL_VIEW.id => {
-                return self.room_view(v, input, scope).await;
-            }
             v if super::schedules::is_view(v) => {
                 super::schedules::view(engine, v, input, scope).await
             }
@@ -907,7 +903,7 @@ impl OrchestratedProductSurface {
                     .await,
                 )
             }
-            _ => return self.room_command(caller, operation, input, scope).await,
+            _ => return Ok(None),
         };
         result.map(Some)
     }
