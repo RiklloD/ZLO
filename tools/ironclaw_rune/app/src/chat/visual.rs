@@ -45,11 +45,11 @@ pub(crate) fn reply(
     // without splitting (a copy of the whole reply) or a cache entry keyed
     // by it. `visual::split` finds blocks by this same opener.
     if !text.contains("```visual") {
-        return prose(s, thread, key, Part::first(key), text, streaming, k).0;
+        return written(s, thread, key, Part::first(key), text, streaming, k).0;
     }
     let segments = segments(text, streaming);
     if let [Segment::Text(_)] = segments.as_slice() {
-        return prose(s, thread, key, Part::first(key), text, streaming, k).0;
+        return written(s, thread, key, Part::first(key), text, streaming, k).0;
     }
     // The find bar counts a row's matches across its prose parts in order.
     let mut found = 0;
@@ -64,7 +64,7 @@ pub(crate) fn reply(
         out = out.child(match segment {
             Segment::Text(text) => {
                 let (part, n) =
-                    prose(s, thread, &id, Part { row: key, found }, text, streaming && i == last, k);
+                    written(s, thread, &id, Part { row: key, found }, text, streaming && i == last, k);
                 found += n;
                 part
             }
@@ -139,6 +139,55 @@ fn word_fade() -> f32 {
     } else {
         rune::edge::WORD_FADE.word_fade
     }
+}
+
+/// A stretch of a reply's text: prose, with any structured blocks in it
+/// (callouts, `facts`, `steps`…; `chat::notes`) drawn by rune-kit in their
+/// place. Returns how many find matches its prose holds.
+fn written(
+    s: &State,
+    thread: &str,
+    id: &str,
+    part: Part,
+    text: &str,
+    streaming: bool,
+    k: &Kit,
+) -> (El, usize) {
+    if !super::notes::holds(text) {
+        return prose(s, thread, id, part, text, streaming, k);
+    }
+    let pieces = super::notes::split(text);
+    if !pieces
+        .iter()
+        .any(|p| matches!(p, super::notes::Piece::Block(_)))
+    {
+        return prose(s, thread, id, part, text, streaming, k);
+    }
+    let last = pieces.len().saturating_sub(1);
+    let mut found = part.found;
+    let mut out = col().key(format!("{id}-pieces")).w_full().gap(12.);
+    for (i, piece) in pieces.iter().enumerate() {
+        // The first piece keeps the id, so streamed text stays put.
+        let pid = match i {
+            0 => id.to_string(),
+            _ => format!("{id}-n{i}"),
+        };
+        out = out.child(match piece {
+            super::notes::Piece::Text(text) => {
+                let place = Part {
+                    row: part.row,
+                    found,
+                };
+                let (el, n) = prose(s, thread, &pid, place, text, streaming && i == last, k);
+                found += n;
+                el
+            }
+            super::notes::Piece::Block(source) => {
+                rune_kit::notes::render_note(&format!("{pid}-note"), source, k)
+            }
+        });
+    }
+    (out, found - part.found)
 }
 
 /// Markdown that streams in place; links open in the app (⌘ outside it).

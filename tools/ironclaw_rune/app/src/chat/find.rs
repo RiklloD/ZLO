@@ -112,8 +112,16 @@ fn count(row: &Row, query: &str) -> usize {
     }
 }
 
+/// Matches in a stretch of a reply's text: in its prose, not in the
+/// structured blocks rune-kit draws (`chat::notes`), as `chat::visual`
+/// marks them.
 fn markdown_count(text: &str, streaming: bool, query: &str) -> usize {
-    markdown::find(&prose_source(text, streaming), query, Case::Insensitive).len()
+    super::notes::prose_of(text)
+        .iter()
+        .map(|prose| {
+            markdown::find(&prose_source(prose, streaming), query, Case::Insensitive).len()
+        })
+        .sum()
 }
 
 /// Search `chat` again for its field's text. The current match stays on its

@@ -32,6 +32,7 @@ pub mod flow;
 mod glyphs;
 pub mod goals;
 mod hooks;
+mod notes;
 pub mod inline_files;
 pub mod menu;
 pub mod model_picker;

@@ -452,6 +452,40 @@ pub fn long(s: &mut State) {
     shell_with(s, rows, false);
 }
 
+/// A reply with rune-kit's structured blocks: a callout, facts, steps, a
+/// before and after, and a diffstat.
+pub fn notes(s: &mut State) {
+    let rows = vec![
+        user("msg:u0", "Ship the wake back-off and tell me where it stands."),
+        reply(
+            "msg:a0",
+            "The back-off is in.\n\n\
+             > [!warning]\n\
+             > The ledger migration is one-way: take a backup before you install.\n\n\
+             ```facts\n\
+             Branch: `t3/wake-backoff`\n\
+             Tests: {verified} 909 passed\n\
+             Worst wait: 64 s\n\
+             ```\n\n\
+             ```steps\n\
+             {built} Back-off schedule · capped at 64 s\n\
+             {built} Ack ledger\n\
+             {proposed} Surface a stuck wake in the sidebar\n\
+             ```\n\n\
+             ```compare\n\
+             Before: A dead parent was retried every tick, forever.\n\
+             After: Each failure doubles the wait, and an ack clears it.\n\
+             ```\n\n\
+             ```size\n\
+             app +212 −40 · tests +96 −0 · 7 files\n\
+             ```\n\n\
+             Say the word and I'll do the sidebar part.",
+            false,
+        ),
+    ];
+    shell_with(s, rows, false);
+}
+
 /// A reply with a bar chart and a two-series line chart (`visual` blocks),
 /// drawn by rune-kit's charts.
 pub fn charts(s: &mut State) {
