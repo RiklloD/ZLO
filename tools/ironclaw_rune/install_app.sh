@@ -40,7 +40,7 @@ fi
 rm -rf "$old"
 trap 'rm -rf "$new"' EXIT
 rm -rf "$new"
-cp -R "$src" "$new"
+cp -cR "$src" "$new" 2>/dev/null || { rm -rf "$new"; cp -R "$src" "$new"; }
 [ -x "$new/Contents/MacOS/zlo" ] || { echo "the copy of $src is incomplete" >&2; exit 1; }
 
 if ! was_running=$(zlo_quit_bundle "$dest" 30); then

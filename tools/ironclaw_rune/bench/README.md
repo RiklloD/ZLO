@@ -16,8 +16,7 @@ bench/run.py show bench/baseline-2026-11-20.json
 `run` builds `target/release/zlo` with Rune's phase clocks turned on
 (`cargo build -p ironclaw_rune --release --features rune/frame-profile`). That
 enables a Rune feature from the command line, so the app's manifest gains no
-feature. A full run takes about 5 minutes on an M5. The thin-LTO release
-build takes about 5 minutes more.
+feature. A full run takes about 5 minutes on an M5.
 
 ## How it works
 

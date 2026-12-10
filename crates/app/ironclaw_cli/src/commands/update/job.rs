@@ -865,19 +865,47 @@ impl UpdateHost for SystemUpdateHost {
                 if !rune.join("Cargo.toml").is_file() {
                     anyhow::bail!("{} is missing from the source", rune.display());
                 }
-                // The backend first, copied out at once: both binaries are
-                // named `zlo` (in separate target folders here, but never
-                // left to chance).
+                // Separate workspaces with separate target folders, so build
+                // both in parallel and wait on both before checking status.
                 let mut backend = Self::command("cargo", repo, log)?;
                 backend
                     .args(BACKEND_BUILD_ARGS)
                     // The window is the Rune app; the web SPA is not needed.
                     .env("SKIP_FRONTEND_BUILD", "1");
-                run_checked(backend, "cargo build (backend)")?;
-                copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))?;
                 let mut window = Self::command("cargo", &rune, log)?;
                 window.args(WINDOW_BUILD_ARGS);
-                run_checked(window, "cargo build (window)")?;
+                let mut backend_child = backend
+                    .spawn()
+                    .context("could not run cargo build (backend)")?;
+                let mut window_child = match window.spawn() {
+                    Ok(child) => child,
+                    Err(error) => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "best-effort cleanup of sibling build after spawn failure"
+                        )]
+                        let _ = backend_child.kill();
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "reap sibling build after spawn failure"
+                        )]
+                        let _ = backend_child.wait();
+                        return Err(error).context("could not run cargo build (window)");
+                    }
+                };
+                let backend_status = backend_child
+                    .wait()
+                    .context("wait for cargo build (backend)")?;
+                let window_status = window_child
+                    .wait()
+                    .context("wait for cargo build (window)")?;
+                if !backend_status.success() {
+                    anyhow::bail!("cargo build (backend) exited with {backend_status}");
+                }
+                if !window_status.success() {
+                    anyhow::bail!("cargo build (window) exited with {window_status}");
+                }
+                copy_executable(&repo.join(BUILT_BINARY), &staging.join(LINUX_BACKEND))?;
                 copy_executable(&repo.join(BUILT_WINDOW), &staging.join(LINUX_WINDOW))
             }
         }

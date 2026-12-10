@@ -48,10 +48,36 @@ unicode-normalization = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Fast release profile for `bundle.sh`, `install-linux.sh`, and `zlo update`.
+# Disabling cross-crate ThinLTO and single-CGU serialization cuts warm
+# `ironclaw_rune` rebuilds from ~3m20s down to ~3–20s while keeping all
+# rendering, layout, GPU, and text-shaping dependencies (`rune`, `wgpu`,
+# `naga`, `parley`, etc.) at `opt-level = 2` (0 frames over the 8.3ms 120 Hz
+# budget in `bench/run.py`).
 [profile.release]
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
+debug = 0
+strip = true
+
+[profile.release.package."*"]
+opt-level = 2
+codegen-units = 16
+
+# Maximum-optimization distribution profile (thin LTO, single CGU) when
+# explicitly requested via `--profile dist`.
+[profile.dist]
+inherits = "release"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
-strip = true
+incremental = false
+
+[profile.dist.package."*"]
+opt-level = 3
+codegen-units = 1
 
 # Dependencies (Rune, wgpu, tokio, ...) build lightly optimized in dev: the
 # unoptimized binary's unwind table outgrew ld's 16 MB compact-unwind limit
