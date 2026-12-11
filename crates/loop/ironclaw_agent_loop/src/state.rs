@@ -11,6 +11,7 @@ mod signature;
 mod slots;
 mod stop_control;
 mod terminal_warning;
+mod work;
 
 pub use bounded_ring::BoundedRing;
 pub use budget_ledger::BudgetLedger;
@@ -130,6 +131,8 @@ pub struct LoopExecutionState {
     /// keeps older checkpoints decodable.
     #[serde(default)]
     pub completion_nudge_pending: bool,
+    #[serde(default, skip_serializing_if = "work::WorkCheckpoint::empty")]
+    pub(crate) work: work::WorkCheckpoint,
 
     /// One-shot, typed host-authored repair context for the next model call
     /// after a model-error retry budget is exhausted. It remains checkpointed
@@ -387,6 +390,7 @@ impl LoopExecutionState {
             budget_ledger: BudgetLedger::fresh_for_run(),
             completion_nudges_used: 0,
             completion_nudge_pending: false,
+            work: Default::default(),
             pending_model_error_observation: None,
             pending_model_retry_directive: None,
             terminal_warning_state: TerminalWarningState::default(),
@@ -454,12 +458,14 @@ impl LoopExecutionState {
     /// re-validates the gate before honoring the record, so this is not a
     /// trust-boundary leak.
     pub fn rebase_for_run(mut self, context: &LoopRunContext) -> Self {
+        self.work.suspend();
         if self.input_cursor.is_for_run(context) {
             return self;
         }
         self.input_cursor = LoopInputCursor::origin_for_run(context);
         self.assistant_refs.clear();
         self.result_refs.clear();
+        self.work = Default::default();
         // A retry rebases onto a different run id; the failed run's token total
         // belongs to that run and must not be re-reported under the new one.
         // (Same-run gate resumes return early above, preserving the total.)

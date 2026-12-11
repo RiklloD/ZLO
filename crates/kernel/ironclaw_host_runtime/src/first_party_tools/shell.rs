@@ -32,7 +32,7 @@ pub const SHELL_CAPABILITY_ID: &str = "builtin.shell";
 
 const DEFAULT_SHELL_WALL_CLOCK_MS: u64 = 120_000;
 const MAX_SHELL_WALL_CLOCK_MS: u64 = 120_000;
-const MAX_SHELL_TIMEOUT_SECS: u64 = MAX_SHELL_WALL_CLOCK_MS / 1000;
+pub(super) const MAX_SHELL_TIMEOUT_SECS: u64 = MAX_SHELL_WALL_CLOCK_MS / 1000;
 const DEFAULT_SHELL_OUTPUT_BYTES: u64 = crate::process_output::COMMAND_MAX_OUTPUT_SIZE as u64;
 const SAVED_OUTPUT_SCOPED_DIR: &str = "command-outputs";
 
@@ -97,7 +97,22 @@ pub(super) async fn dispatch(
             ),
         ));
     }
+    let timeout = parsed.timeout_secs.unwrap_or(MAX_SHELL_TIMEOUT_SECS);
+    if request.input.get("job_id").is_some_and(|v| !v.is_null()) {
+        return crate::shell_jobs::control(request, &parsed.command, timeout).await;
+    }
     shell_core::validate_command(&parsed.command, false).map_err(shell_error)?;
+    let owned = request.clone();
+    crate::shell_jobs::execute(request, timeout, async move {
+        execute_command(&owned, parsed).await
+    })
+    .await
+}
+
+async fn execute_command(
+    request: &FirstPartyCapabilityRequest,
+    parsed: shell_core::ShellExecutionRequest,
+) -> Result<(Value, Duration), FirstPartyCapabilityError> {
     let output = if request.runtime_credentials.is_empty() {
         request
             .services
@@ -150,6 +165,7 @@ pub(super) async fn dispatch(
         "exit_code": output.exit_code,
         "success": output.exit_code == 0,
         "sandboxed": output.sandboxed,
+        "elapsed_ms":output.duration.as_millis(),
     });
     Ok((output_value, output.duration))
 }
@@ -395,7 +411,10 @@ fn process_error(error: RuntimeProcessError) -> FirstPartyCapabilityError {
     let (kind, reason) = match error {
         RuntimeProcessError::Timeout(duration) => (
             RuntimeDispatchErrorKind::Resource,
-            format!("shell command timed out after {}s", duration.as_secs()),
+            format!(
+                "shell command timed out after {}s. Narrow the command or increase timeout to at most 120 seconds",
+                duration.as_secs()
+            ),
         ),
         RuntimeProcessError::ExecutionFailed(reason) => (
             RuntimeDispatchErrorKind::Executor,

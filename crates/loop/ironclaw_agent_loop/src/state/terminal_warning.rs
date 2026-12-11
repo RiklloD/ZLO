@@ -80,7 +80,7 @@ impl TerminalWarningObservation {
                     .map(|kind| format!(" last_failure={}", kind.as_str()))
                     .unwrap_or_default();
                 format!(
-                    "loop warning: no progress detected{repeated};{failure} change approach or provide a final answer now"
+                    "loop warning: no progress detected{repeated};{failure} change approach or provide a final answer now. Reuse the unchanged result, inspect a different source or report the precise blocker"
                 )
             }
             TerminalWarningDetail::IterationLimit { limit } => format!(
@@ -182,7 +182,7 @@ mod tests {
         observation.validate().expect("observation validates");
         assert_eq!(
             observation.model_instruction(),
-            "loop warning: no progress detected after the same capability call repeated 4 times; last_failure=policy_denied change approach or provide a final answer now"
+            "loop warning: no progress detected after the same capability call repeated 4 times; last_failure=policy_denied change approach or provide a final answer now. Reuse the unchanged result, inspect a different source or report the precise blocker"
         );
     }
 

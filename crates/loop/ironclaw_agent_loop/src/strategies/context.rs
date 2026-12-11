@@ -111,7 +111,30 @@ fn loop_control_inline_messages(state: &LoopExecutionState) -> LoopControlInline
         .as_ref()
         .is_some_and(|warning| warning.phase == RepeatedCallWarningPhase::PendingRender);
     if emitted_repeated_call_warning {
-        inline_messages.push(repeated_call_warning_control_message());
+        let name = state
+            .stop_state
+            .repeated_call_warning
+            .as_ref()
+            .map(|w| w.signature.name.as_str());
+        let hint = match name {
+            _ if state.recent_call_signatures.same_run_length() < 2
+                && state.seen_capability_output_digests.len() >= 6 =>
+            {
+                "Two alternating calls produced the same results three times. Use existing evidence or investigate a different assumption."
+            }
+            Some("builtin.apply_patch") => {
+                "Repeated patch attempt. Read the current target with hashline enabled and retry only the affected lines with fresh anchors."
+            }
+            Some("builtin.grep" | "builtin.glob" | "builtin.read_file") => {
+                "Repeated lookup. Inspect a caller, narrow the search or use the next offset instead of repeating the same request."
+            }
+            Some("builtin.shell") => {
+                "Repeated shell call. Inspect the exit status and diagnostic first. For a running job wait by job id instead of relaunching it."
+            }
+
+            _ => REPEATED_CALL_WARNING_CONTROL_TEXT,
+        };
+        inline_messages.push(repeated_call_warning_control_message(hint));
     }
 
     LoopControlInlineMessages {
@@ -121,10 +144,10 @@ fn loop_control_inline_messages(state: &LoopExecutionState) -> LoopControlInline
     }
 }
 
-pub(crate) fn repeated_call_warning_control_message() -> LoopInlineMessage {
+fn repeated_call_warning_control_message(hint: &'static str) -> LoopInlineMessage {
     LoopInlineMessage {
         role: LoopInlineMessageRole::System,
-        safe_body: LoopInlineMessageBody::new(REPEATED_CALL_WARNING_CONTROL_TEXT)
+        safe_body: LoopInlineMessageBody::new(hint)
             .expect("static loop-control text is non-empty and safe"), // safety: static safe ASCII words.
     }
 }

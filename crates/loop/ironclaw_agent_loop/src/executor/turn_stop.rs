@@ -213,7 +213,8 @@ fn completion_nudge_should_fire(
     match kind {
         StopKind::NoProgressDetected => false,
         StopKind::GracefulStop => {
-            state.last_reply_trailed_off
+            (state.completion_nudges_used == 0 && state.work.needs_review())
+                || state.last_reply_trailed_off
                 || (scheduled_trigger_run(host) && state.last_reply_ended_with_question)
         }
         StopKind::Aborted(_) => false,

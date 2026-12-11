@@ -685,6 +685,12 @@ async fn no_progress_strike_reports_dominant_digest_count_for_alternating_signat
         .get(total_calls)
         .expect("a recovery-turn model request after the strike")
         .clone();
+    assert!(
+        host.model_requests()[6]
+            .inline_messages
+            .iter()
+            .any(|m| m.safe_body.as_str().contains("alternating"))
+    );
     let warning_message = recovery_request
         .inline_messages
         .iter()

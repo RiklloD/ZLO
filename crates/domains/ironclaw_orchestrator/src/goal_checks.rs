@@ -87,20 +87,52 @@ pub trait GoalCheckRunner: Send + Sync {
     async fn run(&self, request: GoalCheckRequest) -> std::result::Result<GoalCheckOutput, String>;
 }
 
-/// The last [`TAIL_MAX_LINES`] lines of `output`, at most [`TAIL_MAX_CHARS`]
+/// First diagnostics and final lines of `output`, at most [`TAIL_MAX_CHARS`]
 /// characters, cut on character boundaries.
 pub fn output_tail(output: &str) -> String {
     let trimmed = output.trim_end();
     let lines: Vec<&str> = trimmed.lines().collect();
     let start = lines.len().saturating_sub(TAIL_MAX_LINES);
     let tail = lines[start..].join("\n");
-    let chars = tail.chars().count();
-    if chars <= TAIL_MAX_CHARS {
+    if start == 0 && tail.chars().count() <= TAIL_MAX_CHARS {
         return tail;
     }
-    let skip = chars - TAIL_MAX_CHARS;
-    let cut: String = tail.chars().skip(skip).collect();
-    format!("…{cut}")
+    let mut evidence = String::new();
+    let mut consumed = 0;
+    let tail_fits = tail.chars().count() <= TAIL_MAX_CHARS / 2;
+    for (i, line) in lines.iter().enumerate() {
+        if i < consumed || (i >= start && tail_fits) {
+            continue;
+        }
+        let text = line.trim_start();
+        if text.starts_with("error[")
+            || text.starts_with("error:")
+            || text.contains("panicked at")
+            || text.ends_with("... FAILED")
+            || text.starts_with("FAIL ")
+        {
+            let end = (i + 3).min(lines.len());
+            consumed = end;
+            evidence.push_str(
+                &lines[i..end]
+                    .join("\n")
+                    .chars()
+                    .take(480)
+                    .collect::<String>(),
+            );
+            evidence.push('\n');
+            if evidence.chars().count() >= 1000 {
+                break;
+            }
+        }
+    }
+    let tail = lines[lines
+        .len()
+        .saturating_sub(TAIL_MAX_LINES.saturating_sub(evidence.lines().count()))..]
+        .join("\n");
+    let budget = TAIL_MAX_CHARS.saturating_sub(evidence.chars().count());
+    let skip = tail.chars().count().saturating_sub(budget);
+    format!("{evidence}…{}", tail.chars().skip(skip).collect::<String>())
 }
 
 /// The follow-up the agent reads after a failed check.
@@ -377,13 +409,24 @@ impl Engine {
         let attempt = run.due.attempts.saturating_add(1);
         let follow_up = match &result {
             CheckResult::Failed { exit_code, output } if attempt < run.due.max_attempts => {
-                Some(failure_follow_up(
+                let mut feedback = failure_follow_up(
                     &run.due.command,
                     *exit_code,
                     attempt,
                     run.due.max_attempts,
                     output,
-                ))
+                );
+                if attempt > 1
+                    && let Some(old) = &run.due.previous_output
+                {
+                    let comparison = if old == output {
+                        "\nThe captured diagnostics are unchanged. Revisit the cause before retrying."
+                    } else {
+                        "\nCaptured output changed since the previous attempt. Compare the remaining diagnostics."
+                    };
+                    feedback.push_str(comparison);
+                }
+                Some(feedback)
             }
             _ => None,
         };

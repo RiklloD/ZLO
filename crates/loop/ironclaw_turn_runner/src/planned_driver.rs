@@ -114,10 +114,13 @@ impl AgentLoopDriver for PlannedDriver {
     ) -> Result<LoopExit, AgentLoopDriverError> {
         validate_run_request(&request, &self.descriptor)?;
         let initial = LoopExecutionState::initial_for_run(host.run_context());
-        self.executor
-            .execute_family(self.family.as_ref(), host, initial)
-            .await
-            .map_err(map_executor_error)
+        ironclaw_host_runtime::with_shell_jobs(self.executor.execute_family(
+            self.family.as_ref(),
+            host,
+            initial,
+        ))
+        .await
+        .map_err(map_executor_error)
     }
 
     async fn resume(
@@ -178,10 +181,13 @@ impl AgentLoopDriver for PlannedDriver {
             stamp_resume_disposition(&mut initial, disposition);
         }
 
-        self.executor
-            .execute_family(self.family.as_ref(), host, initial)
-            .await
-            .map_err(map_executor_error)
+        ironclaw_host_runtime::with_shell_jobs(self.executor.execute_family(
+            self.family.as_ref(),
+            host,
+            initial,
+        ))
+        .await
+        .map_err(map_executor_error)
     }
 }
 

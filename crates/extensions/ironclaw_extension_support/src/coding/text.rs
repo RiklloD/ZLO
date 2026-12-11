@@ -162,6 +162,7 @@ pub(super) enum ReplaceContentError {
     Duplicate {
         edit_index: usize,
         occurrences: usize,
+        lines: Vec<usize>,
     },
     Overlap {
         previous_edit_index: usize,
@@ -338,6 +339,20 @@ pub(super) fn replace_content(
             return Err(ReplaceContentError::Duplicate {
                 edit_index,
                 occurrences: matches.occurrence_count,
+                lines: matches
+                    .spans
+                    .iter()
+                    .take(4)
+                    .map(|span| {
+                        content
+                            .as_bytes()
+                            .iter()
+                            .take(span.start)
+                            .filter(|&&b| b == b'\n')
+                            .count()
+                            + 1
+                    })
+                    .collect(),
             });
         }
 
@@ -644,7 +659,8 @@ mod tests {
             result,
             Err(ReplaceContentError::Duplicate {
                 edit_index: 0,
-                occurrences: 2
+                occurrences: 2,
+                lines: vec![1, 2]
             })
         );
     }

@@ -61,6 +61,8 @@ mod process_aliases;
 mod process_output;
 mod process_port;
 mod process_stream;
+mod shell_jobs;
+pub use shell_jobs::with_shell_jobs;
 mod production;
 mod services;
 mod standard_op_output;

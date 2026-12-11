@@ -733,7 +733,13 @@ pub(super) async fn build_prompt_bundle_for_surface(
     // turn: inject its directive so the model finishes the task (e.g. writes a
     // required output file) this iteration. The flag is consumed by
     // `PromptStage::run` after the bundle is built.
-    if state.completion_nudge_pending {
+    if (state.completion_nudge_pending && state.work.needs_review())
+        || (state.compaction_state.last_compacted_through_seq.is_some() && state.work.has_work())
+    {
+        let message = state.work.message(state.completion_nudge_pending)?;
+        context_request.inline_messages.push(message);
+    }
+    if state.completion_nudge_pending && !state.work.needs_review() {
         context_request
             .inline_messages
             .push(super::completion_nudge_control_message()?);

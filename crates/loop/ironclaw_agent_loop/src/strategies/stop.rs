@@ -411,6 +411,26 @@ fn trailing_repeated_call(
     state: &LoopExecutionState,
     threshold: usize,
 ) -> Option<RepeatedCallObservation> {
+    // Warn once for AB AB AB, only when both results also repeat. Keep
+    // the first signature stable across phase changes so the latch holds.
+    let last: Vec<_> = state
+        .seen_capability_output_digests
+        .iter()
+        .rev()
+        .take(6)
+        .collect();
+    if last.len() == 6
+        && last[0].signature != last[1].signature
+        && last.iter().zip(last.iter().skip(2)).all(|(a, b)| a == b)
+    {
+        let signature = state
+            .stop_state
+            .repeated_call_warning
+            .as_ref()
+            .filter(|w| w.signature == last[0].signature || w.signature == last[1].signature)
+            .map_or_else(|| last[0].signature.clone(), |w| w.signature.clone());
+        return Some(RepeatedCallObservation { signature });
+    }
     if state.recent_call_signatures.same_run_length() < threshold {
         return None;
     }

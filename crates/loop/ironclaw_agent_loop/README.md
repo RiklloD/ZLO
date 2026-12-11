@@ -49,6 +49,27 @@ mechanical, a fact the compiler enforces rather than a review convention.
 - New behavior is a new sealed strategy, never a branch in the canonical
   executor.
 
+## Coding continuity
+
+The optional `work` checkpoint field stores bounded edit result references,
+the last observed check state, outstanding plan count, failed edits and job
+state. It defaults empty when loading older checkpoints. Rebase clears
+foreign-run evidence. Same-run resume marks an outstanding job interrupted.
+Compaction can re-present these facts without putting raw commands, plan
+text or file contents into the control message.
+
+For profiles allowing completion nudges, a reply with unresolved evidence
+can trigger one review. This includes recognized test commands and the
+operator's post-edit check. Recognition is conservative and cannot prove
+the full user request was verified. Existing stop and budget rules apply.
+Alternating repeated outputs produce an advisory. Edits invalidate earlier
+read and check repetition while preserving repeated write observations.
+
+Run `bash scripts/test-coding-harness.sh` at the workspace root for the
+focused regression suite. Its scripted multi-file repair prints
+`HARNESS_METRICS`. Token counts are null when provider usage is absent.
+The live shell probes use local synthetic commands and no model credentials.
+
 ## Tests
 
 ```bash

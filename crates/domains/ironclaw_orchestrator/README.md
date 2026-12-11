@@ -384,6 +384,15 @@ the legacy `ironclaw_threads` thread records once (marker
   usage-limit park (`Waiting`, reset time, resume setting), so its `next`
   says it is running.
 
+## Check diagnostics
+
+When check output exceeds the feedback budget, preserve early compiler
+errors, panic sites and failed-test lines alongside the end of the captured
+output. Compare the bounded excerpt with the previous attempt on the same
+goal revision. A changed excerpt alone cannot establish that a test passed.
+This reuses `check_output` and the existing approval and attempt limits.
+Rollback needs no schema migration.
+
 ## Tests
 
 ```bash

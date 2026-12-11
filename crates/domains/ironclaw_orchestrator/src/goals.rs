@@ -193,6 +193,7 @@ pub(crate) struct DueCheck {
     pub attempts: u32,
     /// The person approved this revision.
     pub approved: bool,
+    pub previous_output: Option<String>,
 }
 
 /// One execution of a check: its result is recorded only under this id.
@@ -440,7 +441,7 @@ impl Store {
         self.rows(
             "SELECT thread_id, COALESCE(check_revision, 0), check_command, check_max_attempts, \
              check_timeout_secs, check_attempts, \
-             COALESCE(check_approved_revision = check_revision, 0) FROM orch_goals \
+             COALESCE(check_approved_revision = check_revision, 0), check_output FROM orch_goals \
              WHERE cleared_at IS NULL AND status = 'active' AND check_command IS NOT NULL \
                AND check_status = 'pending' ORDER BY updated_at",
             vec![],
@@ -458,6 +459,7 @@ impl Store {
                     timeout_secs: count(c.oint()?, DEFAULT_CHECK_TIMEOUT_SECS),
                     attempts: u32::try_from(count(c.oint()?, 0)).unwrap_or(u32::MAX),
                     approved: c.oint()? == Some(1),
+                    previous_output: c.otext()?,
                 })
             },
         )

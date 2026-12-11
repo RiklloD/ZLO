@@ -1177,3 +1177,177 @@ async fn repeated_non_provider_replayable_failures_do_not_trigger_no_progress_st
         0
     );
 }
+
+#[tokio::test]
+async fn unfinished_coding_plan_gets_one_reconciliation_after_a_clean_reply() {
+    let mut response = provider_calls_response();
+    let ParentLoopOutput::CapabilityCalls(calls) = &mut response.output else {
+        panic!()
+    };
+    calls[0].capability_id =
+        ironclaw_host_api::ids::CapabilityId::new("builtin.plan_update").unwrap();
+    calls[0].effective_capability_ids = vec![calls[0].capability_id.clone()];
+    calls[0].provider_replay.as_mut().unwrap().arguments =
+        serde_json::json!({"entries":[{"content":"verify","status":"pending"}]});
+    let descriptor = ironclaw_loop_contracts::CapabilityDescriptorView {
+        capability_id: calls[0].capability_id.clone(),
+        provider: None,
+        runtime: ironclaw_host_api::runtime::RuntimeKind::FirstParty,
+        safe_name: "plan".into(),
+        safe_description: "update plan".into(),
+        description_trust: Default::default(),
+        parameters_schema: serde_json::json!({"type":"object"}),
+    };
+    let host = MockHost::new(vec![
+        response,
+        reply_response_with_text("Finished."),
+        reply_response_with_text("Verification is blocked."),
+    ])
+    .with_extra_capability_descriptors(vec![descriptor])
+    .with_driver_nudges_enabled()
+    .with_batch_outcomes(vec![ironclaw_host_api::resolution::ResolutionBatch {
+        resolutions: vec![resolution::completed(
+            LoopResultRef::new("result:plan").unwrap(),
+            "capability completed".to_owned(),
+            ironclaw_loop_contracts::CapabilityProgress::MadeProgress,
+            false,
+            10,
+            Some(ironclaw_loop_contracts::ContentDigest(1)),
+            None,
+        )],
+        stopped_on_suspension: false,
+    }]);
+    let state = LoopExecutionState::initial_for_run(host.run_context());
+    let exit = CanonicalAgentLoopExecutor
+        .execute_family(&crate::families::default(), &host, state)
+        .await
+        .unwrap();
+    assert!(matches!(exit, LoopExit::Completed(_)));
+    assert_eq!(host.prompt_requests().len(), 3);
+    assert!(
+        host.prompt_requests()[2]
+            .inline_messages
+            .iter()
+            .any(|m| m.safe_body.as_str().contains("Open plan steps: 1"))
+    );
+    assert_eq!(final_staged_state(&host).completion_nudges_used, 1);
+}
+
+#[tokio::test]
+async fn coding_evaluation_rechecks_a_second_file_after_verification() {
+    use ironclaw_loop_contracts::CapabilityProgress::{Blocked, MadeProgress, Unknown};
+    let mut responses = Vec::new();
+    let mut outcomes = Vec::new();
+    let mut descriptors = Vec::new();
+    let steps = [
+        (
+            "builtin.apply_patch",
+            serde_json::json!({"path":"a.rs"}),
+            Unknown,
+        ),
+        (
+            "builtin.shell",
+            serde_json::json!({"command":"cargo test"}),
+            MadeProgress,
+        ),
+        (
+            "builtin.apply_patch",
+            serde_json::json!({"path":"b.rs"}),
+            Unknown,
+        ),
+        (
+            "builtin.shell",
+            serde_json::json!({"command":"cargo test"}),
+            Blocked,
+        ),
+        (
+            "builtin.apply_patch",
+            serde_json::json!({"path":"b.rs"}),
+            Unknown,
+        ),
+        (
+            "builtin.shell",
+            serde_json::json!({"command":"cargo test"}),
+            MadeProgress,
+        ),
+    ];
+    let failed_checks = steps
+        .iter()
+        .filter(|(_, _, progress)| *progress == Blocked)
+        .count();
+    for (index, (name, args, progress)) in steps.into_iter().enumerate() {
+        if index == 3 {
+            responses.push(reply_response_with_text("Finished."));
+        }
+        let mut response = provider_calls_response();
+        let ParentLoopOutput::CapabilityCalls(calls) = &mut response.output else {
+            panic!()
+        };
+        let call = &mut calls[0];
+        call.capability_id = ironclaw_host_api::ids::CapabilityId::new(name).unwrap();
+        call.effective_capability_ids = vec![call.capability_id.clone()];
+        call.input_ref =
+            ironclaw_loop_contracts::CapabilityInputRef::new(format!("input:step-{index}"))
+                .unwrap();
+        let replay = call.provider_replay.as_mut().unwrap();
+        replay.provider_call_id = format!("call_{index}");
+        replay.arguments = args;
+        if index < 2 {
+            descriptors.push(ironclaw_loop_contracts::CapabilityDescriptorView {
+                capability_id: call.capability_id.clone(),
+                provider: None,
+                runtime: ironclaw_host_api::runtime::RuntimeKind::FirstParty,
+                safe_name: format!("tool{index}"),
+                safe_description: "coding operation".into(),
+                description_trust: Default::default(),
+                parameters_schema: serde_json::json!({"type":"object"}),
+            });
+        }
+        responses.push(response);
+        outcomes.push(ironclaw_host_api::resolution::ResolutionBatch {
+            resolutions: vec![resolution::completed(
+                LoopResultRef::new(format!("result:step-{index}")).unwrap(),
+                "capability completed".to_owned(),
+                progress,
+                false,
+                10,
+                Some(ironclaw_loop_contracts::ContentDigest(index as u64)),
+                None,
+            )],
+            stopped_on_suspension: false,
+        });
+    }
+    responses.push(reply_response_with_text("The final check passed."));
+    let host = MockHost::new(responses)
+        .with_extra_capability_descriptors(descriptors)
+        .with_driver_nudges_enabled()
+        .with_batch_outcomes(outcomes);
+    let state = LoopExecutionState::initial_for_run(host.run_context());
+    let exit = CanonicalAgentLoopExecutor
+        .execute_family(&crate::families::default(), &host, state)
+        .await
+        .unwrap();
+    assert!(matches!(exit, LoopExit::Completed(_)));
+    let final_state = final_staged_state(&host);
+    let requests = host.prompt_requests();
+    assert_eq!(requests.len(), 8);
+    assert!(requests[4].inline_messages.iter().any(|m| {
+        m.safe_body
+            .as_str()
+            .contains("edit since last observed check")
+    }));
+    assert_eq!(host.batch_invocations().len(), 6);
+    assert!(!final_state.work.needs_review());
+    assert_eq!(final_state.completion_nudges_used, 1);
+    println!(
+        "HARNESS_METRICS {}",
+        serde_json::json!({
+            "scenario":"multi_file_repair","failed_checks":failed_checks,"model_calls":requests.len(),
+            "tool_calls":final_state.budget_ledger.capability_invocations_made(),
+            "input_tokens":final_state.cumulative_model_usage.map(|u|u.input_tokens),
+            "output_tokens":final_state.cumulative_model_usage.map(|u|u.output_tokens),
+            "premature_replies_recovered":final_state.completion_nudges_used,
+            "completed":!final_state.work.needs_review()
+        })
+    );
+}

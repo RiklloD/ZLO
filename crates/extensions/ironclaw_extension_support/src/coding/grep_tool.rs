@@ -404,6 +404,11 @@ fn build_grep_output(
         Some(value) => value,
         None => DEFAULT_HEAD_LIMIT,
     };
+    let total_matches = if output_mode == "files_with_matches" {
+        results.len()
+    } else {
+        results.iter().map(|r| r.count).sum::<usize>()
+    };
     match output_mode {
         "files_with_matches" => {
             let total = results.len();
@@ -419,6 +424,8 @@ fn build_grep_output(
                 "truncated": walk_result.scan_limit.is_some()
                     || total > offset.saturating_add(effective_limit)
             });
+            page_metadata(&mut output, offset, files.len(), total, false);
+            output["total_matches"] = json!(total_matches);
             add_walk_metadata(&mut output, walk_result);
             output
         }
@@ -429,6 +436,7 @@ fn build_grep_output(
                 .skip(offset)
                 .take(effective_limit)
                 .collect::<Vec<_>>();
+            let returned = page.len();
             let total = page.iter().map(|result| result.count).sum::<usize>();
             let mut output = json!({
                 "counts": page.into_iter().map(|result| json!({
@@ -439,6 +447,8 @@ fn build_grep_output(
                 "truncated": walk_result.scan_limit.is_some()
                     || total_count > offset.saturating_add(effective_limit)
             });
+            page_metadata(&mut output, offset, returned, total_count, false);
+            output["total_matches"] = json!(total_matches);
             add_walk_metadata(&mut output, walk_result);
             output
         }
@@ -457,25 +467,58 @@ fn build_grep_output(
                     ));
                 }
             }
-            let raw_len = lines.iter().map(|line| line.len() + 1).sum::<usize>();
-            let page = lines
-                .iter()
-                .skip(offset)
-                .take(effective_limit)
-                .cloned()
-                .collect::<Vec<_>>();
-            let mut content = page.join("\n");
-            let mut truncated = walk_result.scan_limit.is_some()
-                || raw_len > MAX_OUTPUT_SIZE
-                || lines.len() > offset.saturating_add(effective_limit);
-            if content.len() > MAX_OUTPUT_SIZE {
-                content.truncate(previous_char_boundary(&content, MAX_OUTPUT_SIZE));
-                truncated = true;
+            let mut content = String::new();
+            let mut returned = 0;
+            let mut byte_limit = false;
+            for line in lines.iter().skip(offset).take(effective_limit) {
+                if content.len() + usize::from(returned > 0) + line.len() > MAX_OUTPUT_SIZE {
+                    byte_limit = true;
+                    if returned == 0 {
+                        content.push_str(&line[..previous_char_boundary(line, MAX_OUTPUT_SIZE)]); // safety: previous_char_boundary returns a valid UTF-8 boundary
+                        returned = 1;
+                    }
+                    break;
+                }
+                if returned > 0 {
+                    content.push('\n');
+                }
+                content.push_str(line);
+                returned += 1;
             }
-            let mut output = json!({ "content": content, "truncated": truncated });
+            let mut output = json!({
+                "content":content,
+                "truncated":walk_result.scan_limit.is_some() || byte_limit || offset.saturating_add(returned)<lines.len()
+            });
+            page_metadata(&mut output, offset, returned, lines.len(), byte_limit);
+            if byte_limit
+                && returned == 1
+                && lines
+                    .get(offset)
+                    .is_some_and(|line| line.len() > MAX_OUTPUT_SIZE)
+            {
+                output["line_clipped"] = json!(true);
+            }
+            output["total_matches"] = json!(total_matches);
             add_walk_metadata(&mut output, walk_result);
             output
         }
+    }
+}
+
+fn page_metadata(out: &mut Value, offset: usize, returned: usize, total: usize, bytes: bool) {
+    out["returned"] = json!(returned);
+    out["total_rows"] = json!(total);
+    let next = offset.saturating_add(returned);
+    if next < total {
+        out["next_offset"] = json!(next);
+    }
+    if bytes || next < total {
+        out["page_limit_reason"] = json!(if bytes {
+            "output_bytes"
+        } else {
+            "output_lines"
+        });
+        out["limit_reason"] = out["page_limit_reason"].clone();
     }
 }
 
