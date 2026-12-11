@@ -13,6 +13,9 @@ rustc-wrapper = "sccache"
 build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
 
 [env]
+# Disable incremental compilation so sccache can cache workspace crates across worktrees.
+CARGO_INCREMENTAL = "0"
+SCCACHE_CACHE_SIZE = "100G"
 # Skip the pnpm/Vite WebUI build on backend checks (WebUI is upstream-compat only).
 SKIP_FRONTEND_BUILD = "1"
 # Optional: set a local codesigning identity so macOS Keychain "Always Allow"

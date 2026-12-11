@@ -37,7 +37,6 @@
 //! the #3615 WebUI security parity audit.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -54,8 +53,7 @@ use ironclaw_webui::{WebuiServeConfig, webui_v2_app};
 use secrecy::SecretString;
 use tower::ServiceExt;
 
-#[path = "support/harness.rs"]
-mod harness;
+use crate::harness;
 use harness::{AGENT, PROJECT, StubServices, TENANT, with_peer, with_peer_addr};
 
 const PROVIDER: &str = "google";

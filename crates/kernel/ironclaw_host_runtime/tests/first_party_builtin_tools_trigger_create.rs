@@ -17,7 +17,7 @@ use ironclaw_triggers::{
 };
 use serde_json::{Value, json};
 
-mod first_party_builtin_tools_support;
+use crate::first_party_builtin_tools_support;
 
 use first_party_builtin_tools_support::{context::*, invoke::*, triggers::*};
 

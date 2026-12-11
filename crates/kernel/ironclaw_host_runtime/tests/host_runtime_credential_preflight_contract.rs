@@ -17,7 +17,7 @@
 //! support module or re-export. The duplication is intentional and small.
 
 #![deny(clippy::let_underscore_must_use)]
-mod support;
+use crate::support;
 
 use ironclaw_extension_registry::test_support::UnverifiedContentsForTest as _;
 use std::sync::Arc;

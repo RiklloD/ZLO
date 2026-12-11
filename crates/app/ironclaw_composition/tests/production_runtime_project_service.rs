@@ -41,8 +41,7 @@ use ironclaw_host_api::{
 use ironclaw_host_runtime::UserSandboxProcessPort;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 
-#[path = "support/first_party.rs"]
-mod first_party_support;
+use crate::first_party_support;
 
 const RUNTIME_TENANT: &str = "prod-projects-tenant";
 const RUNTIME_AGENT: &str = "prod-projects-agent";

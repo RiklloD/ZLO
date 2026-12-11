@@ -12,8 +12,7 @@
 //! by one test cannot bleed into another running concurrently.
 
 #![deny(clippy::let_underscore_must_use)]
-#[path = "support/trace_commons_dispatch.rs"]
-mod tc_support;
+use crate::tc_support;
 
 use ironclaw_host_runtime::{
     TRACE_COMMONS_ACCOUNT_LOGIN_LINK_CAPABILITY_ID, TRACE_COMMONS_ONBOARD_CAPABILITY_ID,

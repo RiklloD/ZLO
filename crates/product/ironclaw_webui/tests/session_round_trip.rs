@@ -21,7 +21,6 @@
 //! with Google.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::sync::{Arc, Mutex};
 

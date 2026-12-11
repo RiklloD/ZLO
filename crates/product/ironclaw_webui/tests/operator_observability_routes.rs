@@ -31,8 +31,7 @@ use ironclaw_webui::{
 use serde_json::Value;
 use tower::ServiceExt;
 
-#[path = "support/harness.rs"]
-mod harness;
+use crate::harness;
 use harness::{AGENT, PROJECT, StubServices, TENANT};
 
 const OPERATOR: &str = "operator-token-0123456789";

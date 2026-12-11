@@ -25,9 +25,9 @@ RUST_LOG=ironclaw=debug cargo run -p ironclaw -- serve          # run the serve 
 
 **Keep the check loop cheap.** These defaults override any broader "run the gate" habit:
 
-- While iterating, use `cargo check -p <crate>` (not `cargo build`, `cargo test`, or `cargo clippy`) to confirm code compiles.
+- While iterating, use `SKIP_FRONTEND_BUILD=1 cargo check -p <crate>` (not `cargo build`, `cargo test`, or `cargo clippy`) to confirm code compiles.
 - Run `cargo clippy` (or `just lint`) **once, at the end of a task** — never after every edit.
-- Run only the tests for the crate or module you changed, e.g. `cargo test -p ironclaw_threads some_test`. Do not run the whole suite (`just test`, `just gate`, bare `cargo test`, `--workspace`) unless the user asks.
+- Run only the tests for the crate or module you changed: pass `SKIP_FRONTEND_BUILD=1` for backend tests (avoids rebuilding the WebUI Vite SPA in `ironclaw_webui/build.rs`), pass `--lib` for unit tests in `src/` (or `--test <bin>` for one integration binary so Cargo doesn't link every `tests/*.rs`), and combine multiple crates into a **single** `cargo nextest run` / `cargo test` call (e.g. `SKIP_FRONTEND_BUILD=1 cargo nextest run --lib -p crate_a -p crate_b -E 'test(foo) | test(bar)'`) instead of separate or parallel `-p` invocations (which thrash feature unification and serialize on `.cargo-lock`). Do not run the whole suite (`just test`, `just gate`, bare `cargo test`, `--workspace`) unless the user asks.
 
 The workspace-root `integration` feature is empty with zero consumers — a bare root `cargo test --features integration` adds nothing. Backend-heavy gated suites are crate-level (e.g. `cargo test -p ironclaw_hooks --features integration,test-support`). E2E suite: `tests/e2e/AGENTS.md`.
 
