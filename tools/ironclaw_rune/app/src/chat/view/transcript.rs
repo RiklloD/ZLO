@@ -234,11 +234,18 @@ impl Rows {
             let (thread, key, anchor) = (id.clone(), key.clone(), self.anchor.clone());
             let (start, steer) = (turn_start == Some(ix), self.start_steer);
             let prompt = turn_start.map(|ix| row_key(items[ix].key()));
+            // The turn's prompt tells the outline where it is, as the
+            // prompts above it do (below).
+            let user_key = match item.row() {
+                Some(Row::User { key, .. }) => Some(key.clone()),
+                _ => None,
+            };
             line = line.on_layout_tx(move |s: &mut State, r, tx| {
                 let h = r[3];
                 let Some(c) = chat_for(s, &thread) else {
                     return;
                 };
+                let placed = user_key.as_deref().map(|k| c.outline.place(k, r[1]));
                 if start {
                     // Where the prompt sits in the list's content, for a
                     // steer's climb (below).
@@ -246,7 +253,11 @@ impl Rows {
                 }
                 let old = c.turn_heights.insert(key.clone(), h);
                 if old.is_some_and(|o| (o - h).abs() <= 0.5) {
-                    tx.live_only();
+                    match placed {
+                        Some((_, true)) => tx.animated(),
+                        Some((true, _)) => {}
+                        _ => tx.live_only(),
+                    }
                     return;
                 }
                 // The reserve is sized from these laid-out heights while the

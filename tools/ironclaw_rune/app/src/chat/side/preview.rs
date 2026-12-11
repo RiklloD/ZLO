@@ -734,8 +734,8 @@ mod tests {
 
     #[test]
     fn fences_outgrow_backtick_runs() {
-        assert_eq!(fenced("rust", "a"), "```rust\na\n```");
-        assert!(fenced("md", "x ```` y").starts_with("`````md"));
+        assert_eq!(fenced("rust", "a").0, "```rust\na\n```");
+        assert!(fenced("md", "x ```` y").0.starts_with("`````md"));
     }
 
     #[test]

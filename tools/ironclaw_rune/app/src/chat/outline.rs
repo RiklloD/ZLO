@@ -156,6 +156,22 @@ impl OutlineState {
         }
         active
     }
+
+    /// Record where the prompt row `key` was laid out (window `y`). Returns
+    /// whether the view must run again (the lit tick or the chip changed),
+    /// and whether that change should animate: the chip rises in and drops
+    /// away with the hand's scroll, while a row's first layout (a thread
+    /// opening) lands it with everything else.
+    pub(crate) fn place(&mut self, key: &str, y: f32) -> (bool, bool) {
+        let seen = self.tops.insert(key.to_string(), y).is_some();
+        let active = self.compute_active();
+        let moved = active != self.active;
+        self.active = active;
+        let pinned = self.compute_pinned();
+        let flipped = pinned != self.pinned;
+        self.pinned = pinned;
+        (moved || flipped, flipped && seen)
+    }
 }
 
 /// A prompt row of `thread` was laid out at window `y`. Unless the lit tick
@@ -165,20 +181,10 @@ pub(crate) fn saw(s: &mut State, thread: &str, key: &str, y: f32, tx: &mut Tx) {
         tx.live_only();
         return;
     };
-    let seen = c.outline.tops.insert(key.to_string(), y).is_some();
-    let active = c.outline.compute_active();
-    let moved = active != c.outline.active;
-    c.outline.active = active;
-    let pinned = c.outline.compute_pinned();
-    if pinned != c.outline.pinned {
-        // The chip rises in and drops away with the hand's scroll; a row's
-        // first layout (a thread opening) lands it with everything else.
-        c.outline.pinned = pinned;
-        if seen {
-            tx.animated();
-        }
-    } else if !moved {
-        tx.live_only();
+    match c.outline.place(key, y) {
+        (_, true) => tx.animated(),
+        (true, _) => {}
+        _ => tx.live_only(),
     }
 }
 

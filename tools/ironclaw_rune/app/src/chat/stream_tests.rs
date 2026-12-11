@@ -83,6 +83,11 @@ fn the_sent_prompt_holds_its_place_while_the_answer_streams() {
     let Some(rest) = top(&rt) else {
         panic!("the prompt row is drawn");
     };
+    // The prompt is on screen, so no chip stands in for it.
+    assert!(
+        rt.presented("prompt-pin-chip").is_none(),
+        "the pinned chip shows over a prompt that is in view"
+    );
     let mut worst: f32 = 0.;
     for frame in 0..150 {
         if frame % 4 == 0 && frame < 110 {
