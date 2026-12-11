@@ -5,7 +5,6 @@
 //! accepted waits for the test to change the person's state before it makes
 //! the call over the route. A refusal answered at the ask binds the call:
 //! the engine is never reached and Codex reads the original refusal.
-#![cfg(unix)]
 #![deny(clippy::let_underscore_must_use)]
 
 use std::os::unix::fs::PermissionsExt;

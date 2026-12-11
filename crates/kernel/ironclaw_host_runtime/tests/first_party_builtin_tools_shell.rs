@@ -16,7 +16,7 @@ use ironclaw_host_runtime::{
 };
 use serde_json::json;
 
-mod first_party_builtin_tools_support;
+use crate::first_party_builtin_tools_support;
 
 use first_party_builtin_tools_support::{
     context::*, doubles::*, fixtures::*, invoke::*, runtimes::*,

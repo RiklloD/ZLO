@@ -19,8 +19,7 @@ type RebornPostgresIdempotencyLedger = RebornFilesystemIdempotencyLedger<Postgre
 
 // Shared ledger test support was renamed on fold-in to avoid colliding with the
 // product_surface crate's own `tests/support/` module.
-#[path = "durable_ledger_support/mod.rs"]
-mod support;
+use crate::durable_ledger_support as support;
 
 use support::*;
 fn unique_suffix(name: &str) -> String {

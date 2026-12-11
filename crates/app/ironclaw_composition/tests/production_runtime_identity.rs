@@ -42,8 +42,7 @@ use ironclaw_host_api::{
 };
 use ironclaw_host_runtime::UserSandboxProcessPort;
 
-#[path = "support/first_party.rs"]
-mod first_party_support;
+use crate::first_party_support;
 
 // ─── minimal sandbox transport stub (production requires a process binding) ───
 

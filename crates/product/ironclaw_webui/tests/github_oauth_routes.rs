@@ -17,7 +17,6 @@
 //! constructor, which only exist behind that feature.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -41,7 +40,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use tower::ServiceExt;
 
-mod support;
+use crate::support;
 use support::{AbortOnDrop, MockEmail, spawn_router};
 
 // ── mock GitHub HTTP server ───────────────────────────────────────────

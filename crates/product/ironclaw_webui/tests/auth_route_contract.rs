@@ -25,7 +25,6 @@
 //! audit.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,8 +51,7 @@ use rsa::traits::PublicKeyParts;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde_json::json;
 
-#[path = "support/harness.rs"]
-mod harness;
+use crate::harness;
 use harness::{AGENT, PROJECT, StubServices, TENANT, with_peer};
 
 const ENV_TOKEN: &str = "operator-secret-token";

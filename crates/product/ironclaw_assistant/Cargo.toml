@@ -1,5 +1,6 @@
 [package]
 name = "ironclaw_assistant"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -143,4 +144,12 @@ tracing-test = { workspace = true, features = ["no-env-filter"] }
 # Deliberately opts out of `[workspace.lints]` due to rustc `unreachable_pub`
 # false positives on re-exports through private modules (see root Cargo.toml).
 # `clippy::let_underscore_must_use` is denied via crate-root attributes instead.
+[[test]]
+name = "integration_suite"
+path = "tests/integration_suite.rs"
+
+[[test]]
+name = "reborn_services_contract"
+path = "tests/reborn_services_contract/main.rs"
+
 [lints]

@@ -15,7 +15,6 @@
 //! stubbed.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -929,8 +928,7 @@ fn production_effective_policy() -> EffectiveRuntimePolicy {
     }
 }
 
-#[path = "support/first_party.rs"]
-mod first_party_support;
+use crate::first_party_support;
 
 async fn build_admin_harness_production() -> AdminHarness {
     use ironclaw_composition::{RebornCompositionProfile, RebornRuntimeProcessBinding};

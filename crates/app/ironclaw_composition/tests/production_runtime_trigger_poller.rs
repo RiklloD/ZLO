@@ -77,8 +77,7 @@ use ironclaw_product_contracts::{
 };
 use serde_json::json;
 
-#[path = "support/first_party.rs"]
-mod first_party_support;
+use crate::first_party_support;
 use ironclaw_triggers::{
     TRIGGER_TRUSTED_ADAPTER_INSTALLATION_ID, TRIGGER_TRUSTED_ADAPTER_KIND,
     TRIGGER_TRUSTED_EXTERNAL_ACTOR_NAMESPACE, TriggerId, TriggerPollerWorkerConfig, TriggerRecord,

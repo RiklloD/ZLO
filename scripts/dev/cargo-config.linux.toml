@@ -15,6 +15,9 @@ build-dir = "{cargo-cache-home}/build/{workspace-path-hash}"
 jobs = 4
 
 [env]
+# Disable incremental compilation so sccache can cache workspace crates across worktrees.
+CARGO_INCREMENTAL = "0"
+SCCACHE_CACHE_SIZE = "100G"
 # Skip the pnpm/Vite WebUI build on backend checks (no Node 22 / pnpm required).
 SKIP_FRONTEND_BUILD = "1"
 
