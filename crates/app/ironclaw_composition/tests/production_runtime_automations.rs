@@ -36,8 +36,7 @@ use ironclaw_product_contracts::inbound_requests::ProductListAutomationsRequest;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
 use ironclaw_product_contracts::views::RebornViewPage;
 
-#[path = "support/first_party.rs"]
-mod first_party_support;
+use crate::first_party_support;
 
 // ─── minimal sandbox transport stub ──────────────────────────────────────────
 

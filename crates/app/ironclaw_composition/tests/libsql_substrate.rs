@@ -1,5 +1,5 @@
 #![deny(clippy::let_underscore_must_use)]
-mod support;
+use crate::support;
 
 use std::{sync::Arc, time::Duration};
 

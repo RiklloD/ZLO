@@ -28,7 +28,6 @@
 //! for `02-network-limits.md`.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::sync::Arc;
 
@@ -41,8 +40,7 @@ use ironclaw_webui::{WebuiServeConfig, webui_v2_app};
 use secrecy::SecretString;
 use tower::ServiceExt;
 
-#[path = "support/harness.rs"]
-mod harness;
+use crate::harness;
 use harness::{AGENT, PROJECT, StubServices, TENANT, with_peer};
 
 const ENV_TOKEN: &str = "operator-secret-token";

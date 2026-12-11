@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=frontend/vite.config.ts");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=SKIP_FRONTEND_BUILD");
+    println!("cargo:rerun-if-env-changed=IRONCLAW_WEBUI_DIST_CACHE_DIR");
 
     // The WebChat v2 route surface + SPA bundle is folded unconditionally into
     // this crate (it is the whole reason `ironclaw_webui` exists), so the
@@ -101,6 +102,28 @@ fn build_frontend_dist(
     if generated_dist_dir.exists() {
         fs::remove_dir_all(generated_dist_dir)?;
     }
+
+    let cache_entry = resolve_dist_cache_root().and_then(|cache_root| {
+        frontend_inputs_digest(manifest_dir)
+            .ok()
+            .map(|digest| (cache_root, digest))
+    });
+    if let Some((ref cache_root, ref digest)) = cache_entry {
+        let entry_dir = cache_root.join(digest);
+        let cached_dist = entry_dir.join("dist");
+        if entry_dir.join(".complete").is_file()
+            && required_frontend_dist_files(&cached_dist)
+                .iter()
+                .all(|path| path.is_file())
+            && copy_dir_recursive(&cached_dist, generated_dist_dir).is_ok()
+        {
+            return Ok(generated_dist_dir.to_path_buf());
+        }
+        if generated_dist_dir.exists() {
+            let _ignore_cleanup = fs::remove_dir_all(generated_dist_dir);
+        }
+    }
+
     run_pnpm(&["install", "--frozen-lockfile"], &frontend_dir)?;
     let generated_arg = generated_dist_dir.to_string_lossy().into_owned();
     run_pnpm(
@@ -114,7 +137,145 @@ fn build_frontend_dist(
         ],
         &frontend_dir,
     )?;
+
+    if let Some((cache_root, digest)) = cache_entry {
+        store_dist_in_cache(&cache_root, &digest, generated_dist_dir);
+    }
     Ok(generated_dist_dir.to_path_buf())
+}
+
+fn resolve_dist_cache_root() -> Option<PathBuf> {
+    if let Some(override_dir) = env::var_os("IRONCLAW_WEBUI_DIST_CACHE_DIR") {
+        if override_dir.is_empty() {
+            return None;
+        }
+        return Some(PathBuf::from(override_dir));
+    }
+    if let Some(xdg_cache) = env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg_cache).join("ironclaw").join("webui-dist"));
+    }
+    let home = env::var_os("HOME").filter(|v| !v.is_empty())?;
+    let base = PathBuf::from(home);
+    if cfg!(target_os = "macos") {
+        Some(
+            base.join("Library")
+                .join("Caches")
+                .join("ironclaw")
+                .join("webui-dist"),
+        )
+    } else {
+        Some(base.join(".cache").join("ironclaw").join("webui-dist"))
+    }
+}
+
+fn frontend_inputs_digest(manifest_dir: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let watched_files = [
+        "build.rs",
+        "frontend/index.html",
+        "frontend/package.json",
+        "frontend/pnpm-lock.yaml",
+        "frontend/pnpm-workspace.yaml",
+        "frontend/vite.config.ts",
+    ];
+    for rel in watched_files {
+        let path = manifest_dir.join(rel);
+        hasher.update(rel.as_bytes());
+        hasher.update([0u8]);
+        if path.is_file() {
+            hasher.update(fs::read(&path)?);
+        }
+        hasher.update([0u8]);
+    }
+    for dir_rel in ["frontend/public", "frontend/src"] {
+        let dir = manifest_dir.join(dir_rel);
+        if !dir.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_sorted_files(&dir, &mut files)?;
+        files.sort();
+        for path in files {
+            let rel = path.strip_prefix(manifest_dir).unwrap_or(&path);
+            let rel_str = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            hasher.update(rel_str.as_bytes());
+            hasher.update([0u8]);
+            hasher.update(fs::read(&path)?);
+            hasher.update([0u8]);
+        }
+    }
+    Ok(hex_encode(hasher.finalize().as_slice()))
+}
+
+fn collect_sorted_files(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            collect_sorted_files(&path, out)?;
+        } else if file_type.is_file() {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let dst_path = dst.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            copy_dir_recursive(&src_path, &dst_path)?;
+        } else if file_type.is_file() {
+            let _copied = fs::copy(&src_path, &dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn store_dist_in_cache(cache_root: &Path, digest: &str, generated_dist_dir: &Path) {
+    if !required_frontend_dist_files(generated_dist_dir)
+        .iter()
+        .all(|path| path.is_file())
+    {
+        return;
+    }
+    if fs::create_dir_all(cache_root).is_err() {
+        return;
+    }
+    let final_dir = cache_root.join(digest);
+    if final_dir.join(".complete").is_file() {
+        return;
+    }
+    let staging_dir = cache_root.join(format!(".tmp-{}-{digest}", std::process::id()));
+    let _cleanup_old = fs::remove_dir_all(&staging_dir);
+    if copy_dir_recursive(generated_dist_dir, &staging_dir.join("dist")).is_err()
+        || fs::write(staging_dir.join(".complete"), b"ok").is_err()
+    {
+        let _cleanup_failed = fs::remove_dir_all(&staging_dir);
+        return;
+    }
+    if fs::rename(&staging_dir, &final_dir).is_err() {
+        let _cleanup_race = fs::remove_dir_all(&staging_dir);
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        hex.push(HEX_DIGITS[(byte >> 4) as usize] as char);
+        hex.push(HEX_DIGITS[(byte & 0x0f) as usize] as char);
+    }
+    hex
 }
 
 fn validate_frontend_dist(dist_dir: &Path) {

@@ -1,5 +1,6 @@
 [package]
 name = "ironclaw_host_runtime"
+autotests = false
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -117,6 +118,14 @@ wat = { workspace = true }
 wit-component = { workspace = true }
 wit-parser = { workspace = true }
 # tests (chain-of-trust, SAN, validity window) without hand-rolling ASN.1.
+
+[[test]]
+name = "integration_suite"
+path = "tests/integration_suite.rs"
+
+[[test]]
+name = "reborn_durable_restart_integration"
+path = "tests/reborn_durable_restart_integration.rs"
 
 [lints]
 workspace = true

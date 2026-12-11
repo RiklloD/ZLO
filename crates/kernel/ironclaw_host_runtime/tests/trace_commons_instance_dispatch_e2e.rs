@@ -22,8 +22,7 @@ use ironclaw_trace_commons::contribution::trace_contribution_dir_for_scope;
 use ironclaw_trace_commons::onboarding::{OnboardConsents, onboard_at_dir};
 use serde_json::json;
 
-#[path = "support/trace_commons_dispatch.rs"]
-mod tc_support;
+use crate::tc_support;
 use tc_support::*;
 
 /// Instance-only enrollment through dispatch: a user who never ran the personal

@@ -56,11 +56,28 @@ test *ARGS:
     fi
 
 # Run tests for a single crate (e.g. `just test-pkg ironclaw_hooks`)
+# Skips the WebUI Vite frontend build for non-webui crates so backend tests stay fast.
 test-pkg PKG *ARGS:
-    @if command -v cargo-nextest >/dev/null 2>&1; then \
-        cargo nextest run -p {{PKG}} {{ARGS}}; \
+    @if [ "{{PKG}}" = "ironclaw_webui" ]; then \
+        if command -v cargo-nextest >/dev/null 2>&1; then \
+            cargo nextest run -p {{PKG}} {{ARGS}}; \
+        else \
+            cargo test -p {{PKG}} {{ARGS}}; \
+        fi; \
     else \
-        cargo test -p {{PKG}} {{ARGS}}; \
+        if command -v cargo-nextest >/dev/null 2>&1; then \
+            SKIP_FRONTEND_BUILD=1 cargo nextest run -p {{PKG}} {{ARGS}}; \
+        else \
+            SKIP_FRONTEND_BUILD=1 cargo test -p {{PKG}} {{ARGS}}; \
+        fi; \
+    fi
+
+# Run unit tests (`--lib`) for a single crate without linking integration test binaries or building the WebUI SPA
+test-lib PKG *ARGS:
+    @if command -v cargo-nextest >/dev/null 2>&1; then \
+        SKIP_FRONTEND_BUILD=1 cargo nextest run --lib -p {{PKG}} {{ARGS}}; \
+    else \
+        SKIP_FRONTEND_BUILD=1 cargo test --lib -p {{PKG}} {{ARGS}}; \
     fi
 
 # Run architecture boundary & ratchet tests

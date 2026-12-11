@@ -15,7 +15,6 @@
 //! boundary.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};

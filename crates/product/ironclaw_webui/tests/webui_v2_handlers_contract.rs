@@ -11,8 +11,7 @@
 #![deny(clippy::let_underscore_must_use)]
 // arch-exempt: large_file, WebUI ProductSurface route contracts stay in the caller-level handler suite until the WebUI route split lands, plan #5985
 
-#[path = "support/product_surface.rs"]
-mod programmable_surface;
+use crate::programmable_surface;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{

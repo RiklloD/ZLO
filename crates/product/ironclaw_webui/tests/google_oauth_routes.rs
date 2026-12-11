@@ -13,7 +13,6 @@
 //! only exists behind that feature. Matches `session_round_trip.rs`.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::sync::Arc;
 

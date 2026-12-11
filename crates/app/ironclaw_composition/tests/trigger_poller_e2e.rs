@@ -6,7 +6,6 @@
 //! gateway to receive a request whose content includes the trigger prompt.
 
 #![deny(clippy::let_underscore_must_use)]
-#![cfg(feature = "test-support")]
 
 use std::collections::BTreeMap;
 use std::path::Path;

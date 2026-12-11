@@ -17,8 +17,7 @@ use ironclaw_host_api::{
 use ironclaw_product_contracts::action::ActionFingerprintKey;
 use ironclaw_product_contracts::inbound::ProductInboundAck;
 
-#[path = "durable_ledger_support/mod.rs"]
-mod support;
+use crate::durable_ledger_support as support;
 
 use support::*;
 
