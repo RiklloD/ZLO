@@ -273,10 +273,9 @@ async fn read_one_file(
             }
         };
 
-    let output = read_file_text_output(&content, resolved.scoped_path.as_str(), render);
+    let (output, complete_lines) = render_text(&content, resolved.scoped_path.as_str(), render);
 
-    // Only a complete read proves the model has seen the whole file, which is
-    // what unlocks write_file/apply_patch on it: no offset/limit window AND no
+    // A whole-file replacement requires a complete read: no range AND no
     // default line/byte truncation of the returned body. A truncated default
     // read of a large file must not authorize whole-file edits.
     if !has_explicit_range && !read_output_truncated(&output) {
@@ -285,6 +284,18 @@ async fn read_one_file(
             resolved.virtual_path.as_str(),
             content_fingerprint(&bytes),
             representation,
+        );
+    } else if render.hashline && representation == ReadRepresentation::RawText && complete_lines > 0
+    {
+        let first = render.offset.max(1);
+        read_states.record(
+            &read_scope_key(request),
+            resolved.virtual_path.as_str(),
+            content_fingerprint(&bytes),
+            ReadRepresentation::Anchored {
+                first,
+                last: first.saturating_add(complete_lines - 1),
+            },
         );
     }
 
@@ -385,6 +396,10 @@ fn read_file_continuation_suffix(
 }
 
 fn read_file_text_output(content: &str, scoped_path: &str, render: ReadRender) -> Value {
+    render_text(content, scoped_path, render).0
+}
+
+fn render_text(content: &str, scoped_path: &str, render: ReadRender) -> (Value, usize) {
     let ReadRender {
         offset,
         limit,
@@ -412,6 +427,7 @@ fn read_file_text_output(content: &str, scoped_path: &str, render: ReadRender) -
     // line; the model resumes past the cut with the returned `next_offset`.
     let mut rendered: Vec<String> = Vec::new();
     let mut emitted_bytes = 0usize;
+    let mut clamped = false;
     let mut truncated_by_bytes = false;
     for (index, line) in lines[start_line..line_end].iter().enumerate() {
         let formatted = if hashline {
@@ -454,6 +470,7 @@ fn read_file_text_output(content: &str, scoped_path: &str, render: ReadRender) -
             if rendered.is_empty() {
                 // Return one clamped line instead of an empty body, while still
                 // reserving room for the truncation marker and continuation note.
+                clamped = true;
                 let marker = " …[line truncated]";
                 let clamp_budget = max_bytes
                     .saturating_sub(marker.len())
@@ -494,16 +511,19 @@ fn read_file_text_output(content: &str, scoped_path: &str, render: ReadRender) -
         ));
     }
 
-    json!({
-        "content": body,
-        "total_lines": total_lines,
-        "lines_shown": lines_shown,
-        "truncated_by_default": truncated_by_default,
-        "truncated": truncated_by.is_some(),
-        "truncated_by": truncated_by,
-        "next_offset": next_offset,
-        "path": scoped_path
-    })
+    (
+        json!({
+            "content": body,
+            "total_lines": total_lines,
+            "lines_shown": lines_shown,
+            "truncated_by_default": truncated_by_default,
+            "truncated": truncated_by.is_some(),
+            "truncated_by": truncated_by,
+            "next_offset": next_offset,
+            "path": scoped_path
+        }),
+        if clamped { 0 } else { lines_shown },
+    )
 }
 
 fn extract_document_text_for_read_file(
@@ -596,8 +616,17 @@ pub(super) async fn write_file(
     // a blind overwrite is the only possible mode. New files need no read.
     let existing_bytes = match &existing_stat {
         Some(stat) if can_read && stat.file_type == FileType::File => Some(
-            verify_read_before_edit(request, &resolved, read_states, &scope, "write_file", stat)
-                .await?,
+            verify_read_before_edit(
+                request,
+                &resolved,
+                read_states,
+                &scope,
+                "write_file",
+                stat,
+                None,
+            )
+            .await?
+            .0,
         ),
         _ => None,
     };
@@ -639,9 +668,8 @@ pub(super) async fn write_file(
     ))
 }
 
-/// Enforce read-before-edit on an existing file: a full `read_file` must have
-/// recorded a fingerprint for this scope+path, and the file's current bytes
-/// must still match it. Returns the verified bytes so callers can reuse them.
+/// Require a matching fingerprint and full coverage of the operation.
+/// Return the original bytes and whether the read covered only a range.
 async fn verify_read_before_edit(
     request: &CodingCapabilityRequest<'_>,
     resolved: &ResolvedPath,
@@ -649,14 +677,30 @@ async fn verify_read_before_edit(
     scope: &CodingReadScopeKey,
     operation: &str,
     stat: &ironclaw_filesystem::FileStat,
-) -> Result<Vec<u8>, CodingCapabilityError> {
+    edits: Option<&PatchEdits>,
+) -> Result<(Vec<u8>, bool), CodingCapabilityError> {
     let Some(recorded) = read_states.recorded(scope, resolved.virtual_path.as_str()) else {
         return Err(read_before_edit_error(
             operation,
             resolved.scoped_path.as_str(),
         ));
     };
-    if recorded.representation != ReadRepresentation::RawText {
+    let ranged = matches!(recorded.representation, ReadRepresentation::Anchored { .. });
+    if let ReadRepresentation::Anchored { first, last } = recorded.representation {
+        let covered = match edits {
+            Some(PatchEdits::Anchored(batch)) => batch.iter().all(|edit| {
+                edit.start.line >= first
+                    && edit.end.line <= last
+                    && edit.start.line <= edit.end.line
+            }),
+            _ => false,
+        };
+        if !covered {
+            return Err(operation_error_with_summary(format!(
+                "{operation} refused: only hashed lines {first}-{last} were read. Read the entire target range with hashline=true for anchored edits or read the full file for replacement. Nothing changed."
+            )));
+        }
+    } else if recorded.representation != ReadRepresentation::RawText {
         return Err(binary_document_write_error(
             operation,
             resolved.scoped_path.as_str(),
@@ -690,7 +734,7 @@ async fn verify_read_before_edit(
     // strict probe below because patching requires byte-fidelity.
     reject_binary_probe_lenient(&bytes)
         .map_err(|_| binary_document_write_error(operation, resolved.scoped_path.as_str()))?;
-    Ok(bytes)
+    Ok((bytes, ranged))
 }
 
 fn lower_path_extension(scoped_path: &str) -> Option<String> {
@@ -717,7 +761,7 @@ fn binary_document_write_error(operation: &str, scoped_path: &str) -> CodingCapa
 
 pub(super) fn read_before_edit_error(operation: &str, scoped_path: &str) -> CodingCapabilityError {
     operation_error_with_summary(format!(
-        "{operation} failed for {}: read it in full with read_file before editing it. Ranged reads (offset or limit) and default reads truncated at the line or byte cap do not count as having seen the whole file; a file too large to read in full cannot be edited with this tool",
+        "{operation} failed for {}: read it in full with read_file before editing it. Ranged reads (offset or limit) and default reads truncated at the line or byte cap do not count as having seen the whole file; for large files use read_file with hashline=true and anchored apply_patch on just the observed lines",
         safe_summary_path(scoped_path)
     ))
 }
@@ -924,23 +968,23 @@ pub(super) async fn apply_patch(
             ),
         ));
     }
-    // Read-before-edit guard: patching requires a prior full read_file, and
-    // the file must be unchanged since — a stale in-context view produces
-    // wrong-anchor edits (mid-air collision). Shared with write_file's path so
-    // both edit tools apply identical recorded-read, size-limit, re-read, and
-    // fingerprint checks.
-    let bytes = verify_read_before_edit(
+    // Verify both coverage and freshness against the same recorded observation.
+    let (bytes, ranged) = verify_read_before_edit(
         request,
         &resolved,
         read_states,
         &scope,
         "apply_patch",
         &stat,
+        Some(&patch_input.edits),
     )
     .await?;
     reject_binary_probe(&bytes)?;
     let (content, encoding, line_ending) = decode_text(&bytes)?;
     let safe_path = safe_summary_path(resolved.scoped_path.as_str());
+    if ranged && encode_text(&content, encoding, line_ending) != bytes {
+        return Err(operation_error_with_summary("Ranged edit would change encoding or line endings outside the observed range. Nothing changed.".to_string()));
+    }
     let replacement = match &patch_input.edits {
         PatchEdits::Text(edits) => {
             let text_edits = edits
@@ -968,12 +1012,15 @@ pub(super) async fn apply_patch(
         .map_err(|error| {
             filesystem_error_with_summary("apply_patch", resolved.scoped_path.as_str(), error)
         })?;
-    read_states.record(
-        &scope,
-        resolved.virtual_path.as_str(),
-        content_fingerprint(&output),
-        ReadRepresentation::RawText,
-    );
+    // A ranged edit invalidates its old fingerprint and never grants a whole-file overwrite.
+    if !ranged {
+        read_states.record(
+            &scope,
+            resolved.virtual_path.as_str(),
+            content_fingerprint(&output),
+            ReadRepresentation::RawText,
+        );
+    }
     let mut result = json!({
         "path": resolved.scoped_path.as_str(),
         "replacements": replacement.replacements,

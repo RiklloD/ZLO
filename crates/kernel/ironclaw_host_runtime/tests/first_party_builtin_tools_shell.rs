@@ -236,6 +236,19 @@ async fn builtin_shell_user_sandbox_process_uses_callers_scope_for_two_user_isol
         agent_id,
         project_id,
     );
+    ironclaw_host_runtime::with_shell_jobs(async {
+        assert!(
+            invoke_with_context(
+                &runtime,
+                SHELL_CAPABILITY_ID,
+                json!({"command":"cat /workspace/user-a-secret.txt","background":true}),
+                context.clone()
+            )
+            .await
+            .is_err()
+        );
+    })
+    .await;
     let expected_scope = context.resource_scope.clone();
 
     let output = invoke_with_context(
@@ -478,4 +491,166 @@ async fn builtin_shell_rejects_scoped_mount_workdir_until_process_backend_handle
     .unwrap_err();
 
     assert_eq!(error, FailureKind::Client);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_jobs_are_run_scoped_and_wait_reports_the_real_exit() {
+    ironclaw_host_runtime::with_shell_jobs(async {
+        let host = runtime();
+        let context = execution_context_with_network([SHELL_CAPABILITY_ID], shell_test_policy());
+        let started = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":"printf ready; exit 7","background":true}),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started["status"], "running");
+        let id = started["job_id"].as_str().unwrap();
+        let mut foreign = context.clone();
+        let agent = foreign.agent_id.clone();
+        let project = foreign.project_id.clone();
+        set_context_scope(
+            &mut foreign,
+            TenantId::new("other-tenant").unwrap(),
+            UserId::new("other-user").unwrap(),
+            agent,
+            project,
+        );
+        assert!(
+            invoke_with_context(
+                &host,
+                SHELL_CAPABILITY_ID,
+                json!({"command":"read","job_id":id}),
+                foreign
+            )
+            .await
+            .is_err()
+        );
+        let wait = json!({"command":"wait","job_id":id,"timeout":5});
+        assert!(
+            invoke_with_context(
+                &host,
+                SHELL_CAPABILITY_ID,
+                wait.clone(),
+                execution_context_with_network([SHELL_CAPABILITY_ID], shell_test_policy())
+            )
+            .await
+            .is_err()
+        );
+        let done = invoke_with_context(&host, SHELL_CAPABILITY_ID, wait, context.clone())
+            .await
+            .unwrap();
+        assert_eq!(done["exit_code"], 7);
+        assert_eq!(done["success"], false);
+        assert_eq!(done["output"], "ready");
+        assert!(done["elapsed_ms"].is_number());
+        let read = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":"read","job_id":id,"offset":2}),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(read["output"], "ady");
+        let sleeping = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":"sleep 10","background":true}),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+        let cancelled = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":"cancel","job_id":sleeping["job_id"]}),
+            context,
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled["status"], "cancelled");
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn job_timeout_preserves_safe_diagnostics_and_prevents_blind_retry() {
+    ironclaw_host_runtime::with_shell_jobs(async {
+        let host = runtime();
+        let ctx = execution_context_with_network([SHELL_CAPABILITY_ID], shell_test_policy());
+        let command = json!({"command":"echo diagnostic; sleep 5","background":true,"timeout":1});
+        let started = invoke_with_context(&host, SHELL_CAPABILITY_ID, command.clone(), ctx.clone())
+            .await
+            .unwrap();
+        let id = &started["job_id"];
+        let done = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":"wait","job_id":id,"timeout":4}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(done["status"], "timed_out");
+        assert_eq!(done["output"], "diagnostic\n");
+        assert!(
+            invoke_with_context(&host, SHELL_CAPABILITY_ID, command, ctx)
+                .await
+                .is_err()
+        );
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_live_read_redacts_and_driver_drop_cancels_the_process_group() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("late");
+    let command = format!(
+        "echo sk-proj-test1234567890abcdefghij; sleep 1; touch '{}'",
+        marker.display()
+    );
+    let host = runtime();
+    let ctx = execution_context_with_network([SHELL_CAPABILITY_ID], shell_test_policy());
+    ironclaw_host_runtime::with_shell_jobs(async {
+        let started = invoke_with_context(
+            &host,
+            SHELL_CAPABILITY_ID,
+            json!({"command":command,"background":true}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap();
+        let id = &started["job_id"];
+        let progress = tokio::time::timeout(std::time::Duration::from_millis(850), async {
+            loop {
+                let read = invoke_with_context(
+                    &host,
+                    SHELL_CAPABILITY_ID,
+                    json!({"command":"read","job_id":id}),
+                    ctx.clone(),
+                )
+                .await
+                .unwrap();
+                if read["output"] != "" {
+                    break read;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(progress["status"], "running");
+        assert!(progress["output"].as_str().unwrap().contains("blocked"));
+        assert!(!progress.to_string().contains("test1234567890"));
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(!marker.exists());
 }

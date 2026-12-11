@@ -315,6 +315,26 @@ async fn prompt_stage_successful_compaction_clears_deferred_watermark() {
         host: &host,
     };
     let mut state = LoopExecutionState::initial_for_run(host.run_context());
+    let ParentLoopOutput::CapabilityCalls(mut calls) = provider_calls_response().output else {
+        panic!()
+    };
+    let mut call = calls.remove(0);
+    call.capability_id = ironclaw_host_api::ids::CapabilityId::new("builtin.apply_patch").unwrap();
+    call.provider_replay.as_mut().unwrap().arguments =
+        serde_json::json!({"path":"src/important.rs","new_string":"not-for-control"});
+    let edit = ironclaw_loop_contracts::CapabilityResultMessage {
+        result_ref: LoopResultRef::new("result:before-compaction").unwrap(),
+        safe_summary: "edited".into(),
+        progress: ironclaw_loop_contracts::CapabilityProgress::Unknown,
+        terminate_hint: false,
+        byte_len: 1,
+        output_digest: Some(ironclaw_loop_contracts::ContentDigest(7)),
+        model_observation: None,
+    };
+    state.work.observe(&call, &edit);
+    let bytes = serde_json::to_vec(&state).unwrap();
+    state =
+        LoopExecutionState::from_checkpoint_payload(&bytes, CheckpointKind::BeforeModel).unwrap();
     state.compaction_state.force_compact_on_next_iteration = true;
     state.compaction_state.last_deferred = Some(DeferredCompactionWatermark {
         through_seq: 99,
@@ -339,6 +359,21 @@ async fn prompt_stage_successful_compaction_clears_deferred_watermark() {
     assert_eq!(
         output.state.compaction_state.last_compacted_through_seq,
         Some(1)
+    );
+    let prompts = host.prompt_requests();
+    let checkpoint = prompts
+        .last()
+        .unwrap()
+        .inline_messages
+        .iter()
+        .find(|m| m.safe_body.as_str().contains("result:before-compaction"))
+        .expect("edit checkpoint after compaction");
+    assert!(!checkpoint.safe_body.as_str().contains("not-for-control"));
+    assert!(
+        checkpoint
+            .safe_body
+            .as_str()
+            .contains("edit since last observed check")
     );
     assert_eq!(output.state.compaction_state.last_deferred, None);
     assert!(

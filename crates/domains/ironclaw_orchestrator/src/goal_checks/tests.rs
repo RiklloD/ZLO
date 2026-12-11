@@ -196,7 +196,7 @@ async fn failing_check_queues_a_bounded_follow_up_until_attempts_run_out() {
     let runner = FakeRunner::new(GoalCheckGate::Allowed);
     h.engine.set_goal_check_runner(runner.clone());
     let a = tid("a");
-    goal_with_check(&h.engine, &a, "npm run lint", 2).await;
+    goal_with_check(&h.engine, &a, "npm run lint", 3).await;
 
     let long: String = (1..=200)
         .map(|n| format!("line {n}: error"))
@@ -218,7 +218,7 @@ async fn failing_check_queues_a_bounded_follow_up_until_attempts_run_out() {
     let queued = system_items(&h.engine.store().queue(&a, false).await.unwrap());
     assert_eq!(queued.len(), 1);
     assert!(
-        queued[0].starts_with("Goal check failed (attempt 1/2): `npm run lint` exited 1."),
+        queued[0].starts_with("Goal check failed (attempt 1/3): `npm run lint` exited 1."),
         "{}",
         queued[0]
     );
@@ -229,20 +229,30 @@ async fn failing_check_queues_a_bounded_follow_up_until_attempts_run_out() {
     h.engine.tick().await;
     assert_eq!(h.rt.starts_on(&a), vec![queued[0].clone()]);
 
-    // That turn ends; the check runs again and fails a second (last) time.
+    // Repeat the failure through persistence and the real queue.
+    runner.answer(1, &long);
+    finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+    h.engine.tick().await;
+    assert_eq!(settled(&h.engine, &a).await.attempts, 2);
+    let retry = system_items(&h.engine.store().queue(&a, false).await.unwrap());
+    assert_eq!(retry.len(), 1);
+    assert!(retry[0].contains("captured diagnostics are unchanged"));
+    h.engine.tick().await;
+
+    // The final failure hands control back to the user.
     runner.answer(2, "still broken");
     finish(&h.engine, &a, TurnOutcome::completed(None)).await;
     h.engine.tick().await;
     let c = settled(&h.engine, &a).await;
     assert_eq!(
         (c.status, c.attempts, c.exit_code),
-        (GoalCheckStatus::NeedsYou, 2, Some(2))
+        (GoalCheckStatus::NeedsYou, 3, Some(2))
     );
     assert_eq!(c.output_tail.as_deref(), Some("still broken"));
     let all = h.engine.store().queue(&a, true).await.unwrap();
     assert_eq!(
         system_items(&all).len(),
-        1,
+        2,
         "the last attempt hands over to the person, not the agent"
     );
     assert!(all.iter().all(|i| i.status == QueueStatus::Sent));
@@ -254,7 +264,7 @@ async fn failing_check_queues_a_bounded_follow_up_until_attempts_run_out() {
     // Nothing more runs on its own.
     complete_turn(&h.engine, &a).await;
     h.engine.tick().await;
-    assert_eq!(runner.runs().len(), 2);
+    assert_eq!(runner.runs().len(), 3);
 
     // "Run check now" starts over.
     runner.answer(0, "ok");
@@ -547,6 +557,15 @@ async fn check_specs_are_validated_and_clearing_the_goal_drops_the_check() {
 
 #[test]
 fn tails_are_bounded_on_character_boundaries() {
+    let diagnostics = output_tail(&format!(
+        "error[E0308]: mismatch\n --> src/lib.rs:14\n{}test one ... FAILED\n",
+        "noise\n".repeat(100)
+    ));
+    assert!(
+        diagnostics.contains("E0308")
+            && diagnostics.contains("src/lib.rs:14")
+            && diagnostics.contains("FAILED")
+    );
     let wide = "é".repeat(5_000);
     let tail = output_tail(&wide);
     assert!(tail.starts_with('…'));

@@ -210,7 +210,7 @@ const CODING_CAPABILITIES: &[CodingCapabilityMetadata] = &[
     CodingCapabilityMetadata {
         id: APPLY_PATCH_CAPABILITY_ID,
         kind: CodingCapabilityKind::ApplyPatch,
-        description: "Apply exact/fuzzy search-replace edits through scoped mounts",
+        description: "Apply exact/fuzzy replacements after a full read, or edit the latest hashline range using anchors. All edits must match the same unchanged file.",
         effects: &[EffectKind::ReadFilesystem, EffectKind::WriteFilesystem],
         max_input_bytes: MAX_APPLY_PATCH_INPUT_BYTES,
     },
@@ -798,6 +798,11 @@ impl FirstPartyCapabilityHandler for BuiltinFirstPartyTools {
                 (result.output, None)
             }
             SHELL_CAPABILITY_ID => {
+                let process_count = if request.input.get("job_id").is_some_and(|v| !v.is_null()) {
+                    0
+                } else {
+                    1
+                };
                 let (output, duration) = shell::dispatch(&request).await?;
                 let wall_clock_ms = duration.as_millis().try_into().unwrap_or(u64::MAX);
                 let output_bytes = bounded_output_bytes(&output, FIRST_PARTY_MAX_OUTPUT_BYTES)
@@ -806,7 +811,7 @@ impl FirstPartyCapabilityHandler for BuiltinFirstPartyTools {
                             ResourceUsage::default()
                                 .set_wall_clock_ms(wall_clock_ms)
                                 .set_network_egress_bytes(network_egress_bytes)
-                                .set_process_count(1),
+                                .set_process_count(process_count),
                         )
                     })?;
                 return Ok(FirstPartyCapabilityResult::new(
@@ -815,7 +820,7 @@ impl FirstPartyCapabilityHandler for BuiltinFirstPartyTools {
                         .set_wall_clock_ms(wall_clock_ms)
                         .set_output_bytes(output_bytes)
                         .set_network_egress_bytes(network_egress_bytes)
-                        .set_process_count(1),
+                        .set_process_count(process_count),
                 ));
             }
             SPAWN_SUBAGENT_CAPABILITY_ID => (spawn_subagent::dispatch(), None),

@@ -284,7 +284,10 @@ pub(crate) fn resolve_builtin_input_schema_ref(reference: &str) -> Option<Value>
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute. Prefer one command that completes the whole job; combine local steps with shell syntax or a script." },
                     "workdir": { "type": "string", "description": "Optional scoped working directory" },
-                    "timeout": { "type": "integer", "minimum": 1, "description": "Timeout in seconds" }
+                    "timeout": { "type": "integer", "minimum": 1, "maximum":super::shell::MAX_SHELL_TIMEOUT_SECS, "description": "Timeout in seconds, default and maximum 120. Narrow the command after a timeout." },
+                    "background":{"type":"boolean","description":"Start one cancellable local command in this run and return job_id. Wait before finishing. Stop or suspension cancels it."},
+                    "job_id":{"type":"string","maxLength":36,"description":"For a background job, set command to status, read, wait or cancel. wait accepts current for this run and wakes at completion or timeout."},
+                    "offset":{"type":"integer","minimum":0,"description":"For read, resume from next_offset in bytes."}
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -417,7 +420,7 @@ pub(crate) fn resolve_builtin_input_schema_ref(reference: &str) -> Option<Value>
                     },
                     "offset": { "type": "integer", "minimum": 0, "description": "1-based starting line; 0 starts at the beginning" },
                     "limit": { "type": "integer", "minimum": 0, "description": "Maximum lines to return" },
-                    "hashline": { "type": "boolean", "description": "Prefix each line with a LINE:HASH anchor (e.g. 42:a3f0) usable by apply_patch anchored edits" }
+                    "hashline": { "type": "boolean", "description": "Prefix each line with a LINE:HASH anchor (e.g. 42:a3f0) usable by apply_patch anchored edits. A partial read permits only anchored edits inside the latest fully rendered range. Re-read after editing" }
                 },
                 "additionalProperties": false
             })
@@ -475,7 +478,7 @@ pub(crate) fn resolve_builtin_input_schema_ref(reference: &str) -> Option<Value>
                     "before_context": { "type": "integer", "minimum": 0 },
                     "after_context": { "type": "integer", "minimum": 0 },
                     "head_limit": { "type": "integer", "minimum": 0 },
-                    "offset": { "type": "integer", "minimum": 0 }
+                    "offset": { "type": "integer", "minimum": 0, "description":"Resume at next_offset. Counts rendered rows (including context) in content mode, files otherwise. Narrow the search on scan limits." }
                 },
                 "required": ["pattern"],
                 "additionalProperties": false

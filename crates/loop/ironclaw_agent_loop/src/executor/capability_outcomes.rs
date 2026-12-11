@@ -159,7 +159,24 @@ pub(super) async fn append_completed_capability_result(
     // needs a (signature, output_digest) trail — real OUTPUT repetition, not
     // just repeated CALLS. A result with no digest (synthetic results, older
     // hosts, failures) never counts.
-    if let Some(output_digest) = result.output_digest {
+    let observation = state.work.observe(call, &result);
+    if observation.edited {
+        // A changed workspace invalidates earlier search/check observations.
+        // Keep edit observations so identical writes cannot reset the guard.
+        let mut edits = crate::state::BoundedRing::new();
+        for item in state.seen_capability_output_digests.iter().filter(|item| {
+            matches!(
+                item.signature.name.as_str(),
+                "builtin.write_file" | "builtin.apply_patch"
+            )
+        }) {
+            edits.push(item.clone());
+        }
+        state.seen_capability_output_digests = edits;
+    }
+    if !observation.waiting
+        && let Some(output_digest) = result.output_digest
+    {
         state
             .seen_capability_output_digests
             .push(CapabilityOutputObservation {

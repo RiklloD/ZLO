@@ -288,7 +288,11 @@ impl DefaultExecutorPipeline {
                             },
                         ),
                     )?;
-                    let stop_step = self.stop.apply_fresh_completion_nudge(host, stop_step);
+                    let stop_step = if completed_kind == TurnEndKind::ReplyOnly {
+                        self.stop.apply_fresh_completion_nudge(host, stop_step)
+                    } else {
+                        stop_step
+                    };
                     let stop_step = match self
                         .drain_before_stop(ctx, stop_step, completed_kind == TurnEndKind::ReplyOnly)
                         .await?

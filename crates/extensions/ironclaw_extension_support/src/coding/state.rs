@@ -45,12 +45,12 @@ impl CodingEditLocks {
     }
 }
 
-/// Content fingerprints recorded by full `read_file` calls, keyed by
+/// Content fingerprints recorded by full or explicitly anchored `read_file` calls, keyed by
 /// scope + resolved virtual path. `write_file` and `apply_patch` on an
 /// existing file require a recorded entry (read-before-edit) whose
 /// fingerprint still matches the file's current bytes (mid-air collision
-/// detection); a successful text edit refreshes the entry so chained text
-/// edits keep working. Structured document edits require a fresh read because
+/// detection). Full text reads allow chained edits. Ranged and structured
+/// edits require a fresh read after each successful patch because
 /// their addresses can shift. The registry is bounded; eviction and process restarts fail
 /// safe — a missing entry only forces a fresh `read_file` before editing.
 const MAX_READ_STATE_ENTRIES: usize = 8192;
@@ -62,6 +62,8 @@ pub(super) enum ReadRepresentation {
     /// The bytes on disk decoded as text. The only representation that may
     /// authorize a raw `write_file` overwrite.
     RawText,
+    /// Complete lines seen with hashes, inclusive and one-based.
+    Anchored { first: usize, last: usize },
     /// Text derived from a binary document by extraction. Lossy and not
     /// byte-addressable, so it authorizes no write at all.
     ExtractedText,
@@ -98,6 +100,13 @@ impl CodingReadStates {
             if let Some(evicted) = entries.keys().next().cloned() {
                 entries.remove(&evicted);
             }
+        }
+        if matches!(representation, ReadRepresentation::Anchored { .. })
+            && entries.get(&key).is_some_and(|old| {
+                old.fingerprint == fingerprint && old.representation == ReadRepresentation::RawText
+            })
+        {
+            return;
         }
         entries.insert(
             key,

@@ -41,6 +41,9 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
                 json!({"path": "/workspace/never-created"}),
             ),
             RebornScriptedReply::text("listed missing sub"),
+            RebornScriptedReply::tool_call("builtin.read_file",json!({"path":"/workspace/notes/scoped.txt","offset":1,"limit":1,"hashline":true})),
+            RebornScriptedReply::tool_call("builtin.apply_patch",json!({"path":"/workspace/notes/scoped.txt","edits":[{"anchor":"1:113b","new_string":"scoped-edited"}]})),
+            RebornScriptedReply::text("updated the scoped note"),
         ])
         .build()
         .await?;
@@ -123,5 +126,13 @@ pub async fn run(g: &RebornIntegrationGroup) -> HarnessResult<()> {
     )
     .await
     .map_err(|e| format!("[missing sub-path must stay a hard error] {e}"))?;
+    if grepped_after["returned"] != 1 || grepped_after["truncated"] != false {
+        return Err(format!("wrong grep pagination: {grepped_after}").into());
+    }
+    h.submit_turn("read and edit the first line of my scoped note")
+        .await?;
+    h.assert_workspace_file_contains(&scoped("notes/scoped.txt"), "scoped-edited")
+        .await?;
+    h.assert_workspace_file_absent("notes/scoped.txt").await?;
     Ok(())
 }

@@ -124,7 +124,7 @@ async fn shell_timeout_surfaces_recoverable_failed() {
 /// the default `#[tokio::test]` thread stack in a debug build.
 #[test]
 fn live_shell_uses_local_process_port() {
-    run_with_larger_stack(async {
+    run_with_larger_stack(|| async {
         let h = RebornIntegrationHarness::test_default()
             .with_live_shell()
             .script([
@@ -151,6 +151,38 @@ fn live_shell_uses_local_process_port() {
             h.assert_shell_ran_through_inert_port().await.is_err(),
             "live shell must not route through the inert RecordingProcessPort"
         );
+        #[cfg(unix)]
+        {
+            let jobs = RebornIntegrationHarness::test_default()
+                .with_live_shell()
+                .script([
+                    RebornScriptedReply::tool_call(
+                        "builtin.shell",
+                        json!({"command":"printf background-probe","background":true}),
+                    ),
+                    RebornScriptedReply::tool_call(
+                        "builtin.shell",
+                        json!({"command":"wait","job_id":"current","timeout":5}),
+                    ),
+                    RebornScriptedReply::text("background finished"),
+                ])
+                .build()
+                .await
+                .expect("job harness");
+            jobs.submit_turn("Run the probe in the background and verify its exit.")
+                .await
+                .expect("job turn");
+            let done = jobs
+                .tool_result_output("builtin.shell")
+                .await
+                .expect("wait result");
+            assert_eq!(done["status"], "completed", "{done}");
+            assert_eq!(done["exit_code"], 0);
+            assert_eq!(done["output"], "background-probe");
+            jobs.assert_tool_invocation_count("builtin.shell", 2)
+                .await
+                .unwrap();
+        }
     });
 }
 
@@ -158,9 +190,9 @@ fn live_shell_uses_local_process_port() {
 /// runtime. See the doc comment on `live_shell_uses_local_process_port` for
 /// why this one test needs it (matches the existing fix in
 /// `tests/reborn_qa_smoke_scenarios_e2e.rs::run_async_test_with_stack`).
-fn run_with_larger_stack<F>(test: F)
+fn run_with_larger_stack<F>(test: impl FnOnce() -> F + Send + 'static)
 where
-    F: std::future::Future<Output = ()> + Send + 'static,
+    F: std::future::Future<Output = ()>,
 {
     let handle = std::thread::Builder::new()
         .name("live_shell_uses_local_process_port".to_string())
@@ -170,7 +202,7 @@ where
                 .enable_all()
                 .build()
                 .expect("tokio test runtime")
-                .block_on(test);
+                .block_on(test());
         })
         .expect("spawn stack-sized test thread");
     if let Err(panic) = handle.join() {

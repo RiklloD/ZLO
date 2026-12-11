@@ -341,8 +341,7 @@ async fn builtin_apply_patch_requires_prior_read_of_existing_file() {
         Some(
             "apply_patch failed for path workspace code.rs: read it in full with read_file before \
              editing it. Ranged reads (offset or limit) and default reads truncated at the line \
-             or byte cap do not count as having seen the whole file; a file too large to read in \
-             full cannot be edited with this tool"
+             or byte cap do not count as having seen the whole file; for large files use read_file with hashline=true and anchored apply_patch on just the observed lines"
         )
     );
     assert_eq!(
@@ -539,7 +538,9 @@ async fn builtin_apply_patch_rejects_when_old_string_is_no_longer_present() {
     assert_eq!(missing.kind, FailureKind::OperationFailed);
     assert_eq!(
         missing.message.as_deref(),
-        Some("apply_patch failed for path workspace code.rs: old_string matched 0 times")
+        Some(
+            "apply_patch failed for path workspace code.rs: old_string matched 0 times. Nothing changed. Read the target again with hashline=true"
+        )
     );
 }
 

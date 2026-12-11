@@ -189,7 +189,7 @@ the canonical "a user does X in one conversation and sees the effect in another"
 | Not read another user's memories (and still read their own) | `scenario_memory_isolation_across_actors.rs` |
 | Not have another user's "always allow" apply to them | `scenario_auto_approve_isolation_across_actors.rs` |
 | Not see another user's run/turn state | `scenario_turn_state_isolation_across_actors.rs` |
-| On a per-caller-scoped (served) deployment: read their brand-new workspace as empty instead of an error, approve a gated write that lands in their own `tenants/{tenant}/users/{user}` subtree (never the shared root), and read it back — while a missing sub-path stays a hard error | `scenario_scoped_workspace_isolation.rs` |
+| On a per-caller-scoped (served) deployment: read their brand-new workspace as empty instead of an error, approve a gated write that lands in their own `tenants/{tenant}/users/{user}` subtree (never the shared root), verify grep pagination and patch only a hash-anchored range in that subtree while a missing sub-path stays a hard error | `scenario_scoped_workspace_isolation.rs` |
 
 ### 3.6 Skills — `group_skills/` (1)
 
@@ -299,7 +299,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | While the model is still streaming, a `read_file` it already finished emitting starts running — before the response completes — and runs exactly once once the response confirms it; a `write_file` streamed beside a read never starts before the response is accepted, and a read streamed into such a mixed batch is replayed by the host rather than reused | `tool_call.rs::{streamed_read_only_call_runs_before_the_model_stream_finishes_and_only_once,streamed_side_effecting_call_never_starts_before_the_response_is_accepted}` |
 | A built-in tool-call turn — harness assembly, agent loop, capability host, and first-party lane — completes on a 1.5 MiB stack, so the dispatch path keeps headroom under the 2 MiB default test-thread and tokio worker stacks (a stack-depth regression trips this instead of aborting unrelated suites) | `tool_call.rs::builtin_tool_call_journey_fits_in_a_one_and_a_half_mib_stack` |
 | Install a computer-use engine while ZLO runs (a package under the plugin folder, `current` switched as another backend would) and have the very next chat run offered its tools with the engine's pointer in the system prompt — no restart; the run before had neither (lives in `unattended_surface.rs` because that bin already wires computer use through the composition test seam) | `unattended_surface.rs::an_engine_installed_while_running_reaches_the_next_run` |
-| Shell commands dispatch through the real path without spawning an OS process | `process_port.rs` |
+| Shell dispatch uses an inert port by default. The opt-in local probe verifies real output and background wait through the driver | `process_port.rs` |
 | A sandbox-profile shell turn executes as an unprivileged user in one reusable per-user Docker container, preserving workspace and container-local state across shell calls and sharing that container across the user's threads | `reborn_sandbox_shell_turn.rs` |
 | MCP tools work over a real loopback HTTP server, and mixed text/structured/resource results are normalized before durable storage without retaining inline media/blob base64 | `mcp.rs` |
 | User-registered and bundled hosted MCP servers register, authenticate, project active, restore, and invoke; exact case-sensitive wire names survive restart, and case-folded alias collisions reject the catalog atomically | `hosted_mcp_registration.rs` |

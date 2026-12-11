@@ -19,13 +19,50 @@ pub(super) async fn runtime_outcome_to_loop(
                     durable_persistence: DurablePersistence::Persist,
                 })
                 .await?;
+            // Timings vary even if the same shell command returns identical
+            // evidence. Keep timing in the durable result, outside loop detection.
+            let digest = if completed.capability_id.as_str() == "builtin.shell"
+                && write_result.output_digest.is_some()
+            {
+                let mut evidence = completed.output.clone();
+                if let Some(object) = evidence.as_object_mut() {
+                    object.remove("elapsed_ms");
+                }
+                ironclaw_loop_contracts::ContentDigest::from_json_value(&evidence)
+                    .map(Some)
+                    .unwrap_or_else(|error| {
+                        tracing::debug!(%error,"could not normalize command digest");
+                        write_result.output_digest
+                    })
+            } else {
+                write_result.output_digest
+            };
             GatedResolution::bare(resolution::completed(
                 write_result.result_ref,
                 "capability completed".to_string(),
-                ironclaw_loop_contracts::CapabilityProgress::MadeProgress,
+                match completed.capability_id.as_str() {
+                    "builtin.shell" if completed.output["status"] == "running" => {
+                        ironclaw_loop_contracts::CapabilityProgress::NoChange
+                    }
+                    "builtin.shell" if completed.output["success"] == false => {
+                        ironclaw_loop_contracts::CapabilityProgress::Blocked
+                    }
+                    "builtin.apply_patch" | "builtin.write_file"
+                        if completed.output.get("post_edit_check").is_some() =>
+                    {
+                        match completed.output["post_edit_check"]["exit_code"].as_i64() {
+                            Some(0) => ironclaw_loop_contracts::CapabilityProgress::MadeProgress,
+                            _ => ironclaw_loop_contracts::CapabilityProgress::Blocked,
+                        }
+                    }
+                    "builtin.apply_patch" | "builtin.write_file" => {
+                        ironclaw_loop_contracts::CapabilityProgress::Unknown
+                    }
+                    _ => ironclaw_loop_contracts::CapabilityProgress::MadeProgress,
+                },
                 false,
                 write_result.byte_len,
-                write_result.output_digest,
+                digest,
                 write_result.model_observation,
             ))
         }

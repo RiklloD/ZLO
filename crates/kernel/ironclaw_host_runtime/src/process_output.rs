@@ -148,6 +148,7 @@ impl PreviewBytes {
 pub(crate) async fn read_stream_capped<R>(
     scope: &ResourceScope,
     mut stream: R,
+    stderr: bool,
 ) -> Result<StreamCapture, RuntimeProcessError>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -166,6 +167,7 @@ where
             break;
         }
         let chunk = &buf[..read];
+        crate::shell_jobs::capture(chunk, stderr);
 
         if let StreamStorage::Inline(output) = &mut capture.storage
             && output.len().saturating_add(chunk.len()) <= COMMAND_MAX_OUTPUT_SIZE
@@ -389,7 +391,7 @@ struct SanitizedCommandOutput {
     saved_replacement: Option<String>,
 }
 
-fn sanitize_preview_bytes(bytes: &[u8]) -> String {
+pub(crate) fn sanitize_preview_bytes(bytes: &[u8]) -> String {
     sanitize_command_output_bytes(bytes, String::from_utf8_lossy(bytes).to_string()).preview
 }
 
@@ -631,7 +633,7 @@ mod tests {
     async fn read_stream_capped_keeps_large_output_out_of_inline_buffer() {
         let input = "x".repeat(COMMAND_MAX_OUTPUT_SIZE + 1);
 
-        let output = read_stream_capped(&test_scope(), input.as_bytes())
+        let output = read_stream_capped(&test_scope(), input.as_bytes(), false)
             .await
             .expect("stream capture succeeds");
         let saved_path = output

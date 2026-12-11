@@ -665,7 +665,9 @@ async fn builtin_apply_patch_failure_reports_path_and_match_count() {
     assert_eq!(failure.kind, FailureKind::OperationFailed);
     assert_eq!(
         failure.message.as_deref(),
-        Some("apply_patch failed for path workspace main.rs: old_string matched 0 times")
+        Some(
+            "apply_patch failed for path workspace main.rs: old_string matched 0 times. Nothing changed. Read the target again with hashline=true"
+        )
     );
 }
 
@@ -955,7 +957,7 @@ async fn builtin_apply_patch_rejects_duplicate_after_fuzzy_normalization() {
     assert_eq!(
         failure.message.as_deref(),
         Some(
-            "apply_patch failed for path workspace main.txt: old_string matched 2 times; set replace_all=true or provide a unique old_string"
+            "apply_patch failed for path workspace main.txt: old_string matched 2 times or more at lines 1, 2. Nothing changed. Provide a unique old_string or read with hashline=true and use anchors"
         )
     );
 }

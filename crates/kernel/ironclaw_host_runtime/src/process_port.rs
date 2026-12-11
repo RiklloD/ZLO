@@ -82,6 +82,10 @@ const SAFE_ENV_VARS: &[&str] = &[
 /// Abstract process effect used by process-backed capabilities.
 #[async_trait]
 pub trait RuntimeProcessPort: Send + Sync {
+    /// Only ports that kill the process group on future cancellation may opt in.
+    fn supports_background(&self) -> bool {
+        false
+    }
     async fn run_command(
         &self,
         request: CommandExecutionRequest,
@@ -195,6 +199,10 @@ impl StagedCredentialProcessPort {
 
 #[async_trait]
 impl RuntimeProcessPort for StagedCredentialProcessPort {
+    /// Only ports that kill the process group on future cancellation may opt in.
+    fn supports_background(&self) -> bool {
+        self.inner.supports_background()
+    }
     async fn run_command(
         &self,
         request: CommandExecutionRequest,
@@ -461,6 +469,10 @@ pub(crate) fn kill_process_group(pid: u32) {
 
 #[async_trait]
 impl RuntimeProcessPort for HostProcessPort {
+    /// Only ports that kill the process group on future cancellation may opt in.
+    fn supports_background(&self) -> bool {
+        cfg!(unix)
+    }
     async fn run_command(
         &self,
         request: CommandExecutionRequest,
@@ -487,6 +499,7 @@ impl RuntimeProcessPort for HostProcessPort {
         }
         let command = rewrite_local_host_command_aliases(&request.command, &aliases);
         let start = std::time::Instant::now();
+        crate::shell_jobs::set_aliases(aliases.iter().chain(self.workdir_aliases.iter()).cloned());
         let (output, exit_code) = execute_local_command(
             &request.scope,
             &command,
@@ -611,7 +624,7 @@ async fn execute_local_command(
     let result = tokio::time::timeout(timeout, async {
         let stdout_fut = async {
             if let Some(out) = stdout_handle {
-                read_stream_capped(scope, out).await
+                read_stream_capped(scope, out, false).await
             } else {
                 Ok(StreamCapture::default())
             }
@@ -619,7 +632,7 @@ async fn execute_local_command(
 
         let stderr_fut = async {
             if let Some(err) = stderr_handle {
-                read_stream_capped(scope, err).await
+                read_stream_capped(scope, err, true).await
             } else {
                 Ok(StreamCapture::default())
             }

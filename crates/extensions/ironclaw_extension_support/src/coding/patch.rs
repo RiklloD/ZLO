@@ -117,7 +117,9 @@ pub(super) fn anchored_edit_error(
         AnchoredEditError::Inverted { edit_index } => patch_input_error(format!(
             "edit {edit_index} has an end_anchor before its anchor"
         )),
-        AnchoredEditError::NoChange => input_error(),
+        AnchoredEditError::NoChange => {
+            patch_input_error("anchored edits would leave the file unchanged")
+        }
         AnchoredEditError::Overlap {
             previous_edit_index,
             current_edit_index,
@@ -154,21 +156,27 @@ pub(super) fn replacement_error(
         | ReplaceContentError::InvalidEditCount
         | ReplaceContentError::NoChange => input_error(),
         ReplaceContentError::NotFound { edit_index } => operation_error_with_summary(format!(
-            "apply_patch failed for {safe_path}: {} matched 0 times",
+            "apply_patch failed for {safe_path}: {} matched 0 times. Nothing changed. Read the target again with hashline=true",
             edit_label(edit_index, edit_count)
         )),
         ReplaceContentError::Duplicate {
             edit_index,
             occurrences,
+            lines,
         } => operation_error_with_summary(format!(
-            "apply_patch failed for {safe_path}: {} matched {occurrences} times; set replace_all=true or provide a unique old_string",
-            edit_label(edit_index, edit_count)
+            "apply_patch failed for {safe_path}: {} matched {occurrences} times or more at lines {}. Nothing changed. Provide a unique old_string or read with hashline=true and use anchors",
+            edit_label(edit_index, edit_count),
+            lines
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
         )),
         ReplaceContentError::Overlap {
             previous_edit_index,
             current_edit_index,
         } => operation_error_with_summary(format!(
-            "apply_patch failed for {safe_path}: edits[{previous_edit_index}] and edits[{current_edit_index}] overlap; merge them into one edit"
+            "apply_patch failed for {safe_path}: edits {previous_edit_index} and {current_edit_index} overlap. Nothing changed; merge them into one edit"
         )),
     }
 }
@@ -323,7 +331,7 @@ fn edit_label(edit_index: usize, edit_count: usize) -> String {
     if edit_count == 1 {
         "old_string".to_string()
     } else {
-        format!("edits[{edit_index}].old_string")
+        format!("edit {edit_index} old_string")
     }
 }
 

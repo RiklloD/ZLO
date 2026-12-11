@@ -998,6 +998,7 @@ impl RebornIntegrationGroupBuilder {
         profile.capability_ids.extend([
             CapabilityId::new(ironclaw_host_runtime::LIST_DIR_CAPABILITY_ID)?,
             CapabilityId::new(ironclaw_host_runtime::GLOB_CAPABILITY_ID)?,
+            CapabilityId::new(ironclaw_host_runtime::APPLY_PATCH_CAPABILITY_ID)?,
             CapabilityId::new(ironclaw_host_runtime::GREP_CAPABILITY_ID)?,
         ]);
         profile.options.mounts = scoped_view;

@@ -46,6 +46,20 @@ edge — the executor/adapter seam leaves handlers there), `ironclaw_extension_h
   `python3 scripts/ci/check-wasm-artifact-freshness.py` (rebuild via
   `./scripts/build-wasm-extensions.sh --first-party`, then `--update`).
 
+## Coding tools
+
+A partial `read_file` with `hashline: true` records the latest complete line
+window in the run. An anchored patch must fit entirely inside that window
+and match the original byte fingerprint. A clipped line grants no coverage.
+After a ranged edit, read again. Full reads still permit chained edits.
+Whole-file replacements and text matching require full coverage. Documents
+keep their separate structured editing rules.
+
+Grep returns `returned`, `total_rows`, and `total_matches`. In content mode,
+rows include context. In the other modes a row represents a file. Use
+`next_offset` only when present. A scan limit requires a narrower query.
+A single overlong row advances once and reports `line_clipped`.
+
 ## Tests
 
 ```bash

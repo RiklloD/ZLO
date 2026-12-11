@@ -391,3 +391,125 @@ async fn builtin_apply_patch_rejects_every_retired_schema_shape_at_dispatch() {
         "old\nother\n"
     );
 }
+
+#[tokio::test]
+async fn ranged_hash_reads_constrain_edits_and_never_unlock_overwrites() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("large.rs");
+    std::fs::write(&file, "same\n".repeat(3000)).unwrap();
+    let (fs, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_write());
+    let runtime = runtime_with_filesystem(fs);
+    let ctx = execution_context_with_mounts(all_builtin_capability_ids(), mounts);
+    let path = "/workspace/large.rs";
+    let read = json!({"path":path,"hashline":true,"offset":2100,"limit":2});
+    let page = invoke_with_context(&runtime, READ_FILE_CAPABILITY_ID, read.clone(), ctx.clone())
+        .await
+        .unwrap();
+    let anchors = read_anchors(&page);
+    let patch =
+        |anchor: &str| json!({"path":path,"edits":[{"anchor":anchor,"new_string":"changed"}]});
+    let unseen = anchors[0].replace("2100", "2099");
+    assert!(
+        invoke_with_context(
+            &runtime,
+            APPLY_PATCH_CAPABILITY_ID,
+            patch(&unseen),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    let cross = json!({"path":path,"edits":[{"anchor":anchors[0],"end_anchor":anchors[1].replace("2101","2102"),"new_string":"beyond"}]});
+    assert!(
+        invoke_with_context(&runtime, APPLY_PATCH_CAPABILITY_ID, cross, ctx.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        invoke_with_context(
+            &runtime,
+            APPLY_PATCH_CAPABILITY_ID,
+            json!({"path":path,"old_string":"same","new_string":"all","replace_all":true}),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "same\n".repeat(3000)
+    );
+    std::fs::write(&file, "same\n".repeat(3001)).unwrap();
+    assert!(
+        invoke_with_context(
+            &runtime,
+            APPLY_PATCH_CAPABILITY_ID,
+            patch(&anchors[0]),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    invoke_with_context(&runtime, READ_FILE_CAPABILITY_ID, read, ctx.clone())
+        .await
+        .unwrap();
+    invoke_with_context(
+        &runtime,
+        APPLY_PATCH_CAPABILITY_ID,
+        patch(&anchors[0]),
+        ctx.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        invoke_with_context(
+            &runtime,
+            ironclaw_host_runtime::WRITE_FILE_CAPABILITY_ID,
+            json!({"path":path,"content":"oops"}),
+            ctx.clone()
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        std::fs::read_to_string(file).unwrap().lines().nth(2099),
+        Some("changed")
+    );
+}
+
+#[tokio::test]
+async fn grep_byte_pages_end_without_skipping_matches() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("log"),
+        format!("hit{}\n", "x".repeat(999)).repeat(90),
+    )
+    .unwrap();
+    let (fs, mounts) = mounted_filesystem(temp.path(), MountPermissions::read_only());
+    let runtime = runtime_with_filesystem(fs);
+    let ctx = execution_context_with_mounts(all_builtin_capability_ids(), mounts);
+    let mut offset = 0;
+    for _ in 0..2 {
+        let result=invoke_with_context(
+            &runtime, ironclaw_host_runtime::GREP_CAPABILITY_ID,
+            json!({"path":"/workspace/log","pattern":"hit","output_mode":"content","offset":offset}),
+            ctx.clone(),
+        ).await.unwrap();
+        offset += result["content"].as_str().unwrap().lines().count();
+        assert_eq!(result["total_matches"], 90);
+        assert_eq!(result["truncated"], offset < 90);
+        if offset < 90 {
+            assert_eq!(result["next_offset"], offset);
+        }
+    }
+    assert_eq!(offset, 90);
+    std::fs::write(temp.path().join("context"), "before\nhit\nafter\n").unwrap();
+    let page=invoke_with_context(
+        &runtime, ironclaw_host_runtime::GREP_CAPABILITY_ID,
+        json!({"path":"/workspace/context","pattern":"hit","output_mode":"content","context":1,"head_limit":2}),
+        ctx,
+    ).await.unwrap();
+    assert_eq!(page["next_offset"], 2);
+    assert_eq!(page["total_rows"], 3);
+    assert_eq!(page["total_matches"], 1);
+}

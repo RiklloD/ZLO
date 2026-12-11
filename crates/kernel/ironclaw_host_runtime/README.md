@@ -113,6 +113,28 @@ that fold across boundaries without adding isolation.
   and `RuntimeSecretInjectionStore` handoffs; request-carried policy and
   direct lease sources are legacy/test compatibility paths.
 
+## Native shell jobs
+
+The planned driver scopes one background command to its execution future.
+Start with `{"command":"cargo check","background":true}`. Use the returned
+`job_id` with `command` set to `status`, `read`, `wait`, or `cancel`.
+Only `wait` also accepts `job_id: "current"`. It wakes on completion or the
+call deadline. A running response confirms admission only. Check terminal
+status, success and exit code. Reads use byte offsets from `next_offset`.
+A changed preview prefix returns the new preview with `offset_reset`.
+Live previews show complete lines from bounded captures. Final output uses
+the normal saved-output path, redaction and workspace aliases.
+
+Only a cancellation-capable Unix host port may opt in. Sandbox and
+credentialed invocations reject background mode. Every control is mediated
+and bound to run, actor, scope and mounts. The start charges the requested
+wall-clock ceiling and one process. Controls charge elapsed time and no new
+process. The 120-second maximum applies to foreground and background.
+A subsequent start replaces a finished handle. Stop, suspension, driver
+exit and shutdown drop the job and abort its process future. Handles are
+ephemeral. After a restart inspect the workspace before deciding to rerun.
+No durable shell job or implicit retry is created.
+
 ## Tests
 
 ```bash
