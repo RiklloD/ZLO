@@ -3,31 +3,31 @@
   "name": "Cua Driver",
   "summary": "Cua's background computer-use driver for macOS, Windows and Linux: acts on apps by accessibility element without taking your pointer or focus.",
   "source": "https://github.com/RiklloD/zlo-cua-driver",
-  "release": "v0.70.6-zlo.1",
+  "release": "v0.73.7-zlo.1",
   "assets": {
     "macos-arm64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-macos-arm64.zip",
-      "sha256": "da83c0b4254240e6faff305b5ff99164785cb0ed37846b8b96040369ebd38c53"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-macos-arm64.zip",
+      "sha256": "f87f0892f4977d3f289c1ecf7afbb0734a30e0444d4be80593a05a1a7c392f6c"
     },
     "macos-x86_64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-macos-x86_64.zip",
-      "sha256": "9aa56037c0c4dc6112ac50e2a7b611b40c9f1bc0a2a5f493710383e2e45c53bb"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-macos-x86_64.zip",
+      "sha256": "58e37248a0c15aa0afb96c723b335738135c31afc199cab7935dbfa231cb884e"
     },
     "linux-x86_64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-linux-x86_64.zip",
-      "sha256": "6b746d25e40f42a63b27ba307aec39b5cc479f0fe4bab1841dd85a331aa9a926"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-linux-x86_64.zip",
+      "sha256": "dd041d1120a3c7eeb50d537f45101e415824e068d7f98df3dd2bb5317ee19ce5"
     },
     "linux-arm64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-linux-arm64.zip",
-      "sha256": "47f24b167aa205e36ab9a5269122c79862e567692aff484928503e7962be06f0"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-linux-arm64.zip",
+      "sha256": "f0759b9f505a498a302ada386ae4414a77d18c4a6fe105a960deee80dfcb0e42"
     },
     "windows-x86_64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-windows-x86_64.zip",
-      "sha256": "56603aa98d20cc1a218e6d73c93a1dcfac9b06b92e63336974dbb83120a0d7fe"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-windows-x86_64.zip",
+      "sha256": "c8f70d78b4f59d5209e12d7950de948d7c11d058feea6466ab75036416901092"
     },
     "windows-arm64": {
-      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.70.6-zlo.1/zlo-cua-driver-0.70.6-zlo.1-windows-arm64.zip",
-      "sha256": "7dcdb9511c9044327c85b919d1d15a168ab7b74ad54ddcad6d72f1759a3ad7d5"
+      "url": "https://github.com/RiklloD/zlo-cua-driver/releases/download/v0.73.7-zlo.1/zlo-cua-driver-0.73.7-zlo.1-windows-arm64.zip",
+      "sha256": "81aa20e32c69e039ed9e1acacf363bdab20564fd6dda14384c73c34be93e1e9d"
     }
   },
   "hosts": [
