@@ -4,8 +4,9 @@
 //! The picture is a painted scene or the person's own (one file, or a folder
 //! it walks through), redrawn through a background effect (`paint`). The
 //! pixels are painted on a background thread (`jobs::blocking`) at the
-//! area's size in points, so the effect's dots stay crisp, and land in one
-//! `rune::Pixels`. Nothing runs while the app is idle; a resize repaints once
+//! area's size in points, so the effect's dots stay crisp (a finely detailed
+//! scene with no effect over it is painted in device pixels instead, so its
+//! stars stay sharp on a dense screen), and land in one `rune::Pixels`. Nothing runs while the app is idle; a resize repaints once
 //! the area has been still for [`SETTLE`]; opacity and fit change for free.
 //! A picture the person just picked crossfades in over the old one (a
 //! presence fade on its key, asked by [`reload_picked`]); any other repaint
@@ -35,6 +36,9 @@ const RELEASE_AFTER: Duration = Duration::from_millis(600);
 /// Smallest and largest texture side, in points.
 const MIN_SIDE: u32 = 120;
 const MAX_SIDE: u32 = 2400;
+/// Largest texture side in device pixels, for a scene painted at the
+/// screen's density.
+const MAX_DEVICE_SIDE: u32 = 4096;
 /// A resize waits this long for the area to settle before repainting.
 const SETTLE: Duration = Duration::from_millis(280);
 
@@ -47,6 +51,8 @@ pub struct WallpaperState {
     serial: u64,
     /// The area size the next picture is painted at.
     wanted: (u32, u32),
+    /// Device pixels per point where the area is shown, from layout.
+    scale: f32,
     /// Bumped by every request; a finished paint from an older one is dropped.
     generation: u64,
     /// Which picture of a wallpaper folder is showing.
@@ -122,7 +128,7 @@ pub fn layer_rounded(s: &State, area: &str, radius: f32) -> Option<El> {
         // old layer out (and the new one in) on the crossfade's spring.
         .transition(Transition::opacity().springs(SpringPair::with_exit_ratio(CROSSFADE, 0.8)))
         .on_layout_tx(|s: &mut State, r: [f32; 4], tx: &mut Tx| {
-            if !measured(s, r[2], r[3]) {
+            if !measured(s, r[2], r[3], tx.scale()) {
                 tx.live_only();
             }
         });
@@ -140,20 +146,21 @@ pub fn layer_rounded(s: &State, area: &str, radius: f32) -> Option<El> {
     Some(layer)
 }
 
-/// The area's size (points) from layout. Repaints when it changed: the
-/// first paint starts at once, a resize waits for the drag to settle.
-/// Returns whether anything changed.
-fn measured(s: &mut State, width: f32, height: f32) -> bool {
+/// The area's size (points) and the screen's density from layout. Repaints
+/// when either changed: the first paint starts at once, a resize waits for
+/// the drag to settle. Returns whether anything changed.
+fn measured(s: &mut State, width: f32, height: f32, scale: f32) -> bool {
     let size = (
         (width.round() as u32).clamp(MIN_SIDE, MAX_SIDE),
         (height.round() as u32).clamp(MIN_SIDE, MAX_SIDE),
     );
     let w = &mut s.look.wallpaper;
-    if w.wanted == size {
+    if w.wanted == size && w.scale == scale {
         return false;
     }
     let first = w.wanted == (0, 0);
     w.wanted = size;
+    w.scale = scale;
     schedule(s, if first { Duration::ZERO } else { SETTLE });
     true
 }
@@ -238,6 +245,8 @@ struct Job {
     contain: bool,
     light: bool,
     size: (u32, u32),
+    /// Device pixels per point on the screen the picture is shown on.
+    scale: f32,
     shuffle: u64,
 }
 
@@ -254,6 +263,7 @@ impl Job {
             contain: s.prefs.wallpaper_fit == "contain",
             light: s.palette.light,
             size: w.wanted,
+            scale: w.scale,
             shuffle: w.shuffle,
         })
     }
@@ -281,7 +291,15 @@ impl Job {
                     Wallpaper::Scene { name } if name != "auto" => name.as_str(),
                     _ => auto_scene,
                 };
-                paint::scene(name, w, h)
+                // Stars and ridgelines are finer than a point: with no
+                // effect to keep in step, paint them at the screen's density.
+                if self.effect == "none" && paint::fine(name) {
+                    let k = self.scale.clamp(1., 3.);
+                    let side = |v: u32| ((v as f32 * k).round() as u32).min(MAX_DEVICE_SIDE);
+                    paint::scene(name, side(w), side(h))
+                } else {
+                    paint::scene(name, w, h)
+                }
             }
         };
         paint::effect(&mut canvas, &self.effect, self.light);
@@ -332,6 +350,8 @@ fn land(s: &mut State, w: u32, h: u32, rgba: Vec<u8>, light: bool, fade: bool) {
 /// fixtures, whose async replies are dropped.
 pub fn paint_blocking(s: &mut State, size: (u32, u32)) {
     s.look.wallpaper.wanted = size;
+    // Headless snapshots are drawn at two device pixels per point.
+    s.look.wallpaper.scale = 2.;
     if let Some(job) = Job::of(s) {
         let light = job.light;
         let (w, h, rgba) = job.run();
@@ -426,7 +446,7 @@ mod tests {
             s.look.wallpaper.asked,
             "the ask survives an unmeasured area"
         );
-        assert!(measured(&mut s, 200., 200.));
+        assert!(measured(&mut s, 200., 200., 1.));
         assert!(!s.look.wallpaper.asked, "the first layout's paint takes it");
         let first = s.look.wallpaper.generation;
         let mut tx = Tx::default();
@@ -496,18 +516,52 @@ mod tests {
 
     #[test]
     fn a_scene_job_paints_the_requested_size() {
-        let job = Job {
-            choice: Wallpaper::Scene {
-                name: "night".into(),
-            },
-            effect: "dither".into(),
-            contain: false,
-            light: false,
-            size: (160, 120),
-            shuffle: 0,
+        let render = |name: &str| {
+            let job = Job {
+                choice: Wallpaper::Scene { name: name.into() },
+                effect: "dither".into(),
+                contain: false,
+                light: false,
+                size: (160, 120),
+                scale: 2.,
+                shuffle: 0,
+            };
+            let (w, h, rgba) = job.run();
+            assert_eq!((w, h), (160, 120));
+            assert_eq!(rgba.len(), 160 * 120 * 4);
+            rgba
         };
-        let (w, h, rgba) = job.run();
-        assert_eq!((w, h), (160, 120));
-        assert_eq!(rgba.len(), 160 * 120 * 4);
+        let mut images = Vec::new();
+        for id in ["sky", "dusk", "night", "alpenglow", "galaxy", "nebula"] {
+            assert!(paint::SCENES.iter().any(|&(key, _)| key == id), "{id}");
+            let image = render(id);
+            assert!(!images.contains(&image), "duplicate scene: {id}");
+            images.push(image);
+        }
+    }
+
+    /// With no effect over it, a finely detailed scene is painted at the
+    /// screen's density; the soft cloud scenes stay at the area's size.
+    #[test]
+    fn a_fine_scene_without_an_effect_paints_in_device_pixels() {
+        let size = |name: &str, effect: &str| {
+            let job = Job {
+                choice: Wallpaper::Scene { name: name.into() },
+                effect: effect.into(),
+                contain: false,
+                light: false,
+                size: (160, 120),
+                scale: 2.,
+                shuffle: 0,
+            };
+            let (w, h, rgba) = job.run();
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            (w, h)
+        };
+        for id in ["alpenglow", "galaxy", "nebula"] {
+            assert_eq!(size(id, "none"), (320, 240), "{id}");
+            assert_eq!(size(id, "dither"), (160, 120), "{id}");
+        }
+        assert_eq!(size("night", "none"), (160, 120));
     }
 }
