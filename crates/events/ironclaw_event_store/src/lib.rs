@@ -794,9 +794,11 @@ mod postgres_backed {
             );
             root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         }
-        let config = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
+        // rustls 0.23.48 deprecated the ring default provider; keep using ring
+        // to match the workspace TLS feature set without pulling in aws-lc-rs.
+        #[allow(deprecated)]
+        let crypto_provider = rustls::crypto::ring::default_provider().into();
+        let config = rustls::ClientConfig::builder_with_provider(crypto_provider)
         .with_safe_default_protocol_versions()
         .map_err(|source| RebornEventStoreError::backend("postgres", "configure rustls", source))?
         .with_root_certificates(root_store)
