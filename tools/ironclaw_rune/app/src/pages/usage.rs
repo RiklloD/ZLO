@@ -24,11 +24,11 @@ mod history;
 mod motion_tests;
 
 use crate::pages::common::controls::{header_with, rule, styled};
-use crate::pages::common::ts::{body_semibold, sm, xs};
+use crate::pages::common::ts::{body_semibold, sm, sm_medium, xs, xs_medium};
 use crate::pages::common::{empty_state, error_line, page_body, refresh_busy};
 use std::time::{Duration, Instant};
 
-use rune::{Color, Cx, El, SpringPair, Transition, col, el, row};
+use rune::{Color, Cx, El, SpringPair, TextStyle, Transition, col, el, row};
 use rune_kit::{Kit, RollingText};
 use zlo_client::usage::{ProviderUsage, UsageHistory, UsageReport, UsageStatus, UsageWindow};
 
@@ -302,8 +302,8 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             empty_state(p, "No providers to show.").key("usage-limits-empty")
         }
         (Some(report), _) => {
-            // Providers with bars first; the ones without collapse to a line
-            // each at the end.
+            // One panel, a row per provider: the ones with windows first,
+            // the ones without after them.
             let (live, idle): (Vec<_>, Vec<_>) = report
                 .providers
                 .iter()
@@ -312,25 +312,15 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
             let mut c = col()
                 .key("usage-limits")
                 .w_full()
-                .gap(16.0)
+                .radius(design::PANEL_RADIUS)
+                .border(1.0, p.border)
+                .fill(p.surface_card)
                 .transition(motion::fade());
-            for pr in live {
-                c = c.child(provider_card(p, k, pr, now));
-            }
-            if !idle.is_empty() {
-                let mut list = col()
-                    .key("usage-idle")
-                    .w_full()
-                    .radius(design::PANEL_RADIUS)
-                    .border(1.0, p.border)
-                    .fill(p.surface_card);
-                for (ix, pr) in idle.into_iter().enumerate() {
-                    if ix > 0 {
-                        list = list.child(rule(p).key(format!("usage-idle-rule-{ix}")));
-                    }
-                    list = list.child(idle_row(p, pr));
+            for (ix, pr) in live.into_iter().chain(idle).enumerate() {
+                if ix > 0 {
+                    c = c.child(rule(p).key(format!("usage-rule-{}", pr.provider)));
                 }
-                c = c.child(list);
+                c = c.child(provider_row(s, k, pr, now));
             }
             c
         }
@@ -351,114 +341,134 @@ fn status_text(status: UsageStatus) -> Option<&'static str> {
 /// A reading older than this is flagged: limits move within minutes.
 const STALE_MS: i64 = 30 * 60 * 1000;
 
-fn provider_card(p: &Palette, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
+/// Limit windows per line of a provider's row.
+const COLUMNS: usize = 3;
+
+/// A provider's logo ids: its own id, which the brand table reads.
+fn logo(s: &State, provider: &ProviderUsage, size: f32) -> El {
+    design::brands::provider_logo(s, &[provider.provider.as_str()], size)
+}
+
+/// The width of a provider row's name column.
+const NAME_W: f32 = 190.0;
+
+/// One provider: logo, name, plan and freshness on the left, a grid of its
+/// limit windows on the right (or why there are none).
+fn provider_row(s: &State, k: &Kit, provider: &ProviderUsage, now: i64) -> El {
+    let p = &s.palette;
+    let live = !provider.windows.is_empty();
     let stale = provider.fetched_at.is_some_and(|at| now - at > STALE_MS);
-    let mut title =
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(styled(provider.label.clone(), body_semibold(), p.text));
-    if let Some(plan) = &provider.plan {
-        title = title.child(el().px(6.0).radius(4.0).fill(p.accent_wash).child(styled(
-            plan.clone(),
-            xs(),
-            p.text,
-        )));
-    }
-    let mut top = row()
-        .w_full()
-        .justify_between()
-        .center_y()
+    let name_ink = if live { p.text } else { p.text_muted };
+    let mut name = row()
         .gap(8.0)
-        .child(title);
-    if let Some(st) = status_text(provider.status) {
-        top = top.child(styled(st, xs(), p.warning));
+        .center_y()
+        .child(logo(s, provider, 18.0))
+        .child(styled(provider.label.clone(), body_semibold(), name_ink));
+    if let Some(plan) = &provider.plan {
+        name = name.child(
+            el().px(6.0)
+                .py(1.0)
+                .radius(5.0)
+                .fill(p.surface_raised)
+                .child(styled(plan.clone(), xs_medium(), p.text_muted)),
+        );
     }
-    let mut card = col()
+    let mut left = col().w(NAME_W).gap(6.0).child(name);
+    // Under the name, in line with it (past the logo).
+    let mut notes = col().pl(26.0).gap(2.0);
+    if live {
+        match provider.fetched_at {
+            Some(at) if stale => {
+                notes = notes.child(
+                    styled(
+                        format!("Updated {}, may be out of date", jobs::ago(from_millis(at))),
+                        xs(),
+                        p.warning,
+                    )
+                    .wrap(),
+                );
+            }
+            Some(at) => {
+                notes = notes.child(styled(
+                    format!("Updated {}", jobs::ago(from_millis(at))),
+                    xs(),
+                    p.text_faint,
+                ));
+            }
+            None => {}
+        }
+        if let Some(st) = status_text(provider.status) {
+            notes = notes.child(styled(st, xs(), p.warning));
+        }
+        if let Some(detail) = &provider.detail {
+            notes = notes.child(styled(detail.clone(), xs(), p.text_muted).wrap());
+        }
+        left = left.child(notes);
+    }
+    let right = if live {
+        // Rows of COLUMNS cells, so windows line up from provider to provider.
+        let mut grid = col().w_full().gap(22.0);
+        if let Some(m) = &provider.message {
+            grid = grid.child(styled(m.clone(), sm(), p.text_muted).wrap());
+        }
+        for (ix, chunk) in provider.windows.chunks(COLUMNS).enumerate() {
+            let mut line = row().key(format!("windows-{ix}")).w_full().items_start();
+            for w in chunk {
+                line = line.child(
+                    el().key(format!("window-{}", w.id))
+                        .w_frac(1.0 / COLUMNS as f32)
+                        .pl(28.0)
+                        .child(window_tile(p, k, &provider.provider, w, now)),
+                );
+            }
+            grid = grid.child(line);
+        }
+        el().grow(1.0).min_w(0.0).child(grid)
+    } else {
+        let why = provider
+            .message
+            .clone()
+            .or_else(|| status_text(provider.status).map(str::to_string))
+            .unwrap_or_else(|| "No limits reported.".to_string());
+        el().grow(1.0)
+            .min_w(0.0)
+            .pl(28.0)
+            .child(styled(why, sm(), p.text_faint).w_full().wrap())
+    };
+    row()
         .key(format!("usage-provider-{}", provider.provider))
         .w_full()
-        .gap(12.0)
-        .padding(16.0)
-        .radius(design::PANEL_RADIUS)
-        .border(1.0, p.border)
-        .fill(p.surface_card)
-        .child(top);
-    if let Some(m) = &provider.message {
-        card = card.child(styled(m.clone(), sm(), p.text_muted).wrap());
-    }
-    for w in &provider.windows {
-        card = card
-            .child(window_row(p, k, &provider.provider, w, now).key(format!("window-{}", w.id)));
-    }
-    let updated = match provider.fetched_at {
-        Some(at) if stale => styled(
-            format!(
-                "Updated {} · may be out of date",
-                jobs::ago(from_millis(at))
-            ),
-            xs(),
-            p.warning,
-        ),
-        Some(at) => styled(
-            format!("Updated {}", jobs::ago(from_millis(at))),
-            xs(),
-            p.text_faint,
-        ),
-        None => el(),
-    };
-    let mut foot = row().w_full().justify_between().gap(12.0).child(updated);
-    if let Some(detail) = &provider.detail {
-        foot = foot.child(styled(detail.clone(), xs(), p.text_faint).wrap().shrink());
-    }
-    card.child(foot)
-}
-
-/// One line for a provider with nothing to draw: name, then why.
-fn idle_row(p: &Palette, provider: &ProviderUsage) -> El {
-    let why = provider
-        .message
-        .clone()
-        .or_else(|| status_text(provider.status).map(str::to_string))
-        .unwrap_or_else(|| "No limits reported.".to_string());
-    row()
-        .key(format!("usage-idle-{}", provider.provider))
-        .w_full()
-        .px(16.0)
-        .py(10.0)
-        .gap(12.0)
+        .px(20.0)
+        .pt(if live { 20.0 } else { 14.0 })
+        .pb(if live { 16.0 } else { 14.0 })
         .items_start()
-        .child(
-            el().w(120.0)
-                .child(styled(provider.label.clone(), sm(), p.text_muted)),
-        )
-        .child(
-            el().grow(1.0)
-                .min_w(0.0)
-                .child(styled(why, sm(), p.text_faint).wrap()),
-        )
+        .child(left)
+        .child(right)
 }
 
-fn window_row(p: &Palette, k: &Kit, provider: &str, window: &UsageWindow, now: i64) -> El {
+/// One limit window: its name, the share used as the figure, the meter
+/// with the pace tick, then the reset and (only when overspending) the pace.
+fn window_tile(p: &Palette, k: &Kit, provider: &str, window: &UsageWindow, now: i64) -> El {
     let pct = window.used_percent.clamp(0., 100.);
-    let resets = window.resets_at.map(countdown);
     let elapsed = elapsed_share(window, now);
     // Only overspending earns a caption; the tick shows the rest.
     let ahead = elapsed.and_then(|e| ahead_of_pace(pct, e));
-    let mut right = row().gap(8.0).child(
-        // Keyed per window: a rolling label remembers its last text by key.
-        RollingText::new(
-            format!("usage-pct-{provider}-{}", window.id),
-            format!("{pct:.0}%"),
+    let figure = row()
+        .items_end()
+        .gap(1.0)
+        .child(
+            // Keyed per window: a rolling label remembers its last text by key.
+            RollingText::new(
+                format!("usage-pct-{provider}-{}", window.id),
+                format!("{pct:.0}"),
+            )
+            .font(TextStyle::new(design::styles::rem(30.0), 600.0))
+            .color(figure_color(p, pct))
+            .value(pct.round())
+            .spring(motion::roll())
+            .build(k),
         )
-        .font(sm())
-        .color(p.text)
-        .value(pct.round())
-        .spring(motion::roll())
-        .build(k),
-    );
-    if let Some(r) = resets {
-        right = right.child(styled(r, sm(), p.text_faint));
-    }
+        .child(el().pb(5.0).child(styled("%", sm_medium(), p.text_faint)));
     let mut bar = el()
         .key("bar")
         .w_full()
@@ -469,8 +479,9 @@ fn window_row(p: &Palette, k: &Kit, provider: &str, window: &UsageWindow, now: i
             el().key("fill")
                 .h_full()
                 .w_frac(pct as f32 / 100.)
+                .min_w(if pct > 0. { 6.0 } else { 0.0 })
                 .radius(3.0)
-                .fill(level_color(p, pct))
+                .fill(meter_color(p, pct))
                 .motion(MORPH),
         );
     // Where even spending would be by now.
@@ -478,28 +489,60 @@ fn window_row(p: &Palette, k: &Kit, provider: &str, window: &UsageWindow, now: i
         bar = bar.child(
             row()
                 .key("pace")
-                .absolute(0.0, -2.0)
+                .absolute(0.0, -3.0)
                 .w_full()
-                .h(10.0)
+                .h(12.0)
                 .child(el().key("lead").w_frac(e as f32).motion(MORPH))
-                .child(el().w(2.0).h(10.0).radius(1.0).fill(p.text_muted)),
+                .child(el().w(2.0).h(12.0).radius(1.0).fill(p.text_muted)),
         );
     }
-    let mut c = col()
-        .w_full()
-        .gap(4.0)
-        .child(
-            row()
-                .w_full()
-                .justify_between()
-                .child(styled(window.label.clone(), sm(), p.text))
-                .child(right),
-        )
-        .child(bar);
-    if let Some(caption) = ahead {
-        c = c.child(styled(caption, xs(), p.warning));
+    let mut foot = col().w_full().gap(2.0);
+    if let Some(at) = window.resets_at {
+        foot = foot.child(styled(sentence(countdown(at)), xs(), p.text_faint).wrap());
     }
-    c
+    if let Some(caption) = ahead {
+        foot = foot.child(styled(caption, xs(), p.warning).wrap());
+    }
+    let has_foot =
+        window.resets_at.is_some() || elapsed.is_some_and(|e| ahead_of_pace(pct, e).is_some());
+    col()
+        .w_full()
+        .child(styled(window.label.clone(), sm(), p.text_muted))
+        .child(el().pt(2.0).pb(10.0).child(figure))
+        .child(bar)
+        .child(if has_foot {
+            el().w_full().pt(10.0).child(foot)
+        } else {
+            el()
+        })
+}
+
+/// `s` with its first letter in upper case.
+fn sentence(s: String) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => s,
+    }
+}
+
+/// The figure stays in the text colour until a limit nears.
+fn figure_color(p: &Palette, pct: f64) -> Color {
+    if pct >= 70. {
+        level_color(p, pct)
+    } else {
+        p.text
+    }
+}
+
+/// The meter's fill: the text colour while there is room, then
+/// [`level_color`].
+fn meter_color(p: &Palette, pct: f64) -> Color {
+    if pct >= 70. {
+        level_color(p, pct)
+    } else {
+        p.text
+    }
 }
 
 /// Share of the window already gone, from its reset and length.
@@ -558,7 +601,8 @@ pub fn fixture_limits(s: &mut State) {
           "fetchedAt": now - 60_000,
           "windows": [
             { "id": "5h", "label": "5-hour", "usedPercent": 72.0, "resetsAt": now + 2 * 3_600_000 + 14 * 60_000, "windowMinutes": 300 },
-            { "id": "7d", "label": "Weekly", "usedPercent": 31.0, "resetsAt": now + 4 * 86_400_000, "windowMinutes": 10080 }
+            { "id": "7d", "label": "Weekly", "usedPercent": 31.0, "resetsAt": now + 4 * 86_400_000, "windowMinutes": 10080 },
+            { "id": "7d_fable", "label": "Weekly Fable", "usedPercent": 48.0, "resetsAt": now + 4 * 86_400_000, "windowMinutes": 10080 }
           ] },
         { "provider": "codex", "label": "Codex", "status": "ok", "plan": "plus",
           "fetchedAt": now - 45 * 60_000, "detail": "2 spare resets",
@@ -576,6 +620,11 @@ pub fn fixture_limits(s: &mut State) {
         Err(e) => tracing::warn!(error = %e, "usage fixture does not decode"),
     }
     s.pages.usage.fetched = Some(Instant::now());
+    design::brands::preload(
+        s,
+        &["claude_cli", "codex", "zai", "antigravity", "muse"],
+        18.,
+    );
 }
 
 /// The Cost view over 30 days, with idle compactions.
