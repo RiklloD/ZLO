@@ -694,12 +694,8 @@ async fn antigravity_keychain_sign_in_reads_quota_from_agy_usage_json() {
     let labels: Vec<_> = answer.windows.iter().map(|w| w.label.as_str()).collect();
     assert_eq!(
         labels,
-        [
-            "Gemini 5-hour",
-            "Gemini Weekly",
-            "Claude & GPT 5-hour",
-            "Claude & GPT Weekly"
-        ]
+        ["Gemini 5-hour", "Gemini Weekly"],
+        "the shared Claude & GPT allowance is not shown"
     );
     let log = std::fs::read_to_string(dir.path().join("agy.log")).unwrap();
     assert!(log.contains("args=usage --json\n"), "{log}");
@@ -789,8 +785,70 @@ async fn antigravity_expired_file_sign_in_asks_agy() {
     );
     let answer = antigravity_report(agy_login(dir.path(), None, Some(agy))).await;
     assert_eq!(answer.status, UsageStatus::Ok, "{:?}", answer.message);
-    assert_eq!(answer.windows.len(), 4);
+    assert_eq!(answer.windows.len(), 2);
     // Without agy the old answer stands.
     let answer = antigravity_report(agy_login(dir.path(), None, None)).await;
     assert_eq!(answer.status, UsageStatus::Unauthorized);
+}
+
+/// The live shape since 2026-12: the quota summary lists only the shared
+/// Claude & GPT group. agy then supplies Gemini's 5-hour and weekly
+/// windows (the per-model quotas carry the weekly one alone), and the
+/// Claude & GPT rows are dropped.
+#[tokio::test]
+async fn antigravity_summary_without_gemini_takes_both_gemini_windows_from_agy() {
+    let dir = tempfile::tempdir().unwrap();
+    let acp = dir.path().join("profile/antigravity-acp");
+    std::fs::create_dir_all(&acp).unwrap();
+    std::fs::write(
+        acp.join("antigravity-oauth-token"),
+        r#"{"token":{"access_token":"ya29.x","expiry":"2999-01-01T00:00:00Z"}}"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("usage.json"), AGY_USAGE_JSON).unwrap();
+    let agy = fake_agy(
+        dir.path(),
+        &format!("cat '{}'", dir.path().join("usage.json").display()),
+    );
+    let summary = r#"{"groups":[{"displayName":"Claude and GPT models","buckets":[
+        {"bucketId":"3p-weekly","window":"weekly","remainingFraction":1.0},
+        {"bucketId":"3p-5h","window":"5h","remainingFraction":1.0}]}]}"#;
+    let labels = |answer: &ironclaw_product_contracts::usage::ProviderUsage| {
+        answer
+            .windows
+            .iter()
+            .map(|w| w.label.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let egress = Arc::new(RecordingEgress::default());
+    egress.reply(200, &[], summary);
+    let monitor = UsageMonitor::with_sources(
+        egress.clone(),
+        vec![UsageSource::Antigravity(agy_login(
+            dir.path(),
+            None,
+            Some(agy),
+        ))],
+    );
+    let answer = monitor.report().await.providers.remove(0);
+    assert_eq!(answer.status, UsageStatus::Ok, "{:?}", answer.message);
+    assert_eq!(labels(&answer), ["Gemini 5-hour", "Gemini Weekly"]);
+    assert_eq!(egress.calls().len(), 1, "agy answered: no per-model call");
+
+    // Without agy the per-model quotas still stand in for Gemini.
+    let egress = Arc::new(RecordingEgress::default());
+    egress.reply(200, &[], summary);
+    egress.reply(
+        200,
+        &[],
+        r#"{"models":{"gemini-4-neon":{"modelProvider":"MODEL_PROVIDER_GOOGLE",
+            "quotaInfo":{"remainingFraction":0.25,"resetTime":"2026-12-13T08:27:14Z"}}}}"#,
+    );
+    let monitor = UsageMonitor::with_sources(
+        egress.clone(),
+        vec![UsageSource::Antigravity(agy_login(dir.path(), None, None))],
+    );
+    let answer = monitor.report().await.providers.remove(0);
+    assert_eq!(labels(&answer), ["Gemini Quota"]);
 }

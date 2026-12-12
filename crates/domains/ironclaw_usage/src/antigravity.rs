@@ -3,8 +3,11 @@
 //! uses) buys a short-lived access token at the file's own `token_uri`, then
 //! `v1internal:retrieveUserQuotaSummary` lists the plan's buckets
 //! (`remainingFraction`, `resetTime`, a `5h` / `weekly` window), with
-//! `fetchAvailableModels` as the fallback for older accounts and, when the
-//! summary lists only the shared Claude & GPT group, as Gemini's quota. The refreshed
+//! `fetchAvailableModels` as the fallback for older accounts. When the
+//! summary lists only the shared Claude & GPT group, Gemini's 5-hour and
+//! weekly windows come from `agy usage --json`, else from the per-model
+//! quotas. Only Gemini's windows are reported: the Claude & GPT allowance
+//! is left out unless it is all there is. The refreshed
 //! access token stays in memory; the file is never written.
 //!
 //! agy 1.5 writes no `acp_token.json`: a file sign-in of its own
@@ -177,7 +180,7 @@ impl AntigravityLogin {
         let Some(credential) = self.credential().await else {
             if self.keyring_signed_in().await {
                 if let Some(windows) = self.cli_usage().await {
-                    return Fetched::Windows(Reading::from(windows));
+                    return Fetched::Windows(Reading::from(gemini_only(windows)));
                 }
                 return Fetched::NotConfigured(KEYRING_SIGN_IN.to_string());
             }
@@ -197,7 +200,7 @@ impl AntigravityLogin {
             }
             Credential::Access { .. } => {
                 if let Some(windows) = self.cli_usage().await {
-                    return Fetched::Windows(Reading::from(windows));
+                    return Fetched::Windows(Reading::from(gemini_only(windows)));
                 }
                 return Fetched::Unauthorized(
                     "Antigravity's saved sign-in has expired. Start an Antigravity turn \
@@ -245,39 +248,45 @@ impl AntigravityLogin {
                     )
                     .await
                 {
-                    Ok(windows) => Fetched::Windows(Reading::from(windows)),
+                    Ok(windows) => Fetched::Windows(Reading::from(gemini_only(windows))),
                     Err(_) => summary_error,
                 };
             }
         };
         // The summary may list only the shared Claude & GPT group (live
-        // shape since 2026-12); Gemini's allowance then shows only in the
-        // per-model quotas, so those complete it.
+        // shape since 2026-12). agy knows Gemini's 5-hour and weekly
+        // windows; the per-model quotas carry one of them, so they stand in
+        // only when agy has no answer.
         if !windows.iter().any(|w| w.id.starts_with("gemini-")) {
-            let shared = windows.iter().any(|w| w.id.starts_with("3p-"));
-            let extra = tokio::time::timeout(
-                SUPPLEMENT_BUDGET,
-                self.quota(
-                    egress,
-                    "fetchAvailableModels",
-                    &headers,
-                    &body,
-                    model_windows,
-                ),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|w| {
-                w.id.starts_with("gemini-")
-                    || !(shared && (w.id.starts_with("claude-") || w.id.starts_with("gpt-")))
-            });
-            windows.extend(extra);
+            let from_agy = self
+                .cli_usage()
+                .await
+                .filter(|w| w.iter().any(|w| w.id.starts_with("gemini-")));
+            let extra = match from_agy {
+                Some(extra) => extra,
+                None => tokio::time::timeout(
+                    SUPPLEMENT_BUDGET,
+                    self.quota(
+                        egress,
+                        "fetchAvailableModels",
+                        &headers,
+                        &body,
+                        model_windows,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+            };
+            for w in extra {
+                if !windows.iter().any(|have| have.id == w.id) {
+                    windows.push(w);
+                }
+            }
             sort_windows(&mut windows);
         }
-        Fetched::Windows(Reading::from(windows))
+        Fetched::Windows(Reading::from(gemini_only(windows)))
     }
 
     /// One quota operation across the hosts: the first non-empty reading,
@@ -517,6 +526,19 @@ fn span(window: Option<&Value>, name: Option<&Value>) -> (String, Option<u32>) {
             None,
         ),
     }
+}
+
+/// The windows ZLO shows: Gemini's. Antigravity's Claude and GPT
+/// allowance is left out (ZLO runs those models through their own CLIs),
+/// unless it is all the account has.
+fn gemini_only(windows: Vec<UsageWindow>) -> Vec<UsageWindow> {
+    if !windows.iter().any(|w| w.id.starts_with("gemini-")) {
+        return windows;
+    }
+    windows
+        .into_iter()
+        .filter(|w| w.id.starts_with("gemini-"))
+        .collect()
 }
 
 /// Per family, the shorter window first; unknown lengths last.
