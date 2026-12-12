@@ -59,6 +59,7 @@ use ironclaw_product_contracts::workspace_views::{
     PROJECT_FS_INDEX_VIEW, RebornProjectFsIndexRequest,
 };
 
+mod offload;
 mod outgoing;
 
 use outgoing::Outgoing;
@@ -893,6 +894,7 @@ impl OrchestratedProductSurface {
                     .await,
                 )
             }
+            ORCHESTRATOR_OFFLOAD_COMMAND_ID => answer(self.offload(decode(input)?, scope).await),
             ORCHESTRATOR_THREAD_ACTION_COMMAND_ID => {
                 let req: OrchestratorThreadActionRequest = decode(input)?;
                 answer(

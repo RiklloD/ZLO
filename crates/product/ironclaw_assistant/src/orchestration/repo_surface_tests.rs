@@ -475,3 +475,31 @@ async fn a_new_worktree_branch_is_named_from_the_first_message() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), branch);
 }
+
+/// Sending a thread to a linked computer is the owner's call, and a machine
+/// with no links answers in words the composer can show.
+#[tokio::test]
+async fn offload_is_for_the_threads_owner_and_says_why_it_cannot() {
+    use ironclaw_product_contracts::orchestration::ORCHESTRATOR_OFFLOAD_COMMAND_ID;
+    let f = fixture(false).await;
+    let refused = f
+        .invoke(
+            caller("owner", true),
+            ORCHESTRATOR_OFFLOAD_COMMAND_ID,
+            json!({"thread_id": "mine", "environment": "Cloud", "task": "build it"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], "peer_links_unavailable", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("Linked"));
+
+    let other = f
+        .invoke(
+            caller("someone-else", true),
+            ORCHESTRATOR_OFFLOAD_COMMAND_ID,
+            json!({"thread_id": "mine", "environment": "Cloud"}),
+        )
+        .await;
+    assert!(other.is_err(), "another caller's thread: {other:?}");
+}

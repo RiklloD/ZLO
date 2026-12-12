@@ -180,6 +180,7 @@ pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_MERGE_BACK: &str =
     "webui.v2.orchestrator.thread_merge_back";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_WORKTREE: &str =
     "webui.v2.orchestrator.thread_worktree";
+pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD: &str = "webui.v2.orchestrator.thread_offload";
 pub const WEBUI_V2_ROUTE_THREAD_GIT: &str = "webui.v2.orchestrator.thread_git";
 pub const WEBUI_V2_ROUTE_THREAD_GIT_CHANGE: &str = "webui.v2.orchestrator.thread_git_change";
 pub const WEBUI_V2_ROUTE_THREAD_CONSOLE: &str = "webui.v2.orchestrator.thread_console";
@@ -215,6 +216,9 @@ pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_MERGE_BACK: &str =
     "/api/webchat/v2/threads/{thread_id}/merge-back";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE: &str =
     "/api/webchat/v2/threads/{thread_id}/worktree";
+/// Send the thread to a linked environment as one task.
+pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD: &str =
+    "/api/webchat/v2/threads/{thread_id}/offload";
 /// GET (a read) and POST (a change) of the thread's repository on the backend.
 pub const WEBUI_V2_PATTERN_THREAD_GIT: &str = "/api/webchat/v2/threads/{thread_id}/git";
 /// GET (output after a cursor) and POST (start / cancel / clear) of its console.
@@ -567,6 +571,7 @@ pub fn webui_v2_routes_with_artifact_flags(
         orchestrator_providers_rescan_descriptor(),
         orchestrator_thread_merge_back_descriptor(),
         orchestrator_thread_worktree_descriptor(),
+        orchestrator_thread_offload_descriptor(),
         thread_git_descriptor(),
         thread_git_change_descriptor(),
         thread_console_descriptor(),
@@ -1755,6 +1760,15 @@ fn orchestrator_thread_worktree_descriptor() -> IngressRouteDescriptor {
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE,
         16,
+    )
+}
+
+fn orchestrator_thread_offload_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD,
+        64,
     )
 }
 
