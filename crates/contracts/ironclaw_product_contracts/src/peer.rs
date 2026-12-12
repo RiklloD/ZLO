@@ -213,6 +213,16 @@ pub struct EnvironmentResources {
     pub memory_available_bytes: u64,
     /// Turns running on this machine right now.
     pub active_turns: u32,
+    /// Share of CPU time in use across every core since the reading before
+    /// (0.0..=1.0). `None` where the platform reports none, and from a
+    /// backend that predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_usage: Option<f64>,
+    /// The volume that holds the home folder (0 when it could not be read).
+    #[serde(default)]
+    pub disk_total_bytes: u64,
+    #[serde(default)]
+    pub disk_available_bytes: u64,
 }
 
 impl EnvironmentResources {
@@ -657,9 +667,18 @@ mod tests {
             memory_total_bytes: 100,
             memory_available_bytes: 20,
             active_turns: 1,
+            ..EnvironmentResources::default()
         };
         assert!((r.pressure() - 0.8).abs() < 1e-9);
         assert!(!r.is_full());
+    }
+
+    #[test]
+    fn resources_from_an_older_backend_still_read() {
+        let old = r#"{"cpu_count":8,"load_1m":2.0,"memory_total_bytes":100,"memory_available_bytes":20,"active_turns":1}"#;
+        let r: EnvironmentResources = serde_json::from_str(old).expect("older shape");
+        assert_eq!(r.cpu_usage, None);
+        assert_eq!((r.disk_total_bytes, r.disk_available_bytes), (0, 0));
     }
 
     #[test]

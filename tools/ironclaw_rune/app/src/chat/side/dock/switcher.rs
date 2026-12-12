@@ -67,7 +67,7 @@ fn widths(inner: f32, n: usize, active: Option<usize>) -> Vec<(f32, bool)> {
 ///
 /// - `Dock::Work`: `Changes`, `Files`, `Outputs`, `History`, `Console`.
 /// - `Dock::Side`: the side chat when one is open, then `Activity`,
-///   `Browser`, `Agents`, `Routines`, `Machines`, then plugins' tabs.
+///   `Browser`, `Agents`, `Routines`, `Computer`, then plugins' tabs.
 pub(super) fn switcher(s: &State, dock: Dock, w: f32) -> El {
     let current = dock_tab(s, dock);
     let mut entries: Vec<Entry<'_>> = Vec::new();

@@ -580,7 +580,7 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
         .item(
             MenuItem::new("Manage computers…").on_select(|s: &mut State| {
                 close(s);
-                super::show(s, Tab::Machines);
+                super::show(s, Tab::Computer);
             }),
         )
         .separator()

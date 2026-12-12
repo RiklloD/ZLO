@@ -120,8 +120,10 @@ pub struct WorkspaceState {
     /// The right pane's Agents tab: the delegation family's tasks and the
     /// trail of agents opened from it. Kept across thread switches.
     pub agents: crate::chat::side::agents::AgentsNav,
-    /// The right pane's Machines tab: the station opened by hand.
+    /// The Agents tab's "Everywhere" view: the station opened by hand.
     pub machines: crate::chat::side::machines::MachinesNav,
+    /// The right pane's Computer tab: each computer's load readings.
+    pub computer: crate::chat::side::computer::ComputerNav,
     pub run_clock: crate::run_clock::RunClock,
     pub drafts: crate::drafts::Store,
     /// The new-thread screen, kept while its draft lives.
@@ -199,6 +201,7 @@ impl Default for WorkspaceState {
             titles: Default::default(),
             agents: Default::default(),
             machines: Default::default(),
+            computer: Default::default(),
             run_clock: Default::default(),
             drafts: Default::default(),
             draft: None,

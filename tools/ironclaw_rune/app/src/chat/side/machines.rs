@@ -1,11 +1,12 @@
-//! Machines: every computer ZLO is connected to, drawn as one line map.
+//! The Agents tab's "Everywhere" view: every computer ZLO is connected
+//! to and what runs on it, drawn as one line map (the Machines tab,
+//! before the Computer tab took its place to show each computer's load).
 //! The app is the line's head and each computer a station on it: the
 //! station's dot and its branch say how the connection stands, the card
 //! beside it what runs there. One station is open at a time (the computer
 //! in use until another is picked) and shows its day at a glance, its
-//! running and latest threads, what its agents can reach, and its
-//! address and version. Computers found on the tailnet wait at the end of
-//! the line.
+//! running and latest threads, and what its agents can reach. Computers
+//! found on the tailnet wait at the end of the line.
 //!
 //! Behaviour lives in `crate::remote`; this tab only reads it (the
 //! focused inbox, each peer's own inbox, the registry, tailnet discovery
@@ -29,6 +30,7 @@ use crate::icons;
 use crate::remote::{self, EnvState, config_sync, peers};
 use crate::state::{Page, State};
 
+pub(super) use card::{facts, glyph, step_button, tag, why};
 pub(super) use line::view;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -43,7 +45,7 @@ pub struct MachinesNav {
     pub folded: bool,
 }
 
-/// Opening the tab refreshes what it shows that can go stale: the tailnet's
+/// Opening the view refreshes what it shows that can go stale: the tailnet's
 /// online peers (asleep computers) and the linked environments.
 pub(super) fn load(s: &mut State) {
     remote::pairing::discover(s);
@@ -56,7 +58,7 @@ fn refresh(s: &mut State) {
     peers::wake_asleep(s);
 }
 
-/// The tab's buttons in the dock's titlebar.
+/// The view's buttons in the dock's titlebar.
 pub(super) fn actions(k: &Kit) -> Vec<El> {
     vec![
         ui::ibtn(&icons::REFRESH_CW, "Refresh")
@@ -263,7 +265,8 @@ pub(super) fn pick(s: &mut State, key: &str, keep_open: bool) {
     }
 }
 
-/// Threads running on every connected computer: the tab pill's count.
+/// Threads running on every connected computer: the Agents pill's count
+/// when the open conversation has no subagents of its own.
 pub(super) fn running_count(s: &State) -> Option<usize> {
     Some(fleet(s).iter().map(|m| m.running().len()).sum())
 }

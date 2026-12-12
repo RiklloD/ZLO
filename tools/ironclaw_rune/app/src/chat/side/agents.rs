@@ -1,7 +1,17 @@
-//! Agents: the whole delegation family of the open conversation — the main
-//! agent at the top and every subagent under it, nested — whichever member
-//! is open. A subagent's chat shows its parent and siblings too, so the tab
-//! is never empty just because the open thread delegated nothing itself.
+//! Agents: who works, in two views behind one switch.
+//!
+//! "This thread" is the whole delegation family of the open conversation —
+//! the main agent at the top and every subagent under it, nested —
+//! whichever member is open. A subagent's chat shows its parent and
+//! siblings too, so the view is never empty just because the open thread
+//! delegated nothing itself.
+//!
+//! "Everywhere" is every computer ZLO is connected to and what runs on it
+//! (`super::machines`, the line map). It is what the tab shows by itself
+//! for a conversation with no subagents, so the tab always has something
+//! to say; a pick by hand holds until another conversation's family shows.
+//!
+//! The rest of this file is the family view:
 //!
 //! Two sources, joined per subagent:
 //! - the sidebar inbox (`GET /inbox`, polled while anything works): which
@@ -39,6 +49,15 @@ mod view;
 pub(crate) use view::Group;
 use view::status;
 pub(super) use view::{actions, elapsed, view};
+
+/// Which agents the tab shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Scope {
+    /// The open conversation's delegation family.
+    Thread,
+    /// Every computer and what runs on it.
+    Everywhere,
+}
 
 /// Refresh period while a family member works.
 const LIVE_POLL: Duration = Duration::from_secs(3);
@@ -102,6 +121,12 @@ pub struct AgentsNav {
     /// When Stop all was pressed once: a second press within
     /// [`STOP_ARMED_FOR`] stops every running agent.
     stop_armed: Option<Instant>,
+    /// The view picked by hand; `None` follows the conversation (its
+    /// family when it has subagents, else Everywhere).
+    pub(crate) scope: Option<Scope>,
+    /// Everywhere was showing at the last look: coming to it reads what
+    /// it shows that goes stale ([`sync_scope`]).
+    map_shown: bool,
 }
 
 /// One thing an agent was seen doing: a change in its polled progress.
@@ -392,6 +417,7 @@ pub(crate) fn sync_trail(s: &mut State) {
         nav.results = false;
         nav.stop_armed = None;
         nav.copied = None;
+        nav.scope = None;
     }
     // A filter ends with its group or its conversation: it never comes
     // back by itself when a later agent lands in that group.
@@ -404,6 +430,40 @@ pub(crate) fn sync_trail(s: &mut State) {
             s.workspace.agents.filter = None;
         }
     }
+}
+
+/// The view in force: the one picked by hand, else the family when the
+/// open conversation has subagents, else Everywhere.
+pub(super) fn scope(s: &State) -> Scope {
+    s.workspace.agents.scope.unwrap_or_else(|| {
+        if summary(s).1 > 0 {
+            Scope::Thread
+        } else {
+            Scope::Everywhere
+        }
+    })
+}
+
+pub(super) fn everywhere(s: &State) -> bool {
+    scope(s) == Scope::Everywhere
+}
+
+/// Open the tab on every computer's agents (the Computer tab's link).
+pub(super) fn show_everywhere(s: &mut State) {
+    s.workspace.agents.scope = Some(Scope::Everywhere);
+    super::show(s, Tab::Agents);
+}
+
+/// Coming to Everywhere (the tab shown on it, the switch pressed, a
+/// conversation without subagents opened) refreshes what the map shows
+/// that goes stale: the tailnet's online computers and the links. The
+/// app's poll calls this.
+pub(crate) fn sync_scope(s: &mut State) {
+    let shown = visible(s) && everywhere(s);
+    if shown && !s.workspace.agents.map_shown {
+        super::machines::load(s);
+    }
+    s.workspace.agents.map_shown = shown;
 }
 
 /// Keep what the polls brought: a task whose progress reads differently
