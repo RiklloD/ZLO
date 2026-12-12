@@ -296,7 +296,6 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
 
 /// A computer's readings for a scene or a test: `cpu` is the strip,
 /// oldest first.
-#[cfg(any(test, debug_assertions))]
 pub(super) fn fixture(s: &mut State, key: &str, r: EnvironmentResources, cpu: &[f32]) {
     s.workspace.computer.loads.insert(
         key.to_string(),
