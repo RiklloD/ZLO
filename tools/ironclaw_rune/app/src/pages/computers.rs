@@ -34,6 +34,7 @@ use crate::remote::pairing::{self, AddVia};
 use crate::remote::updates::{self, RowState};
 use crate::remote::{self, EnvState};
 use crate::state::State;
+use crate::workspace::shell::update_button;
 
 pub(crate) mod default_computer;
 pub mod fixtures;
@@ -186,9 +187,11 @@ fn route_line(
                 .min_w(0.),
         );
     if extra_routes > 0 {
-        r = r
-            .child(label("·", XS, 400., p.text_faint))
-            .child(styled(format!("+{extra_routes} fallback"), xs(), p.text_faint));
+        r = r.child(label("·", XS, 400., p.text_faint)).child(styled(
+            format!("+{extra_routes} fallback"),
+            xs(),
+            p.text_faint,
+        ));
     }
     r
 }
@@ -223,13 +226,7 @@ fn card_hairline(p: &Palette) -> El {
         .a11y_hidden()
 }
 
-fn card_switch_row(
-    p: &Palette,
-    key: &str,
-    title: &str,
-    description: &str,
-    control: El,
-) -> El {
+fn card_switch_row(p: &Palette, key: &str, title: &str, description: &str, control: El) -> El {
     row()
         .key(key.to_string())
         .w_full()
@@ -311,7 +308,13 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
     }
 
     let route = if remote::env_override() {
-        route_line(p, &crate::icons::GLOBE, "Override", "IRONCLAW_DESKTOP_URL", 0)
+        route_line(
+            p,
+            &crate::icons::GLOBE,
+            "Override",
+            "IRONCLAW_DESKTOP_URL",
+            0,
+        )
     } else if let Some(url) = s
         .remote
         .descriptor
@@ -327,19 +330,18 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
             1,
         )
     } else {
-        let addr = s
-            .rt
-            .backend
-            .as_ref()
-            .filter(|_| !remote::backend_is_remote(s))
-            .map(|b| {
-                let u = &b.client().connection().base_url;
-                u.strip_prefix("http://")
-                    .or_else(|| u.strip_prefix("https://"))
-                    .unwrap_or(u)
-                    .to_string()
-            })
-            .unwrap_or_else(|| "127.0.0.1".into());
+        let addr =
+            s.rt.backend
+                .as_ref()
+                .filter(|_| !remote::backend_is_remote(s))
+                .map(|b| {
+                    let u = &b.client().connection().base_url;
+                    u.strip_prefix("http://")
+                        .or_else(|| u.strip_prefix("https://"))
+                        .unwrap_or(u)
+                        .to_string()
+                })
+                .unwrap_or_else(|| "127.0.0.1".into());
         route_line(p, &crate::icons::MONITOR, "Local", &addr, 0)
     };
 
@@ -520,7 +522,13 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     let route = match env.routes.first() {
         Some(r) => {
             let (r_icon, r_kind, r_addr) = describe_route(r);
-            route_line(p, r_icon, r_kind, &r_addr, env.routes.len().saturating_sub(1))
+            route_line(
+                p,
+                r_icon,
+                r_kind,
+                &r_addr,
+                env.routes.len().saturating_sub(1),
+            )
         }
         None => route_line(p, &crate::icons::GLOBE, "Address", "No address", 0),
     };
@@ -538,7 +546,12 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     {
         match info.tone {
             SyncTone::Good => {
-                pills.push(fn_pill(p, &crate::icons::REFRESH_CW, "Synced", Some(p.success)));
+                pills.push(fn_pill(
+                    p,
+                    &crate::icons::REFRESH_CW,
+                    "Synced",
+                    Some(p.success),
+                ));
             }
             SyncTone::Warn => {
                 pills.push(fn_pill(
@@ -556,7 +569,10 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     }
     if let Some(link) = linked_peer_for(s, &id) {
         let ink = (link.access == PeerLinkAccess::Full).then_some(p.warning);
-        let text_label = format!("Agents · {}", crate::remote::linked::access_label(link.access));
+        let text_label = format!(
+            "Agents · {}",
+            crate::remote::linked::access_label(link.access)
+        );
         pills.push(fn_pill(p, &crate::icons::BOT, &text_label, ink));
     }
     if focused {
@@ -720,14 +736,12 @@ fn add_computer_card(s: &State, k: &Kit) -> El {
 
     // Zone A: On your tailnet
     let mut zone_a = col().key("tailnet-found").w_full();
-    zone_a = zone_a.child(
-        row()
-            .w_full()
-            .px(16.)
-            .pt(12.)
-            .pb(6.)
-            .child(label("On your tailnet", XS, 600., p.text_muted)),
-    );
+    zone_a = zone_a.child(row().w_full().px(16.).pt(12.).pb(6.).child(label(
+        "On your tailnet",
+        XS,
+        600.,
+        p.text_muted,
+    )));
     if !tailnet_ready && page.tailscale == Some(false) {
         zone_a = zone_a.child(
             styled(
@@ -972,7 +986,11 @@ fn manual_pairing_body(s: &State, k: &Kit) -> El {
                 .child(
                     loading(
                         button(
-                            if pairing_this { "Connecting…" } else { "Connect" },
+                            if pairing_this {
+                                "Connecting…"
+                            } else {
+                                "Connect"
+                            },
                             Btn::Secondary,
                         )
                         .disabled(busy || page.ssh_input.text.trim().is_empty())
@@ -1005,7 +1023,11 @@ fn manual_pairing_body(s: &State, k: &Kit) -> El {
 /// Light bundle's `first_computer`.
 pub fn add_computer(s: &State, k: &Kit) -> El {
     let p = &s.palette;
-    let mut out = col().key("add-computer").w_full().gap(10.).child(add_computer_card(s, k));
+    let mut out = col()
+        .key("add-computer")
+        .w_full()
+        .gap(10.)
+        .child(add_computer_card(s, k));
     if let Some(e) = &s.remote.page.error {
         out = out.child(styled(e.clone(), xs(), p.danger).wrap());
     }
@@ -1041,16 +1063,28 @@ pub fn first_computer(s: &State, k: &Kit) -> El {
 
 // ── Updates (shared with Settings → General) ─────────────────────────────
 
-/// "Check for updates" and "Update all machines", on Settings → General
+/// "Check for updates" and the update's next step (download, then restart
+/// to install: the sidebar button's own two steps), on Settings → General
 /// (each computer's own update state stays under its card here).
 pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let u = &s.remote.updates;
     let busy = u.busy();
-    let note = if u.updating {
-        "Updating… This Mac goes last; ZLO reopens when it is done."
-    } else {
-        "ZLO checks by itself and says so on the sidebar's update button. An update fast-forwards each computer's checkout and rebuilds only what changed there."
+    let step = update_button::next_step(s);
+    let note = match step {
+        _ if u.updating => "Installing… This Mac goes last; ZLO reopens when it is done.",
+        Some(update_button::Step::Download) => {
+            "An update is available. It downloads in the background while you keep working; nothing restarts until you say so."
+        }
+        Some(update_button::Step::Downloading) => {
+            "Downloading the update. Keep working; this takes a few minutes."
+        }
+        Some(update_button::Step::Install) => {
+            "The update is downloaded. Restart when it suits you to install it."
+        }
+        None => {
+            "ZLO checks for updates by itself. An update downloads in the background and is installed only when you restart."
+        }
     };
     let mut buttons = vec![press_button(
         k,
@@ -1061,16 +1095,35 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
         u.checking,
         updates::check,
     )];
-    if !busy {
-        buttons.push(press_button(
+    match step {
+        Some(update_button::Step::Download) if !busy => buttons.push(press_button(
             k,
-            "update-all",
-            "Update all machines",
+            "update-download",
+            "Download update",
+            Btn::Primary,
+            Some(&crate::icons::DOWNLOAD),
+            false,
+            update_button::take_step,
+        )),
+        Some(update_button::Step::Downloading) => buttons.push(press_button(
+            k,
+            "update-download",
+            "Downloading…",
             Btn::Primary,
             None,
+            true,
+            |_| {},
+        )),
+        Some(update_button::Step::Install) if !busy => buttons.push(press_button(
+            k,
+            "update-install",
+            "Restart to install",
+            Btn::Primary,
+            Some(&crate::icons::REFRESH_CW),
             false,
-            updates::update_everything,
-        ));
+            update_button::take_step,
+        )),
+        _ => {}
     }
     let mut card_el = col().w_full().padding(16.).gap(10.).child(
         row()
@@ -1138,6 +1191,7 @@ fn update_line(s: &State, k: &Kit, key: &str) -> Option<El> {
         RowState::Failed(_) => p.danger,
         RowState::Checking
         | RowState::NotSetUp { .. }
+        | RowState::LocalBuild(_)
         | RowState::Downloading(_)
         | RowState::Updating(_) => p.text_muted,
     };

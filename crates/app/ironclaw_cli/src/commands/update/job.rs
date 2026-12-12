@@ -1,7 +1,7 @@
 //! One update job, and the outcome it records in `run.json`. Three kinds
 //! ([`UpdateJob`]):
 //!
-//! - `update`: lock, fetch, fast-forward, build into the staging folder,
+//! - `update`: lock, fetch, build the fetched commit into the staging folder,
 //!   install from it, restart — all in one go (`zlo update`, older clients).
 //! - `download`: the same up to the build, then stop: the new version
 //!   waits in `<reborn_home>/update/staged/` (`staged.json` names its
@@ -342,13 +342,25 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
     let tracking = checkout
         .tracking(input.settings.branch.as_deref())
         .map_err(anyhow::Error::new)?;
-    checkout.fetch(&tracking).map_err(anyhow::Error::new)?;
-    let head = checkout
-        .fast_forward(&tracking)
-        .map_err(anyhow::Error::new)?;
+    // The update is the fetched upstream commit, built in a tree of its
+    // own: what the checkout itself holds (edits, other commits) is never
+    // built and never in the way.
+    let head = checkout.fetch(&tracking).map_err(anyhow::Error::new)?;
     let short = short(&head);
     if input.running_commit == Some(head.as_str()) {
         return Ok(Fetched::Nothing(format!("Already up to date ({short}).")));
+    }
+    // A build of local work: the upstream would take that work away.
+    let local = checkout
+        .unpublished(input.running_commit, &head)
+        .map_err(anyhow::Error::new)?;
+    if local > 0 {
+        return Ok(Fetched::Nothing(local_build_line(local)));
+    }
+    // Keep a clean checkout in step. One with edits or commits of its own
+    // is left exactly as it is.
+    if let Err(refusal) = checkout.fast_forward(&tracking) {
+        tracing::debug!(target: "ironclaw::reborn::cli::update", %refusal, "update: the checkout stays where it is");
     }
     // New commits that change nothing this computer runs (the app's sources
     // on a plain backend, docs anywhere): no rebuild, no restart.
@@ -362,6 +374,19 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
         )));
     }
     Ok(Fetched::Build(head))
+}
+
+/// The outcome line for a build that carries `local` commits the update
+/// source does not have.
+pub(crate) fn local_build_line(local: u32) -> String {
+    let changes = if local == 1 {
+        "1 change".to_string()
+    } else {
+        format!("{local} changes")
+    };
+    format!(
+        "Nothing to install: this ZLO was built with {changes} of its own that the update source does not have yet."
+    )
 }
 
 /// Build `head` into a fresh staging folder and record it there. The old

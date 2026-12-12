@@ -168,12 +168,10 @@ pub fn tip(state: &FooterUpdate) -> String {
     match state {
         FooterUpdate::Idle { tip } => tip.clone(),
         FooterUpdate::Checking => "Checking for updates…".into(),
-        FooterUpdate::Available { .. } => "Update ready to download".into(),
-        FooterUpdate::Downloading => "Downloading update".into(),
-        FooterUpdate::Downloaded { to: Some(to), .. } => format!(
-            "Update {} downloaded. Click to restart and install.",
-            updates::short(to)
-        ),
+        FooterUpdate::Available { .. } => {
+            "Update available. Click to download it; nothing restarts yet.".into()
+        }
+        FooterUpdate::Downloading => "Downloading the update. Keep working.".into(),
         FooterUpdate::Downloaded { machines, .. } if *machines > 1 => {
             format!("Updates downloaded on {machines} computers. Click to restart and install.")
         }
@@ -187,7 +185,7 @@ pub fn tip(state: &FooterUpdate) -> String {
             format!("{line} {step}. Press to see every computer")
         }
         FooterUpdate::Failed => {
-            "An update failed (Settings → Computers says why). Press to check again".into()
+            "The update did not go through (Settings → General says why). Nothing was changed. Press to check again".into()
         }
         FooterUpdate::Off => "Updates are off (turn them on in Computers)".into(),
     }
@@ -214,6 +212,35 @@ fn state_of(s: &State) -> FooterUpdate {
     footer_update(&s.remote.updates, fleet_size(s), |key| {
         computer_label(s, key)
     })
+}
+
+/// The update's next step, where there is one for the person to take or
+/// watch: what the button's press does, and what Settings → General offers
+/// as its main button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// An update waits: download it (nothing restarts).
+    Download,
+    /// The download is building.
+    Downloading,
+    /// A build is downloaded: confirm, then restart and install.
+    Install,
+}
+
+pub fn next_step(s: &State) -> Option<Step> {
+    match footer_update(&s.remote.updates, fleet_size(s), |_| String::new()) {
+        FooterUpdate::Available { .. } => Some(Step::Download),
+        FooterUpdate::Downloading => Some(Step::Downloading),
+        FooterUpdate::Downloaded { .. } => Some(Step::Install),
+        _ => None,
+    }
+}
+
+/// Take [`next_step`]: start the download, or open the restart dialog.
+pub fn take_step(s: &mut State) {
+    if next_step(s).is_some() {
+        press(s);
+    }
 }
 
 fn press(s: &mut State) {
@@ -269,10 +296,11 @@ pub fn button(s: &State, p: &Palette) -> El {
         FooterUpdate::Idle { .. } | FooterUpdate::Checking => {
             (&icons::REFRESH_CW, p.text_muted, None)
         }
-        FooterUpdate::Available { .. } | FooterUpdate::Downloading => {
-            (&icons::DOWNLOAD, p.text, None)
+        FooterUpdate::Available { .. } => (&icons::DOWNLOAD, p.text, Some("Get update".into())),
+        FooterUpdate::Downloading => (&icons::DOWNLOAD, p.text_muted, Some("Downloading".into())),
+        FooterUpdate::Downloaded { .. } => {
+            (&icons::REFRESH_CW, p.text, Some("Update ready".into()))
         }
-        FooterUpdate::Downloaded { .. } => (&icons::REFRESH_CW, p.text, None),
         FooterUpdate::Updating { line, .. } => {
             (&icons::REFRESH_CW, p.text_muted, Some(line.clone()))
         }
@@ -334,7 +362,11 @@ pub fn button(s: &State, p: &Palette) -> El {
         .hover(hover_wash)
         .hover_motion(design::motion::hover(), design::motion::hover())
         .press_scale(design::motion::press())
-        .on_press(press);
+        // The press's own change (checking, downloading) may move.
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            tx.animated();
+            press(s);
+        });
     // With something to preview, resting on the button opens the card;
     // otherwise the plain tooltip. The hover is followed in every state, so
     // leaving is never missed when the card comes or goes under the pointer.
@@ -347,6 +379,9 @@ pub fn button(s: &State, p: &Palette) -> El {
         Some(line) => {
             let fill = match state {
                 FooterUpdate::Failed => p.danger.alpha(0.12),
+                // Ready to install: the one state that asks for a decision.
+                FooterUpdate::Downloaded { .. } if p.light => Color::BLACK.alpha(0.09),
+                FooterUpdate::Downloaded { .. } => Color::WHITE.alpha(0.12),
                 _ if p.light => Color::BLACK.alpha(0.05),
                 _ => Color::WHITE.alpha(0.06),
             };
@@ -358,7 +393,11 @@ pub fn button(s: &State, p: &Palette) -> El {
                 .transition(rune::Transition::opacity())
                 .child(mark)
                 .child(
-                    ui::side_t(line, design::SIDEBAR_TITLE_SIZE, ink.alpha(0.9))
+                    ui::side_t(line.clone(), design::SIDEBAR_TITLE_SIZE, ink.alpha(0.9))
+                        // Keyed by its words: one line fades out as the
+                        // next fades in.
+                        .key(format!("update-line-{line}"))
+                        .transition(design::motion::fade())
                         .truncate()
                         .shrink()
                         .min_w(0.),
@@ -518,10 +557,7 @@ fn listed(s: &State, keys: &[String]) -> Vec<(String, String, Pending)> {
 }
 
 fn commits(n: u32) -> String {
-    match n {
-        1 => "1 commit".into(),
-        n => format!("{n} commits"),
-    }
+    updates::changes(n)
 }
 
 /// The restart dialog's title and description.
@@ -549,7 +585,7 @@ pub fn heading(listed: &[(String, String, Pending)]) -> (String, String) {
             (
                 format!("Install updates on {} computers?", many.len()),
                 if most > 0 {
-                    format!("Up to {} behind", commits(most))
+                    format!("Up to {}", commits(most))
                 } else {
                     "Each restarts on its new build".into()
                 },
@@ -709,7 +745,7 @@ mod tests {
                 commits: 7
             }
         );
-        assert_eq!(tip(&available), "Update ready to download");
+        assert!(tip(&available).starts_with("Update available. Click to download"));
 
         u.downloading = true;
         assert_eq!(footer_update(&u, 2, label), FooterUpdate::Downloading);
@@ -728,7 +764,7 @@ mod tests {
         );
         assert_eq!(
             tip(&ready),
-            "Update bbbbbbb downloaded. Click to restart and install."
+            "Update downloaded. Click to restart and install."
         );
         // A backend too old to download is installed in one go with it.
         u.no_download.insert("studio".into());
@@ -785,10 +821,10 @@ mod tests {
             .insert("studio".into(), RowState::Behind(pending(1, &["One"])));
         let state = footer_update(&u, 2, label);
         let card = preview_for(&state, &u).expect("a card");
-        assert_eq!(card.title, "Update ready to download");
+        assert!(card.title.starts_with("Update available"));
         assert_eq!(
             card.detail.as_deref(),
-            Some("aaaaaaa → bbbbbbb · 5 commits")
+            Some("aaaaaaa → bbbbbbb · 5 changes")
         );
         assert_eq!(card.subjects, vec!["Three", "Two"], "the furthest behind");
         assert_eq!(card.more, 3);
@@ -826,12 +862,12 @@ mod tests {
             heading(&one),
             (
                 "Install update and restart ZLO?".to_string(),
-                "aaaaaaa → bbbbbbb · 7 commits".to_string()
+                "aaaaaaa → bbbbbbb · 7 changes".to_string()
             )
         );
         let remote = vec![("studio".to_string(), "Studio".to_string(), pending(1, &[]))];
         assert_eq!(heading(&remote).0, "Install update and restart Studio?");
-        assert_eq!(heading(&remote).1, "aaaaaaa → bbbbbbb · 1 commit");
+        assert_eq!(heading(&remote).1, "aaaaaaa → bbbbbbb · 1 change");
         let unknown = vec![("studio".to_string(), "Studio".to_string(), pending(0, &[]))];
         assert_eq!(heading(&unknown).1, "aaaaaaa → bbbbbbb");
         let two = vec![remote[0].clone(), one[0].clone()];
@@ -839,7 +875,7 @@ mod tests {
             heading(&two),
             (
                 "Install updates on 2 computers?".to_string(),
-                "Up to 7 commits behind".to_string()
+                "Up to 7 changes".to_string()
             )
         );
 

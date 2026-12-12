@@ -370,6 +370,7 @@ impl UpdateCommand {
                     }
                     out
                 }
+                None if status.local_changes > 0 => job::local_build_line(status.local_changes),
                 None if not_for_here > 0 => format!(
                     "Up to date: {not_for_here} new commit(s) change nothing this computer runs."
                 ),

@@ -156,6 +156,10 @@ pub(crate) struct CheckRecord {
     pub behind: u32,
     pub subjects: Vec<String>,
     pub checked_at: DateTime<Utc>,
+    /// Commits the running build had that the upstream lacked (a build of
+    /// local work). Absent from older records.
+    #[serde(default)]
+    pub local_changes: u32,
 }
 
 impl CheckRecord {
@@ -672,6 +676,7 @@ mod tests {
             behind: 2,
             subjects: vec!["x".into()],
             checked_at: Utc::now(),
+            local_changes: 0,
         };
         assert!(check.available(Some(&"a".repeat(40))).is_some());
         assert!(check.available(Some(&"b".repeat(40))).is_none());

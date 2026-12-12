@@ -126,6 +126,7 @@ impl FakeUpdates {
             && !*self.disabled.lock().expect("lock");
         UpdateStatus {
             can_enable: !on && self.has_checkout,
+            local_changes: 0,
             method: if on {
                 UpdateMethod::Source
             } else {

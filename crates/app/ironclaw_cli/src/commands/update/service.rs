@@ -27,7 +27,7 @@ use super::records::{self, CheckRecord, UpdatePaths};
 /// A backend that just started checks its source this soon.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(20);
 /// And then this often (one `git fetch` of one branch).
-const CHECK_EVERY: Duration = Duration::from_secs(120);
+const CHECK_EVERY: Duration = Duration::from_secs(600);
 
 /// Starts the detached job. The production spawner copies the running
 /// binary and launches it (`job::spawn_detached`); tests record instead.
@@ -197,9 +197,9 @@ impl SourceSelfUpdate {
     pub(crate) fn status_blocking(&self) -> anyhow::Result<UpdateStatus> {
         let configured = self.configured();
         let locked = records::is_locked(&self.paths)?;
-        let available = records::read_check(&self.paths)?
-            .filter(|_| configured)
-            .and_then(|check| check.available(self.build.commit.as_deref()));
+        let check = records::read_check(&self.paths)?.filter(|_| configured);
+        let local_changes = check.as_ref().map_or(0, |check| check.local_changes);
+        let available = check.and_then(|check| check.available(self.build.commit.as_deref()));
         Ok(UpdateStatus {
             method: if configured {
                 UpdateMethod::Source
@@ -210,6 +210,7 @@ impl SourceSelfUpdate {
             available,
             last_run: records::last_run(&self.paths, locked, Utc::now())?,
             can_enable: !configured && self.can_enable(),
+            local_changes,
             // Only a build downloaded over the one running now: not what
             // already runs, and not one older than something installed since.
             staged: records::read_staged(&self.paths)?
@@ -251,6 +252,7 @@ impl SourceSelfUpdate {
                 behind: outcome.behind,
                 subjects: outcome.subjects,
                 checked_at: Utc::now(),
+                local_changes: outcome.local_changes,
             },
         )?;
         Ok((self.status_blocking()?, outcome.not_for_this_install))
@@ -943,6 +945,30 @@ mod tests {
         ));
         check_in_background(&off).await;
         assert!(!off_home.path().join("update").exists());
+    }
+
+    /// The screenshot case: ZLO built from commits the source does not
+    /// have, with newer commits upstream. No update is offered (it could
+    /// only fail or take the local work away); the status says why.
+    #[tokio::test]
+    async fn a_build_of_local_work_reads_as_such_and_is_offered_nothing() {
+        let r = repos();
+        push_upstream(&r, &["Upstream"]);
+        let local = commit(&r.checkout, "mine.txt", "x", "Local work");
+        let home = tempfile::tempdir().expect("home");
+        let routes = SelfUpdateRoutes(Arc::new(SourceSelfUpdate::with_spawner(
+            home.path(),
+            Some(SourceUpdateSettings {
+                repo: r.checkout.clone(),
+                branch: None,
+            }),
+            build(Some(local)),
+            Arc::new(RecordingSpawner::default()),
+        )));
+        let checked = routes.check().await.expect("check");
+        assert_eq!(checked.available, None);
+        assert_eq!(checked.local_changes, 1);
+        assert_eq!(routes.status().await.expect("status").local_changes, 1);
     }
 
     #[tokio::test]

@@ -142,7 +142,7 @@ Imported files are readable by their owner only.
 | Command | What it does |
 | --- | --- |
 | `zlo update enable` | Turn self-update on from the checkout this ZLO was built from (`--repo <checkout>` to name another, `--branch <name>` to follow another branch); takes effect at once. `zlo update disable` turns it off |
-| `zlo update` | Update this machine from its source checkout: fast-forward pull, rebuild only when the new commits change what this machine runs, reinstall, restart. `zlo upgrade` is the same command |
+| `zlo update` | Update this machine from its source checkout: fetch, rebuild only when the new commits change what this machine runs, reinstall, restart. `zlo upgrade` is the same command |
 
 `zlo update --check` fetches and reports how many commits the running build is
 behind, with their subjects, and changes nothing; `--json` prints the same status the
@@ -157,8 +157,9 @@ repo = "/path/to/ironclaw"   # the checkout this binary is built from
 # branch = "main"            # default: the branch the checkout has checked out
 ```
 
-Only fast-forward pulls run: a checkout with local changes, or with commits the remote
-does not have, is refused with the reason. The `zlo-backend` inside a ZLO.app is rebuilt
+The update builds the commit it fetched, in a folder of its own, so edits and commits in
+the checkout neither block it nor end up in it. A build that itself carries commits the
+remote does not have is left as it is (nothing to install). The `zlo-backend` inside a ZLO.app is rebuilt
 with the checkout's `tools/ironclaw_rune/bundle.sh`, which reinstalls ZLO and reopens it;
 any other install is rebuilt with `cargo build --release -p ironclaw --bin zlo` and its binary
 replaced in place, then `zlo service` is restarted when it is installed (otherwise

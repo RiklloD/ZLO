@@ -185,6 +185,16 @@ pub struct UpdateStatus {
     /// Absent from older backends, which cannot download.
     #[serde(default)]
     pub staged: Option<StagedUpdate>,
+    /// Commits in the running build that the update source does not have:
+    /// this installation was built from local work, so no update is offered
+    /// (`available` is `None`) until that work is published. Absent from
+    /// older backends and when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub local_changes: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The `error` code of a refused update call.
@@ -281,6 +291,12 @@ mod tests {
         let parsed: UpdateStatus = serde_json::from_value(older).unwrap();
         assert!(!parsed.can_enable);
         assert_eq!(parsed.staged, None, "an older backend downloads nothing");
+        assert_eq!(parsed.local_changes, 0);
+        let mut local = serde_json::to_value(&parsed).unwrap();
+        assert!(local.get("local_changes").is_none(), "left out when zero");
+        local["local_changes"] = 9.into();
+        let parsed_local: UpdateStatus = serde_json::from_value(local).unwrap();
+        assert_eq!(parsed_local.local_changes, 9);
         assert_eq!(parsed.last_run.job, UpdateJob::Update);
         assert_eq!(UpdateErrorCode::NothingStaged.as_str(), "nothing_staged");
         assert_eq!(parsed.last_run.id, None, "an older backend names no run");

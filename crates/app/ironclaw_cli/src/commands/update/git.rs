@@ -56,7 +56,9 @@ pub(crate) enum GitRefusal {
         "The checkout has {ahead} commit(s) that are not on `{upstream}`. Only fast-forward updates run: push or reset them first."
     )]
     Diverged { ahead: u32, upstream: String },
-    #[error("Could not fetch `{upstream}`: {reason}")]
+    #[error(
+        "Could not reach the update source. Check the internet connection and try again. (`{upstream}`: {reason})"
+    )]
     FetchFailed { upstream: String, reason: String },
     #[error("{0} is not the checkout this ZLO was built from ({1}).")]
     NotTheBuildCheckout(PathBuf, &'static str),
@@ -135,6 +137,10 @@ pub(crate) struct CheckOutcome {
     /// New upstream commits that change nothing this installation is built
     /// from (then `behind` is 0: there is nothing to update here).
     pub not_for_this_install: u32,
+    /// Commits in the running build that the upstream does not have: a
+    /// build of local work. Then `behind` is 0 too: installing the upstream
+    /// would take that work away, so no update is offered.
+    pub local_changes: u32,
 }
 
 /// The worktree builds run in, inside the updater's own (0700) folder.
@@ -392,31 +398,53 @@ impl Checkout {
             Some(commit) if self.knows(commit) => commit.to_string(),
             _ => head.clone(),
         };
+        let nothing = |not_for_this_install, local_changes| CheckOutcome {
+            behind: 0,
+            subjects: Vec::new(),
+            not_for_this_install,
+            local_changes,
+            tracking: tracking.clone(),
+            head: head.clone(),
+            upstream: upstream.clone(),
+        };
+        let local_changes = self.count(&format!("{upstream}..{base}"))?;
+        if local_changes > 0 {
+            return Ok(nothing(0, local_changes));
+        }
         let range = format!("{base}..{upstream}");
         let behind = self.count(&range)?;
         if behind > 0 && !self.changes_install(scope, &base, &upstream)? {
-            return Ok(CheckOutcome {
-                behind: 0,
-                subjects: Vec::new(),
-                not_for_this_install: behind,
-                tracking,
-                head,
-                upstream,
-            });
+            return Ok(nothing(behind, 0));
         }
         Ok(CheckOutcome {
             behind,
             subjects: self.subjects(&range)?,
             not_for_this_install: 0,
+            local_changes: 0,
             tracking,
             head,
             upstream,
         })
     }
 
+    /// How many commits the running build (`running`, else the checkout's
+    /// HEAD when the build is unknown here) has that `upstream` lacks.
+    pub(crate) fn unpublished(
+        &self,
+        running: Option<&str>,
+        upstream: &str,
+    ) -> Result<u32, GitRefusal> {
+        let base = match running {
+            Some(commit) if self.knows(commit) => commit.to_string(),
+            _ => self.head()?,
+        };
+        self.count(&format!("{upstream}..{base}"))
+    }
+
     /// Fast-forward the checkout to the fetched upstream. Refuses a dirty
     /// checkout and one with commits the upstream lacks. Returns the new
-    /// HEAD.
+    /// HEAD. An update only tidies the checkout with this: it builds the
+    /// upstream commit in its own tree, so a refusal here stops nothing.
     pub(crate) fn fast_forward(&self, tracking: &Tracking) -> Result<String, GitRefusal> {
         if let Some(files) = self.dirty()? {
             return Err(GitRefusal::Dirty(files));
@@ -482,8 +510,11 @@ impl Checkout {
                 Checkout::open(&dir)?
             }
         };
-        tree.git(&["checkout", "--detach", "--force", commit], CHECKOUT_TIMEOUT)
-            .map_err(|e| e.refusal("checkout"))?;
+        tree.git(
+            &["checkout", "--detach", "--force", commit],
+            CHECKOUT_TIMEOUT,
+        )
+        .map_err(|e| e.refusal("checkout"))?;
         // Ignored files go too (a local `.cargo/config` would steer the
         // build), all but the build output this tree itself keeps.
         let mut clean = vec!["clean", "-ffdxq"];

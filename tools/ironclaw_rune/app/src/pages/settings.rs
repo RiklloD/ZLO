@@ -338,7 +338,7 @@ pub fn view(s: &State, page: Page, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec
             .child(group_header(
                 p,
                 "Updates",
-                Some("Each computer updates itself from its own source checkout, others first, this Mac last."),
+                Some("Updates download in the background and install when you restart."),
             ))
             .child(crate::pages::computers::updates_card(s, k))
             .child(snapshots::view(s, k)),

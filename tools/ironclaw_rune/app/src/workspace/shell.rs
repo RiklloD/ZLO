@@ -17,7 +17,7 @@ use crate::state::{Conn, State};
 mod frame;
 mod main_area;
 mod sidebar;
-pub(super) mod update_button;
+pub(crate) mod update_button;
 
 use frame::ready;
 

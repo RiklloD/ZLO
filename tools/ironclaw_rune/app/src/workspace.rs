@@ -38,7 +38,7 @@ mod motion_tests;
 pub mod profile_icons;
 pub mod quick;
 pub mod settings_nav;
-mod shell;
+pub(crate) mod shell;
 mod sidebar_pane;
 mod status;
 pub(crate) mod thread_drag;

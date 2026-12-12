@@ -92,7 +92,10 @@ fn the_build_tree_is_reused_and_cleaned() {
         tree.join("target/release/zlo").exists(),
         "build output stays"
     );
-    assert!(again.dirty().expect("status").is_none(), "tracked files reset");
+    assert!(
+        again.dirty().expect("status").is_none(),
+        "tracked files reset"
+    );
 }
 
 /// A tree an older updater made (`tree-<random>` named by `current.json`)
@@ -107,7 +110,14 @@ fn a_legacy_build_tree_is_adopted() {
     let old = home.join("tree-0123");
     sh(
         &r.checkout,
-        &["worktree", "add", "-q", "--detach", old.to_str().expect("utf8"), &head],
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            old.to_str().expect("utf8"),
+            &head,
+        ],
     );
     std::fs::create_dir_all(old.join("target")).expect("target");
     std::fs::write(old.join("target/cache"), "x").expect("cache");
@@ -313,6 +323,34 @@ fn subjects_are_bounded() {
     let outcome = checkout.check(None, None, Scope::App).expect("check");
     assert_eq!(outcome.behind as usize, MAX_UPDATE_SUBJECTS + 5);
     assert_eq!(outcome.subjects.len(), MAX_UPDATE_SUBJECTS);
+}
+
+/// A build of local work is not behind: installing the source's version
+/// would take that work away, so the check offers nothing and says why.
+#[test]
+fn a_build_of_local_work_is_offered_no_update() {
+    let r = repos();
+    push_upstream(&r, &["Upstream one", "Upstream two"]);
+    commit(&r.checkout, "mine.txt", "x", "Local work");
+    let local = commit(&r.checkout, "mine.txt", "y", "More local work");
+    let checkout = Checkout::open(&r.checkout).expect("opens");
+    for running in [Some(local.as_str()), None] {
+        let outcome = checkout.check(None, running, Scope::App).expect("check");
+        assert_eq!(
+            (outcome.behind, outcome.local_changes),
+            (0, 2),
+            "{running:?}"
+        );
+        assert!(outcome.subjects.is_empty());
+    }
+    // Published since: it is an ordinary, up-to-date build again.
+    sh(&r.checkout, &["pull", "-q", "--rebase"]);
+    sh(&r.checkout, &["push", "-q", "origin", "main"]);
+    let head = sh(&r.checkout, &["rev-parse", "HEAD"]);
+    let outcome = checkout
+        .check(None, Some(&head), Scope::App)
+        .expect("check");
+    assert_eq!((outcome.behind, outcome.local_changes), (0, 0));
 }
 
 #[test]

@@ -2,20 +2,21 @@
 //! Settings → General → Updates and Settings → Computers, and the sidebar
 //! footer's update button
 //! (`workspace::shell::update_button`), "Turn on" for a computer that has
-//! updates off, and "Check for updates" / "Update all machines". An update
-//! starts from Settings → General or from the footer button, which always
-//! asks first in a dialog listing what changes:
-//! every saved computer, and This Mac, through its own backend's operator
-//! self-update routes (`zlo_client::update_calls`). Each machine updates
-//! itself from its local `[update]` config; ZLO only says "go" and watches.
+//! updates off, and "Check for updates". An update starts from Settings →
+//! General or from the footer button (the same two steps in both places),
+//! and nothing is installed before a dialog listing what changes is
+//! confirmed: every saved computer, and This Mac, through its own backend's
+//! operator self-update routes (`zlo_client::update_calls`). Each machine
+//! updates itself from its local `[update]` config; ZLO only says "go" and
+//! watches.
 //!
-//! Update all runs the other computers in parallel (start, then poll the
+//! An install runs the other computers in parallel (start, then poll the
 //! status, riding out the backend going away while it restarts and finding
 //! it again through its descriptor), then This Mac last: its update
 //! reinstalls and reopens ZLO itself.
 //!
-//! Like a desktop app's updater, the footer button splits an update in two
-//! (`download_waiting`, then `install_downloaded`): a download builds the
+//! Like a desktop app's updater, an update is split in two
+//! (`download_waiting`, then `install_keys`): a download builds the
 //! new version on each computer into its staging folder while everything
 //! keeps running, and "restart to install" swaps the downloaded builds in
 //! (the others first, This Mac last). A backend from before the download
@@ -72,6 +73,9 @@ pub enum RowState {
     Downloading(String),
     /// A build is downloaded and waits for "restart to install".
     Downloaded(Pending),
+    /// That ZLO was built from this many changes its update source does not
+    /// have: nothing is offered until they are published there.
+    LocalBuild(u32),
     /// The step in progress.
     Updating(String),
     /// The backend's own outcome line.
@@ -148,18 +152,29 @@ impl RowState {
         match self {
             Self::Checking => "Checking…".into(),
             Self::UpToDate => "Up to date".into(),
-            Self::Behind(p) if p.behind == 1 => "1 commit behind".into(),
-            Self::Behind(p) => format!("{} commits behind", p.behind),
+            Self::Behind(p) => format!("Update available · {}", changes(p.behind)),
+            Self::LocalBuild(n) => format!(
+                "Built here with {} of its own. Updates resume once they are published.",
+                changes(*n)
+            ),
             Self::NotSetUp { can_enable: true } => "Updates are off".into(),
             Self::NotSetUp { can_enable: false } => {
                 "Updates are off (run `zlo update enable` there)".into()
             }
             Self::Downloading(step) => format!("Downloading… {step}"),
-            Self::Downloaded(p) => format!("Downloaded {}: restart to install", short(&p.to)),
+            Self::Downloaded(_) => "Update downloaded · restart to install".into(),
             Self::Updating(step) => format!("Updating… {step}"),
             Self::Updated(line) => format!("Updated — {line}"),
-            Self::Failed(why) => format!("Failed: {why}"),
+            Self::Failed(why) => format!("Update failed: {why}"),
         }
+    }
+}
+
+/// `n` changes, in words ("1 change", "7 changes").
+pub fn changes(n: u32) -> String {
+    match n {
+        1 => "1 change".into(),
+        n => format!("{n} changes"),
     }
 }
 
@@ -199,6 +214,7 @@ pub fn from_check(result: Result<&UpdateStatus, &UpdateCallError>) -> RowState {
         Ok(status) => match (&status.staged, &status.available) {
             (Some(staged), _) => RowState::Downloaded(Pending::staged(status, staged)),
             (None, Some(a)) if a.behind > 0 => RowState::Behind(Pending::of(status, a)),
+            _ if status.local_changes > 0 => RowState::LocalBuild(status.local_changes),
             _ => RowState::UpToDate,
         },
         Err(UpdateCallError::NotSetUp(_)) => RowState::NotSetUp { can_enable: false },
@@ -854,7 +870,11 @@ fn one(
 pub fn can_turn_off(row: &RowState) -> bool {
     matches!(
         row,
-        RowState::UpToDate | RowState::Behind(_) | RowState::Downloaded(_) | RowState::Updated(_)
+        RowState::UpToDate
+            | RowState::Behind(_)
+            | RowState::Downloaded(_)
+            | RowState::Updated(_)
+            | RowState::LocalBuild(_)
     )
 }
 
@@ -895,11 +915,6 @@ impl UpdatesState {
 
 /// How long "Update downloaded" stays up.
 const TOAST_FOR: Duration = Duration::from_secs(8);
-
-/// "Update all machines": every computer in one go (fetch, build, install).
-pub fn update_everything(s: &mut State) {
-    run_update(s, |_| Some(UpdateJob::Update.into()));
-}
 
 /// The computers that can download an update: behind, on a backend that
 /// knows the download route (as far as ZLO has seen), others first.
@@ -954,7 +969,10 @@ pub fn download_waiting(s: &mut State) {
     let handle = s.rt.handle.clone();
     net.spawn(async move {
         let too_old = download_all(all, report, Timing::default()).await;
-        handle.update(move |s, _| {
+        handle.update(move |s, tx| {
+            // The end of a download the person started: the button's turn
+            // to "Restart to update" may move.
+            tx.animated();
             let u = &mut s.remote.updates;
             u.downloading = false;
             u.no_download.extend(too_old);
@@ -1069,6 +1087,7 @@ mod tests {
             },
             can_enable: false,
             staged: None,
+            local_changes: 0,
         }
     }
 
@@ -1107,13 +1126,29 @@ mod tests {
             ))),
             RowState::Failed("The checkout has local changes".into())
         );
-        assert_eq!(RowState::behind(1).label(), "1 commit behind");
-        assert_eq!(RowState::behind(4).label(), "4 commits behind");
+        assert_eq!(RowState::behind(1).label(), "Update available · 1 change");
+        assert_eq!(RowState::behind(4).label(), "Update available · 4 changes");
+        // Built from work the update source lacks: calm, and nothing to
+        // download or install (it could only fail or take that work away).
+        let mut local = status(UpdateRunState::Idle, None, "");
+        local.local_changes = 9;
+        let row = from_check(Ok(&local));
+        assert_eq!(row, RowState::LocalBuild(9));
+        assert!(
+            row.label()
+                .starts_with("Built here with 9 changes of its own")
+        );
+        let mut u = UpdatesState::default();
+        u.rows.insert(THIS_MAC.into(), row);
+        assert!(waiting_keys(&u).is_empty() && installable_keys(&u).is_empty());
         assert_eq!(
             RowState::NotSetUp { can_enable: true }.label(),
             "Updates are off"
         );
-        assert_eq!(RowState::Failed("dirty".into()).label(), "Failed: dirty");
+        assert_eq!(
+            RowState::Failed("dirty".into()).label(),
+            "Update failed: dirty"
+        );
     }
 
     fn behind(n: u32) -> UpdateStatus {
@@ -1560,7 +1595,7 @@ mod tests {
                 subjects: vec![]
             })
             .label(),
-            "Downloaded bbbbbbb: restart to install"
+            "Update downloaded · restart to install"
         );
 
         // A download job's end reads the machine again.

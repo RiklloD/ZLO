@@ -225,6 +225,55 @@ fn a_job_fast_forwards_builds_and_records_success() {
     assert!(steps.iter().any(|s| s.starts_with("Building")), "{steps:?}");
 }
 
+/// The update is the fetched commit, built in the updater's own tree: edits
+/// and commits in the source folder neither block it nor get built or lost.
+#[test]
+fn edits_and_commits_in_the_checkout_neither_block_an_update_nor_change() {
+    let r = repos();
+    let sh = super::super::git::tests::sh;
+    let built = sh(&r.checkout, &["rev-parse", "HEAD"]);
+    let tip = push_upstream(&r, &["New feature"]);
+    let mine = commit(&r.checkout, "mine.txt", "x", "Local work");
+    std::fs::write(r.checkout.join("README"), "edited\n").expect("edit");
+    let home = tempfile::tempdir().expect("home");
+    let paths = UpdatePaths::new(home.path());
+    let settings = SourceUpdateSettings {
+        repo: r.checkout.clone(),
+        branch: None,
+    };
+    let host = RecordingHost::default();
+    let record = run_job(
+        JobInput {
+            job: UpdateJob::Download,
+            run_id: None,
+            expect: None,
+            paths: &paths,
+            settings: &settings,
+            // The installed build came from the published commit.
+            running_commit: Some(&built),
+            install: binary(),
+        },
+        &host,
+        &mut |_| {},
+    )
+    .expect("runs")
+    .expect("not locked");
+    assert_eq!(record.state, UpdateRunState::Succeeded, "{record:?}");
+    assert_eq!(
+        records::read_staged(&paths)
+            .expect("read")
+            .map(|staged| staged.commit),
+        Some(tip),
+        "the published commit is what was built"
+    );
+    assert_ne!(host.built_in.borrow()[0], r.checkout, "not in the checkout");
+    assert_eq!(sh(&r.checkout, &["rev-parse", "HEAD"]), mine, "left alone");
+    assert_eq!(
+        std::fs::read_to_string(r.checkout.join("README")).expect("read"),
+        "edited\n"
+    );
+}
+
 #[test]
 fn a_download_builds_without_installing_and_install_swaps_it_in() {
     let r = repos();
@@ -707,13 +756,16 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
         running_commit: None,
         install: binary(),
     };
-    let diverged = run_job(input(), &host, &mut |_| {})
+    // A build of local work (here: a commit the source does not have) is
+    // not replaced by the source's version, and that is no failure.
+    let local = run_job(input(), &host, &mut |_| {})
         .expect("runs")
         .expect("not locked");
-    assert_eq!(diverged.state, UpdateRunState::Failed);
+    assert_eq!(local.state, UpdateRunState::Succeeded);
+    let message = local.message.expect("message");
     assert!(
-        diverged.message.expect("message").contains("fast-forward"),
-        "the diverged refusal is the message"
+        message.contains("Nothing to install") && message.contains("1 change of its own"),
+        "{message}"
     );
     assert!(host.builds.borrow().is_empty(), "nothing built");
 

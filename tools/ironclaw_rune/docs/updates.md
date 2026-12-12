@@ -35,7 +35,7 @@ Each machine updates from its own source checkout. A machine that built ZLO from
 
 Both take effect at once; nothing restarts.
 
-To turn updates off again, click **Turn off** on that computer's row, or run `zlo update disable` there. The computer stops checking and is left out of **Update all machines**. It remembers its checkout, so **Turn on** brings back the same one.
+To turn updates off again, click **Turn off** on that computer's row, or run `zlo update disable` there. The computer stops checking and is left out of updates. It remembers its checkout, so **Turn on** brings back the same one.
 
 **Turn on** is only offered when it will work: the checkout ZLO was built from is still there, still holds the commit this build came from, belongs to you, and is on a branch with a remote. If not (ZLO came from a prebuilt binary, or the checkout moved or was replaced), it isn't offered. Clone the source there and name it:
 
@@ -57,8 +57,9 @@ The checkout always comes from the machine itself. Nothing a client sends can ch
 ## The everyday loop
 
 1. Change the code and push it to the branch the machines follow.
-2. Within a couple of minutes the update button at the bottom left of the sidebar shows **Update** with a dot. Each backend checks its own source every two minutes, and ZLO reads the answer once a minute.
-3. Click it. A dialog shows the commit range, what changed, which computers update and how many running threads will be interrupted. Nothing starts until you press **Update** there (Cancel or Escape leaves everything as it was). Every computer that is behind then updates, This Mac last, and the button shows the step until it is done.
+2. Within ten minutes the update button at the bottom left of the sidebar reads **Get update**. Each backend checks its own source every ten minutes, and ZLO reads the answer once a minute. To see it at once, press the button (or **Check for updates** in Settings → General).
+3. Click **Get update**. Every computer that is behind downloads the update, which means building the new version next to the running one. Nothing restarts and no thread is interrupted; the button reads **Downloading**.
+4. When it reads **Update ready**, click it whenever it suits you. A dialog shows the range, which computers update and how many running threads will be interrupted. Nothing is installed until you press **Restart and install** there (Cancel or Escape leaves everything as it was). The computers then install, This Mac last, and ZLO reopens on the new version.
 
 A machine only rebuilds when the new commits change something it runs:
 
@@ -77,7 +78,7 @@ When nothing is waiting, the same button checks for updates. Settings → Comput
 **Settings → General → Updates** (Settings → Computers shows the same state under each computer):
 
 - **Check for updates** asks every saved computer to fetch right now, instead of waiting for its next check. Each row shows **up to date**, **N commits behind**, or **Updates are off**.
-- **Update all machines** updates the other computers in parallel, then This Mac last, because its update reinstalls and reopens ZLO. Each row shows **updating…** with the current step, then **updated** or **failed:** with the reason. The sidebar's update button does the same for the computers that are behind, after its confirm dialog.
+- The main button there follows the update, the same two steps as the sidebar's button: **Download update**, then **Restart to install** (which opens the confirm dialog). The install runs the other computers in parallel, then This Mac last, because its update reinstalls and reopens ZLO. Each row shows the current step, then **Updated** or **Update failed:** with the reason.
 
 While a machine rebuilds, its backend restarts and drops off for a while. ZLO keeps checking every few seconds, finds it again, and reads the result (it waits up to 45 minutes for a slow build). The progress survives closing the window, but not quitting ZLO.
 
@@ -109,22 +110,20 @@ A remote update runs as a separate process that outlives the backend's restart. 
 
 ## What an update refuses to do
 
-An update only **fast-forwards**. It stops with a clear reason, and changes nothing, when:
+An update builds the commit it fetched from the remote, in a folder of its own (`~/.zlo/update/build/tree`). The checkout is only where that commit is fetched into, so edits and commits of your own there never block an update, are never built into it and are never changed. A clean checkout that is simply behind is fast-forwarded along.
 
-- tracked files in the checkout have local changes;
-- the checkout has commits the remote doesn't have (it has diverged);
+An update stops with a clear reason, and changes nothing, when:
+
 - the configured branch isn't the one checked out, or the checkout isn't on a branch at all;
 - the fetch times out or fails.
 
-Untracked files don't block an update. Commit, stash or move your local work, then try again.
+**A ZLO you built from your own commits is not offered an update.** When the running build has commits the remote doesn't have, installing the remote's version would take them away. The row reads **Built here with N changes of its own**, and updates resume once those commits are pushed (or you rebuild by hand with `bundle.sh`).
 
 ## Troubleshooting
 
 **"Updates are off"**: click **Turn on**, or run `zlo update enable` on that machine (with `--repo` when it doesn't know its checkout).
 
-**No "Update available" although you pushed**: the machine follows the branch its checkout is on, so check that you pushed to that branch. A checkout with local changes or unpushed commits can't be checked in the background; **Check for updates** shows the reason.
-
-**"failed: … local changes"**: someone edited the checkout on that machine. Run `git status` there.
+**No update offered although you pushed**: the machine follows the branch its checkout is on, so check that you pushed to that branch, and press **Check for updates** (a backend checks by itself every ten minutes). A ZLO built from commits the remote lacks is offered nothing until they are pushed.
 
 **A machine is stuck on "updating…"**: run `zlo update --check` there, and look at `~/.zlo/update/run.json`. A run whose process is gone is reported as failed after 30 seconds.
 
