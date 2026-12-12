@@ -37,6 +37,8 @@ fn busy_share(from: CpuTicks, to: CpuTicks) -> Option<f64> {
 /// A share is measured between two readings. Readings closer than this
 /// reuse the last share: a few ticks apart they would only be noise.
 const CPU_WINDOW_MIN: Duration = Duration::from_millis(500);
+/// A reading older than this is not measured against.
+const CPU_WINDOW_MAX: Duration = Duration::from_secs(30);
 /// How long the first reading waits for a second one to measure against.
 const CPU_FIRST_WINDOW: Duration = Duration::from_millis(200);
 
@@ -56,7 +58,9 @@ fn cpu_usage() -> Option<f64> {
     }
     let mut now = cpu_ticks()?;
     let from = match last {
-        Some((_, ticks, _)) if now.total > ticks.total => ticks,
+        // A reading from long ago would average the hours since: measure
+        // a short window instead.
+        Some((at, ticks, _)) if now.total > ticks.total && at.elapsed() <= CPU_WINDOW_MAX => ticks,
         _ => {
             let first = now;
             std::thread::sleep(CPU_FIRST_WINDOW);
@@ -103,13 +107,19 @@ fn cpu_ticks() -> Option<CpuTicks> {
     let mut count = (std::mem::size_of::<libc::host_cpu_load_info>()
         / std::mem::size_of::<libc::integer_t>())
         as libc::mach_msg_type_number_t;
+    // Every `mach_host_self` call adds a reference to the host port's send
+    // right; asked for once, a long-running backend never runs out of them.
+    static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+    #[allow(deprecated)] // libc points at the `mach2` crate; one call does not earn a dependency.
+    // SAFETY: takes no arguments and returns this task's host port.
+    let host = *HOST.get_or_init(|| unsafe { libc::mach_host_self() });
     // SAFETY: `info` is a `host_cpu_load_info` and `count` its length in
     // `integer_t`s, as `HOST_CPU_LOAD_INFO` asks; the kernel writes at most
-    // `count` of them. The host port is this task's own send right.
-    #[allow(deprecated)] // libc points at the `mach2` crate; one call does not earn a dependency.
+    // `count` of them. `host` is this task's own send right.
+    #[allow(deprecated)]
     let status = unsafe {
         libc::host_statistics(
-            libc::mach_host_self(),
+            host,
             libc::HOST_CPU_LOAD_INFO,
             (&raw mut info).cast(),
             &raw mut count,

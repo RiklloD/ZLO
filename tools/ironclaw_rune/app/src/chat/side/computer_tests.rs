@@ -180,3 +180,43 @@ fn the_machines_tab_a_person_left_open_comes_back_as_computer() {
     s.prefs.side_tab = "machines".into();
     assert_eq!(super::super::dock_tab(&s, Dock::Side), Tab::Computer);
 }
+
+#[test]
+fn a_computer_that_went_away_shows_no_load() {
+    let mut s = crate::chat::fixtures::test_state();
+    fixtures::computer(&mut s);
+    // Mac mini is asleep; a reading from before it slept is still in hand.
+    super::fixture(&mut s, MINI, reading(), &[0.5]);
+    let rt = runtime(s);
+    assert!(rt.presented(&format!("computer-card-{MINI}")).is_some());
+    assert!(rt.presented(&format!("computer-cpu-{MINI}")).is_none());
+}
+
+#[test]
+fn a_small_disk_is_not_called_full_at_half_used() {
+    let vps = EnvironmentResources {
+        disk_total_bytes: 20_000_000_000,
+        disk_available_bytes: 14_000_000_000,
+        ..reading()
+    };
+    assert_eq!(disk_pressure(&vps), Pressure::Calm);
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    assert_eq!(amount(1010 * 1024 * 1024 * 1024, GIB), "1010 GB");
+}
+
+#[test]
+fn a_computer_switch_frees_reads_whose_answers_will_not_land() {
+    let mut s = crate::chat::fixtures::test_state();
+    fixtures::computer(&mut s);
+    for load in s.workspace.computer.loads.values_mut() {
+        load.asked = Some(Instant::now());
+    }
+    s.workspace.computer.reset_for_switch();
+    assert!(
+        s.workspace
+            .computer
+            .loads
+            .values()
+            .all(|l| l.asked.is_none())
+    );
+}

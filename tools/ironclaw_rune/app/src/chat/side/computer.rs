@@ -36,7 +36,7 @@ pub(super) const STRIP: usize = 60;
 const FRESH_FOR: Duration = Duration::from_secs(10);
 /// A read asked for longer ago than this is taken as lost (a computer
 /// switch drops the answer of a read in flight).
-const LOST_AFTER: Duration = Duration::from_secs(12);
+const LOST_AFTER: Duration = Duration::from_secs(6);
 /// Readings the CPU's tone is averaged over, so one spike does not flash.
 const CPU_SMOOTH: usize = 5;
 /// From this pane width two computers sit side by side.
@@ -65,6 +65,16 @@ struct Load {
     asked: Option<Instant>,
     /// The last read failed.
     failed: bool,
+}
+
+impl ComputerNav {
+    /// A computer switch: the answers of reads in flight never land
+    /// (`jobs::run` and `peers::run` drop them), so nothing waits on them.
+    pub(crate) fn reset_for_switch(&mut self) {
+        for load in self.loads.values_mut() {
+            load.asked = None;
+        }
+    }
 }
 
 impl Load {
@@ -146,9 +156,10 @@ pub(super) fn disk_pressure(r: &EnvironmentResources) -> Pressure {
         return Pressure::Calm;
     };
     let free = r.disk_available_bytes as f64;
-    if used >= 0.95 && free < 20. * GB || free < 5. * GB {
+    // A small disk (a 20 GB cloud volume) is not full at half used.
+    if used >= 0.95 && free < 20. * GB || used >= 0.8 && free < 5. * GB {
         Pressure::Critical
-    } else if used >= 0.9 && free < 50. * GB || free < 15. * GB {
+    } else if used >= 0.9 && free < 50. * GB || used >= 0.75 && free < 15. * GB {
         Pressure::High
     } else {
         Pressure::Calm
@@ -159,11 +170,12 @@ pub(super) fn disk_pressure(r: &EnvironmentResources) -> Pressure {
 /// itself counts them.
 pub(super) fn amount(bytes: u64, unit: f64) -> String {
     let gb = bytes as f64 / unit;
+    let step = if unit == GIB { 1024. } else { 1000. };
     match gb {
-        g if g >= 1000. => format!("{:.2} TB", g / if unit == GIB { 1024. } else { 1000. }),
+        g if g >= step => format!("{:.2} TB", g / step),
         g if g >= 100. => format!("{g:.0} GB"),
         g if g >= 1. => format!("{g:.1} GB"),
-        g => format!("{:.0} MB", g * if unit == GIB { 1024. } else { 1000. }),
+        g => format!("{:.0} MB", g * step),
     }
 }
 
@@ -211,9 +223,18 @@ fn schedule_tick(s: &State) {
             s.workspace.computer.polling = false;
             return false;
         }
+        // A reading that aged out with no newer one (its computer went
+        // away) comes off the screen now, not at the next unrelated draw.
+        let mut aged = false;
+        for load in s.workspace.computer.loads.values_mut() {
+            if load.latest.is_some() && load.now().is_none() {
+                load.latest = None;
+                aged = true;
+            }
+        }
         read_all(s);
         schedule_tick(s);
-        false
+        aged
     });
 }
 
@@ -321,6 +342,7 @@ pub(super) fn status(s: &State) -> (String, super::Tone) {
         .computer
         .loads
         .get(&key)
+        .filter(|_| matches!(crate::remote::state_of(s, &key), EnvState::Connected))
         .and_then(|load| load.now().map(|r| (load, r)))
     else {
         return (label, super::Tone::Quiet);
@@ -536,7 +558,13 @@ fn agents_row(s: &State, m: &Machine<'_>, r: &EnvironmentResources) -> El {
 /// One computer.
 fn card(s: &State, k: &Kit, m: &Machine<'_>) -> El {
     let p = &s.palette;
-    let load = s.workspace.computer.loads.get(&m.key);
+    // A computer that went away has no load now, whatever it last said.
+    let load = s
+        .workspace
+        .computer
+        .loads
+        .get(&m.key)
+        .filter(|_| matches!(m.state, EnvState::Connected));
     let (words, ink) = standing(s, m, load);
     let mut title = row().gap(6.).items_center().min_w(0.).child(
         ui::line(m.label.clone(), sm_med(), p.text)

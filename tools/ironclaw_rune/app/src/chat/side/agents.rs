@@ -78,6 +78,9 @@ const MAX_BEATS: usize = 60;
 const MAX_BEAT_TASKS: usize = 200;
 /// How long Stop all stays armed after its first press.
 pub(super) const STOP_ARMED_FOR: Duration = Duration::from_secs(4);
+/// Coming to Everywhere reads the map by itself at most this often (its
+/// Refresh button always reads).
+const MAP_READ_EVERY: Duration = Duration::from_secs(60);
 /// How the backend titles a delegated child before it has a real title.
 const CHILD_PROMPT_TITLE: &str = "You are a delegated child agent";
 
@@ -127,6 +130,8 @@ pub struct AgentsNav {
     /// Everywhere was showing at the last look: coming to it reads what
     /// it shows that goes stale ([`sync_scope`]).
     map_shown: bool,
+    /// When Everywhere last read by itself.
+    map_read: Option<Instant>,
 }
 
 /// One thing an agent was seen doing: a change in its polled progress.
@@ -459,11 +464,20 @@ pub(super) fn show_everywhere(s: &mut State) {
 /// that goes stale: the tailnet's online computers and the links. The
 /// app's poll calls this.
 pub(crate) fn sync_scope(s: &mut State) {
-    let shown = visible(s) && everywhere(s);
-    if shown && !s.workspace.agents.map_shown {
+    // Not `visible`: the window going behind and coming back is not a
+    // new look at the map, and the read probes the tailnet.
+    let shown = s.chat.is_some()
+        && s.page == crate::state::Page::Chat
+        && super::dock_open(s, Dock::Side)
+        && super::dock_tab(s, Dock::Side) == Tab::Agents
+        && everywhere(s);
+    let nav = &mut s.workspace.agents;
+    let came = shown && !nav.map_shown;
+    nav.map_shown = shown;
+    if came && nav.map_read.is_none_or(|at| at.elapsed() >= MAP_READ_EVERY) {
+        nav.map_read = Some(Instant::now());
         super::machines::load(s);
     }
-    s.workspace.agents.map_shown = shown;
 }
 
 /// Keep what the polls brought: a task whose progress reads differently

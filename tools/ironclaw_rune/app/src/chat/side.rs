@@ -1101,12 +1101,13 @@ fn tab_count(s: &State, tab: Tab) -> Option<usize> {
             let n = activity::waiting(s);
             (n > 0).then_some(n)
         }
-        // The agents of this conversation, or with none, everything
-        // that runs on the computers.
-        Tab::Agents => match agents::summary(s).1 {
-            0 => machines::running_count(s).filter(|n| *n > 0),
-            n => Some(n),
-        },
+        // What the view in force holds: this conversation's agents, or
+        // everything that runs on the computers.
+        Tab::Agents if agents::everywhere(s) => machines::running_count(s).filter(|n| *n > 0),
+        Tab::Agents => {
+            let n = agents::summary(s).1;
+            (n > 0).then_some(n)
+        }
         Tab::Routines => routines::count(s).filter(|n| *n > 0),
         _ => None,
     }
