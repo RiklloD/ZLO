@@ -1,6 +1,8 @@
 //! One station: its head (what it is, how it stands, what to do about
 //! it) and, when it is the open one, its detail: the day at a glance,
-//! running and latest threads, what its agents can reach, and its facts.
+//! running and latest threads, and what its agents can reach. What the
+//! computer itself is (`facts`: address, version, settings, computer use)
+//! is drawn by the Computer tab, beside its load.
 
 use chrono::Utc;
 use rune::{Color, El, Icon, col, el, icon, row};
@@ -15,7 +17,7 @@ use crate::remote::{self, EnvState, config_sync, peers};
 use crate::state::{Page, State};
 
 /// The glyph for a computer, guessed from what it is called.
-pub(super) fn glyph(label: &str) -> &'static Icon {
+pub(in crate::chat::side) fn glyph(label: &str) -> &'static Icon {
     let name = label.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
     if has(&["cloud"]) {
@@ -81,7 +83,7 @@ fn engine_mark(s: &State, r: &InboxRow, size: f32) -> El {
         })
 }
 
-fn tag(label: &str, ink: Color, wash: Color) -> El {
+pub(in crate::chat::side) fn tag(label: &str, ink: Color, wash: Color) -> El {
     el().h(16.)
         .px(5.)
         .radius(5.)
@@ -98,7 +100,7 @@ fn title_of(r: &InboxRow) -> String {
 }
 
 /// A station's button for its next step.
-pub(super) fn step_button(k: &Kit, m: &Machine<'_>, step: Step, strong: bool) -> El {
+pub(in crate::chat::side) fn step_button(k: &Kit, m: &Machine<'_>, step: Step, strong: bool) -> El {
     let key = m.key.clone();
     let button = if strong {
         ui::primary(step.label())
@@ -619,7 +621,7 @@ fn fact(s: &State, key: String, name: &str, value: String, ink: Color, copy: boo
         .on_press(move |_: &mut State, tx: &mut rune::Tx| tx.copy(value.clone()))
 }
 
-fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {
+pub(in crate::chat::side) fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {
     let p = &s.palette;
     let mut out = Vec::new();
     if let Some(address) = &m.address {
@@ -685,7 +687,7 @@ fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {
 }
 
 /// Why ZLO cannot see into a station, in a sentence.
-fn why(m: &Machine<'_>) -> Option<String> {
+pub(in crate::chat::side) fn why(m: &Machine<'_>) -> Option<String> {
     match &m.state {
         EnvState::Blocked(why) => Some(why.clone()),
         EnvState::Asleep => Some(format!(
@@ -754,10 +756,6 @@ pub(super) fn detail(s: &State, m: &Machine<'_>, roomy: bool) -> El {
         out = out
             .child(rule(s))
             .child(col().w_full().gap(ROW_GAP).children(reach));
-    }
-    let facts = facts(s, m);
-    if !facts.is_empty() {
-        out = out.child(rule(s)).child(col().w_full().children(facts));
     }
     out
 }

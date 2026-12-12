@@ -1,7 +1,9 @@
-//! Drawing the Agents tab: how each agent stands (its group, mark and
-//! words), the strip over the list (progress, filter chips, what the
-//! fan-out bought), and the tab itself. The lanes are in `lane`, the
-//! finished agents' results and the empty state in `results`.
+//! Drawing the Agents tab: the switch between this thread's family and
+//! every computer's agents, then for the family how each agent stands
+//! (its group, mark and words), the strip over the list (progress, filter
+//! chips, what the fan-out bought), and the list itself. The lanes are in
+//! `lane`, the finished agents' results and the empty state in `results`;
+//! the Everywhere view is `side::machines`.
 
 use chrono::Utc;
 use rune::{Color, El, col, el, icon, row};
@@ -10,9 +12,10 @@ use zlo_client::inbox::{InboxRow, InboxStatus};
 use zlo_client::orchestration::{TaskStatus, TaskView};
 
 use super::super::bridge;
+use super::super::machines;
 use super::super::ui::{self, sm, xs};
 use super::scale::Scale;
-use super::{CHILD_PROMPT_TITLE, Member, back, back_target, family, open_id, open_tracked};
+use super::{CHILD_PROMPT_TITLE, Member, Scope, back, back_target, family, open_id, open_tracked};
 use super::{lane, results};
 use crate::design::Palette;
 use crate::design::motion;
@@ -171,8 +174,12 @@ pub(super) fn title(s: &State, m: &Member<'_>) -> String {
         .unwrap_or_else(|| fallback.into())
 }
 
-/// The Agents tab's fork button, for the dock's title row.
-pub(in crate::chat::side) fn actions(k: &Kit) -> Vec<El> {
+/// The tab's buttons in the dock's title row: the family's fork button,
+/// or Everywhere's refresh and computer settings.
+pub(in crate::chat::side) fn actions(s: &State, k: &Kit) -> Vec<El> {
+    if super::everywhere(s) {
+        return machines::actions(k);
+    }
     vec![
         ui::ibtn(&icons::GIT_FORK, "Fork this conversation")
             .on_press(bridge::fork)
@@ -466,7 +473,54 @@ pub(super) struct Plan<'a> {
 /// From this pane width the lanes keep an inspector beside them.
 const SPLIT_MIN: f32 = 720.;
 
+/// The switch over the tab: this thread's family or every computer's
+/// agents, each with how many it holds.
+fn scope_bar(s: &State, scope: Scope) -> El {
+    let count = |name: &str, n: usize| match n {
+        0 => name.to_string(),
+        n => format!("{name} · {n}"),
+    };
+    let labels = [
+        count("This thread", super::summary(s).1),
+        count("Everywhere", machines::running_count(s).unwrap_or(0)),
+    ];
+    row()
+        .w_full()
+        .px(12.)
+        .pt(10.)
+        .pb(4.)
+        .child(crate::design::kit::segmented(
+            s,
+            "agents-scope",
+            &[labels[0].as_str(), labels[1].as_str()],
+            usize::from(scope == Scope::Everywhere),
+            false,
+            |s: &mut State, ix| {
+                s.workspace.agents.scope = Some(if ix == 1 {
+                    Scope::Everywhere
+                } else {
+                    Scope::Thread
+                });
+            },
+        ))
+}
+
 pub(in crate::chat::side) fn view(s: &State, k: &Kit, width: f32) -> El {
+    let scope = super::scope(s);
+    let (key, body) = match scope {
+        Scope::Thread => ("thread", thread_view(s, k, width)),
+        Scope::Everywhere => ("everywhere", machines::view(s, k, width)),
+    };
+    ui::fill_col().child(scope_bar(s, scope)).child(
+        ui::fill_col()
+            .key(format!("agents-scope-{key}"))
+            .transition(motion::fade())
+            .child(body),
+    )
+}
+
+/// This thread's family: the lanes, their strip and the forks.
+fn thread_view(s: &State, k: &Kit, width: f32) -> El {
     let p = &s.palette;
     let open = open_id(s);
     let mut list = col().w_full().pt(4.);

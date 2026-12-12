@@ -58,6 +58,7 @@ mod bridge;
 mod browser;
 mod busy;
 mod changes;
+pub mod computer;
 mod console;
 mod details;
 mod dock;
@@ -138,8 +139,8 @@ pub enum Tab {
     Changes,
     History,
     Console,
-    /// The computers ZLO works on and the threads running on them.
-    Machines,
+    /// How loaded each computer ZLO works on is (CPU, memory, disk).
+    Computer,
     /// The side chat open on this thread (only listed while one is).
     SideChat,
     /// A plugin's `panel.tab` slot; which one is in `prefs.side_tab`
@@ -162,7 +163,7 @@ impl Tab {
         Tab::Browser,
         Tab::Agents,
         Tab::Routines,
-        Tab::Machines,
+        Tab::Computer,
     ];
     const SIDE: [Tab; 6] = [
         Tab::SideChat,
@@ -170,7 +171,7 @@ impl Tab {
         Tab::Browser,
         Tab::Agents,
         Tab::Routines,
-        Tab::Machines,
+        Tab::Computer,
     ];
 
     fn id(self) -> &'static str {
@@ -184,7 +185,7 @@ impl Tab {
             Tab::Changes => "changes",
             Tab::History => "history",
             Tab::Console => "console",
-            Tab::Machines => "machines",
+            Tab::Computer => "computer",
             Tab::SideChat => "side-chat",
             Tab::Plugin => "plugin",
         }
@@ -201,7 +202,7 @@ impl Tab {
             Tab::Changes => "Changes",
             Tab::History => "History",
             Tab::Console => "Console",
-            Tab::Machines => "Machines",
+            Tab::Computer => "Computer",
             Tab::SideChat => "Side chat",
             Tab::Plugin => "Plugin",
         }
@@ -219,7 +220,7 @@ impl Tab {
             Tab::Changes => &icons::FILE_DIFF,
             Tab::History => &icons::GIT_COMMIT_HORIZONTAL,
             Tab::Console => &icons::SQUARE_TERMINAL,
-            Tab::Machines => &icons::MONITOR,
+            Tab::Computer => &icons::MONITOR,
             Tab::SideChat => &icons::MESSAGES_SQUARE,
             Tab::Plugin => &icons::PUZZLE,
         }
@@ -234,6 +235,8 @@ impl Tab {
 
     /// The saved tab of `dock`, or its first one.
     fn from_id(id: &str, dock: Dock) -> Tab {
+        // The Computer tab's place was the Machines tab's before.
+        let id = if id == "machines" { "computer" } else { id };
         dock.tabs()
             .iter()
             .copied()
@@ -556,9 +559,11 @@ pub fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     // The Agents tab keeps itself fresh while shown, however it came up
     // (a tab click, a thread switch, the pane reopened).
     agents::sync_trail(s);
+    agents::sync_scope(s);
     agents::observe(s);
     outputs::poll(s);
     agents::ensure_poll(s);
+    computer::ensure_poll(s);
     let open = [dock_open(s, Dock::Work), dock_open(s, Dock::Side)];
     let Some(x) = side_mut(s) else { return false };
     let mut changed = page;
@@ -637,7 +642,7 @@ fn load(s: &mut State, tab: Tab) {
         Tab::Browser => browser::start(s),
         Tab::Outputs => outputs::ensure(s),
         Tab::Routines => routines::load(s),
-        Tab::Machines => machines::load(s),
+        Tab::Computer => computer::load(s),
         Tab::Files => project::refresh(s),
         Tab::Changes => changes::refresh(s),
         Tab::History => history::refresh(s),
@@ -1018,14 +1023,14 @@ fn tab_actions(s: &State, k: &Kit, tab: Tab) -> Vec<El> {
         Tab::Outputs => outputs::actions(s, k),
         Tab::History => history::actions(s, k),
         Tab::Routines => routines::actions(s, k),
-        Tab::Agents => agents::actions(k),
+        Tab::Agents => agents::actions(s, k),
         Tab::Plugin => vec![
             ui::ibtn(&crate::icons::REFRESH_CW, "Refresh")
                 .on_press(|s: &mut State| load(s, Tab::Plugin))
                 .build(k)
                 .key("side-plugin-refresh"),
         ],
-        Tab::Machines => machines::actions(k),
+        Tab::Computer => computer::actions(k),
         _ => Vec::new(),
     }
 }
@@ -1058,6 +1063,10 @@ fn tab_status(s: &State, tab: Tab) -> Option<(String, Tone)> {
     };
     Some(match tab {
         Tab::Activity => activity::status(s),
+        Tab::Agents if agents::everywhere(s) => match machines::status(s) {
+            (words, true) => (words, Tone::Live),
+            (words, false) => (words, Tone::Good),
+        },
         Tab::Agents => match agents::summary(s) {
             (_, 0) => ("No subagents".into(), Tone::Quiet),
             (0, n) => (
@@ -1071,10 +1080,7 @@ fn tab_status(s: &State, tab: Tab) -> Option<(String, Tone)> {
             Some(0) => ("No routines".into(), Tone::Quiet),
             Some(n) => (plural(n, "routine", "routines"), Tone::Good),
         },
-        Tab::Machines => match machines::status(s) {
-            (words, true) => (words, Tone::Live),
-            (words, false) => (words, Tone::Good),
-        },
+        Tab::Computer => computer::status(s),
         // A plugin's tab: its own title, since every plugin pill is told
         // apart by it.
         Tab::Plugin => (
@@ -1095,12 +1101,14 @@ fn tab_count(s: &State, tab: Tab) -> Option<usize> {
             let n = activity::waiting(s);
             (n > 0).then_some(n)
         }
+        // What the view in force holds: this conversation's agents, or
+        // everything that runs on the computers.
+        Tab::Agents if agents::everywhere(s) => machines::running_count(s).filter(|n| *n > 0),
         Tab::Agents => {
             let n = agents::summary(s).1;
             (n > 0).then_some(n)
         }
         Tab::Routines => routines::count(s).filter(|n| *n > 0),
-        Tab::Machines => machines::running_count(s).filter(|n| *n > 0),
         _ => None,
     }
 }
@@ -1125,7 +1133,7 @@ fn body(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>, tab: Tab, w
         Tab::Changes => changes::view(s, k),
         Tab::History => history::view(s, k),
         Tab::Console => console::view(s, k),
-        Tab::Machines => machines::view(s, k, width),
+        Tab::Computer => computer::view(s, k, width),
         Tab::SideChat => session::chat_view(s, cx, k, layer),
         Tab::Plugin => match plugin_mount(s) {
             Some(key) => ui::scroll(

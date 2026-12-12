@@ -421,6 +421,23 @@ pub const SCENES: &[Scene] = &[
     }),
     ("side-expanded", crate::chat::side::fixtures::side_expanded),
     ("side-files", crate::chat::side::fixtures::files),
+    ("side-computer", crate::chat::side::fixtures::computer),
+    (
+        "side-computer-solo",
+        crate::chat::side::fixtures::computer_solo,
+    ),
+    (
+        "side-computer-pressed",
+        crate::chat::side::fixtures::computer_pressed,
+    ),
+    (
+        "side-computer-wide",
+        crate::chat::side::fixtures::computer_wide,
+    ),
+    ("side-computer-light", |s| {
+        crate::chat::side::fixtures::computer(s);
+        light_theme(s);
+    }),
     ("side-machines", crate::chat::side::fixtures::machines),
     (
         "side-machines-solo",
