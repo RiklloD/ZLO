@@ -729,17 +729,19 @@ pub(super) fn view(s: &State, k: &Kit, width: f32) -> El {
         let at = ix % columns;
         stacks[at] = std::mem::replace(&mut stacks[at], el()).child(card(s, k, m));
     }
-    let mut grid = row()
-        .w_full()
-        .px(12.)
-        .pt(12.)
-        .pb(16.)
-        .gap(10.)
-        .items_start();
+    let mut grid = row().w_full().px(12.).pt(12.).pb(8.).gap(10.).items_start();
     for stack in stacks {
         grid = grid.child(stack);
     }
-    ui::scroll("computer-list", grid)
+    // Under the computers: the ways to another one.
+    let mut more = col().w_full().px(12.).pb(16.).gap(2.);
+    if let Some(e) = &s.remote.page.error {
+        more = more.child(ui::error_line(s, e.clone()));
+    }
+    for (_, offer) in machines::offers(s, k) {
+        more = more.child(offer);
+    }
+    ui::scroll("computer-list", col().w_full().child(grid).child(more))
 }
 
 #[cfg(test)]

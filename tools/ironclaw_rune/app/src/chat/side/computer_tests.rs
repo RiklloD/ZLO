@@ -220,3 +220,13 @@ fn a_computer_switch_frees_reads_whose_answers_will_not_land() {
             .all(|l| l.asked.is_none())
     );
 }
+
+#[test]
+fn adding_a_computer_is_offered_under_the_cards() {
+    let mut s = crate::chat::fixtures::test_state();
+    fixtures::computer_solo(&mut s);
+    let mut rt = runtime(s);
+    assert!(rt.presented("machines-add").is_some());
+    press(&mut rt, "machines-add");
+    rt.update(|s, _| assert_eq!(s.page, Page::Computers));
+}

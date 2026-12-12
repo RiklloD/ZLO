@@ -31,7 +31,7 @@ use crate::remote::{self, EnvState, config_sync, peers};
 use crate::state::{Page, State};
 
 pub(super) use card::{facts, glyph, step_button, tag, why};
-pub(super) use line::view;
+pub(super) use line::{offers, view};
 
 const HOUR_MS: i64 = 3_600_000;
 /// The activity strip's span: one bar an hour.

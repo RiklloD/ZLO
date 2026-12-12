@@ -152,7 +152,7 @@ mod tab {
     }
 
     #[test]
-    fn one_mac_alone_still_has_a_line_and_a_way_to_add_another() {
+    fn one_mac_alone_still_has_a_line_and_adding_another_is_the_computer_tabs() {
         let mut s = crate::chat::fixtures::test_state();
         fixtures::machines_solo(&mut s);
         assert_eq!(status(&s), ("This Mac · idle".to_string(), false));
@@ -161,10 +161,10 @@ mod tab {
             "machines-origin",
             "machine-detail-this-mac",
             "machine-link-verpin-cloud",
-            "machines-add",
         ] {
             assert!(rt.presented(key).is_some(), "{key} is drawn");
         }
+        assert!(rt.presented("machines-add").is_none());
     }
 
     #[test]
