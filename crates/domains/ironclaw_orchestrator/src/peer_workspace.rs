@@ -53,6 +53,25 @@ pub(crate) fn patch_files(patch: &[u8]) -> usize {
         .count()
 }
 
+/// Build toolchains the folder needs, by the marker files at its root, so
+/// the other machine can size itself and have them ready.
+pub(crate) fn toolchains(root: &Path) -> Vec<&'static str> {
+    const MARKERS: [(&str, &[&str]); 4] = [
+        (
+            "rust",
+            &["Cargo.toml", "rust-toolchain.toml", "rust-toolchain"],
+        ),
+        ("node", &["package.json"]),
+        ("python", &["pyproject.toml", "requirements.txt"]),
+        ("go", &["go.mod"]),
+    ];
+    MARKERS
+        .iter()
+        .filter(|(_, files)| files.iter().any(|f| root.join(f).is_file()))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
 fn text(out: &crate::worktree::git::Captured) -> Option<String> {
     (out.exit_code == Some(0)).then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
@@ -155,6 +174,7 @@ pub(crate) async fn workspace_of(git: Git<'_>, dir: &Path) -> Option<Value> {
         "files": 0,
         "omitted": Value::Null,
     });
+    view["hints"] = json!({"toolchains": toolchains(&root)});
     let Some(base) = base else {
         view["omitted"] = json!("no_pushed_base");
         return Some(view);

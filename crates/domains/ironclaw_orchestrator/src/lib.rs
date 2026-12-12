@@ -42,6 +42,8 @@ mod migrate;
 pub mod model;
 pub mod operator_vault;
 pub mod peer;
+mod peer_land;
+mod peer_offload;
 #[cfg(test)]
 mod peer_tests;
 pub(crate) mod peer_workspace;

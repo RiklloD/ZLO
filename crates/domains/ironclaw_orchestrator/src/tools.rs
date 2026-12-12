@@ -43,7 +43,7 @@ fn target_schema() -> Value {
 
 /// `environment` on every tool that can run on a linked machine.
 fn environment_prop() -> Value {
-    json!({"type": "string", "description": "Run on a linked machine (id or label from t3_capabilities' environments); omit for this machine. t3_delegate also takes 'auto': the machine with the most headroom. On another machine, context='inherit' sends this conversation along as text, and this thread's git folder travels too where the environment supports it (Verpin cloud): its pushed base plus the unpushed commits, uncommitted and untracked files (secrets like .env are left out)."})
+    json!({"type": "string", "description": "Run on a linked machine (id or label from t3_capabilities' environments); omit for this machine. t3_delegate also takes 'auto': the machine with the most headroom. On another machine, context='inherit' sends this conversation along as text, and this thread's git folder travels too where the environment supports it (Verpin cloud): its pushed base plus the unpushed commits, uncommitted and untracked files (secrets like .env are left out). When such a task completes, the changes made there are applied back to this folder as uncommitted changes (the result says so, or names the branch when the folder changed meanwhile), so a follow-up is simply the next delegation. Use another machine for heavy work this one should not carry: long builds and test suites (Rust especially), parallel tasks, work that should go on while this computer sleeps. A cloud environment picks its machine from the folder; a line `machine: large|xlarge|max` in the task asks for more."})
 }
 
 /// Add `environment` to a tool schema's properties.

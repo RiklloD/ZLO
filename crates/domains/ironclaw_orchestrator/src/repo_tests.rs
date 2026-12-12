@@ -784,3 +784,284 @@ async fn peer_workspace_without_a_pushed_base() {
     assert_eq!(view["omitted"], "no_pushed_base");
     assert!(view["patch"].is_null());
 }
+
+/// The folder says which toolchains it needs.
+#[test]
+fn peer_workspace_hints_toolchains_from_marker_files() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(crate::peer_workspace::toolchains(dir.path()).is_empty());
+    std::fs::write(dir.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    std::fs::write(dir.path().join("package.json"), "{}\n").unwrap();
+    assert_eq!(
+        crate::peer_workspace::toolchains(dir.path()),
+        vec!["rust", "node"]
+    );
+}
+
+/// A remote task's patch lands in the working tree only when all of it
+/// applies; otherwise the folder is left exactly as it was.
+#[tokio::test]
+async fn remote_work_lands_whole_or_not_at_all() {
+    use crate::peer_land::{Landed, apply_patch};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    sh(
+        root,
+        &format!(
+            "git init -q -b main && echo one > a.txt && {GIT} add a.txt && {GIT} commit -qm one"
+        ),
+    );
+    // What the other machine did: edit a.txt, add b.txt.
+    sh(root, "echo two > a.txt && echo new > b.txt && git add -A");
+    let patch = sh(root, "git diff --cached --binary HEAD");
+    sh(root, "git reset -q --hard HEAD && git clean -fdq");
+    let patch = format!("{patch}\n");
+    let runner = ShellRunner;
+    let git = || crate::worktree::git::Git::new(&runner);
+
+    // The folder as it was sent, plus an unrelated local file: it lands.
+    sh(root, "echo mine > local.txt");
+    let landed = apply_patch(git(), root, patch.as_bytes()).await;
+    assert_eq!(
+        landed,
+        Landed::Applied {
+            dir: root.to_path_buf(),
+            files: 2
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "two\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("b.txt")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        sh(root, "git diff --cached --stat"),
+        "",
+        "the index is untouched"
+    );
+    assert_eq!(
+        sh(root, "git log --oneline | wc -l").trim(),
+        "1",
+        "no commit"
+    );
+
+    // The same file changed here meanwhile: nothing is touched.
+    sh(
+        root,
+        "git checkout -q -- a.txt && rm b.txt && echo theirs > a.txt",
+    );
+    let landed = apply_patch(git(), root, patch.as_bytes()).await;
+    assert!(
+        matches!(&landed, Landed::Skipped { why } if why.contains("changed since")),
+        "{landed:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("a.txt")).unwrap(),
+        "theirs\n"
+    );
+    assert!(!root.join("b.txt").exists(), "a half-applied patch");
+
+    assert!(matches!(
+        apply_patch(git(), root, b"").await,
+        Landed::Skipped { .. }
+    ));
+}
+
+/// A linked environment that runs tasks itself (a cloud): it accepts a
+/// delegation, reports it completed with work, and hands that work back as
+/// a patch.
+struct ScriptedCloud {
+    patch: String,
+    calls: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+#[async_trait]
+impl ironclaw_product_contracts::peer::PeerLinkService for ScriptedCloud {
+    async fn local_environment(
+        &self,
+    ) -> Result<
+        (
+            ironclaw_product_contracts::environment_access::EnvironmentId,
+            String,
+        ),
+        ironclaw_product_contracts::peer::PeerLinkError,
+    > {
+        Ok((
+            ironclaw_product_contracts::environment_access::EnvironmentId::new(
+                "0b7c1f6e-1a2b-4c3d-8e9f-001122334455",
+            )
+            .unwrap(),
+            "laptop".into(),
+        ))
+    }
+    async fn links(
+        &self,
+    ) -> Result<
+        Vec<ironclaw_product_contracts::peer::PeerLinkSummary>,
+        ironclaw_product_contracts::peer::PeerLinkError,
+    > {
+        Ok(vec![
+            serde_json::from_value(serde_json::json!({
+                "environment_id": "9b7c1f6e-1a2b-4c3d-8e9f-001122334455",
+                "label": "Cloud",
+                "urls": ["https://cloud.example"],
+                "access": "operate",
+                "linked_at": "2026-12-01T00:00:00Z",
+                "expires_at": "2099-01-01T00:00:00Z",
+            }))
+            .unwrap(),
+        ])
+    }
+    async fn link(
+        &self,
+        _: ironclaw_product_contracts::peer::LinkEnvironmentRequest,
+    ) -> Result<
+        ironclaw_product_contracts::peer::PeerLinkSummary,
+        ironclaw_product_contracts::peer::PeerLinkError,
+    > {
+        Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+    }
+    async fn forget(
+        &self,
+        _: &str,
+    ) -> Result<bool, ironclaw_product_contracts::peer::PeerLinkError> {
+        Ok(false)
+    }
+    async fn set_preference(
+        &self,
+        _: &str,
+        _: ironclaw_product_contracts::peer::BalancePreference,
+    ) -> Result<
+        ironclaw_product_contracts::peer::PeerLinkSummary,
+        ironclaw_product_contracts::peer::PeerLinkError,
+    > {
+        Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+    }
+    async fn call_tool(
+        &self,
+        _environment_id: &str,
+        tool: &str,
+        request: ironclaw_product_contracts::peer::PeerToolRequest,
+    ) -> Result<Value, ironclaw_product_contracts::peer::PeerLinkError> {
+        use base64::Engine as _;
+        self.calls
+            .lock()
+            .unwrap()
+            .push((tool.to_string(), request.input.clone()));
+        Ok(match (tool, request.input["action"].as_str()) {
+            ("t3_delegate", _) => serde_json::json!({"ok": true, "taskId": "cloud-1"}),
+            ("t3_task", Some("changes")) => serde_json::json!({
+                "ok": true,
+                "patch": base64::engine::general_purpose::STANDARD.encode(&self.patch),
+            }),
+            ("t3_task", _) => serde_json::json!({
+                "ok": true, "taskId": "cloud-1", "status": "completed",
+                "summary": "Built it.", "branch": "verpin/build-ab12", "repo": "o/r",
+                "work": {"files": 1},
+            }),
+            _ => serde_json::json!({"ok": false, "error": "unsupported", "message": "no"}),
+        })
+    }
+    async fn resources(
+        &self,
+        _: &str,
+    ) -> Result<
+        ironclaw_product_contracts::peer::EnvironmentResources,
+        ironclaw_product_contracts::peer::PeerLinkError,
+    > {
+        Err(ironclaw_product_contracts::peer::PeerLinkError::Unavailable)
+    }
+}
+
+/// The composer's "send to a linked computer": the thread's conversation
+/// and folder go there as one task, and when it completes its work is in
+/// this folder and the result says so.
+#[tokio::test]
+async fn an_offloaded_thread_gets_its_work_back_in_its_folder() {
+    let f = fixture(false).await;
+    sh(
+        &f.repo,
+        "git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin main",
+    );
+    // The work the cloud will do: one new file.
+    sh(&f.repo, "echo built > out.txt && git add out.txt");
+    let patch = format!("{}\n", sh(&f.repo, "git diff --cached --binary HEAD"));
+    sh(&f.repo, "git reset -q HEAD && rm out.txt");
+    // A local edit that is not pushed travels with the task.
+    sh(&f.repo, "echo wip >> a.txt");
+    let cloud = Arc::new(ScriptedCloud {
+        patch,
+        calls: std::sync::Mutex::new(Vec::new()),
+    });
+    f.engine.set_peer_links(cloud.clone());
+    let ctx = crate::engine::CallContext::as_thread(&f.thread, None);
+
+    let refused = f.engine.offload(&ctx, " ", None).await.unwrap_err();
+    assert!(refused.to_string().contains("linked computer"), "{refused}");
+
+    let view = f.engine.offload(&ctx, "cloud", Some("  ")).await.unwrap();
+    assert_eq!(view["environment"], "Cloud");
+    let task_id = view["taskId"].as_str().expect("a task").to_string();
+    {
+        let calls = cloud.calls.lock().unwrap();
+        let (tool, launch) = &calls[0];
+        assert_eq!(tool, "t3_delegate");
+        assert!(
+            launch["task"]
+                .as_str()
+                .unwrap()
+                .starts_with("Continue this thread"),
+            "an empty composer continues the work: {launch}"
+        );
+        assert_eq!(launch["workspace"]["files"], 1, "the local edit travels");
+        assert!(launch["workspace"]["patch"].is_string());
+        assert_eq!(
+            launch["workspace"]["hints"]["toolchains"],
+            serde_json::json!([])
+        );
+    }
+
+    f.engine
+        .store()
+        .exec("UPDATE orch_remote_tasks SET next_poll_at = 0", Vec::new())
+        .await
+        .unwrap();
+    f.engine.follow_remote_tasks().await.unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("out.txt")).unwrap(),
+        "built\n",
+        "the cloud's file is in the folder"
+    );
+    assert!(
+        std::fs::read_to_string(f.repo.join("a.txt"))
+            .unwrap()
+            .ends_with("wip\n"),
+        "the local edit is still there"
+    );
+    let task = f
+        .engine
+        .store()
+        .task(&TaskId::new(task_id).unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(task.status, TaskStatus::Completed);
+    let result = task.result.unwrap();
+    assert!(
+        result.contains("Built it.")
+            && result.contains("are now in")
+            && result.contains("(Ran on Cloud.)"),
+        "{result}"
+    );
+    let calls = cloud.calls.lock().unwrap();
+    assert!(
+        calls
+            .iter()
+            .any(|(tool, input)| tool == "t3_task" && input["action"] == "changes"),
+        "the work was read back over the link"
+    );
+}
