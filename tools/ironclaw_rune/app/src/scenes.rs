@@ -147,6 +147,7 @@ pub const SCENES: &[Scene] = &[
     }),
     ("chat", crate::chat::fixtures::chat),
     ("chat-offload", crate::chat::fixtures::offload),
+    ("chat-plugin-offload", crate::chat::fixtures::plugin_offload),
     ("chat-gate", crate::chat::fixtures::gate),
     ("chat-sign-in", crate::chat::fixtures::sign_in),
     ("chat-long", crate::chat::fixtures::long),

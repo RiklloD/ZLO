@@ -930,3 +930,27 @@ pub fn cloud_link(s: &mut State) {
     // silent-ok: a fixture; a link that does not decode shows the chat without the button.
     s.remote.linked.links = Some(Ok(link.into_iter().collect()));
 }
+
+/// The Verpin plugin installed: its composer button, for the cloud link.
+pub fn verpin_plugin(s: &mut State) {
+    let slot = serde_json::from_value(serde_json::json!({
+        "extension_id": "verpin",
+        "slot_id": "cloud",
+        "slot": "composer.action",
+        "title": "Send to Verpin cloud",
+        "environment": {
+            "label": "Verpin cloud",
+            "url": "https://cloud.example",
+            "access": "operate",
+            "sign_in_url": "https://verpin.example/connect#zlo"
+        }
+    }));
+    // silent-ok: a fixture; a slot that does not decode shows the chat without the button.
+    s.plugins.set_slots(slot.into_iter().collect());
+}
+
+/// The chat with the Verpin plugin's button, its computer linked.
+pub fn plugin_offload(s: &mut State) {
+    offload(s);
+    verpin_plugin(s);
+}

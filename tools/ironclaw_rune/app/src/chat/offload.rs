@@ -37,11 +37,128 @@ pub(crate) fn usable(links: &[PeerLinkSummary], now: DateTime<Utc>) -> Vec<Targe
         .collect()
 }
 
+/// Every computer a thread can go to now.
 fn targets(s: &State) -> Vec<Target> {
     match &s.remote.linked.links {
         Some(Ok(links)) => usable(links, Utc::now()),
         _ => Vec::new(),
     }
+}
+
+/// The generic button's computers: those no plugin button already offers.
+fn builtin_targets(s: &State) -> Vec<Target> {
+    let claimed: Vec<&str> = plugin_slots(s)
+        .filter_map(|slot| slot.environment.as_ref())
+        .map(|e| e.url.as_str())
+        .collect();
+    let links = match &s.remote.linked.links {
+        Some(Ok(links)) => links.as_slice(),
+        _ => &[],
+    };
+    targets(s)
+        .into_iter()
+        .filter(|(environment, _)| {
+            !links.iter().any(|l| {
+                &l.environment_id == environment
+                    && l.urls.iter().any(|u| claimed.iter().any(|c| same_url(u, c)))
+            })
+        })
+        .collect()
+}
+
+fn plugin_slots(s: &State) -> impl Iterator<Item = &zlo_client::plugins::Slot> {
+    s.plugins
+        .of(zlo_client::plugins::SlotKind::ComposerAction)
+        .filter(|slot| slot.environment.is_some())
+}
+
+/// Two peer addresses name the same computer (a trailing `/` aside).
+pub(crate) fn same_url(a: &str, b: &str) -> bool {
+    a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
+}
+
+/// The usable link to a plugin's computer, when it is linked.
+pub(crate) fn linked_to(
+    links: &[PeerLinkSummary],
+    url: &str,
+    now: DateTime<Utc>,
+) -> Option<Target> {
+    let usable = usable(links, now);
+    links
+        .iter()
+        .filter(|l| l.urls.iter().any(|u| same_url(u, url)))
+        .find_map(|l| {
+            usable
+                .iter()
+                .find(|(environment, _)| *environment == l.environment_id)
+                .cloned()
+        })
+}
+
+/// Plugins' composer buttons (`composer.action`): each sends the thread to
+/// the computer its plugin offers; before that computer is linked, a press
+/// opens its sign-in page and the link form, filled in.
+pub(crate) fn plugin_buttons(s: &State, chat: &ChatState, k: &Kit) -> Vec<El> {
+    if chat.embedded {
+        return Vec::new();
+    }
+    let links = match &s.remote.linked.links {
+        Some(Ok(links)) => links.as_slice(),
+        _ => &[],
+    };
+    let now = Utc::now();
+    plugin_slots(s)
+        .filter_map(|slot| {
+            let environment = slot.environment.clone()?;
+            let target = linked_to(links, &environment.url, now);
+            let key = format!("plugin-{}-{}", slot.extension_id, slot.slot_id);
+            let help = match &target {
+                Some(_) if chat.offloading => "Sending…".to_string(),
+                Some(_) => format!(
+                    "{}: the conversation, this folder and attached files go along, and what \
+                     you typed is the instruction. The result comes back here.",
+                    slot.title
+                ),
+                None => format!(
+                    "{}: sign in to {} first. This opens its sign-in page and the link form.",
+                    slot.title, environment.label
+                ),
+            };
+            let id = chat.thread_id.clone();
+            Some(
+                round_button(s, &key, &icons::CLOUD, chat.offloading, &slot.title, k)
+                    .help(help)
+                    .on_press(move |s: &mut State, tx: &mut Tx| match &target {
+                        Some((env, label)) => {
+                            if chat_ref(s, &id).is_some_and(|c| !c.offloading) {
+                                send(s, &id, env.clone(), label.clone());
+                            }
+                        }
+                        None => sign_in(s, &environment, tx),
+                    }),
+            )
+        })
+        .collect()
+}
+
+/// Link a plugin's computer: its sign-in page opens in the browser (it
+/// shows a one-time code) and Settings → Computers opens with the link
+/// form filled in; pasting the code and pressing Link finishes it.
+pub(crate) fn sign_in(s: &mut State, environment: &zlo_client::plugins::SlotEnvironment, tx: &mut Tx) {
+    if let Some(url) = &environment.sign_in_url {
+        crate::pages::common::controls::open_url(tx, url);
+    }
+    let l = &mut s.remote.linked;
+    l.url_input = rune::TextEdit::new(&environment.url);
+    l.code_input = rune::TextEdit::new("");
+    l.access = crate::remote::linked::PeerLinkAccessPick(environment.access);
+    l.error = None;
+    l.notice = Some(format!(
+        "Sign in to {} in the browser, then paste the code it shows below and press Link.",
+        environment.label
+    ));
+    s.remote.page.linked_form_open = true;
+    crate::workspace::show(s, crate::state::Page::Computers);
 }
 
 /// What the button says for these targets.
@@ -58,7 +175,7 @@ pub(crate) fn button(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     if chat.embedded {
         return None;
     }
-    let targets = targets(s);
+    let targets = builtin_targets(s);
     if targets.is_empty() {
         return None;
     }
@@ -86,7 +203,8 @@ fn press(s: &mut State, id: &str, tx: &mut Tx) {
         return;
     }
     let thread = id.to_string();
-    pick(s, BUTTON, tx, move |s, (environment, label)| {
+    let targets = builtin_targets(s);
+    pick(s, targets, BUTTON, tx, move |s, (environment, label)| {
         send(s, &thread, environment, label);
     });
 }
@@ -95,11 +213,11 @@ fn press(s: &mut State, id: &str, tx: &mut Tx) {
 /// picked from a menu under the button `anchor` when there are several.
 fn pick(
     s: &mut State,
+    mut targets: Vec<Target>,
     anchor: &str,
     tx: &mut Tx,
     then: impl FnOnce(&mut State, Target) + 'static,
 ) {
-    let mut targets = targets(s);
     if targets.len() == 1 {
         return then(s, targets.remove(0));
     }
@@ -140,7 +258,8 @@ pub(crate) fn draft_button(s: &State, ready: bool, k: &Kit) -> Option<El> {
             ))
             .opacity(if ready { 1. } else { 0.35 })
             .on_press(|s: &mut State, tx: &mut Tx| {
-                pick(s, "draft-offload", tx, |s, target| {
+                let targets = self::targets(s);
+                pick(s, targets, "draft-offload", tx, |s, target| {
                     crate::workspace::send_draft_to(s, target);
                 });
             }),
@@ -264,6 +383,51 @@ mod tests {
         );
         assert_eq!(label(&got), "Send to another computer");
         assert_eq!(label(&got[..1]), "Send to Verpin cloud");
+    }
+
+    #[test]
+    fn a_plugins_computer_is_found_by_its_address() {
+        let now: DateTime<Utc> = "2026-12-12T00:00:00Z".parse().unwrap();
+        let links = vec![
+            link("Verpin cloud", "operate", false, "2027-01-01T00:00:00Z"),
+            link("Studio", "full", false, "2027-01-01T00:00:00Z"),
+        ];
+        assert!(same_url("https://example.test/", "HTTPS://example.test"));
+        assert_eq!(
+            linked_to(&links, "https://example.test/", now).map(|t| t.1),
+            Some("Verpin cloud".to_string()),
+            "the first usable link at that address"
+        );
+        assert_eq!(linked_to(&links, "https://other.test", now), None);
+        let gone = vec![link("Verpin cloud", "operate", true, "2027-01-01T00:00:00Z")];
+        assert_eq!(linked_to(&gone, "https://example.test", now), None);
+    }
+
+    #[test]
+    fn the_plugin_button_takes_its_computer_off_the_generic_one() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::chat::fixtures::cloud_link(&mut s);
+        assert_eq!(builtin_targets(&s).len(), 1);
+        crate::chat::fixtures::verpin_plugin(&mut s);
+        assert!(builtin_targets(&s).is_empty(), "the plugin's button offers it");
+        assert_eq!(targets(&s).len(), 1, "a draft still can go there");
+    }
+
+    #[test]
+    fn signing_in_fills_the_link_form() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = true; // `workspace::show` needs a backend or a fixture
+        crate::chat::fixtures::verpin_plugin(&mut s);
+        let environment = s
+            .plugins
+            .of(zlo_client::plugins::SlotKind::ComposerAction)
+            .find_map(|slot| slot.environment.clone())
+            .unwrap();
+        let mut tx = Tx::default();
+        sign_in(&mut s, &environment, &mut tx);
+        assert_eq!(s.remote.linked.url_input.text, "https://cloud.example");
+        assert!(s.remote.page.linked_form_open);
+        assert_eq!(s.page, crate::state::Page::Computers);
     }
 
     #[test]
