@@ -63,35 +63,35 @@ expect_tool() {
 }
 run
 expect_tool forge
-FORGE_READY=0 run
+(FORGE_READY=0 run)
 expect_tool cargo
 mv "$tmp/bin/forge" "$tmp/forge-disabled"
 run
 expect_tool cargo
 mv "$tmp/forge-disabled" "$tmp/bin/forge"
-RUST_READY=0 run
+(RUST_READY=0 run)
 expect_tool cargo
-CI=true run
+(CI=true run)
 expect_tool cargo
-GITHUB_ACTIONS=true run
+(GITHUB_ACTIONS=true run)
 expect_tool cargo
-ZLO_BUILD_TOOL=cargo run
+(ZLO_BUILD_TOOL=cargo run)
 expect_tool cargo
-CI=true ZLO_BUILD_TOOL=forge run
+(CI=true ZLO_BUILD_TOOL=forge run)
 expect_tool forge
-ZLO_BUILD_TOOL=forge run --light
+(ZLO_BUILD_TOOL=forge run --light)
 test "$(cat "$CALLS")" = 'forge||build --release --locked -p ironclaw_rune'
 test ! -e "$app/target/ZLO Light.app/Contents/MacOS/zlo-backend"
-if ZLO_BUILD_TOOL=forge FORGE_READY=0 run; then
+if (ZLO_BUILD_TOOL=forge FORGE_READY=0 run); then
   echo "expected forced Forge to reject a missing backend" >&2; exit 1
 fi
 test ! -s "$CALLS"
-if ZLO_BUILD_TOOL=invalid run; then
+if (ZLO_BUILD_TOOL=invalid run); then
   echo "expected invalid build tool to be rejected" >&2; exit 1
 fi
 test ! -s "$CALLS"
 rc=0
-FAIL_BUILD=1 run --light || rc=$?
+(FAIL_BUILD=1 run --light) || rc=$?
 test "$rc" = 41
 test "$(cat "$CALLS")" = 'forge||build --release --locked -p ironclaw_rune'
 echo "Bundle build tool regression tests passed"
