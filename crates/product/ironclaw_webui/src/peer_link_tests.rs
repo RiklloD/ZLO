@@ -56,9 +56,26 @@ impl Recorder {
 
 #[async_trait]
 impl PeerToolHandler for Recorder {
-    async fn call_peer_tool(&self, caller: PeerCaller, tool: &str, _input: Value) -> Value {
+    async fn call_peer_tool(&self, caller: PeerCaller, tool: &str, input: Value) -> Value {
         self.calls.lock().unwrap().push((caller, tool.to_string()));
-        json!({"ok": true})
+        match (tool, input["action"].as_str()) {
+            // What a computer that keeps machines for its tasks answers.
+            ("t3_task", Some("list")) => json!({
+                "ok": true,
+                "items": [
+                    {"taskId": "t1", "kind": "task", "title": "Build it", "label": "Working",
+                     "state": "working", "repo": "o/r", "machineLabel": "4 vCPU / 8 GB",
+                     "costUSD": 0.12, "usdPerMinute": 0.016, "live": true},
+                    {"taskId": "s1", "kind": "session", "label": "Asleep (disk kept 7 more days)",
+                     "state": "asleep", "usdPerMinute": 0, "live": true, "somethingNew": 1},
+                ],
+                "spentUSD": 1.5,
+            }),
+            ("t3_task", Some("end")) if input["task_id"] == "gone" => json!({
+                "ok": false, "error": "not_found", "message": "No task gone.",
+            }),
+            _ => json!({"ok": true}),
+        }
     }
     async fn resources(&self) -> EnvironmentResources {
         EnvironmentResources::default()
@@ -304,4 +321,64 @@ async fn a_receiver_gets_attended_and_unattended_calls() {
         .unwrap();
     let seen: Vec<bool> = recorder.calls().iter().map(|(c, _)| c.unattended).collect();
     assert_eq!(seen, vec![false, true]);
+}
+
+/// The person at this machine sees what a linked computer runs for it (its
+/// tasks, and the machines it keeps between them) and can end one.
+#[tokio::test]
+async fn a_linked_computers_tasks_are_listed_and_ended_from_here() {
+    use ironclaw_product_contracts::peer::{PEER_LINK_TASKS_PATH, PeerLinkTaskList};
+    let (service, recorder) = linked_to().await;
+    let router = peer_route_mount(PeerRouteConfig {
+        links: Some(Arc::new(service)),
+        ..PeerRouteConfig::default()
+    })
+    .protected;
+    let path = PEER_LINK_TASKS_PATH.replace("{environment_id}", ENV);
+
+    let response = router
+        .clone()
+        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let list: PeerLinkTaskList = serde_json::from_slice(&body).unwrap();
+    assert_eq!(list.items.len(), 2);
+    assert_eq!(list.items[0].title, "Build it");
+    assert_eq!(
+        list.items[0].machine_label.as_deref(),
+        Some("4 vCPU / 8 GB")
+    );
+    assert_eq!(list.items[1].kind, "session");
+    assert_eq!(list.items[1].usd_per_minute, Some(0.0));
+    assert_eq!(list.spent_usd, Some(1.5));
+    let (caller, tool) = recorder.calls().pop().unwrap();
+    assert_eq!(tool, "t3_task");
+    assert!(!caller.unattended, "the person asked, not a schedule");
+
+    let end = |task: &str| {
+        Request::post(&path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"task_id": task}).to_string()))
+            .unwrap()
+    };
+    let ended = router.clone().oneshot(end("s1")).await.unwrap();
+    assert_eq!(ended.status(), StatusCode::NO_CONTENT);
+    // The other computer's refusal comes back in its own words.
+    let refused = router.clone().oneshot(end("gone")).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(refused.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("No task gone."));
+
+    let unknown = PEER_LINK_TASKS_PATH.replace("{environment_id}", "not-linked");
+    let missing = router
+        .oneshot(Request::get(&unknown).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
