@@ -194,7 +194,7 @@ jobs:
       - name: Validate h2 advisory exception
         run: python3 scripts/ci/check_h2_advisory_exception.py
       - name: Run cargo deny
-        uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
       - name: Reject tracked files that match .gitignore
         run: |
           tracked_ignored="$(git ls-files -ci --exclude-standard)"
@@ -322,7 +322,7 @@ jobs:
       - name: Enable pnpm
         run: corepack enable pnpm
       - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
         with:
           node-version: "22"
           cache: "pnpm"
@@ -420,7 +420,7 @@ jobs:
         run: corepack enable pnpm
       - name: Install Node.js for WebUI bundle builds
         if: contains(matrix.flags, '--all-features')
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
         with:
           node-version: "22"
           cache: "pnpm"
@@ -543,7 +543,7 @@ jobs:
         run: corepack enable pnpm
       - name: Install Node.js for WebUI bundle builds
         if: contains(matrix.flags, '--all-features')
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v4
         with:
           node-version: "22"
           cache: "pnpm"
