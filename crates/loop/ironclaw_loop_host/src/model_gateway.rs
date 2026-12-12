@@ -44,13 +44,13 @@ use ironclaw_llm::{
 use ironclaw_loop_contracts::LoopModelUsage;
 use ironclaw_loop_contracts::{
     AgentLoopHostError, AgentLoopHostErrorKind, EphemeralInstructionMaterializationStore,
-    InMemoryLoopHostMilestoneSink, InstructionMaterializationStore,
-    InstructionSafetyContext, LoopModelGateway, LoopModelGatewayError, LoopModelGatewayRequest,
-    LoopModelPort, LoopModelProgressSink, LoopModelRequest, LoopModelResponse,
-    LoopPromptBundleRequest, LoopPromptPort, LoopRunContext, LoopSafeSummary,
-    LoopStreamedCapabilityCallObserver, ModelProfileId, ModelVisibleToolObservation, PromptMode,
-    ProviderToolCall, ProviderToolDefinition, RegisterProviderToolCallRequest,
-    ToolObservationDetail, ToolObservationStatus, sanitize_model_visible_text,
+    InMemoryLoopHostMilestoneSink, InstructionMaterializationStore, InstructionSafetyContext,
+    LoopModelGateway, LoopModelGatewayError, LoopModelGatewayRequest, LoopModelPort,
+    LoopModelProgressSink, LoopModelRequest, LoopModelResponse, LoopPromptBundleRequest,
+    LoopPromptPort, LoopRunContext, LoopSafeSummary, LoopStreamedCapabilityCallObserver,
+    ModelProfileId, ModelVisibleToolObservation, PromptMode, ProviderToolCall,
+    ProviderToolDefinition, RegisterProviderToolCallRequest, ToolObservationDetail,
+    ToolObservationStatus, sanitize_model_visible_text,
 };
 use ironclaw_observability::live_latency_started_at;
 use ironclaw_safety::{
@@ -2360,13 +2360,14 @@ async fn tool_response_to_host(
         // still streamed (`streamed_tool_calls`) derives this same id.
         let provider_turn_id = provider_turn_id(provider_turn_scope, &response.tool_calls[0]);
         let response_text = replayable_response_text(response.content.as_deref());
+        let response_reasoning = replayable_response_reasoning(response.reasoning.as_deref());
         let provider_calls = match response
             .tool_calls
             .iter()
             .map(|tool_call| {
                 provider_tool_call_from_llm(
                     tool_call.clone(),
-                    response.reasoning.clone(),
+                    response_reasoning.clone(),
                     response_text.clone(),
                     provider_turn_id.clone(),
                     replay_identity,
@@ -2571,6 +2572,63 @@ fn replayable_response_text(content: Option<&str>) -> Option<String> {
     }
 }
 
+/// The response-level reasoning a tool-call response carried, capped on a
+/// char boundary like [`replayable_response_text`] (and like seeded
+/// reasoning in `ironclaw_threads::prepared_context`). It rides on every
+/// call's replay metadata into the tool-result row, whose store rejects
+/// metadata past the limit; a long-thinking model must not end its run there.
+fn replayable_response_reasoning(reasoning: Option<&str>) -> Option<String> {
+    let text = capped_at_char_boundary(reasoning?, PROVIDER_METADATA_TEXT_MAX_BYTES);
+    match validate_optional_provider_metadata_text(
+        Some(text),
+        "provider response reasoning",
+        PROVIDER_METADATA_TEXT_MAX_BYTES,
+    ) {
+        Ok(()) => Some(text.to_string()),
+        Err(error) => {
+            debug!(%error, "response reasoning is not replayable; dropping it from replay");
+            None
+        }
+    }
+}
+
+/// A call's own reasoning and the signature that vouches for it, kept only
+/// as a pair that stores whole: a cut signed block would be refused on
+/// replay, so one that is too long (or otherwise unstorable) goes with its
+/// signature instead of failing the tool-result write after the call ran.
+fn replayable_call_reasoning(
+    reasoning: Option<String>,
+    signature: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let storable = |value: &Option<String>, label: &str| {
+        validate_optional_provider_metadata_text(
+            value.as_deref(),
+            label,
+            PROVIDER_METADATA_TEXT_MAX_BYTES,
+        )
+    };
+    match storable(&reasoning, "provider reasoning")
+        .and_then(|()| storable(&signature, "provider signature"))
+    {
+        Ok(()) => (reasoning, signature),
+        Err(error) => {
+            debug!(%error, "call reasoning is not replayable; dropping it and its signature");
+            (None, None)
+        }
+    }
+}
+
+fn capped_at_char_boundary(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end] // safety: end is moved back to a char boundary above
+}
+
 fn provider_tool_call_from_llm(
     tool_call: ToolCall,
     response_reasoning: Option<String>,
@@ -2591,6 +2649,8 @@ fn provider_tool_call_from_llm(
             safe_summary,
         ));
     }
+    let (reasoning, signature) =
+        replayable_call_reasoning(tool_call.reasoning, tool_call.signature);
     let name = ProviderToolName::new(tool_call.name).map_err(|error| {
         debug!(%error, "reborn model gateway rejected invalid provider tool name");
         HostManagedModelError::safe(
@@ -2607,8 +2667,8 @@ fn provider_tool_call_from_llm(
         arguments: tool_call.arguments,
         response_reasoning,
         response_text,
-        reasoning: tool_call.reasoning,
-        signature: tool_call.signature,
+        reasoning,
+        signature,
     })
 }
 

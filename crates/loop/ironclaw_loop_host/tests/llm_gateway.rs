@@ -1205,6 +1205,83 @@ async fn gateway_with_tool_surface_calls_complete_with_tools_and_returns_capabil
     );
 }
 
+/// A long-thinking model (GLM on High) can return more reasoning beside a tool
+/// call than the transcript's provider-metadata limit. The gateway must shape
+/// that replay metadata so the tool-result row can be stored: bridge tools
+/// (`tool_search`) skip pre-dispatch metadata validation, so an oversized
+/// reasoning used to fail only at the transcript write, ending the run with
+/// `transcript_write_failed` after the tool had already run.
+#[tokio::test]
+async fn gateway_caps_oversized_tool_call_reasoning_so_the_result_row_stores() {
+    let oversized = "think ".repeat(ironclaw_safety::PROVIDER_METADATA_TEXT_MAX_BYTES / 4);
+    let provider = Arc::new(ToolAwareProvider::tool_response(ToolCompletionResponse {
+        content: None,
+        tool_calls: vec![ToolCall {
+            id: "call_-7017365920393718258".to_string(),
+            name: "demo__echo".to_string(),
+            arguments: serde_json::json!({"message":"hello"}),
+            reasoning: Some(oversized.clone()),
+            signature: Some("sig-1".to_string()),
+            arguments_parse_error: None,
+        }],
+        input_tokens: 1,
+        output_tokens: 1,
+        finish_reason: FinishReason::ToolUse,
+        cache_read_input_tokens: 0,
+        cache_creation_input_tokens: 0,
+        reasoning: Some(oversized.clone()),
+        reasoning_details: None,
+    }));
+    let gateway = LlmProviderModelGateway::with_provider_identity(
+        STATIC_PROVIDER_ID,
+        provider,
+        LlmModelProfilePolicy::new()
+            .allow_model_profile(interactive_model(), Some("host-selected-model".to_string())),
+    );
+    let capabilities = Arc::new(GatewayCapabilityPort::with_tool_surface());
+
+    let response = gateway
+        .stream_model_with_capabilities(model_request(interactive_model()), capabilities)
+        .await
+        .unwrap();
+
+    let ParentLoopOutput::CapabilityCalls(calls) = response.output else {
+        panic!("expected capability calls");
+    };
+    let replay = calls[0]
+        .provider_replay
+        .clone()
+        .expect("provider replay metadata");
+    let kept = replay
+        .response_reasoning
+        .as_deref()
+        .expect("the reasoning is kept, capped");
+    assert!(kept.len() <= ironclaw_safety::PROVIDER_METADATA_TEXT_MAX_BYTES);
+    assert!(oversized.starts_with(kept), "capped, not rewritten");
+    // A per-call reasoning too long to replay whole goes, with the signature
+    // that vouches for it (a truncated signed block would be rejected on
+    // replay).
+    assert_eq!(replay.reasoning, None);
+    assert_eq!(replay.signature, None);
+
+    // The exact check the transcript runs before storing the tool-result row.
+    ProviderToolCallReferenceEnvelope {
+        provider_id: replay.provider_id,
+        provider_model_id: replay.provider_model_id,
+        provider_turn_id: replay.provider_turn_id,
+        provider_call_id: replay.provider_call_id,
+        provider_tool_name: replay.provider_tool_name,
+        capability_id: calls[0].capability_id.clone(),
+        arguments: replay.arguments,
+        response_reasoning: replay.response_reasoning,
+        response_text: replay.response_text,
+        reasoning: replay.reasoning,
+        signature: replay.signature,
+    }
+    .validate()
+    .expect("the tool-result row's provider metadata stores");
+}
+
 #[derive(Default)]
 struct RecordingStreamedCallObserver(Mutex<Vec<ironclaw_loop_contracts::CapabilityCallCandidate>>);
 
