@@ -68,8 +68,9 @@ pub(crate) fn button(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
         "Sending…".to_string()
     } else {
         format!(
-            "{label}: the conversation and this folder go along, and what you typed is the \
-             instruction. The result comes back here."
+            "{label}: the conversation, this folder and attached files go along, and what you \
+             typed is the instruction. The result comes back here. While a task for this thread \
+             still runs there, what you type goes to it instead."
         )
     };
     Some(
@@ -84,45 +85,99 @@ fn press(s: &mut State, id: &str, tx: &mut Tx) {
     if chat_ref(s, id).is_none_or(|c| c.offloading) {
         return;
     }
+    let thread = id.to_string();
+    pick(s, BUTTON, tx, move |s, (environment, label)| {
+        send(s, &thread, environment, label);
+    });
+}
+
+/// `then` with the computer to send to: the only one at once, or the one
+/// picked from a menu under the button `anchor` when there are several.
+fn pick(
+    s: &mut State,
+    anchor: &str,
+    tx: &mut Tx,
+    then: impl FnOnce(&mut State, Target) + 'static,
+) {
     let mut targets = targets(s);
     if targets.len() == 1 {
-        let (environment, label) = targets.remove(0);
-        return send(s, id, environment, label);
+        return then(s, targets.remove(0));
     }
     let mut menu =
         PopupMenu::new().item(PopupItem::new("heading", "Send this thread to").enabled(false));
     for (environment, label) in &targets {
         menu = menu.item(PopupItem::new(environment.clone(), label.clone()));
     }
-    let thread = id.to_string();
     tx.popup_menu(
         menu,
-        format!("round-{BUTTON}"),
+        format!("round-{anchor}"),
         move |s: &mut State, picked, _| {
             let Some(picked) = picked else { return };
-            if let Some((environment, label)) = targets
+            if let Some(target) = targets
                 .iter()
                 .find(|(environment, _)| environment == picked)
             {
-                send(s, &thread, environment.clone(), label.clone());
+                then(s, target.clone());
             }
         },
     );
+}
+
+/// The new-thread screen's button (`round-draft-offload`): the thread is
+/// created here as usual, then goes to the linked computer with what was
+/// typed as its first instruction, never running here.
+pub(crate) fn draft_button(s: &State, ready: bool, k: &Kit) -> Option<El> {
+    let targets = targets(s);
+    if targets.is_empty() {
+        return None;
+    }
+    let label = label(&targets);
+    Some(
+        round_button(s, "draft-offload", &icons::CLOUD, false, &label, k)
+            .help(format!(
+                "{label}: start this thread there instead of here. What you typed and attached \
+                 is the instruction; the result comes back to this thread."
+            ))
+            .opacity(if ready { 1. } else { 0.35 })
+            .on_press(|s: &mut State, tx: &mut Tx| {
+                pick(s, "draft-offload", tx, |s, target| {
+                    crate::workspace::send_draft_to(s, target);
+                });
+            }),
+    )
+}
+
+/// The first message of a thread just made from the new-thread screen goes
+/// to `environment` instead of running here (`chat::send_text`'s twin).
+pub(crate) fn send_first(
+    s: &mut State,
+    text: String,
+    pills: Vec<(std::ops::Range<usize>, String)>,
+    files: Vec<zlo_client::attachments::StagedFile>,
+    (environment, label): Target,
+) {
+    let Some(c) = s.chat.as_mut() else { return };
+    c.staged = files;
+    inline_files::set_content(&mut c.composer, &text, &pills);
+    let id = c.thread_id.clone();
+    send(s, &id, environment, label);
 }
 
 /// Send the thread to `environment` with the composer's text as the task.
 fn send(s: &mut State, id: &str, environment: String, label: String) {
     let Some(c) = chat_ref(s, id) else { return };
     let (text, files) = inline_files::outgoing(&c.composer, &c.staged);
-    if !files.is_empty() {
-        let why = format!(
-            "Attached files do not travel to {label} yet. Remove them, or send this message here first."
-        );
-        if let Some(c) = chat_for(s, id) {
-            c.error = Some(why);
+    // Attached files go along: the other computer saves them next to the
+    // folder for its agent.
+    let files = match zlo_client::orchestration::OffloadFile::read_all(&files) {
+        Ok(files) => files,
+        Err(e) => {
+            if let Some(c) = chat_for(s, id) {
+                c.error = Some(format!("Could not send this thread to {label}: {e}"));
+            }
+            return;
         }
-        return;
-    }
+    };
     let Some(c) = chat_for(s, id) else { return };
     c.offloading = true;
     c.error = None;
@@ -131,7 +186,8 @@ fn send(s: &mut State, id: &str, environment: String, label: String) {
     jobs::run(
         s,
         "offload",
-        move |c| async move { c.offload_thread(&asked, &environment, Some(&text)).await },
+        move |c| async move { c.offload_thread(&asked, &environment, Some(&text), &files)
+                .await },
         move |s, result, tx| {
             // The answer to the person's press arrives with motion.
             tx.animated();
@@ -141,8 +197,11 @@ fn send(s: &mut State, id: &str, environment: String, label: String) {
             c.offloading = false;
             match result {
                 Ok(_) => {
-                    // What was typed went along as the instruction.
+                    // What was typed (and attached) went along: as the
+                    // instruction, or as a message to the thread's task still
+                    // running there.
                     c.composer.clear();
+                    c.staged.clear();
                     super::actions::record_draft(s, &thread);
                     // The task shows under the thread from here on.
                     super::orchestration::refresh(s, &thread);

@@ -914,6 +914,11 @@ pub fn secret_request(s: &mut State, fields: bool) {
 /// cloud button (`chat::offload`).
 pub fn offload(s: &mut State) {
     chat(s);
+    cloud_link(s);
+}
+
+/// One agent link that takes work: a Verpin cloud.
+pub fn cloud_link(s: &mut State) {
     let link = serde_json::from_value(serde_json::json!({
         "environment_id": "9b7c1f6e-1a2b-4c3d-8e9f-001122334455",
         "label": "Verpin cloud",

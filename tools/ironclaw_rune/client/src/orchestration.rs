@@ -774,7 +774,7 @@ mod tests {
         )
         .await;
         let sent = client(&base)
-            .offload_thread("t 1", "env-1", Some("  run the tests "))
+            .offload_thread("t 1", "env-1", Some("  run the tests "), &[])
             .await
             .unwrap();
         assert_eq!(sent.task_id, "task_1");
@@ -802,7 +802,7 @@ mod tests {
         )
         .await;
         let err = client(&base)
-            .offload_thread("t1", "env-1", Some("  "))
+            .offload_thread("t1", "env-1", Some("  "), &[])
             .await
             .unwrap_err();
         assert!(
@@ -811,6 +811,31 @@ mod tests {
         );
         let body: Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
         assert_eq!(body, json!({ "environment": "env-1" }));
+    }
+
+    #[tokio::test]
+    async fn attached_files_travel_and_a_steer_is_told_apart() {
+        let (base, seen) = crate::test_http::serve(
+            200,
+            r#"{"taskId":"task_1","status":"running","steered":true}"#,
+        )
+        .await;
+        let staged = [crate::attachments::StagedFile::from_bytes(
+            "notes.txt".into(),
+            "text/plain".into(),
+            b"hello".to_vec(),
+        )];
+        let files = OffloadFile::read_all(&staged).unwrap();
+        let sent = client(&base)
+            .offload_thread("t1", "env-1", Some("use the notes"), &files)
+            .await
+            .unwrap();
+        assert!(sent.steered);
+        let body: Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+        assert_eq!(
+            body["attachments"],
+            json!([{ "name": "notes.txt", "data": "aGVsbG8=" }])
+        );
     }
 
     /// The backend's `native_fork` strategy (or, from an older lineage row,
@@ -1295,6 +1320,42 @@ pub struct Offloaded {
     /// The environment's label, as the backend resolved it.
     #[serde(default)]
     pub environment: Option<String>,
+    /// The thread's task there was still running: what was typed went to
+    /// it, and no new task was started.
+    #[serde(default)]
+    pub steered: bool,
+}
+
+/// One attached file as it travels with an offloaded thread.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OffloadFile {
+    pub name: String,
+    /// base64
+    pub data: String,
+}
+
+impl OffloadFile {
+    /// The staged files of a composer, read into memory. A file whose path
+    /// cannot be read is an error naming it (it would silently be missing
+    /// on the other computer otherwise).
+    pub fn read_all(staged: &[crate::attachments::StagedFile]) -> Result<Vec<Self>, ClientError> {
+        use base64::Engine as _;
+        staged
+            .iter()
+            .map(|f| {
+                let bytes = match &f.body {
+                    crate::attachments::Body::Bytes(bytes) => bytes.clone(),
+                    crate::attachments::Body::Path(path) => std::fs::read(path).map_err(|e| {
+                        ClientError::Decode(format!("could not read {}: {e}", f.filename))
+                    })?,
+                };
+                Ok(Self {
+                    name: f.filename.clone(),
+                    data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Client {
@@ -1308,10 +1369,15 @@ impl Client {
         thread_id: &str,
         environment: &str,
         task: Option<&str>,
+        files: &[OffloadFile],
     ) -> Result<Offloaded, ClientError> {
         let mut body = json!({ "environment": environment });
         if let Some(task) = task.map(str::trim).filter(|t| !t.is_empty()) {
             body["task"] = json!(task);
+        }
+        if !files.is_empty() {
+            body["attachments"] =
+                serde_json::to_value(files).map_err(|e| ClientError::Decode(e.to_string()))?;
         }
         self.orch_post(format!("{V2}/threads/{}/offload", seg(thread_id)), body)
             .await

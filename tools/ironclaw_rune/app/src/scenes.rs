@@ -121,6 +121,13 @@ pub const SCENES: &[Scene] = &[
             crate::pages::computers::fixtures::pairing,
         )
     }),
+    ("computers-agent-links", |s| {
+        page_with(
+            s,
+            Page::Computers,
+            crate::pages::computers::fixtures::agent_links,
+        )
+    }),
     ("computers-remote", |s| {
         page_with(
             s,
@@ -200,6 +207,10 @@ pub const SCENES: &[Scene] = &[
         s.set_palette(crate::design::resolve(&s.prefs, true));
     }),
     ("draft-files", ws::fixture_draft_files),
+    ("draft-offload", |s| {
+        ws::fixture_draft(s);
+        crate::chat::fixtures::cloud_link(s);
+    }),
     ("draft-mention", ws::fixture_draft_mention),
     ("draft-mention-profile", ws::fixture_draft_mention_profile),
     ("draft-runs-on", ws::fixture_draft_runs_on),

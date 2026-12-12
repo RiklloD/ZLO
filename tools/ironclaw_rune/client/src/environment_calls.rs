@@ -238,6 +238,37 @@ impl Client {
         .await
     }
 
+    /// `GET /api/peer-links/{environment_id}/tasks`: what a linked computer
+    /// runs for this one, and the machines it keeps between tasks. A
+    /// computer that keeps no such list answers a refusal; an older backend
+    /// here answers not found.
+    pub async fn link_tasks(
+        &self,
+        environment_id: &str,
+    ) -> Result<ironclaw_product_contracts::peer::PeerLinkTaskList, ClientError> {
+        self.get(&format!("{PEER_LINKS_PATH}/{}/tasks", seg(environment_id)))
+            .await
+    }
+
+    /// `POST /api/peer-links/{environment_id}/tasks`: end one of them (stop
+    /// a task, or give up a kept machine).
+    pub async fn end_link_task(
+        &self,
+        environment_id: &str,
+        task_id: &str,
+    ) -> Result<(), ClientError> {
+        self.send_unit(
+            self.request(
+                Method::POST,
+                &format!("{PEER_LINKS_PATH}/{}/tasks", seg(environment_id)),
+            )
+            .json(&ironclaw_product_contracts::peer::PeerLinkTaskEnd {
+                task_id: task_id.to_string(),
+            }),
+        )
+        .await
+    }
+
     /// `GET /api/agent-requests`: secrets and links agents wait for.
     pub async fn agent_requests(&self) -> Result<AgentRequestList, ClientError> {
         self.get(AGENT_REQUESTS_PATH).await

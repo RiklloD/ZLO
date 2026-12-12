@@ -532,6 +532,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                         ))
                         .child(forget),
                 );
+                card = card.children(super::link_tasks::rows(s, k, &env));
             }
         }
     }

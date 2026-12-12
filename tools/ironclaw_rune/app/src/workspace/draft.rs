@@ -23,6 +23,7 @@ use zlo_client::commands::MenuItem;
 use zlo_client::profiles::DEFAULT_PROFILE_ID;
 
 pub use snapshot::stage_snapshot;
+pub(crate) use submit::send_to;
 use submit::{Origin, Submission, send_with, submit};
 
 use super::inbox::{self, picker};
@@ -771,6 +772,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) 
         .center_y()
         .children(runs_on::control(s, k, layer))
         .child(attach_button)
+        .children(crate::chat::offload::draft_button(s, ready, k))
         .child(crate::voice::ui::composer_controls(
             s,
             k,

@@ -153,6 +153,37 @@ pub fn computers(s: &mut State) {
     ));
 }
 
+/// The Computers page with a Verpin cloud linked: a task under way and a
+/// machine kept between sends, each with its cost and a button.
+pub fn agent_links(s: &mut State) {
+    computers(s);
+    crate::chat::fixtures::cloud_link(s);
+    let list = serde_json::from_value(serde_json::json!({
+        "items": [
+            {
+                "taskId": "k17a", "kind": "task", "title": "Port the lexer to nom",
+                "label": "Working (12 min)", "state": "running", "live": true,
+                "repo": "lorik/zlo", "branch": "verpin/port-lexer",
+                "machineLabel": "4 vCPU / 8 GB", "costUSD": 0.14, "usdPerMinute": 0.0059
+            },
+            {
+                "taskId": "k09c", "kind": "session", "title": "Fix the flaky sync test",
+                "label": "Idle, sleeps in 6 min", "state": "idle", "live": false,
+                "repo": "lorik/zlo", "machineLabel": "4 vCPU / 8 GB",
+                "costUSD": 0.41, "usdPerMinute": 0.0039
+            }
+        ],
+        "spentUSD": 1.92
+    }));
+    // silent-ok: a fixture; a list that does not decode shows the link alone.
+    if let Ok(list) = list {
+        s.remote.link_tasks.lists.insert(
+            "9b7c1f6e-1a2b-4c3d-8e9f-001122334455".into(),
+            Ok(list),
+        );
+    }
+}
+
 /// Working on Studio from a Mac that runs no backend of its own.
 pub fn remote(s: &mut State) {
     base(s);

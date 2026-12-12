@@ -3,6 +3,7 @@
 //! Shared page helpers (headers, sections, rows) go in `pages/common.rs`.
 
 pub mod agent_requests;
+mod link_tasks;
 pub mod automations;
 pub mod common;
 pub mod computers;

@@ -46,6 +46,7 @@ mod triage;
 pub(crate) mod ui;
 
 // Voice and SnapShot call these.
+pub(crate) use draft::send_to as send_draft_to;
 pub use draft::{
     composer_edit, send as send_draft, stage_snapshot, start_in_profile, voice_composer,
 };

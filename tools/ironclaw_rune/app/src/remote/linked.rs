@@ -135,6 +135,7 @@ pub fn load_links(s: &mut State) {
                     e.to_string()
                 }
             }));
+            super::link_tasks::load_all(s);
         },
     );
 }
