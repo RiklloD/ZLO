@@ -152,7 +152,7 @@ mod tab {
     }
 
     #[test]
-    fn one_mac_alone_still_has_a_line_and_a_way_to_add_another() {
+    fn one_mac_alone_still_has_a_line_and_adding_another_is_the_computer_tabs() {
         let mut s = crate::chat::fixtures::test_state();
         fixtures::machines_solo(&mut s);
         assert_eq!(status(&s), ("This Mac · idle".to_string(), false));
@@ -161,10 +161,10 @@ mod tab {
             "machines-origin",
             "machine-detail-this-mac",
             "machine-link-verpin-cloud",
-            "machines-add",
         ] {
             assert!(rt.presented(key).is_some(), "{key} is drawn");
         }
+        assert!(rt.presented("machines-add").is_none());
     }
 
     #[test]
@@ -185,5 +185,62 @@ mod tab {
         crate::remote::connect::reset_for_switch(&mut s);
         assert!(s.remote.linked.links.is_none());
         assert!(!s.remote.linked.loading, "the next load is not held back");
+    }
+}
+
+/// The Agents tab's switch between this thread's family and the map.
+mod scope {
+    use rune::{Env, Runtime};
+
+    use crate::chat::side::agents::{self, Scope};
+    use crate::chat::side::fixtures;
+    use crate::state::State;
+
+    fn runtime(s: State) -> Runtime<State> {
+        let mut rt = Runtime::new(s, crate::view, (1100., 860.), Env::new(true, 1.));
+        settle(&mut rt);
+        rt
+    }
+
+    fn settle(rt: &mut Runtime<State>) {
+        for _ in 0..60 {
+            rt.frame(1. / 60.);
+        }
+    }
+
+    #[test]
+    fn a_conversation_without_subagents_shows_every_computer() {
+        let mut s = crate::chat::fixtures::test_state();
+        fixtures::machines_solo(&mut s);
+        s.workspace.agents.scope = None;
+        assert_eq!(agents::scope(&s), Scope::Everywhere);
+        let rt = runtime(s);
+        assert!(
+            rt.presented("agents-scope").is_some(),
+            "the switch is drawn"
+        );
+        assert!(rt.presented("machines-origin").is_some());
+        assert!(rt.presented("agents-fork-empty").is_none());
+    }
+
+    #[test]
+    fn a_conversation_with_subagents_shows_its_family_until_everywhere_is_picked() {
+        let mut s = crate::chat::fixtures::test_state();
+        fixtures::agents(&mut s);
+        assert_eq!(agents::scope(&s), Scope::Thread);
+        let mut rt = runtime(s);
+        assert!(rt.presented("agents-progress").is_some());
+        assert!(rt.presented("machines-origin").is_none());
+        rt.update(|s, _| s.workspace.agents.scope = Some(Scope::Everywhere));
+        settle(&mut rt);
+        assert!(rt.presented("machines-origin").is_some());
+        assert!(rt.presented("agents-progress").is_none());
+        // The pick is for this conversation's family: another one starts over.
+        rt.update(|s, _| {
+            assert!(agents::everywhere(s));
+            crate::workspace::open_thread(s, "t2".into());
+            agents::sync_trail(s);
+            assert_eq!(s.workspace.agents.scope, None);
+        });
     }
 }

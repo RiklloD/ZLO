@@ -1,7 +1,7 @@
 //! Drawing the two docks and their titlebar strip: the work panel
 //! (`Changes`, `Files`, `Outputs`, `History`, `Console`) beside the
 //! conversation and the right pane (`Activity`, `Browser`, `Agents`,
-//! `Routines`, `Machines`, plus an open side chat) at the window's edge.
+//! `Routines`, `Computer`, plus an open side chat) at the window's edge.
 //!
 //! Layout design:
 //! - The titlebar holds one fixed top-right toggle capsule (`Session`, `Work`,

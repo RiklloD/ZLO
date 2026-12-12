@@ -263,10 +263,10 @@ pub fn no_folder(s: &mut State) {
     base(s, None, Some(Tab::Console), |_| {});
 }
 
-/// The backend on another computer: Console says where it runs, Machines
+/// The backend on another computer: Console says where it runs, Computer
 /// shows the computer in use.
 pub fn remote(s: &mut State) {
-    base(s, Some(Tab::Machines), Some(Tab::Console), |x| {
+    base(s, Some(Tab::Computer), Some(Tab::Console), |x| {
         project::fixture_remote(
             x,
             &[("src", true), ("README.md", false), ("Cargo.toml", false)],
@@ -534,13 +534,14 @@ pub fn browser(s: &mut State) {
         .insert("t2".into(), PathBuf::from("/Users/you/Dev/verpin"));
 }
 
-/// Side on Machines: This Mac in use with threads running (a main thread
-/// with two subagents under it, one subagent whose main thread is idle),
-/// three saved computers (online, asleep, refused) and one linked
-/// environment.
+/// Side on Agents, Everywhere: This Mac in use with threads running (a
+/// main thread with two subagents under it, one subagent whose main
+/// thread is idle), three saved computers (online, asleep, refused) and
+/// one linked environment.
 pub fn machines(s: &mut State) {
     use zlo_client::inbox::{InboxState, InboxStatus};
-    base(s, Some(Tab::Machines), None, |_| {});
+    base(s, Some(Tab::Agents), None, |_| {});
+    s.workspace.agents.scope = Some(super::agents::Scope::Everywhere);
     crate::pages::computers::fixtures::base(s);
     let now = chrono::Utc::now().timestamp_millis();
     let mut a = crate::workspace::fixtures::row(
@@ -717,6 +718,102 @@ pub fn machines_wide(s: &mut State) {
 pub fn machines_blocked(s: &mut State) {
     machines(s);
     s.workspace.machines.picked = Some(crate::pages::computers::fixtures::OLD.into());
+}
+
+/// A reading for the Computer tab's scenes: `cpu` 0..=1 now, after a
+/// strip that climbs to it.
+fn reading(
+    s: &mut State,
+    key: &str,
+    cores: u32,
+    cpu: f32,
+    memory_gib: (f64, f64),
+    disk_gb: (f64, f64),
+) {
+    const GIB: f64 = 1024. * 1024. * 1024.;
+    let strip: Vec<f32> = (0..super::computer::STRIP)
+        .map(|ix| {
+            let t = ix as f32 / (super::computer::STRIP - 1) as f32;
+            let wave = ((ix * 7 % 11) as f32 / 11. - 0.5) * 0.18;
+            (cpu * (0.35 + 0.65 * t * t) + wave * (0.4 + t)).clamp(0.02, 1.)
+        })
+        .chain([cpu])
+        .skip(1)
+        .collect();
+    super::computer::fixture(
+        s,
+        key,
+        zlo_client::peer::EnvironmentResources {
+            cpu_count: cores,
+            load_1m: f64::from(cpu) * f64::from(cores),
+            memory_total_bytes: (memory_gib.1 * GIB) as u64,
+            memory_available_bytes: ((memory_gib.1 - memory_gib.0) * GIB) as u64,
+            active_turns: 0,
+            cpu_usage: Some(f64::from(cpu)),
+            disk_total_bytes: (disk_gb.1 * 1e9) as u64,
+            disk_available_bytes: ((disk_gb.1 - disk_gb.0) * 1e9) as u64,
+        },
+        &strip,
+    );
+}
+
+/// Side on Computer: This Mac working hard, Studio calm, the others not
+/// connected.
+pub fn computer(s: &mut State) {
+    machines(s);
+    s.prefs.side_tab = Tab::Computer.id().into();
+    reading(
+        s,
+        zlo_client::environments::THIS_MAC,
+        12,
+        0.84,
+        (14.7, 30.9),
+        (103., 929.),
+    );
+    reading(
+        s,
+        crate::pages::computers::fixtures::STUDIO,
+        24,
+        0.22,
+        (41.2, 128.),
+        (1210., 2000.),
+    );
+}
+
+/// Computer as most people meet it: one Mac, at rest.
+pub fn computer_solo(s: &mut State) {
+    machines_solo(s);
+    s.prefs.side_tab = Tab::Computer.id().into();
+    reading(
+        s,
+        zlo_client::environments::THIS_MAC,
+        10,
+        0.12,
+        (9.8, 16.),
+        (212., 494.),
+    );
+}
+
+/// One Mac out of everything: CPU pinned, memory short, disk nearly full.
+pub fn computer_pressed(s: &mut State) {
+    machines_solo(s);
+    s.prefs.side_tab = Tab::Computer.id().into();
+    reading(
+        s,
+        zlo_client::environments::THIS_MAC,
+        8,
+        0.97,
+        (14.4, 16.),
+        (243., 251.),
+    );
+}
+
+/// Computer in an expanded pane: the computers side by side.
+pub fn computer_wide(s: &mut State) {
+    computer(s);
+    if let Some(c) = s.chat.as_mut() {
+        c.side.wide[Dock::Side.ix()] = true;
+    }
 }
 
 /// The conversation's files as the gateway lists them: two written by the

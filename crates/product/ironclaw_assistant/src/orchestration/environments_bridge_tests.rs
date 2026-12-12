@@ -82,6 +82,7 @@ impl PeerLinkService for Links {
                 memory_total_bytes: 100,
                 memory_available_bytes: 50,
                 active_turns: 1,
+                ..EnvironmentResources::default()
             })
         } else {
             Err(PeerLinkError::Revoked("desktop".into()))

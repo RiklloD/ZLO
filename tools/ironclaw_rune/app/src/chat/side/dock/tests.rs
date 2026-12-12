@@ -110,7 +110,7 @@ fn the_titlebar_toggles_never_move() {
         "side-tab-browser",
         "side-tab-agents",
         "side-tab-routines",
-        "side-tab-machines",
+        "side-tab-computer",
     ]) {
         let e = elements
             .iter()
@@ -161,7 +161,7 @@ fn each_dock_draws_its_tabs_as_one_rail() {
                 "side-tab-browser",
                 "side-tab-agents",
                 "side-tab-routines",
-                "side-tab-machines",
+                "side-tab-computer",
             ],
         ),
     ];
@@ -203,7 +203,7 @@ fn each_dock_draws_its_tabs_as_one_rail() {
         "side-tab-browser",
         "side-tab-agents",
         "side-tab-routines",
-        "side-tab-machines",
+        "side-tab-computer",
     ]
     .into_iter()
     .map(|k| rt.presented(k).expect(k).0)
@@ -259,16 +259,16 @@ fn the_active_tab_highlight_sits_on_its_pill_and_glides_on_a_switch() {
         );
     }
     // Switch the right pane to the tab at the rail's far end.
-    rt.update(|s, _| super::super::show(s, Tab::Machines));
+    rt.update(|s, _| super::super::show(s, Tab::Computer));
     run(&mut rt, 4);
     let (mid, _) = rt.presented("side-side-tab-glide").expect("drawn");
-    let (to, _) = rt.presented("side-tab-machines").expect("drawn");
+    let (to, _) = rt.presented("side-tab-computer").expect("drawn");
     assert!(
         (mid[0] - to[0]).abs() > 1.,
         "a few frames in, the highlight is still on its way: {mid:?} vs {to:?}"
     );
     run(&mut rt, 60);
-    assert!(on(&rt, "side", "machines"), "it lands on the new pill");
+    assert!(on(&rt, "side", "computer"), "it lands on the new pill");
     // Widened to one row, it rides with the pills.
     rt.update(|s, _| {
         if let Some(x) = super::side_mut(s) {
@@ -276,7 +276,7 @@ fn the_active_tab_highlight_sits_on_its_pill_and_glides_on_a_switch() {
         }
     });
     run(&mut rt, 90);
-    assert!(on(&rt, "side", "machines"), "it follows a resize");
+    assert!(on(&rt, "side", "computer"), "it follows a resize");
 }
 
 /// A dock slides on `panels::reveal`, the sidebar's spring: the

@@ -4799,6 +4799,7 @@ dependencies = [
  "ironclaw_host_api",
  "ironclaw_libsql_runtime",
  "ironclaw_product_contracts",
+ "libc",
  "libsql",
  "secrecy",
  "serde",

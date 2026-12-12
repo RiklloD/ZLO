@@ -14,8 +14,8 @@ use ironclaw_product_contracts::environment_access::{
 };
 use ironclaw_product_contracts::peer::{
     AGENT_REQUESTS_PATH, AgentRequestAnswer, AgentRequestList, AgentRequestView, BalancePreference,
-    LinkEnvironmentRequest, PEER_LINKS_PATH, PeerLinkList, PeerLinkPreferenceRequest,
-    PeerLinkSummary,
+    EnvironmentResources, LinkEnvironmentRequest, PEER_LINKS_PATH, PEER_RESOURCES_PATH,
+    PeerLinkList, PeerLinkPreferenceRequest, PeerLinkSummary,
 };
 use reqwest::Method;
 use serde::Serialize;
@@ -190,6 +190,13 @@ impl Client {
     ) -> Result<PairingCodeIssued, ClientError> {
         self.send(self.request(Method::POST, PAIRING_CODES_PATH).json(request))
             .await
+    }
+
+    /// `GET /api/peer/v1/resources`: this computer's CPU, memory and disk
+    /// right now. The route linked computers balance work by; a device
+    /// with the orchestration read scope may read it too.
+    pub async fn resources(&self) -> Result<EnvironmentResources, ClientError> {
+        self.get(PEER_RESOURCES_PATH).await
     }
 
     /// `GET /api/peer-links`: the computers this one is linked to.

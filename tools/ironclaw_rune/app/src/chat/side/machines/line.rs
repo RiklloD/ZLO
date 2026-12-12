@@ -1,6 +1,7 @@
 //! The line map: the app at the head, every computer a station on the
-//! line down from it, computers found on the tailnet and "Add a computer"
-//! as stops not built yet. A station's dot and its branch to the card say
+//! line down from it. Adding a computer (one found on the tailnet, or
+//! "Add a computer") is listed by the Computer tab; only a line with no
+//! computer yet ends in those as stops not built. A station's dot and its branch to the card say
 //! how the connection stands: solid when ZLO is connected, dashed when
 //! the computer is asleep or not connected yet, red when it needs fixing.
 //!
@@ -296,9 +297,11 @@ fn ghost(s: &State, key: &str, title: String, sub: String, action: Option<El>) -
     line
 }
 
-/// The stops after the saved computers: each computer found on the
-/// tailnet that is not saved yet, then "Add a computer".
-fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
+/// The ways to another computer, as the Computer tab lists them under
+/// its cards: each computer found on the tailnet that is not saved yet,
+/// then "Add a computer". Each comes with the key of its stop on the line,
+/// for a line with no computer on it yet ([`unbuilt`]).
+pub(in crate::chat::side) fn offers(s: &State, k: &Kit) -> Vec<(String, El)> {
     let p = &s.palette;
     let page = &s.remote.page;
     let mut out = Vec::new();
@@ -325,10 +328,8 @@ fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
         )
         .build(k)
         .key(format!("machine-found-connect-{host}"));
-        out.push(stop(
-            s,
-            &format!("found-{host}"),
-            Hang::unbuilt(s, false),
+        out.push((
+            format!("found-{host}"),
             ghost(
                 s,
                 &format!("machine-found-{host}"),
@@ -343,10 +344,8 @@ fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
     } else {
         "Pair another computer that runs ZLO"
     };
-    out.push(stop(
-        s,
-        "add",
-        Hang::unbuilt(s, true),
+    out.push((
+        "add".to_string(),
         ghost(s, "machines-add", "Add a computer".into(), sub.into(), None)
             .hover(p.hover)
             .press(p.hover)
@@ -359,6 +358,19 @@ fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
             .on_press(|s: &mut State| crate::workspace::show(s, Page::Computers)),
     ));
     out
+}
+
+/// A line with no computer on it yet ends in the ways to add one, so the
+/// map is never a dead end; with computers on it, adding one is the
+/// Computer tab's.
+fn unbuilt(s: &State, k: &Kit) -> Vec<El> {
+    let offers = offers(s, k);
+    let n = offers.len();
+    offers
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (key, body))| stop(s, &key, Hang::unbuilt(s, ix + 1 == n), body))
+        .collect()
 }
 
 /// The map: the origin, the stations, the stops not built yet.
@@ -387,12 +399,15 @@ fn map(s: &State, k: &Kit, fleet: &[Machine<'_>], open: Option<&str>, wide: bool
                 ink: card::state_color(&m.state, s),
                 here: here == Some(ix),
                 lit: here.is_some_and(|at| ix <= at),
-                last: false,
+                last: ix + 1 == fleet.len(),
             },
             station(s, k, m, is_open, wide),
         ));
     }
-    list.children(unbuilt(s, k))
+    if fleet.is_empty() {
+        list = list.children(unbuilt(s, k));
+    }
+    list
 }
 
 /// The wide layout's right half: the open station's name, state and next

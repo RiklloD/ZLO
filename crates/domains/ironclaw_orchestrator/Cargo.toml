@@ -37,6 +37,10 @@ tokio = { workspace = true, features = ["rt", "sync", "time", "macros", "fs"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 
+# `resources`: CPU time counters (macOS) and the home volume's size.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "process", "fs"] }
