@@ -27,15 +27,23 @@ pub const SCENES: &[Scene] = &[
     ("bench-typing", crate::bench::typing),
     ("chat-context-banner", crate::chat::fixtures::context_banner),
     ("chat-long-draft", crate::chat::fixtures::long_draft),
+    ("chat-wallpaper-alpenglow", |s| {
+        crate::chat::fixtures::wallpaper_window(s, "alpenglow", 0.25)
+    }),
     ("chat-wallpaper-conversation", |s| {
         crate::chat::fixtures::wallpaper_area(s, "conversation")
     }),
-    (
-        "chat-wallpaper-window",
-        crate::chat::fixtures::wallpaper_window,
-    ),
+    ("chat-wallpaper-galaxy", |s| {
+        crate::chat::fixtures::wallpaper_window(s, "galaxy", 0.25)
+    }),
+    ("chat-wallpaper-nebula", |s| {
+        crate::chat::fixtures::wallpaper_window(s, "nebula", 0.25)
+    }),
     ("chat-wallpaper-pane", |s| {
         crate::chat::fixtures::wallpaper_area(s, "pane")
+    }),
+    ("chat-wallpaper-window", |s| {
+        crate::chat::fixtures::wallpaper_window(s, "dusk", 0.35)
     }),
     // A reconnect's loading screen (the caption shows late).
     ("loading", |s| {

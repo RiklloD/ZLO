@@ -17,6 +17,7 @@ pub mod paint;
 pub mod panels;
 pub mod paper;
 pub mod prefs;
+pub mod space;
 pub mod styles;
 pub mod themes;
 pub mod tune;

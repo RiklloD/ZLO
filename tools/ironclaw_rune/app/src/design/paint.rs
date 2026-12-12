@@ -1,5 +1,5 @@
 //! Wallpaper painting on the CPU, free of any UI toolkit so it runs on a
-//! background thread (and in a plain test): a painted sky scene or a picture,
+//! background thread (and in a plain test): a painted scene or a picture,
 //! redrawn through one of Zeron's background effects. The app lays it over the
 //! window at the opacity the person picked.
 //!
@@ -11,7 +11,14 @@ use image::{Rgba, RgbaImage};
 pub type Rgb = [f32; 3];
 
 /// Painted scenes: (id, name). "auto" picks Sky on light and Dusk on dark.
-pub const SCENES: [(&str, &str); 3] = [("sky", "Sky"), ("dusk", "Dusk"), ("night", "Night")];
+pub const SCENES: [(&str, &str); 6] = [
+    ("sky", "Sky"),
+    ("dusk", "Dusk"),
+    ("night", "Night"),
+    ("alpenglow", "Alpenglow"),
+    ("galaxy", "Galaxy"),
+    ("nebula", "Nebula"),
+];
 
 /// Background effects: (id, name).
 pub const EFFECTS: [(&str, &str); 5] = [
@@ -27,11 +34,11 @@ pub const EFFECTS: [(&str, &str); 5] = [
 pub struct Canvas {
     pub w: u32,
     pub h: u32,
-    px: Vec<Rgb>,
+    pub(super) px: Vec<Rgb>,
 }
 
 impl Canvas {
-    fn new(w: u32, h: u32) -> Self {
+    pub(super) fn new(w: u32, h: u32) -> Self {
         Self {
             w,
             h,
@@ -81,9 +88,18 @@ impl Canvas {
     }
 }
 
+/// Whether a scene holds detail finer than a point (stars, ridgelines), so
+/// it gains from being painted in device pixels.
+pub fn fine(id: &str) -> bool {
+    matches!(id, "alpenglow" | "galaxy" | "nebula")
+}
+
 /// Paint a scene at `w`×`h`. Unknown ids paint Sky.
 pub fn scene(id: &str, w: u32, h: u32) -> Canvas {
     let look = match id {
+        "alpenglow" => return alpenglow(w, h),
+        "galaxy" => return super::space::galaxy(w, h),
+        "nebula" => return super::space::nebula(w, h),
         "dusk" => &DUSK,
         "night" => &NIGHT,
         _ => &SKY,
@@ -145,6 +161,75 @@ pub fn scene(id: &str, w: u32, h: u32) -> Canvas {
         }
     }
     out
+}
+
+// Build the curves once per column. Keep the sun round even in a narrow
+// sidebar by measuring its radius against the shorter side.
+fn columns<F: Fn(f32) -> Rgb>(w: u32, h: u32, column: impl Fn(f32) -> F) -> Canvas {
+    let mut c = Canvas::new(w, h);
+    for x in 0..w {
+        let shade = column((x as f32 + 0.5) / w as f32);
+        for y in 0..h {
+            let color = shade((y as f32 + 0.5) / h as f32);
+            // A little grain breaks up long gradients, especially at low opacity.
+            let grain = (hash(x as i32, y as i32, 82) - 0.5) * 0.025;
+            c.px[(y * w + x) as usize] = color.map(|ch| (ch + grain).clamp(0., 1.));
+        }
+    }
+    c
+}
+
+fn alpenglow(w: u32, h: u32) -> Canvas {
+    let scale = w.min(h) as f32;
+    columns(w, h, |u| {
+        let x = (u - 0.69) * w as f32 / scale;
+        let ridges = [
+            (0.40, 0.16, [0.86, 0.29, 0.42]),
+            (0.48, 0.12, [0.57, 0.18, 0.44]),
+            (0.58, 0.09, [0.30, 0.12, 0.37]),
+            (0.67, 0.06, [0.09, 0.07, 0.24]),
+        ]
+        .map(|(base, height, color)| {
+            let rock = fbm(u * 6., base * 33., 8, 73);
+            (
+                base + height * (1.9 - 2. * rock - 2. * (0.69 - u).abs()),
+                color,
+            )
+        });
+        move |v| {
+            // Mirror the ridges below the waterline and break up the reflection
+            // with short horizontal ripples that grow toward the foreground.
+            let water = (v - 0.71).max(0.);
+            let ripple = noise(u * 47., v * 370., 33) - 0.5;
+            let y = v - water * (2. + ripple * 0.27);
+            let r = (x * x + ((y - 0.42) * h as f32 / scale).powi(2)).sqrt();
+            let sky = gradient(
+                &[
+                    (0., [0.23, 0.12, 0.54]),
+                    (0.29, [1., 0.32, 0.43]),
+                    (0.54, [1., 0.76, 0.35]),
+                    (0.71, [1., 0.91, 0.65]),
+                ],
+                y,
+            );
+            let mut c = mix(sky, [1., 0.81, 0.34], 0.75 / (1. + 9. * r * r));
+            c = mix(c, [1., 0.98, 0.78], smoothstep(0.109, 0.106, r));
+            for (edge, color) in ridges {
+                let haze = smoothstep(edge, 0.76, y) * 0.28;
+                c = mix(
+                    c,
+                    mix(color, sky, haze),
+                    smoothstep(edge - 0.001, edge + 0.001, y),
+                );
+            }
+            if water > 0. {
+                c = mix(c, [0.12, 0.03, 0.32], water * 1.85);
+                let path = 1. / (1. + (x * 11.).powi(2));
+                c = mix(c, [1., 0.78, 0.38], path * (0.5 + ripple));
+            }
+            c
+        }
+    })
 }
 
 /// Redraw the picture through an effect id from [`EFFECTS`]. The effects
@@ -389,7 +474,7 @@ fn noise(x: f32, y: f32, seed: u32) -> f32 {
     a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
 }
 
-fn hash(x: i32, y: i32, seed: u32) -> f32 {
+pub(super) fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
         ^ (y as u32).wrapping_mul(0x1656_67b1)
         ^ seed.wrapping_mul(0x9e37_79b9);
@@ -398,7 +483,7 @@ fn hash(x: i32, y: i32, seed: u32) -> f32 {
     (h ^ (h >> 16)) as f32 / u32::MAX as f32
 }
 
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(super) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }

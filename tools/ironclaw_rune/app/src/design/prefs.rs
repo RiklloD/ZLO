@@ -11,7 +11,7 @@ pub enum Wallpaper {
     None,
     /// The old generated colour wash; read as the default scene.
     Aurora,
-    /// A landscape painted in code (`wallpaper::SCENES`), "auto" picks one
+    /// A scene painted in code (`paint::SCENES`), "auto" picks one
     /// by the color scheme.
     Scene {
         name: String,
