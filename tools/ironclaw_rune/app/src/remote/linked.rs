@@ -262,6 +262,8 @@ pub(crate) fn start_polling(s: &mut State) {
         return;
     }
     s.remote.linked.polling = Some(s.remote.tag.clone());
+    // The composer offers linked computers (`chat::offload`).
+    load_links(s);
     poll(s);
 }
 

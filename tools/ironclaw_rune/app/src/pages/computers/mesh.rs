@@ -91,7 +91,13 @@ pub(super) fn next_step(s: &State) -> NextStep {
 
 /// Render the action button for a `NextStep` (used as Primary in the hero and
 /// Secondary in the QR fallback card).
-pub(super) fn step_button(s: &State, k: &Kit, step: &NextStep, kind: Btn, key_prefix: &str) -> Option<El> {
+pub(super) fn step_button(
+    s: &State,
+    k: &Kit,
+    step: &NextStep,
+    kind: Btn,
+    key_prefix: &str,
+) -> Option<El> {
     let busy = s.remote.page.remote_access.busy;
     match step {
         NextStep::InstallTailscale => Some(
@@ -108,8 +114,15 @@ pub(super) fn step_button(s: &State, k: &Kit, step: &NextStep, kind: Btn, key_pr
         NextStep::TurnOnTailscale => Some(
             pressable(
                 loading(
-                    button(if busy { "Starting…" } else { "Turn on Tailscale" }, kind)
-                        .on_press(pairing::start_tailscale),
+                    button(
+                        if busy {
+                            "Starting…"
+                        } else {
+                            "Turn on Tailscale"
+                        },
+                        kind,
+                    )
+                    .on_press(pairing::start_tailscale),
                     busy,
                 )
                 .build(k),
@@ -143,8 +156,15 @@ pub(super) fn step_button(s: &State, k: &Kit, step: &NextStep, kind: Btn, key_pr
         NextStep::TurnOnAccess => Some(
             pressable(
                 loading(
-                    button(if busy { "Enabling…" } else { "Turn on access" }, kind)
-                        .on_press(|s: &mut State| pairing::set_remote_access(s, true)),
+                    button(
+                        if busy {
+                            "Enabling…"
+                        } else {
+                            "Turn on access"
+                        },
+                        kind,
+                    )
+                    .on_press(|s: &mut State| pairing::set_remote_access(s, true)),
                     busy,
                 )
                 .build(k),
@@ -179,7 +199,9 @@ fn dot(p: &Palette, tone: Tone, breathing: bool) -> El {
         .fill(tone_ink(p, tone))
         .a11y_hidden();
     if breathing {
-        d = d.key("mesh-dot-breathe").cycle(loops::breathe(1.2, 0., &loops::BREATH_55));
+        d = d
+            .key("mesh-dot-breathe")
+            .cycle(loops::breathe(1.2, 0., &loops::BREATH_55));
     }
     d
 }
@@ -263,11 +285,7 @@ pub(super) fn os_icon(os: &str, ssh_only: bool) -> &'static rune::Icon {
     }
 }
 
-fn peer_chip(
-    s: &State,
-    env: &SavedEnvironment,
-    active: bool,
-) -> El {
+fn peer_chip(s: &State, env: &SavedEnvironment, active: bool) -> El {
     let p = &s.palette;
     let st = remote::state_of(s, &env.environment_id);
     let (tone, breathing) = match st {
@@ -385,7 +403,12 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
         "App only".to_string()
     } else if !s.remote.registry.run_local_backend {
         "Local off".to_string()
-    } else if let Some(url) = s.remote.descriptor.as_ref().and_then(|d| d.tailnet_url.as_ref()) {
+    } else if let Some(url) = s
+        .remote
+        .descriptor
+        .as_ref()
+        .and_then(|d| d.tailnet_url.as_ref())
+    {
         url.strip_prefix("https://").unwrap_or(url).to_string()
     } else if matches!(step, NextStep::TurnOnAccess) {
         "Local only".to_string()
@@ -586,108 +609,105 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
         .map(|list| list.iter().filter(|d| d.revoked_at.is_none()).count())
         .unwrap_or(0);
 
-    let (icon, ink, breathing, title, detail): (
-        &'static rune::Icon,
-        Color,
-        bool,
-        String,
-        String,
-    ) = match step {
-        NextStep::InstallTailscale => (
-            &crate::icons::CIRCLE_ALERT,
-            p.text_muted,
-            false,
-            "Tailscale isn't installed".into(),
-            "It connects your computers and phone privately, from anywhere.".into(),
-        ),
-        NextStep::TurnOnTailscale => (
-            &crate::icons::TRIANGLE_ALERT,
-            p.warning,
-            false,
-            "Tailscale is off on this Mac".into(),
-            "Your other computers and phone can't reach it until it's on.".into(),
-        ),
-        NextStep::SignInTailscale => (
-            &crate::icons::TRIANGLE_ALERT,
-            p.warning,
-            false,
-            "Sign in to Tailscale".into(),
-            "Use the account your other computers use.".into(),
-        ),
-        NextStep::Starting => (
-            &crate::icons::LOADER_CIRCLE,
-            p.text_muted,
-            true,
-            "Starting Tailscale…".into(),
-            "Checking your tailnet status.".into(),
-        ),
-        NextStep::EnableMagicDns => (
-            &crate::icons::TRIANGLE_ALERT,
-            p.warning,
-            false,
-            "Turn on MagicDNS".into(),
-            "So your devices find this Mac by name.".into(),
-        ),
-        NextStep::EnableHttps => (
-            &crate::icons::TRIANGLE_ALERT,
-            p.warning,
-            false,
-            "Turn on HTTPS certificates".into(),
-            "One switch in the Tailscale admin, under DNS → HTTPS.".into(),
-        ),
-        NextStep::TurnOnAccess => (
-            &crate::icons::NETWORK,
-            p.text_muted,
-            false,
-            "Tailscale is ready".into(),
-            "Turn on Tailscale access so your phone and other computers can use this Mac.".into(),
-        ),
-        NextStep::Ready {
-            tailnet_name,
-            login_name,
-            version,
-            ..
-        } => {
-            let mut parts = Vec::new();
-            if let Some(login) = login_name {
-                parts.push(login.clone());
-            }
-            parts.push(format!(
-                "{computer_count} {}",
-                if computer_count == 1 {
-                    "computer"
-                } else {
-                    "computers"
+    let (icon, ink, breathing, title, detail): (&'static rune::Icon, Color, bool, String, String) =
+        match step {
+            NextStep::InstallTailscale => (
+                &crate::icons::CIRCLE_ALERT,
+                p.text_muted,
+                false,
+                "Tailscale isn't installed".into(),
+                "It connects your computers and phone privately, from anywhere.".into(),
+            ),
+            NextStep::TurnOnTailscale => (
+                &crate::icons::TRIANGLE_ALERT,
+                p.warning,
+                false,
+                "Tailscale is off on this Mac".into(),
+                "Your other computers and phone can't reach it until it's on.".into(),
+            ),
+            NextStep::SignInTailscale => (
+                &crate::icons::TRIANGLE_ALERT,
+                p.warning,
+                false,
+                "Sign in to Tailscale".into(),
+                "Use the account your other computers use.".into(),
+            ),
+            NextStep::Starting => (
+                &crate::icons::LOADER_CIRCLE,
+                p.text_muted,
+                true,
+                "Starting Tailscale…".into(),
+                "Checking your tailnet status.".into(),
+            ),
+            NextStep::EnableMagicDns => (
+                &crate::icons::TRIANGLE_ALERT,
+                p.warning,
+                false,
+                "Turn on MagicDNS".into(),
+                "So your devices find this Mac by name.".into(),
+            ),
+            NextStep::EnableHttps => (
+                &crate::icons::TRIANGLE_ALERT,
+                p.warning,
+                false,
+                "Turn on HTTPS certificates".into(),
+                "One switch in the Tailscale admin, under DNS → HTTPS.".into(),
+            ),
+            NextStep::TurnOnAccess => (
+                &crate::icons::NETWORK,
+                p.text_muted,
+                false,
+                "Tailscale is ready".into(),
+                "Turn on Tailscale access so your phone and other computers can use this Mac."
+                    .into(),
+            ),
+            NextStep::Ready {
+                tailnet_name,
+                login_name,
+                version,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(login) = login_name {
+                    parts.push(login.clone());
                 }
-            ));
-            if active_device_count > 0 {
                 parts.push(format!(
-                    "{active_device_count} {}",
-                    if active_device_count == 1 {
-                        "device"
+                    "{computer_count} {}",
+                    if computer_count == 1 {
+                        "computer"
                     } else {
-                        "devices"
+                        "computers"
                     }
                 ));
+                if active_device_count > 0 {
+                    parts.push(format!(
+                        "{active_device_count} {}",
+                        if active_device_count == 1 {
+                            "device"
+                        } else {
+                            "devices"
+                        }
+                    ));
+                }
+                if !version.is_empty() {
+                    parts.push(format!("Tailscale {version}"));
+                }
+                (
+                    &crate::icons::SHIELD_CHECK,
+                    p.success,
+                    false,
+                    format!("Connected on {tailnet_name}"),
+                    parts.join(" · "),
+                )
             }
-            if !version.is_empty() {
-                parts.push(format!("Tailscale {version}"));
-            }
-            (
-                &crate::icons::SHIELD_CHECK,
-                p.success,
-                false,
-                format!("Connected on {tailnet_name}"),
-                parts.join(" · "),
-            )
-        }
-    };
+        };
 
     let mut icon_el = glyph(icon, 16., ink);
     if breathing {
-        icon_el = icon_el
-            .key("mesh-strip-breathe")
-            .cycle(loops::breathe(1.2, 0., &loops::BREATH_55));
+        icon_el =
+            icon_el
+                .key("mesh-strip-breathe")
+                .cycle(loops::breathe(1.2, 0., &loops::BREATH_55));
     }
 
     let mut copy_col = col()
@@ -709,21 +729,18 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
         let url_clone = url.clone();
         Some(
             pressable(
-                button(
-                    if copied { "Copied" } else { "Copy address" },
-                    Btn::Quiet,
-                )
-                .icon(if copied {
-                    &crate::icons::CHECK
-                } else {
-                    &crate::icons::COPY
-                })
-                .rolling("copy-tailnet-url-label")
-                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                    tx.copy(url_clone.clone());
-                    flash::flash(s, "copy-tailnet-url", tx);
-                })
-                .build(k),
+                button(if copied { "Copied" } else { "Copy address" }, Btn::Quiet)
+                    .icon(if copied {
+                        &crate::icons::CHECK
+                    } else {
+                        &crate::icons::COPY
+                    })
+                    .rolling("copy-tailnet-url-label")
+                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                        tx.copy(url_clone.clone());
+                        flash::flash(s, "copy-tailnet-url", tx);
+                    })
+                    .build(k),
             )
             .key("mesh-copy-address"),
         )

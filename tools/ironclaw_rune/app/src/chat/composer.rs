@@ -380,6 +380,7 @@ pub(crate) fn view(
         .key("composer-actions")
         .gap(6.)
         .center_y()
+        .children(super::offload::button(s, chat, k))
         .child(attach)
         .child(voice)
         .child(send);

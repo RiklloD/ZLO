@@ -139,6 +139,7 @@ pub const SCENES: &[Scene] = &[
         page_with(s, Page::Automations, crate::pages::automations::fixture)
     }),
     ("chat", crate::chat::fixtures::chat),
+    ("chat-offload", crate::chat::fixtures::offload),
     ("chat-gate", crate::chat::fixtures::gate),
     ("chat-sign-in", crate::chat::fixtures::sign_in),
     ("chat-long", crate::chat::fixtures::long),

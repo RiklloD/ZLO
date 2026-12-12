@@ -98,7 +98,9 @@ pub(crate) fn base(s: &mut State) {
         host_name: "Loriks-MacBook-Pro".into(),
         tailnet_name: "tailabc123.ts.net".into(),
         login_name: Some("lorik@example.com".into()),
-        ips: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(100, 101, 2, 3))],
+        ips: vec![std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+            100, 101, 2, 3,
+        ))],
         https_ready: true,
         version: "1.104.1".into(),
     }));

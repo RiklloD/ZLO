@@ -757,6 +757,62 @@ mod tests {
 
     use super::*;
 
+    fn client(base: &str) -> Client {
+        Client::new(crate::connection::Connection {
+            base_url: base.to_string(),
+            token: crate::connection::Token::new("t").unwrap(),
+            token_source: "test".into(),
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn offload_posts_the_environment_and_the_typed_task() {
+        let (base, seen) = crate::test_http::serve(
+            200,
+            r#"{"taskId":"task_1","status":"running","environment":"Verpin cloud"}"#,
+        )
+        .await;
+        let sent = client(&base)
+            .offload_thread("t 1", "env-1", Some("  run the tests "))
+            .await
+            .unwrap();
+        assert_eq!(sent.task_id, "task_1");
+        assert_eq!(sent.environment.as_deref(), Some("Verpin cloud"));
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen[0]
+                .line
+                .starts_with("POST /api/webchat/v2/threads/t%201/offload"),
+            "{}",
+            seen[0].line
+        );
+        let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(
+            body,
+            json!({ "environment": "env-1", "task": "run the tests" })
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_task_is_left_out_and_a_refusal_keeps_its_sentence() {
+        let (base, seen) = crate::test_http::serve(
+            200,
+            r#"{"ok":false,"error":"refused","message":"Out of credits: add credits on the Credits page."}"#,
+        )
+        .await;
+        let err = client(&base)
+            .offload_thread("t1", "env-1", Some("  "))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, ClientError::Refused { message, .. } if message.starts_with("Out of credits")),
+            "{err:?}"
+        );
+        let body: Value = serde_json::from_str(&seen.lock().unwrap()[0].body).unwrap();
+        assert_eq!(body, json!({ "environment": "env-1" }));
+    }
+
     /// The backend's `native_fork` strategy (or, from an older lineage row,
     /// a copied-message count) marks a fork that carries its parent's history.
     #[test]
@@ -1228,6 +1284,37 @@ impl Client {
             )
             .await?;
         Ok(())
+    }
+}
+
+/// The task that follows a thread sent to a linked environment.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Offloaded {
+    pub task_id: String,
+    /// The environment's label, as the backend resolved it.
+    #[serde(default)]
+    pub environment: Option<String>,
+}
+
+impl Client {
+    /// Send a thread to a linked environment as one task (`POST
+    /// /threads/{id}/offload`): its conversation and folder go along, `task`
+    /// says what to do there (none continues the work). A refusal (no such
+    /// link, the environment's own reason) is [`ClientError::Refused`]; a
+    /// backend without the route answers not found.
+    pub async fn offload_thread(
+        &self,
+        thread_id: &str,
+        environment: &str,
+        task: Option<&str>,
+    ) -> Result<Offloaded, ClientError> {
+        let mut body = json!({ "environment": environment });
+        if let Some(task) = task.map(str::trim).filter(|t| !t.is_empty()) {
+            body["task"] = json!(task);
+        }
+        self.orch_post(format!("{V2}/threads/{}/offload", seg(thread_id)), body)
+            .await
     }
 }
 

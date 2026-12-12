@@ -909,3 +909,19 @@ pub fn secret_request(s: &mut State, fields: bool) {
     }];
     refold(s);
 }
+
+/// The chat with a linked computer that takes work: the composer shows the
+/// cloud button (`chat::offload`).
+pub fn offload(s: &mut State) {
+    chat(s);
+    let link = serde_json::from_value(serde_json::json!({
+        "environment_id": "9b7c1f6e-1a2b-4c3d-8e9f-001122334455",
+        "label": "Verpin cloud",
+        "urls": ["https://cloud.example"],
+        "access": "operate",
+        "linked_at": "2026-12-01T00:00:00Z",
+        "expires_at": "2099-01-01T00:00:00Z",
+    }));
+    // silent-ok: a fixture; a link that does not decode shows the chat without the button.
+    s.remote.linked.links = Some(Ok(link.into_iter().collect()));
+}

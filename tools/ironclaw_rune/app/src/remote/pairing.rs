@@ -697,11 +697,10 @@ pub fn tailnet_link_origin(s: &State) -> Option<String> {
         return Some(url.clone());
     }
     if super::backend_is_remote(s)
-        && let Some(base) = s
-            .rt
-            .backend
-            .as_ref()
-            .map(|b| b.client().connection().base_url.clone())
+        && let Some(base) =
+            s.rt.backend
+                .as_ref()
+                .map(|b| b.client().connection().base_url.clone())
         && base.starts_with("https://")
     {
         return Some(base);
@@ -952,12 +951,7 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
 /// changed), retrying up to `retries_left` times while the backend restarts.
 /// Once the descriptor reflects `expected_on`, re-runs tailnet discovery and
 /// auto-generates the phone QR code if enabled.
-fn refresh_descriptor_until(
-    s: &mut State,
-    expected_on: bool,
-    after_secs: u64,
-    retries_left: u8,
-) {
+fn refresh_descriptor_until(s: &mut State, expected_on: bool, after_secs: u64, retries_left: u8) {
     let Some(origin) =
         s.rt.backend
             .as_ref()
