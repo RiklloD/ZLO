@@ -13,7 +13,8 @@
 
 use async_trait::async_trait;
 use ironclaw_extension_contracts::plugin_ui::{
-    PluginUiAction, PluginUiNode, PluginUiSlotDescriptor, PluginUiSlotId, PluginUiSlotKind,
+    PluginUiAction, PluginUiNode, PluginUiSlotDescriptor, PluginUiSlotEnvironment, PluginUiSlotId,
+    PluginUiSlotKind,
 };
 use ironclaw_host_api::ids::{ExtensionId, ThreadId};
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,9 @@ pub struct PluginUiSlotInfo {
     pub title: String,
     /// Package-relative icon asset path, when the slot declares one.
     pub icon: Option<String>,
+    /// `composer.action`: the computer its button sends threads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<PluginUiSlotEnvironment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

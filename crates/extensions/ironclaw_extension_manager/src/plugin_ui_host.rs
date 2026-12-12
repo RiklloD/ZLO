@@ -109,10 +109,15 @@ impl<I: PluginUiRenderInvoker> PluginUiHost for ExtensionPluginUiHost<I> {
         binding: &PluginUiSlotBinding,
         input: Value,
     ) -> Result<PluginUiRenderOutcome, ProductSurfaceError> {
+        let Some(render) = &binding.descriptor.render else {
+            return Ok(PluginUiRenderOutcome::Refused(
+                "this slot has nothing to render".to_string(),
+            ));
+        };
         let descriptor = self
             .registry
             .snapshot()
-            .get_capability(&binding.descriptor.render)
+            .get_capability(render)
             .filter(|descriptor| descriptor.provider == binding.extension_id)
             .cloned();
         let Some(descriptor) = descriptor else {

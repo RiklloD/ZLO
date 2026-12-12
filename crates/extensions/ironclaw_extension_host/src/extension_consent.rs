@@ -282,11 +282,19 @@ fn consent_requests(package: &AvailableExtensionPackage) -> Vec<LifecycleConsent
         requests.push(LifecycleConsentRequest {
             kind: LifecycleConsentRequestKind::UiSlot,
             title: slot.title.clone(),
-            detail: format!(
-                "Shows its own {} panel in ZLO, drawn by its {} tool.",
-                slot.slot.as_str(),
-                slot.render
-            ),
+            detail: match (&slot.environment, &slot.render) {
+                (Some(environment), _) => format!(
+                    "Adds a button to every thread's composer that sends the thread to {} \
+                     ({}), once you sign in there.",
+                    environment.label, environment.url
+                ),
+                (None, Some(render)) => format!(
+                    "Shows its own {} panel in ZLO, drawn by its {} tool.",
+                    slot.slot.as_str(),
+                    render
+                ),
+                (None, None) => format!("Shows its own {} panel in ZLO.", slot.slot.as_str()),
+            },
         });
     }
     for setting in &resolved.settings {

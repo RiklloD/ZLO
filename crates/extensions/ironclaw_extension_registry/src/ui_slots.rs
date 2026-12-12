@@ -48,13 +48,17 @@ pub(crate) fn validate_ui_slots(
         if !seen.insert(slot.id.as_str()) {
             return Err(format!("[[ui.slots]] id `{}` is declared twice", slot.id));
         }
+        // A composer.action button is drawn by the host: no render tool needed.
+        let Some(render) = &slot.render else {
+            continue;
+        };
         let tool = tools
             .iter()
-            .find(|tool| tool.id == slot.render)
+            .find(|tool| tool.id == *render)
             .ok_or_else(|| {
                 format!(
                     "ui slot `{}` render tool `{}` is not one of this extension's [[tools]]",
-                    slot.id, slot.render
+                    slot.id, render
                 )
             })?;
         validate_render_tool(slot, tool)?;

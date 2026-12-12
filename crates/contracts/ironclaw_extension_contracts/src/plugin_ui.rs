@@ -51,6 +51,13 @@ pub enum PluginUiSlotKind {
     /// A page under Settings.
     #[serde(rename = "settings.page")]
     SettingsPage,
+    /// A button in every thread's composer that sends the thread to a
+    /// computer the plugin offers (its `environment`). The host draws the
+    /// button and does the send through its own peer link; no plugin code
+    /// runs on a press. `render` is optional and, when given, must render a
+    /// single `badge` or `text` (the button's tooltip line).
+    #[serde(rename = "composer.action")]
+    ComposerAction,
 }
 
 impl PluginUiSlotKind {
@@ -59,6 +66,7 @@ impl PluginUiSlotKind {
             Self::PanelTab => "panel.tab",
             Self::SidebarSessionRowBadge => "sidebar.session_row.badge",
             Self::SettingsPage => "settings.page",
+            Self::ComposerAction => "composer.action",
         }
     }
 }
@@ -110,6 +118,84 @@ impl fmt::Display for PluginUiSlotId {
     }
 }
 
+/// The access a plugin's environment asks for when it is linked; the same
+/// three levels as a hand-made agent link.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginUiEnvironmentAccess {
+    ReadOnly,
+    #[default]
+    Operate,
+    Full,
+}
+
+/// A computer a plugin offers (`[ui.slots.environment]` of a
+/// `composer.action` slot): another ZLO-compatible peer the host links with
+/// a one-time code, exactly like Settings → Computers → Agent links. The
+/// plugin never sees the link's token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginUiSlotEnvironment {
+    /// What the computer is called in ZLO ("Verpin cloud").
+    pub label: String,
+    /// Its peer address: `https://…`, or `http://` on a loopback host.
+    pub url: String,
+    #[serde(default)]
+    pub access: PluginUiEnvironmentAccess,
+    /// Where the person signs in and gets the one-time code (https).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_url: Option<String>,
+}
+
+impl PluginUiSlotEnvironment {
+    fn validate(&self, slot_id: &str) -> Result<(), PluginUiSlotError> {
+        let bad = |reason: &str| PluginUiSlotError::InvalidEnvironment {
+            slot_id: slot_id.to_string(),
+            reason: reason.to_string(),
+        };
+        let label = self.label.trim();
+        if label.is_empty()
+            || self.label.chars().count() > MAX_TITLE_CHARS
+            || self.label.chars().any(char::is_control)
+        {
+            return Err(bad("label must be 1-80 printable characters"));
+        }
+        if !peer_url_ok(&self.url, true) {
+            return Err(bad(
+                "url must be https (or http on localhost/127.0.0.1) with a host",
+            ));
+        }
+        if let Some(url) = &self.sign_in_url
+            && !peer_url_ok(url, false)
+        {
+            return Err(bad("sign_in_url must be an https address"));
+        }
+        Ok(())
+    }
+}
+
+/// `https://host…`, or `http://` to a loopback host when `loopback_http`.
+fn peer_url_ok(url: &str, loopback_http: bool) -> bool {
+    if url.len() > 512 || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let (rest, https) = if let Some(rest) = url.strip_prefix("https://") {
+        (rest, true)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (rest, false)
+    } else {
+        return false;
+    };
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host_port.is_empty() || host_port.contains('@') {
+        return false;
+    }
+    let host = host_port
+        .rsplit_once(':')
+        .map_or(host_port, |(host, _)| host);
+    https || (loopback_http && matches!(host, "localhost" | "127.0.0.1" | "[::1]"))
+}
+
 /// One `[[ui.slots]]` declaration, as carried in the resolved manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,8 +206,13 @@ pub struct PluginUiSlotDescriptor {
     /// Package-relative asset path of the slot's icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// The extension's own tool that produces the tree.
-    pub render: CapabilityId,
+    /// The extension's own tool that produces the tree. Required for every
+    /// kind but `composer.action`, whose button the host draws.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<CapabilityId>,
+    /// `composer.action` only: the computer its button sends threads to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<PluginUiSlotEnvironment>,
 }
 
 impl PluginUiSlotDescriptor {
@@ -145,6 +236,29 @@ impl PluginUiSlotDescriptor {
                 }
             })?;
         }
+        match (self.slot, &self.render, &self.environment) {
+            (PluginUiSlotKind::ComposerAction, _, Some(environment)) => {
+                environment.validate(self.id.as_str())?;
+            }
+            (PluginUiSlotKind::ComposerAction, _, None) => {
+                return Err(PluginUiSlotError::InvalidEnvironment {
+                    slot_id: self.id.to_string(),
+                    reason: "a composer.action slot must declare [ui.slots.environment]".into(),
+                });
+            }
+            (_, _, Some(_)) => {
+                return Err(PluginUiSlotError::InvalidEnvironment {
+                    slot_id: self.id.to_string(),
+                    reason: "only a composer.action slot may declare an environment".into(),
+                });
+            }
+            (_, None, None) => {
+                return Err(PluginUiSlotError::MissingRender {
+                    slot_id: self.id.to_string(),
+                });
+            }
+            (_, Some(_), None) => {}
+        }
         Ok(())
     }
 }
@@ -157,6 +271,10 @@ pub enum PluginUiSlotError {
     InvalidTitle { slot_id: String },
     #[error("ui slot `{slot_id}` icon is not a package asset path: {reason}")]
     InvalidIcon { slot_id: String, reason: String },
+    #[error("ui slot `{slot_id}` must name its render tool")]
+    MissingRender { slot_id: String },
+    #[error("ui slot `{slot_id}` environment is invalid: {reason}")]
+    InvalidEnvironment { slot_id: String, reason: String },
 }
 
 /// An action name a node sends back to the render tool when the user
@@ -322,8 +440,10 @@ impl PluginUiNode {
         slot: PluginUiSlotKind,
     ) -> Result<Self, PluginUiTreeError> {
         let node = Self::parse(value)?;
-        if slot == PluginUiSlotKind::SidebarSessionRowBadge
-            && !matches!(node, Self::Badge { .. } | Self::Text { .. })
+        if matches!(
+            slot,
+            PluginUiSlotKind::SidebarSessionRowBadge | PluginUiSlotKind::ComposerAction
+        ) && !matches!(node, Self::Badge { .. } | Self::Text { .. })
         {
             return Err(PluginUiTreeError::WrongRootForSlot {
                 slot: slot.as_str(),
