@@ -161,6 +161,10 @@ The script builds the backend and desktop, downloads and verifies the pinned com
 | `sh tools/ironclaw_rune/bundle.sh --no-install` | Build only, to `tools/ironclaw_rune/target/ZLO.app` |
 | `sh tools/ironclaw_rune/bundle.sh --light` | Build and install **ZLO Light.app**, which has no backend and no computer-use engine. It's a separate app, so it never replaces ZLO. |
 
+For faster local bundle builds, install [0xtlt’s Forge v0.2.0](https://github.com/0xtlt/forge/releases/tag/v0.2.0) (the Rust build tool, not Foundry) and run `forge setup` once. The bundle script uses Forge for both the desktop and backend when the Rust 1.100.1 backend is ready. Forge shares compiled dependencies across local checkouts and worktrees. The script does not install Forge and defaults to Cargo when Forge is unavailable or in CI. Cargo keeps the repository’s normal Rust pin.
+
+Set `ZLO_BUILD_TOOL=forge` to require Forge and fail if it isn’t ready, or `ZLO_BUILD_TOOL=cargo` to use Cargo even when Forge is installed. Forge may use LLVM for individual crates; the CI and coverage workflows are unchanged.
+
 The backend on its own (for a server) builds with:
 
 ```sh
