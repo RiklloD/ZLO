@@ -108,6 +108,8 @@ pub struct OrchestratorWorktreeRequest {
 /// here: its conversation, its folder (where the environment takes one) and
 /// `task` (what to do there; empty continues the work). The answer is the
 /// task that now follows it; its result comes back to the thread as a turn.
+/// While a task of the thread still runs there, `task` is sent to that task
+/// instead (the answer then carries `steered: true`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrchestratorOffloadRequest {
@@ -116,6 +118,18 @@ pub struct OrchestratorOffloadRequest {
     pub environment: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// Files that travel with the task (the composer's attachments).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<OrchestratorOffloadFile>,
+}
+
+/// One file sent along with an offloaded thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorOffloadFile {
+    pub name: String,
+    /// The file's bytes, base64.
+    pub data: String,
 }
 
 /// Switch the provider/model of `thread_id`'s next turns. Model `default`

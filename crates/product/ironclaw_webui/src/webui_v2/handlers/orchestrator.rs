@@ -369,6 +369,8 @@ pub struct OrchestratorOffloadBody {
     pub environment: String,
     #[serde(default)]
     pub task: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OrchestratorOffloadFile>,
 }
 
 /// `POST /api/webchat/v2/threads/{thread_id}/offload` — send the thread to
@@ -384,6 +386,7 @@ pub async fn orchestrator_thread_offload(
         thread_id,
         environment: body.environment,
         task: body.task,
+        attachments: body.attachments,
     };
     Ok(Json(
         invoke_product_command(

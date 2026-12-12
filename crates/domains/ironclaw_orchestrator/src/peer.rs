@@ -761,6 +761,9 @@ impl Engine {
         if let Some(isolation) = &req.isolation {
             launch["isolation"] = json!(isolation);
         }
+        if let Some(files) = input.get("attachments").filter(|a| a.is_array()) {
+            launch["attachments"] = files.clone();
+        }
         self.store.insert_task(&task).await?;
         self.store.set_hold(&parent.thread_id, None).await?;
         self.store

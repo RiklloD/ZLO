@@ -163,8 +163,51 @@ impl Engine {
             origin_label: String::new(),
             unattended: Some(record.unattended),
         };
+        // A link set to ask first: the work waits for the person's word.
+        if work["apply"] == "ask" {
+            return Some(format!(
+                "The changes made on {} ({} file{}) are ready but not applied: this link asks \
+                 first. Apply them to this folder with t3_task action=\"land\" task_id=\"{}\".{}",
+                record.environment_label,
+                work["files"],
+                if work["files"] == 1 { "" } else { "s" },
+                task.id.as_str(),
+                elsewhere(view),
+            ));
+        }
         let landed = self.land(peers, record, request, work).await;
         Some(landed.note(&record.environment_label, view))
+    }
+
+    /// `t3_task action="land"`: apply a finished remote task's work to the
+    /// folder it left from, now (a link that asks first, or a landing that
+    /// was skipped and whose folder has been put right since).
+    pub(crate) async fn land_task(&self, task: &TaskRecord) -> crate::engine::Result<Value> {
+        let record = self.store().remote_task(&task.id).await?.ok_or_else(|| {
+            crate::error::OrchestratorError::invalid(
+                "That task ran on this machine: its work is already in its folder.",
+            )
+        })?;
+        if task.status != crate::model::TaskStatus::Completed {
+            return Err(crate::error::OrchestratorError::invalid(
+                "Only a completed task has work to apply.",
+            ));
+        }
+        let peers = self.peers()?.clone();
+        let request = PeerToolRequest {
+            input: Value::Null,
+            mode_limit: self.caller_mode(&task.parent_thread).await,
+            caller_key: crate::peer::caller_key(&task.parent_thread),
+            origin_label: String::new(),
+            unattended: Some(record.unattended),
+        };
+        let landed = self.land(&peers, &record, request, &json!({})).await;
+        let applied = matches!(landed, Landed::Applied { .. });
+        Ok(json!({
+            "taskId": task.id.as_str(),
+            "landed": applied,
+            "message": landed.note(&record.environment_label, &Value::Null),
+        }))
     }
 
     async fn land(

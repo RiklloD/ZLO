@@ -83,12 +83,12 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_task",
-        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse).",
+        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse). land: apply a completed task's changes from another machine to this folder, when its result says they are waiting.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["status", "list", "cancel"]},
+                    "action": {"type": "string", "enum": ["status", "list", "cancel", "land"]},
                     "task_id": {"type": "string"},
                     "reason": {"type": "string"}
                 },
@@ -325,8 +325,14 @@ impl Engine {
                         )
                         .await
                     }
+                    "land" => {
+                        let id = TaskId::new(required(&a.task_id, "task_id")?)?;
+                        let task = self.require_task(&id).await?;
+                        self.owned_thread(&task.parent_thread, &ctx.scope).await?;
+                        self.land_task(&task).await
+                    }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be status, list or cancel",
+                        "action must be status, list, cancel or land",
                     )),
                 }
             }

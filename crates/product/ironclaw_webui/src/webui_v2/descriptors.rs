@@ -1768,7 +1768,8 @@ fn orchestrator_thread_offload_descriptor() -> IngressRouteDescriptor {
         WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD,
-        64,
+        // Attached files ride in the body (base64).
+        16 * 1024,
     )
 }
 

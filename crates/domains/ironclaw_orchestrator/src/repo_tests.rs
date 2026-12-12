@@ -876,6 +876,21 @@ async fn remote_work_lands_whole_or_not_at_all() {
 struct ScriptedCloud {
     patch: String,
     calls: std::sync::Mutex<Vec<(String, Value)>>,
+    /// The task is still running there (it takes messages).
+    running: std::sync::atomic::AtomicBool,
+    /// The link asks before its work is applied.
+    ask: std::sync::atomic::AtomicBool,
+}
+
+impl ScriptedCloud {
+    fn new(patch: String) -> Arc<Self> {
+        Arc::new(Self {
+            patch,
+            calls: std::sync::Mutex::new(Vec::new()),
+            running: std::sync::atomic::AtomicBool::new(false),
+            ask: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
 }
 
 #[async_trait]
@@ -951,8 +966,20 @@ impl ironclaw_product_contracts::peer::PeerLinkService for ScriptedCloud {
             .lock()
             .unwrap()
             .push((tool.to_string(), request.input.clone()));
+        use std::sync::atomic::Ordering::SeqCst;
+        let running = self.running.load(SeqCst);
         Ok(match (tool, request.input["action"].as_str()) {
             ("t3_delegate", _) => serde_json::json!({"ok": true, "taskId": "cloud-1"}),
+            ("t3_thread", Some("send")) if running => {
+                serde_json::json!({"ok": true, "taskId": "cloud-1", "queued": 1})
+            }
+            ("t3_thread", Some("send")) => serde_json::json!({
+                "ok": false, "error": "not_running", "message": "That run has finished.",
+            }),
+            ("t3_task", Some("status")) if running => serde_json::json!({
+                "ok": true, "taskId": "cloud-1", "status": "running",
+                "progress": {"message": "Working"},
+            }),
             ("t3_task", Some("changes")) => serde_json::json!({
                 "ok": true,
                 "patch": base64::engine::general_purpose::STANDARD.encode(&self.patch),
@@ -960,7 +987,11 @@ impl ironclaw_product_contracts::peer::PeerLinkService for ScriptedCloud {
             ("t3_task", _) => serde_json::json!({
                 "ok": true, "taskId": "cloud-1", "status": "completed",
                 "summary": "Built it.", "branch": "verpin/build-ab12", "repo": "o/r",
-                "work": {"files": 1},
+                "work": if self.ask.load(SeqCst) {
+                    serde_json::json!({"files": 1, "apply": "ask"})
+                } else {
+                    serde_json::json!({"files": 1})
+                },
             }),
             _ => serde_json::json!({"ok": false, "error": "unsupported", "message": "no"}),
         })
@@ -992,17 +1023,18 @@ async fn an_offloaded_thread_gets_its_work_back_in_its_folder() {
     sh(&f.repo, "git reset -q HEAD && rm out.txt");
     // A local edit that is not pushed travels with the task.
     sh(&f.repo, "echo wip >> a.txt");
-    let cloud = Arc::new(ScriptedCloud {
-        patch,
-        calls: std::sync::Mutex::new(Vec::new()),
-    });
+    let cloud = ScriptedCloud::new(patch);
     f.engine.set_peer_links(cloud.clone());
     let ctx = crate::engine::CallContext::as_thread(&f.thread, None);
 
-    let refused = f.engine.offload(&ctx, " ", None).await.unwrap_err();
+    let refused = f.engine.offload(&ctx, " ", None, &[]).await.unwrap_err();
     assert!(refused.to_string().contains("linked computer"), "{refused}");
 
-    let view = f.engine.offload(&ctx, "cloud", Some("  ")).await.unwrap();
+    let view = f
+        .engine
+        .offload(&ctx, "cloud", Some("  "), &[])
+        .await
+        .unwrap();
     assert_eq!(view["environment"], "Cloud");
     let task_id = view["taskId"].as_str().expect("a task").to_string();
     {
@@ -1064,4 +1096,116 @@ async fn an_offloaded_thread_gets_its_work_back_in_its_folder() {
             .any(|(tool, input)| tool == "t3_task" && input["action"] == "changes"),
         "the work was read back over the link"
     );
+}
+
+/// The composer's button while the thread's task still runs there talks to
+/// that task; a link that asks first holds the work until `t3_task land`;
+/// attached files travel in the launch.
+#[tokio::test]
+async fn a_running_cloud_task_takes_messages_and_an_asking_link_waits_to_land() {
+    use crate::peer_offload::OffloadFile;
+    use std::sync::atomic::Ordering::SeqCst;
+    let f = fixture(false).await;
+    sh(
+        &f.repo,
+        "git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin main",
+    );
+    sh(&f.repo, "echo built > out.txt && git add out.txt");
+    let patch = format!("{}\n", sh(&f.repo, "git diff --cached --binary HEAD"));
+    sh(&f.repo, "git reset -q HEAD && rm out.txt");
+    let cloud = ScriptedCloud::new(patch);
+    cloud.running.store(true, SeqCst);
+    cloud.ask.store(true, SeqCst);
+    f.engine.set_peer_links(cloud.clone());
+    let ctx = crate::engine::CallContext::as_thread(&f.thread, None);
+
+    let files = [OffloadFile {
+        name: "spec.pdf".into(),
+        data: "aGVsbG8=".into(),
+    }];
+    let started = f
+        .engine
+        .offload(&ctx, "Cloud", Some("build it"), &files)
+        .await
+        .unwrap();
+    let task_id = started["taskId"].as_str().unwrap().to_string();
+    assert_eq!(
+        cloud.calls.lock().unwrap()[0].1["attachments"],
+        serde_json::json!([{"name": "spec.pdf", "data": "aGVsbG8="}]),
+        "attached files ride in the launch"
+    );
+
+    // Still running there: what is typed next goes to that task.
+    let steered = f
+        .engine
+        .offload(&ctx, "Cloud", Some("also run the tests"), &[])
+        .await
+        .unwrap();
+    assert_eq!(steered["steered"], true, "{steered}");
+    assert_eq!(steered["taskId"], task_id.as_str(), "no second task");
+    {
+        let calls = cloud.calls.lock().unwrap();
+        let (tool, input) = calls.last().unwrap();
+        assert_eq!(tool, "t3_thread");
+        assert_eq!(input["thread"], "cloud-1");
+        assert_eq!(input["message"], "also run the tests");
+        assert_eq!(calls.iter().filter(|(t, _)| t == "t3_delegate").count(), 1);
+    }
+    let nothing_typed = f
+        .engine
+        .offload(&ctx, "Cloud", None, &[])
+        .await
+        .unwrap_err();
+    assert!(
+        nothing_typed.to_string().contains("still running"),
+        "{nothing_typed}"
+    );
+
+    // It completes; the link asks first, so the folder is left alone.
+    cloud.running.store(false, SeqCst);
+    f.engine
+        .store()
+        .exec("UPDATE orch_remote_tasks SET next_poll_at = 0", Vec::new())
+        .await
+        .unwrap();
+    f.engine.follow_remote_tasks().await.unwrap();
+    assert!(!f.repo.join("out.txt").exists(), "applied without asking");
+    let id = TaskId::new(task_id.clone()).unwrap();
+    let result = f
+        .engine
+        .store()
+        .task(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(
+        result.contains("asks first") && result.contains(&task_id),
+        "{result}"
+    );
+
+    // The person says yes.
+    let landed = f
+        .engine
+        .call_tool(
+            "t3_task",
+            &ctx,
+            &serde_json::json!({"action": "land", "task_id": task_id}),
+        )
+        .await;
+    assert_eq!(landed["landed"], true, "{landed}");
+    assert_eq!(
+        std::fs::read_to_string(f.repo.join("out.txt")).unwrap(),
+        "built\n"
+    );
+
+    // With the task finished, the next send starts a new one.
+    let next = f
+        .engine
+        .offload(&ctx, "Cloud", Some("next step"), &[])
+        .await
+        .unwrap();
+    assert_ne!(next["taskId"], task_id.as_str());
+    assert!(next.get("steered").is_none(), "{next}");
 }
