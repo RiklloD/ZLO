@@ -140,7 +140,7 @@ hex = "0.4.3"
 hmac = "0.13"
 http = "1"
 http-body-util = "0.1"
-jsonschema = { version = "0.61", default-features = false }
+jsonschema = { version = "0.64", default-features = false }
 libc = "0.2"
 # libSQL driver. Only the two crates that open Turso/remote databases
 # (`Builder::new_remote`) add `remote` + `tls`: `ironclaw_libsql_runtime` and
