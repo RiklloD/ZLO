@@ -382,7 +382,7 @@ input_schema_ref = "schemas/render.input.v1.json"
 
 [[ui.slots]]
 id = "notes"                       # [a-z0-9][a-z0-9_-]*, unique per package
-slot = "panel.tab"                 # panel.tab | sidebar.session_row.badge | settings.page
+slot = "panel.tab"                 # panel.tab | sidebar.session_row.badge | settings.page | composer.action
 title = "Notes"
 icon = "icons/notes.svg"           # optional package asset path
 render = "acme-notes.render"       # one of this package's own [[tools]]
@@ -419,6 +419,40 @@ tree — into a plain `{ "error" }` the user sees and the model never does.
 Only active extensions visible to the caller list slots. Routes:
 `ironclaw_webui/CONTRACT.md` (`webui.v2.plugin_ui.*`). Worked fixture:
 `tests/fixtures/extensions/plugin-ui-demo/`.
+
+#### `composer.action`: a computer to send threads to
+
+A plugin that runs work elsewhere (a cloud, a build farm) offers that
+computer as a button in every thread's composer:
+
+```toml
+[[ui.slots]]
+id = "cloud"
+slot = "composer.action"
+title = "Send to Acme cloud"       # the button's label
+icon = "icons/cloud.svg"           # optional
+
+[ui.slots.environment]
+label = "Acme cloud"               # the computer's name in ZLO
+url = "https://acme.example/zlo"   # its peer address (https, or http on loopback)
+access = "operate"                 # read_only | operate (default) | full
+sign_in_url = "https://acme.example/connect"   # optional: where the person gets a link code
+```
+
+The host draws the button and does everything a press does through its own
+peer link (`POST /threads/{id}/offload`: conversation, folder state, attached
+files; a message to the thread's task still running there). No plugin code
+runs on a press, and the plugin never sees the link token, so the slot needs
+no `render` tool (it may name one that renders a single `badge`/`text`;
+every other kind still requires one). Until the computer is linked, a press
+opens `sign_in_url` and Settings → Computers with the link form filled in
+(address, access); the code from that page finishes the link, which is an
+ordinary agent link the person can see, limit and forget. A linked plugin
+computer drops out of the built-in "Send to another computer" button, which
+stays as the generic fallback for links made by hand. Parse-time rules: the
+environment is required for this kind and refused on every other; `url` and
+`sign_in_url` are checked as above; unknown fields are rejected. Consent
+names the computer and its address.
 
 ## 4. The adapters
 

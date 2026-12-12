@@ -312,3 +312,13 @@ https_port = 443
 On your Mac, ZLO keeps its list of computers in `~/Library/Application Support/ZLO/environments.json` (no secrets) and device tokens in the Keychain under the service "ZLO".
 
 The design and wire contract are in [`docs/internal/plans/2026-11-08-zlo-remote-environments.md`](../../../docs/internal/plans/2026-11-08-zlo-remote-environments.md).
+
+## A plugin's computer
+
+A plugin can offer a computer of its own (the Verpin plugin offers Verpin
+cloud): its button sits in the composer next to the generic one, which then
+no longer lists that computer. Before it is linked, the button opens the
+plugin's sign-in page and Settings → Computers with the link form filled in;
+paste the code the page shows and press Link. Under each agent link the
+Computers page lists what that computer runs for this one (tasks under way,
+machines it keeps between sends) with their cost, and Stop / End.
