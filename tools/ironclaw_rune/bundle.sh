@@ -29,12 +29,16 @@
 # ~/Applications/ZLO.app (`zlo update` passes the bundle it updates, so a
 # moved app is rebuilt where it is).
 #
-# The backend is built from this repo (cargo build --release --locked
+# The backend is built from this repo (build --release --locked
 # -p ironclaw --bin zlo: the package keeps its IronClaw name, the binary is
 # `zlo`) unless ZLO_BACKEND=/path/to/zlo names a binary to copy (for example
 # ~/Applications/ZLO.app/Contents/MacOS/zlo-backend). It is built without the
 # web SPA (SKIP_FRONTEND_BUILD=1): the window is the Rune app, and skipping
 # the SPA keeps Node and pnpm out of the build.
+#
+# ZLO_BUILD_TOOL=auto (default) uses Forge locally when its backend is ready,
+# otherwise Cargo. Use forge to require it, or cargo to bypass it. CI keeps
+# Cargo in auto mode. The build tool is never installed automatically.
 #
 # Both builds follow CARGO_TARGET_DIR when it is set (made absolute from where
 # the script was started); ZLO.app itself is always written to
@@ -81,6 +85,47 @@ case "$dest" in
 esac
 engine_name="computer-use-engine"
 
+# Forge's backend is tied to an exact rustc. Keep the Cargo/CI toolchain pin
+# unchanged and use the tested patch release only on the Forge path.
+forge_toolchain=1.100.1
+forge_ready() {
+  command -v forge >/dev/null 2>&1 &&
+    forge_cargo=$(rustup which --toolchain "$forge_toolchain" cargo) &&
+    forge_rustc=$(rustup which --toolchain "$forge_toolchain" rustc) &&
+    RUSTUP_TOOLCHAIN="$forge_toolchain" FORGE_CARGO="$forge_cargo" \
+      FORGE_RUSTC="$forge_rustc" forge doctor
+}
+
+build_tool=cargo
+case "${ZLO_BUILD_TOOL:-auto}" in
+  auto)
+    case "${CI:-}:${GITHUB_ACTIONS:-}" in
+      true:*|1:*|*:true|*:1) ;;
+      *) if forge_ready >/dev/null 2>&1; then build_tool=forge; fi ;;
+    esac
+    ;;
+  cargo) ;;
+  forge)
+    if ! forge_ready; then
+      echo "Forge needs a working backend for Rust $forge_toolchain. Run forge setup, or set ZLO_BUILD_TOOL=cargo." >&2
+      exit 1
+    fi
+    build_tool=forge
+    ;;
+  *) echo "ZLO_BUILD_TOOL must be auto, forge, or cargo" >&2; exit 2 ;;
+esac
+echo "Building ZLO with $build_tool"
+
+# Invoked inside each workspace's subshell so exec preserves status and
+# background-process handling. A compile failure is never retried with Cargo.
+run_build() {
+  if [ "$build_tool" = forge ]; then
+    export RUSTUP_TOOLCHAIN="$forge_toolchain" FORGE_CARGO="$forge_cargo" FORGE_RUSTC="$forge_rustc"
+    exec forge build "$@"
+  fi
+  exec cargo build "$@"
+}
+
 # The app is its own workspace; both follow CARGO_TARGET_DIR when it is set.
 # Cargo reads a relative one from each build's own folder, so it is made
 # absolute here (from where the script was started) and split into separate
@@ -117,7 +162,7 @@ if [ -z "$light" ]; then
   if [ -z "$backend" ]; then
     (
       cd "$repo" && SKIP_FRONTEND_BUILD=1 CARGO_TARGET_DIR="$backend_target" \
-        exec cargo build --release --locked -p ironclaw --bin zlo
+        run_build --release --locked -p ironclaw --bin zlo
     ) >"$stage/backend.log" 2>&1 &
     backend_pid=$!
   else
@@ -128,7 +173,7 @@ if [ -z "$light" ]; then
   fi
 fi
 
-(cd "$here" && CARGO_TARGET_DIR="$app_target" cargo build --release --locked -p ironclaw_rune)
+(cd "$here" && CARGO_TARGET_DIR="$app_target" run_build --release --locked -p ironclaw_rune)
 
 if [ -n "$backend_pid" ]; then
   backend_rc=0
