@@ -99,7 +99,9 @@ pub async fn restore_extension_lifecycle_state(
             )
             .await?;
         } else if let Some(stored) = stored_manifest.as_ref()
-            && available.source == ManifestSource::HostBundled
+            && available
+                .source
+                .allows_materialized_inline_dynamic_schemas()
             && stored
                 .resolved()
                 .mcp
@@ -108,8 +110,11 @@ pub async fn restore_extension_lifecycle_state(
         {
             // Same-bundle restart: hosted discovery enriched the durable
             // resolved contract while leaving the loader-owned definition
-            // hash unchanged. Rehydrate those capabilities only after proving
-            // the stored row still belongs to this exact bundled definition.
+            // hash unchanged. This holds for a bundled provider and for a
+            // consented plugin alike (the consent check above already proved
+            // the plugin's files are the granted ones). Rehydrate those
+            // capabilities only after proving the stored row still belongs to
+            // this exact definition.
             // On binary upgrades the mismatch path above retains the new
             // catalog contract and performs the existing migration instead of
             // reviving stale endpoint/auth/effect policy.

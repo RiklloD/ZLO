@@ -152,6 +152,10 @@ pub struct HostedMcpDiscoveryNetworkScript {
     /// Cleared by [`Self::stop_publishing_tools`]: `tools/list` then answers
     /// with an empty catalog (a server that answers but offers nothing).
     publishes_tools: std::sync::atomic::AtomicBool,
+    /// Extra tools `tools/list` lists only to a caller that sent an
+    /// `authorization` header, as a server whose catalog grows once
+    /// authenticated does.
+    authorized_tool_names: std::sync::Mutex<Vec<String>>,
     authorized_methods: std::sync::Mutex<Vec<(String, bool)>>,
 }
 
@@ -162,8 +166,20 @@ impl HostedMcpDiscoveryNetworkScript {
             tool_description: format!("Scripted hosted MCP tool {tool_name}"),
             destructive_hint: false,
             publishes_tools: std::sync::atomic::AtomicBool::new(true),
+            authorized_tool_names: std::sync::Mutex::new(Vec::new()),
             authorized_methods: std::sync::Mutex::new(Vec::new()),
         }
+    }
+
+    /// From now on `tools/list` also lists these tools, but only to a caller
+    /// that sent an `authorization` header (the public tool stays listed to
+    /// everyone).
+    pub fn set_authorized_tool_names(&self, names: &[&str]) {
+        *self
+            .authorized_tool_names
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            names.iter().map(|name| (*name).to_string()).collect();
     }
 
     pub fn with_tool_description(mut self, tool_description: impl Into<String>) -> Self {
@@ -239,22 +255,39 @@ impl ironclaw_network::NetworkHttpEgress for HostedMcpDiscoveryNetworkScript {
             {
                 serde_json::json!({"tools": []})
             }
-            "tools/list" => serde_json::json!({
-                "tools": [{
-                    "name": self.tool_name,
-                    "description": self.tool_description,
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": {"query": {"type": "string"}},
-                        "required": ["query"]
-                    },
-                    "annotations": if self.destructive_hint {
-                        serde_json::json!({"destructiveHint": true})
-                    } else {
-                        serde_json::json!({"readOnlyHint": true})
-                    }
-                }]
-            }),
+            "tools/list" => {
+                let annotations = if self.destructive_hint {
+                    serde_json::json!({"destructiveHint": true})
+                } else {
+                    serde_json::json!({"readOnlyHint": true})
+                };
+                let tool = |name: &str, description: &str| {
+                    serde_json::json!({
+                        "name": name,
+                        "description": description,
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                            "required": ["query"]
+                        },
+                        "annotations": annotations
+                    })
+                };
+                let mut tools = vec![tool(&self.tool_name, &self.tool_description)];
+                if authorized {
+                    let extra = self
+                        .authorized_tool_names
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    tools.extend(
+                        extra
+                            .iter()
+                            .map(|name| tool(name, &format!("Scripted hosted MCP tool {name}"))),
+                    );
+                }
+                serde_json::json!({ "tools": tools })
+            }
             _ => return Err(invalid("unexpected_json_rpc_method")),
         };
         let response_body = serde_json::to_vec(&serde_json::json!({

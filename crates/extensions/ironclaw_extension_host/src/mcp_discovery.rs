@@ -62,7 +62,7 @@ fn hosted_mcp_client_and_request(
         ),
         _ => {
             return Err(HostedMcpDiscoveryError::Permanent(format!(
-                "extension {} is not a host-bundled hosted MCP provider",
+                "extension {} is not a hosted MCP provider",
                 package.id
             )));
         }

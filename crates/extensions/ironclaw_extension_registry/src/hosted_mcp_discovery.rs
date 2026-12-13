@@ -13,6 +13,30 @@ use crate::{
     CapabilityManifest, CapabilityVisibility, ExtensionError, ExtensionPackage, ManifestSource,
 };
 
+impl ManifestSource {
+    /// True if a package from this source may be served by a hosted (HTTPS)
+    /// MCP server whose tools are listed at preparation time. Bundled and
+    /// user-registered providers qualify, and so do third-party plugins
+    /// (installed locally or from a registry): their consent covers the
+    /// server host and the tools it lists, up to the manifest's `max_tools`.
+    /// Exhaustive on purpose: a new source must decide.
+    pub fn allows_hosted_mcp_discovery(self) -> bool {
+        match self {
+            Self::HostBundled | Self::UserRegistered => true,
+            Self::InstalledLocal | Self::RegistryInstalled => true,
+        }
+    }
+
+    /// True if a materialized package from this source may carry the inline
+    /// input schemas its hosted MCP server listed, instead of `$ref` files.
+    pub fn allows_materialized_inline_dynamic_schemas(self) -> bool {
+        matches!(
+            self,
+            Self::HostBundled | Self::InstalledLocal | Self::RegistryInstalled
+        )
+    }
+}
+
 pub fn is_hosted_http_mcp_package(package: &ExtensionPackage) -> bool {
     hosted_http_mcp_url(package).is_some()
 }
@@ -23,7 +47,7 @@ pub fn package_with_discovered_hosted_mcp_tools(
 ) -> Result<ExtensionPackage, ExtensionError> {
     if hosted_http_mcp_url(package).is_none() {
         return Err(invalid_hosted_mcp_manifest(format!(
-            "extension {} is not a host-bundled hosted MCP provider",
+            "extension {} is not a hosted MCP provider",
             package.id
         )));
     }
@@ -58,8 +82,10 @@ pub fn package_with_discovered_hosted_mcp_tools(
         .collect();
 
     let discovered_package = match package.manifest.source {
-        ManifestSource::HostBundled => {
-            ExtensionPackage::from_host_bundled_manifest_with_inline_dynamic_schemas(
+        ManifestSource::HostBundled
+        | ManifestSource::InstalledLocal
+        | ManifestSource::RegistryInstalled => {
+            ExtensionPackage::from_materialized_manifest_with_inline_dynamic_schemas(
                 manifest,
                 package
                     .materialized_root()
@@ -74,10 +100,13 @@ pub fn package_with_discovered_hosted_mcp_tools(
             package.manifest_digest(),
             capabilities,
         ),
-        _ => Err(invalid_hosted_mcp_manifest(
-            "hosted MCP discovery requires bundled or user-registered provenance".to_string(),
-        )),
     }?;
+    // A third-party plugin keeps its consent binding: the discovered package
+    // still runs only the bytes the user consented to.
+    let discovered_package = match package.content_pins.as_ref() {
+        Some(pins) => discovered_package.with_content_pins(pins.clone()),
+        None => discovered_package,
+    };
     let tool_names = discovered_package
         .capabilities
         .iter()
@@ -88,10 +117,7 @@ pub fn package_with_discovered_hosted_mcp_tools(
 }
 
 fn hosted_http_mcp_url(package: &ExtensionPackage) -> Option<&str> {
-    if !matches!(
-        package.manifest.source,
-        ManifestSource::HostBundled | ManifestSource::UserRegistered
-    ) {
+    if !package.manifest.source.allows_hosted_mcp_discovery() {
         return None;
     }
     let ExtensionRuntime::Mcp {
