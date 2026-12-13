@@ -66,10 +66,13 @@ if [ $# -eq 1 ] && grep -q -a -F -- '--apply-update' "$new/Contents/MacOS/zlo"; 
     --ready-dir "" --exe-rel Contents/MacOS/zlo --version "$version" --sha256 "" \
     --updates "$applied" --relaunch -- </dev/null >/dev/null 2>&1 &
   supervisor=$!
-  osascript -e 'on run argv' -e 'tell application (POSIX file (item 1 of argv) as text) to quit' \
-    -e 'end run' "$real" >/dev/null 2>&1 || kill -TERM "$1" 2>/dev/null || true
+  # Bounded well under the supervisor's 30 s wait for the old ZLO to exit:
+  # a SIGTERM after the supervisor gave up would leave ZLO closed.
+  osascript -e 'on run argv' -e 'with timeout of 10 seconds' \
+    -e 'tell application (POSIX file (item 1 of argv) as text) to quit' \
+    -e 'end timeout' -e 'end run' "$real" >/dev/null 2>&1 \
+    || { kill -0 "$supervisor" 2>/dev/null && kill -TERM "$1" 2>/dev/null; } || true
   if wait "$supervisor"; then
-    rm -rf "$old"
     echo "Installed $dest"
     exit 0
   fi
