@@ -1074,7 +1074,15 @@ impl Turn {
         };
         // Claimed here, in stream order; the decision waits for a person
         // while the turn's events keep flowing.
-        let claim = permissions::claim(self.bridge.as_deref(), &self.thread_id, &self.run_id);
+        // Codex drew the call's row at `item/started`; the claim names that
+        // item (v1: `callId`) so an approved call stays one row.
+        let call_id = params
+            .get("itemId")
+            .or_else(|| params.get("callId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let claim = permissions::claim(self.bridge.as_deref(), &self.thread_id, &self.run_id)
+            .with_call_id(call_id);
         tokio::spawn(asks::decide_and_reply(asks::Approval {
             client: client.clone(),
             id,

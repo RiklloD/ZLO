@@ -415,7 +415,8 @@ async fn codex_journals_the_reply_before_the_steer_ahead_of_its_row() {
         shape,
         [
             ("User".into(), "hi".into(), 0),
-            ("Assistant".into(), "Looking at it".into(), 1),
+            ("Assistant".into(), "Looking at it".into(), 0),
+            ("Assistant".into(), String::new(), 1),
             ("User".into(), "shorter please".into(), 0),
             ("Assistant".into(), "Short".into(), 0),
         ]

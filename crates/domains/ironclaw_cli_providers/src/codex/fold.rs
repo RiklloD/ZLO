@@ -24,9 +24,12 @@ const HIDDEN_ITEMS: [&str; 6] = [
 #[derive(Debug, Default)]
 pub(crate) struct TurnFold {
     pub(crate) turn_id: Option<String>,
-    /// Agent messages by item id: (first-seen order, text).
+    /// Agent messages by item id: (first-seen step, text).
     messages: BTreeMap<String, (usize, String)>,
-    tools: Vec<String>,
+    /// Tool calls: (step, label).
+    tools: Vec<(usize, String)>,
+    /// Steps so far (messages and calls), to keep their order.
+    steps: usize,
     tool_items: HashSet<String>,
     /// Sum of the turn's model calls, from the running thread total.
     usage: Option<TurnUsage>,
@@ -74,11 +77,7 @@ impl TurnFold {
                     .get("itemId")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let order = self.messages.len();
-                let entry = self
-                    .messages
-                    .entry(id.to_string())
-                    .or_insert((order, String::new()));
+                let entry = self.message(id);
                 entry.1.push_str(
                     params
                         .get("delta")
@@ -147,11 +146,7 @@ impl TurnFold {
         };
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
         if kind == "agentMessage" {
-            let order = self.messages.len();
-            let entry = self
-                .messages
-                .entry(id.to_string())
-                .or_insert((order, String::new()));
+            let entry = self.message(id);
             if let Some(text) = item.get("text").and_then(Value::as_str) {
                 entry.1 = text.to_string();
             }
@@ -175,7 +170,26 @@ impl TurnFold {
             "webSearch" => "web_search".to_string(),
             other => other.to_string(),
         };
-        self.tools.push(journal::tool_call(&label, item));
+        let step = self.next_step();
+        self.tools.push((step, journal::tool_call(&label, item)));
+    }
+
+    fn next_step(&mut self) -> usize {
+        self.steps += 1;
+        self.steps
+    }
+
+    /// Agent message `id`, first seen now unless already known.
+    fn message(&mut self, id: &str) -> &mut (usize, String) {
+        let next = self.steps + 1;
+        let entry = self
+            .messages
+            .entry(id.to_string())
+            .or_insert((next, String::new()));
+        if entry.0 == next {
+            self.steps = next;
+        }
+        entry
     }
 
     /// Review mode markers: entering is scaffolding, exiting carries the
@@ -207,103 +221,55 @@ impl TurnFold {
             .map(|(_, text)| text.trim().to_string())
     }
 
-    /// The last non-empty agent message among those `keep` selects.
-    fn last_message(&self, keep: impl Fn(&str) -> bool) -> String {
-        self.messages
-            .iter()
-            .filter(|(id, (_, text))| keep(id) && !text.trim().is_empty())
-            .max_by_key(|(_, (order, _))| *order)
-            .map(|(_, (_, text))| text.trim().to_string())
-            .unwrap_or_default()
-    }
-
-    /// What the agent said and ran before a steer, every finished message
-    /// as its own transcript entry in order (the calls on the last one), so the steer's row lands after it (T3 Code places a steer
-    /// inside the run, after the work it interrupts). Only finished agent
-    /// messages: one still streaming goes on into the next entry. `None`
-    /// when nothing new happened since the last cut.
-    pub(crate) fn take_segment(&mut self) -> Vec<HistoryMessage> {
-        let mut finished: Vec<(usize, String, String)> = self
+    /// The messages `keep` selects and the calls from `from_tool` on, in
+    /// the order they happened.
+    fn steps(&self, keep: impl Fn(&str) -> bool, from_tool: usize) -> Vec<HistoryMessage> {
+        let mut steps: Vec<(usize, journal::Step)> = self
             .messages
             .iter()
-            .filter(|(id, _)| self.finished.contains(*id) && !self.journaled.contains(*id))
-            .map(|(id, (order, text))| (*order, id.clone(), text.trim().to_string()))
+            .filter(|(id, _)| keep(id))
+            .map(|(_, (step, text))| (*step, journal::Step::Said(text.clone())))
+            .chain(
+                self.tools[from_tool..]
+                    .iter()
+                    .map(|(step, call)| (*step, journal::Step::Ran(call.clone()))),
+            )
             .collect();
-        finished.sort_by_key(|(order, _, _)| *order);
-        let tools = self.tools[self.tools_journaled..].to_vec();
+        steps.sort_by_key(|(step, _)| *step);
+        journal::entries(steps.into_iter().map(|(_, step)| step))
+    }
+
+    /// What the agent said and ran before a steer, in order, so the steer's
+    /// row lands after it (T3 Code places a steer inside the run, after the
+    /// work it interrupts). Only finished agent messages: one still
+    /// streaming goes on into the next entry. Empty when nothing new
+    /// happened since the last cut.
+    pub(crate) fn take_segment(&mut self) -> Vec<HistoryMessage> {
+        let entries = self.steps(
+            |id| self.finished.contains(id) && !self.journaled.contains(id),
+            self.tools_journaled,
+        );
+        self.journaled.extend(self.finished.iter().cloned());
         self.tools_journaled = self.tools.len();
-        let mut entries: Vec<HistoryMessage> = Vec::new();
-        for (_, id, text) in finished {
-            self.journaled.insert(id);
-            if !text.is_empty() {
-                entries.push(journal::message(HistoryRole::Assistant, text, Vec::new()));
-            }
-        }
-        // The calls made before the steer go with the last thing said.
-        if !tools.is_empty() {
-            match entries.last_mut() {
-                Some(last) => last.tool_calls = tools,
-                None => entries.push(journal::message(
-                    HistoryRole::Assistant,
-                    String::new(),
-                    tools,
-                )),
-            }
-        }
         entries
     }
 
-    /// The turn's last transcript entries: everything after the last cut.
-    /// Without any cut, the turn's answer (its last message) with its calls,
-    /// as always; after a steer, every message since the cut, in order (the
-    /// same ordered fold as the cut itself), so none is lost.
+    /// The turn's last transcript entries: everything after the last cut,
+    /// every message and call in the order it happened (Claude's
+    /// transcript shape), so reloaded history reads like the live turn.
     pub(crate) fn final_entries(&self) -> Vec<HistoryMessage> {
         if let Some(review) = &self.review {
-            let tools = self.tools[self.tools_journaled..].to_vec();
+            let tools = self.tools[self.tools_journaled..]
+                .iter()
+                .map(|(_, call)| call.clone())
+                .collect();
             return vec![journal::message(
                 HistoryRole::Assistant,
                 review.clone(),
                 tools,
             )];
         }
-        if self.journaled.is_empty() && self.tools_journaled == 0 {
-            return self.assistant_message().into_iter().collect();
-        }
-        let mut rest: Vec<(usize, String)> = self
-            .messages
-            .iter()
-            .filter(|(id, _)| !self.journaled.contains(*id))
-            .map(|(_, (order, text))| (*order, text.trim().to_string()))
-            .filter(|(_, text)| !text.is_empty())
-            .collect();
-        rest.sort_by_key(|(order, _)| *order);
-        let mut entries: Vec<HistoryMessage> = rest
-            .into_iter()
-            .map(|(_, text)| journal::message(HistoryRole::Assistant, text, Vec::new()))
-            .collect();
-        let tools = self.tools[self.tools_journaled..].to_vec();
-        if !tools.is_empty() {
-            match entries.last_mut() {
-                Some(last) => last.tool_calls = tools,
-                None => entries.push(journal::message(
-                    HistoryRole::Assistant,
-                    String::new(),
-                    tools,
-                )),
-            }
-        }
-        entries
-    }
-
-    /// The turn's (last) transcript entry: everything after the last cut.
-    pub(crate) fn assistant_message(&self) -> Option<HistoryMessage> {
-        let text = match &self.review {
-            Some(review) => review.clone(),
-            None => self.last_message(|id| !self.journaled.contains(id)),
-        };
-        let tools = self.tools[self.tools_journaled..].to_vec();
-        (!text.is_empty() || !tools.is_empty())
-            .then(|| journal::message(HistoryRole::Assistant, text, tools))
+        self.steps(|id| !self.journaled.contains(id), self.tools_journaled)
     }
 
     pub(crate) fn telemetry(&self, provider: &str) -> Option<TurnTelemetry> {
@@ -464,9 +430,18 @@ mod tests {
             ),
             (500, 500, 40)
         );
-        let entry = f.assistant_message().unwrap();
-        assert_eq!(entry.text, "Hello");
-        assert_eq!(entry.tool_calls, vec!["shell(ls)".to_string()]);
+        let entries: Vec<(String, Vec<String>)> = f
+            .final_entries()
+            .into_iter()
+            .map(|e| (e.text, e.tool_calls))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("Hello".to_string(), vec![]),
+                (String::new(), vec!["shell(ls)".to_string()])
+            ]
+        );
         assert_eq!(f.telemetry("codex").unwrap().context_max, Some(272000));
     }
 
@@ -489,18 +464,26 @@ mod tests {
             "item/agentMessage/delta",
             &json!({"turnId": "t1", "itemId": "m2", "delta": "Now"}),
         );
-        let before = f.take_segment().pop().expect("segment");
+        let before: Vec<(String, Vec<String>)> = f
+            .take_segment()
+            .into_iter()
+            .map(|e| (e.text, e.tool_calls))
+            .collect();
         assert_eq!(
-            (before.text.as_str(), before.tool_calls.clone()),
-            ("Looking at it", vec!["shell()".to_string()])
+            before,
+            [
+                ("Looking at it".to_string(), vec![]),
+                (String::new(), vec!["shell()".to_string()])
+            ]
         );
         assert!(f.take_segment().is_empty(), "nothing new");
         f.push("item/completed", &json!({"turnId": "t1", "item": {"id": "m2", "type": "agentMessage", "text": "Now shorter"}}));
-        let after = f.assistant_message().expect("rest");
-        assert_eq!(
-            (after.text.as_str(), after.tool_calls.len()),
-            ("Now shorter", 0)
-        );
+        let after: Vec<(String, usize)> = f
+            .final_entries()
+            .into_iter()
+            .map(|e| (e.text, e.tool_calls.len()))
+            .collect();
+        assert_eq!(after, [("Now shorter".to_string(), 0)]);
         f.push(
             "turn/completed",
             &json!({"turn": {"id": "t1", "status": "completed"}}),
@@ -525,12 +508,77 @@ mod tests {
         done(&mut f, "m2", "Second after");
         let rest: Vec<String> = f.final_entries().into_iter().map(|e| e.text).collect();
         assert_eq!(rest, ["First after", "Second after"]);
-        // Without any steer the answer is still the last message.
+    }
+
+    /// Reload equals live: commentary between calls is kept, each call
+    /// after the words that led to it, the answer last, with or without a
+    /// steer; every row carries when it was written.
+    #[test]
+    fn commentary_and_calls_are_journaled_in_the_order_they_happened() {
+        let say = |f: &mut TurnFold, id: &str, text: &str| {
+            f.push(
+                "item/completed",
+                &json!({"turnId": "t1", "item": {"id": id, "type": "agentMessage", "text": text}}),
+            );
+        };
+        let run = |f: &mut TurnFold, id: &str, command: &str| {
+            f.push(
+                "item/completed",
+                &json!({"turnId": "t1", "item": {"id": id, "type": "commandExecution", "command": command}}),
+            );
+        };
+        let rows = |entries: Vec<HistoryMessage>| -> Vec<(String, Vec<String>)> {
+            entries
+                .into_iter()
+                .inspect(|e| assert!(e.at.is_some(), "{e:?}"))
+                .map(|e| (e.text, e.tool_calls))
+                .collect()
+        };
+        let row = |text: &str, calls: &[&str]| -> (String, Vec<String>) {
+            (
+                text.to_string(),
+                calls.iter().map(|c| c.to_string()).collect(),
+            )
+        };
+
         let mut plain = fold();
-        done(&mut plain, "m1", "Thinking aloud");
-        done(&mut plain, "m2", "Answer");
-        let only: Vec<String> = plain.final_entries().into_iter().map(|e| e.text).collect();
-        assert_eq!(only, ["Answer"]);
+        say(&mut plain, "m1", "Checking the config first.");
+        run(&mut plain, "c1", "cat a.toml");
+        say(&mut plain, "m2", "Now the tests.");
+        run(&mut plain, "c2", "cargo test");
+        run(&mut plain, "c3", "cargo test -p b");
+        say(&mut plain, "m3", "All green.");
+        assert_eq!(
+            rows(plain.final_entries()),
+            [
+                row("Checking the config first.", &[]),
+                row("", &["shell(cat a.toml)"]),
+                row("Now the tests.", &[]),
+                row("", &["shell(cargo test)", "shell(cargo test -p b)"]),
+                row("All green.", &[]),
+            ]
+        );
+
+        // A steer: before it, m1 and its call; after it, m3, its call, then
+        // the answer m4, never glued onto m3.
+        let mut steered = fold();
+        say(&mut steered, "m1", "Looking.");
+        run(&mut steered, "c1", "ls");
+        assert_eq!(
+            rows(steered.take_segment()),
+            [row("Looking.", &[]), row("", &["shell(ls)"])]
+        );
+        say(&mut steered, "m3", "Updating docs too.");
+        run(&mut steered, "c3", "touch docs");
+        say(&mut steered, "m4", "Done.");
+        assert_eq!(
+            rows(steered.final_entries()),
+            [
+                row("Updating docs too.", &[]),
+                row("", &["shell(touch docs)"]),
+                row("Done.", &[]),
+            ]
+        );
     }
 
     /// Sol 6: two messages finished before a steer are both kept, in order.
@@ -565,8 +613,12 @@ mod tests {
         );
         let out = f.outcome(false);
         assert!(out.final_text.unwrap().contains("[P1] Off by one"));
-        let entry = f.assistant_message().unwrap();
-        assert!(entry.tool_calls.is_empty(), "review markers are not tools");
+        let entries = f.final_entries();
+        assert_eq!(entries.len(), 1);
+        assert!(
+            entries[0].tool_calls.is_empty(),
+            "review markers are not tools"
+        );
     }
 
     #[test]

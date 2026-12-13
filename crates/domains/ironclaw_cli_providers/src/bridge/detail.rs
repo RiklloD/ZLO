@@ -303,9 +303,44 @@ impl super::LiveTurn {
     }
 }
 
+/// How a turn that ended with `status` leaves a call still running: one
+/// cut short by Stop or a failure never finished, so it is not drawn done.
+pub(super) fn settled_by(status: &str) -> ToolState {
+    if status == "completed" {
+        ToolState::Completed
+    } else {
+        ToolState::Failed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A call still running when the turn is stopped or fails settles as
+    /// failed, never as a completed ✓; a turn that completed settles it done.
+    #[tokio::test]
+    async fn a_call_cut_short_by_stop_settles_failed() {
+        let bridge = CliBridge::new(super::super::DEFAULT_APPROVAL_TIMEOUT);
+        for (run, status, want) in [
+            ("r1", "cancelled", ToolState::Failed),
+            ("r2", "failed", ToolState::Failed),
+            ("r3", "completed", ToolState::Completed),
+        ] {
+            let thread = ThreadId::new(format!("settle-{run}")).unwrap();
+            let mut rx = bridge.subscribe();
+            bridge.turn_started(&thread, run);
+            bridge.tool_observed(&thread, run, "shell", Some("sleep 60"), "c1");
+            bridge.turn_ended(&thread, run, status);
+            let mut last = None;
+            while let Ok(event) = rx.try_recv() {
+                if let LiveEvent::Tool { tool, .. } = event {
+                    last = Some(tool.state);
+                }
+            }
+            assert_eq!(last, Some(want), "{status}");
+        }
+    }
 
     #[test]
     fn output_tail_keeps_the_newest_end_from_a_line_start() {
