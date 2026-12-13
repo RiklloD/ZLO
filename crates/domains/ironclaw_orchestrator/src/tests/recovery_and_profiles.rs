@@ -544,3 +544,44 @@ async fn a_message_brings_a_settled_or_snoozed_thread_back() {
     h.engine.user_turn(&record, "hi").await.unwrap();
     assert_eq!(section(p).await.0, InboxState::Pinned);
 }
+
+/// Follow-ups queued behind a turn that hit the usage limit stay queued
+/// while the resume is armed (no failing turns, the resume not
+/// superseded); the resume runs first and the queue drains behind it.
+#[tokio::test]
+async fn a_usage_limit_holds_the_queue_for_its_resume() {
+    let h = harness().await;
+    h.engine
+        .store()
+        .set_settings(&json!({"usage_limit_grace_ms": 0}))
+        .await
+        .unwrap();
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&a, Some("r0"), now_ms())
+        .await
+        .unwrap();
+    h.engine.queue_add(&a, "one", Author::User).await.unwrap();
+    h.engine.queue_add(&a, "two", Author::User).await.unwrap();
+    let limited = TurnOutcome {
+        usage_limit_resets_at: Some(now_ms() + 300),
+        ..TurnOutcome::ended(TurnEndStatus::Failed, Some("usage limit".into()))
+    };
+    finish(&h.engine, &a, limited).await;
+    h.engine.tick().await;
+    assert!(
+        h.rt.starts_on(&a).is_empty(),
+        "the queue drained into a limited thread"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&a), vec![CONTINUE_PROMPT.to_string()]);
+    finish(&h.engine, &a, TurnOutcome::completed(None)).await;
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&a),
+        vec![CONTINUE_PROMPT.to_string(), "one".to_string()]
+    );
+}

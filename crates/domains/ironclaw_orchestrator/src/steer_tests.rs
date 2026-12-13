@@ -669,3 +669,36 @@ fn unconfirmed_notices_quote_the_typed_text() {
     assert_eq!(steer.typed_text(), "check [@a.rs](file:///a.rs)");
     assert!(!steer.unconfirmed_notice().contains("SECRET-EXCERPT"));
 }
+
+/// A delegated result steered into a running parent and still unread at
+/// Stop goes back to the queue, never into a "resend it" notice: the
+/// agent gets it once the person goes on.
+#[tokio::test]
+async fn after_a_stop_an_unread_automatic_steer_is_requeued() {
+    let h = harness_with(FakeRuntime {
+        reads: true,
+        gentle: true,
+        ..FakeRuntime::default()
+    })
+    .await;
+    let a = running(&h, "a", "r1").await;
+    assert!(
+        h.engine
+            .steer_automatic(&a.thread_id, "the child's result", false)
+            .await
+            .unwrap()
+    );
+    h.engine.on_user_stop(&a.thread_id).await.unwrap();
+    finish(
+        &h.engine,
+        &a.thread_id,
+        TurnOutcome::ended(TurnEndStatus::Cancelled, None),
+    )
+    .await;
+    let ledger = h.engine.thread_steers(&a.thread_id).await.unwrap();
+    assert!(
+        ledger.iter().all(|s| s.state != SteerState::Unconfirmed),
+        "{ledger:?}"
+    );
+    assert_eq!(queued(&h, &a.thread_id).await, vec!["the child's result"]);
+}

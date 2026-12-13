@@ -59,6 +59,16 @@ impl Engine {
         Ok(true)
     }
 
+    /// A usage-limit resume will fire for `thread` (armed, and resuming on).
+    pub(crate) async fn usage_resume_armed(&self, thread: &ThreadId) -> Result<bool> {
+        Ok(self.store.settings().await?.resume_on_usage_limit
+            && self
+                .store
+                .armed_recovery(thread, RecoveryKind::UsageLimit)
+                .await?
+                .is_some())
+    }
+
     pub(crate) async fn fire_usage_limits(&self) -> Result<()> {
         let settings = self.store.settings().await?;
         if !settings.resume_on_usage_limit {
