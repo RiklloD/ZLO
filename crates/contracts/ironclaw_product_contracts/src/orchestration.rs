@@ -104,6 +104,34 @@ pub struct OrchestratorWorktreeRequest {
     pub on_conflict: Option<String>,
 }
 
+/// Send `thread_id` to a linked environment as one task, without a turn
+/// here: its conversation, its folder (where the environment takes one) and
+/// `task` (what to do there; empty continues the work). The answer is the
+/// task that now follows it; its result comes back to the thread as a turn.
+/// While a task of the thread still runs there, `task` is sent to that task
+/// instead (the answer then carries `steered: true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorOffloadRequest {
+    pub thread_id: String,
+    /// A linked environment's id or label.
+    pub environment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// Files that travel with the task (the composer's attachments).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<OrchestratorOffloadFile>,
+}
+
+/// One file sent along with an offloaded thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OrchestratorOffloadFile {
+    pub name: String,
+    /// The file's bytes, base64.
+    pub data: String,
+}
+
 /// Switch the provider/model of `thread_id`'s next turns. Model `default`
 /// clears the pick. The answer says whether the thread switched in place,
 /// moved runtime before its first turn, or continued in a fork.
@@ -455,6 +483,11 @@ pub const ORCHESTRATOR_WORKTREE_COMMAND: ProductSurfaceCommandDescriptor<
     OrchestratorWorktreeRequest,
     serde_json::Value,
 > = ProductSurfaceCommandDescriptor::new(ORCHESTRATOR_WORKTREE_COMMAND_ID);
+pub const ORCHESTRATOR_OFFLOAD_COMMAND_ID: &str = "orchestrator.thread_offload";
+pub const ORCHESTRATOR_OFFLOAD_COMMAND: ProductSurfaceCommandDescriptor<
+    OrchestratorOffloadRequest,
+    serde_json::Value,
+> = ProductSurfaceCommandDescriptor::new(ORCHESTRATOR_OFFLOAD_COMMAND_ID);
 /// What a code review looks at (Codex `review/start` targets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

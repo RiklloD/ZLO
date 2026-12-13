@@ -135,6 +135,7 @@ pub fn load_links(s: &mut State) {
                     e.to_string()
                 }
             }));
+            super::link_tasks::load_all(s);
         },
     );
 }
@@ -262,6 +263,8 @@ pub(crate) fn start_polling(s: &mut State) {
         return;
     }
     s.remote.linked.polling = Some(s.remote.tag.clone());
+    // The composer offers linked computers (`chat::offload`).
+    load_links(s);
     poll(s);
 }
 

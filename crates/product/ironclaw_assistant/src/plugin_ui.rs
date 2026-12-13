@@ -68,6 +68,7 @@ impl PluginUiSurface {
                 slot: binding.descriptor.slot,
                 title: binding.descriptor.title,
                 icon: binding.descriptor.icon,
+                environment: binding.descriptor.environment,
             })
             .collect();
         Ok(PluginUiSlotsResponse { slots })

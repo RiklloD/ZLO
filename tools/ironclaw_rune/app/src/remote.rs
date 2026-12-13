@@ -21,6 +21,7 @@ pub mod config_sync;
 pub(crate) mod connect;
 pub(crate) mod failback;
 pub mod inbox_stream;
+pub mod link_tasks;
 pub mod linked;
 pub mod pairing;
 pub mod peers;
@@ -112,6 +113,8 @@ pub struct RemoteState {
     pub route_rank: usize,
     /// Linked environments and agent requests (`linked.rs`).
     pub linked: linked::LinkedState,
+    /// What each linked computer runs for this one (`link_tasks.rs`).
+    pub link_tasks: link_tasks::LinkTasksState,
     /// Background connections to every non-focused usable computer (`peers.rs`).
     pub peers: peers::Peers,
     /// Cached computer-use readiness of the focused backend, when last queried.
@@ -169,6 +172,7 @@ impl Default for RemoteState {
             updates: Default::default(),
             route_rank: 0,
             linked: Default::default(),
+            link_tasks: Default::default(),
             peers: Default::default(),
             focused_computer_readiness: None,
             #[cfg(test)]

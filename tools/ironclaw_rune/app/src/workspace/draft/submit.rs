@@ -36,6 +36,9 @@ pub(super) struct Submission {
     /// True when the person explicitly chose "New worktree" on the draft
     /// screen (never silently dropped back to Local).
     explicit_worktree: bool,
+    /// The linked computer the first message goes to instead of running
+    /// here (the draft's cloud button), as `(environment id, label)`.
+    offload: Option<crate::chat::offload::Target>,
 }
 
 impl Submission {
@@ -58,6 +61,7 @@ impl Submission {
             effort: crate::chat::model_picker::pending_effort(&draft.picker),
             worktree: super::in_worktree(s, draft).then_some(worktree_dir),
             explicit_worktree: draft.worktree == Some(true),
+            offload: None,
         }
     }
 
@@ -93,6 +97,20 @@ fn refusal(draft: Option<&DraftState>) -> Option<&'static str> {
 
 /// [`send`] with talk mode's claim already taken.
 pub(super) fn send_with(s: &mut State, voice: Option<crate::voice::Submission>) {
+    send_where(s, voice, None);
+}
+
+/// The draft's cloud button: create the thread here, then send its first
+/// message to the linked computer `target`.
+pub(crate) fn send_to(s: &mut State, target: crate::chat::offload::Target) {
+    send_where(s, None, Some(target));
+}
+
+fn send_where(
+    s: &mut State,
+    voice: Option<crate::voice::Submission>,
+    offload: Option<crate::chat::offload::Target>,
+) {
     let refuse = |s: &mut State, why: &str| {
         if let Some(sub) = voice {
             crate::voice::submission_refused(s, sub, why);
@@ -125,7 +143,7 @@ pub(super) fn send_with(s: &mut State, voice: Option<crate::voice::Submission>) 
     let origin = Origin::Draft {
         generation: draft.generation,
     };
-    let submission = Submission::of(
+    let mut submission = Submission::of(
         s,
         draft,
         draft.input.text.clone(),
@@ -133,6 +151,7 @@ pub(super) fn send_with(s: &mut State, voice: Option<crate::voice::Submission>) 
         draft.staged.clone(),
         origin,
     );
+    submission.offload = offload;
     if let Some(draft) = s.workspace.draft.as_mut() {
         draft.sending = true;
         draft.error = None;
@@ -162,7 +181,11 @@ pub(super) fn submit(s: &mut State, sub: Submission, voice: Option<crate::voice:
                 s.workspace.started = Some((id.clone(), sub.profile.clone()));
                 inbox::refresh_shown(s);
                 crate::workspace::open_thread(s, id.clone());
-                if crate::workspace::active_id(s) == Some(id.as_str()) {
+                if crate::workspace::active_id(s) == Some(id.as_str())
+                    && let Some(target) = sub.offload
+                {
+                    crate::chat::offload::send_first(s, sub.content, sub.pills, sub.files, target);
+                } else if crate::workspace::active_id(s) == Some(id.as_str()) {
                     crate::chat::send_text(s, sub.content, sub.pills, sub.files, voice, tx);
                 } else if let Some(sub) = voice {
                     crate::voice::submission_refused(s, sub, "The new thread did not open.");

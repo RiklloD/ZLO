@@ -177,25 +177,22 @@ fn ready_qr_row(s: &State, k: &Kit) -> El {
                         .center_y()
                         .child(
                             pressable(
-                                button(
-                                    if copied { "Copied" } else { "Copy link" },
-                                    Btn::Secondary,
-                                )
-                                .icon(if copied {
-                                    &crate::icons::CHECK
-                                } else {
-                                    &crate::icons::COPY
-                                })
-                                .rolling("copy-link-label")
-                                .on_press(move |s: &mut State, tx: &mut rune::Tx| {
-                                    tx.copy(if link.is_empty() {
-                                        code.clone()
+                                button(if copied { "Copied" } else { "Copy link" }, Btn::Secondary)
+                                    .icon(if copied {
+                                        &crate::icons::CHECK
                                     } else {
-                                        link.clone()
-                                    });
-                                    flash::flash(s, "copy-link", tx);
-                                })
-                                .build(k),
+                                        &crate::icons::COPY
+                                    })
+                                    .rolling("copy-link-label")
+                                    .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+                                        tx.copy(if link.is_empty() {
+                                            code.clone()
+                                        } else {
+                                            link.clone()
+                                        });
+                                        flash::flash(s, "copy-link", tx);
+                                    })
+                                    .build(k),
                             )
                             .key("copy-link"),
                         )
@@ -281,7 +278,9 @@ fn qr_plate(p: &Palette, issued: &Issued, expired: bool, issuing: bool) -> El {
                 .a11y_hidden(),
         );
     } else {
-        plate = plate.center().child(glyph(&crate::icons::QR_CODE, 40., Color::BLACK.alpha(0.35)));
+        plate = plate
+            .center()
+            .child(glyph(&crate::icons::QR_CODE, 40., Color::BLACK.alpha(0.35)));
     }
     if expired {
         plate = plate.child(
@@ -473,10 +472,13 @@ fn devices_block(s: &State, k: &Kit) -> El {
 
             if active.is_empty() && (!page.show_revoked || revoked.is_empty()) {
                 col_el = col_el.child(
-                    muted(p, "No devices paired yet. Scan the QR code above to pair your phone.")
-                        .px(16.)
-                        .pb(14.)
-                        .pt(4.),
+                    muted(
+                        p,
+                        "No devices paired yet. Scan the QR code above to pair your phone.",
+                    )
+                    .px(16.)
+                    .pb(14.)
+                    .pt(4.),
                 );
             } else {
                 for d in active {
@@ -505,7 +507,10 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary) -> El {
             Tone::Secondary
         };
         (
-            format!("Linked agent · {}", crate::remote::linked::access_label(access)),
+            format!(
+                "Linked agent · {}",
+                crate::remote::linked::access_label(access)
+            ),
             tone,
         )
     } else if d.scopes == DeviceScope::all() {

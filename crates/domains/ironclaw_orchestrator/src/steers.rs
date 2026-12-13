@@ -336,11 +336,8 @@ impl Store {
             vec![],
         )
         .await?;
-        self.exec(
-            "DROP TRIGGER IF EXISTS orch_queue_text_unprepares",
-            vec![],
-        )
-        .await?;
+        self.exec("DROP TRIGGER IF EXISTS orch_queue_text_unprepares", vec![])
+            .await?;
         Ok(())
     }
 

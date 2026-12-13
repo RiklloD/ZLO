@@ -43,7 +43,7 @@ fn target_schema() -> Value {
 
 /// `environment` on every tool that can run on a linked machine.
 fn environment_prop() -> Value {
-    json!({"type": "string", "description": "Run on a linked machine (id or label from t3_capabilities' environments); omit for this machine. t3_delegate also takes 'auto': the machine with the most headroom. On another machine, context='inherit' sends this conversation along as text, and this thread's git folder travels too where the environment supports it (Verpin cloud): its pushed base plus the unpushed commits, uncommitted and untracked files (secrets like .env are left out)."})
+    json!({"type": "string", "description": "Run on a linked machine (id or label from t3_capabilities' environments); omit for this machine. t3_delegate also takes 'auto': the machine with the most headroom. On another machine, context='inherit' sends this conversation along as text, and this thread's git folder travels too where the environment supports it (Verpin cloud): its pushed base plus the unpushed commits, uncommitted and untracked files (secrets like .env are left out). When such a task completes, the changes made there are applied back to this folder as uncommitted changes (the result says so, or names the branch when the folder changed meanwhile), so a follow-up is simply the next delegation. Use another machine for heavy work this one should not carry: long builds and test suites (Rust especially), parallel tasks, work that should go on while this computer sleeps. A cloud environment picks its machine from the folder; a line `machine: large|xlarge|max` in the task asks for more."})
 }
 
 /// Add `environment` to a tool schema's properties.
@@ -73,6 +73,7 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "title": {"type": "string", "description": "Short label shown in the UI."},
                     "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
                     "target": target_schema(),
+                    "machine": {"type": "string", "description": "With environment= a cloud that offers machine sizes (its t3_capabilities lists them, what each is for and costs): the size to run on, picked for the work (e.g. a Rust build bigger than a docs edit). Its owner may cap it; a bigger ask runs on the cap. Ignored elsewhere."},
                     "mode": {"type": "string", "enum": ["async", "wait"], "description": "async (default). wait only when this turn needs the result; it blocks until done or timeout_s."},
                     "timeout_s": {"type": "number", "description": "Wait budget for mode=wait (default 600). A timeout does not stop the child."},
                     "client_request_id": {"type": "string", "description": "Stable per logical request; retries return the same task."}
@@ -83,12 +84,12 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_task",
-        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse).",
+        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse). land: apply a completed task's changes from another machine to this folder, when its result says they are waiting.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["status", "list", "cancel"]},
+                    "action": {"type": "string", "enum": ["status", "list", "cancel", "land"]},
                     "task_id": {"type": "string"},
                     "reason": {"type": "string"}
                 },
@@ -325,8 +326,14 @@ impl Engine {
                         )
                         .await
                     }
+                    "land" => {
+                        let id = TaskId::new(required(&a.task_id, "task_id")?)?;
+                        let task = self.require_task(&id).await?;
+                        self.owned_thread(&task.parent_thread, &ctx.scope).await?;
+                        self.land_task(&task).await
+                    }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be status, list or cancel",
+                        "action must be status, list, cancel or land",
                     )),
                 }
             }

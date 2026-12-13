@@ -12,6 +12,7 @@ The window itself runs on macOS and Linux (on Linux install it with `sh tools/ir
 - [Pairing other devices](#pairing-other-devices)
 - [Laptop only: turning off the local backend](#laptop-only-turning-off-the-local-backend)
 - [What works on another computer](#what-works-on-another-computer)
+- [Sending a thread to a linked computer](#sending-a-thread-to-a-linked-computer)
 - [How it is secured](#how-it-is-secured)
 - [Troubleshooting](#troubleshooting)
 - [Command reference](#command-reference)
@@ -231,6 +232,20 @@ When ZLO is connected to another computer, everything runs there:
 
 Nothing that belongs to the backend runs on your Mac: no local git, shell, file reads or permission prompts for a remote computer.
 
+## Sending a thread to a linked computer
+
+Connecting (above) moves your window to another computer. Linking is different: it lets the agents of the computer you are on work on another one, while you stay where you are. Link a computer under **Settings → Computers → Agent links** with its address and a code made there (`zlo environment link <address> --pairing-code <code>` does the same from a terminal). A cloud that speaks the same protocol links the same way; Verpin does it for you with `verpin connect zlo`.
+
+Once a linked computer takes work (its access is Supervised or Full access), every thread's composer shows a cloud button:
+
+- **Press it** to send the thread there as one task. The conversation goes along, and so does the thread's folder where the other side takes one: the last commit that is on your git remote plus everything local as a patch (unpushed commits, uncommitted and new files; `.env` and key files stay here).
+- **What you typed is the instruction.** With nothing typed, the task is to continue the thread's work. Attached files do not travel yet.
+- With several linked computers the button opens a menu to pick one.
+- The task shows under the thread like any delegated task, with progress and Stop. Its report arrives as a turn.
+- **Its changes come back into the folder.** When the task completes and the other side sends its changes back, they are applied to the thread's folder as uncommitted changes, all of them or none: if the folder changed in a way that conflicts, nothing is touched and the report says where the work is (the branch the other side pushed).
+
+Agents do the same with `t3_delegate` and `environment` (a linked computer's name, or `auto` for the one with the most headroom).
+
 ## How it is secured
 
 - **Only your tailnet can reach the backend.** It stays on loopback; `tailscale serve` is tailnet-only, and ZLO refuses Funnel.
@@ -297,3 +312,13 @@ https_port = 443
 On your Mac, ZLO keeps its list of computers in `~/Library/Application Support/ZLO/environments.json` (no secrets) and device tokens in the Keychain under the service "ZLO".
 
 The design and wire contract are in [`docs/internal/plans/2026-11-08-zlo-remote-environments.md`](../../../docs/internal/plans/2026-11-08-zlo-remote-environments.md).
+
+## A plugin's computer
+
+A plugin can offer a computer of its own (the Verpin plugin offers Verpin
+cloud): its button sits in the composer next to the generic one, which then
+no longer lists that computer. Before it is linked, the button opens the
+plugin's sign-in page and Settings → Computers with the link form filled in;
+paste the code the page shows and press Link. Under each agent link the
+Computers page lists what that computer runs for this one (tasks under way,
+machines it keeps between sends) with their cost, and Stop / End.

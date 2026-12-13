@@ -403,7 +403,7 @@ impl Engine {
 }
 
 /// A key that names the calling thread without revealing it.
-fn caller_key(thread: &ThreadId) -> String {
+pub(crate) fn caller_key(thread: &ThreadId) -> String {
     let digest = Sha256::digest(thread.as_str().as_bytes());
     hex::encode(&digest[..12])
 }
@@ -497,7 +497,7 @@ impl Engine {
 
     /// The calling agent's own access: "Full access" profiles may run
     /// full-access work elsewhere, every other agent at most supervised work.
-    async fn caller_mode(&self, thread: &ThreadId) -> PeerLinkAccess {
+    pub(crate) async fn caller_mode(&self, thread: &ThreadId) -> PeerLinkAccess {
         if let Ok(Some(origin)) = self.store.link_origin(thread).await {
             // Linked work never reaches further than the link it came from.
             return origin.access.min(PeerLinkAccess::Operate);
@@ -609,7 +609,7 @@ impl Engine {
     }
 
     /// `t3_delegate` to a linked environment: a local task, launched there.
-    async fn remote_delegate(
+    pub(crate) async fn remote_delegate(
         &self,
         ctx: &CallContext,
         link: &PeerLinkSummary,
@@ -760,6 +760,12 @@ impl Engine {
         }
         if let Some(isolation) = &req.isolation {
             launch["isolation"] = json!(isolation);
+        }
+        // The composer's files, and the machine size a cloud environment runs it on
+        for (key, v) in ["attachments", "machine"].map(|k| (k, input.get(k))) {
+            if let Some(v) = v.filter(|v| v.is_array() || v.is_string()) {
+                launch[key] = v.clone();
+            }
         }
         self.store.insert_task(&task).await?;
         self.store.set_hold(&parent.thread_id, None).await?;
@@ -1189,9 +1195,15 @@ impl Engine {
                 .await?;
         }
         if status.is_terminal() {
-            let result = view["summary"]
-                .as_str()
-                .map(|r| format!("{r}\n\n(Ran on {}.)", record.environment_label));
+            // Its work comes back into the folder it left from.
+            let landing = match status {
+                TaskStatus::Completed => self.land_remote_work(peers, record, &task, &view).await,
+                _ => None,
+            };
+            let result = view["summary"].as_str().map(|r| match &landing {
+                Some(note) => format!("{r}\n\n{note}\n\n(Ran on {}.)", record.environment_label),
+                None => format!("{r}\n\n(Ran on {}.)", record.environment_label),
+            });
             let error = view["error"].as_str().map(str::to_string);
             let status = match status {
                 TaskStatus::Interrupted => TaskStatus::Failed,

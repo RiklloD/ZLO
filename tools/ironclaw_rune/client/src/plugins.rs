@@ -158,8 +158,29 @@ pub enum SlotKind {
     SessionBadge,
     #[serde(rename = "settings.page")]
     SettingsPage,
+    /// A button in the composer that sends the thread to the computer the
+    /// plugin offers (`environment`); the app draws it.
+    #[serde(rename = "composer.action")]
+    ComposerAction,
     #[serde(other)]
     Other,
+}
+
+/// The computer a `composer.action` slot sends threads to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SlotEnvironment {
+    pub label: String,
+    /// Its peer address; a link to it carries this among its `urls`.
+    pub url: String,
+    #[serde(default = "operate")]
+    pub access: crate::environment_access::PeerLinkAccess,
+    /// Where the person signs in and gets the one-time link code.
+    #[serde(default)]
+    pub sign_in_url: Option<String>,
+}
+
+fn operate() -> crate::environment_access::PeerLinkAccess {
+    crate::environment_access::PeerLinkAccess::Operate
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -170,6 +191,8 @@ pub struct Slot {
     pub title: String,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub environment: Option<SlotEnvironment>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

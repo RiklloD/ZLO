@@ -90,7 +90,10 @@ fn fixture_slots_resolve_and_survive_the_persisted_wire_round_trip() {
         ]
     );
     assert_eq!(slots[0].icon.as_deref(), Some("icons/demo.svg"));
-    assert_eq!(slots[0].render.as_str(), "plugin-ui-demo.render");
+    assert_eq!(
+        slots[0].render.as_ref().map(|r| r.as_str()),
+        Some("plugin-ui-demo.render")
+    );
 
     let wire = serde_json::to_value(record.resolved()).expect("serializes");
     let back: ResolvedExtensionManifest = serde_json::from_value(wire).expect("rehydrates");
@@ -165,4 +168,61 @@ fn slot_table_shape_is_fail_closed() {
 
     let unknown_ui_key = "[ui]\nwidgets = []\n";
     assert!(parse(&plugin(PRODUCT_ALLOWED, unknown_ui_key)).is_err());
+}
+
+const COMPOSER: &str = r#"
+[[ui.slots]]
+id = "cloud"
+slot = "composer.action"
+title = "Send to Probe cloud"
+
+[ui.slots.environment]
+label = "Probe cloud"
+url = "https://probe.example/zlo"
+sign_in_url = "https://probe.example/connect"
+"#;
+
+#[test]
+fn a_composer_action_names_a_computer_and_needs_no_render_tool() {
+    // No product-allowed render tool in this manifest: the host draws the button.
+    let record = parse(&plugin("", COMPOSER)).expect("parses");
+    let slot = &record.resolved().ui_slots[0];
+    assert_eq!(slot.slot, PluginUiSlotKind::ComposerAction);
+    assert!(slot.render.is_none());
+    let environment = slot.environment.as_ref().expect("environment");
+    assert_eq!(environment.label, "Probe cloud");
+    assert_eq!(
+        environment.access,
+        ironclaw_extension_contracts::plugin_ui::PluginUiEnvironmentAccess::Operate
+    );
+    let wire = serde_json::to_value(record.resolved()).expect("serializes");
+    let back: ResolvedExtensionManifest = serde_json::from_value(wire).expect("rehydrates");
+    assert_eq!(&back, record.resolved());
+}
+
+#[test]
+fn a_composer_action_environment_is_fail_closed() {
+    let no_environment = "[[ui.slots]]\nid = \"cloud\"\nslot = \"composer.action\"\ntitle = \"Send\"\n";
+    let error = parse(&plugin("", no_environment)).expect_err("no environment");
+    assert!(error.contains("must declare [ui.slots.environment]"), "{error}");
+
+    for bad in [
+        COMPOSER.replace("https://probe.example/zlo", "http://probe.example/zlo"),
+        COMPOSER.replace("https://probe.example/zlo", "ftp://probe.example"),
+        COMPOSER.replace("https://probe.example/zlo", "https://user@probe.example"),
+        COMPOSER.replace("https://probe.example/connect", "javascript:alert(1)"),
+        COMPOSER.replace("label = \"Probe cloud\"", "label = \" \""),
+        format!("{COMPOSER}token = \"secret\"\n"),
+    ] {
+        assert!(parse(&plugin("", &bad)).is_err(), "{bad}");
+    }
+    let loopback = COMPOSER.replace("https://probe.example/zlo", "http://127.0.0.1:3000/zlo");
+    parse(&plugin("", &loopback)).expect("a loopback http peer is fine");
+
+    // Other kinds still need their render tool, and may not name a computer.
+    let panel_without_render = "[[ui.slots]]\nid = \"p\"\nslot = \"panel.tab\"\ntitle = \"P\"\n";
+    let error = parse(&plugin(PRODUCT_ALLOWED, panel_without_render)).expect_err("no render");
+    assert!(error.contains("must name its render tool"), "{error}");
+    let panel_with_environment = COMPOSER.replace("composer.action", "panel.tab");
+    assert!(parse(&plugin(PRODUCT_ALLOWED, &panel_with_environment)).is_err());
 }

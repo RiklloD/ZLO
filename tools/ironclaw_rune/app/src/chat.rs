@@ -36,6 +36,7 @@ pub mod inline_files;
 pub mod menu;
 pub mod model_picker;
 mod notes;
+pub(crate) mod offload;
 pub mod orchestration;
 mod outline;
 mod pace;
@@ -295,6 +296,8 @@ pub struct ChatState {
     pub menu: menu::ComposerMenu,
     /// The profile's approval-mode pill after the model pill.
     pub approval: approval_mode::ApprovalPill,
+    /// A send to a linked computer is on its way (`offload`).
+    pub(crate) offloading: bool,
     /// What the person has filled in on open question forms.
     pub(crate) questions: question_form::Drafts,
     /// A side chat drawn inside its parent's right pane.
@@ -402,6 +405,7 @@ impl ChatState {
             timeline_error: false,
             menu: Default::default(),
             approval: Default::default(),
+            offloading: false,
             questions: Default::default(),
             embedded: false,
             stream: None,

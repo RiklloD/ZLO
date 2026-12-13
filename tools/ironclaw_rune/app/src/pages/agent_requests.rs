@@ -448,13 +448,12 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
             for link in links {
                 let env = link.environment_id.clone();
                 let pref = link.preference;
-                let access_tone = if link.access
-                    == zlo_client::environment_access::PeerLinkAccess::Full
-                {
-                    Tone::Warning
-                } else {
-                    Tone::Secondary
-                };
+                let access_tone =
+                    if link.access == zlo_client::environment_access::PeerLinkAccess::Full {
+                        Tone::Warning
+                    } else {
+                        Tone::Secondary
+                    };
                 let mut caption = format!("until {}", link.expires_at.format("%Y-%m-%d"));
                 if let Some(url) = link.urls.first() {
                     caption.push_str(&format!(
@@ -533,6 +532,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                         ))
                         .child(forget),
                 );
+                card = card.children(super::link_tasks::rows(s, k, &env));
             }
         }
     }
@@ -679,7 +679,10 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
         }
         link_zone = link_zone.child(form);
     }
-    let mut out = col().w_full().gap(8.).child(rows_card(p, [card, link_zone]));
+    let mut out = col()
+        .w_full()
+        .gap(8.)
+        .child(rows_card(p, [card, link_zone]));
     let pending = cards(s, k, None);
     if !pending.is_empty() {
         out = out

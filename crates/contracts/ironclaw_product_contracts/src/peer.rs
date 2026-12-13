@@ -35,6 +35,10 @@ pub const PEER_LINKS_PATH: &str = "/api/peer-links";
 pub const PEER_LINK_PATH: &str = "/api/peer-links/{environment_id}";
 /// Linking side: `/{environment_id}/preference` sets its balance preference.
 pub const PEER_LINK_PREFERENCE_PATH: &str = "/api/peer-links/{environment_id}/preference";
+/// Linking side: `/{environment_id}/tasks` lists what runs on a linked
+/// environment for this one (its tasks and the machines it keeps for them),
+/// and ends one.
+pub const PEER_LINK_TASKS_PATH: &str = "/api/peer-links/{environment_id}/tasks";
 /// Requests agents raised for the person (secrets, machines to link).
 pub const AGENT_REQUESTS_PATH: &str = "/api/agent-requests";
 /// `/{request_id}` answers one.
@@ -298,6 +302,97 @@ pub struct PeerLinkSummary {
     /// The last call failed with a revoked or expired link.
     #[serde(default)]
     pub revoked: bool,
+}
+
+/// One thing running on (or kept by) a linked environment for this one: a
+/// task under way, or a machine it keeps between tasks (a session). The
+/// other environment writes these; every field but the id may be missing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerLinkTask {
+    pub task_id: String,
+    /// `task` or `session`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    /// What it is doing, in the other environment's words.
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub machine_label: Option<String>,
+    /// Why it got that size ("picked by the agent", "capped at large…").
+    #[serde(default)]
+    pub machine_why: Option<String>,
+    /// What it has cost so far, and per minute right now (0 when nothing
+    /// is billed, e.g. a sleeping session).
+    #[serde(default, rename = "costUSD", alias = "costUsd")]
+    pub cost_usd: Option<f64>,
+    #[serde(default)]
+    pub usd_per_minute: Option<f64>,
+    #[serde(default)]
+    pub live: bool,
+}
+
+/// `GET /api/peer-links/{environment_id}/tasks` response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerLinkTaskList {
+    #[serde(default)]
+    pub items: Vec<PeerLinkTask>,
+    /// What this link's work cost in the environment's own window, when it
+    /// says so.
+    #[serde(default, rename = "spentUSD", alias = "spentUsd")]
+    pub spent_usd: Option<f64>,
+}
+
+/// `GET` / `POST /api/peer-links/{environment_id}/limits`: what a linked
+/// environment lets this one's work use (its largest machine and spend cap),
+/// read and set by the person at this machine. An environment without
+/// limits answers a refusal.
+pub const PEER_LINK_LIMITS_PATH: &str = "/api/peer-links/{environment_id}/limits";
+
+/// The limits as the other environment reports them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerLinkLimits {
+    /// The largest machine its tasks may get; none: any size.
+    #[serde(default)]
+    pub max_machine: Option<String>,
+    #[serde(default)]
+    pub max_machine_label: Option<String>,
+    /// Most its tasks may cost per window (30 days on Verpin); none: no cap.
+    #[serde(default, rename = "capUSD", alias = "capUsd")]
+    pub cap_usd: Option<f64>,
+    #[serde(default, rename = "spentUSD", alias = "spentUsd")]
+    pub spent_usd: Option<f64>,
+    /// The sizes there are, smallest first.
+    #[serde(default)]
+    pub machines: Vec<String>,
+}
+
+/// `POST /api/peer-links/{environment_id}/limits` body: what to change.
+/// `max_machine = "any"` and `cap_usd = 0` lift a limit; absent: unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerLinkLimitsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_usd: Option<f64>,
+}
+
+/// `POST /api/peer-links/{environment_id}/tasks` body: end one of them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerLinkTaskEnd {
+    pub task_id: String,
 }
 
 /// `GET /api/peer-links` response.

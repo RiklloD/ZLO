@@ -365,6 +365,42 @@ pub async fn orchestrator_thread_merge_back(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct OrchestratorOffloadBody {
+    pub environment: String,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OrchestratorOffloadFile>,
+}
+
+/// `POST /api/webchat/v2/threads/{thread_id}/offload` — send the thread to
+/// a linked environment as one task (its conversation and folder go along);
+/// answers the task that follows it.
+pub async fn orchestrator_thread_offload(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path(thread_id): Path<String>,
+    Json(body): Json<OrchestratorOffloadBody>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    let request = OrchestratorOffloadRequest {
+        thread_id,
+        environment: body.environment,
+        task: body.task,
+        attachments: body.attachments,
+    };
+    Ok(Json(
+        invoke_product_command(
+            state.services(),
+            caller,
+            ORCHESTRATOR_OFFLOAD_COMMAND,
+            request,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrchestratorWorktreeBody {
     pub action: String,
     #[serde(default)]

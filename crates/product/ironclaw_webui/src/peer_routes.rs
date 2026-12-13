@@ -9,7 +9,9 @@
 //!
 //! Linking side (this machine's own clients, `access:manage`):
 //! - `GET|POST /api/peer-links`, `DELETE /api/peer-links/{environment_id}`,
-//!   `POST /api/peer-links/{environment_id}/preference`.
+//!   `POST /api/peer-links/{environment_id}/preference`,
+//!   `GET|POST /api/peer-links/{environment_id}/tasks` (what runs there for
+//!   this machine, and ending one).
 //!
 //! Every client of this machine (any device it paired):
 //! - `GET /api/agent-requests`, `POST /api/agent-requests/{request_id}` —
@@ -31,8 +33,9 @@ use ironclaw_product_contracts::environment_access::DeviceScope;
 use ironclaw_product_contracts::peer::{
     AGENT_REQUEST_PATH, AGENT_REQUESTS_PATH, AgentRequestAnswer, AgentRequestError,
     AgentRequestService, LinkEnvironmentRequest, PEER_LINK_PATH, PEER_LINK_PREFERENCE_PATH,
-    PEER_LINKS_PATH, PEER_RESOURCES_PATH, PEER_TOOL_PATH, PeerCaller, PeerLinkError, PeerLinkList,
-    PeerLinkPreferenceRequest, PeerLinkService, PeerToolHandler, PeerToolRequest,
+    PEER_LINK_LIMITS_PATH, PEER_LINK_TASKS_PATH, PEER_LINKS_PATH, PEER_RESOURCES_PATH, PEER_TOOL_PATH, PeerCaller,
+    PeerLinkError, PeerLinkList, PeerLinkPreferenceRequest, PeerLinkService, PeerLinkTaskEnd,
+    PeerLinkTaskList, PeerToolHandler, PeerToolRequest,
 };
 use serde::Serialize;
 
@@ -118,6 +121,14 @@ pub fn peer_route_mount(config: PeerRouteConfig) -> SplitRouteMount {
         .route(PEER_LINKS_PATH, get(list_links).post(link))
         .route(PEER_LINK_PATH, delete(forget_link))
         .route(PEER_LINK_PREFERENCE_PATH, post(set_preference))
+        .route(
+            PEER_LINK_TASKS_PATH,
+            get(list_link_tasks).post(end_link_task),
+        )
+        .route(
+            PEER_LINK_LIMITS_PATH,
+            get(read_link_limits).post(set_link_limits),
+        )
         .route(AGENT_REQUESTS_PATH, get(list_requests))
         .route(AGENT_REQUEST_PATH, post(answer_request))
         .with_state(state);
@@ -250,6 +261,132 @@ async fn set_preference(
     }
 }
 
+/// One `t3_task` call on a linked environment, made for the person at this
+/// machine (not for an agent's thread).
+async fn link_task_call(
+    links: &Arc<dyn PeerLinkService>,
+    environment_id: &str,
+    input: serde_json::Value,
+) -> Result<serde_json::Value, Response> {
+    let origin_label = match links.local_environment().await {
+        Ok((_, label)) => label,
+        Err(_) => String::new(),
+    };
+    let request = PeerToolRequest {
+        input,
+        mode_limit: ironclaw_product_contracts::environment_access::PeerLinkAccess::Operate,
+        caller_key: "operator".to_string(),
+        origin_label,
+        unattended: Some(false),
+    };
+    let answer = links
+        .call_tool(environment_id, "t3_task", request)
+        .await
+        .map_err(link_error)?;
+    if answer["ok"] == serde_json::Value::Bool(false) {
+        // The other environment's own sentence, or that it has no such list.
+        let message = answer["message"]
+            .as_str()
+            .unwrap_or("That computer does not list its tasks.")
+            .to_string();
+        return Err(error(StatusCode::CONFLICT, "peer_refused", message));
+    }
+    Ok(answer)
+}
+
+async fn list_link_tasks(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+) -> Response {
+    let Some(links) = state.links.as_ref() else {
+        return not_found();
+    };
+    match link_task_call(
+        links,
+        &environment_id,
+        serde_json::json!({"action": "list"}),
+    )
+    .await
+    {
+        // An answer that does not read as a list shows as an empty one.
+        Ok(answer) => Json(
+            serde_json::from_value::<PeerLinkTaskList>(answer).unwrap_or_default(), // silent-ok: a peer's malformed list is shown as nothing running
+        )
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn end_link_task(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+    body: Result<Json<PeerLinkTaskEnd>, JsonRejection>,
+) -> Response {
+    let Some(links) = state.links.as_ref() else {
+        return not_found();
+    };
+    let Ok(Json(request)) = body else {
+        return bad_body();
+    };
+    let input = serde_json::json!({"action": "end", "task_id": request.task_id});
+    match link_task_call(links, &environment_id, input).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(response) => response,
+    }
+}
+
+async fn read_link_limits(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+) -> Response {
+    link_limits(&state, &environment_id, serde_json::json!({"action": "limits"})).await
+}
+
+async fn set_link_limits(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+    body: Result<Json<ironclaw_product_contracts::peer::PeerLinkLimitsChange>, JsonRejection>,
+) -> Response {
+    let Ok(Json(change)) = body else {
+        return bad_body();
+    };
+    let mut input = serde_json::json!({"action": "limits"});
+    if let Some(max) = change.max_machine {
+        input["max_machine"] = if max == "any" {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(max)
+        };
+    }
+    if let Some(cap) = change.cap_usd {
+        input["cap_usd"] = if cap <= 0.0 {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(cap)
+        };
+    }
+    link_limits(&state, &environment_id, input).await
+}
+
+/// `t3_task action="limits"` on the link, answered as [`PeerLinkLimits`].
+async fn link_limits(
+    state: &PeerRouteConfig,
+    environment_id: &str,
+    input: serde_json::Value,
+) -> Response {
+    let Some(links) = state.links.as_ref() else {
+        return not_found();
+    };
+    match link_task_call(links, environment_id, input).await {
+        Ok(answer) => Json(
+            serde_json::from_value::<ironclaw_product_contracts::peer::PeerLinkLimits>(answer)
+                .unwrap_or_default(), // silent-ok: a peer's malformed answer shows as no limits
+        )
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
 async fn list_requests(State(state): State<Arc<PeerRouteConfig>>) -> Response {
     let Some(requests) = state.requests.as_ref() else {
         return not_found();
@@ -327,6 +464,30 @@ fn route_descriptors() -> Vec<ironclaw_host_api::ingress::IngressRouteDescriptor
             "webui.peer.link_preference",
             NetworkMethod::Post,
             PEER_LINK_PREFERENCE_PATH,
+            operator_policy(limited(SMALL_BODY_LIMIT), MUTATION_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_tasks",
+            NetworkMethod::Get,
+            PEER_LINK_TASKS_PATH,
+            operator_policy(BodyLimitPolicy::NoBody, READ_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_task_end",
+            NetworkMethod::Post,
+            PEER_LINK_TASKS_PATH,
+            operator_policy(limited(SMALL_BODY_LIMIT), MUTATION_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_limits",
+            NetworkMethod::Get,
+            PEER_LINK_LIMITS_PATH,
+            operator_policy(BodyLimitPolicy::NoBody, READ_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_limits_set",
+            NetworkMethod::Post,
+            PEER_LINK_LIMITS_PATH,
             operator_policy(limited(SMALL_BODY_LIMIT), MUTATION_MAX_REQUESTS),
         ),
         descriptor(
