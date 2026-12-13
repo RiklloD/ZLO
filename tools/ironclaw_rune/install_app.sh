@@ -43,6 +43,41 @@ rm -rf "$new"
 cp -cR "$src" "$new" 2>/dev/null || { rm -rf "$new"; cp -R "$src" "$new"; }
 [ -x "$new/Contents/MacOS/zlo" ] || { echo "the copy of $src is incomplete" >&2; exit 1; }
 
+# Fast path, when one ZLO window runs from $dest and the new build has the
+# Rune update supervisor: the new zlo waits for that window to quit (a
+# kernel exit notice, no polling), swaps the bundles in one rename, starts
+# the new zlo directly and waits for its first frame. If the new one dies or
+# draws nothing within 5 s, the old app is swapped back and reopened.
+# Timings: <ZLO_HOME>/update/apply/apply-timing.json, log: apply.log.
+window=
+if [ -z "${ZLO_QUIT_SIGNAL_ONLY:-}" ] && real=$(cd "$dest" 2>/dev/null && pwd -P); then
+  for pid in $(zlo_bundle_pids "$dest"); do
+    [ "$(zlo_exe_of "$pid")" = "$real/Contents/MacOS/zlo" ] && window="$window $pid"
+  done
+fi
+set -- $window
+if [ $# -eq 1 ] && grep -q -a -F -- '--apply-update' "$new/Contents/MacOS/zlo"; then
+  applied="${ZLO_HOME:-$HOME/.zlo}/update/apply"
+  mkdir -p "$applied"
+  version=$(plutil -extract CFBundleVersion raw "$new/Contents/Info.plist" 2>/dev/null || echo new)
+  # The supervisor moves $new into place (or, failing, back); keep it.
+  trap - EXIT
+  "$new/Contents/MacOS/zlo" --apply-update --wait "$1" --dest "$dest" --staged "$new" \
+    --ready-dir "" --exe-rel Contents/MacOS/zlo --version "$version" --sha256 "" \
+    --updates "$applied" --relaunch -- </dev/null >/dev/null 2>&1 &
+  supervisor=$!
+  osascript -e 'on run argv' -e 'tell application (POSIX file (item 1 of argv) as text) to quit' \
+    -e 'end run' "$real" >/dev/null 2>&1 || kill -TERM "$1" 2>/dev/null || true
+  if wait "$supervisor"; then
+    rm -rf "$old"
+    echo "Installed $dest"
+    exit 0
+  fi
+  rm -rf "$new"
+  echo "$name was not updated: the old one did not quit or the new one did not start; the previous one is in place (see $applied/apply.log)." >&2
+  exit 1
+fi
+
 if ! was_running=$(zlo_quit_bundle "$dest" 30); then
   echo "$name did not quit; quit it and run again." >&2
   exit 1

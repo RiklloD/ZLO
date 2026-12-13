@@ -152,6 +152,14 @@ fn instance_id() -> &'static str {
 }
 
 fn main() {
+    // `zlo --apply-update …` is the restart-to-install supervisor
+    // (`install_app.sh`): it runs instead of the app and exits here.
+    #[cfg(target_os = "macos")]
+    rune_update::macos::run_if_asked(|| None);
+    // `--stage-warm` (bundle.sh, after a build) warms the new binary and
+    // exits; under the supervisor this reports "main started" (Rune itself
+    // reports the first frame).
+    rune::handoff::Handoff::new().init();
     logs::init();
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "ZLO (Rune) started");
     // ZLO owns the local backend's lifetime: started at launch, stopped on
