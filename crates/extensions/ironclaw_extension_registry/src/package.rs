@@ -280,17 +280,21 @@ impl ExtensionPackage {
         })
     }
 
-    pub fn from_host_bundled_manifest_with_inline_dynamic_schemas(
+    /// Construct a materialized package whose descriptors carry the inline
+    /// input schemas its hosted MCP server listed (bundled providers such as
+    /// `nearai`, and third-party plugins). Every non-schema descriptor field
+    /// must still match the manifest projection exactly.
+    pub fn from_materialized_manifest_with_inline_dynamic_schemas(
         manifest: ExtensionManifest,
         root: VirtualPath,
         manifest_digest: Option<String>,
         capabilities: Vec<CapabilityDescriptor>,
     ) -> Result<Self, ExtensionError> {
-        if manifest.source != ManifestSource::HostBundled {
+        if !manifest.source.allows_materialized_inline_dynamic_schemas() {
             return Err(ExtensionError::InvalidManifest {
-                reason:
-                    "inline dynamic descriptor schemas are only supported for host-bundled packages"
-                        .to_string(),
+                reason: "inline dynamic descriptor schemas are only supported for host-bundled \
+                         packages and installed plugins"
+                    .to_string(),
             });
         }
         ensure_extension_root_matches(&manifest.id, &root)?;
@@ -518,7 +522,10 @@ impl ExtensionPackage {
         let consistent = match self.descriptor_schema_mode {
             CapabilityDescriptorSchemaMode::ManifestRefs => self.capabilities == expected,
             CapabilityDescriptorSchemaMode::InlineDynamic => {
-                (self.manifest.source == ManifestSource::HostBundled
+                (self
+                    .manifest
+                    .source
+                    .allows_materialized_inline_dynamic_schemas()
                     || matches!(self.root_binding, PackageRootBinding::Virtual))
                     && descriptors_match_except_schema(&self.capabilities, &expected)
             }

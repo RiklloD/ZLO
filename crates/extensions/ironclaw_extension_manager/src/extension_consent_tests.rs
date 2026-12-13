@@ -1267,3 +1267,7 @@ input_schema_ref = "schemas/run.input.json"
             .is_none()
     );
 }
+
+/// An installed plugin's MCP server catalog: discovery, the token saved after
+/// install, and reboot.
+mod mcp_catalog_tests;

@@ -538,7 +538,7 @@ pub(crate) fn rebuild_package_from_resolved(
             match dynamic_schemas {
                 Some(schemas) => {
                     let capabilities = descriptors_from_dynamic_schemas(&manifest, schemas)?;
-                    ExtensionPackage::from_host_bundled_manifest_with_inline_dynamic_schemas(
+                    ExtensionPackage::from_materialized_manifest_with_inline_dynamic_schemas(
                         manifest,
                         root.clone(),
                         None,
