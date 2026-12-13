@@ -291,6 +291,9 @@ if [ -z "$light" ]; then
 fi
 codesign --force --sign "${identity:--}" --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
+# Clears macOS's first-launch code check and compiles the Metal pipelines now,
+# so the restart into this build doesn't pay for them (exits within 3 s).
+"$app/Contents/MacOS/$EXE" --stage-warm >/dev/null 2>&1 || true
 echo "Built $app ($version)"
 
 [ -z "$install" ] && exit 0
