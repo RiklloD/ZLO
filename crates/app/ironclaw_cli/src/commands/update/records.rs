@@ -160,9 +160,25 @@ pub(crate) struct CheckRecord {
     /// local work). Absent from older records.
     #[serde(default)]
     pub local_changes: u32,
+    /// The running build's commit when this was recorded. Absent from
+    /// older records.
+    #[serde(default)]
+    pub checked_commit: Option<String>,
 }
 
 impl CheckRecord {
+    /// What the wire calls `local_changes`: what was recorded, but only
+    /// while the build it was recorded for still runs (a rebuild from the
+    /// published commit has none, before the next check too).
+    pub(crate) fn local_changes(&self, running: Option<&str>) -> u32 {
+        let stale = running == Some(self.upstream.as_str())
+            || self
+                .checked_commit
+                .as_deref()
+                .is_some_and(|checked| Some(checked) != running);
+        if stale { 0 } else { self.local_changes }
+    }
+
     /// What the wire calls `available`: `None` when nothing is newer, or
     /// when the running build already is the upstream tip.
     pub(crate) fn available(&self, running: Option<&str>) -> Option<AvailableUpdate> {
@@ -677,6 +693,7 @@ mod tests {
             subjects: vec!["x".into()],
             checked_at: Utc::now(),
             local_changes: 0,
+            checked_commit: None,
         };
         assert!(check.available(Some(&"a".repeat(40))).is_some());
         assert!(check.available(Some(&"b".repeat(40))).is_none());
