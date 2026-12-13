@@ -1433,11 +1433,17 @@ impl ProductSurface for OrchestratedProductSurface {
                 .take()
                 .or_else(|| request.input["cursor"].as_str().map(str::to_string));
             request.input["cursor"] = Value::Null;
-            let history = self
+            let mut history = self
                 .engine
                 .external_history(&thread)
                 .await
                 .map_err(ProductSurfaceError::internal_from)?;
+            let steers = self
+                .engine
+                .thread_steers(&id)
+                .await
+                .map_err(ProductSurfaceError::internal_from)?;
+            external::adopt_steer_runs(&mut history, &steers);
             // A fork or delegated child the orchestrator made has no
             // session thread for the inner timeline to read: its own header
             // stands in, for a caller in the thread's project. (Not the
@@ -1454,11 +1460,6 @@ impl ProductSurface for OrchestratedProductSurface {
             // Rows over the whole runtime history (stable ids), paged
             // backwards with a `cli:` cursor.
             let mut rows = external::timeline_values(&id, &history);
-            let steers = self
-                .engine
-                .thread_steers(&id)
-                .await
-                .map_err(ProductSurfaceError::internal_from)?;
             external::annotate_steers(&mut rows, &steers);
             let (page, next) = external::page_rows(rows, limit, cursor.as_deref());
             if let Some(item) = result.items.first_mut() {

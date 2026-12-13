@@ -461,6 +461,11 @@ struct PendingUser {
     after: Option<u64>,
     /// Sent into the running turn: `Some(waiting)` until the timeline has it.
     steer: Option<bool>,
+    /// When it was sent (ms): a steer joins the running turn there.
+    sent_ms: i64,
+    /// The run a steer went into: settled with no row of the steer, it
+    /// never lands (unread at Stop, requeued), so the bubble goes.
+    run: Option<String>,
 }
 
 /// Back-to-back steers show their label once (t3code's `continuesSteer`).
@@ -835,12 +840,16 @@ impl Transcript {
     fn reconcile_pending(&mut self) {
         let mut claimed: HashSet<&str> = HashSet::new();
         let durable = &self.durable;
+        let settled = &self.settled;
         let sent_keys = &mut self.sent_keys;
         self.pending_user.retain(|p| {
+            // A steer's row is its alone: no other message stands for it.
             let newer = |m: &&TimelineMessage| {
                 m.kind == MessageKind::User
                     && p.after.is_none_or(|after| m.sequence > after)
                     && !claimed.contains(m.message_id.as_str())
+                    && m.steer_id.is_none()
+                    && m.steer.is_none()
             };
             let same_text = |m: &&TimelineMessage| {
                 let content = m.content.as_deref().unwrap_or_default();
@@ -849,26 +858,35 @@ impl Transcript {
             };
             // Prefer the copy with the same text; once accepted, any newer
             // message of the person stands for it (the gateway may reword).
-            // The engine's steer id names its row outright.
+            // The engine's steer id names its row outright, and only it: a
+            // steer never claims another message's row.
             let same_steer = |m: &&TimelineMessage| {
                 p.steer_id.as_deref().is_some_and(|id| {
                     m.steer_id.as_deref() == Some(id)
                         || m.steer.as_ref().is_some_and(|s| s.id == id)
                 })
             };
-            let found = durable
+            let by_id = durable
                 .iter()
                 .filter(|m| !claimed.contains(m.message_id.as_str()))
-                .find(same_steer)
-                .or_else(|| durable.iter().filter(newer).find(same_text))
-                .or_else(|| p.acked.then(|| durable.iter().find(newer)).flatten());
+                .find(same_steer);
+            let found = match p.steer_id {
+                Some(_) => by_id,
+                None => by_id
+                    .or_else(|| durable.iter().filter(newer).find(same_text))
+                    .or_else(|| p.acked.then(|| durable.iter().find(newer)).flatten()),
+            };
             match found {
                 Some(m) => {
                     claimed.insert(m.message_id.as_str());
                     sent_keys.insert(m.message_id.clone(), pending_key(p.id));
                     false
                 }
-                None => true,
+                // Its run ended and the timeline has no row of it: the
+                // notice or the queue stands for it.
+                None => {
+                    p.steer_id.is_none() || !p.run.as_ref().is_some_and(|r| settled.contains(r))
+                }
             }
         });
     }
@@ -899,6 +917,8 @@ impl Transcript {
             chips,
             after: self.durable.iter().map(|m| m.sequence).max(),
             steer: None,
+            sent_ms: chrono::Utc::now().timestamp_millis(),
+            run: None,
         });
         id
     }
@@ -907,6 +927,7 @@ impl Transcript {
     pub fn set_pending_steer_id(&mut self, id: u64, steer_id: Option<String>) {
         if let Some(entry) = self.pending_user.iter_mut().find(|p| p.id == id) {
             entry.steer_id = steer_id;
+            entry.run = self.latest_run.clone();
         }
     }
 
@@ -1265,9 +1286,16 @@ impl Transcript {
                 allow_always,
                 reason,
                 auth_context,
+                closed,
                 ..
             } => {
                 let run = run_id.to_string();
+                if closed {
+                    // A CLI gate closed (answered, declined by a steer,
+                    // timed out): exactly this card stops taking answers.
+                    self.closed_gates.insert((run, gate_ref));
+                    return;
+                }
                 let key = self.gate_key(&run, &gate_ref);
                 let delivered = gate_ref.clone();
                 // An older snapshot without the challenge keeps the one the
@@ -1326,6 +1354,10 @@ impl Transcript {
                 retryable,
             } => {
                 let run = run_id.to_string();
+                // A run this view never saw (a CLI thread opened after its
+                // turn ended) shows how it ended, but did not just end here.
+                let seen = self.runs.contains_key(&run)
+                    || self.latest_run.as_deref() == Some(run.as_str());
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
@@ -1345,7 +1377,11 @@ impl Transcript {
                     },
                 );
                 if let Some(end) = end {
-                    self.settle(&run, end, out);
+                    if seen {
+                        self.settle(&run, end, out);
+                    } else {
+                        self.settled.insert(run);
+                    }
                 }
             }
         }
@@ -1602,6 +1638,20 @@ impl Transcript {
     fn note_run(&mut self, run: &str) {
         if self.latest_run.as_deref() != Some(run) && !self.settled.contains(run) {
             self.latest_run = Some(run.to_string());
+        }
+    }
+
+    /// The orchestrator says `run` stopped, while this view still shows it
+    /// working: its end frame was missed (a reconnect gap, a backend
+    /// restart). It stops showing as running; a late end frame still adds
+    /// its notice. `false` when `run` was not shown running.
+    pub fn run_gone(&mut self, run: &str) -> bool {
+        match self.active_run() {
+            Some(active) if active == run => {
+                self.settled.insert(run.to_string());
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2131,6 +2181,24 @@ impl Transcript {
         }
         rows.extend(notes.map(|(_, note)| note.clone()));
         for p in &self.pending_user {
+            // A steer joins the running turn where it was sent: what the
+            // turn did before goes above it (as a stored steer's would).
+            if p.steer.is_some()
+                && let Some((run, keys)) = groups
+                    .iter()
+                    .find(|(run, _)| run.is_some() && run.as_deref() == active)
+                && !emitted.contains(run)
+            {
+                let before: Vec<&str> = keys
+                    .iter()
+                    .copied()
+                    .filter(|k| !shown.contains(k) && self.live[*k].at < p.sent_ms)
+                    .collect();
+                if !before.is_empty() {
+                    self.activity_rows(&before, Some(""), &mut rows);
+                    shown.extend(before);
+                }
+            }
             rows.push(Row::User {
                 key: pending_key(p.id),
                 text: p.text.clone(),
@@ -2904,6 +2972,87 @@ mod tests {
         assert_eq!(gate, Some(GateState::Open), "the approval still asks");
     }
 
+    /// Finding 8: a CLI gate the backend closed without an answer here (a
+    /// steer declined it, it timed out) closes that card only.
+    #[test]
+    fn a_closed_cli_gate_closes_that_card_only() {
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        let gate = |r: &str, closed: bool| {
+            serde_json::json!({"gate": {"run_id": RUN, "gate_kind": "approval",
+                "gate_ref": r, "headline": "Allow Bash?", "closed": closed}})
+        };
+        t.apply(items(serde_json::json!([
+            gate("gate:cli-1", false),
+            gate("gate:cli-2", false)
+        ])));
+        t.apply(items(serde_json::json!([gate("gate:cli-1", true)])));
+        let states: Vec<(String, GateState)> = t
+            .rows()
+            .iter()
+            .filter_map(|r| match r {
+                Row::Gate {
+                    gate_ref, state, ..
+                } => Some((gate_ref.clone(), *state)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("gate:cli-1".to_string(), GateState::Closed(None)),
+                ("gate:cli-2".to_string(), GateState::Open),
+            ]
+        );
+    }
+
+    /// Findings 5 and 7: a CLI thread opened after its turn ended learns how
+    /// it ended (a failure with its reason) without that reading as a run
+    /// ending now (no alert, no read-aloud); a run seen running settles.
+    #[test]
+    fn an_end_this_view_never_saw_running_shows_but_does_not_end_now() {
+        let failed = || {
+            items(
+                serde_json::json!([{"run_status": {"run_id": RUN, "status": "failed",
+                "failure_summary": "rate limit reached"}}]),
+            )
+        };
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "go" },
+        ])));
+        assert_eq!(t.apply(failed()).run_ended, None);
+        assert_eq!(t.active_run(), None);
+        assert!(t.rows().iter().any(|r| matches!(
+            r,
+            Row::RunNotice { text, .. } if text == "Run failed: rate limit reached"
+        )));
+
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        assert_eq!(t.apply(failed()).run_ended, Some(RunEnd::Failed));
+    }
+
+    /// Finding 5: the orchestrator says the run stopped while this view
+    /// missed its end frame: it stops showing as running.
+    #[test]
+    fn a_run_the_orchestrator_says_stopped_stops_showing_as_running() {
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "go" },
+        ])));
+        t.apply(status("running"));
+        assert!(!t.run_gone("another-run"));
+        assert_eq!(t.active_run(), Some(RUN));
+        assert!(t.run_gone(RUN));
+        assert_eq!(t.active_run(), None);
+        // The late end frame still names how it ended.
+        t.apply(status("cancelled"));
+        assert!(t.rows().iter().any(|r| matches!(r, Row::RunNotice { .. })));
+    }
+
     #[test]
     fn a_question_is_a_form_until_answered_and_the_run_moves_on() {
         let mut t = Transcript::default();
@@ -3554,8 +3703,9 @@ mod tests {
             Some(RunEnd::Completed)
         );
         assert_eq!(t.apply(status("completed")).run_ended, None);
+        // An end for a run this view never saw is not a run ending now.
         let mut t = Transcript::default();
-        assert_eq!(t.apply(status("failed")).run_ended, Some(RunEnd::Failed));
+        assert_eq!(t.apply(status("failed")).run_ended, None);
     }
 
     #[test]
@@ -3844,5 +3994,170 @@ mod tests {
             .expect("page decodes"),
         );
         assert_eq!(t.key_of_message("m9"), format!("pending:{id}"));
+    }
+
+    /// A steer is claimed only by its steer id: one a Stop left unread is
+    /// its notice (the bubble goes), and it never takes the next message's
+    /// row, so that message shows once.
+    #[test]
+    fn a_steer_never_claims_another_message_and_its_notice_replaces_it() {
+        let users = |t: &Transcript| -> Vec<(String, String)> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { key, text, .. } => Some((key.clone(), text.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        let next = t.push_pending_user("continue", &[]);
+        t.ack_pending_user(next);
+        let page = |notice: bool| -> TimelinePage {
+            let mut stop = serde_json::json!({ "message_id": "m1", "sequence": 1,
+                "kind": "user", "status": "accepted", "turn_run_id": RUN, "content": "go" });
+            if notice {
+                stop["steer_notices"] = serde_json::json!([{ "steer_id": "s1",
+                    "title": "Steer delivery not confirmed", "text": "also check clippy",
+                    "content": "Not confirmed." }]);
+            }
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"},
+                "messages": [stop,
+                    { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+                      "turn_run_id": "run-2", "content": "continue" }],
+            }))
+            .expect("page decodes")
+        };
+        t.set_timeline(page(false));
+        let shown = users(&t);
+        assert_eq!(
+            shown.iter().filter(|(_, text)| text == "continue").count(),
+            1,
+            "{shown:?}"
+        );
+        assert_eq!(t.key_of_message("m2"), format!("pending:{next}"));
+        assert!(
+            shown.iter().any(|(_, text)| text == "also check clippy"),
+            "unread and not stored yet: the bubble stays"
+        );
+        t.apply(status("cancelled"));
+        t.set_timeline(page(true));
+        let shown = users(&t);
+        assert!(
+            !shown.iter().any(|(_, text)| text == "also check clippy"),
+            "the notice stands for it: {shown:?}"
+        );
+    }
+
+    /// A steer its turn ended without reading goes back to the queue
+    /// (`Requeued`): once that turn settles with no row of the steer, the
+    /// bubble goes, so the words show once, as the next turn's prompt.
+    /// And a plain prompt never takes a steer's row as its stand-in.
+    #[test]
+    fn a_steer_its_run_ended_without_shows_once_and_a_prompt_never_takes_a_steer_row() {
+        let users = |t: &Transcript| -> Vec<String> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let page = |messages: serde_json::Value| -> TimelinePage {
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"}, "messages": messages,
+            }))
+            .expect("page decodes")
+        };
+        let go = serde_json::json!({ "message_id": "m1", "sequence": 1, "kind": "user",
+            "status": "accepted", "turn_run_id": RUN, "content": "go" });
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([go.clone()])));
+        t.apply(status("running"));
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        t.apply(status("completed"));
+        t.set_timeline(page(serde_json::json!([go.clone(),
+            { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+              "turn_run_id": "run-2", "content": "also check clippy" }])));
+        let shown = users(&t);
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| *text == "also check clippy")
+                .count(),
+            1,
+            "{shown:?}"
+        );
+
+        // A prompt sent, then a steer, before the prompt is journaled: the
+        // steer's (synthetic) row is the steer's, the prompt keeps its bubble.
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([go.clone()])));
+        let prompt = t.push_pending_user("inspect the repo", &[]);
+        t.ack_pending_user(prompt);
+        let steer = t.push_pending_user("also check README", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        t.set_timeline(page(serde_json::json!([go,
+            { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+              "turn_run_id": "run-2", "content": "also check README", "steer_id": "s1" }])));
+        assert_eq!(t.key_of_message("m2"), format!("pending:{steer}"));
+        let shown = users(&t);
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| *text == "also check README")
+                .count(),
+            1,
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|text| text == "inspect the repo"),
+            "{shown:?}"
+        );
+    }
+
+    /// A steer sent while the turn works joins it where it was sent: what
+    /// the turn did before goes above it, what it does after below, before
+    /// and after the stored copy lands (no jump).
+    #[test]
+    fn a_pending_steer_sits_after_the_work_before_it() {
+        let labels = |t: &Transcript| -> Vec<String> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { text, .. } => Some(format!("user:{text}")),
+                    Row::Tool { .. } => Some("tool".into()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = Transcript::default();
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"},
+                "messages": [{ "message_id": "m1", "sequence": 1, "kind": "user",
+                    "status": "accepted", "turn_run_id": RUN, "content": "go",
+                    "created_at": "2026-10-28T00:00:00Z" }],
+            }))
+            .expect("page decodes"),
+        );
+        t.apply(text_update("Looking.", false, 1));
+        t.apply(tool("running"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer(steer, Some(true));
+        assert_eq!(labels(&t), ["user:go", "tool", "user:also check clippy"]);
     }
 }

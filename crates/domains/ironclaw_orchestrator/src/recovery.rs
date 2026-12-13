@@ -59,6 +59,17 @@ impl Engine {
         Ok(true)
     }
 
+    /// A usage-limit resume will fire for `thread` (armed, resuming on, and
+    /// not superseded by a message the person sent since).
+    pub(crate) async fn usage_resume_armed(&self, thread: &ThreadRecord) -> Result<bool> {
+        Ok(self.store.settings().await?.resume_on_usage_limit
+            && self
+                .store
+                .armed_recovery(&thread.thread_id, RecoveryKind::UsageLimit)
+                .await?
+                .is_some_and(|r| thread.last_user_at.unwrap_or(0) <= r.created_at))
+    }
+
     pub(crate) async fn fire_usage_limits(&self) -> Result<()> {
         let settings = self.store.settings().await?;
         if !settings.resume_on_usage_limit {

@@ -1,6 +1,7 @@
 //! The transcript IronClaw keeps for agents whose own session store it cannot
-//! read (Antigravity's conversation database, Muse's session log): one JSONL
-//! file per session, a `HistoryMessage` per line, append-only.
+//! read (Antigravity's conversation database, Muse's session log, Codex's
+//! rollouts): one JSONL file per session, a `HistoryMessage` per line,
+//! append-only.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -146,6 +147,8 @@ pub(crate) fn tool_hint(hint: &str) -> String {
     }
 }
 
+/// A row is stamped when it is written: clients order steers and measure
+/// the work by it ("Worked for"). Importers overwrite it with the source's.
 pub(crate) fn message(role: HistoryRole, text: String, tool_calls: Vec<String>) -> HistoryMessage {
     HistoryMessage {
         role,
@@ -153,9 +156,48 @@ pub(crate) fn message(role: HistoryRole, text: String, tool_calls: Vec<String>) 
         tool_calls,
         run_id: None,
         hidden: false,
-        at: None,
+        at: Some(ironclaw_orchestrator::model::now_ms()),
         steer_id: None,
     }
+}
+
+/// One step of a turn, as it happened, with when (unix ms): a row carries
+/// its step's time, not the time the turn was written down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// A message of the agent.
+    Said(String, i64),
+    /// A tool call, as [`tool_call`] labels it.
+    Ran(String, i64),
+}
+
+/// A turn's steps, in order, as transcript entries the way Claude's own
+/// transcript has them: each message its own entry, the calls between two
+/// messages one entry with no text. So history shows every message where it
+/// was said, the calls after the words that led to them, as live does.
+pub(crate) fn entries(steps: impl IntoIterator<Item = Step>) -> Vec<HistoryMessage> {
+    let mut out: Vec<HistoryMessage> = Vec::new();
+    for step in steps {
+        match step {
+            Step::Said(text, at) => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    out.push(HistoryMessage {
+                        at: Some(at),
+                        ..message(HistoryRole::Assistant, text.to_string(), Vec::new())
+                    });
+                }
+            }
+            Step::Ran(call, at) => match out.last_mut() {
+                Some(last) if last.text.is_empty() => last.tool_calls.push(call),
+                _ => out.push(HistoryMessage {
+                    at: Some(at),
+                    ..message(HistoryRole::Assistant, String::new(), vec![call])
+                }),
+            },
+        }
+    }
+    out
 }
 
 /// Persist a CLI's own limit reading for the Usage page (atomic replace).

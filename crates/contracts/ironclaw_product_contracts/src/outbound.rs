@@ -1045,6 +1045,11 @@ pub enum ProductProjectionItem {
         /// the wire-contract no-duplicate-fields rule).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auth_context: Option<Box<AuthPromptContextView>>,
+        /// This one gate closed (answered, declined, timed out) while its
+        /// run goes on: a client closes exactly this card. Only a
+        /// coding-agent CLI's approvals send it; native gates close by park.
+        #[serde(default, skip_serializing_if = "is_false")]
+        closed: bool,
     },
     SkillActivation {
         id: String,
@@ -1326,6 +1331,8 @@ impl<'de> Deserialize<'de> for ProductProjectionItem {
                 reason: Option<String>,
                 #[serde(default)]
                 auth_context: Option<Box<AuthPromptContextView>>,
+                #[serde(default)]
+                closed: bool,
             },
             SkillActivation {
                 id: String,
@@ -1415,6 +1422,7 @@ impl<'de> Deserialize<'de> for ProductProjectionItem {
                 allow_always,
                 reason,
                 auth_context,
+                closed,
             } => ProductProjectionItem::Gate {
                 run_id,
                 gate_kind,
@@ -1425,6 +1433,7 @@ impl<'de> Deserialize<'de> for ProductProjectionItem {
                 allow_always,
                 reason,
                 auth_context,
+                closed,
             },
             Wire::SkillActivation {
                 id,
@@ -1634,6 +1643,7 @@ mod tests {
                     )
                     .expect("valid connection auth context"),
                 )),
+                closed: false,
             }],
         )
         .expect("valid connection gate projection");
@@ -1876,6 +1886,7 @@ mod tests {
                 allow_always: true,
                 reason: Some("Checking the build before I edit it.".to_string()),
                 auth_context: None,
+                closed: false,
             }],
         )
         .expect("valid gate projection");
@@ -1940,6 +1951,7 @@ mod tests {
                     )
                     .expect("valid auth context"),
                 )),
+                closed: false,
             }],
         )
         .expect("valid auth gate projection");

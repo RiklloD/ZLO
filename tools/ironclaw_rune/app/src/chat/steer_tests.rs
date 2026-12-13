@@ -350,7 +350,9 @@ fn save_and_steer_keeps_the_item_queued_when_the_send_is_refused() {
 }
 
 /// P1 (queued edit): leaving the chat mid-edit keeps both drafts under
-/// their own keys, and reopening brings the edit back below the draft.
+/// their own keys. Reopened, the edit goes on as the edit of that queued
+/// item once the queue loads: never a "wasn't confirmed sent" message that
+/// would run beside the queued one (#21).
 #[test]
 fn a_thread_switch_mid_edit_keeps_both_drafts() {
     let mut s = test_state();
@@ -367,23 +369,93 @@ fn a_thread_switch_mid_edit_keeps_both_drafts() {
         "the thread's draft is the set-aside composer"
     );
     assert_eq!(
-        crate::drafts::restore(&s, &edit_key(ID))
+        crate::drafts::restore(&s, &edit_key(ID, "q0"))
             .map(|d| d.text)
             .as_deref(),
         Some("half-done edit"),
         "the edit has its own key"
     );
-    // Reopened: a fresh chat gets its draft, then the edit comes back.
+    // Reopened: a fresh chat gets its draft; the edit waits for the queue.
     s.chat = Some(ChatState::new(ID.into()));
+    running(&mut s);
     if let Some(c) = chat_for(&mut s, ID) {
         c.composer.replace_text("also check clippy");
     }
     recover(&mut s, ID);
+    assert_eq!(chat(&s).composer.text, "also check clippy");
+    assert!(chat(&s).error.is_none(), "{:?}", chat(&s).error);
+    if let Some(c) = chat_for(&mut s, ID) {
+        c.orchestration.queue = queue_of(&["first"]);
+    }
+    resume_edit(&mut s, ID);
     assert_eq!(
-        chat(&s).composer.text,
-        "also check clippy\n\nhalf-done edit"
+        chat(&s)
+            .orchestration
+            .editing
+            .as_ref()
+            .map(|e| e.item_id.as_str()),
+        Some("q0"),
+        "the edit is back as the edit of that item"
     );
-    assert!(!crate::drafts::has(&s, &edit_key(ID)));
+    assert_eq!(chat(&s).composer.text, "half-done edit");
+    assert!(chat(&s).error.is_none(), "{:?}", chat(&s).error);
+    // Saving it is an edit of the queued item, then the draft comes back.
+    let inst = instance(&mut s);
+    let mut tx = Tx::default();
+    actions::send_as(&mut s, ID, false, &mut tx);
+    settle_edit(
+        &mut s,
+        ID,
+        inst,
+        Ok((queue_of(&["half-done edit"]), None)),
+        &mut tx,
+    );
+    assert_eq!(chat(&s).orchestration.queue.items.len(), 1);
+    assert_eq!(chat(&s).composer.text, "also check clippy");
+    assert!(crate::drafts::keys_with_prefix(&s, &edit_prefix(ID)).is_empty());
+}
+
+/// #21: the edited item ran while the chat was closed: the edited words
+/// come back as a draft that says so, once.
+#[test]
+fn a_reopened_edit_of_a_sent_item_is_a_labelled_draft() {
+    let mut s = test_state();
+    running(&mut s);
+    if let Some(c) = chat_for(&mut s, ID) {
+        c.orchestration.queue = queue_of(&["first"]);
+    }
+    edit_queued(&mut s, ID, "q0");
+    type_text(&mut s, "half-done edit");
+    actions::record_draft(&mut s, ID);
+    s.chat = Some(ChatState::new(ID.into()));
+    running(&mut s);
+    resume_edit(&mut s, ID);
+    assert!(chat(&s).orchestration.editing.is_none());
+    assert!(chat(&s).composer.text.contains("half-done edit"));
+    assert!(
+        chat(&s)
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("sent before you saved"))
+    );
+    assert!(crate::drafts::keys_with_prefix(&s, &edit_prefix(ID)).is_empty());
+}
+
+/// #20: under the default Follow-ups (Steer), the edit's ⌘↵ is "save and
+/// steer", as its tooltip says; Enter only saves; compaction blocks it.
+#[test]
+fn the_edits_alternate_saves_and_steers_under_either_setting() {
+    for follow_ups in [FollowUps::Steer, FollowUps::Queue] {
+        let mut s = test_state();
+        s.prefs.follow_ups = follow_ups;
+        running(&mut s);
+        assert!(edit_steers_after(chat(&s), true), "{follow_ups:?}");
+        assert!(!edit_steers_after(chat(&s), false), "{follow_ups:?}");
+        if let Some(c) = chat_for(&mut s, ID) {
+            c.orchestration.queue.compacting = true;
+        }
+        assert!(!edit_steers_after(chat(&s), true), "{follow_ups:?}");
+    }
 }
 
 /// P1 (queued edit): the item draining before the save keeps the edit and

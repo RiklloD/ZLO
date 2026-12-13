@@ -62,13 +62,13 @@ impl TurnEnd {
     /// The turn's process is gone: close its live turn, forget it, and free
     /// the session (before the engine hears, as it may start the next turn
     /// at once). Idempotent.
-    pub(super) fn settle(&mut self, status: &'static str) {
+    pub(super) fn settle(&mut self, status: &'static str, error: Option<&str>) {
         if self.settled {
             return;
         }
         self.settled = true;
         if let Some(bridge) = &self.bridge {
-            bridge.turn_ended(&self.thread_id, &self.run, status);
+            bridge.turn_ended(&self.thread_id, &self.run, status, error);
         }
         if let Ok(mut map) = self.active.lock() {
             map.remove(&self.thread_id);
@@ -98,7 +98,7 @@ impl Drop for TurnEnd {
         let Some(done) = self.done.take() else {
             return; // finished normally
         };
-        self.settle(TurnEndStatus::Failed.as_str());
+        self.settle(TurnEndStatus::Failed.as_str(), None);
         if !self.reported
             && let (Ok(handle), Some(sink)) =
                 (tokio::runtime::Handle::try_current(), self.sink.upgrade())
@@ -217,7 +217,7 @@ mod tests {
             claim: admission.try_claim(&thread, "turn").unwrap(),
             done: done_tx,
         });
-        end.settle(TurnEndStatus::Completed.as_str());
+        end.settle(TurnEndStatus::Completed.as_str(), None);
         assert!(admission.holder(&thread).is_none());
         end.reporting();
         end.finish();

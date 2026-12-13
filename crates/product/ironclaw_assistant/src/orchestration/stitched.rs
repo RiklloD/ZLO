@@ -40,6 +40,10 @@ pub(super) async fn timeline(
         .clone()
         .or_else(|| request.input["cursor"].as_str().map(str::to_string));
     let (mut envelope, loop_items) = loop_transcript(inner, &caller, request, thread).await?;
+    let steers = engine
+        .thread_steers(id)
+        .await
+        .map_err(ProductSurfaceError::internal_from)?;
 
     let mut rows: Vec<Value> = Vec::new();
     for (k, seg) in segments.iter().enumerate() {
@@ -61,12 +65,13 @@ pub(super) async fn timeline(
                 rows.push(item);
             }
         } else {
-            let slice = engine
+            let mut slice = engine
                 .segment_slices(thread, std::slice::from_ref(seg))
                 .await
                 .map_err(ProductSurfaceError::internal_from)?
                 .pop()
                 .unwrap_or_default();
+            external::adopt_steer_runs(&mut slice, &steers);
             for mut row in external::timeline_values(id, &slice) {
                 // Message ids restart per segment; keep them unique.
                 let old = row["message_id"].to_string();
@@ -78,16 +83,12 @@ pub(super) async fn timeline(
             }
         }
     }
+    external::annotate_steers(&mut rows, &steers);
     // Sequence is the row's position across the whole stitched thread, so
     // pages (`cli:` cursors, newest first) number consistently.
     for (i, row) in rows.iter_mut().enumerate() {
         row["sequence"] = json!(i + 1);
     }
-    let steers = engine
-        .thread_steers(id)
-        .await
-        .map_err(ProductSurfaceError::internal_from)?;
-    external::annotate_steers(&mut rows, &steers);
     let (rows, next) = external::page_rows(rows, limit, cursor.as_deref());
     if let Some(item) = envelope.items.first_mut() {
         item["steer_marks"] = external::steer_marks(&rows);

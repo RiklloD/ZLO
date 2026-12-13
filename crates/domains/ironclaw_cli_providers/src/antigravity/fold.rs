@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use ironclaw_orchestrator::runtime::{HistoryRole, TurnEndStatus, TurnOutcome, TurnUsage};
+use ironclaw_orchestrator::runtime::{TurnEndStatus, TurnOutcome, TurnUsage};
 use ironclaw_orchestrator::telemetry::{TurnTelemetry, tokens_per_second};
 use serde_json::Value;
 
@@ -41,7 +41,12 @@ pub(crate) const INVALID_THINKING_SIGNATURE: [&str; 2] = [
 pub(crate) struct PromptFold {
     /// Assistant text after the last tool call: the turn's answer.
     answer: String,
-    tools: Vec<String>,
+    /// When `answer` began (unix ms).
+    answer_at: Option<i64>,
+    /// What was said and run before `answer`, in order.
+    steps: Vec<journal::Step>,
+    /// Calls that came inside `answer`'s open code: they follow it.
+    held: Vec<(String, i64)>,
     first_chunk: Option<Instant>,
     last_chunk: Option<Instant>,
     /// Latest ACP `usage_update`: tokens in context, window size.
@@ -55,6 +60,7 @@ impl PromptFold {
         match update.get("sessionUpdate").and_then(Value::as_str) {
             Some("agent_message_chunk") => {
                 if let Some(text) = update["content"].get("text").and_then(Value::as_str) {
+                    self.answer_at.get_or_insert_with(now_ms);
                     self.answer.push_str(text);
                     self.mark_chunk(now);
                 }
@@ -69,17 +75,29 @@ impl PromptFold {
                 // line for it when that is more than the tool's name.
                 let about = update.get("title").and_then(Value::as_str);
                 let call = journal::tool_call(title, &update["rawInput"]);
-                self.tools.push(match about {
+                let call = match about {
                     Some(about) if call.ends_with("()") && about != title => {
                         format!("{title}({})", journal::tool_hint(about))
                     }
                     _ => call,
-                });
+                };
                 // The answer is the text after the last tool call, unless
                 // the call came inside code: cutting there breaks both
-                // halves (t3code #44638).
-                if !crate::open_code::ends_inside_code(&self.answer) {
-                    self.answer.clear();
+                // halves (t3code #44638); the call then follows that text.
+                // What came before the call stays in history above it.
+                let at = now_ms();
+                if crate::open_code::ends_inside_code(&self.answer) {
+                    self.held.push((call, at));
+                } else {
+                    let said = self.answer_at.take().unwrap_or(at);
+                    self.steps
+                        .push(journal::Step::Said(std::mem::take(&mut self.answer), said));
+                    self.steps.extend(
+                        self.held
+                            .drain(..)
+                            .map(|(call, at)| journal::Step::Ran(call, at)),
+                    );
+                    self.steps.push(journal::Step::Ran(call, at));
                 }
             }
             Some("usage_update") => {
@@ -97,24 +115,43 @@ impl PromptFold {
         self.last_chunk = Some(now);
     }
 
-    /// The turn's assistant transcript entry.
-    pub(crate) fn assistant_message(
-        &self,
-    ) -> Option<ironclaw_orchestrator::runtime::HistoryMessage> {
-        let text = self.answer_text();
-        (!text.is_empty() || !self.tools.is_empty())
-            .then(|| journal::message(HistoryRole::Assistant, text, self.tools.clone()))
+    /// The turn's transcript entries: every message and call in the order
+    /// it happened (Claude's transcript shape), the answer last.
+    pub(crate) fn entries(&self) -> Vec<ironclaw_orchestrator::runtime::HistoryMessage> {
+        let steps = self
+            .steps
+            .iter()
+            .cloned()
+            .chain([journal::Step::Said(
+                self.answer_text(),
+                self.answer_at.unwrap_or_else(now_ms),
+            )])
+            .chain(
+                self.held
+                    .iter()
+                    .cloned()
+                    .map(|(call, at)| journal::Step::Ran(call, at)),
+            );
+        journal::entries(steps)
     }
 
-    /// What the agent said before a steer, as its own transcript entry; the
-    /// answer starts over under the steer.
-    pub(crate) fn take_partial(
-        &mut self,
-    ) -> Option<ironclaw_orchestrator::runtime::HistoryMessage> {
-        let entry = self.assistant_message();
+    /// What the agent said and ran before a steer, as transcript entries;
+    /// the answer starts over under the steer.
+    pub(crate) fn take_partial(&mut self) -> Vec<ironclaw_orchestrator::runtime::HistoryMessage> {
+        let entries = self.entries();
         self.answer.clear();
-        self.tools.clear();
-        entry
+        self.answer_at = None;
+        self.steps.clear();
+        self.held.clear();
+        entries
+    }
+
+    fn ran_tools(&self) -> bool {
+        !self.held.is_empty()
+            || self
+                .steps
+                .iter()
+                .any(|step| matches!(step, journal::Step::Ran(..)))
     }
 
     /// The answer without the marker a native `/goal` run ends with.
@@ -175,12 +212,9 @@ impl PromptFold {
             t.context_used = Some(used);
             t.context_max = (size > 0).then_some(size);
         }
-        if let (Some(u), Some(first), Some(last), true) = (
-            usage,
-            self.first_chunk,
-            self.last_chunk,
-            self.tools.is_empty(),
-        ) {
+        if let (Some(u), Some(first), Some(last), true) =
+            (usage, self.first_chunk, self.last_chunk, !self.ran_tools())
+        {
             t.tps = tokens_per_second(
                 u.output_tokens,
                 last.duration_since(first).as_millis() as u64,
@@ -602,8 +636,21 @@ mod tests {
         fold.push_update(&chunk("Done."), t + Duration::from_millis(10));
         let outcome = fold.outcome(false, &Ok(json!({"stopReason": "end_turn"})));
         assert_eq!(outcome.final_text.as_deref(), Some("Done."));
-        let entry = fold.assistant_message().unwrap();
-        assert_eq!(entry.tool_calls, vec!["read()".to_string()]);
+        // History keeps the words before the call, then the call, then the
+        // answer, as live showed them.
+        let rows: Vec<(String, Vec<String>)> = fold
+            .entries()
+            .into_iter()
+            .map(|e| (e.text, e.tool_calls))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("Let me look.".to_string(), vec![]),
+                (String::new(), vec!["read()".to_string()]),
+                ("Done.".to_string(), vec![]),
+            ]
+        );
     }
 
     /// t3code #44638: a tool call inside open code does not cut the

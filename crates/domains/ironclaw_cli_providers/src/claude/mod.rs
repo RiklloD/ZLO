@@ -765,6 +765,9 @@ impl ClaudeCliRuntime {
                     let settled = fold.has_result()
                         && (state != InputState::Open
                             || control::with_ledger(&steers, |l| l.may_close()));
+                    if settled && !cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                        fold.answered_before_stop();
+                    }
                     if settled || state == InputState::Failed {
                         if state == InputState::Failed && !fold.has_result() {
                             refused = Some("claude cli stopped taking input");
@@ -942,7 +945,12 @@ impl ClaudeCliRuntime {
                 map.remove(&thread_id);
             }
             if let Some(bridge) = &bridge {
-                bridge.turn_ended(&thread_id, &run, outcome.status.as_str());
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
             }
             end_mcp(mcp).await;
             skills::record_turn(

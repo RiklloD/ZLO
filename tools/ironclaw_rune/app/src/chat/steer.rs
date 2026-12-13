@@ -77,9 +77,21 @@ fn outbox_key(thread: &str, sub: &str) -> String {
     format!("{}{sub}", outbox_prefix(thread))
 }
 
-/// The thread's unsaved edit of a queued message, kept apart from its draft.
-fn edit_key(thread: &str) -> String {
-    format!("queued-edit:{thread}")
+/// The thread's unsaved edit of queued message `item`, kept apart from its
+/// draft. The item is in the key so a reopened chat edits that item again.
+fn edit_key(thread: &str, item: &str) -> String {
+    format!("{}{item}", edit_prefix(thread))
+}
+
+fn edit_prefix(thread: &str) -> String {
+    format!("queued-edit:{thread}:")
+}
+
+/// Drop the thread's saved unsaved-edit copy.
+fn clear_edit(s: &mut State, thread: &str) {
+    for key in crate::drafts::keys_with_prefix(s, &edit_prefix(thread)) {
+        crate::drafts::remove(s, &key);
+    }
 }
 
 /// A submission id: unique in this process, ordered, readable in a file name.
@@ -129,15 +141,13 @@ fn outbox_done(s: &mut State, thread: &str, sub: &str) {
 }
 
 /// The chat opened: unsent words a quit (or a closed chat) left in the
-/// outbox, and an unsaved edit of a queued message, come back below the
-/// composer's draft with a note. Sends still in flight are left alone.
+/// outbox come back below the composer's draft with a note. Sends still in
+/// flight are left alone. An unsaved edit of a queued message is not one
+/// of them: it comes back as that edit once the queue loads
+/// ([`resume_edit`]).
 pub(crate) fn recover(s: &mut State, id: &str) {
     let mut keys = crate::drafts::keys_with_prefix(s, &outbox_prefix(id));
     keys.retain(|k| !IN_FLIGHT.with(|f| f.borrow().contains(k)));
-    let edit = edit_key(id);
-    if crate::drafts::has(s, &edit) {
-        keys.push(edit);
-    }
     let mut found = false;
     for key in keys {
         let Some(saved) = crate::drafts::restore(s, &key) else {
@@ -162,6 +172,56 @@ pub(crate) fn recover(s: &mut State, id: &str) {
             "A message that wasn't confirmed sent is back in the composer.",
         );
     }
+}
+
+/// The queue loaded: an unsaved edit of a queued message left by a thread
+/// switch or a quit goes on as that edit (the item still queued), never as
+/// a new message beside it. When the item already left the queue, its
+/// edited text stays as an ordinary draft and says so.
+pub(crate) fn resume_edit(s: &mut State, id: &str) {
+    let Some(key) = crate::drafts::keys_with_prefix(s, &edit_prefix(id))
+        .into_iter()
+        .next()
+    else {
+        return;
+    };
+    let Some(c) = chat_ref(s, id) else { return };
+    if c.orchestration.editing.is_some() {
+        return;
+    }
+    let Some(saved) = crate::drafts::restore(s, &key) else {
+        return;
+    };
+    let item = key.trim_start_matches(&edit_prefix(id)).to_string();
+    let queued = c
+        .orchestration
+        .queue
+        .items
+        .iter()
+        .any(|i| i.id == item && !i.is_sending());
+    clear_edit(s, id);
+    let pills: Pills = saved
+        .tokens
+        .iter()
+        .map(|t| (t.range.clone(), t.id.clone()))
+        .collect();
+    if queued {
+        edit_queued(s, id, &item);
+        let Some(c) = chat_for(s, id) else { return };
+        c.composer.clear();
+        actions::put_back(c, &saved.text, &pills, saved.files);
+        super::composer::on_change(s, id);
+        actions::record_draft(s, id);
+        return;
+    }
+    let Some(c) = chat_for(s, id) else { return };
+    actions::put_back(c, &saved.text, &pills, saved.files);
+    actions::record_draft(s, id);
+    set_error(
+        s,
+        id,
+        "That queued message was sent before you saved; your edited text is still here.",
+    );
 }
 
 /// What a send from `id`'s composer does now; `alternate` is ⌘↵ / ⌘-click.
@@ -768,7 +828,7 @@ pub(crate) fn cancel_edit(s: &mut State, id: &str) {
     c.composer.clear();
     c.staged.clear();
     actions::put_back(c, &text, &pills, files);
-    crate::drafts::remove(s, &edit_key(id));
+    clear_edit(s, id);
     super::composer::on_change(s, id);
 }
 
@@ -800,7 +860,6 @@ pub(crate) fn escape_edit(s: &mut State, id: &str) -> bool {
 /// the gateway answers: a refused save keeps it there with the error, and
 /// a second submit meanwhile does nothing. Files go with the edit.
 pub(crate) fn submit_edit(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
-    let mode = mode_of(s, id, alternate);
     let Some(c) = chat_ref(s, id) else { return };
     let Some(editing) = c.orchestration.editing.as_ref() else {
         return;
@@ -822,7 +881,7 @@ pub(crate) fn submit_edit(s: &mut State, id: &str, alternate: bool, tx: &mut Tx)
     if !still_queued {
         return edit_target_gone(s, id);
     }
-    let steer_after = alternate && mode == Mode::Steer && !c.orchestration.queue.compacting;
+    let steer_after = edit_steers_after(c, alternate);
     let mention_roots = actions::mention_roots(s, id, &text);
     let Some(c) = chat_for(s, id) else { return };
     if let Some(editing) = c.orchestration.editing.as_mut() {
@@ -877,7 +936,7 @@ pub(crate) fn settle_edit(
         // The chat closed meanwhile: its draft and the edit's own draft
         // were recorded; a saved edit's copy is no longer needed.
         if result.is_ok() {
-            crate::drafts::remove(s, &edit_key(asked));
+            clear_edit(s, asked);
         }
         return;
     }
@@ -898,7 +957,7 @@ pub(crate) fn settle_edit(
             c.composer.clear();
             c.staged.clear();
             restore_stash(s, asked);
-            crate::drafts::remove(s, &edit_key(asked));
+            clear_edit(s, asked);
             if let Some(Err(e)) = sent {
                 set_error(
                     s,
@@ -930,7 +989,7 @@ pub(crate) fn edit_target_gone(s: &mut State, id: &str) {
         c.composer.clear();
     }
     restore_stash(s, id);
-    crate::drafts::remove(s, &edit_key(id));
+    clear_edit(s, id);
     if changed {
         set_error(
             s,
@@ -938,6 +997,13 @@ pub(crate) fn edit_target_gone(s: &mut State, id: &str) {
             "That queued message was sent before you saved; your edited text is still here.",
         );
     }
+}
+
+/// Whether submitting a queued edit also steers it into the running turn:
+/// ⌘↵ while a steerable turn runs, whatever Settings → Follow-ups says
+/// (the edit's Enter is always "save"; its ⌘↵ is always "save and steer").
+pub(crate) fn edit_steers_after(c: &ChatState, alternate: bool) -> bool {
+    alternate && c.running_run().is_some() && dispatch::can_steer(c)
 }
 
 /// Put the stashed composer back after a finished edit, below anything in
@@ -963,6 +1029,7 @@ pub(crate) fn draft_while_editing(
     let editing = c.orchestration.editing.as_ref()?;
     let stash = &editing.stash;
     let base = (stash.text.clone(), stash.pills.clone(), stash.files.clone());
+    let key = edit_key(id, &editing.item_id);
     let edit = editing.changed(&c.composer.text).then(|| {
         as_saved(
             &c.composer.text,
@@ -971,8 +1038,8 @@ pub(crate) fn draft_while_editing(
         )
     });
     match edit {
-        Some(edit) => crate::drafts::record(s, &edit_key(id), edit),
-        None => crate::drafts::remove(s, &edit_key(id)),
+        Some(edit) => crate::drafts::record(s, &key, edit),
+        None => clear_edit(s, id),
     }
     Some(base)
 }

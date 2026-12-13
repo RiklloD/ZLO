@@ -10,6 +10,8 @@ use ironclaw_orchestrator::telemetry::{TurnTelemetry, tokens_per_second};
 /// What one turn's frames add up to.
 #[derive(Debug, Default)]
 pub(crate) struct TurnFold {
+    /// See [`Self::answered_before_stop`].
+    answered: bool,
     model: Option<String>,
     /// Prompt-side tokens of the latest assistant message: (fresh, read, write).
     last_prompt: Option<(u64, u64, u64)>,
@@ -245,9 +247,15 @@ impl TurnFold {
         })
     }
 
+    /// The result is in and nothing more can be asked of the CLI: a Stop
+    /// from here on only ends a slow exit, so the turn keeps its answer.
+    pub(crate) fn answered_before_stop(&mut self) {
+        self.answered = true;
+    }
+
     /// The turn's outcome once the process is gone.
     pub(crate) fn outcome(&self, cancelled: bool, exit: Option<i32>) -> TurnOutcome {
-        if cancelled {
+        if cancelled && !self.answered {
             return TurnOutcome::ended(TurnEndStatus::Cancelled, None);
         }
         let Some(result) = &self.result else {

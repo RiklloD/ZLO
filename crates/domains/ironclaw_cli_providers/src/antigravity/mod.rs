@@ -517,7 +517,12 @@ impl AntigravityRuntime {
             group.disarm();
             report.disarm();
             if let Some(bridge) = &bridge {
-                bridge.turn_ended(&thread_id, &run, outcome.status.as_str());
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
             }
             drop(claim);
             if let Some(sink) = sink.upgrade() {
@@ -1060,8 +1065,7 @@ impl Turn {
                             break;
                         };
                         tracing::debug!("antigravity: resuming after a transient failure");
-                        let entries: Vec<HistoryMessage> =
-                            fold.take_partial().into_iter().collect();
+                        let entries: Vec<HistoryMessage> = fold.take_partial();
                         if !entries.is_empty() {
                             journal::append(&transcript, &entries).await;
                         }
@@ -1144,7 +1148,7 @@ impl Turn {
                         closed_by_usage =
                             self.handle(&client, &session_id, agent, message, &mut fold, &mut live);
                     }
-                    let mut entries: Vec<HistoryMessage> = fold.take_partial().into_iter().collect();
+                    let mut entries: Vec<HistoryMessage> = fold.take_partial();
                     // What the earlier prompt logged is judged before the
                     // steer's own steps follow it: a failure stays the turn's.
                     if let Some(failure) = settled.take() {
@@ -1334,8 +1338,9 @@ impl Turn {
                 ),
             );
         }
-        if let Some(entry) = fold.assistant_message() {
-            journal::append(&transcript, &fold::stamped(&self.run_id, [entry])).await;
+        let entries = fold.entries();
+        if !entries.is_empty() {
+            journal::append(&transcript, &fold::stamped(&self.run_id, entries)).await;
         }
         let telemetry = fold.telemetry(&self.config.runtime_id, answer.as_ref().ok());
         (outcome, telemetry)

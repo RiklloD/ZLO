@@ -342,8 +342,11 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
             && history[i + 1..]
                 .iter()
                 .any(|later| later.run_id == m.run_id && said(later));
+        // Calls on the words' own entry go just after them; a text-less
+        // entry already carries its calls' own time.
         let (order, at) = match moved_on {
-            true => (2, m.at.map(|at| at + 1)),
+            true if !m.text.is_empty() => (2, m.at.map(|at| at + 1)),
+            true => (2, m.at),
             false => (0, m.at),
         };
         for (n, call) in m.tool_calls.iter().enumerate() {
@@ -388,13 +391,38 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
     items.into_iter().map(|(_, _, value)| value).collect()
 }
 
+/// Claude journals a steer it took as a plain prompt row whose id is the
+/// steer id, and its reader starts a run there. Put that row, marked as the
+/// steer, and the work after it back in the run the steer steered, so the
+/// timeline and the live stream (which keeps the run) agree.
+pub(super) fn adopt_steer_runs(history: &mut [HistoryMessage], steers: &[SteerRecord]) {
+    for m in history.iter_mut() {
+        let Some(steer) = m
+            .run_id
+            .as_deref()
+            .and_then(|run| steers.iter().find(|s| s.id.as_str() == run))
+        else {
+            continue;
+        };
+        let Some(run) = steer.run_id.clone() else {
+            continue;
+        };
+        if m.role == HistoryRole::User && !m.hidden && m.steer_id.is_none() {
+            m.steer_id = Some(steer.id.as_str().to_string());
+        }
+        m.run_id = Some(run);
+    }
+}
+
 /// Mark a CLI timeline's steers from the engine's ledger (t3code's marker):
 /// a user row that is a steer gets `steer` (`{id, state,
 /// waiting_to_be_read}`: "Steer · waiting to be read" until the agent
 /// reads it), and the last row of a run whose steers a Stop left unread
 /// gets `steer_notices` ("Steer delivery not confirmed", with the text).
-/// Rows are annotated in place, so row positions and cursors never shift.
-pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
+/// A steer the runtime has not journaled (unread yet, or read at an
+/// approval, which journals no message) gets its own user row in the run
+/// it steered, by its send time, so it shows exactly once either way.
+pub(super) fn annotate_steers(rows: &mut Vec<Value>, steers: &[SteerRecord]) {
     let mut used = vec![false; steers.len()];
     let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in rows.iter_mut().filter(|r| r["kind"] == "user") {
@@ -410,7 +438,7 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
                 steers.iter().enumerate().position(|(i, steer)| {
                     !used[i]
                         && steer.state != SteerState::Unconfirmed
-                        && steer.text.trim() == content
+                        && (steer.text.trim() == content || steer.typed_text().trim() == content)
                         && (run.is_none() || steer.run_id.is_none() || run == steer.run_id)
                 })
             }
@@ -424,6 +452,15 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
                 "waiting_to_be_read": steer.waiting_to_be_read(),
             });
         }
+    }
+    for (steer, _) in steers.iter().zip(&used).filter(|(steer, used)| {
+        !**used
+            && matches!(
+                steer.state,
+                SteerState::Sending | SteerState::Pending | SteerState::Read | SteerState::Dropped
+            )
+    }) {
+        insert_steer_row(rows, steer);
     }
     for steer in steers.iter().filter(|s| s.state == SteerState::Unconfirmed) {
         let at = rows
@@ -445,6 +482,61 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
             None => rows[at]["steer_notices"] = json!([notice]),
         }
     }
+}
+
+/// A user row for a steer no journal row stands for: in the run it
+/// steered, after that run's rows recorded by its send time.
+fn insert_steer_row(rows: &mut Vec<Value>, steer: &SteerRecord) {
+    let at_of = |row: &Value| {
+        row["created_at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp_millis())
+    };
+    let in_run = |row: &Value| {
+        steer.run_id.is_none() || row["turn_run_id"].as_str() == steer.run_id.as_deref()
+    };
+    let before = |row: &Value| at_of(row).is_none_or(|at| at <= steer.sent_at);
+    let run_rows: Vec<usize> = (0..rows.len()).filter(|&i| in_run(&rows[i])).collect();
+    let pos = match run_rows.iter().rev().find(|&&i| before(&rows[i])) {
+        Some(&i) => i + 1,
+        // Every row of its run is later: after the run's prompt.
+        None => run_rows.first().map_or(rows.len(), |i| i + 1),
+    };
+    let sequence = pos
+        .checked_sub(1)
+        .and_then(|i| rows[i]["sequence"].as_u64())
+        .unwrap_or(0);
+    let created_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(steer.sent_at)
+        .map(|at| at.to_rfc3339());
+    let thread = steer.thread_id.as_str();
+    rows.insert(
+        pos,
+        json!({
+            "message_id": Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{thread}:steer:{}", steer.id.as_str()).as_bytes(),
+            ),
+            "thread_id": thread,
+            "sequence": sequence,
+            "kind": "user",
+            "status": "finalized",
+            "actor_id": null,
+            "source_binding_id": null,
+            "reply_target_binding_id": null,
+            "turn_id": steer.run_id,
+            "turn_run_id": steer.run_id,
+            "content": steer.typed_text(),
+            "redaction_ref": null,
+            "steer_id": steer.id.as_str(),
+            "created_at": created_at,
+            "steer": {
+                "id": steer.id.as_str(),
+                "state": steer.state.as_str(),
+                "waiting_to_be_read": steer.waiting_to_be_read(),
+            },
+        }),
+    );
 }
 
 /// The page's steer annotations as the timeline's typed `steer_marks`
@@ -552,8 +644,12 @@ pub(super) fn live_stream(
                     .into_iter()
                     .collect(),
                 Ok(_) => continue,
-                // Fell behind: a fresh snapshot replaces what was missed.
-                Err(broadcast::error::RecvError::Lagged(_)) => snapshot_events(&bridge, &thread),
+                // Fell behind: a fresh snapshot replaces what was missed,
+                // and a fresh receiver drops the older frames still queued.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    events = events.resubscribe();
+                    snapshot_events(&bridge, &thread)
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             if frames.is_empty() {
@@ -583,24 +679,33 @@ fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
 fn snapshot_events_of(
     bridge: &CliBridge,
     thread: &ThreadId,
-    snap: Option<ironclaw_cli_providers::bridge::LiveSnapshot>,
+    snap: Option<ironclaw_cli_providers::bridge::snapshot::LiveSnapshot>,
 ) -> Vec<Value> {
     let Some(snap) = snap else {
-        // No turn runs: the thread's last plan still shows.
-        let plan = bridge
-            .plan_of(thread)
-            .and_then(|(seq, run, plan)| plan_item(thread, &run, seq, &plan));
-        return plan
-            .and_then(|item| envelope(thread, vec![item]))
+        // No turn runs: how the last one ended (so a view that missed its
+        // end settles it, with its reason), and its plan, which still shows.
+        let mut items: Vec<_> = bridge
+            .last_end(thread)
+            .and_then(|e| end_item(&e))
             .into_iter()
             .collect();
+        items.extend(
+            bridge
+                .plan_of(thread)
+                .and_then(|(seq, run, plan)| plan_item(thread, &run, seq, &plan)),
+        );
+        return envelope(thread, items).into_iter().collect();
     };
     let Ok(run) = TurnRunId::parse(&snap.run_id) else {
         return Vec::new();
     };
     let mut items = vec![run_status(run, "running")];
     // Segments and calls interleave as they happened: a call follows the
-    // segment that led to it.
+    // segment that led to it (calls come in order, so their segments rise).
+    let mut tools = snap.tools.iter().peekable();
+    while let Some(tool) = tools.next_if(|t| t.after_segment.is_none()) {
+        items.extend(tool_item(thread, tool));
+    }
     for seg in &snap.segments {
         items.extend(thinking_item(
             thread,
@@ -609,8 +714,11 @@ fn snapshot_events_of(
             &seg.thinking,
         ));
         items.extend(text_item(thread, &snap.run_id, seg.segment, &seg.text));
+        while let Some(tool) = tools.next_if(|t| t.after_segment <= Some(seg.segment)) {
+            items.extend(tool_item(thread, tool));
+        }
     }
-    items.extend(snap.tools.iter().filter_map(|t| tool_item(thread, t)));
+    items.extend(tools.filter_map(|t| tool_item(thread, t)));
     items.extend(
         snap.outputs
             .iter()
@@ -632,7 +740,7 @@ fn snapshot_events_of(
             false,
         ));
     }
-    items.extend(snap.gates.iter().filter_map(gate_item));
+    items.extend(snap.gates.iter().filter_map(|g| gate_item(g, false)));
     items.extend(
         snap.plan
             .as_ref()
@@ -648,10 +756,12 @@ fn snapshot_events_of(
 
 fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
     Some(match event {
-        LiveEvent::Started { run_id, .. } | LiveEvent::GateClosed { run_id, .. } => {
-            // A later status closes an answered gate in the client.
+        LiveEvent::Started { run_id, .. } => {
             vec![run_status(TurnRunId::parse(run_id).ok()?, "running")]
         }
+        // Closes this card only, however it closed (answered, declined by a
+        // steer, timed out).
+        LiveEvent::GateClosed { gate, .. } => vec![gate_item(gate, true)?],
         LiveEvent::Text {
             thread,
             run_id,
@@ -665,7 +775,7 @@ fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
             body,
         } => vec![thinking_item(thread, run_id, *segment, body)?],
         LiveEvent::Tool { thread, tool } => vec![tool_item(thread, tool)?],
-        LiveEvent::GateOpened { gate, .. } => vec![gate_item(gate)?],
+        LiveEvent::GateOpened { gate, .. } => vec![gate_item(gate, false)?],
         LiveEvent::Plan {
             thread,
             run_id,
@@ -676,13 +786,7 @@ fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
         // Closes this form only: no run status, which would read as every
         // older gate of the run having moved on.
         LiveEvent::QuestionClosed { question, .. } => vec![question_item(question, true)?],
-        LiveEvent::Ended { run_id, status, .. } => {
-            let status = match *status {
-                "completed" | "cancelled" => *status,
-                _ => "failed",
-            };
-            vec![run_status(TurnRunId::parse(run_id).ok()?, status)]
-        }
+        LiveEvent::Ended { end, .. } => vec![end_item(end)?],
         LiveEvent::ToolOutput {
             run_id,
             invocation,
@@ -762,6 +866,27 @@ fn bounded(body: &str) -> (String, bool) {
         at -= 1;
     }
     (body[..at].to_string(), true)
+}
+
+/// A run's terminal status, with why it failed.
+fn end_item(
+    end: &ironclaw_cli_providers::bridge::snapshot::TurnEnd,
+) -> Option<ProductProjectionItem> {
+    let status = match end.status {
+        "completed" | "cancelled" => end.status,
+        _ => "failed",
+    };
+    let failure_summary = (status == "failed")
+        .then(|| end.error.as_deref().filter(|e| !e.trim().is_empty()))
+        .flatten()
+        .map(|e| bounded(e.trim()).0);
+    Some(ProductProjectionItem::RunStatus {
+        run_id: TurnRunId::parse(&end.run_id).ok()?,
+        status: status.to_string(),
+        failure_category: None,
+        failure_summary,
+        retryable: None,
+    })
 }
 
 fn run_status(run_id: TurnRunId, status: &str) -> ProductProjectionItem {
@@ -869,7 +994,7 @@ fn cli_capability_id(tool: &str) -> Option<CapabilityId> {
     CapabilityId::new(format!("cli.{}", segments.join("."))).ok()
 }
 
-fn gate_item(gate: &GateView) -> Option<ProductProjectionItem> {
+fn gate_item(gate: &GateView, closed: bool) -> Option<ProductProjectionItem> {
     Some(ProductProjectionItem::Gate {
         run_id: TurnRunId::parse(&gate.run_id).ok()?,
         gate_kind: ProductGateKind::Approval,
@@ -880,6 +1005,7 @@ fn gate_item(gate: &GateView) -> Option<ProductProjectionItem> {
         allow_always: false,
         reason: gate.reason.clone(),
         auth_context: None,
+        closed,
     })
 }
 
@@ -950,6 +1076,128 @@ mod tests {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    /// The first key of each item, in order (`text`, `capability_activity`, ...).
+    fn item_kinds(items: &[Value]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| i.as_object()?.keys().next().cloned())
+            .collect()
+    }
+
+    /// Finding 6: a stream that joins mid-turn gets each call right after
+    /// the text that led to it, as the live view drew them, not every call
+    /// below every text.
+    #[test]
+    fn a_mid_turn_snapshot_interleaves_calls_with_their_text() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        let thread = ThreadId::new("cli-order").unwrap();
+        let run = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &run);
+        bridge.tool_observed(&thread, &run, "Read", Some("a.rs"), "c0");
+        bridge.text_delta(&thread, &run, "First.", true);
+        bridge.tool_observed(&thread, &run, "Bash", Some("ls"), "c1");
+        bridge.tool_observed(&thread, &run, "Bash", Some("pwd"), "c2");
+        bridge.text_delta(&thread, &run, "Second.", true);
+        bridge.tool_observed(&thread, &run, "Grep", Some("x"), "c3");
+        bridge.text_delta(&thread, &run, "Third.", true);
+
+        let items = items(&snapshot_events(&bridge, &thread));
+        let order: Vec<String> = items
+            .iter()
+            .filter_map(|i| {
+                i.get("text")
+                    .map(|t| t["body"].as_str().unwrap_or_default().to_string())
+                    .or_else(|| {
+                        i.get("capability_activity")
+                            .map(|a| a["input_summary"].as_str().unwrap_or_default().to_string())
+                    })
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["a.rs", "First.", "ls", "pwd", "Second.", "x", "Third."],
+            "{items:?}"
+        );
+    }
+
+    /// Findings 5 and 7: a stream that opens (or catches up) after the turn
+    /// ended learns how it ended, with the failure's reason; the live end
+    /// carries the reason too.
+    #[test]
+    fn an_idle_snapshot_states_how_the_last_turn_ended_with_its_reason() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        let thread = ThreadId::new("cli-ended").unwrap();
+        let run = Uuid::new_v4().to_string();
+        let mut events = bridge.subscribe();
+        bridge.turn_started(&thread, &run);
+        bridge.text_delta(&thread, &run, "Working on it", true);
+        bridge.turn_ended(&thread, &run, "failed", Some("rate limit reached"));
+
+        let ended = std::iter::from_fn(|| events.try_recv().ok())
+            .find(|e| matches!(e, LiveEvent::Ended { .. }))
+            .unwrap();
+        let live = items_for(&ended).unwrap();
+        assert!(
+            matches!(
+                &live[..],
+                [ProductProjectionItem::RunStatus { status, failure_summary: Some(why), .. }]
+                    if status == "failed" && why == "rate limit reached"
+            ),
+            "{live:?}"
+        );
+
+        let snapshot = items(&snapshot_events(&bridge, &thread));
+        assert_eq!(item_kinds(&snapshot), ["run_status"], "{snapshot:?}");
+        assert_eq!(snapshot[0]["run_status"]["run_id"], run.as_str());
+        assert_eq!(snapshot[0]["run_status"]["status"], "failed");
+        assert_eq!(
+            snapshot[0]["run_status"]["failure_summary"],
+            "rate limit reached"
+        );
+
+        // A Stop shows as stopped, and a new turn replaces the old end.
+        let next = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &next);
+        bridge.turn_ended(&thread, &next, "cancelled", None);
+        let snapshot = items(&snapshot_events(&bridge, &thread));
+        assert_eq!(snapshot[0]["run_status"]["run_id"], next.as_str());
+        assert_eq!(snapshot[0]["run_status"]["status"], "cancelled");
+    }
+
+    /// Finding 8: a gate that closes without an answer from this view (here
+    /// a timeout; a steer's decline takes the same path) closes that card by
+    /// its ref.
+    #[tokio::test]
+    async fn a_gate_closing_for_any_reason_closes_its_card() {
+        let bridge = CliBridge::new(std::time::Duration::from_millis(20));
+        let thread = ThreadId::new("cli-gate").unwrap();
+        let run = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &run);
+        let mut events = bridge.subscribe();
+        let decision = bridge
+            .request_approval(&thread, &run, "Bash", &serde_json::json!({"command": "ls"}))
+            .await;
+        assert!(decision.denial_message().is_some());
+        let mut opened = None;
+        let mut closed = None;
+        while let Ok(event) = events.try_recv() {
+            match &event {
+                LiveEvent::GateOpened { gate, .. } => opened = Some(gate.gate_ref.clone()),
+                LiveEvent::GateClosed { .. } => closed = items_for(&event),
+                _ => {}
+            }
+        }
+        let gate_ref = opened.unwrap();
+        let closed = closed.unwrap();
+        assert!(
+            matches!(
+                &closed[..],
+                [ProductProjectionItem::Gate { gate_ref: r, closed: true, .. }] if *r == gate_ref
+            ),
+            "{closed:?}"
+        );
     }
 
     /// A CLI turn's plan and question reach the stream as typed items, the
@@ -1068,10 +1316,14 @@ mod tests {
             panic!("a closed question item: {closed:?}");
         };
         assert_eq!(closed_ref, gate_ref);
-        bridge.turn_ended(&thread, &run, "completed");
+        bridge.turn_ended(&thread, &run, "completed", None);
         let after = items(&snapshot_events(&bridge, &thread));
-        assert_eq!(after.len(), 1, "only the kept plan: {after:?}");
-        assert_eq!(after[0]["plan"]["plan"]["entries"][0]["content"], "Look");
+        assert_eq!(
+            item_kinds(&after),
+            ["run_status", "plan"],
+            "the end and the kept plan: {after:?}"
+        );
+        assert_eq!(after[1]["plan"]["plan"]["entries"][0]["content"], "Look");
     }
 
     /// A run's text is cut into rows at its tool calls, in journal order,
