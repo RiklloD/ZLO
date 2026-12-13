@@ -31,6 +31,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, join_all};
+use zlo_client::cli_update_calls::CliCallError;
+use zlo_client::cli_updates::{CliAgentId, CliUpdatesView};
 use zlo_client::environment_calls::fetch_descriptor;
 use zlo_client::environments::{
     RouteKind, SavedEnvironment, THIS_MAC, check_descriptor, check_transport, preferred_routes,
@@ -194,6 +196,8 @@ pub struct UpdatesState {
     /// The last update run ended with a computer failing; cleared by the
     /// next check or update. The footer button shows it.
     pub failed_run: bool,
+    /// An "update everything" run is going (`everything.rs`).
+    pub fleet_run: bool,
 }
 
 // ── decisions (pure) ─────────────────────────────────────────────────────
@@ -367,6 +371,24 @@ pub(crate) trait Machine: Send + Sync {
     fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn enable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
     fn disable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>>;
+
+    /// Its coding-agent CLIs, as its backend knows them (no network there).
+    fn cli_status(&self) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(async { Err(CliCallError::TooOld) })
+    }
+    /// Look their newest releases up again.
+    fn cli_check(&self) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(async { Err(CliCallError::TooOld) })
+    }
+    fn cli_start(&self, _agent: CliAgentId) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(async { Err(CliCallError::TooOld) })
+    }
+    fn cli_cancel(
+        &self,
+        _agent: CliAgentId,
+    ) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(async { Err(CliCallError::TooOld) })
+    }
 }
 
 pub(crate) type Report = Arc<dyn Fn(String, RowState) + Send + Sync>;
@@ -443,7 +465,12 @@ pub(crate) async fn download_all(
 /// Run `job` on `m` and watch it to its end. True when the backend
 /// predates the job's route and nothing ran (only a download reports
 /// that; a whole update or install says so as a failure).
-async fn run_one(m: Arc<dyn Machine>, task: Task, report: Report, timing: Timing) -> bool {
+pub(crate) async fn run_one(
+    m: Arc<dyn Machine>,
+    task: Task,
+    report: Report,
+    timing: Timing,
+) -> bool {
     let Task { job, expect } = task;
     let key = m.key().to_string();
     let say = |state: RowState| report(key.clone(), state);
@@ -585,6 +612,31 @@ impl LiveMachine {
     }
 }
 
+impl LiveMachine {
+    /// [`Self::call`] for the CLI routes.
+    async fn cli_call<F>(&self, f: F) -> Result<CliUpdatesView, CliCallError>
+    where
+        F: for<'c> Fn(&'c Client) -> BoxFuture<'c, Result<CliUpdatesView, CliCallError>>
+            + Send
+            + Sync,
+    {
+        let client = self
+            .client(false)
+            .await
+            .map_err(|e| CliCallError::Unreachable(e.to_string()))?;
+        match f(&client).await {
+            Err(CliCallError::Unreachable(_)) => {
+                let client = self
+                    .client(true)
+                    .await
+                    .map_err(|e| CliCallError::Unreachable(e.to_string()))?;
+                f(&client).await
+            }
+            other => other,
+        }
+    }
+}
+
 async fn resolve_saved(
     env: &SavedEnvironment,
     tokens: &Arc<dyn TokenStore>,
@@ -668,6 +720,28 @@ impl Machine for LiveMachine {
     fn disable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
         Box::pin(self.call(|c| Box::pin(c.disable_update())))
     }
+
+    fn cli_status(&self) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(self.cli_call(|c| Box::pin(c.cli_updates())))
+    }
+
+    fn cli_check(&self) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(self.cli_call(|c| Box::pin(c.check_cli_updates())))
+    }
+
+    fn cli_start(&self, agent: CliAgentId) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(self.cli_call(move |c| {
+            let agent = agent.clone();
+            Box::pin(async move { c.start_cli_update(&agent).await })
+        }))
+    }
+
+    fn cli_cancel(&self, agent: CliAgentId) -> BoxFuture<'_, Result<CliUpdatesView, CliCallError>> {
+        Box::pin(self.cli_call(move |c| {
+            let agent = agent.clone();
+            Box::pin(async move { c.cancel_cli_update(&agent).await })
+        }))
+    }
 }
 
 // ── the page's actions ───────────────────────────────────────────────────
@@ -675,12 +749,12 @@ impl Machine for LiveMachine {
 /// The machines to act on: the saved computers, and This Mac unless this is
 /// a Light bundle.
 /// The other computers, and This Mac (absent in a Light bundle).
-struct Fleet {
-    remotes: Vec<Arc<dyn Machine>>,
-    this_mac: Option<Arc<dyn Machine>>,
+pub(crate) struct Fleet {
+    pub remotes: Vec<Arc<dyn Machine>>,
+    pub this_mac: Option<Arc<dyn Machine>>,
 }
 
-fn machines(s: &State) -> Fleet {
+pub(crate) fn machines(s: &State) -> Fleet {
     let live = s.rt.backend.as_ref().map(|b| b.client().clone());
     let active = s.onboarding.computer.key();
     let remote = super::backend_is_remote(s);
@@ -758,7 +832,7 @@ pub fn forget(s: &mut State, key: &str) {
     s.remote.updates.rows.remove(key);
 }
 
-fn reporter(s: &State) -> Report {
+pub(crate) fn reporter(s: &State) -> Report {
     let handle = s.rt.handle.clone();
     Arc::new(move |key: String, state: RowState| {
         handle.update(move |s, _| set_row(s, key, state));
@@ -784,6 +858,8 @@ pub fn check(s: &mut State) {
     s.remote.updates.no_download.clear();
     let report = reporter(s);
     let handle = s.rt.handle.clone();
+    // Their CLIs' newest releases are looked up again with it.
+    super::everything::read_all(s, true);
     net.spawn(async move {
         check_all(all, report).await;
         handle.update(|s, _| s.remote.updates.checking = false);
@@ -805,6 +881,7 @@ pub fn poll(s: &mut State) {
         this_mac,
     } = machines(s);
     all.extend(this_mac);
+    super::everything::read_all(s, false);
     let handle = s.rt.handle.clone();
     net.spawn(async move {
         join_all(all.into_iter().map(|m| {
@@ -909,7 +986,7 @@ pub(crate) async fn enable_one(m: Arc<dyn Machine>, report: Report) {
 impl UpdatesState {
     /// A check, download or update started here is going.
     pub fn busy(&self) -> bool {
-        self.checking || self.downloading || self.updating
+        self.checking || self.downloading || self.updating || self.fleet_run
     }
 }
 
@@ -1018,6 +1095,11 @@ pub fn install_job(updates: &UpdatesState, key: &str) -> Option<Task> {
         RowState::Behind(_) if updates.no_download.contains(key) => Some(UpdateJob::Update.into()),
         _ => None,
     }
+}
+
+/// [`run_update`] for "update everything"'s last step (This Mac's install).
+pub(crate) fn run_update_with(s: &mut State, job_for: impl Fn(&str) -> Option<Task>) {
+    run_update(s, job_for);
 }
 
 /// Start `job_for` on each computer it names a job for (the others are

@@ -1125,6 +1125,19 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
         )),
         _ => {}
     }
+    // More than This Mac's ZLO waits (another computer, a CLI): review and
+    // run all of it, as the sidebar's "Update all" does.
+    if crate::workspace::shell::update_everything::offer(s).is_some() {
+        buttons.push(press_button(
+            k,
+            "update-everything",
+            "Update all",
+            Btn::Primary,
+            Some(&crate::icons::DOWNLOAD),
+            false,
+            crate::workspace::shell::update_everything::open,
+        ));
+    }
     let mut card_el = col().w_full().padding(16.).gap(10.).child(
         row()
             .w_full()
@@ -1150,19 +1163,23 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     );
     let mut rows = vec![card_el];
     for (key, name) in machines {
-        if let Some(line) = update_line(s, k, &key) {
-            rows.push(
-                row()
-                    .key(format!("updates-machine-{key}"))
-                    .w_full()
-                    .gap(12.)
-                    .pl(16.)
-                    .py(12.)
-                    .center_y()
-                    .child(styled(&name, sm_medium(), p.text).w(140.))
-                    .child(el().grow(1.).min_w(0.).child(line.px(0.).pr(16.).pb(0.))),
-            );
+        let clis = cli_lines(s, k, &key);
+        let zlo = update_line(s, k, &key).map(|line| line.px(0.).pb(0.));
+        if zlo.is_none() && clis.is_empty() {
+            continue;
         }
+        let lines = col().w_full().gap(6.).pr(16.).children(zlo).children(clis);
+        rows.push(
+            row()
+                .key(format!("updates-machine-{key}"))
+                .w_full()
+                .gap(12.)
+                .pl(16.)
+                .py(12.)
+                .items_start()
+                .child(styled(&name, sm_medium(), p.text).w(140.))
+                .child(el().grow(1.).min_w(0.).child(lines)),
+        );
     }
     rows_card(p, rows)
 }
@@ -1227,4 +1244,72 @@ fn update_line(s: &State, k: &Kit, key: &str) -> Option<El> {
         ));
     }
     Some(line)
+}
+
+/// One computer's coding-agent CLIs, under its update line: version, what
+/// is newer, and Update (or the update's step and Cancel while it waits).
+fn cli_lines(s: &State, k: &Kit, key: &str) -> Vec<El> {
+    use crate::remote::everything::{self, CliRead};
+    use zlo_client::cli_updates::{CliUpdatePhase, CliVersionState};
+    let p = &s.palette;
+    let Some(CliRead::Known(view)) = s.remote.everything.clis.get(key) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for agent in view.agents.iter().filter(|a| a.installed) {
+        let version = agent.version.as_deref().unwrap_or("version unknown"); // silent-ok: a CLI that did not say its version
+        let (words, ink) = match (&agent.update, agent.state) {
+            (Some(run), _) if run.phase.is_active() => (run.message.clone(), p.text_muted),
+            (Some(run), _) if run.phase == CliUpdatePhase::Failed => {
+                (run.message.clone(), p.danger)
+            }
+            (_, CliVersionState::Behind) => {
+                let latest = agent.latest.as_deref().unwrap_or("a newer version"); // silent-ok: behind always names the release
+                let why = agent
+                    .blocked_reason
+                    .as_ref()
+                    .or(agent.manual_reason.as_ref())
+                    .map(|why| format!(" · {why}"))
+                    .unwrap_or_default(); // silent-ok: no reason means one click
+                (format!("{latest} available{why}"), p.warning)
+            }
+            (Some(run), CliVersionState::Current) => (run.message.clone(), p.success),
+            (_, CliVersionState::Current) => ("up to date".into(), p.success),
+            (_, CliVersionState::Unknown) => ("newest version not known yet".into(), p.text_muted),
+        };
+        let mut line = row()
+            .key(format!("cli-{key}-{}", agent.agent))
+            .w_full()
+            .gap(10.)
+            .center_y()
+            .child(styled(format!("{} {version}", agent.label), xs(), p.text).w(170.))
+            .child(styled(words, xs(), ink).wrap().grow(1.).min_w(0.));
+        let active = agent.update.as_ref().is_some_and(|r| r.phase.is_active());
+        if active {
+            let (key, id) = (key.to_string(), agent.agent.clone());
+            line = line.child(press_button(
+                k,
+                &format!("cli-cancel-{key}-{id}"),
+                "Cancel",
+                Btn::Ghost,
+                None,
+                false,
+                move |s| everything::cancel_one(s, &key, id.clone()),
+            ));
+        } else if agent.offers_update() {
+            let (key, id) = (key.to_string(), agent.agent.clone());
+            let busy = everything::running(s);
+            line = line.child(press_button(
+                k,
+                &format!("cli-update-{key}-{id}"),
+                "Update",
+                Btn::Secondary,
+                None,
+                busy,
+                move |s| everything::update_one(s, &key, id.clone()),
+            ));
+        }
+        out.push(line);
+    }
+    out
 }

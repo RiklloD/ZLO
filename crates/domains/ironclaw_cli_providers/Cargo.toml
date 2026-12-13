@@ -26,6 +26,10 @@ ironclaw_host_api = { path = "../../contracts/ironclaw_host_api" }
 # Approval reasons are redacted before they reach a card.
 ironclaw_safety = { path = "../../substrates/ironclaw_safety" }
 ironclaw_orchestrator = { path = "../ironclaw_orchestrator" }
+# Keeping the CLIs current (`cli_updates`): their newest releases are looked
+# up over HTTPS through the policy-checked egress.
+ironclaw_network = { path = "../../substrates/ironclaw_network" }
+futures = { workspace = true }
 # The shared skill usage ledger, pins and listing policy: how each runtime
 # lists its skills (`skill_listing.rs`, `claude/skills.rs`).
 ironclaw_skills = { path = "../ironclaw_skills" }

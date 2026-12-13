@@ -529,6 +529,7 @@ impl OrchestratedProductSurface {
                 )
             }
             v if v == ORCHESTRATOR_PROVIDERS_VIEW.id => answer(engine.providers_view(scope).await),
+            v if super::cli_updates::is_view(v) => super::cli_updates::view(engine).await,
             v if super::schedules::is_view(v) => {
                 super::schedules::view(engine, v, input, scope).await
             }
@@ -695,6 +696,9 @@ impl OrchestratedProductSurface {
                 }
                 .await,
             ),
+            c if super::cli_updates::is_command(c) => {
+                super::cli_updates::command(engine, c, input).await
+            }
             ORCHESTRATOR_TASK_CANCEL_COMMAND_ID => {
                 let req: OrchestratorTaskCancelRequest = decode(input)?;
                 answer(

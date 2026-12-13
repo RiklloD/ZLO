@@ -40,6 +40,7 @@ pub mod approval_prompt;
 pub mod binding;
 pub mod channel_config;
 pub mod channel_workflow;
+pub mod cli_updates;
 pub mod command;
 pub mod computer_use;
 pub mod config_sync;

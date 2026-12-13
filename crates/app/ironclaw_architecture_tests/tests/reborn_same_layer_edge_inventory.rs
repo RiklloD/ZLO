@@ -704,6 +704,15 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         owner: "domains/",
         decided_in: "Numoh approval-reason review (26.10.2026)",
     },
+    // Keeping the CLIs current: their newest releases are looked up through
+    // the policy egress, never a raw client.
+    SameLayerEdge {
+        crate_name: "ironclaw_cli_providers",
+        dependency_name: "ironclaw_network",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "ZLO update all machines and CLIs (2026-12-13)",
+    },
     // Usage windows are fetched through the policy egress, never a raw client.
     SameLayerEdge {
         crate_name: "ironclaw_usage",
@@ -837,7 +846,7 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
 // 82 -> 81 (workspace dep centralization, 2026-11-24): `ironclaw_capabilities`
 // declared `ironclaw_turns` but named nothing from it (cargo-shear); the
 // unused edge is removed.
-const SAME_LAYER_EDGE_BASELINE: usize = 81;
+const SAME_LAYER_EDGE_BASELINE: usize = 82;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
 /// read as success; these are deliberately far below the live values (✎ **65**

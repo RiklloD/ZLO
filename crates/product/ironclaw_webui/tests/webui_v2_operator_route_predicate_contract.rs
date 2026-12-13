@@ -9,7 +9,9 @@ use ironclaw_webui::webui_v2::{
     WEBUI_V2_ROUTE_OPERATOR_LIST_CONFIG, WEBUI_V2_ROUTE_OPERATOR_LIST_EXTENSION_CONFIGURATION,
     WEBUI_V2_ROUTE_OPERATOR_LOGS, WEBUI_V2_ROUTE_OPERATOR_REPLACE_EXTENSION_CONFIGURATION,
     WEBUI_V2_ROUTE_OPERATOR_SET_CONFIG_KEY, WEBUI_V2_ROUTE_OPERATOR_STATUS,
-    WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS, WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN,
+    WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL, WEBUI_V2_ROUTE_CLI_UPDATE_START, WEBUI_V2_ROUTE_CLI_UPDATES_CHECK,
+    WEBUI_V2_ROUTE_CLI_UPDATES_STATUS, WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS,
+    WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN,
     WEBUI_V2_ROUTE_SET_SETTINGS_TOOL_PERMISSION, WEBUI_V2_ROUTE_SET_SETTINGS_TOOLS_AUTO_APPROVE,
     is_webui_v2_operator_webui_config_route_id,
 };
@@ -60,6 +62,16 @@ fn operator_route_predicate_matches_operator_config_routes_only() {
     assert!(!is_webui_v2_operator_webui_config_route_id(
         WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS
     ));
+    // The CLIs installed on the backend's host: reading them and updating
+    // them are operator only.
+    for route_id in [
+        WEBUI_V2_ROUTE_CLI_UPDATES_STATUS,
+        WEBUI_V2_ROUTE_CLI_UPDATES_CHECK,
+        WEBUI_V2_ROUTE_CLI_UPDATE_START,
+        WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL,
+    ] {
+        assert!(is_webui_v2_operator_webui_config_route_id(route_id), "{route_id}");
+    }
     // Install stays a regular authenticated-user route: it references an
     // already-cataloged package by ref and uploads nothing.
     assert!(!is_webui_v2_operator_webui_config_route_id(

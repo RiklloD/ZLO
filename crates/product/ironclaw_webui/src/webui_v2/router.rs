@@ -51,6 +51,8 @@ use crate::webui_v2::descriptors::{
     WEBUI_V2_PATTERN_OPERATOR_SERVICE_LIFECYCLE, WEBUI_V2_PATTERN_OPERATOR_SETUP,
     WEBUI_V2_PATTERN_OPERATOR_STATUS, WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS,
     WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN, WEBUI_V2_PATTERN_ORCHESTRATOR_TASK,
+    WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL, WEBUI_V2_PATTERN_CLI_UPDATE_START, WEBUI_V2_PATTERN_CLI_UPDATES_CHECK,
+    WEBUI_V2_PATTERN_CLI_UPDATES_STATUS,
     WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ACTION,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_CONTEXT, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_FORK,
     WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_LINEAGE, WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_MERGE_BACK,
@@ -841,6 +843,23 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
             .route(
                 WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN,
                 post(handlers::orchestrator_providers_rescan),
+            )
+            // This host's coding-agent CLIs: operator surface only.
+            .route(
+                WEBUI_V2_PATTERN_CLI_UPDATES_STATUS,
+                get(handlers::cli_updates_status),
+            )
+            .route(
+                WEBUI_V2_PATTERN_CLI_UPDATES_CHECK,
+                post(handlers::cli_updates_check),
+            )
+            .route(
+                WEBUI_V2_PATTERN_CLI_UPDATE_START,
+                post(handlers::cli_update_start),
+            )
+            .route(
+                WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL,
+                post(handlers::cli_update_cancel),
             );
     }
     if options.mount_operator_routes {

@@ -844,3 +844,54 @@ async fn boot_skips_results_pending_on_a_hidden_link_parent() {
     assert!(h.rt.starts_on(&link).is_empty());
     assert_eq!(delivery_of(&h, &lookalike_task).await, Delivery::Delivered);
 }
+
+/// A CLI update holds the runtimes its program serves: turns already
+/// running count (the update waits for them), no new turn starts on them
+/// (the message waits in the queue), and other runtimes are not touched.
+/// Dropping the hold lets the queue drain at the next tick.
+#[tokio::test]
+async fn a_held_runtime_keeps_new_turns_queued_and_counts_running_ones() {
+    let h = harness().await;
+    let a = tid("a");
+    let b = tid("b");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    h.engine.ensure_thread(&b, &scope(), None).await.unwrap();
+    let runtime = h.engine.store().thread(&a).await.unwrap().unwrap().runtime_id;
+    let other = RuntimeId::new("other-cli").unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&b, Some("r0"), now_ms())
+        .await
+        .unwrap();
+    assert_eq!(
+        h.engine
+            .running_threads_on(std::slice::from_ref(&runtime))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        h.engine
+            .running_threads_on(std::slice::from_ref(&other))
+            .await
+            .unwrap(),
+        0,
+        "only the named runtimes count"
+    );
+
+    let hold = h.engine.hold_runtimes(vec![runtime.clone()]).await;
+    h.engine.queue_add(&a, "after the update", Author::User).await.unwrap();
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&a).is_empty(), "no turn starts on a held runtime");
+    // A second hold on the same runtime keeps it held when the first goes.
+    let again = h.engine.hold_runtimes(vec![runtime.clone()]).await;
+    drop(hold);
+    h.engine.tick().await;
+    assert!(h.rt.starts_on(&a).is_empty(), "still held by the second");
+    // A hold on another runtime does not hold this one.
+    let elsewhere = h.engine.hold_runtimes(vec![other]).await;
+    drop(again);
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&a), vec!["after the update".to_string()]);
+    drop(elsewhere);
+}

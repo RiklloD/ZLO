@@ -6,6 +6,7 @@
 mod branch_names;
 pub(crate) mod cli_attachments;
 mod cli_manager_bridge;
+mod cli_updates;
 mod environments_bridge;
 mod external;
 #[cfg(test)]

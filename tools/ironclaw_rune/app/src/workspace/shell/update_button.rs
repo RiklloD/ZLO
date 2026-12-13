@@ -263,7 +263,7 @@ fn press(s: &mut State) {
 
 /// The pointer came to (`inside`) or left the button (`card`: the hover
 /// card). Leaving closes the card a moment later unless it came back.
-fn hover(s: &mut State, card: bool, inside: bool) {
+pub(super) fn hover(s: &mut State, card: bool, inside: bool) {
     let preview = &mut s.workspace.update_preview;
     if card {
         preview.over_card = inside;
@@ -290,7 +290,22 @@ fn hover(s: &mut State, card: bool, inside: bool) {
 /// The footer's button: an icon while there is nothing to say, a capsule
 /// with a line while there is. It takes the footer's free width.
 pub fn button(s: &State, p: &Palette) -> El {
+    if let Some(capsule) = super::update_everything::capsule_button(s, p) {
+        return capsule;
+    }
     let state = state_of(s);
+    // More than This Mac's own update waits (another computer, a CLI): the
+    // press reviews the whole plan instead.
+    if matches!(
+        state,
+        FooterUpdate::Idle { .. }
+            | FooterUpdate::Available { .. }
+            | FooterUpdate::Downloaded { .. }
+            | FooterUpdate::Off
+    ) && let Some(plan) = super::update_everything::offer(s)
+    {
+        return super::update_everything::offer_button(p, &plan);
+    }
     let tip = tip(&state);
     let (glyph, ink, line): (&'static rune::Icon, Color, Option<String>) = match &state {
         FooterUpdate::Idle { .. } | FooterUpdate::Checking => {
@@ -461,7 +476,13 @@ fn preview(s: &State) -> Option<Preview> {
 
 /// The hover card over the button: the heading, then "What's changed".
 pub fn preview_card(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    if super::update_everything::run_card(s, k, layer) {
+        return;
+    }
     if !s.workspace.update_preview.open || s.workspace.confirm_update.is_some() {
+        return;
+    }
+    if super::update_everything::offer(s).is_some() {
         return;
     }
     let Some(preview) = preview(s) else {

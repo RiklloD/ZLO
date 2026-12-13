@@ -573,6 +573,22 @@ impl Store {
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
+    /// How many threads have a turn running on one of `runtimes`.
+    pub async fn running_threads_on(&self, runtimes: &[RuntimeId]) -> Result<u32> {
+        let mut total: i64 = 0;
+        for runtime in runtimes {
+            total += self
+                .row(
+                    "SELECT COUNT(*) FROM orch_threads WHERE turn_state = 'running' AND runtime_id = ?1",
+                    vec![s(runtime.as_str())],
+                    |r| Cols::new(r).int(),
+                )
+                .await?
+                .unwrap_or(0);
+        }
+        Ok(u32::try_from(total).unwrap_or(u32::MAX))
+    }
+
     pub async fn thread(&self, id: &ThreadId) -> Result<Option<ThreadRecord>> {
         self.row(
             &format!("SELECT {THREAD_COLS} FROM orch_threads WHERE thread_id = ?1"),

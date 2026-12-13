@@ -84,6 +84,22 @@ While a machine rebuilds, its backend restarts and drops off for a while. ZLO ke
 
 A computer reached only over SSH can be updated only while it's the computer in use, because its tunnel belongs to that connection.
 
+## Update everything: every computer and its CLIs
+
+When there is more to update than This Mac's own ZLO (another computer, or a coding-agent CLI on any computer), the sidebar's button reads **Update all**, and Settings → General shows the same button. Pressing it opens a dialog listing every computer: its ZLO step (changes to download, or a build already downloaded), the CLIs it updates (`Claude Code 2.1.344 → 2.1.346`), how many threads run there, and a folded list of what is skipped and why (updates off, unreachable, a CLI ZLO cannot update in one click). While the dialog is open, every computer looks up the newest CLI releases again. Nothing runs before **Update**.
+
+A run, after t3code's update-everything:
+
+1. On every computer at once, its CLIs update while ZLO's new build downloads there. A CLI is replaced only after the threads running on it finish: new turns on it wait in their queue, and the run shows **Waiting for N running threads**.
+2. Each other computer installs its build as soon as its own CLIs and download are done (its backend restarts).
+3. Once every other computer is done, the capsule counts down **Restart in 5s**. **Later** keeps This Mac's download for the button's **Update ready**. Otherwise ZLO quits and reopens on the new build, and once it's back a toast says how the run went.
+
+While it runs, the button is the run's capsule: **2 of 3 updated**, the slow computer's step after three minutes, **Studio failed** with **Retry** (which retries only the failed computers, from what they say now), and a dismiss button once it is done. Resting on the capsule lists every computer's step.
+
+Under each computer in Settings → General, every CLI has its own line: its version, what is newer (or why ZLO can't update it, for example a copy bundled with an app), and **Update**. While an update waits for running threads, **Cancel** stops it; once the updater has started it runs to the end.
+
+How each CLI is updated depends on how it was installed: the native installers' own `claude update`, `codex update` and `agy update`; `npm`, `pnpm` or `bun` global installs with their own package manager; Homebrew with `brew upgrade`. Copies bundled inside an app, Nix installs and unrecognised installs are shown with a reason and left alone. After every update the CLI's version is read again: **Updated to X**, or **still reports A (B is out)** when the updater didn't change it. Only an operator's token may update CLIs (`/api/webchat/v2/cli-updates`).
+
 ## From a terminal
 
 On any machine:

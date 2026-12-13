@@ -5,6 +5,10 @@
 
 use axum::Json;
 use axum::extract::{Extension, Path, State};
+use ironclaw_product_contracts::cli_updates::{
+    CLI_UPDATE_CANCEL_COMMAND, CLI_UPDATE_START_COMMAND, CLI_UPDATES_CHECK_COMMAND,
+    CLI_UPDATES_VIEW, CliUpdateRequest,
+};
 use ironclaw_product_contracts::descriptors::ProductView;
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
@@ -116,6 +120,76 @@ pub async fn orchestrator_providers_rescan(
             serde_json::json!({}),
         )
         .await?,
+    ))
+}
+
+/// `GET /api/webchat/v2/cli-updates` — this machine's coding-agent CLIs:
+/// versions, newest releases, how each was installed, the running update.
+pub async fn cli_updates_status(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    // Host-wide (the machine's own programs): operator only, checked here
+    // as well as by the route gate.
+    super::require_operator_webui_config(capabilities)?;
+    let descriptor = CLI_UPDATES_VIEW.descriptor();
+    Ok(Json(
+        query_product_view(
+            state.services(),
+            caller,
+            descriptor,
+            serde_json::json!({}),
+            None,
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/cli-updates/check` — look the newest releases up
+/// again; answers the status.
+pub async fn cli_updates_check(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    super::require_operator_webui_config(capabilities)?;
+    Ok(Json(
+        invoke_product_command(
+            state.services(),
+            caller,
+            CLI_UPDATES_CHECK_COMMAND,
+            serde_json::json!({}),
+        )
+        .await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/cli-updates/start` — `{agent}`: start updating
+/// that CLI on this machine; answers the status at once.
+pub async fn cli_update_start(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+    Json(body): Json<CliUpdateRequest>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    super::require_operator_webui_config(capabilities)?;
+    Ok(Json(
+        invoke_product_command(state.services(), caller, CLI_UPDATE_START_COMMAND, body).await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/cli-updates/cancel` — `{agent}`: call off an
+/// update whose updater has not started.
+pub async fn cli_update_cancel(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Extension(capabilities): Extension<super::WebUiV2Capabilities>,
+    Json(body): Json<CliUpdateRequest>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    super::require_operator_webui_config(capabilities)?;
+    Ok(Json(
+        invoke_product_command(state.services(), caller, CLI_UPDATE_CANCEL_COMMAND, body).await?,
     ))
 }
 
