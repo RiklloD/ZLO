@@ -94,9 +94,9 @@ A run, after t3code's update-everything:
 2. Each other computer installs its build as soon as its own CLIs and download are done (its backend restarts).
 3. Once every other computer is done, the capsule counts down **Restart in 5s**. **Later** keeps This Mac's download for the button's **Update ready**. Otherwise ZLO quits and reopens on the new build, and once it's back a toast says how the run went.
 
-While it runs, the button is the run's capsule: **2 of 3 updated**, the slow computer's step after three minutes, **Studio failed** with **Retry** (which retries only the failed computers, from what they say now), and a dismiss button once it is done. Resting on the capsule lists every computer's step.
+While it runs, the button is the run's capsule: **2 of 3 updated**, the slow computer's step after three minutes, **Studio failed** with **Retry** (which retries only the failed computers: the ZLO step that did not go through, and the CLIs they still offer) and **×** to put it away. A run with no failures closes by itself. Resting on the capsule lists every computer's step.
 
-Under each computer in Settings → General, every CLI has its own line: its version, what is newer (or why ZLO can't update it, for example a copy bundled with an app), and **Update**. While an update waits for running threads, **Cancel** stops it; once the updater has started it runs to the end.
+Under each computer in Settings → General, every CLI has its own line: its version, what is newer (or why ZLO can't update it, for example a copy bundled with an app), and **Update**. While an update waits for running threads, **Cancel** stops it; once the updater has started it runs to the end (stopped after 30 minutes if it hangs).
 
 How each CLI is updated depends on how it was installed: the native installers' own `claude update`, `codex update` and `agy update`; `npm`, `pnpm` or `bun` global installs with their own package manager; Homebrew with `brew upgrade`. Copies bundled inside an app, Nix installs and unrecognised installs are shown with a reason and left alone. After every update the CLI's version is read again: **Updated to X**, or **still reports A (B is out)** when the updater didn't change it. Only an operator's token may update CLIs (`/api/webchat/v2/cli-updates`).
 

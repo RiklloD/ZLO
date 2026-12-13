@@ -318,6 +318,7 @@ async fn world(installed: &str, update_body: &str) -> World {
         Timing {
             drain_poll: Duration::from_millis(20),
             progress_every: Duration::from_millis(1),
+            updater_limit: Duration::from_millis(1500),
         },
     );
     World {
@@ -435,7 +436,11 @@ async fn an_update_waits_for_running_turns_then_runs_and_is_verified() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let waiting = waiting.expect("the update waits for the running turn");
-    assert_eq!(waiting.phase, CliUpdatePhase::Running);
+    assert_eq!(
+        waiting.phase,
+        CliUpdatePhase::Queued,
+        "not started yet: it can still be called off"
+    );
     assert_eq!(waiting.from_version.as_deref(), Some("1.0.0"));
     assert!(!w.ran.exists(), "nothing runs while a turn uses the CLI");
     // A second start while it runs is refused.
@@ -523,6 +528,47 @@ async fn a_failing_updater_says_why_and_keeps_its_output() {
         output.contains("Downloading 2.0.0") && output.contains("claude doctor"),
         "{output}"
     );
+}
+
+/// An updater that never ends is stopped at the limit (its whole group),
+/// the run fails saying so, and the CLI can be updated again: its hold and
+/// its installation lock are gone.
+#[tokio::test]
+async fn a_hung_updater_is_stopped_and_releases_the_cli() {
+    let w = world("1.0.0", "echo 'Downloading 2.0.0' ; sleep 30").await;
+    w.releases.answer(CLAUDE_LATEST, 200, "2.0.0");
+    w.updates
+        .start(&w.engine, &CliAgent::ClaudeCode.id())
+        .await
+        .unwrap();
+    let run = w.settled().await;
+    assert_eq!(run.phase, CliUpdatePhase::Failed);
+    assert!(
+        run.message.contains("did not finish within"),
+        "{}",
+        run.message
+    );
+    assert!(run.output.unwrap().contains("Downloading 2.0.0"));
+    // Not "already being updated": the run let go of everything.
+    w.updates
+        .start(&w.engine, &CliAgent::ClaudeCode.id())
+        .await
+        .unwrap();
+    assert_eq!(w.settled().await.phase, CliUpdatePhase::Failed);
+}
+
+/// An updater that leaves a helper running with its output open still
+/// finishes when the updater itself exits.
+#[tokio::test]
+async fn a_helper_left_behind_does_not_hold_the_update_open() {
+    let w = world("1.0.0", &format!("{WRITES_NEW}\nsleep 30 &")).await;
+    w.releases.answer(CLAUDE_LATEST, 200, "2.0.0");
+    w.updates
+        .start(&w.engine, &CliAgent::ClaudeCode.id())
+        .await
+        .unwrap();
+    let run = w.settled().await;
+    assert_eq!(run.phase, CliUpdatePhase::Succeeded, "{}", run.message);
 }
 
 /// Already current when looked again: nothing runs. The newest release

@@ -285,6 +285,8 @@ struct Scripted {
     staged: Option<String>,
     cli_fails: bool,
     install_fails: bool,
+    /// The download fails, leaving an older staged build in place.
+    download_fails: bool,
     cli_view: Mutex<CliUpdatesView>,
 }
 
@@ -296,6 +298,7 @@ impl Scripted {
             staged: Some("c".repeat(40)),
             cli_fails: false,
             install_fails: false,
+            download_fails: false,
             cli_view: Mutex::new(CliUpdatesView {
                 agents: vec![cli(
                     "claude_code",
@@ -357,6 +360,7 @@ impl Machine for Scripted {
     fn status(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
         let staged = self.staged.clone();
         let fails = self.install_fails;
+        let download_fails = self.download_fails;
         let installing = self
             .log
             .lock()
@@ -367,6 +371,10 @@ impl Machine for Scripted {
             let mut s = status(staged.as_deref());
             // The job a client follows started after it asked.
             s.last_run.started_at = Some(chrono::Utc::now());
+            if download_fails && !installing {
+                s.last_run.state = UpdateRunState::Failed;
+                s.last_run.message = Some("build failed".into());
+            }
             if installing {
                 s.last_run.job = UpdateJob::Install;
                 s.last_run.state = if fails {
@@ -442,6 +450,7 @@ fn row(key: &str, zlo: Option<ZloStep>, with_cli: bool) -> PlanRow {
                 label: "Claude Code".into(),
                 from: Some("1.0.0".into()),
                 to: Some("2.0.0".into()),
+                running: 0,
             }]
         } else {
             vec![]
@@ -557,4 +566,54 @@ async fn failures_are_kept_per_computer_with_what_went_wrong() {
     let outcome = Outcome::of(&run);
     assert_eq!(outcome.title(), "Updated 1 CLI");
     assert_eq!(outcome.failures.len(), 2);
+}
+
+/// A download that fails never installs the older build it left staged:
+/// the computer fails with the download's reason and nothing is installed.
+#[tokio::test]
+async fn a_failed_download_never_installs_an_older_staged_build() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mut stale = Scripted::new("box", &log);
+    stale.download_fails = true;
+    let (run, this_mac) = run(vec![(
+        Arc::new(stale),
+        row("box", Some(ZloStep::Download(pending(2))), false),
+    )])
+    .await;
+    assert!(this_mac.is_none());
+    let m = run.machines.iter().find(|m| m.key == "box").unwrap();
+    assert_eq!(m.status, MachineStatus::Failed);
+    assert_eq!(m.failures, ["ZLO: build failed".to_string()]);
+    assert!(
+        !log.lock().unwrap().iter().any(|l| l.starts_with("install")),
+        "{:?}",
+        log.lock().unwrap()
+    );
+}
+
+/// Retry keeps a failed computer's ZLO step (a failed row no longer offers
+/// one) with the CLIs it still offers; one whose ZLO went through gets only
+/// its CLIs, and one with nothing left gets nothing.
+#[test]
+fn retry_keeps_the_zlo_step_that_did_not_go_through() {
+    let failed = |zlo_updated: bool| RunMachine {
+        key: "box".into(),
+        label: "Box".into(),
+        plan: row("box", Some(ZloStep::Download(pending(2))), false),
+        status: MachineStatus::Failed,
+        since: Instant::now(),
+        failures: vec!["ZLO: build failed".into()],
+        clis_updated: 0,
+        zlo_updated,
+    };
+    // Nothing in the plan now (its row reads failed): the old step again.
+    let again = retry_row(&failed(false), None).expect("a retry");
+    assert_eq!(again.zlo, Some(ZloStep::Download(pending(2))));
+    // What it offers now wins (downloaded since: install it).
+    let now = row("box", Some(ZloStep::Install(pending(2))), true);
+    let again = retry_row(&failed(false), Some(&now)).expect("a retry");
+    assert_eq!(again.zlo, Some(ZloStep::Install(pending(2))));
+    assert_eq!(again.clis.len(), 1);
+    // ZLO went through; only a CLI failed and none is offered any more.
+    assert_eq!(retry_row(&failed(true), None), None);
 }

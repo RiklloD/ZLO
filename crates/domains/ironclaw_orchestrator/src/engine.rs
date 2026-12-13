@@ -1165,6 +1165,10 @@ impl TurnEventSink for Engine {
     }
 
     async fn idle_compact_enabled(&self) -> bool {
+        // A CLI is being replaced: no compaction starts a program meanwhile.
+        if self.any_runtime_held() {
+            return false;
+        }
         match self.store.settings().await {
             Ok(settings) => settings.idle_compact_claude,
             Err(error) => {

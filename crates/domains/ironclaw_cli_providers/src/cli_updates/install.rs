@@ -333,7 +333,9 @@ fn native(
         // `~/.local/bin/agy`; a script there is someone's wrapper.
         CliAgent::Antigravity => {
             let standalone = home.join(".local/bin/agy");
-            if real != standalone.as_path() || is_script(real) {
+            // Both resolved: a home reached through a link still matches.
+            let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()); // silent-ok: a path that does not resolve is compared as written
+            if resolve(real) != resolve(&standalone) || is_script(real) {
                 return None;
             }
             Some(Installation {

@@ -203,6 +203,10 @@ pub fn capsule_button(s: &State, p: &Palette) -> Option<El> {
         .child(body);
     if let Some(action) = c.action {
         capsule = capsule.child(action_chip(p, action));
+        // A failed run can also be put away without retrying.
+        if action == CapsuleAction::Retry {
+            capsule = capsule.child(action_chip(p, CapsuleAction::Dismiss));
+        }
     } else {
         capsule = capsule.pr(10.);
     }
@@ -384,10 +388,11 @@ pub fn cli_cells(row: &PlanRow) -> Vec<String> {
 /// The dialog's notes: what the run waits for and what it interrupts.
 pub fn notes(plan: &Plan) -> Vec<String> {
     let mut out = Vec::new();
+    // The threads on the CLIs being replaced, not every thread there.
     let waiting: usize = plan
         .updating()
-        .filter(|r| !r.clis.is_empty())
-        .map(|r| r.running)
+        .flat_map(|r| r.clis.iter())
+        .map(|cli| cli.running as usize)
         .sum();
     if plan.cli_count() > 0 {
         out.push(if waiting > 0 {
@@ -630,6 +635,7 @@ mod tests {
             label: label.into(),
             from: Some("0.1.0".into()),
             to: Some("0.2.0".into()),
+            running: 0,
         }
     }
 
@@ -661,12 +667,16 @@ mod tests {
 
     #[test]
     fn the_notes_name_what_waits_and_what_restarts() {
+        // Two threads run on Studio, one of them on Codex: the CLI waits
+        // for its own one only.
+        let mut codex = cli("Codex");
+        codex.running = 1;
         let plan = Plan {
             rows: vec![
                 row(
                     "studio",
                     Some(ZloStep::Download(pending(1))),
-                    vec![cli("Codex")],
+                    vec![codex],
                     2,
                 ),
                 row(THIS_MAC, Some(ZloStep::Install(pending(1))), Vec::new(), 1),
@@ -674,7 +684,7 @@ mod tests {
         };
         let said = notes(&plan);
         assert_eq!(said.len(), 3, "{said:?}");
-        assert!(said[0].contains("2 running threads on it have finished"));
+        assert!(said[0].contains("the 1 running thread on it has finished"), "{}", said[0]);
         assert!(said[1].contains("interrupts 3 running threads"));
         assert!(said[2].starts_with("This Mac goes last"));
 

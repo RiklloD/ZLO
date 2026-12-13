@@ -124,8 +124,18 @@ async fn homebrew(brew: &Path, name: &str, cask: bool) -> Option<Version> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        // Its own group, killed afterwards: brew's Ruby and git helpers go
+        // with it, also on a timeout.
+        .process_group(0)
         .kill_on_drop(true);
-    let mut child = command.spawn().ok()?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            tracing::debug!(%error, "cli updates: brew info did not start");
+            return None;
+        }
+    };
+    let group = crate::rpc::group_of(&child);
     let stdout = child.stdout.take()?;
     let run = async {
         let mut out = Vec::new();
@@ -133,7 +143,14 @@ async fn homebrew(brew: &Path, name: &str, cask: bool) -> Option<Version> {
         let exited = child.wait().await;
         (read, exited, out)
     };
-    let (read, exited, out) = tokio::time::timeout(BREW_TIMEOUT, run).await.ok()?;
+    let outcome = tokio::time::timeout(BREW_TIMEOUT, run).await;
+    if let Some(pgid) = group {
+        crate::rpc::kill_group(pgid, "cli updates: brew info group");
+    }
+    let Ok((read, exited, out)) = outcome else {
+        tracing::debug!("cli updates: brew info timed out");
+        return None;
+    };
     if read.is_err() || !exited.ok()?.success() {
         return None;
     }

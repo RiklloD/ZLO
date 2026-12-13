@@ -93,9 +93,12 @@ pub enum CliVersionState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CliUpdatePhase {
-    /// Waiting for another update of the same installation to finish.
+    /// Not started yet: waiting for another update of the same
+    /// installation, or for the turns running on the CLI. It can still be
+    /// called off.
     Queued,
-    /// Waiting for running turns, running the updater, or verifying.
+    /// The updater runs, or the version is read after it; it runs to its
+    /// end.
     Running,
     Succeeded,
     /// The updater finished, but the CLI still reads as outdated or its

@@ -880,6 +880,18 @@ async fn a_held_runtime_keeps_new_turns_queued_and_counts_running_ones() {
     );
 
     let hold = h.engine.hold_runtimes(vec![runtime.clone()]).await;
+    // Nothing else starts the program either: a thread action is busy.
+    let record = h.engine.store().thread(&a).await.unwrap().unwrap();
+    assert_eq!(
+        h.engine
+            .thread_action(
+                &record,
+                ironclaw_product_contracts::orchestration::ThreadAction::Compact
+            )
+            .await
+            .unwrap(),
+        ironclaw_product_contracts::orchestration::ThreadActionOutcome::Busy
+    );
     h.engine.queue_add(&a, "after the update", Author::User).await.unwrap();
     h.engine.tick().await;
     assert!(h.rt.starts_on(&a).is_empty(), "no turn starts on a held runtime");

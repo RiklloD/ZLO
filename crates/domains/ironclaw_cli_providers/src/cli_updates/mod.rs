@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::Utc;
+use futures::FutureExt;
 use ironclaw_network::NetworkHttpEgress;
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_orchestrator::engine::cli_maintenance::CliMaintenance;
@@ -40,7 +41,7 @@ use ironclaw_product_contracts::cli_updates::{
     CLI_UPDATE_OUTPUT_MAX_BYTES, CliAgentId, CliAgentStatus, CliUpdatePhase, CliUpdateRun,
     CliUpdatesView, CliVersionState,
 };
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::AsyncReadExt;
 use tokio::sync::watch;
 
 use install::{Installation, LatestSource};
@@ -122,6 +123,8 @@ pub struct Timing {
     pub drain_poll: Duration,
     /// Least time between two progress lines.
     pub progress_every: Duration,
+    /// Longest an updater may run before its process group is stopped.
+    pub updater_limit: Duration,
 }
 
 impl Default for Timing {
@@ -129,6 +132,7 @@ impl Default for Timing {
         Self {
             drain_poll: Duration::from_secs(2),
             progress_every: Duration::from_secs(1),
+            updater_limit: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -305,18 +309,31 @@ impl Inner {
     fn run_view(&self, agent: CliAgent) -> Option<CliUpdateRun> {
         self.runs
             .lock()
-            .ok()
-            .and_then(|runs| runs.get(&agent).map(|run| run.view.clone()))
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&agent)
+            .map(|run| run.view.clone())
     }
 
     fn set_run(&self, agent: CliAgent, change: impl FnOnce(&mut CliUpdateRun)) {
-        if let Ok(mut runs) = self.runs.lock()
-            && let Some(run) = runs.get_mut(&agent)
-        {
+        let mut runs = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(run) = runs.get_mut(&agent) {
             change(&mut run.view);
         }
     }
 
+    /// A step before the updater starts: the run can still be called off.
+    fn waiting(&self, agent: CliAgent, message: impl Into<String>) {
+        let message = message.into();
+        self.set_run(agent, |run| {
+            run.phase = CliUpdatePhase::Queued;
+            run.message = message;
+        });
+    }
+
+    /// A step of the updater or the check after it: it runs to its end.
     fn step(&self, agent: CliAgent, message: impl Into<String>) {
         let message = message.into();
         self.set_run(agent, |run| {
@@ -344,13 +361,13 @@ impl Inner {
     }
 
     fn lock_for(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        match self.locks.lock() {
-            Ok(mut locks) => locks
-                .entry(key.to_string())
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-                .clone(),
-            Err(_) => Arc::new(tokio::sync::Mutex::new(())),
-        }
+        // A poisoned map is still the map: the lock must stay shared.
+        self.locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     async fn view(self: &Arc<Self>, engine: &Arc<Engine>) -> Result<CliUpdatesView> {
@@ -387,7 +404,14 @@ impl Inner {
         if stale && !self.refreshing.swap(true, Ordering::SeqCst) {
             let me = Arc::clone(self);
             tokio::spawn(async move {
-                me.refresh(false).await;
+                // Even a panic lets the next view refresh again.
+                if std::panic::AssertUnwindSafe(me.refresh(false))
+                    .catch_unwind()
+                    .await
+                    .is_err()
+                {
+                    tracing::debug!("cli updates: release refresh panicked");
+                }
                 me.refreshing.store(false, Ordering::SeqCst);
             });
         }
@@ -467,12 +491,10 @@ impl CliMaintenance for CliUpdates {
         }
         let (cancel, cancelled) = watch::channel(false);
         {
-            let mut runs = inner.runs.lock().map_err(|_| {
-                OrchestratorError::request(
-                    "cli_updates_unavailable",
-                    "Update records are unavailable.",
-                )
-            })?;
+            let mut runs = inner
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if runs
                 .get(&agent)
                 .is_some_and(|run| run.view.phase.is_active())
@@ -506,7 +528,21 @@ impl CliMaintenance for CliUpdates {
         // Outlives the request: an installer must never be cut off because
         // the client that asked went away.
         tokio::spawn(async move {
-            me.run(&engine_for_run, agent, lock_key, cancelled).await;
+            // A panic must not leave the run "running" for good: it would
+            // refuse every later update of this CLI.
+            let ran =
+                std::panic::AssertUnwindSafe(me.run(&engine_for_run, agent, lock_key, cancelled))
+                    .catch_unwind()
+                    .await;
+            if ran.is_err() {
+                me.finish(
+                    agent,
+                    CliUpdatePhase::Failed,
+                    "The update stopped unexpectedly; try again.",
+                    None,
+                    None,
+                );
+            }
         });
         inner.view(engine).await
     }
@@ -514,12 +550,11 @@ impl CliMaintenance for CliUpdates {
     async fn cancel(&self, engine: &Arc<Engine>, agent: &CliAgentId) -> Result<CliUpdatesView> {
         let agent = known(agent)?;
         {
-            let runs = self.inner.runs.lock().map_err(|_| {
-                OrchestratorError::request(
-                    "cli_updates_unavailable",
-                    "Update records are unavailable.",
-                )
-            })?;
+            let runs = self
+                .inner
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             match runs.get(&agent) {
                 Some(run) if run.view.phase.is_active() && !run.updater_started => {
                     #[expect(
@@ -599,7 +634,7 @@ impl Inner {
                 }
             }
         };
-        self.step(agent, "Checking for the newest version");
+        self.waiting(agent, "Checking for the newest version");
         // Found again: the installation may have changed since the start.
         let Some(found) = self.find(agent, true).await else {
             self.finish(
@@ -657,6 +692,10 @@ impl Inner {
             self.finish(agent, CliUpdatePhase::Failed, why, None, None);
             return;
         }
+        if *cancelled.borrow() {
+            self.finish(agent, CliUpdatePhase::Failed, CALLED_OFF, None, None);
+            return;
+        }
         // From here no turn starts on it; the running ones end first.
         let ids = runtimes(agent);
         let hold = engine.hold_runtimes(ids.clone()).await;
@@ -679,7 +718,7 @@ impl Inner {
             if running == 0 {
                 break;
             }
-            self.step(
+            self.waiting(
                 agent,
                 format!(
                     "Waiting for {} running thread{} on {} to finish",
@@ -697,15 +736,23 @@ impl Inner {
                 }
             }
         }
-        if *cancelled.borrow() {
+        // Called off, or started, under the lock `cancel` takes: a cancel
+        // that answered "called off" never sees the updater start after it.
+        let called_off_now = {
+            let mut runs = self
+                .runs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let off = *cancelled.borrow();
+            if !off && let Some(run) = runs.get_mut(&agent) {
+                run.updater_started = true;
+            }
+            off
+        };
+        if called_off_now {
             drop(hold);
             self.finish(agent, CliUpdatePhase::Failed, CALLED_OFF, None, None);
             return;
-        }
-        if let Ok(mut runs) = self.runs.lock()
-            && let Some(run) = runs.get_mut(&agent)
-        {
-            run.updater_started = true;
         }
         self.step(agent, format!("Running {}", updater.command));
         let outcome = self.run_updater(agent, &updater, &found.path).await;
@@ -776,7 +823,10 @@ impl Inner {
             message: format!("Could not start {}: {error}", updater.command),
             output: String::new(),
         })?;
-        let (lines_tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let group = crate::rpc::group_of(&child);
+        // Bounded: progress lines past what is shown are dropped, not kept.
+        let (lines_tx, mut lines) = tokio::sync::mpsc::channel::<String>(256);
+        let mut readers = Vec::new();
         for stream in [
             child
                 .stdout
@@ -790,40 +840,71 @@ impl Inner {
         .into_iter()
         .flatten()
         {
-            let tx = lines_tx.clone();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stream);
-                let mut buf = Vec::new();
-                loop {
-                    buf.clear();
-                    match reader.read_until(b'\n', &mut buf).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            // Progress bars rewrite one line with `\r`.
-                            for part in String::from_utf8_lossy(&buf).split('\r') {
-                                if tx.send(part.to_string()).is_err() {
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-            });
+            readers.push(tokio::spawn(read_lines(stream, lines_tx.clone())));
         }
         drop(lines_tx);
         let mut tail = Tail::default();
         let mut last_shown: Option<Instant> = None;
-        while let Some(line) = lines.recv().await {
+        let mut show = |line: String, tail: &mut Tail| {
             let Some(line) = clean_line(&line) else {
-                continue;
+                return;
             };
             tail.push(&line);
             if last_shown.is_none_or(|at| at.elapsed() >= self.timing.progress_every) {
                 last_shown = Some(Instant::now());
                 self.step(agent, format!("{}: {line}", updater.command));
             }
+        };
+        // The updater's own exit ends it: a helper it left behind with the
+        // output open never holds the update (and the CLI) open.
+        let deadline = tokio::time::sleep(self.timing.updater_limit);
+        tokio::pin!(deadline);
+        let mut open = true;
+        let exited = loop {
+            tokio::select! {
+                status = child.wait() => break Some(status),
+                () = &mut deadline => break None,
+                line = lines.recv(), if open => match line {
+                    Some(line) => show(line, &mut tail),
+                    None => open = false,
+                },
+            }
+        };
+        let Some(status) = exited else {
+            if let Some(pgid) = group {
+                crate::rpc::kill_group(pgid, "cli updates: updater over its limit");
+            }
+            for reader in &readers {
+                reader.abort();
+            }
+            while let Ok(line) = lines.try_recv() {
+                show(line, &mut tail);
+            }
+            return Err(UpdaterFailed {
+                message: format!(
+                    "{} did not finish within {} minutes and was stopped.",
+                    updater.command,
+                    self.timing.updater_limit.as_secs().div_ceil(60)
+                ),
+                output: tail.text(),
+            });
+        };
+        // What it printed last, for a moment; then the readers let go.
+        let grace = tokio::time::sleep(Duration::from_millis(200));
+        tokio::pin!(grace);
+        while open {
+            tokio::select! {
+                () = &mut grace => break,
+                line = lines.recv() => match line {
+                    Some(line) => show(line, &mut tail),
+                    None => open = false,
+                },
+            }
         }
-        let status = child.wait().await.map_err(|error| UpdaterFailed {
+        for reader in &readers {
+            reader.abort();
+        }
+        let status = status.map_err(|error| UpdaterFailed {
             message: format!("{} did not finish: {error}", updater.command),
             output: tail.text(),
         })?;
@@ -841,6 +922,47 @@ impl Inner {
             },
             output: tail.text(),
         })
+    }
+}
+
+/// Longest line kept from an updater; the rest of a longer one is dropped.
+const LINE_CAP: usize = 1024;
+
+/// Send `stream`'s lines (split at `\n` and at the `\r` progress bars
+/// rewrite with), each at most [`LINE_CAP`] bytes, until it ends or nobody
+/// listens. A full channel drops lines rather than buffering them.
+async fn read_lines(
+    mut stream: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+    tx: tokio::sync::mpsc::Sender<String>,
+) {
+    let mut chunk = [0u8; 4096];
+    let mut line: Vec<u8> = Vec::new();
+    loop {
+        let n = match stream.read(&mut chunk).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) => {
+                tracing::debug!(%error, "cli updates: updater output not read");
+                break;
+            }
+        };
+        for &byte in &chunk[..n] { // safety: a byte buffer, not a string
+            if byte == b'\n' || byte == b'\r' {
+                let text = String::from_utf8_lossy(&line).into_owned();
+                line.clear();
+                // A full channel drops this progress line by design.
+                if let Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) = tx.try_send(text) {
+                    return;
+                }
+            } else if line.len() < LINE_CAP {
+                line.push(byte);
+            }
+        }
+    }
+    if !line.is_empty()
+        && let Err(error) = tx.try_send(String::from_utf8_lossy(&line).into_owned())
+    {
+        tracing::debug!(%error, "cli updates: last updater line dropped");
     }
 }
 

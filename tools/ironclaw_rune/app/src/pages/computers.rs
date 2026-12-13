@@ -1263,6 +1263,10 @@ fn cli_lines(s: &State, k: &Kit, key: &str) -> Vec<El> {
             (Some(run), _) if run.phase == CliUpdatePhase::Failed => {
                 (run.message.clone(), p.danger)
             }
+            // The updater ran and nothing moved: say so, not just "available".
+            (Some(run), _) if run.phase == CliUpdatePhase::Unchanged => {
+                (run.message.clone(), p.warning)
+            }
             (_, CliVersionState::Behind) => {
                 let latest = agent.latest.as_deref().unwrap_or("a newer version"); // silent-ok: behind always names the release
                 let why = agent
@@ -1284,8 +1288,13 @@ fn cli_lines(s: &State, k: &Kit, key: &str) -> Vec<El> {
             .center_y()
             .child(styled(format!("{} {version}", agent.label), xs(), p.text).w(170.))
             .child(styled(words, xs(), ink).wrap().grow(1.).min_w(0.));
+        // Only before its updater starts (queued); after, it runs to the end.
+        let waiting = agent
+            .update
+            .as_ref()
+            .is_some_and(|r| r.phase == CliUpdatePhase::Queued);
         let active = agent.update.as_ref().is_some_and(|r| r.phase.is_active());
-        if active {
+        if waiting {
             let (key, id) = (key.to_string(), agent.agent.clone());
             line = line.child(press_button(
                 k,
@@ -1296,7 +1305,7 @@ fn cli_lines(s: &State, k: &Kit, key: &str) -> Vec<El> {
                 false,
                 move |s| everything::cancel_one(s, &key, id.clone()),
             ));
-        } else if agent.offers_update() {
+        } else if agent.offers_update() && !active {
             let (key, id) = (key.to_string(), agent.agent.clone());
             let busy = everything::running(s);
             line = line.child(press_button(

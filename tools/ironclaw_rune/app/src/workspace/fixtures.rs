@@ -912,7 +912,7 @@ pub fn fixture_update_all(s: &mut State, which: &str) {
     {
         agy.update = Some(CliUpdateRun {
             id: "run-1".into(),
-            phase: CliUpdatePhase::Running,
+            phase: CliUpdatePhase::Queued,
             started_at: chrono::Utc::now(),
             finished_at: None,
             message: "Waiting for 1 running thread on Antigravity to finish".into(),

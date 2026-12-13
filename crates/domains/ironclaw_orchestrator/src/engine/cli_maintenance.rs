@@ -105,6 +105,15 @@ impl Engine {
             .contains_key(id)
     }
 
+    /// Whether any runtime is held.
+    pub(crate) fn any_runtime_held(&self) -> bool {
+        !self
+            .runtime_holds
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+
     /// How many threads have a turn running on one of `ids`.
     pub async fn running_threads_on(&self, ids: &[RuntimeId]) -> Result<u32> {
         self.store.running_threads_on(ids).await

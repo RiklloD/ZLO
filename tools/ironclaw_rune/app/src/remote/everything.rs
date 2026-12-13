@@ -122,6 +122,8 @@ pub struct PlannedCli {
     pub label: String,
     pub from: Option<String>,
     pub to: Option<String>,
+    /// Threads running on this CLI there now: its update waits for them.
+    pub running: u32,
 }
 
 /// One computer in the plan.
@@ -291,6 +293,7 @@ pub fn plan(
                             label: agent.label.clone(),
                             from: agent.version.clone(),
                             to: agent.latest.clone(),
+                            running: agent.running_threads,
                         });
                     } else if agent.state == zlo_client::cli_updates::CliVersionState::Behind {
                         let why = if let Some(blocked) = &agent.blocked_reason {
@@ -684,18 +687,9 @@ async fn install(part: &Part, task: Task, report_row: updates::Report, note: Not
         }));
     };
     say(MachineStatus::Installing);
-    let seen = Arc::new(std::sync::Mutex::new(None::<RowState>));
-    let capture = {
-        let seen = seen.clone();
-        Arc::new(move |key: String, row: RowState| {
-            if let Ok(mut slot) = seen.lock() {
-                *slot = Some(row.clone());
-            }
-            report_row(key, row);
-        }) as updates::Report
-    };
+    let (capture, seen) = capturing(report_row);
     updates::run_one(part.machine.clone(), task, capture, timing).await;
-    let last = seen.lock().ok().and_then(|slot| slot.clone());
+    let last = last_row(&seen);
     let failure = match last {
         Some(RowState::Updated(_) | RowState::UpToDate) => None,
         Some(RowState::Failed(why)) => Some(format!("ZLO: {why}")),
@@ -717,6 +711,28 @@ async fn install(part: &Part, task: Task, report_row: updates::Report, note: Not
             m.since = Instant::now();
         }
     }));
+}
+
+/// The last row `report` reported, kept.
+type Seen = Arc<std::sync::Mutex<Option<RowState>>>;
+
+/// `report`, also keeping the last row it was given.
+fn capturing(report: updates::Report) -> (updates::Report, Seen) {
+    let seen: Seen = Arc::new(std::sync::Mutex::new(None));
+    let keep = seen.clone();
+    let capture = Arc::new(move |key: String, row: RowState| {
+        *keep
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row.clone());
+        report(key, row);
+    }) as updates::Report;
+    (capture, seen)
+}
+
+fn last_row(seen: &Seen) -> Option<RowState> {
+    seen.lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// One computer's CLIs and download. Answers its install task once its
@@ -751,31 +767,24 @@ async fn run_part(
     let download = async {
         match &part.row.zlo {
             Some(ZloStep::Download(_)) => {
-                let too_old = updates::run_one(
-                    m.clone(),
-                    UpdateJob::Download.into(),
-                    report_row.clone(),
-                    timing,
-                )
-                .await;
+                let (capture, seen) = capturing(report_row.clone());
+                let too_old =
+                    updates::run_one(m.clone(), UpdateJob::Download.into(), capture, timing).await;
                 if too_old {
                     return Ok(Some(Task::from(UpdateJob::Update)));
                 }
-                // What the download left: the staged build to install.
-                match m.status().await {
-                    Ok(status) => match status.staged {
-                        Some(staged) => Ok(Some(Task {
-                            job: UpdateJob::Install,
-                            expect: UpdateCommit::new(staged.commit).ok(),
-                        })),
-                        // Nothing to build after all (already current).
-                        None if status.available.is_none() => Ok(None),
-                        None => Err(status
-                            .last_run
-                            .message
-                            .unwrap_or_else(|| "the download did not finish".into())), // silent-ok: a failed download without its line still fails
-                    },
-                    Err(e) => Err(e.to_string()),
+                // What this download ended on: never an older staged build
+                // that a failed download left in place.
+                match last_row(&seen) {
+                    Some(RowState::Downloaded(p)) => Ok(Some(Task {
+                        job: UpdateJob::Install,
+                        expect: UpdateCommit::new(p.to).ok(),
+                    })),
+                    // Nothing to build after all (already current).
+                    Some(RowState::UpToDate) => Ok(None),
+                    Some(RowState::Failed(why)) => Err(why),
+                    Some(other) => Err(other.label().to_string()),
+                    None => Err("no answer".into()),
                 }
             }
             Some(ZloStep::Install(p)) => Ok(Some(Task {
@@ -996,6 +1005,8 @@ pub fn start(s: &mut State, rows: Vec<PlanRow>) {
             }
         });
     });
+    // The capsule's minutes and slow computer move without any event.
+    redraw_while_running(s, generation);
     net.spawn(async move {
         let this_mac = run_parts(parts, report_row, note, Timing::default()).await;
         handle.update(move |s, tx| {
@@ -1008,8 +1019,10 @@ pub fn start(s: &mut State, rows: Vec<PlanRow>) {
 
 /// Every part has run: count down to This Mac's install, or finish.
 fn after_parts(s: &mut State, this_mac: Option<Task>) {
-    s.remote.updates.fleet_run = false;
+    // `fleet_run` stays set through the countdown and This Mac's install:
+    // nothing else may start an update meanwhile. `finish` clears it.
     let Some(run) = &mut s.remote.everything.run else {
+        s.remote.updates.fleet_run = false;
         return;
     };
     match this_mac {
@@ -1028,6 +1041,22 @@ fn after_parts(s: &mut State, this_mac: Option<Task>) {
         }
         _ => finish(s),
     }
+}
+
+/// Redraw every 30 seconds while run `generation` is running.
+fn redraw_while_running(s: &State, generation: u64) {
+    crate::jobs::after_if(s, Duration::from_secs(30), move |s, _| {
+        let running = s
+            .remote
+            .everything
+            .run
+            .as_ref()
+            .is_some_and(|r| r.generation == generation && r.phase == Phase::Running);
+        if running {
+            redraw_while_running(s, generation);
+        }
+        running
+    });
 }
 
 /// Redraw the countdown each second while it lasts.
@@ -1112,7 +1141,12 @@ pub fn later(s: &mut State) {
     }
     run.generation += 1;
     if let Some(m) = run.machine(THIS_MAC) {
-        m.status = MachineStatus::Done;
+        // Its CLIs may have failed before the countdown.
+        m.status = if m.failures.is_empty() {
+            MachineStatus::Done
+        } else {
+            MachineStatus::Failed
+        };
     }
     finish(s);
 }
@@ -1147,19 +1181,37 @@ pub fn retry(s: &mut State) {
     if run.phase != Phase::Finished {
         return;
     }
-    let failed: Vec<String> = run.failed().iter().map(|m| m.key.clone()).collect();
     let now = plan_of(s);
-    let rows: Vec<PlanRow> = now
-        .rows
+    let rows: Vec<PlanRow> = run
+        .failed()
         .into_iter()
-        .filter(|r| failed.contains(&r.key) && r.updates_anything())
+        .filter_map(|m| retry_row(m, now.rows.iter().find(|r| r.key == m.key)))
         .collect();
     if rows.is_empty() {
         // Nothing left to do there (it went through after all).
         s.remote.everything.run = None;
+        s.remote.updates.failed_run = false;
         return;
     }
     start(s, rows);
+}
+
+/// What a failed computer gets on Retry: its ZLO step when ZLO did not go
+/// through (a failed row no longer offers one; what is downloaded now is
+/// installed rather than downloaded again), and the CLIs it still offers.
+pub fn retry_row(m: &RunMachine, now: Option<&PlanRow>) -> Option<PlanRow> {
+    let mut row = now.cloned().unwrap_or_else(|| PlanRow {
+        key: m.key.clone(),
+        label: m.label.clone(),
+        zlo: None,
+        clis: Vec::new(),
+        skipped: Vec::new(),
+        running: 0,
+    });
+    if row.zlo.is_none() && !m.zlo_updated {
+        row.zlo = m.plan.zlo.clone();
+    }
+    row.updates_anything().then_some(row)
 }
 
 /// Close a finished run's capsule.
@@ -1270,10 +1322,16 @@ pub fn update_one(s: &mut State, key: &str, agent: CliAgentId) {
                 return;
             }
         }
-        // Follow it until it ends, so the row shows each step.
-        loop {
+        // Follow it until it ends, so the row shows each step; a computer
+        // that stays away (or refuses this Mac) is left after a while.
+        let deadline = tokio::time::Instant::now() + CLI_GIVE_UP_AFTER;
+        while tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_secs(3)).await;
             let result = m.cli_status().await;
+            let refused = matches!(
+                result,
+                Err(CliCallError::Unauthorized | CliCallError::Forbidden | CliCallError::TooOld)
+            );
             let active = result.as_ref().is_ok_and(|view| {
                 view.agents
                     .iter()
@@ -1281,7 +1339,7 @@ pub fn update_one(s: &mut State, key: &str, agent: CliAgentId) {
             });
             let unreachable = result.is_err();
             store(&handle, key.clone(), result);
-            if !active && !unreachable {
+            if refused || (!active && !unreachable) {
                 break;
             }
         }
@@ -1374,7 +1432,10 @@ fn clear_saved_outcome(s: &State) {
 /// At launch: tell how the run that restarted ZLO ended (once, and only
 /// when it is recent).
 pub fn after_launch(s: &mut State) {
-    if s.fixture || cfg!(test) {
+    // Once per process: a reconnect while This Mac installs must not read
+    // (and remove) the outcome the relaunched ZLO is to tell.
+    static READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if s.fixture || cfg!(test) || READ.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
     let Some(path) = saved_path() else {
