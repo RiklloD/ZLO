@@ -36,6 +36,8 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 mod detail;
+pub mod snapshot;
+use snapshot::{SegmentView, TurnEnd};
 mod live_buffer;
 use live_buffer::LiveBuffer;
 
@@ -124,6 +126,9 @@ pub struct ToolView {
     /// The command, path or host the call is about.
     pub subject: Option<String>,
     pub state: ToolState,
+    /// The segment whose text came before the call (`None`: none did), so
+    /// a stream that connects mid-turn draws the row where it ran.
+    pub after_segment: Option<u32>,
 }
 
 mod questions;
@@ -169,16 +174,15 @@ pub enum LiveEvent {
         thread: ThreadId,
         gate: GateView,
     },
+    /// The gate closed for any reason (answered, declined by a steer,
+    /// timed out, its turn ended): the view it opened with.
     GateClosed {
         thread: ThreadId,
-        run_id: String,
-        gate_ref: String,
+        gate: GateView,
     },
-    /// `status` is a `TurnEndStatus` wire string (`completed`, `failed`, ...).
     Ended {
         thread: ThreadId,
-        run_id: String,
-        status: &'static str,
+        end: TurnEnd,
     },
     /// The newest tail of tool row `invocation`'s output (whole, redacted).
     ToolOutput {
@@ -239,41 +243,6 @@ impl LiveEvent {
             | Self::QuestionClosed { thread, .. } => thread,
         }
     }
-}
-
-/// A thread's running CLI turn, for a stream that connects mid-turn.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LiveSnapshot {
-    pub run_id: String,
-    /// Every segment so far, oldest first.
-    pub segments: Vec<SegmentView>,
-    pub tools: Vec<ToolView>,
-    pub gates: Vec<GateView>,
-    /// Output tails by tool invocation (redacted).
-    pub outputs: Vec<OutputView>,
-    /// The turn's diff so far (redacted), and whether it was cut.
-    pub diff: Option<(String, bool)>,
-    /// A review's findings, once it finished.
-    pub review: Option<String>,
-    /// The turn's latest plan and its update number.
-    pub plan: Option<(u64, AgentPlan)>,
-    pub questions: Vec<QuestionView>,
-}
-
-/// The output tail of one tool row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutputView {
-    pub invocation: String,
-    pub tail: String,
-    pub truncated: bool,
-}
-
-/// What the model wrote between two tool calls.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SegmentView {
-    pub segment: u32,
-    pub thinking: String,
-    pub text: String,
 }
 
 /// A tool call matched to its turn by [`CliBridge::claim_call`].
@@ -542,6 +511,15 @@ impl LiveTurn {
         }
     }
 
+    /// The segment a call made now follows (see [`ToolView::after_segment`]).
+    fn after_segment(&self) -> Option<u32> {
+        if self.text.body.is_empty() && self.thinking.body.is_empty() {
+            self.segment.checked_sub(1)
+        } else {
+            Some(self.segment)
+        }
+    }
+
     /// The reason for a call: what the model told the person since the
     /// previous one. Thinking already shows as its own row, so it is never
     /// borrowed (the thread drew the same paragraph twice).
@@ -606,6 +584,9 @@ pub struct CliBridge {
     /// Each thread's latest plan with its update number, kept past the
     /// turn so a stream that opens later still shows it.
     plans: Mutex<HashMap<ThreadId, (u64, String, AgentPlan)>>,
+    /// Each thread's latest ended turn, kept so a stream that opens or
+    /// catches up later still learns how it ended.
+    ended: Mutex<HashMap<ThreadId, TurnEnd>>,
     /// Host tools beside the orchestrator's on the MCP route.
     pub(crate) tool_providers: Mutex<Vec<Arc<dyn crate::bridge_tools::BridgeToolProvider>>>,
     /// What Codex's asks decided, held for their calls (`decision_ledger`).
@@ -633,6 +614,7 @@ impl CliBridge {
             mcp_url: OnceLock::new(),
             ledger: OnceLock::new(),
             plans: Mutex::new(HashMap::new()),
+            ended: Mutex::new(HashMap::new()),
             tool_providers: Mutex::new(Vec::new()),
             decisions: Default::default(),
             me: me.clone(),
@@ -738,42 +720,6 @@ impl CliBridge {
 
     pub fn subscribe(&self) -> broadcast::Receiver<LiveEvent> {
         self.events.subscribe()
-    }
-
-    pub fn snapshot(&self, thread: &ThreadId) -> Option<LiveSnapshot> {
-        let live = self.live.lock().ok()?;
-        let turn = live.get(thread)?;
-        let mut segments = turn.past.clone();
-        segments.push(SegmentView {
-            segment: turn.segment,
-            thinking: turn.thinking.body.clone(),
-            text: turn.text.body.clone(),
-        });
-        let plan = self.plan_of(thread).map(|(seq, _, plan)| (seq, plan));
-        Some(LiveSnapshot {
-            run_id: turn.run_id.clone(),
-            segments,
-            tools: turn.tools.iter().map(|(_, t)| t.clone()).collect(),
-            gates: turn.gates.iter().map(|g| g.view.clone()).collect(),
-            outputs: turn
-                .outputs
-                .iter()
-                .map(|(invocation, d)| OutputView {
-                    invocation: invocation.clone(),
-                    tail: ironclaw_safety::sanitize_display_text(&d.body),
-                    truncated: d.truncated,
-                })
-                .collect(),
-            diff: (!turn.diff.body.is_empty()).then(|| {
-                (
-                    ironclaw_safety::sanitize_display_text(&turn.diff.body),
-                    turn.diff.truncated,
-                )
-            }),
-            review: turn.review.clone(),
-            plan,
-            questions: turn.questions.iter().map(|q| q.view.clone()).collect(),
-        })
     }
 
     fn emit(&self, event: LiveEvent) {
@@ -900,17 +846,23 @@ impl CliBridge {
             subject: gate_body(tool_name, input)
                 .map(|s| truncate_chars(&s, TOOL_SUBJECT_MAX_CHARS)),
             state: ToolState::Running,
+            after_segment: None,
         };
-        let registered = self.live.lock().ok().is_some_and(|mut live| {
-            live.get_mut(thread)
+        let registered = self.live.lock().ok().and_then(|mut live| {
+            let turn = live
+                .get_mut(thread)
                 .filter(|t| t.run_id == run_id)
                 // A CLI that reports a call before asking about it (ACP's
                 // `tool_call`) already drew its row: never draw it twice.
-                .filter(|t| call_id.is_none() || !t.tools.iter().any(|(id, _)| *id == call_id))
-                .map(|t| t.tools.push((call_id, tool.clone())))
-                .is_some()
+                .filter(|t| call_id.is_none() || !t.tools.iter().any(|(id, _)| *id == call_id))?;
+            let tool = ToolView {
+                after_segment: turn.after_segment(),
+                ..tool
+            };
+            turn.tools.push((call_id, tool.clone()));
+            Some(tool)
         });
-        if registered {
+        if let Some(tool) = registered {
             self.emit_tools(thread, vec![tool]);
         }
     }
@@ -937,7 +889,14 @@ impl CliBridge {
     }
 
     /// The turn is over: deny whatever still waits and forget its state.
-    pub fn turn_ended(&self, thread: &ThreadId, run_id: &str, status: &'static str) {
+    /// `status` is a `TurnEndStatus` wire string; `error` says why it failed.
+    pub fn turn_ended(
+        &self,
+        thread: &ThreadId,
+        run_id: &str,
+        status: &'static str,
+        error: Option<&str>,
+    ) {
         self.decisions.clear_run(thread, run_id);
         let mut turn = self.live.lock().ok().and_then(|mut live| {
             if live.get(thread).is_some_and(|t| t.run_id == run_id) {
@@ -983,10 +942,17 @@ impl CliBridge {
                 tracing::debug!("turn ended: the question waiter was already gone");
             }
         }
-        self.emit(LiveEvent::Ended {
-            thread: thread.clone(),
+        let end = TurnEnd {
             run_id: run_id.to_string(),
             status,
+            error: error.map(ironclaw_safety::sanitize_display_text),
+        };
+        if let Ok(mut ended) = self.ended.lock() {
+            ended.insert(thread.clone(), end.clone());
+        }
+        self.emit(LiveEvent::Ended {
+            thread: thread.clone(),
+            end,
         });
     }
 
@@ -1180,8 +1146,7 @@ impl CliBridge {
         }
         self.emit(LiveEvent::GateClosed {
             thread: thread.clone(),
-            run_id: run_id.to_string(),
-            gate_ref: gate.gate_ref,
+            gate,
         });
         if decision == ToolDecision::Allow {
             self.tool_started(thread, run_id, tool_name, input, call_id);
@@ -1822,7 +1787,7 @@ mod tests {
         while bridge.snapshot(&thread).is_some_and(|s| s.gates.is_empty()) {
             tokio::task::yield_now().await;
         }
-        bridge.turn_ended(&thread, "r1", "cancelled");
+        bridge.turn_ended(&thread, "r1", "cancelled", None);
         assert!(matches!(pending.await.unwrap(), ToolDecision::Deny(_)));
         // No live turn: denied without asking anyone.
         assert!(matches!(

@@ -939,10 +939,7 @@ async fn bridged_turn_asks_before_each_tool_and_streams_text() {
     assert_eq!(texts, ["Hel", "Hello"]);
     assert!(matches!(
         seen.last(),
-        Some(LiveEvent::Ended {
-            status: "completed",
-            ..
-        })
+        Some(LiveEvent::Ended { end, .. }) if end.status == "completed"
     ));
     let outcome = sink.finished.lock().unwrap()[0].clone();
     assert_eq!(outcome.status, TurnEndStatus::Completed);

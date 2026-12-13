@@ -517,7 +517,12 @@ impl AntigravityRuntime {
             group.disarm();
             report.disarm();
             if let Some(bridge) = &bridge {
-                bridge.turn_ended(&thread_id, &run, outcome.status.as_str());
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
             }
             drop(claim);
             if let Some(sink) = sink.upgrade() {

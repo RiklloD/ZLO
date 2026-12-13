@@ -386,7 +386,7 @@ impl CodexRuntime {
                 outcome,
             )
             .await;
-            end.settle(outcome.status.as_str());
+            end.settle(outcome.status.as_str(), outcome.error.as_deref());
             let context_used = telemetry.as_ref().and_then(|t| t.context_used);
             let status = outcome.status;
             if let Some(sink) = sink.upgrade() {
