@@ -9,6 +9,8 @@ mod cli_manager_bridge;
 mod environments_bridge;
 mod external;
 #[cfg(test)]
+mod external_steer_row_tests;
+#[cfg(test)]
 mod external_tests;
 mod hermes_keys;
 mod history;

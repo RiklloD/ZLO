@@ -388,13 +388,38 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
     items.into_iter().map(|(_, _, value)| value).collect()
 }
 
+/// Claude journals a steer it took as a plain prompt row whose id is the
+/// steer id, and its reader starts a run there. Put that row, marked as the
+/// steer, and the work after it back in the run the steer steered, so the
+/// timeline and the live stream (which keeps the run) agree.
+pub(super) fn adopt_steer_runs(history: &mut [HistoryMessage], steers: &[SteerRecord]) {
+    for m in history.iter_mut() {
+        let Some(steer) = m
+            .run_id
+            .as_deref()
+            .and_then(|run| steers.iter().find(|s| s.id.as_str() == run))
+        else {
+            continue;
+        };
+        let Some(run) = steer.run_id.clone() else {
+            continue;
+        };
+        if m.role == HistoryRole::User && !m.hidden && m.steer_id.is_none() {
+            m.steer_id = Some(steer.id.as_str().to_string());
+        }
+        m.run_id = Some(run);
+    }
+}
+
 /// Mark a CLI timeline's steers from the engine's ledger (t3code's marker):
 /// a user row that is a steer gets `steer` (`{id, state,
 /// waiting_to_be_read}`: "Steer · waiting to be read" until the agent
 /// reads it), and the last row of a run whose steers a Stop left unread
 /// gets `steer_notices` ("Steer delivery not confirmed", with the text).
-/// Rows are annotated in place, so row positions and cursors never shift.
-pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
+/// A steer the runtime has not journaled (unread yet, or read at an
+/// approval, which journals no message) gets its own user row in the run
+/// it steered, by its send time, so it shows exactly once either way.
+pub(super) fn annotate_steers(rows: &mut Vec<Value>, steers: &[SteerRecord]) {
     let mut used = vec![false; steers.len()];
     let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
     for row in rows.iter_mut().filter(|r| r["kind"] == "user") {
@@ -410,7 +435,7 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
                 steers.iter().enumerate().position(|(i, steer)| {
                     !used[i]
                         && steer.state != SteerState::Unconfirmed
-                        && steer.text.trim() == content
+                        && (steer.text.trim() == content || steer.typed_text().trim() == content)
                         && (run.is_none() || steer.run_id.is_none() || run == steer.run_id)
                 })
             }
@@ -424,6 +449,15 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
                 "waiting_to_be_read": steer.waiting_to_be_read(),
             });
         }
+    }
+    for (steer, _) in steers.iter().zip(&used).filter(|(steer, used)| {
+        !**used
+            && matches!(
+                steer.state,
+                SteerState::Sending | SteerState::Pending | SteerState::Read | SteerState::Dropped
+            )
+    }) {
+        insert_steer_row(rows, steer);
     }
     for steer in steers.iter().filter(|s| s.state == SteerState::Unconfirmed) {
         let at = rows
@@ -445,6 +479,61 @@ pub(super) fn annotate_steers(rows: &mut [Value], steers: &[SteerRecord]) {
             None => rows[at]["steer_notices"] = json!([notice]),
         }
     }
+}
+
+/// A user row for a steer no journal row stands for: in the run it
+/// steered, after that run's rows recorded by its send time.
+fn insert_steer_row(rows: &mut Vec<Value>, steer: &SteerRecord) {
+    let at_of = |row: &Value| {
+        row["created_at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.timestamp_millis())
+    };
+    let in_run = |row: &Value| {
+        steer.run_id.is_none() || row["turn_run_id"].as_str() == steer.run_id.as_deref()
+    };
+    let before = |row: &Value| at_of(row).is_none_or(|at| at <= steer.sent_at);
+    let run_rows: Vec<usize> = (0..rows.len()).filter(|&i| in_run(&rows[i])).collect();
+    let pos = match run_rows.iter().rev().find(|&&i| before(&rows[i])) {
+        Some(&i) => i + 1,
+        // Every row of its run is later: after the run's prompt.
+        None => run_rows.first().map_or(rows.len(), |i| i + 1),
+    };
+    let sequence = pos
+        .checked_sub(1)
+        .and_then(|i| rows[i]["sequence"].as_u64())
+        .unwrap_or(0);
+    let created_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(steer.sent_at)
+        .map(|at| at.to_rfc3339());
+    let thread = steer.thread_id.as_str();
+    rows.insert(
+        pos,
+        json!({
+            "message_id": Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{thread}:steer:{}", steer.id.as_str()).as_bytes(),
+            ),
+            "thread_id": thread,
+            "sequence": sequence,
+            "kind": "user",
+            "status": "finalized",
+            "actor_id": null,
+            "source_binding_id": null,
+            "reply_target_binding_id": null,
+            "turn_id": steer.run_id,
+            "turn_run_id": steer.run_id,
+            "content": steer.typed_text(),
+            "redaction_ref": null,
+            "steer_id": steer.id.as_str(),
+            "created_at": created_at,
+            "steer": {
+                "id": steer.id.as_str(),
+                "state": steer.state.as_str(),
+                "waiting_to_be_read": steer.waiting_to_be_read(),
+            },
+        }),
+    );
 }
 
 /// The page's steer annotations as the timeline's typed `steer_marks`
