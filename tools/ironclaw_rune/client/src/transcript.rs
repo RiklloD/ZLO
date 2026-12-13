@@ -461,6 +461,8 @@ struct PendingUser {
     after: Option<u64>,
     /// Sent into the running turn: `Some(waiting)` until the timeline has it.
     steer: Option<bool>,
+    /// When it was sent (ms): a steer joins the running turn there.
+    sent_ms: i64,
 }
 
 /// Back-to-back steers show their label once (t3code's `continuesSteer`).
@@ -836,7 +838,19 @@ impl Transcript {
         let mut claimed: HashSet<&str> = HashSet::new();
         let durable = &self.durable;
         let sent_keys = &mut self.sent_keys;
+        // Steers a Stop left unread: their notice stands for them.
+        let unconfirmed: HashSet<&str> = durable
+            .iter()
+            .flat_map(|m| &m.steer_notices)
+            .map(|n| n.steer_id.as_str())
+            .collect();
         self.pending_user.retain(|p| {
+            if p.steer_id
+                .as_deref()
+                .is_some_and(|id| unconfirmed.contains(id))
+            {
+                return false;
+            }
             let newer = |m: &&TimelineMessage| {
                 m.kind == MessageKind::User
                     && p.after.is_none_or(|after| m.sequence > after)
@@ -849,19 +863,24 @@ impl Transcript {
             };
             // Prefer the copy with the same text; once accepted, any newer
             // message of the person stands for it (the gateway may reword).
-            // The engine's steer id names its row outright.
+            // The engine's steer id names its row outright, and only it: a
+            // steer never claims another message's row.
             let same_steer = |m: &&TimelineMessage| {
                 p.steer_id.as_deref().is_some_and(|id| {
                     m.steer_id.as_deref() == Some(id)
                         || m.steer.as_ref().is_some_and(|s| s.id == id)
                 })
             };
-            let found = durable
+            let by_id = durable
                 .iter()
                 .filter(|m| !claimed.contains(m.message_id.as_str()))
-                .find(same_steer)
-                .or_else(|| durable.iter().filter(newer).find(same_text))
-                .or_else(|| p.acked.then(|| durable.iter().find(newer)).flatten());
+                .find(same_steer);
+            let found = match p.steer_id {
+                Some(_) => by_id,
+                None => by_id
+                    .or_else(|| durable.iter().filter(newer).find(same_text))
+                    .or_else(|| p.acked.then(|| durable.iter().find(newer)).flatten()),
+            };
             match found {
                 Some(m) => {
                     claimed.insert(m.message_id.as_str());
@@ -899,6 +918,7 @@ impl Transcript {
             chips,
             after: self.durable.iter().map(|m| m.sequence).max(),
             steer: None,
+            sent_ms: chrono::Utc::now().timestamp_millis(),
         });
         id
     }
@@ -2131,6 +2151,24 @@ impl Transcript {
         }
         rows.extend(notes.map(|(_, note)| note.clone()));
         for p in &self.pending_user {
+            // A steer joins the running turn where it was sent: what the
+            // turn did before goes above it (as a stored steer's would).
+            if p.steer.is_some()
+                && let Some((run, keys)) = groups
+                    .iter()
+                    .find(|(run, _)| run.is_some() && run.as_deref() == active)
+                && !emitted.contains(run)
+            {
+                let before: Vec<&str> = keys
+                    .iter()
+                    .copied()
+                    .filter(|k| !shown.contains(k) && self.live[*k].at < p.sent_ms)
+                    .collect();
+                if !before.is_empty() {
+                    self.activity_rows(&before, Some(""), &mut rows);
+                    shown.extend(before);
+                }
+            }
             rows.push(Row::User {
                 key: pending_key(p.id),
                 text: p.text.clone(),
@@ -3844,5 +3882,95 @@ mod tests {
             .expect("page decodes"),
         );
         assert_eq!(t.key_of_message("m9"), format!("pending:{id}"));
+    }
+
+    /// A steer is claimed only by its steer id: one a Stop left unread is
+    /// its notice (the bubble goes), and it never takes the next message's
+    /// row, so that message shows once.
+    #[test]
+    fn a_steer_never_claims_another_message_and_its_notice_replaces_it() {
+        let users = |t: &Transcript| -> Vec<(String, String)> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { key, text, .. } => Some((key.clone(), text.clone())),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = Transcript::default();
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        let next = t.push_pending_user("continue", &[]);
+        t.ack_pending_user(next);
+        let page = |notice: bool| -> TimelinePage {
+            let mut stop = serde_json::json!({ "message_id": "m1", "sequence": 1,
+                "kind": "user", "status": "accepted", "turn_run_id": RUN, "content": "go" });
+            if notice {
+                stop["steer_notices"] = serde_json::json!([{ "steer_id": "s1",
+                    "title": "Steer delivery not confirmed", "text": "also check clippy",
+                    "content": "Not confirmed." }]);
+            }
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"},
+                "messages": [stop,
+                    { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+                      "turn_run_id": "run-2", "content": "continue" }],
+            }))
+            .expect("page decodes")
+        };
+        t.set_timeline(page(false));
+        let shown = users(&t);
+        assert_eq!(
+            shown.iter().filter(|(_, text)| text == "continue").count(),
+            1,
+            "{shown:?}"
+        );
+        assert_eq!(t.key_of_message("m2"), format!("pending:{next}"));
+        assert!(
+            shown.iter().any(|(_, text)| text == "also check clippy"),
+            "unread and not stored yet: the bubble stays"
+        );
+        t.set_timeline(page(true));
+        let shown = users(&t);
+        assert!(
+            !shown.iter().any(|(_, text)| text == "also check clippy"),
+            "the notice stands for it: {shown:?}"
+        );
+    }
+
+    /// A steer sent while the turn works joins it where it was sent: what
+    /// the turn did before goes above it, what it does after below, before
+    /// and after the stored copy lands (no jump).
+    #[test]
+    fn a_pending_steer_sits_after_the_work_before_it() {
+        let labels = |t: &Transcript| -> Vec<String> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { text, .. } => Some(format!("user:{text}")),
+                    Row::Tool { .. } => Some("tool".into()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = Transcript::default();
+        t.set_timeline(
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"},
+                "messages": [{ "message_id": "m1", "sequence": 1, "kind": "user",
+                    "status": "accepted", "turn_run_id": RUN, "content": "go",
+                    "created_at": "2026-10-28T00:00:00Z" }],
+            }))
+            .expect("page decodes"),
+        );
+        t.apply(text_update("Looking.", false, 1));
+        t.apply(tool("running"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer(steer, Some(true));
+        assert_eq!(labels(&t), ["user:go", "tool", "user:also check clippy"]);
     }
 }
