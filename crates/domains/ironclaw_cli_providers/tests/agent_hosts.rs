@@ -13,7 +13,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use ironclaw_cli_providers::antigravity::launch::AgentLaunch;
 use ironclaw_cli_providers::antigravity::{AntigravityConfig, AntigravityRuntime};
-use ironclaw_cli_providers::bridge::{CliBridge, DEFAULT_APPROVAL_TIMEOUT, GateAnswer};
+use ironclaw_cli_providers::bridge::{
+    CliBridge, DEFAULT_APPROVAL_TIMEOUT, GateAnswer, LiveEvent, ToolState,
+};
 use ironclaw_cli_providers::codex::{CodexConfig, CodexRuntime};
 use ironclaw_cli_providers::muse::{MuseConfig, MuseRuntime};
 use ironclaw_host_api::ids::{TenantId, ThreadId, UserId};
@@ -1636,9 +1638,15 @@ async fn muse_starts_then_resumes_denies_approvals_and_reports_telemetry() {
     assert_eq!(saved["usage"]["window"]["usedPercent"], 55);
 
     let history = rt.history(&thread, 10).await.unwrap();
-    assert_eq!(history.len(), 4);
-    assert_eq!(history[3].text, "Hello");
-    assert_eq!(history[3].tool_calls, ["read_file()"]);
+    let rows: Vec<(&str, &[String])> = history
+        .iter()
+        .map(|m| (m.text.as_str(), m.tool_calls.as_slice()))
+        .collect();
+    // The call, then the answer it led to, as live showed them.
+    let n = rows.len();
+    assert_eq!(n, 6, "{rows:?}");
+    assert_eq!(rows[n - 2], ("", &["read_file()".to_string()][..]));
+    assert_eq!(rows[n - 1].0, "Hello");
 }
 
 /// With the bridge, shell and writes are on and Muse's approval waits as
@@ -1797,6 +1805,7 @@ while IFS= read -r line; do
     *'"method":"thread/start"'*|*'"method":"thread/resume"'*) reply "$id" '{"thread":{"id":"cx-1"},"model":"gpt-b"}' ;;
     *'"method":"turn/start"'*)
       reply "$id" '{"turn":{"id":"tu-1","status":"inProgress"}}'
+      emit item/started '{"threadId":"cx-1","turnId":"tu-1","item":{"type":"commandExecution","id":"c1","command":"rm -rf /"}}'
       printf '%s\n' '{"jsonrpc":"2.0","id":99,"method":"item/commandExecution/requestApproval","params":{"threadId":"cx-1","turnId":"tu-1","itemId":"c1","command":"rm -rf /","kind":"command","startedAtMs":0}}' ;;
   esac
 done
@@ -1905,8 +1914,14 @@ async fn codex_starts_then_resumes_and_declines_without_a_bridge() {
     let t = recorder.telemetry.lock().unwrap()[1].clone();
     assert_eq!((t.context_max, t.cache_hit_rate), (Some(272000), Some(0.6)));
     let history = rt.history(&thread, 10).await.unwrap();
-    assert_eq!(history.len(), 4);
-    assert_eq!(history[3].tool_calls, vec!["shell(rm -rf /)".to_string()]);
+    let rows: Vec<(&str, &[String])> = history
+        .iter()
+        .map(|m| (m.text.as_str(), m.tool_calls.as_slice()))
+        .collect();
+    // Each turn: the prompt, what was said, then the call, in order.
+    assert_eq!(rows.len(), 6, "{rows:?}");
+    assert_eq!(rows[4].0, "Hello");
+    assert_eq!(rows[5], ("", &["shell(rm -rf /)".to_string()][..]));
 }
 
 /// A Codex turn that reads one profile skill's SKILL.md (`sed` inside the
@@ -2475,6 +2490,7 @@ async fn codex_with_a_bridge_asks_the_owner_and_accepts_once() {
     let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
     let rt = codex(dir.path(), &recorder, Some(Arc::clone(&bridge)));
     let thread = thread(&rt, "gpt-b").await;
+    let mut live = bridge.subscribe();
     rt.start_turn(&thread, input()).await.unwrap();
 
     let gate = loop {
@@ -2500,6 +2516,19 @@ async fn codex_with_a_bridge_asks_the_owner_and_accepts_once() {
         recorder.finished.lock().unwrap()[0].status,
         TurnEndStatus::Completed
     );
+    // Codex drew the command (`item/started`) before asking: the approved
+    // command is that one row, and it settles.
+    let mut rows: Vec<(String, ToolState)> = Vec::new();
+    while let Ok(event) = live.try_recv() {
+        if let LiveEvent::Tool { tool, .. } = event {
+            match rows.iter_mut().find(|(id, _)| *id == tool.invocation) {
+                Some(row) => row.1 = tool.state,
+                None => rows.push((tool.invocation, tool.state)),
+            }
+        }
+    }
+    assert_eq!(rows.len(), 1, "one row per approved command: {rows:?}");
+    assert_ne!(rows[0].1, ToolState::Running, "{rows:?}");
 }
 
 // ── Antigravity: t3code nightly 2026-11-24 ports ────────────────────────────

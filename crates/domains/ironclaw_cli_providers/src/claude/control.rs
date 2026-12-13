@@ -497,6 +497,15 @@ impl BridgedTurn {
                 // allows or refuses outright leaves its claim unused.
                 let route = known.then(|| route_tool(&tool)).flatten();
                 if let Some(RouteTool::SelfGated) = route {
+                    // It runs like any allowed call: cut, then its row.
+                    self.bridge.claim_call(&self.thread, &self.run_id);
+                    self.bridge.tool_started(
+                        &self.thread,
+                        &self.run_id,
+                        &tool,
+                        &tool_input,
+                        use_id,
+                    );
                     self.input
                         .frame_unawaited(hook_answer(&request_id, &ToolDecision::Allow));
                     return;
@@ -523,7 +532,7 @@ impl BridgedTurn {
                 let claim = known.then(|| {
                     hook.bridge
                         .claim_call(&hook.thread, &hook.run)
-                        .with_call_id(use_id)
+                        .with_call_id(use_id.clone())
                 });
                 let answering = Answering::new(&self.answering);
                 // Answered off the read loop: the CLI keeps streaming meanwhile.
@@ -532,6 +541,17 @@ impl BridgedTurn {
                     if let Some(RouteTool::Provider(name)) = route
                         && let Some(decision) = hook.route_decision(&name).await
                     {
+                        // Allowed without asking, it still runs: its row
+                        // shows, and the CLI's result finishes it.
+                        if decision == ToolDecision::Allow {
+                            hook.bridge.tool_started(
+                                &hook.thread,
+                                &hook.run,
+                                &hook.tool,
+                                &hook.tool_input,
+                                use_id,
+                            );
+                        }
                         hook.answer(&decision).await;
                         return;
                     }
@@ -911,6 +931,24 @@ mod tests {
                 .is_none_or(|snap| snap.gates.is_empty()),
             "no gate for a read"
         );
+        // Self-gated `plugin_call` runs without the outer gate, too.
+        let plugin = hook("h-plugin", &format!("{route}plugin_call"), json!({}))
+            .replace("toolu_1", "toolu_2");
+        turn.on_line(&plugin).await;
+        let frame = next_frame(&mut out).await;
+        assert_eq!(frame["response"]["request_id"], "h-plugin");
+        // Both calls run, so both draw a live row like any other tool.
+        let rows: Vec<String> = bridge
+            .snapshot(&turn.thread)
+            .map(|snap| snap.tools.into_iter().map(|t| t.tool_name).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            rows,
+            [
+                format!("{route}computer_use_list_windows"),
+                format!("{route}plugin_call")
+            ]
+        );
 
         turn.on_line(&hook(
             "h-refused",
@@ -989,6 +1027,11 @@ mod tests {
         })
         .await;
         assert!(gated.is_ok(), "the click waits on the owner's gate");
+        assert_eq!(
+            bridge.snapshot(&turn.thread).map(|snap| snap.tools.len()),
+            Some(2),
+            "refused calls never ran: no row"
+        );
         #[expect(
             clippy::let_underscore_must_use,
             reason = "test teardown; the child may already have exited"

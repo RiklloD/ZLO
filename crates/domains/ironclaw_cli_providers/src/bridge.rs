@@ -831,7 +831,7 @@ impl CliBridge {
 
     /// An allowed call starts running: its row shows under the segment
     /// that led to it.
-    fn tool_started(
+    pub(crate) fn tool_started(
         &self,
         thread: &ThreadId,
         run_id: &str,
@@ -907,7 +907,7 @@ impl CliBridge {
         });
         let done = turn
             .as_mut()
-            .map(|t| t.settle_tools(ToolState::Completed))
+            .map(|t| t.settle_tools(detail::settled_by(status)))
             .unwrap_or_default();
         let unsent = turn.as_mut().map(LiveTurn::flush).unwrap_or_default();
         let details = turn

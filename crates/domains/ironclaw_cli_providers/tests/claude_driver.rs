@@ -1347,6 +1347,34 @@ async fn a_cli_that_outlives_its_input_after_the_result_still_ends_the_turn() {
     }
 }
 
+/// Stop pressed after Claude already answered (the result is in, input is
+/// closed, the CLI is only slow to exit) keeps the answer: the turn
+/// completed, it was not stopped.
+#[tokio::test]
+async fn stop_after_the_result_keeps_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    let binary = script(
+        dir.path(),
+        "claude",
+        &OUTLIVES_INPUT
+            .replace("@DIR@", &dir.path().display().to_string())
+            .replace("@EOF@", "yes")
+            .replace("trap '' TERM\n", ""),
+    );
+    let rt = bridged_runtime(dir.path(), binary, &sink, Some(Arc::clone(&bridge)))
+        .with_exit_grace(Duration::from_secs(3));
+    let thread = thread(&rt).await;
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| dir.path().join("input-closed").exists()).await;
+    rt.cancel(&thread, "stop").await.unwrap();
+    wait_for(|| sink.finished.lock().unwrap().len() == 1).await;
+    let outcome = sink.finished.lock().unwrap()[0].clone();
+    assert_eq!(outcome.status, TurnEndStatus::Completed);
+    assert_eq!(outcome.final_text.as_deref(), Some("Here is the answer"));
+}
+
 /// A steer the CLI acknowledged (queued) and then never works on: after the
 /// result it streams a while (still working, so input stays open), then
 /// goes silent with nothing running. Before the idle bound this held stdin

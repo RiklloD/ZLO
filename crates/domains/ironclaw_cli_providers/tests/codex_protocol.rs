@@ -239,12 +239,17 @@ async fn a_turn_streams_thinking_text_command_output_and_its_diff() {
     assert!(events.iter().any(|e| matches!(e,
         LiveEvent::TurnDiff { diff, truncated: false, .. } if diff.contains("+++ b/src/a.rs"))));
 
-    // The durable record is unchanged: the answer and a `shell()` call.
+    // The durable record, in the order it happened: the call, then the
+    // answer after it.
     let history = rt.history(&thread, 10).await.unwrap();
-    assert_eq!(history.last().unwrap().text, "Fixed it.");
+    let n = history.len();
+    assert_eq!(history[n - 1].text, "Fixed it.");
     assert_eq!(
-        history.last().unwrap().tool_calls,
-        vec!["shell(cargo test)".to_string()]
+        (
+            history[n - 2].text.as_str(),
+            history[n - 2].tool_calls.clone()
+        ),
+        ("", vec!["shell(cargo test)".to_string()])
     );
 }
 
