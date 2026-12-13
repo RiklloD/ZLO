@@ -1,8 +1,9 @@
 //! Folding one Codex turn's app-server notifications into its outcome,
 //! transcript entry and telemetry. Pure: the process side feeds them in.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use ironclaw_orchestrator::model::now_ms;
 use ironclaw_orchestrator::runtime::{
     HistoryMessage, HistoryRole, TurnEndStatus, TurnOutcome, TurnUsage,
 };
@@ -26,8 +27,10 @@ pub(crate) struct TurnFold {
     pub(crate) turn_id: Option<String>,
     /// Agent messages by item id: (first-seen step, text).
     messages: BTreeMap<String, (usize, String)>,
-    /// Tool calls: (step, label).
-    tools: Vec<(usize, String)>,
+    /// Tool calls: (step, label, when it started).
+    tools: Vec<(usize, String, i64)>,
+    /// When each item was first seen (unix ms): its row's time.
+    seen: HashMap<String, i64>,
     /// Steps so far (messages and calls), to keep their order.
     steps: usize,
     tool_items: HashSet<String>,
@@ -84,6 +87,11 @@ impl TurnFold {
                         .and_then(Value::as_str)
                         .unwrap_or_default(),
                 );
+            }
+            "item/started" if self.owns(params) => {
+                if let Some(id) = params["item"].get("id").and_then(Value::as_str) {
+                    self.seen.entry(id.to_string()).or_insert_with(now_ms);
+                }
             }
             "item/completed" if self.owns(params) => self.push_item(&params["item"]),
             "thread/tokenUsage/updated" if self.owns(params) => {
@@ -171,7 +179,9 @@ impl TurnFold {
             other => other.to_string(),
         };
         let step = self.next_step();
-        self.tools.push((step, journal::tool_call(&label, item)));
+        let at = self.seen_at(id);
+        self.tools
+            .push((step, journal::tool_call(&label, item), at));
     }
 
     fn next_step(&mut self) -> usize {
@@ -179,8 +189,14 @@ impl TurnFold {
         self.steps
     }
 
+    /// When item `id` was first seen: now, unless already known.
+    fn seen_at(&mut self, id: &str) -> i64 {
+        *self.seen.entry(id.to_string()).or_insert_with(now_ms)
+    }
+
     /// Agent message `id`, first seen now unless already known.
     fn message(&mut self, id: &str) -> &mut (usize, String) {
+        self.seen_at(id);
         let next = self.steps + 1;
         let entry = self
             .messages
@@ -228,11 +244,14 @@ impl TurnFold {
             .messages
             .iter()
             .filter(|(id, _)| keep(id))
-            .map(|(_, (step, text))| (*step, journal::Step::Said(text.clone())))
+            .map(|(id, (step, text))| {
+                let at = self.seen.get(id).copied().unwrap_or_else(now_ms);
+                (*step, journal::Step::Said(text.clone(), at))
+            })
             .chain(
                 self.tools[from_tool..]
                     .iter()
-                    .map(|(step, call)| (*step, journal::Step::Ran(call.clone()))),
+                    .map(|(step, call, at)| (*step, journal::Step::Ran(call.clone(), *at))),
             )
             .collect();
         steps.sort_by_key(|(step, _)| *step);
@@ -261,7 +280,7 @@ impl TurnFold {
         if let Some(review) = &self.review {
             let tools = self.tools[self.tools_journaled..]
                 .iter()
-                .map(|(_, call)| call.clone())
+                .map(|(_, call, _)| call.clone())
                 .collect();
             return vec![journal::message(
                 HistoryRole::Assistant,
@@ -541,13 +560,22 @@ mod tests {
             )
         };
 
+        // Each step keeps the time it happened, not the time the turn is
+        // written down: reloaded, the calls stay between the words.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
         let mut plain = fold();
         say(&mut plain, "m1", "Checking the config first.");
+        tick();
         run(&mut plain, "c1", "cat a.toml");
+        tick();
         say(&mut plain, "m2", "Now the tests.");
+        tick();
         run(&mut plain, "c2", "cargo test");
         run(&mut plain, "c3", "cargo test -p b");
+        tick();
         say(&mut plain, "m3", "All green.");
+        let at: Vec<i64> = plain.final_entries().iter().filter_map(|e| e.at).collect();
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{at:?}");
         assert_eq!(
             rows(plain.final_entries()),
             [
@@ -579,6 +607,20 @@ mod tests {
                 row("Done.", &[]),
             ]
         );
+    }
+
+    /// A call is timed from when it started: one a steer declined finishes
+    /// after the steer, but its row stays before it.
+    #[test]
+    fn a_call_is_timed_from_its_start() {
+        let mut f = fold();
+        let item = json!({"turnId": "t1", "item": {"id": "c1", "type": "commandExecution", "command": "rm -rf build"}});
+        f.push("item/started", &item);
+        let started = now_ms();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        f.push("item/completed", &item);
+        let at = f.final_entries()[0].at.expect("stamped");
+        assert!(at <= started, "{at} > {started}");
     }
 
     /// Sol 6: two messages finished before a steer are both kept, in order.

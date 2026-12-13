@@ -1,8 +1,9 @@
 //! Folding one Muse turn's MSP view events into its outcome, transcript entry
 //! and telemetry. Pure: the process side feeds notifications in.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use ironclaw_orchestrator::model::now_ms;
 use ironclaw_orchestrator::runtime::{HistoryMessage, TurnEndStatus, TurnOutcome, TurnUsage};
 use ironclaw_orchestrator::telemetry::{TurnTelemetry, tokens_per_second};
 use serde_json::Value;
@@ -27,7 +28,9 @@ pub(crate) struct TurnFold {
     /// Agent messages by item id: (first-seen step, revision, text).
     messages: BTreeMap<String, (usize, u64, String)>,
     /// Tool calls: (step, label).
-    tools: Vec<(usize, String)>,
+    tools: Vec<(usize, String, i64)>,
+    /// When each item was first seen (unix ms): its row's time.
+    seen: HashMap<String, i64>,
     /// Steps so far (messages and calls), to keep their order.
     steps: usize,
     tool_items: HashSet<String>,
@@ -145,6 +148,7 @@ impl TurnFold {
         if !self.owns(item.get("turnId").and_then(Value::as_str)) {
             return;
         }
+        let at = *self.seen.entry(id.to_string()).or_insert_with(now_ms);
         let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
         if kind == "agentMessage" {
             let revision = item.get("revision").and_then(Value::as_u64).unwrap_or(0);
@@ -176,7 +180,7 @@ impl TurnFold {
         }
         self.steps += 1;
         self.tools
-            .push((self.steps, format!("{}()", tool.unwrap_or(kind))));
+            .push((self.steps, format!("{}()", tool.unwrap_or(kind)), at));
     }
 
     /// The last agent message: the turn's answer.
@@ -195,11 +199,14 @@ impl TurnFold {
             .messages
             .iter()
             .filter(|(id, _)| keep(id))
-            .map(|(_, (step, _, text))| (*step, journal::Step::Said(text.clone())))
+            .map(|(id, (step, _, text))| {
+                let at = self.seen.get(id).copied().unwrap_or_else(now_ms);
+                (*step, journal::Step::Said(text.clone(), at))
+            })
             .chain(
                 self.tools[from_tool..]
                     .iter()
-                    .map(|(step, call)| (*step, journal::Step::Ran(call.clone()))),
+                    .map(|(step, call, at)| (*step, journal::Step::Ran(call.clone(), *at))),
             )
             .collect();
         steps.sort_by_key(|(step, _)| *step);

@@ -876,7 +876,20 @@ function applyProjectionItems({
       }
     }
 
-    if (item.gate) {
+    if (item.gate?.closed) {
+      // A CLI gate closed (answered, declined by a steer, timed out): drop
+      // its card; the run works again.
+      const { run_id: runId, gate_ref: gateRef } = item.gate;
+      setPendingGate((current) =>
+        current?.runId === runId && current.gateRef === gateRef ? null : current,
+      );
+      setActiveRun?.((current) =>
+        current?.runId === runId && current.status === "awaiting_gate"
+          ? { ...current, status: "running" }
+          : current,
+      );
+      setIsProcessing(true);
+    } else if (item.gate) {
       const pendingGate = gateFromProjectionGate(item.gate);
       const runId = pendingGate?.runId || null;
       if (

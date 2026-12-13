@@ -1656,6 +1656,40 @@ test("useChatEvents: an extension install preview becomes a tool card (pairing r
   assert.equal(harness.messages[0].toolName, "extension_install");
 });
 
+test("useChatEvents: a closed CLI approval gate clears its card and the run works again", () => {
+  const runId = "run-cli-gate";
+  const harness = createUseChatEventsHarness();
+  const gate = (closed) => ({
+    type: "projection_update",
+    frame: {
+      state: {
+        items: [
+          {
+            gate: {
+              run_id: runId,
+              gate_kind: "approval",
+              gate_ref: "gate:cli-1",
+              headline: "Run a command",
+              ...(closed ? { closed: true } : {}),
+            },
+          },
+        ],
+      },
+    },
+  });
+
+  harness.handleEvent(gate(false));
+  assert.equal(harness.pendingGate?.gateRef, "gate:cli-1");
+  assert.equal(harness.activeRun?.status, "awaiting_gate");
+  assert.equal(harness.isProcessing, false);
+
+  // Declined by a steer (never answered in this view): the close frame.
+  harness.handleEvent(gate(true));
+  assert.equal(harness.pendingGate, null);
+  assert.equal(harness.activeRun?.status, "running");
+  assert.equal(harness.isProcessing, true);
+});
+
 test("useChatEvents: cleared non-auth gates are not restored by later projections", () => {
   const runId = "run-resource-1";
   const harness = createUseChatEventsHarness();

@@ -228,3 +228,87 @@ fn cli_timeline_of_an_ordered_journal_reads_like_the_live_turn() {
         ]
     );
 }
+
+/// Regression (D1 of the 2026-12-13 review): Codex, Muse and Antigravity
+/// journal each step with the time it happened, a call between two
+/// messages as its own text-less entry. Such a row keeps its time (no bump
+/// past the next words said in the same millisecond), so a reload shows
+/// every call between the words around it, and a steer that declined a
+/// call lands after that call.
+#[test]
+fn cli_timeline_calls_keep_their_step_time_and_a_declining_steer_follows_its_call() {
+    use ironclaw_orchestrator::model::{Author, SteerState};
+    use ironclaw_orchestrator::runtime::SteerId;
+    use ironclaw_orchestrator::steers::SteerRecord;
+
+    let t0: i64 = 1_763_600_000_000;
+    let msg = |role: HistoryRole, text: &str, calls: &[&str], at: i64| HistoryMessage {
+        role,
+        text: text.to_string(),
+        tool_calls: calls.iter().map(|c| c.to_string()).collect(),
+        run_id: Some("r1".into()),
+        hidden: false,
+        at: Some(at),
+        steer_id: None,
+    };
+    let (user, assistant) = (HistoryRole::User, HistoryRole::Assistant);
+    let thread = ThreadId::new("cli-step-times").unwrap();
+    let mut rows = super::super::external::timeline_values(
+        &thread,
+        &[
+            msg(user, "fix it", &[], t0),
+            msg(assistant, "Checking the config.", &[], t0 + 10),
+            msg(assistant, "", &["shell(cat a.toml)"], t0 + 20),
+            // Said the millisecond the call before it finished.
+            msg(assistant, "Running the tests.", &[], t0 + 20),
+            msg(assistant, "", &["shell(cargo test)"], t0 + 30),
+            msg(assistant, "Skipped the tests.", &[], t0 + 50),
+        ],
+    );
+    // The person declined `cargo test` by steering while it waited.
+    let steer = SteerRecord {
+        id: SteerId::new("s1").unwrap(),
+        thread_id: thread.clone(),
+        run_id: Some("r1".into()),
+        text: "no, skip the tests".into(),
+        created_by: Author::User,
+        state: SteerState::Read,
+        queue_id: None,
+        sent_at: t0 + 40,
+        updated_at: t0 + 40,
+        unattended: false,
+        declared_reads: Vec::new(),
+    };
+    super::super::external::annotate_steers(&mut rows, &[steer]);
+    // Clients order a CLI timeline by `created_at` (a stable sort).
+    let at = |r: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(r["created_at"].as_str().unwrap())
+            .unwrap()
+            .timestamp_millis()
+    };
+    rows.sort_by_key(at);
+    let labels: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            if r["kind"] == "capability_display_preview" {
+                let content: serde_json::Value =
+                    serde_json::from_str(r["content"].as_str().unwrap()).unwrap();
+                content["title"].as_str().unwrap().to_string()
+            } else {
+                r["content"].as_str().unwrap().to_string()
+            }
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "fix it",
+            "Checking the config.",
+            "cli.shell",
+            "Running the tests.",
+            "cli.shell",
+            "no, skip the tests",
+            "Skipped the tests.",
+        ]
+    );
+}

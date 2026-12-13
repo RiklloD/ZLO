@@ -463,6 +463,9 @@ struct PendingUser {
     steer: Option<bool>,
     /// When it was sent (ms): a steer joins the running turn there.
     sent_ms: i64,
+    /// The run a steer went into: settled with no row of the steer, it
+    /// never lands (unread at Stop, requeued), so the bubble goes.
+    run: Option<String>,
 }
 
 /// Back-to-back steers show their label once (t3code's `continuesSteer`).
@@ -837,24 +840,16 @@ impl Transcript {
     fn reconcile_pending(&mut self) {
         let mut claimed: HashSet<&str> = HashSet::new();
         let durable = &self.durable;
+        let settled = &self.settled;
         let sent_keys = &mut self.sent_keys;
-        // Steers a Stop left unread: their notice stands for them.
-        let unconfirmed: HashSet<&str> = durable
-            .iter()
-            .flat_map(|m| &m.steer_notices)
-            .map(|n| n.steer_id.as_str())
-            .collect();
         self.pending_user.retain(|p| {
-            if p.steer_id
-                .as_deref()
-                .is_some_and(|id| unconfirmed.contains(id))
-            {
-                return false;
-            }
+            // A steer's row is its alone: no other message stands for it.
             let newer = |m: &&TimelineMessage| {
                 m.kind == MessageKind::User
                     && p.after.is_none_or(|after| m.sequence > after)
                     && !claimed.contains(m.message_id.as_str())
+                    && m.steer_id.is_none()
+                    && m.steer.is_none()
             };
             let same_text = |m: &&TimelineMessage| {
                 let content = m.content.as_deref().unwrap_or_default();
@@ -887,7 +882,11 @@ impl Transcript {
                     sent_keys.insert(m.message_id.clone(), pending_key(p.id));
                     false
                 }
-                None => true,
+                // Its run ended and the timeline has no row of it: the
+                // notice or the queue stands for it.
+                None => {
+                    p.steer_id.is_none() || !p.run.as_ref().is_some_and(|r| settled.contains(r))
+                }
             }
         });
     }
@@ -919,6 +918,7 @@ impl Transcript {
             after: self.durable.iter().map(|m| m.sequence).max(),
             steer: None,
             sent_ms: chrono::Utc::now().timestamp_millis(),
+            run: None,
         });
         id
     }
@@ -927,6 +927,7 @@ impl Transcript {
     pub fn set_pending_steer_id(&mut self, id: u64, steer_id: Option<String>) {
         if let Some(entry) = self.pending_user.iter_mut().find(|p| p.id == id) {
             entry.steer_id = steer_id;
+            entry.run = self.latest_run.clone();
         }
     }
 
@@ -4010,6 +4011,7 @@ mod tests {
                 .collect()
         };
         let mut t = Transcript::default();
+        t.apply(status("running"));
         let steer = t.push_pending_user("also check clippy", &[]);
         t.set_pending_steer_id(steer, Some("s1".into()));
         t.ack_pending_user(steer);
@@ -4044,11 +4046,85 @@ mod tests {
             shown.iter().any(|(_, text)| text == "also check clippy"),
             "unread and not stored yet: the bubble stays"
         );
+        t.apply(status("cancelled"));
         t.set_timeline(page(true));
         let shown = users(&t);
         assert!(
             !shown.iter().any(|(_, text)| text == "also check clippy"),
             "the notice stands for it: {shown:?}"
+        );
+    }
+
+    /// A steer its turn ended without reading goes back to the queue
+    /// (`Requeued`): once that turn settles with no row of the steer, the
+    /// bubble goes, so the words show once, as the next turn's prompt.
+    /// And a plain prompt never takes a steer's row as its stand-in.
+    #[test]
+    fn a_steer_its_run_ended_without_shows_once_and_a_prompt_never_takes_a_steer_row() {
+        let users = |t: &Transcript| -> Vec<String> {
+            t.rows()
+                .iter()
+                .filter_map(|r| match r {
+                    Row::User { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let page = |messages: serde_json::Value| -> TimelinePage {
+            serde_json::from_value(serde_json::json!({
+                "thread": {"thread_id": "t1"}, "messages": messages,
+            }))
+            .expect("page decodes")
+        };
+        let go = serde_json::json!({ "message_id": "m1", "sequence": 1, "kind": "user",
+            "status": "accepted", "turn_run_id": RUN, "content": "go" });
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([go.clone()])));
+        t.apply(status("running"));
+        let steer = t.push_pending_user("also check clippy", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        t.apply(status("completed"));
+        t.set_timeline(page(serde_json::json!([go.clone(),
+            { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+              "turn_run_id": "run-2", "content": "also check clippy" }])));
+        let shown = users(&t);
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| *text == "also check clippy")
+                .count(),
+            1,
+            "{shown:?}"
+        );
+
+        // A prompt sent, then a steer, before the prompt is journaled: the
+        // steer's (synthetic) row is the steer's, the prompt keeps its bubble.
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([go.clone()])));
+        let prompt = t.push_pending_user("inspect the repo", &[]);
+        t.ack_pending_user(prompt);
+        let steer = t.push_pending_user("also check README", &[]);
+        t.set_pending_steer_id(steer, Some("s1".into()));
+        t.ack_pending_user(steer);
+        t.set_pending_steer(steer, Some(true));
+        t.set_timeline(page(serde_json::json!([go,
+            { "message_id": "m2", "sequence": 2, "kind": "user", "status": "accepted",
+              "turn_run_id": "run-2", "content": "also check README", "steer_id": "s1" }])));
+        assert_eq!(t.key_of_message("m2"), format!("pending:{steer}"));
+        let shown = users(&t);
+        assert_eq!(
+            shown
+                .iter()
+                .filter(|text| *text == "also check README")
+                .count(),
+            1,
+            "{shown:?}"
+        );
+        assert!(
+            shown.iter().any(|text| text == "inspect the repo"),
+            "{shown:?}"
         );
     }
 

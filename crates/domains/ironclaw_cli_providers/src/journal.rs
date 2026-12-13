@@ -161,13 +161,14 @@ pub(crate) fn message(role: HistoryRole, text: String, tool_calls: Vec<String>) 
     }
 }
 
-/// One step of a turn, as it happened.
+/// One step of a turn, as it happened, with when (unix ms): a row carries
+/// its step's time, not the time the turn was written down.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
     /// A message of the agent.
-    Said(String),
+    Said(String, i64),
     /// A tool call, as [`tool_call`] labels it.
-    Ran(String),
+    Ran(String, i64),
 }
 
 /// A turn's steps, in order, as transcript entries the way Claude's own
@@ -178,19 +179,21 @@ pub(crate) fn entries(steps: impl IntoIterator<Item = Step>) -> Vec<HistoryMessa
     let mut out: Vec<HistoryMessage> = Vec::new();
     for step in steps {
         match step {
-            Step::Said(text) => {
+            Step::Said(text, at) => {
                 let text = text.trim();
                 if !text.is_empty() {
-                    out.push(message(
-                        HistoryRole::Assistant,
-                        text.to_string(),
-                        Vec::new(),
-                    ));
+                    out.push(HistoryMessage {
+                        at: Some(at),
+                        ..message(HistoryRole::Assistant, text.to_string(), Vec::new())
+                    });
                 }
             }
-            Step::Ran(call) => match out.last_mut() {
+            Step::Ran(call, at) => match out.last_mut() {
                 Some(last) if last.text.is_empty() => last.tool_calls.push(call),
-                _ => out.push(message(HistoryRole::Assistant, String::new(), vec![call])),
+                _ => out.push(HistoryMessage {
+                    at: Some(at),
+                    ..message(HistoryRole::Assistant, String::new(), vec![call])
+                }),
             },
         }
     }

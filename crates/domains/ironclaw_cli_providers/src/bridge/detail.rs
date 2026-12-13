@@ -336,7 +336,7 @@ mod tests {
             let mut rx = bridge.subscribe();
             bridge.turn_started(&thread, run);
             bridge.tool_observed(&thread, run, "shell", Some("sleep 60"), "c1");
-            bridge.turn_ended(&thread, run, status);
+            bridge.turn_ended(&thread, run, status, None);
             let mut last = None;
             while let Ok(event) = rx.try_recv() {
                 if let LiveEvent::Tool { tool, .. } = event {

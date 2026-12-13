@@ -1392,3 +1392,38 @@ async fn a_used_cli_thread_switches_onto_the_loop() {
     let moved = engine.store().thread(&thread).await.unwrap().unwrap();
     assert_eq!(moved.runtime_id.as_str(), "ironclaw");
 }
+
+/// A live CLI stream that fell behind the bridge sends a fresh snapshot,
+/// then nothing older than it: replaying frames from before the snapshot
+/// (an earlier `running`) would undo the ended run it reports.
+#[tokio::test]
+async fn a_lagging_live_stream_replays_nothing_older_than_its_snapshot() {
+    let bridge = CliBridge::new(Duration::from_secs(10));
+    let thread = ThreadId::new("thread-lag").unwrap();
+    let run = &uuid::Uuid::new_v4().to_string();
+    bridge.turn_started(&thread, run);
+    let stream = super::external::live_stream(Arc::clone(&bridge), thread.clone()).unwrap();
+    let live = stream.subscription.expect("live subscription");
+    // Overflow the bridge's buffer before the stream reads a frame.
+    for i in 0..400 {
+        bridge.tool_observed(&thread, run, "shell", Some("ls"), &format!("c{i}"));
+    }
+    bridge.turn_ended(&thread, run, "failed", Some("rate limited"));
+
+    let snapshot = tokio::time::timeout(Duration::from_secs(5), live.next())
+        .await
+        .expect("a frame in time")
+        .expect("a frame")
+        .unwrap();
+    let text = serde_json::to_string(&snapshot.events).unwrap();
+    assert!(
+        text.contains("\"failed\""),
+        "the lag snapshot reports the end: {text}"
+    );
+    let later = tokio::time::timeout(Duration::from_millis(100), live.next()).await;
+    assert!(
+        later.is_err(),
+        "nothing from before the snapshot follows it: {:?}",
+        later.map(|f| f.map(|r| r.map(|r| r.events)))
+    );
+}

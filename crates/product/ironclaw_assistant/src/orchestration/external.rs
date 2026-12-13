@@ -342,8 +342,11 @@ pub(super) fn timeline_values(thread: &ThreadId, history: &[HistoryMessage]) -> 
             && history[i + 1..]
                 .iter()
                 .any(|later| later.run_id == m.run_id && said(later));
+        // Calls on the words' own entry go just after them; a text-less
+        // entry already carries its calls' own time.
         let (order, at) = match moved_on {
-            true => (2, m.at.map(|at| at + 1)),
+            true if !m.text.is_empty() => (2, m.at.map(|at| at + 1)),
+            true => (2, m.at),
             false => (0, m.at),
         };
         for (n, call) in m.tool_calls.iter().enumerate() {
@@ -641,8 +644,12 @@ pub(super) fn live_stream(
                     .into_iter()
                     .collect(),
                 Ok(_) => continue,
-                // Fell behind: a fresh snapshot replaces what was missed.
-                Err(broadcast::error::RecvError::Lagged(_)) => snapshot_events(&bridge, &thread),
+                // Fell behind: a fresh snapshot replaces what was missed,
+                // and a fresh receiver drops the older frames still queued.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    events = events.resubscribe();
+                    snapshot_events(&bridge, &thread)
+                }
                 Err(broadcast::error::RecvError::Closed) => return,
             };
             if frames.is_empty() {

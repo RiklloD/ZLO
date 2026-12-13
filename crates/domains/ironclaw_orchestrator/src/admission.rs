@@ -1148,13 +1148,13 @@ impl Engine {
         if hold.is_some() && !matches!(hold, Some(HoldReason::User | HoldReason::Stopped)) {
             return Ok(false);
         }
-        match self.store.thread(thread_id).await? {
-            Some(t) if !t.is_running() => {}
+        let t = match self.store.thread(thread_id).await? {
+            Some(t) if !t.is_running() => t,
             _ => return Ok(false),
-        }
+        };
         // An armed usage-limit resume goes first: queued items would only
         // fail against the limit (and supersede the resume).
-        if self.usage_resume_armed(thread_id).await? {
+        if self.usage_resume_armed(&t).await? {
             return Ok(false);
         }
         let queue = self.store.queue(thread_id, false).await?;

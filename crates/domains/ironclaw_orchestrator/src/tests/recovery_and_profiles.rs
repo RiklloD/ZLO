@@ -584,4 +584,30 @@ async fn a_usage_limit_holds_the_queue_for_its_resume() {
         h.rt.starts_on(&a),
         vec![CONTINUE_PROMPT.to_string(), "one".to_string()]
     );
+
+    // The person sends a message before the reset (switched account,
+    // upgraded): the resume is superseded, so the queue drains behind it
+    // now, not hours later at the reset.
+    let b = tid("b");
+    h.engine.ensure_thread(&b, &scope(), None).await.unwrap();
+    h.engine
+        .store()
+        .set_turn_running(&b, Some("r0"), now_ms())
+        .await
+        .unwrap();
+    h.engine.queue_add(&b, "one", Author::User).await.unwrap();
+    let limited = TurnOutcome {
+        usage_limit_resets_at: Some(now_ms() + 3_600_000),
+        ..TurnOutcome::ended(TurnEndStatus::Failed, Some("usage limit".into()))
+    };
+    finish(&h.engine, &b, limited).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let record = h.engine.store().thread(&b).await.unwrap().unwrap();
+    h.engine.user_turn(&record, "manual").await.unwrap();
+    finish(&h.engine, &b, TurnOutcome::completed(None)).await;
+    h.engine.tick().await;
+    assert_eq!(
+        h.rt.starts_on(&b),
+        vec!["manual".to_string(), "one".to_string()]
+    );
 }
