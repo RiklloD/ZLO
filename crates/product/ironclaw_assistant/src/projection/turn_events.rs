@@ -798,6 +798,7 @@ fn gate_projection_item(
         // The native loop's kernel gate carries no model-side justification;
         // clients fall back to the run's preceding assistant text.
         reason: None,
+        closed: false,
         auth_context: prompt_context.auth_context.map(Box::new),
     }))
 }

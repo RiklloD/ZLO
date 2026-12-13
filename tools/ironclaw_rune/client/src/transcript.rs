@@ -1285,9 +1285,16 @@ impl Transcript {
                 allow_always,
                 reason,
                 auth_context,
+                closed,
                 ..
             } => {
                 let run = run_id.to_string();
+                if closed {
+                    // A CLI gate closed (answered, declined by a steer,
+                    // timed out): exactly this card stops taking answers.
+                    self.closed_gates.insert((run, gate_ref));
+                    return;
+                }
                 let key = self.gate_key(&run, &gate_ref);
                 let delivered = gate_ref.clone();
                 // An older snapshot without the challenge keeps the one the
@@ -1346,6 +1353,10 @@ impl Transcript {
                 retryable,
             } => {
                 let run = run_id.to_string();
+                // A run this view never saw (a CLI thread opened after its
+                // turn ended) shows how it ended, but did not just end here.
+                let seen = self.runs.contains_key(&run)
+                    || self.latest_run.as_deref() == Some(run.as_str());
                 self.note_run(&run);
                 self.tick += 1;
                 let end = is_terminal(&status).then(|| RunEnd::from_status(&status));
@@ -1365,7 +1376,11 @@ impl Transcript {
                     },
                 );
                 if let Some(end) = end {
-                    self.settle(&run, end, out);
+                    if seen {
+                        self.settle(&run, end, out);
+                    } else {
+                        self.settled.insert(run);
+                    }
                 }
             }
         }
@@ -1622,6 +1637,20 @@ impl Transcript {
     fn note_run(&mut self, run: &str) {
         if self.latest_run.as_deref() != Some(run) && !self.settled.contains(run) {
             self.latest_run = Some(run.to_string());
+        }
+    }
+
+    /// The orchestrator says `run` stopped, while this view still shows it
+    /// working: its end frame was missed (a reconnect gap, a backend
+    /// restart). It stops showing as running; a late end frame still adds
+    /// its notice. `false` when `run` was not shown running.
+    pub fn run_gone(&mut self, run: &str) -> bool {
+        match self.active_run() {
+            Some(active) if active == run => {
+                self.settled.insert(run.to_string());
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2942,6 +2971,87 @@ mod tests {
         assert_eq!(gate, Some(GateState::Open), "the approval still asks");
     }
 
+    /// Finding 8: a CLI gate the backend closed without an answer here (a
+    /// steer declined it, it timed out) closes that card only.
+    #[test]
+    fn a_closed_cli_gate_closes_that_card_only() {
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        let gate = |r: &str, closed: bool| {
+            serde_json::json!({"gate": {"run_id": RUN, "gate_kind": "approval",
+                "gate_ref": r, "headline": "Allow Bash?", "closed": closed}})
+        };
+        t.apply(items(serde_json::json!([
+            gate("gate:cli-1", false),
+            gate("gate:cli-2", false)
+        ])));
+        t.apply(items(serde_json::json!([gate("gate:cli-1", true)])));
+        let states: Vec<(String, GateState)> = t
+            .rows()
+            .iter()
+            .filter_map(|r| match r {
+                Row::Gate {
+                    gate_ref, state, ..
+                } => Some((gate_ref.clone(), *state)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            states,
+            vec![
+                ("gate:cli-1".to_string(), GateState::Closed(None)),
+                ("gate:cli-2".to_string(), GateState::Open),
+            ]
+        );
+    }
+
+    /// Findings 5 and 7: a CLI thread opened after its turn ended learns how
+    /// it ended (a failure with its reason) without that reading as a run
+    /// ending now (no alert, no read-aloud); a run seen running settles.
+    #[test]
+    fn an_end_this_view_never_saw_running_shows_but_does_not_end_now() {
+        let failed = || {
+            items(
+                serde_json::json!([{"run_status": {"run_id": RUN, "status": "failed",
+                "failure_summary": "rate limit reached"}}]),
+            )
+        };
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "go" },
+        ])));
+        assert_eq!(t.apply(failed()).run_ended, None);
+        assert_eq!(t.active_run(), None);
+        assert!(t.rows().iter().any(|r| matches!(
+            r,
+            Row::RunNotice { text, .. } if text == "Run failed: rate limit reached"
+        )));
+
+        let mut t = Transcript::default();
+        t.apply(status("running"));
+        assert_eq!(t.apply(failed()).run_ended, Some(RunEnd::Failed));
+    }
+
+    /// Finding 5: the orchestrator says the run stopped while this view
+    /// missed its end frame: it stops showing as running.
+    #[test]
+    fn a_run_the_orchestrator_says_stopped_stops_showing_as_running() {
+        let mut t = Transcript::default();
+        t.set_timeline(page(serde_json::json!([
+            { "message_id": "m1", "sequence": 1, "kind": "user", "status": "accepted",
+              "turn_run_id": RUN, "content": "go" },
+        ])));
+        t.apply(status("running"));
+        assert!(!t.run_gone("another-run"));
+        assert_eq!(t.active_run(), Some(RUN));
+        assert!(t.run_gone(RUN));
+        assert_eq!(t.active_run(), None);
+        // The late end frame still names how it ended.
+        t.apply(status("cancelled"));
+        assert!(t.rows().iter().any(|r| matches!(r, Row::RunNotice { .. })));
+    }
+
     #[test]
     fn a_question_is_a_form_until_answered_and_the_run_moves_on() {
         let mut t = Transcript::default();
@@ -3592,8 +3702,9 @@ mod tests {
             Some(RunEnd::Completed)
         );
         assert_eq!(t.apply(status("completed")).run_ended, None);
+        // An end for a run this view never saw is not a run ending now.
         let mut t = Transcript::default();
-        assert_eq!(t.apply(status("failed")).run_ended, Some(RunEnd::Failed));
+        assert_eq!(t.apply(status("failed")).run_ended, None);
     }
 
     #[test]

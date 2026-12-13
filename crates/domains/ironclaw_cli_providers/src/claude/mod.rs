@@ -942,7 +942,12 @@ impl ClaudeCliRuntime {
                 map.remove(&thread_id);
             }
             if let Some(bridge) = &bridge {
-                bridge.turn_ended(&thread_id, &run, outcome.status.as_str());
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
             }
             end_mcp(mcp).await;
             skills::record_turn(

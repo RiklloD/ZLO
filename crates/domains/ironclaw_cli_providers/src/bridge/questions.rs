@@ -415,7 +415,7 @@ mod tests {
                     waiting.await.unwrap()
                 }
                 _ => {
-                    bridge.turn_ended(&tid(), run, "cancelled");
+                    bridge.turn_ended(&tid(), run, "cancelled", None);
                     waiting.await.unwrap()
                 }
             };
@@ -512,7 +512,7 @@ mod tests {
         }
         assert_eq!(seqs, vec![1, 2]);
         assert_eq!(bridge.snapshot(&tid()).unwrap().plan.unwrap().0, 2);
-        bridge.turn_ended(&tid(), "r1", "completed");
+        bridge.turn_ended(&tid(), "r1", "completed", None);
         let (seq, run, kept) = bridge.plan_of(&tid()).unwrap();
         assert_eq!((seq, run.as_str()), (2, "r1"));
         assert!(kept.is_complete());

@@ -522,7 +522,7 @@ async fn cli_agents_search_load_then_call_through_the_gate() {
     assert_eq!(calls[0].scope, w.scope);
 
     // A token of an ended turn: nobody to ask, so it never runs.
-    bridge.turn_ended(&w.narrowed, &run, "completed");
+    bridge.turn_ended(&w.narrowed, &run, "completed", None);
     let late = call(PLUGIN_CALL_TOOL_NAME, json!({"tool": "github.search_code"}))
         .await
         .unwrap();

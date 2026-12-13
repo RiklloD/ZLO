@@ -93,7 +93,7 @@ mod tests {
             HookDecision::Denied(_)
         ));
         assert!(bridge.snapshot(&thread).unwrap().gates.is_empty());
-        bridge.turn_ended(&thread, "run-0", "completed");
+        bridge.turn_ended(&thread, "run-0", "completed", None);
         // No live turn: nobody to ask, nothing runs.
         assert_eq!(
             bridge.approve(&request(&thread)).await,

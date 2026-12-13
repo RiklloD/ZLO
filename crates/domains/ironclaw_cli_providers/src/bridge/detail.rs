@@ -167,8 +167,13 @@ impl CliBridge {
                     )
                 }),
                 state: ToolState::Running,
+                after_segment: None,
             };
             let unsent = turn.cut_segment(keep_open_code);
+            let tool = ToolView {
+                after_segment: turn.after_segment(),
+                ..tool
+            };
             turn.tools.push((Some(call_id.to_string()), tool.clone()));
             (tool, unsent)
         };

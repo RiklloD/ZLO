@@ -218,6 +218,7 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
         return;
     };
     let mut reload_timeline = false;
+    let mut stopped_run = None;
     let mut edit_gone = false;
     let mut queue_read = false;
     let (mut load_prefix, mut load_merge_list) = (false, false);
@@ -236,6 +237,9 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
             // while it runs and once more when it ends.
             if queue.external_run().is_some() || o.queue.external_run().is_some() {
                 reload_timeline = true;
+            }
+            if queue.external_run().is_none() {
+                stopped_run = o.queue.external_run().map(str::to_string);
             }
             // The message being edited left the queue (the turn took it).
             edit_gone = o
@@ -308,6 +312,13 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     }
     if load_merge_list {
         load_merges(s, asked);
+    }
+    // A run the transcript still shows working though the orchestrator
+    // says it stopped: its end frame was missed (reconnect, restart).
+    if let Some(run) = stopped_run
+        && let Some(c) = crate::chat::chat_for(s, asked)
+    {
+        c.transcript.run_gone(&run);
     }
     if reload_timeline {
         crate::chat::load_timeline(s, asked);

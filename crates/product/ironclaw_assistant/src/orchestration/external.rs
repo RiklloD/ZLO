@@ -672,24 +672,33 @@ fn snapshot_events(bridge: &CliBridge, thread: &ThreadId) -> Vec<Value> {
 fn snapshot_events_of(
     bridge: &CliBridge,
     thread: &ThreadId,
-    snap: Option<ironclaw_cli_providers::bridge::LiveSnapshot>,
+    snap: Option<ironclaw_cli_providers::bridge::snapshot::LiveSnapshot>,
 ) -> Vec<Value> {
     let Some(snap) = snap else {
-        // No turn runs: the thread's last plan still shows.
-        let plan = bridge
-            .plan_of(thread)
-            .and_then(|(seq, run, plan)| plan_item(thread, &run, seq, &plan));
-        return plan
-            .and_then(|item| envelope(thread, vec![item]))
+        // No turn runs: how the last one ended (so a view that missed its
+        // end settles it, with its reason), and its plan, which still shows.
+        let mut items: Vec<_> = bridge
+            .last_end(thread)
+            .and_then(|e| end_item(&e))
             .into_iter()
             .collect();
+        items.extend(
+            bridge
+                .plan_of(thread)
+                .and_then(|(seq, run, plan)| plan_item(thread, &run, seq, &plan)),
+        );
+        return envelope(thread, items).into_iter().collect();
     };
     let Ok(run) = TurnRunId::parse(&snap.run_id) else {
         return Vec::new();
     };
     let mut items = vec![run_status(run, "running")];
     // Segments and calls interleave as they happened: a call follows the
-    // segment that led to it.
+    // segment that led to it (calls come in order, so their segments rise).
+    let mut tools = snap.tools.iter().peekable();
+    while let Some(tool) = tools.next_if(|t| t.after_segment.is_none()) {
+        items.extend(tool_item(thread, tool));
+    }
     for seg in &snap.segments {
         items.extend(thinking_item(
             thread,
@@ -698,8 +707,11 @@ fn snapshot_events_of(
             &seg.thinking,
         ));
         items.extend(text_item(thread, &snap.run_id, seg.segment, &seg.text));
+        while let Some(tool) = tools.next_if(|t| t.after_segment <= Some(seg.segment)) {
+            items.extend(tool_item(thread, tool));
+        }
     }
-    items.extend(snap.tools.iter().filter_map(|t| tool_item(thread, t)));
+    items.extend(tools.filter_map(|t| tool_item(thread, t)));
     items.extend(
         snap.outputs
             .iter()
@@ -721,7 +733,7 @@ fn snapshot_events_of(
             false,
         ));
     }
-    items.extend(snap.gates.iter().filter_map(gate_item));
+    items.extend(snap.gates.iter().filter_map(|g| gate_item(g, false)));
     items.extend(
         snap.plan
             .as_ref()
@@ -737,10 +749,12 @@ fn snapshot_events_of(
 
 fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
     Some(match event {
-        LiveEvent::Started { run_id, .. } | LiveEvent::GateClosed { run_id, .. } => {
-            // A later status closes an answered gate in the client.
+        LiveEvent::Started { run_id, .. } => {
             vec![run_status(TurnRunId::parse(run_id).ok()?, "running")]
         }
+        // Closes this card only, however it closed (answered, declined by a
+        // steer, timed out).
+        LiveEvent::GateClosed { gate, .. } => vec![gate_item(gate, true)?],
         LiveEvent::Text {
             thread,
             run_id,
@@ -754,7 +768,7 @@ fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
             body,
         } => vec![thinking_item(thread, run_id, *segment, body)?],
         LiveEvent::Tool { thread, tool } => vec![tool_item(thread, tool)?],
-        LiveEvent::GateOpened { gate, .. } => vec![gate_item(gate)?],
+        LiveEvent::GateOpened { gate, .. } => vec![gate_item(gate, false)?],
         LiveEvent::Plan {
             thread,
             run_id,
@@ -765,13 +779,7 @@ fn items_for(event: &LiveEvent) -> Option<Vec<ProductProjectionItem>> {
         // Closes this form only: no run status, which would read as every
         // older gate of the run having moved on.
         LiveEvent::QuestionClosed { question, .. } => vec![question_item(question, true)?],
-        LiveEvent::Ended { run_id, status, .. } => {
-            let status = match *status {
-                "completed" | "cancelled" => *status,
-                _ => "failed",
-            };
-            vec![run_status(TurnRunId::parse(run_id).ok()?, status)]
-        }
+        LiveEvent::Ended { end, .. } => vec![end_item(end)?],
         LiveEvent::ToolOutput {
             run_id,
             invocation,
@@ -851,6 +859,27 @@ fn bounded(body: &str) -> (String, bool) {
         at -= 1;
     }
     (body[..at].to_string(), true)
+}
+
+/// A run's terminal status, with why it failed.
+fn end_item(
+    end: &ironclaw_cli_providers::bridge::snapshot::TurnEnd,
+) -> Option<ProductProjectionItem> {
+    let status = match end.status {
+        "completed" | "cancelled" => end.status,
+        _ => "failed",
+    };
+    let failure_summary = (status == "failed")
+        .then(|| end.error.as_deref().filter(|e| !e.trim().is_empty()))
+        .flatten()
+        .map(|e| bounded(e.trim()).0);
+    Some(ProductProjectionItem::RunStatus {
+        run_id: TurnRunId::parse(&end.run_id).ok()?,
+        status: status.to_string(),
+        failure_category: None,
+        failure_summary,
+        retryable: None,
+    })
 }
 
 fn run_status(run_id: TurnRunId, status: &str) -> ProductProjectionItem {
@@ -958,7 +987,7 @@ fn cli_capability_id(tool: &str) -> Option<CapabilityId> {
     CapabilityId::new(format!("cli.{}", segments.join("."))).ok()
 }
 
-fn gate_item(gate: &GateView) -> Option<ProductProjectionItem> {
+fn gate_item(gate: &GateView, closed: bool) -> Option<ProductProjectionItem> {
     Some(ProductProjectionItem::Gate {
         run_id: TurnRunId::parse(&gate.run_id).ok()?,
         gate_kind: ProductGateKind::Approval,
@@ -969,6 +998,7 @@ fn gate_item(gate: &GateView) -> Option<ProductProjectionItem> {
         allow_always: false,
         reason: gate.reason.clone(),
         auth_context: None,
+        closed,
     })
 }
 
@@ -1039,6 +1069,128 @@ mod tests {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    /// The first key of each item, in order (`text`, `capability_activity`, ...).
+    fn item_kinds(items: &[Value]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|i| i.as_object()?.keys().next().cloned())
+            .collect()
+    }
+
+    /// Finding 6: a stream that joins mid-turn gets each call right after
+    /// the text that led to it, as the live view drew them, not every call
+    /// below every text.
+    #[test]
+    fn a_mid_turn_snapshot_interleaves_calls_with_their_text() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        let thread = ThreadId::new("cli-order").unwrap();
+        let run = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &run);
+        bridge.tool_observed(&thread, &run, "Read", Some("a.rs"), "c0");
+        bridge.text_delta(&thread, &run, "First.", true);
+        bridge.tool_observed(&thread, &run, "Bash", Some("ls"), "c1");
+        bridge.tool_observed(&thread, &run, "Bash", Some("pwd"), "c2");
+        bridge.text_delta(&thread, &run, "Second.", true);
+        bridge.tool_observed(&thread, &run, "Grep", Some("x"), "c3");
+        bridge.text_delta(&thread, &run, "Third.", true);
+
+        let items = items(&snapshot_events(&bridge, &thread));
+        let order: Vec<String> = items
+            .iter()
+            .filter_map(|i| {
+                i.get("text")
+                    .map(|t| t["body"].as_str().unwrap_or_default().to_string())
+                    .or_else(|| {
+                        i.get("capability_activity")
+                            .map(|a| a["input_summary"].as_str().unwrap_or_default().to_string())
+                    })
+            })
+            .collect();
+        assert_eq!(
+            order,
+            ["a.rs", "First.", "ls", "pwd", "Second.", "x", "Third."],
+            "{items:?}"
+        );
+    }
+
+    /// Findings 5 and 7: a stream that opens (or catches up) after the turn
+    /// ended learns how it ended, with the failure's reason; the live end
+    /// carries the reason too.
+    #[test]
+    fn an_idle_snapshot_states_how_the_last_turn_ended_with_its_reason() {
+        let bridge = CliBridge::new(std::time::Duration::from_secs(5));
+        let thread = ThreadId::new("cli-ended").unwrap();
+        let run = Uuid::new_v4().to_string();
+        let mut events = bridge.subscribe();
+        bridge.turn_started(&thread, &run);
+        bridge.text_delta(&thread, &run, "Working on it", true);
+        bridge.turn_ended(&thread, &run, "failed", Some("rate limit reached"));
+
+        let ended = std::iter::from_fn(|| events.try_recv().ok())
+            .find(|e| matches!(e, LiveEvent::Ended { .. }))
+            .unwrap();
+        let live = items_for(&ended).unwrap();
+        assert!(
+            matches!(
+                &live[..],
+                [ProductProjectionItem::RunStatus { status, failure_summary: Some(why), .. }]
+                    if status == "failed" && why == "rate limit reached"
+            ),
+            "{live:?}"
+        );
+
+        let snapshot = items(&snapshot_events(&bridge, &thread));
+        assert_eq!(item_kinds(&snapshot), ["run_status"], "{snapshot:?}");
+        assert_eq!(snapshot[0]["run_status"]["run_id"], run.as_str());
+        assert_eq!(snapshot[0]["run_status"]["status"], "failed");
+        assert_eq!(
+            snapshot[0]["run_status"]["failure_summary"],
+            "rate limit reached"
+        );
+
+        // A Stop shows as stopped, and a new turn replaces the old end.
+        let next = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &next);
+        bridge.turn_ended(&thread, &next, "cancelled", None);
+        let snapshot = items(&snapshot_events(&bridge, &thread));
+        assert_eq!(snapshot[0]["run_status"]["run_id"], next.as_str());
+        assert_eq!(snapshot[0]["run_status"]["status"], "cancelled");
+    }
+
+    /// Finding 8: a gate that closes without an answer from this view (here
+    /// a timeout; a steer's decline takes the same path) closes that card by
+    /// its ref.
+    #[tokio::test]
+    async fn a_gate_closing_for_any_reason_closes_its_card() {
+        let bridge = CliBridge::new(std::time::Duration::from_millis(20));
+        let thread = ThreadId::new("cli-gate").unwrap();
+        let run = Uuid::new_v4().to_string();
+        bridge.turn_started(&thread, &run);
+        let mut events = bridge.subscribe();
+        let decision = bridge
+            .request_approval(&thread, &run, "Bash", &serde_json::json!({"command": "ls"}))
+            .await;
+        assert!(decision.denial_message().is_some());
+        let mut opened = None;
+        let mut closed = None;
+        while let Ok(event) = events.try_recv() {
+            match &event {
+                LiveEvent::GateOpened { gate, .. } => opened = Some(gate.gate_ref.clone()),
+                LiveEvent::GateClosed { .. } => closed = items_for(&event),
+                _ => {}
+            }
+        }
+        let gate_ref = opened.unwrap();
+        let closed = closed.unwrap();
+        assert!(
+            matches!(
+                &closed[..],
+                [ProductProjectionItem::Gate { gate_ref: r, closed: true, .. }] if *r == gate_ref
+            ),
+            "{closed:?}"
+        );
     }
 
     /// A CLI turn's plan and question reach the stream as typed items, the
@@ -1157,10 +1309,14 @@ mod tests {
             panic!("a closed question item: {closed:?}");
         };
         assert_eq!(closed_ref, gate_ref);
-        bridge.turn_ended(&thread, &run, "completed");
+        bridge.turn_ended(&thread, &run, "completed", None);
         let after = items(&snapshot_events(&bridge, &thread));
-        assert_eq!(after.len(), 1, "only the kept plan: {after:?}");
-        assert_eq!(after[0]["plan"]["plan"]["entries"][0]["content"], "Look");
+        assert_eq!(
+            item_kinds(&after),
+            ["run_status", "plan"],
+            "the end and the kept plan: {after:?}"
+        );
+        assert_eq!(after[1]["plan"]["plan"]["entries"][0]["content"], "Look");
     }
 
     /// A run's text is cut into rows at its tool calls, in journal order,

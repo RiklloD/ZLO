@@ -302,7 +302,12 @@ impl Drop for ReportGuard {
             if let Some(token) = &self.token {
                 bridge.revoke_token(token);
             }
-            bridge.turn_ended(&self.thread, &self.run, TurnEndStatus::Failed.as_str());
+            bridge.turn_ended(
+                &self.thread,
+                &self.run,
+                TurnEndStatus::Failed.as_str(),
+                None,
+            );
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             tracing::debug!(context = self.context, "no runtime to report the turn on");

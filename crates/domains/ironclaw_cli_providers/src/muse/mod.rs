@@ -381,7 +381,12 @@ impl MuseRuntime {
                 if let Some(mcp) = &mcp {
                     bridge.revoke_token(&mcp.token);
                 }
-                bridge.turn_ended(&thread_id, &run, outcome.status.as_str());
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
             }
             drop(claim);
             if let Some(sink) = sink.upgrade() {
