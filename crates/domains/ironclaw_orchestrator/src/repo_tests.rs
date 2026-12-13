@@ -1208,4 +1208,16 @@ async fn a_running_cloud_task_takes_messages_and_an_asking_link_waits_to_land() 
         .unwrap();
     assert_ne!(next["taskId"], task_id.as_str());
     assert!(next.get("steered").is_none(), "{next}");
+
+    // The agent picks the machine size for a task it sends to the cloud.
+    f.engine
+        .call_tool(
+            "t3_delegate",
+            &ctx,
+            &serde_json::json!({"task": "cargo test", "environment": "Cloud", "machine": "xlarge"}),
+        )
+        .await;
+    let calls = cloud.calls.lock().unwrap();
+    let launch = &calls.iter().rev().find(|(t, _)| t == "t3_delegate").unwrap().1;
+    assert_eq!(launch["machine"], "xlarge", "{launch}");
 }

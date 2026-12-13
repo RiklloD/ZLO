@@ -73,6 +73,7 @@ pub const TOOLS: [ToolSpec; 8] = [
                     "title": {"type": "string", "description": "Short label shown in the UI."},
                     "role": {"type": "string", "enum": ["implementation", "research", "review", "design", "test", "general"]},
                     "target": target_schema(),
+                    "machine": {"type": "string", "description": "With environment= a cloud that offers machine sizes (its t3_capabilities lists them, what each is for and costs): the size to run on, picked for the work (e.g. a Rust build bigger than a docs edit). Its owner may cap it; a bigger ask runs on the cap. Ignored elsewhere."},
                     "mode": {"type": "string", "enum": ["async", "wait"], "description": "async (default). wait only when this turn needs the result; it blocks until done or timeout_s."},
                     "timeout_s": {"type": "number", "description": "Wait budget for mode=wait (default 600). A timeout does not stop the child."},
                     "client_request_id": {"type": "string", "description": "Stable per logical request; retries return the same task."}

@@ -33,7 +33,7 @@ use ironclaw_product_contracts::environment_access::DeviceScope;
 use ironclaw_product_contracts::peer::{
     AGENT_REQUEST_PATH, AGENT_REQUESTS_PATH, AgentRequestAnswer, AgentRequestError,
     AgentRequestService, LinkEnvironmentRequest, PEER_LINK_PATH, PEER_LINK_PREFERENCE_PATH,
-    PEER_LINK_TASKS_PATH, PEER_LINKS_PATH, PEER_RESOURCES_PATH, PEER_TOOL_PATH, PeerCaller,
+    PEER_LINK_LIMITS_PATH, PEER_LINK_TASKS_PATH, PEER_LINKS_PATH, PEER_RESOURCES_PATH, PEER_TOOL_PATH, PeerCaller,
     PeerLinkError, PeerLinkList, PeerLinkPreferenceRequest, PeerLinkService, PeerLinkTaskEnd,
     PeerLinkTaskList, PeerToolHandler, PeerToolRequest,
 };
@@ -124,6 +124,10 @@ pub fn peer_route_mount(config: PeerRouteConfig) -> SplitRouteMount {
         .route(
             PEER_LINK_TASKS_PATH,
             get(list_link_tasks).post(end_link_task),
+        )
+        .route(
+            PEER_LINK_LIMITS_PATH,
+            get(read_link_limits).post(set_link_limits),
         )
         .route(AGENT_REQUESTS_PATH, get(list_requests))
         .route(AGENT_REQUEST_PATH, post(answer_request))
@@ -331,6 +335,58 @@ async fn end_link_task(
     }
 }
 
+async fn read_link_limits(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+) -> Response {
+    link_limits(&state, &environment_id, serde_json::json!({"action": "limits"})).await
+}
+
+async fn set_link_limits(
+    State(state): State<Arc<PeerRouteConfig>>,
+    Path(environment_id): Path<String>,
+    body: Result<Json<ironclaw_product_contracts::peer::PeerLinkLimitsChange>, JsonRejection>,
+) -> Response {
+    let Ok(Json(change)) = body else {
+        return bad_body();
+    };
+    let mut input = serde_json::json!({"action": "limits"});
+    if let Some(max) = change.max_machine {
+        input["max_machine"] = if max == "any" {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(max)
+        };
+    }
+    if let Some(cap) = change.cap_usd {
+        input["cap_usd"] = if cap <= 0.0 {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!(cap)
+        };
+    }
+    link_limits(&state, &environment_id, input).await
+}
+
+/// `t3_task action="limits"` on the link, answered as [`PeerLinkLimits`].
+async fn link_limits(
+    state: &PeerRouteConfig,
+    environment_id: &str,
+    input: serde_json::Value,
+) -> Response {
+    let Some(links) = state.links.as_ref() else {
+        return not_found();
+    };
+    match link_task_call(links, environment_id, input).await {
+        Ok(answer) => Json(
+            serde_json::from_value::<ironclaw_product_contracts::peer::PeerLinkLimits>(answer)
+                .unwrap_or_default(), // silent-ok: a peer's malformed answer shows as no limits
+        )
+        .into_response(),
+        Err(response) => response,
+    }
+}
+
 async fn list_requests(State(state): State<Arc<PeerRouteConfig>>) -> Response {
     let Some(requests) = state.requests.as_ref() else {
         return not_found();
@@ -420,6 +476,18 @@ fn route_descriptors() -> Vec<ironclaw_host_api::ingress::IngressRouteDescriptor
             "webui.peer.link_task_end",
             NetworkMethod::Post,
             PEER_LINK_TASKS_PATH,
+            operator_policy(limited(SMALL_BODY_LIMIT), MUTATION_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_limits",
+            NetworkMethod::Get,
+            PEER_LINK_LIMITS_PATH,
+            operator_policy(BodyLimitPolicy::NoBody, READ_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.link_limits_set",
+            NetworkMethod::Post,
+            PEER_LINK_LIMITS_PATH,
             operator_policy(limited(SMALL_BODY_LIMIT), MUTATION_MAX_REQUESTS),
         ),
         descriptor(

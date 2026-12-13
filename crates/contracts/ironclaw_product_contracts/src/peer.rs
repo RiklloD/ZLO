@@ -327,6 +327,9 @@ pub struct PeerLinkTask {
     pub branch: Option<String>,
     #[serde(default)]
     pub machine_label: Option<String>,
+    /// Why it got that size ("picked by the agent", "capped at large…").
+    #[serde(default)]
+    pub machine_why: Option<String>,
     /// What it has cost so far, and per minute right now (0 when nothing
     /// is billed, e.g. a sleeping session).
     #[serde(default, rename = "costUSD", alias = "costUsd")]
@@ -347,6 +350,42 @@ pub struct PeerLinkTaskList {
     /// says so.
     #[serde(default, rename = "spentUSD", alias = "spentUsd")]
     pub spent_usd: Option<f64>,
+}
+
+/// `GET` / `POST /api/peer-links/{environment_id}/limits`: what a linked
+/// environment lets this one's work use (its largest machine and spend cap),
+/// read and set by the person at this machine. An environment without
+/// limits answers a refusal.
+pub const PEER_LINK_LIMITS_PATH: &str = "/api/peer-links/{environment_id}/limits";
+
+/// The limits as the other environment reports them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerLinkLimits {
+    /// The largest machine its tasks may get; none: any size.
+    #[serde(default)]
+    pub max_machine: Option<String>,
+    #[serde(default)]
+    pub max_machine_label: Option<String>,
+    /// Most its tasks may cost per window (30 days on Verpin); none: no cap.
+    #[serde(default, rename = "capUSD", alias = "capUsd")]
+    pub cap_usd: Option<f64>,
+    #[serde(default, rename = "spentUSD", alias = "spentUsd")]
+    pub spent_usd: Option<f64>,
+    /// The sizes there are, smallest first.
+    #[serde(default)]
+    pub machines: Vec<String>,
+}
+
+/// `POST /api/peer-links/{environment_id}/limits` body: what to change.
+/// `max_machine = "any"` and `cap_usd = 0` lift a limit; absent: unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerLinkLimitsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap_usd: Option<f64>,
 }
 
 /// `POST /api/peer-links/{environment_id}/tasks` body: end one of them.

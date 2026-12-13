@@ -761,8 +761,11 @@ impl Engine {
         if let Some(isolation) = &req.isolation {
             launch["isolation"] = json!(isolation);
         }
-        if let Some(files) = input.get("attachments").filter(|a| a.is_array()) {
-            launch["attachments"] = files.clone();
+        // The composer's files, and the machine size a cloud environment runs it on
+        for (key, v) in ["attachments", "machine"].map(|k| (k, input.get(k))) {
+            if let Some(v) = v.filter(|v| v.is_array() || v.is_string()) {
+                launch[key] = v.clone();
+            }
         }
         self.store.insert_task(&task).await?;
         self.store.set_hold(&parent.thread_id, None).await?;
