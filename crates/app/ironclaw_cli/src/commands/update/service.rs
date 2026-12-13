@@ -198,7 +198,9 @@ impl SourceSelfUpdate {
         let configured = self.configured();
         let locked = records::is_locked(&self.paths)?;
         let check = records::read_check(&self.paths)?.filter(|_| configured);
-        let local_changes = check.as_ref().map_or(0, |check| check.local_changes);
+        let local_changes = check
+            .as_ref()
+            .map_or(0, |check| check.local_changes(self.build.commit.as_deref()));
         let available = check.and_then(|check| check.available(self.build.commit.as_deref()));
         Ok(UpdateStatus {
             method: if configured {
@@ -253,6 +255,7 @@ impl SourceSelfUpdate {
                 subjects: outcome.subjects,
                 checked_at: Utc::now(),
                 local_changes: outcome.local_changes,
+                checked_commit: self.build.commit.clone(),
             },
         )?;
         Ok((self.status_blocking()?, outcome.not_for_this_install))
@@ -969,6 +972,19 @@ mod tests {
         assert_eq!(checked.available, None);
         assert_eq!(checked.local_changes, 1);
         assert_eq!(routes.status().await.expect("status").local_changes, 1);
+        // Rebuilt from the published commit: the record of the local build
+        // says nothing about this one, even before the next check.
+        let published = sh(&r.checkout, &["rev-parse", "origin/main"]);
+        let rebuilt = SourceSelfUpdate::new(
+            home.path(),
+            Some(SourceUpdateSettings {
+                repo: r.checkout.clone(),
+                branch: None,
+            }),
+            build(Some(published)),
+            Scope::App,
+        );
+        assert_eq!(rebuilt.status_blocking().expect("status").local_changes, 0);
     }
 
     #[tokio::test]

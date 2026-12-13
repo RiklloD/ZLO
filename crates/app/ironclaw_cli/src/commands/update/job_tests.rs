@@ -768,6 +768,10 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
         "{message}"
     );
     assert!(host.builds.borrow().is_empty(), "nothing built");
+    // Recorded as the check's answer, so the app shows it instead of an
+    // older "update available".
+    let check = records::read_check(&paths).expect("read").expect("check");
+    assert_eq!((check.behind, check.local_changes), (0, 1));
 
     super::super::git::tests::sh(&r.checkout, &["reset", "-q", "--hard", "origin/main"]);
     push_upstream(&r, &["More"]);
@@ -785,6 +789,18 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
             .expect("tail")
             .contains("exit status: 101")
     );
+
+    // A build that does not know its commit updates in one go: what it just
+    // built is installed.
+    let working = RecordingHost {
+        restarted: Some(Restarted::Service),
+        ..Default::default()
+    };
+    let updated = run_job(input(), &working, &mut |_| {})
+        .expect("runs")
+        .expect("not locked");
+    assert_eq!(updated.state, UpdateRunState::Succeeded, "{updated:?}");
+    assert_eq!(working.installs.borrow().len(), 1);
 }
 
 #[test]

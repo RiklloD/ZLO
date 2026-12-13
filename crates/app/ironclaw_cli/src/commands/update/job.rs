@@ -37,10 +37,12 @@ use std::process::{Command, Stdio};
 
 use anyhow::Context as _;
 use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings};
-use ironclaw_product_contracts::self_update::{UpdateCommit, UpdateJob, UpdateRunState};
+use ironclaw_product_contracts::self_update::{
+    StagedUpdate, UpdateCommit, UpdateJob, UpdateRunState,
+};
 
 use super::git::{Checkout, Scope};
-use super::records::{self, RunRecord, StagedRecord, UpdatePaths};
+use super::records::{self, CheckRecord, RunRecord, StagedRecord, UpdatePaths};
 
 /// Where `cargo build --release -p ironclaw --bin zlo` leaves the binary.
 const BUILT_BINARY: &str = "target/release/zlo";
@@ -348,6 +350,7 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
     let head = checkout.fetch(&tracking).map_err(anyhow::Error::new)?;
     let short = short(&head);
     if input.running_commit == Some(head.as_str()) {
+        record_nothing_new(input, &head, 0)?;
         return Ok(Fetched::Nothing(format!("Already up to date ({short}).")));
     }
     // A build of local work: the upstream would take that work away.
@@ -355,6 +358,7 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
         .unpublished(input.running_commit, &head)
         .map_err(anyhow::Error::new)?;
     if local > 0 {
+        record_nothing_new(input, &head, local)?;
         return Ok(Fetched::Nothing(local_build_line(local)));
     }
     // Keep a clean checkout in step. One with edits or commits of its own
@@ -369,11 +373,28 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
             .changes_install(input.install.scope(), running, &head)
             .map_err(anyhow::Error::new)?
     {
+        record_nothing_new(input, &head, 0)?;
         return Ok(Fetched::Nothing(format!(
             "Up to date: nothing new for this computer (source is at {short})."
         )));
     }
     Ok(Fetched::Build(head))
+}
+
+/// A job that found nothing to build answers the check too: the status
+/// stops offering the update this job was started for.
+fn record_nothing_new(input: &JobInput<'_>, head: &str, local: u32) -> anyhow::Result<()> {
+    records::write_check(
+        input.paths,
+        &CheckRecord {
+            upstream: head.to_string(),
+            behind: 0,
+            subjects: Vec::new(),
+            checked_at: chrono::Utc::now(),
+            local_changes: local,
+            checked_commit: input.running_commit.map(str::to_string),
+        },
+    )
 }
 
 /// The outcome line for a build that carries `local` commits the update
@@ -433,8 +454,18 @@ fn install(
         anyhow::bail!("Nothing is downloaded to install. Download the update first.");
     };
     // Downloaded over another build (something else got installed since):
-    // installing it could go backwards. It is spent either way.
-    let Some(staged) = downloaded.offer(input.running_commit) else {
+    // installing it could go backwards. It is spent either way. A one-go
+    // update installs what it built a moment ago under this same lock
+    // (the only way a build that does not know its commit updates).
+    let offered = if input.job == UpdateJob::Update {
+        Some(StagedUpdate {
+            commit: downloaded.commit.clone(),
+            staged_at: downloaded.staged_at,
+        })
+    } else {
+        downloaded.offer(input.running_commit)
+    };
+    let Some(staged) = offered else {
         records::clear_staged(input.paths)?;
         anyhow::bail!(
             "The downloaded update ({}) no longer applies to the build running here. Download it again.",
