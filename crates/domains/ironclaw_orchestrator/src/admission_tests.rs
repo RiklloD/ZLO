@@ -629,3 +629,27 @@ async fn two_openers_upgrade_one_old_database() {
         "{duplicate}"
     );
 }
+
+// ── 7: a start that errors ──────────────────────────────────────────────
+
+/// A send whose turn start errors (worktree gone, runtime missing) gives
+/// the error back and leaves no "sending" row: later queued messages
+/// still drain, and nothing replays the failed words.
+#[tokio::test]
+async fn a_failed_start_leaves_the_queue_draining() {
+    let h = harness_with(FakeRuntime::default()).await;
+    let a = tid("a");
+    h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
+    let idle = h.engine.store().thread(&a).await.unwrap().unwrap();
+    h.rt.unknown.lock().unwrap().push(a.clone());
+    assert!(h.engine.user_turn(&idle, "lost").await.is_err());
+    let rows = h.engine.store().queue(&a, false).await.unwrap();
+    assert!(
+        rows.iter().all(|q| q.status != QueueStatus::Sending),
+        "a failed start left a sending row: {rows:?}"
+    );
+    h.rt.unknown.lock().unwrap().clear();
+    h.engine.queue_add(&a, "later", Author::User).await.unwrap();
+    h.engine.tick().await;
+    assert_eq!(h.rt.starts_on(&a), vec!["later".to_string()]);
+}

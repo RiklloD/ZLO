@@ -520,7 +520,7 @@ impl Engine {
         } else {
             TurnOrigin::AgentSend
         };
-        if !self
+        let delivered = self
             .deliver_with_files(
                 thread_id,
                 text.to_string(),
@@ -529,8 +529,15 @@ impl Engine {
                 Vec::new(),
                 from.unattended,
             )
-            .await?
-        {
+            .await;
+        // A start that errors hands the error (and the words) back to the
+        // sender: the claim is settled, never left "sending" to block the
+        // thread's queue or be replayed after a restart.
+        if delivered.is_err() {
+            self.settle_delivery(delivery, claim, &Settle::to(QueueStatus::Cancelled))
+                .await;
+        }
+        if !delivered? {
             return Ok(None);
         }
         let run_id = self.run_after_accept(thread_id).await;
@@ -1144,6 +1151,11 @@ impl Engine {
         match self.store.thread(thread_id).await? {
             Some(t) if !t.is_running() => {}
             _ => return Ok(false),
+        }
+        // An armed usage-limit resume goes first: queued items would only
+        // fail against the limit (and supersede the resume).
+        if self.usage_resume_armed(thread_id).await? {
+            return Ok(false);
         }
         let queue = self.store.queue(thread_id, false).await?;
         // One delivery in flight per thread (a crash left claim is settled

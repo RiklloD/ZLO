@@ -219,6 +219,7 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     };
     let mut reload_timeline = false;
     let mut edit_gone = false;
+    let mut queue_read = false;
     let (mut load_prefix, mut load_merge_list) = (false, false);
     let mut hide_before_ms: Option<Option<i64>> = None;
     o.loading = false;
@@ -242,8 +243,12 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
                 .as_ref()
                 .is_some_and(|e| !e.saving && !queue.items.iter().any(|i| i.id == e.item_id));
             o.queue = queue;
+            queue_read = true;
         }
-        Err(e) if e.is_not_found() => o.queue = QueueDoc::default(),
+        Err(e) if e.is_not_found() => {
+            o.queue = QueueDoc::default();
+            queue_read = true;
+        }
         Err(e) => tracing::debug!(error = %e, "thread queue refresh failed"),
     }
     match snap.lineage {
@@ -309,6 +314,9 @@ fn apply_snapshot(s: &mut State, asked: &str, instance: jobs::Instance, snap: Sn
     }
     if edit_gone {
         crate::chat::steer::edit_target_gone(s, asked);
+    }
+    if queue_read {
+        crate::chat::steer::resume_edit(s, asked);
     }
     if stale {
         refresh(s, asked);

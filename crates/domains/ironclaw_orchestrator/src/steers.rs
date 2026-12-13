@@ -861,7 +861,10 @@ async fn recover_in(
         .await?;
     let stopped = stop.next().await?.is_some();
     drop(stop);
-    if stopped {
+    // Only the person's own words become a "not confirmed, resend it"
+    // notice; automatic input (a delegated result, a handoff) goes back to
+    // the queue so the agent still gets it once.
+    if stopped && steer.created_by == Author::User {
         tx.execute(
             "UPDATE orch_steers SET state = 'unconfirmed', updated_at = ?2 WHERE id = ?1",
             vec![s(id.as_str()), now.into()],
