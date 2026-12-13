@@ -164,12 +164,13 @@ pub fn agent_links(s: &mut State) {
                 "taskId": "k17a", "kind": "task", "title": "Port the lexer to nom",
                 "label": "Working (12 min)", "state": "running", "live": true,
                 "repo": "lorik/zlo", "branch": "verpin/port-lexer",
-                "machineLabel": "4 vCPU / 8 GB", "costUSD": 0.14, "usdPerMinute": 0.0059
+                "machineLabel": "8 vCPU / 16 GB", "machineWhy": "asked for max, capped at xlarge (this link's largest size)",
+                "costUSD": 0.14, "usdPerMinute": 0.0059
             },
             {
                 "taskId": "k09c", "kind": "session", "title": "Fix the flaky sync test",
                 "label": "Idle, sleeps in 6 min", "state": "idle", "live": false,
-                "repo": "lorik/zlo", "machineLabel": "4 vCPU / 8 GB",
+                "repo": "lorik/zlo", "machineLabel": "4 vCPU / 8 GB", "machineWhy": "Rust folder",
                 "costUSD": 0.41, "usdPerMinute": 0.0039
             }
         ],
@@ -181,6 +182,16 @@ pub fn agent_links(s: &mut State) {
             "9b7c1f6e-1a2b-4c3d-8e9f-001122334455".into(),
             Ok(list),
         );
+    }
+    let limits: Result<zlo_client::peer::PeerLinkLimits, _> = serde_json::from_value(serde_json::json!({
+        "maxMachine": "xlarge", "maxMachineLabel": "8 vCPU / 16 GB", "capUSD": 10.0,
+        "spentUSD": 1.92, "machines": ["standard", "large", "xlarge", "max"]
+    }));
+    // silent-ok: a fixture; limits that do not decode show the link without them.
+    if let Ok(limits) = limits {
+        let env = "9b7c1f6e-1a2b-4c3d-8e9f-001122334455".to_string();
+        s.remote.link_tasks.cap_inputs.insert(env.clone(), rune::TextEdit::new("10.00"));
+        s.remote.link_tasks.limits.insert(env, limits);
     }
 }
 

@@ -6,7 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use zlo_client::peer::PeerLinkTaskList;
+use rune::TextEdit;
+use zlo_client::peer::{PeerLinkLimits, PeerLinkLimitsChange, PeerLinkTaskList};
 
 use crate::jobs;
 use crate::state::State;
@@ -20,6 +21,10 @@ pub struct LinkTasksState {
     loading: HashSet<String>,
     /// `(environment, task)` being ended.
     pub ending: Option<(String, String)>,
+    /// Per environment: its limits (largest machine, spend cap), when it has any.
+    pub limits: HashMap<String, PeerLinkLimits>,
+    /// The spend-cap box per environment, as typed.
+    pub cap_inputs: HashMap<String, TextEdit>,
 }
 
 /// Read every usable link's list (the Computers page opened, or the links
@@ -34,8 +39,95 @@ pub fn load_all(s: &mut State) {
         _ => return,
     };
     s.remote.link_tasks.lists.retain(|env, _| envs.contains(env));
+    s.remote.link_tasks.limits.retain(|env, _| envs.contains(env));
     for env in envs {
-        load(s, env);
+        load(s, env.clone());
+        load_limits(s, env);
+    }
+}
+
+fn load_limits(s: &mut State, env: String) {
+    if s.rt.backend.is_none() {
+        return;
+    }
+    let asked = env.clone();
+    jobs::run(
+        s,
+        "link limits",
+        move |c| async move { c.link_limits(&asked).await },
+        move |s, result, _| match result {
+            Ok(limits) => set_limits(s, env, limits),
+            // A computer without limits (a plain ZLO): nothing to show
+            Err(_) => {
+                s.remote.link_tasks.limits.remove(&env);
+            }
+        },
+    );
+}
+
+fn set_limits(s: &mut State, env: String, limits: PeerLinkLimits) {
+    let t = &mut s.remote.link_tasks;
+    t.cap_inputs.insert(
+        env.clone(),
+        TextEdit::new(limits.cap_usd.map(|c| format!("{c:.2}")).unwrap_or_default()),
+    );
+    t.limits.insert(env, limits);
+}
+
+/// The next largest-machine choice after `current`: any → smallest → … → largest → any.
+pub fn next_max(current: Option<&str>, machines: &[String]) -> String {
+    match current.and_then(|c| machines.iter().position(|m| m == c)) {
+        None => machines.first().cloned().unwrap_or_else(|| "any".into()),
+        Some(i) if i + 1 < machines.len() => machines[i + 1].clone(),
+        Some(_) => "any".into(),
+    }
+}
+
+/// The cap box as dollars: `Some(0.0)` lifts the cap, `None` is not a number.
+pub fn cap_of(text: &str) -> Option<f64> {
+    let t = text.trim().trim_start_matches('$');
+    if t.is_empty() || t.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
+    t.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// Change a link's limits, then show what it answered.
+pub fn change_limits(s: &mut State, env: String, change: PeerLinkLimitsChange) {
+    let e = env.clone();
+    jobs::run(
+        s,
+        "set link limits",
+        move |c| async move { c.set_link_limits(&e, &change).await },
+        move |s, result, _| match result {
+            Ok(limits) => set_limits(s, env, limits),
+            Err(e) => s.remote.linked.error = Some(e.to_string()),
+        },
+    );
+}
+
+/// The cap box's value saved (Enter or Save).
+pub fn save_cap(s: &mut State, env: String) {
+    let text = s
+        .remote
+        .link_tasks
+        .cap_inputs
+        .get(&env)
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
+    match cap_of(&text) {
+        Some(cap) => change_limits(
+            s,
+            env,
+            PeerLinkLimitsChange {
+                max_machine: None,
+                cap_usd: Some(cap),
+            },
+        ),
+        None => {
+            s.remote.linked.error =
+                Some("The spend cap is a dollar amount, or empty for none.".into())
+        }
     }
 }
 
@@ -130,6 +222,19 @@ mod tests {
         );
         assert_eq!(cost_line(Some(1.), Some(0.)).as_deref(), Some("$1.00 so far"));
         assert_eq!(cost_line(None, None), None);
+    }
+
+    #[test]
+    fn the_largest_machine_cycles_and_the_cap_reads_as_dollars() {
+        let sizes: Vec<String> = ["standard", "large", "xlarge", "max"].map(String::from).into();
+        assert_eq!(next_max(None, &sizes), "standard");
+        assert_eq!(next_max(Some("large"), &sizes), "xlarge");
+        assert_eq!(next_max(Some("max"), &sizes), "any");
+        assert_eq!(cap_of("$5"), Some(5.0));
+        assert_eq!(cap_of(""), Some(0.0));
+        assert_eq!(cap_of("none"), Some(0.0));
+        assert_eq!(cap_of("five"), None);
+        assert_eq!(cap_of("-1"), None);
     }
 
     #[test]

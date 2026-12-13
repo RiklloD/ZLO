@@ -269,6 +269,33 @@ impl Client {
         .await
     }
 
+    /// `GET /api/peer-links/{environment_id}/limits`: the largest machine
+    /// and spend cap a linked computer allows this one's work.
+    pub async fn link_limits(
+        &self,
+        environment_id: &str,
+    ) -> Result<ironclaw_product_contracts::peer::PeerLinkLimits, ClientError> {
+        self.get(&format!("{PEER_LINKS_PATH}/{}/limits", seg(environment_id)))
+            .await
+    }
+
+    /// `POST /api/peer-links/{environment_id}/limits`: change them
+    /// (`max_machine = "any"`, `cap_usd = 0` lift a limit).
+    pub async fn set_link_limits(
+        &self,
+        environment_id: &str,
+        change: &ironclaw_product_contracts::peer::PeerLinkLimitsChange,
+    ) -> Result<ironclaw_product_contracts::peer::PeerLinkLimits, ClientError> {
+        self.send(
+            self.request(
+                Method::POST,
+                &format!("{PEER_LINKS_PATH}/{}/limits", seg(environment_id)),
+            )
+            .json(change),
+        )
+        .await
+    }
+
     /// `GET /api/agent-requests`: secrets and links agents wait for.
     pub async fn agent_requests(&self) -> Result<AgentRequestList, ClientError> {
         self.get(AGENT_REQUESTS_PATH).await
