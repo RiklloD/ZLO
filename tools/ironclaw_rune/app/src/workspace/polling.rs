@@ -10,6 +10,8 @@ pub(super) fn start_polling(s: &mut State) {
     s.workspace.timers.unread = Some(now + UNREAD_POLL);
     // Soon after connecting, then once a minute: is an update waiting?
     s.workspace.timers.updates = Some(now + UPDATES_FIRST_POLL);
+    // How an update run that restarted ZLO ended (read once, then gone).
+    crate::remote::everything::after_launch(s);
     if !s.workspace.session_import_launched {
         s.workspace.session_import_launched = true;
         // First-run setup holds this back and releases it when it ends.

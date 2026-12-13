@@ -572,6 +572,36 @@ pub const SCENES: &[Scene] = &[
     ("update-running", |s| {
         crate::workspace::fixtures::fixture_update(s, "running")
     }),
+    ("update-all-offer", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "offer")
+    }),
+    ("update-all-dialog", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "dialog")
+    }),
+    ("update-all-dialog-skipped", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "dialog-skipped")
+    }),
+    ("update-all-capsule", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "capsule")
+    }),
+    ("update-all-card", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "card")
+    }),
+    ("update-all-slow", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "slow")
+    }),
+    ("update-all-countdown", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "countdown")
+    }),
+    ("update-all-failed", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "failed")
+    }),
+    ("update-all-outcome", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "outcome")
+    }),
+    ("update-all-settings", |s| {
+        crate::workspace::fixtures::fixture_update_all(s, "settings")
+    }),
     ("usage", usage),
     ("usage-compactions", usage_compactions),
     ("usage-history", usage_history),

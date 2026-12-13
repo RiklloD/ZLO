@@ -621,6 +621,14 @@ impl Engine {
         }
         let runtime = self.runtime(&thread.runtime_id)?;
         let id = SteerId::generate();
+        // A restart starts the program again: not while it is being
+        // replaced (a CLI update); the message waits in the queue.
+        if how == SteerHow::Restart && self.runtime_held(&thread.runtime_id) {
+            return Ok(SteerAttempt {
+                outcome: SteerOutcome::Rejected,
+                id,
+            });
+        }
         let refused = (how == SteerHow::Steer
             && (!runtime.capabilities().steer_in_turn || self.keeps_out_of_turn(thread, from)))
             || self

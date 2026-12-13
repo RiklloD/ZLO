@@ -19,6 +19,7 @@
 
 pub mod config_sync;
 pub(crate) mod connect;
+pub mod everything;
 pub(crate) mod failback;
 pub mod inbox_stream;
 pub mod link_tasks;
@@ -109,6 +110,8 @@ pub struct RemoteState {
     pub app_only: bool,
     /// "Check for updates" / "Update all machines" rows (`updates.rs`).
     pub updates: updates::UpdatesState,
+    /// Every computer's CLIs and the "update everything" run (`everything.rs`).
+    pub everything: everything::EverythingState,
     /// Which route of the computer in use answered (0 = its first).
     pub route_rank: usize,
     /// Linked environments and agent requests (`linked.rs`).
@@ -170,6 +173,7 @@ impl Default for RemoteState {
             tunnel: None,
             app_only: false,
             updates: Default::default(),
+            everything: Default::default(),
             route_rank: 0,
             linked: Default::default(),
             link_tasks: Default::default(),

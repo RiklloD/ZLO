@@ -309,7 +309,9 @@ impl Engine {
     ) -> Result<ironclaw_product_contracts::orchestration::ThreadActionOutcome> {
         use ironclaw_product_contracts::orchestration::ThreadActionOutcome;
         let current = self.store.thread(&thread.thread_id).await?;
-        if current.as_ref().unwrap_or(thread).is_running() {
+        // Its program is being replaced (a CLI update): nothing starts it.
+        if current.as_ref().unwrap_or(thread).is_running() || self.runtime_held(&thread.runtime_id)
+        {
             return Ok(ThreadActionOutcome::Busy);
         }
         tracing::debug!(thread = %thread.thread_id, action = action.label(), "thread action");

@@ -9692,3 +9692,71 @@ async fn history_search_route_forwards_typed_params_and_bounds_the_query() {
     assert_eq!(unknown.status(), StatusCode::BAD_REQUEST);
     assert_eq!(services.view_queries.lock().expect("lock").len(), 1);
 }
+
+/// The backend host's coding-agent CLIs: only an operator reads or updates
+/// them, and an update names a CLI and nothing else. A non-operator reaches
+/// no command; an operator's start carries exactly `{agent}` to
+/// `cli_updates.start`, and a body with anything more is refused before it.
+#[tokio::test]
+async fn cli_update_routes_are_operator_only_and_carry_only_the_agent() {
+    use ironclaw_product_contracts::cli_updates::CLI_UPDATE_START_COMMAND_ID;
+    let services = Arc::new(StubServices::default());
+    let outsider = router_with_capabilities(services.clone(), WebUiV2Capabilities::default());
+    for (method, uri, body) in [
+        (Method::GET, "/api/webchat/v2/cli-updates", ""),
+        (Method::POST, "/api/webchat/v2/cli-updates/check", ""),
+        (Method::POST, "/api/webchat/v2/cli-updates/start", r#"{"agent":"codex"}"#),
+        (Method::POST, "/api/webchat/v2/cli-updates/cancel", r#"{"agent":"codex"}"#),
+    ] {
+        let mut request = Request::builder().method(method).uri(uri);
+        if !body.is_empty() {
+            request = request.header("content-type", "application/json");
+        }
+        let response = outsider
+            .clone()
+            .oneshot(request.body(Body::from(body)).expect("request"))
+            .await
+            .expect("oneshot");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
+    assert!(services.invoke_calls.lock().expect("lock").is_empty());
+
+    let operator = router_with_capabilities(
+        services.clone(),
+        WebUiV2Capabilities {
+            operator_webui_config: true,
+        },
+    );
+    let smuggled = operator
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webchat/v2/cli-updates/start")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"agent":"codex","command":"rm -rf /"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot");
+    assert!(smuggled.status().is_client_error(), "{}", smuggled.status());
+    assert!(services.invoke_calls.lock().expect("lock").is_empty());
+
+    services.enqueue_invoke_response(Ok(successful_resolution(ActivityId::new())));
+    let started = operator
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/webchat/v2/cli-updates/start")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"agent":"claude_code"}"#))
+                .expect("request"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(started.status(), StatusCode::OK);
+    let calls = services.invoke_calls.lock().expect("lock");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.as_str(), CLI_UPDATE_START_COMMAND_ID);
+    assert_eq!(calls[0].1, serde_json::json!({"agent": "claude_code"}));
+}

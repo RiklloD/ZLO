@@ -19,6 +19,8 @@ use ironclaw_host_api::ids::ThreadId;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Notify};
 
+pub mod cli_maintenance;
+
 use crate::error::OrchestratorError;
 use crate::handoff;
 use crate::model::*;
@@ -150,6 +152,11 @@ pub struct Engine {
     pub(crate) unattended: Arc<crate::unattended::UnattendedRuns>,
     /// Finds runtimes installed after boot, plugged in by the host.
     runtime_discovery: OnceLock<Arc<dyn RuntimeDiscovery>>,
+    /// Keeps the host's coding-agent CLIs current, plugged in by the host.
+    cli_maintenance: OnceLock<Arc<dyn cli_maintenance::CliMaintenance>>,
+    /// Runtimes whose program is being replaced, with how many holds each
+    /// has ([`Engine::hold_runtimes`]): no new turn starts on them.
+    runtime_holds: StdMutex<HashMap<RuntimeId, usize>>,
 }
 
 /// Looks again for runtimes the host can run (coding-agent CLIs installed
@@ -238,6 +245,8 @@ impl Engine {
             peer_links: OnceLock::new(),
             secret_vault: OnceLock::new(),
             runtime_discovery: OnceLock::new(),
+            cli_maintenance: OnceLock::new(),
+            runtime_holds: StdMutex::new(HashMap::new()),
             request_waiters: StdMutex::new(HashMap::new()),
             admission: StdMutex::new(HashMap::new()),
             unattended,
@@ -692,6 +701,10 @@ impl Engine {
         // A worktree lifecycle step (merge, removal, settle) holds the
         // folder: the turn waits, like for a hold.
         if self.worktree_reserved(thread_id).await? {
+            return Ok(false);
+        }
+        // Its program is being replaced: the turn waits in the queue.
+        if self.runtime_held(&thread.runtime_id) {
             return Ok(false);
         }
         let runtime = self.runtime(&thread.runtime_id)?;
@@ -1152,6 +1165,10 @@ impl TurnEventSink for Engine {
     }
 
     async fn idle_compact_enabled(&self) -> bool {
+        // A CLI is being replaced: no compaction starts a program meanwhile.
+        if self.any_runtime_held() {
+            return false;
+        }
         match self.store.settings().await {
             Ok(settings) => settings.idle_compact_claude,
             Err(error) => {

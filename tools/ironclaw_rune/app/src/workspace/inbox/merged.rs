@@ -313,6 +313,22 @@ pub(in crate::workspace) fn any_imported(s: &State) -> bool {
     })
 }
 
+/// How many threads run now on each connected computer, by computer key
+/// (an update that restarts a computer interrupts them).
+pub(crate) fn running_by_computer(s: &State) -> std::collections::HashMap<String, usize> {
+    let inbox = &s.workspace.inbox;
+    let mut running = std::collections::HashMap::new();
+    for entry in entries(s) {
+        if matches!(
+            entry.shown_status(inbox),
+            Some(InboxStatus::Working | InboxStatus::Background)
+        ) {
+            *running.entry(entry.id.computer.clone()).or_insert(0) += 1;
+        }
+    }
+    running
+}
+
 /// Whether any row on the focused computer or a ready peer is actively working.
 pub(in crate::workspace) fn any_working(s: &State) -> bool {
     if s.workspace.inbox.any_working() {

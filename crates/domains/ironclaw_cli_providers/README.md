@@ -249,6 +249,10 @@ Other drivers can reuse the bridge: `request_approval` for a tool call,
 `turn_started`/`text_delta`/`turn_ended` for live state, `mint_token` +
 `mcp_config_json` for the MCP route.
 
+## CLI updates
+
+`cli_updates` implements the orchestrator's `CliMaintenance` port: it finds each CLI (Claude Code, Codex, Antigravity), classifies how it was installed (`install.rs`: native installer, npm/pnpm/bun prefix, Homebrew, bundled app copy, Nix, unknown), reads its version (`probe.rs`, bounded, process group killed) and the newest release for that install (`latest.rs`, through `ironclaw_network` with one allowed host per lookup; cached an hour, never on the status path). An update takes a lock per installation, holds the CLI's runtimes so new turns stay queued (`Engine::hold_runtimes`), waits for running turns, runs the updater in its own process group, then reads the version again to report `succeeded` / `unchanged` / `failed`. A run can be called off only before its updater starts. Served to clients by the operator-only `cli-updates` WebUI routes; the Rune app's "Update all" drives it (`tools/ironclaw_rune/docs/updates.md`).
+
 ## Profiles and limits
 
 A profile whose default provider is `claude-cli` or `claude-cli-2` runs its

@@ -18,6 +18,7 @@ mod computer_use;
 mod orchestrator;
 mod usage;
 pub use orchestrator::{
+    cli_update_cancel, cli_update_start, cli_updates_check, cli_updates_status,
     orchestrator_providers, orchestrator_providers_rescan, orchestrator_queue_mutate,
     orchestrator_task, orchestrator_task_cancel, orchestrator_thread_action,
     orchestrator_thread_context, orchestrator_thread_fork, orchestrator_thread_lineage,

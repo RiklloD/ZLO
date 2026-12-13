@@ -831,6 +831,175 @@ pub fn fixture_update(s: &mut State, which: &str) {
         .then(|| crate::remote::updates::installable_keys(&s.remote.updates));
 }
 
+/// "Update everything" (`shell::update_everything`): `offer` (This Mac's
+/// download, Studio behind, CLIs behind on both), `dialog`, `dialog-skipped`
+/// (Mini's updates off and a CLI ZLO cannot update, listed open), `capsule`
+/// (a run, 1 of 3 updated), `card` (with the run card), `slow`,
+/// `countdown`, `failed`, `outcome`, `settings` (General's Updates card).
+pub fn fixture_update_all(s: &mut State, which: &str) {
+    use std::time::{Duration, Instant};
+
+    use crate::pages::computers::fixtures::{MINI, STUDIO, base};
+    use crate::remote::everything::{self, CliRead, MachineStatus, Outcome, Phase, Run};
+    use crate::remote::updates::{Pending, RowState};
+    use zlo_client::cli_updates::{
+        CliAgentId, CliAgentStatus, CliInstall, CliUpdatePhase, CliUpdateRun, CliUpdatesView,
+        CliVersionState,
+    };
+    use zlo_client::environments::THIS_MAC;
+    fixture_shell(s);
+    base(s);
+    let pending = |behind: u32| Pending {
+        behind,
+        from: Some("68d1df2e7c0ffee0000000000000000000000000".into()),
+        to: "a4f19b3d2e0000000000000000000000000000000".into(),
+        subjects: Vec::new(),
+    };
+    let agent = |id: &str, label: &str, version: &str, latest: &str, can_update: bool| {
+        let behind = version != latest;
+        Some(CliAgentStatus {
+            agent: CliAgentId::try_from(id.to_string()).ok()?,
+            label: label.into(),
+            installed: true,
+            version: Some(version.into()),
+            latest: Some(latest.into()),
+            state: if behind {
+                CliVersionState::Behind
+            } else {
+                CliVersionState::Current
+            },
+            install: Some(if can_update {
+                CliInstall::Native
+            } else {
+                CliInstall::Bundled
+            }),
+            update_command: can_update.then(|| format!("{id} update")),
+            can_update,
+            manual_reason: (!can_update)
+                .then(|| "It came with an app; that app updates it.".to_string()),
+            blocked_reason: None,
+            running_threads: 0,
+            update: None,
+        })
+    };
+    let view = |agents: Vec<Option<CliAgentStatus>>| CliUpdatesView {
+        agents: agents.into_iter().flatten().collect(),
+        checked_at: None,
+    };
+    let u = &mut s.remote.updates;
+    u.rows
+        .insert(THIS_MAC.into(), RowState::Downloaded(pending(7)));
+    u.rows.insert(STUDIO.into(), RowState::Behind(pending(3)));
+    let mut mac_clis = vec![
+        agent("claude_code", "Claude Code", "2.1.344", "2.1.346", true),
+        agent("codex", "Codex", "0.177.4", "0.177.4", true),
+        agent("antigravity", "Antigravity", "1.5.28", "1.5.30", true),
+    ];
+    let mut studio_clis = vec![agent("codex", "Codex", "0.176.0", "0.177.4", true)];
+    if which == "dialog-skipped" || which == "settings" {
+        u.rows
+            .insert(MINI.into(), RowState::NotSetUp { can_enable: true });
+        studio_clis.push(agent(
+            "claude_code",
+            "Claude Code",
+            "2.1.300",
+            "2.1.346",
+            false,
+        ));
+    }
+    if which == "settings"
+        && let Some(Some(agy)) = mac_clis.get_mut(2)
+    {
+        agy.update = Some(CliUpdateRun {
+            id: "run-1".into(),
+            phase: CliUpdatePhase::Queued,
+            started_at: chrono::Utc::now(),
+            finished_at: None,
+            message: "Waiting for 1 running thread on Antigravity to finish".into(),
+            from_version: Some("1.5.28".into()),
+            to_version: None,
+            output: None,
+        });
+    }
+    let e = &mut s.remote.everything;
+    e.clis
+        .insert(THIS_MAC.into(), CliRead::Known(view(mac_clis)));
+    e.clis
+        .insert(STUDIO.into(), CliRead::Known(view(studio_clis)));
+    e.confirming = which.starts_with("dialog");
+    e.skipped_open = which == "dialog-skipped";
+    let plan = everything::plan_of(s);
+    let mut run = Run {
+        phase: Phase::Running,
+        machines: plan
+            .rows
+            .iter()
+            .filter(|r| r.updates_anything())
+            .map(everything::new_machine)
+            .collect(),
+        generation: 1,
+    };
+    let now = Instant::now();
+    match which {
+        "capsule" | "card" | "slow" => {
+            if let Some(m) = run.machine(STUDIO) {
+                m.status = if which == "slow" {
+                    MachineStatus::Downloading
+                } else {
+                    MachineStatus::Done
+                };
+                m.clis_updated = 1;
+                m.zlo_updated = which != "slow";
+                m.since = now - Duration::from_secs(if which == "slow" { 260 } else { 40 });
+            }
+            if let Some(m) = run.machine(THIS_MAC) {
+                m.since = now - Duration::from_secs(70);
+            }
+        }
+        "countdown" => {
+            for m in &mut run.machines {
+                m.status = if m.key == THIS_MAC {
+                    MachineStatus::Waiting
+                } else {
+                    MachineStatus::Done
+                };
+            }
+            run.phase = Phase::Countdown {
+                at: now + Duration::from_millis(4_500),
+            };
+        }
+        "failed" => {
+            run.phase = Phase::Finished;
+            for m in &mut run.machines {
+                if m.key == STUDIO {
+                    m.status = MachineStatus::Failed;
+                    m.failures
+                        .push("ZLO: the checkout there has local changes".into());
+                } else {
+                    m.status = MachineStatus::Done;
+                }
+            }
+        }
+        _ => {}
+    }
+    if matches!(which, "capsule" | "card" | "slow" | "countdown" | "failed") {
+        s.remote.everything.run = Some(run);
+    }
+    s.workspace.update_preview.open = which == "card";
+    if which == "outcome" {
+        s.remote.everything.outcome = Some(Outcome {
+            this_mac: true,
+            computers: 1,
+            clis: 3,
+            failures: Vec::new(),
+        });
+    }
+    if which == "settings" {
+        s.page = crate::state::Page::Settings;
+        crate::pages::settings::fixture(s);
+    }
+}
+
 /// New-thread screen with two connected computers ("Runs on" next to worktree).
 pub fn fixture_draft_runs_on(s: &mut State) {
     use crate::onboarding::gateway::Computer;

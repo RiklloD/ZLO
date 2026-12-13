@@ -18,6 +18,7 @@ mod frame;
 mod main_area;
 mod sidebar;
 pub(crate) mod update_button;
+pub(crate) mod update_everything;
 
 use frame::ready;
 
@@ -143,6 +144,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     update_button::preview_card(s, &k, &mut layer);
     update_button::confirm(s, &k, &mut layer);
     update_button::downloaded_toast(s, &k, &mut layer);
+    update_everything::confirm(s, &k, &mut layer);
+    update_everything::outcome_toast(s, &k, &mut layer);
     // First-run setup over the home screen, whatever the connection does
     // (it switches computers itself).
     if !s.intro.covers() {

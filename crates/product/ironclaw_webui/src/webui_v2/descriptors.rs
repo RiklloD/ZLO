@@ -190,6 +190,10 @@ pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_ACTION: &str = "webui.v2.orchestrat
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS: &str = "webui.v2.orchestrator.providers";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN: &str =
     "webui.v2.orchestrator.providers_rescan";
+pub const WEBUI_V2_ROUTE_CLI_UPDATES_STATUS: &str = "webui.v2.cli_updates.status";
+pub const WEBUI_V2_ROUTE_CLI_UPDATES_CHECK: &str = "webui.v2.cli_updates.check";
+pub const WEBUI_V2_ROUTE_CLI_UPDATE_START: &str = "webui.v2.cli_updates.start";
+pub const WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL: &str = "webui.v2.cli_updates.cancel";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_TASK: &str = "webui.v2.orchestrator.task";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_TASK_CANCEL: &str = "webui.v2.orchestrator.task_cancel";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_TASKS: &str =
@@ -228,6 +232,10 @@ pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_ACTION: &str =
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS: &str = "/api/webchat/v2/providers";
 /// Look again for coding-agent CLIs installed since the backend started.
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN: &str = "/api/webchat/v2/providers/rescan";
+pub const WEBUI_V2_PATTERN_CLI_UPDATES_STATUS: &str = "/api/webchat/v2/cli-updates";
+pub const WEBUI_V2_PATTERN_CLI_UPDATES_CHECK: &str = "/api/webchat/v2/cli-updates/check";
+pub const WEBUI_V2_PATTERN_CLI_UPDATE_START: &str = "/api/webchat/v2/cli-updates/start";
+pub const WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL: &str = "/api/webchat/v2/cli-updates/cancel";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_TASK: &str = "/api/webchat/v2/tasks/{task_id}";
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_TASK_CANCEL: &str =
     "/api/webchat/v2/tasks/{task_id}/cancel";
@@ -569,6 +577,10 @@ pub fn webui_v2_routes_with_artifact_flags(
         orchestrator_thread_route_set_descriptor(),
         orchestrator_providers_descriptor(),
         orchestrator_providers_rescan_descriptor(),
+        cli_updates_status_descriptor(),
+        cli_updates_check_descriptor(),
+        cli_update_start_descriptor(),
+        cli_update_cancel_descriptor(),
         orchestrator_thread_merge_back_descriptor(),
         orchestrator_thread_worktree_descriptor(),
         orchestrator_thread_offload_descriptor(),
@@ -1029,6 +1041,12 @@ pub fn is_webui_v2_operator_webui_config_route_id(route_id: &str) -> bool {
             // Looks for coding-agent CLIs on the backend's host and registers
             // them on the shared engine: operator only.
             | WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN
+            // Reads and updates the coding-agent CLIs installed on the
+            // backend's host: operator only.
+            | WEBUI_V2_ROUTE_CLI_UPDATES_STATUS
+            | WEBUI_V2_ROUTE_CLI_UPDATES_CHECK
+            | WEBUI_V2_ROUTE_CLI_UPDATE_START
+            | WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL
     )
 }
 
@@ -1724,6 +1742,40 @@ fn orchestrator_providers_rescan_descriptor() -> IngressRouteDescriptor {
         WEBUI_V2_ROUTE_ORCHESTRATOR_PROVIDERS_RESCAN,
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_ORCHESTRATOR_PROVIDERS_RESCAN,
+    )
+}
+
+fn cli_updates_status_descriptor() -> IngressRouteDescriptor {
+    read_route(
+        WEBUI_V2_ROUTE_CLI_UPDATES_STATUS,
+        NetworkMethod::Get,
+        WEBUI_V2_PATTERN_CLI_UPDATES_STATUS,
+    )
+}
+
+fn cli_updates_check_descriptor() -> IngressRouteDescriptor {
+    bodyless_mutation_route(
+        WEBUI_V2_ROUTE_CLI_UPDATES_CHECK,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_CLI_UPDATES_CHECK,
+    )
+}
+
+fn cli_update_start_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_CLI_UPDATE_START,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_CLI_UPDATE_START,
+        1,
+    )
+}
+
+fn cli_update_cancel_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_CLI_UPDATE_CANCEL,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_CLI_UPDATE_CANCEL,
+        1,
     )
 }
 

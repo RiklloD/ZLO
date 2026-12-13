@@ -14,6 +14,7 @@ mod binaries;
 pub mod bridge;
 pub mod bridge_tools;
 pub mod claude;
+pub mod cli_updates;
 mod context_meter;
 mod desktop_cli;
 
@@ -238,6 +239,10 @@ pub async fn register_cli_runtimes(
     let discovery = Arc::new(CliRuntimeDiscovery::new(Arc::clone(bridge), skills.clone()));
     let registered = discovery.run(engine).await.added;
     engine.set_runtime_discovery(discovery);
+    // Keeping the CLIs current goes with finding them.
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        engine.set_cli_maintenance(Arc::new(cli_updates::CliUpdates::for_host(&home)));
+    }
     registered
 }
 

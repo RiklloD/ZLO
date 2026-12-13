@@ -28,7 +28,7 @@ use crate::state::{Page, State};
 
 pub(super) mod custom_snooze;
 mod labels;
-pub(in crate::workspace) mod merged;
+pub(crate) mod merged;
 pub(super) mod picker;
 mod row_menu;
 mod shelves;
