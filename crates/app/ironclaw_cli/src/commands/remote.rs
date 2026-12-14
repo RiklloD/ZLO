@@ -82,7 +82,7 @@ impl RemoteCommand {
                         private_port,
                     },
                     &other_accounts,
-                    identity_port_is_listening,
+                    identity_port_holder,
                 )?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&outcome)?);
@@ -141,13 +141,51 @@ fn locate() -> anyhow::Result<SystemTailscale> {
     })
 }
 
-fn identity_port_is_listening(port: u16) -> bool {
-    TcpStream::connect_timeout(
-        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
-        Duration::from_millis(300),
-    )
-    .is_ok()
+/// Who holds a loopback port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortHolder {
+    /// Nothing listens.
+    Free,
+    /// A ZLO backend answers the environment descriptor there.
+    Zlo,
+    /// Another program listens.
+    Other,
 }
+
+/// Ask `127.0.0.1:<port>` for the environment descriptor: only a ZLO
+/// listener answers it with an `environment_id`.
+fn identity_port_holder(port: u16) -> PortHolder {
+    use std::io::{Read, Write};
+    let timeout = Duration::from_millis(500);
+    let Ok(mut stream) = TcpStream::connect_timeout(
+        &SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
+        timeout,
+    ) else {
+        return PortHolder::Free;
+    };
+    let request = format!(
+        "GET /.well-known/ironclaw/environment HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+         Connection: close\r\n\r\n"
+    );
+    let mut answer = Vec::new();
+    let asked = stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|()| stream.set_write_timeout(Some(timeout)))
+        .and_then(|()| stream.write_all(request.as_bytes()));
+    if asked.is_ok() {
+        // silent-ok: a listener that answers nothing readable is simply not ZLO
+        stream.take(64 * 1024).read_to_end(&mut answer).ok();
+    }
+    if String::from_utf8_lossy(&answer).contains("\"environment_id\"") {
+        PortHolder::Zlo
+    } else {
+        PortHolder::Other
+    }
+}
+
+/// How many ports past the configured identity port are tried when another
+/// program holds it.
+const IDENTITY_PORT_SPAN: u16 = 20;
 
 /// HTTPS ports tried in order when none is named. The phone app probes the
 /// same list when a computer moves port.
@@ -179,7 +217,7 @@ fn enable(
     config_path: &Path,
     options: EnableOptions,
     other_accounts: &[String],
-    identity_listening: impl Fn(u16) -> bool,
+    port_holder: impl Fn(u16) -> PortHolder,
 ) -> anyhow::Result<EnableOutcome> {
     if options.https_port == Some(0) {
         anyhow::bail!("--https-port must be greater than 0");
@@ -209,10 +247,31 @@ fn enable(
     })?;
 
     let existing = load_remote(config_path)?;
-    let identity_port = existing
+    // `zlo serve` refuses to start when another program holds the identity
+    // port, and the tailnet URL would reach that program: move past it.
+    let configured_identity = existing
         .identity_port
         .unwrap_or(DEFAULT_REMOTE_IDENTITY_PORT);
+    let (identity_port, holder) = (configured_identity
+        ..=configured_identity.saturating_add(IDENTITY_PORT_SPAN))
+        .map(|port| (port, port_holder(port)))
+        .find(|(_, holder)| *holder != PortHolder::Other)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Other programs hold every port from {configured_identity} to {} on this \
+                 machine; set [remote].identity_port to a free one and retry.",
+                configured_identity.saturating_add(IDENTITY_PORT_SPAN)
+            )
+        })?;
     let target = tailscale::identity_target(identity_port);
+    if identity_port != configured_identity
+        && let Some(old) = existing.https_port.filter(|old| *old != 0)
+        && tailscale::serve_port(cli, old)?
+            .serves_only(&tailscale::identity_target(configured_identity))
+    {
+        // Our entry for the port we are leaving would point at that program.
+        tailscale::serve_off(cli, old)?;
+    }
     let (https_port, already_ours) = match options.https_port {
         Some(https_port) => {
             let port = tailscale::serve_port(cli, https_port)?;
@@ -276,7 +335,7 @@ fn enable(
     Ok(EnableOutcome {
         tailnet_url,
         one_click: settings.one_click(!other_accounts.is_empty()),
-        restart_required: !identity_listening(identity_port),
+        restart_required: holder != PortHolder::Zlo,
     })
 }
 
@@ -470,7 +529,8 @@ mod tests {
     fn enable_records_the_owner_writes_remote_and_serves_the_identity_port() {
         let dir = tempfile::tempdir().expect("tempdir");
         let fake = FakeTailscale::new(STATUS_RUNNING, SERVE_EMPTY);
-        let outcome = enable(&fake, &config(&dir), options(), &[], |_| false).expect("enable");
+        let outcome =
+            enable(&fake, &config(&dir), options(), &[], |_| PortHolder::Free).expect("enable");
         assert_eq!(
             outcome,
             EnableOutcome {
@@ -517,7 +577,8 @@ mod tests {
                    "studio.tailabc123.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}},
             "AllowFunnel":{"studio.tailabc123.ts.net:8443":true}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, taken);
-        let outcome = enable(&fake, &config(&dir), auto(), &[], |_| false).expect("enable");
+        let outcome =
+            enable(&fake, &config(&dir), auto(), &[], |_| PortHolder::Free).expect("enable");
         assert_eq!(
             outcome.tailnet_url,
             "https://studio.tailabc123.ts.net:10000"
@@ -545,7 +606,10 @@ mod tests {
         );
         let dir_moved = tempfile::tempdir().expect("tempdir");
         std::fs::copy(config(&dir), config(&dir_moved)).expect("copy config");
-        enable(&fake, &config(&dir_moved), options(), &[], |_| true).expect("enable");
+        enable(&fake, &config(&dir_moved), options(), &[], |_| {
+            PortHolder::Zlo
+        })
+        .expect("enable");
         assert!(
             fake.calls()
                 .contains(&vec!["serve".into(), "--https=10000".into(), "off".into()]),
@@ -558,7 +622,8 @@ mod tests {
         let ours = r#"{"TCP":{"10000":{"HTTPS":true}},
             "Web":{"studio.tailabc123.ts.net:10000":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, ours);
-        let outcome = enable(&fake, &config(&dir), auto(), &[], |_| true).expect("enable");
+        let outcome =
+            enable(&fake, &config(&dir), auto(), &[], |_| PortHolder::Zlo).expect("enable");
         assert_eq!(
             outcome.tailnet_url,
             "https://studio.tailabc123.ts.net:10000"
@@ -573,11 +638,40 @@ mod tests {
     }
 
     #[test]
+    fn enable_moves_the_identity_port_past_another_program() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = FakeTailscale::new(STATUS_RUNNING, SERVE_EMPTY);
+        let holder = |port| match port {
+            3001 => PortHolder::Other,
+            _ => PortHolder::Free,
+        };
+        let outcome = enable(&fake, &config(&dir), options(), &[], holder).expect("enable");
+        assert!(outcome.restart_required);
+        assert!(
+            fake.calls().contains(&vec![
+                "serve".into(),
+                "--bg".into(),
+                "--https=443".into(),
+                "http://127.0.0.1:3002".into()
+            ]),
+            "{:?}",
+            fake.calls()
+        );
+        assert_eq!(
+            load_remote(&config(&dir)).expect("load").identity_port,
+            Some(3002)
+        );
+    }
+
+    #[test]
     fn other_local_accounts_turn_one_click_off_unless_trusted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let others = vec!["guest".to_string()];
         let fake = FakeTailscale::new(STATUS_RUNNING, SERVE_EMPTY);
-        let off = enable(&fake, &config(&dir), options(), &others, |_| true).expect("enable");
+        let off = enable(&fake, &config(&dir), options(), &others, |_| {
+            PortHolder::Zlo
+        })
+        .expect("enable");
         assert!(!off.one_click);
         assert!(!off.restart_required, "identity listener already up");
         let trusted = enable(
@@ -589,7 +683,7 @@ mod tests {
                 private_port: None,
             },
             &others,
-            |_| true,
+            |_| PortHolder::Zlo,
         )
         .expect("enable");
         assert!(trusted.one_click);
@@ -604,14 +698,15 @@ mod tests {
             &config(&dir),
             options(),
             &[],
-            |_| false,
+            |_| PortHolder::Free,
         )
         .expect_err("funnel");
         assert!(error.to_string().contains("Funnel"), "{error}");
 
         let foreign = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8080"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, foreign);
-        let error = enable(&fake, &config(&dir), options(), &[], |_| false).expect_err("foreign");
+        let error = enable(&fake, &config(&dir), options(), &[], |_| PortHolder::Free)
+            .expect_err("foreign");
         assert!(error.to_string().contains("already served"), "{error}");
         assert!(
             fake.calls()
@@ -628,7 +723,7 @@ mod tests {
             &config(&dir),
             options(),
             &[],
-            |_| false,
+            |_| PortHolder::Free,
         )
         .expect_err("stopped");
         assert!(error.to_string().contains("not running"), "{error}");
@@ -640,7 +735,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
         let fake = FakeTailscale::new(STATUS_RUNNING, ours);
-        enable(&fake, &config(&dir), options(), &[], |_| false).expect("enable");
+        enable(&fake, &config(&dir), options(), &[], |_| PortHolder::Free).expect("enable");
         assert!(
             !fake
                 .calls()
@@ -659,7 +754,7 @@ mod tests {
             &config(&dir),
             options(),
             &[],
-            |_| false,
+            |_| PortHolder::Free,
         )
         .expect("enable");
         let ours = r#"{"TCP":{"443":{"HTTPS":true}},"Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
