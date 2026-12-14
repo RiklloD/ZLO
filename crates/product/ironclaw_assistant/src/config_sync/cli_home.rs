@@ -8,8 +8,9 @@
 //! the same file matches on two computers whatever the root folder is
 //! called there.
 //!
-//! One-way, the source wins; a file only the receiver has is kept, and
-//! nothing is deleted.
+//! Both ways: a file that differs takes the copy changed last (`stamps`),
+//! the one it replaces kept in the root's backups; a file only one side has
+//! is copied to the other, and nothing is deleted.
 //!
 //! Every read and write goes down from a descriptor of the root, one name
 //! at a time, never through a link: a root, folder or file that is a
@@ -31,6 +32,7 @@ use ironclaw_product_contracts::config_sync::{
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use uuid::Uuid;
 
+use super::stamps::{Decision, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult, items,
 };
@@ -765,6 +767,12 @@ impl ConfigSyncDomainHandler for CliHomeDomainHandler {
             }
         })
         .await?;
+        let mut ledger =
+            Ledger::observed(ctx, DOMAIN, &listing.files, &BTreeMap::new(), false).await?;
+        ledger.save(ctx).await?;
+        for item in &mut page.items {
+            item.stamp = ledger.stamp(&item.key);
+        }
         // Said once, with the first page.
         if ctx.page.after.is_none() {
             let room = items::PAGE_NOTES.saturating_sub(page.not_carried.len());
@@ -801,11 +809,8 @@ impl ConfigSyncDomainHandler for CliHomeDomainHandler {
         payload: &ConfigSyncDomainPayload,
     ) -> Result<DomainApplyResult, ConfigSyncError> {
         let page = page_of(payload)?;
-        // Files go one way; a return leg has nothing to take.
-        if ctx.merge_back {
-            return Ok(DomainApplyResult::unchanged(page.items.len() as u64));
-        }
         let held = self.list().files;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
         let (mut applied, mut skipped) = (0u64, 0u64);
         let mut warnings: Vec<String> = page
             .not_carried
@@ -813,6 +818,17 @@ impl ConfigSyncDomainHandler for CliHomeDomainHandler {
             .map(|item| format!("{item} was not carried"))
             .collect();
         for item in &page.items {
+            let at = item.stamp.unwrap_or(0);
+            let local = held.get(&item.key).map(String::as_str);
+            // Written only when the other side's copy is the later one (the
+            // file it replaces is kept in the root's backups either way).
+            if !matches!(
+                ledger.decide(&item.key, local, Some(&item.hash), at),
+                Decision::Take { .. }
+            ) {
+                skipped += 1;
+                continue;
+            }
             let Some((mode, bytes)) = items::decode(DOMAIN, item)?.and_then(|mut f| f.pop()) else {
                 skipped += 1;
                 continue;
@@ -837,7 +853,10 @@ impl ConfigSyncDomainHandler for CliHomeDomainHandler {
                 continue;
             }
             match off_the_reactor(|| self.write(root, &names, &bytes, exec)) {
-                Ok(()) => applied += 1,
+                Ok(()) => {
+                    ledger.took(&item.key, Some(&file_hash(&bytes, exec)), at);
+                    applied += 1;
+                }
                 Err(error) => {
                     tracing::debug!(key = %item.key, %error, "config sync: file not written");
                     warnings.push(format!("{} was not synced: {error}", item.key));
@@ -845,6 +864,7 @@ impl ConfigSyncDomainHandler for CliHomeDomainHandler {
                 }
             }
         }
+        ledger.save(ctx).await?;
         let mut result = if applied == 0 {
             DomainApplyResult::unchanged(skipped)
         } else {
@@ -870,6 +890,8 @@ mod tests {
     struct Host {
         dir: tempfile::TempDir,
         handler: CliHomeDomainHandler,
+        /// This host's own sync records (its change stamps).
+        notes: std::sync::Arc<dyn crate::config_sync::notes::SyncNotes>,
     }
 
     impl Host {
@@ -892,7 +914,14 @@ mod tests {
                 },
             ];
             let handler = CliHomeDomainHandler::new(roots);
-            Self { dir, handler }
+            Self {
+                dir,
+                handler,
+                notes: fresh_notes(),
+            }
+        }
+        fn ctx(&self) -> ConfigSyncContext {
+            ctx_with(self.notes.clone())
         }
         fn path(&self, rel: &str) -> PathBuf {
             self.dir.path().join("home").join(rel)
@@ -906,7 +935,11 @@ mod tests {
             std::fs::read_to_string(self.path(rel)).ok()
         }
         async fn hash(&self) -> String {
-            self.handler.manifest(&ctx()).await.expect("manifest").hash
+            self.handler
+                .manifest(&self.ctx())
+                .await
+                .expect("manifest")
+                .hash
         }
     }
 
@@ -917,7 +950,20 @@ mod tests {
         }
     }
 
+    fn fresh_notes() -> std::sync::Arc<dyn crate::config_sync::notes::SyncNotes> {
+        std::sync::Arc::new(crate::config_sync::notes::SettingsNotes::new(
+            std::sync::Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
+        ))
+    }
+
+    /// A handler alone, with records of its own.
     fn ctx() -> ConfigSyncContext {
+        ctx_with(fresh_notes())
+    }
+
+    fn ctx_with(
+        notes: std::sync::Arc<dyn crate::config_sync::notes::SyncNotes>,
+    ) -> ConfigSyncContext {
         ConfigSyncContext {
             caller: ProductSurfaceCaller::new(
                 TenantId::new("tenant-a").expect("tenant"),
@@ -930,13 +976,14 @@ mod tests {
             page: items::PageRequest::default(),
             merge_back: false,
             peer_environment_id: Some("peer".into()),
+            notes,
         }
     }
 
     async fn carry(from: &Host, to: &Host) -> DomainApplyResult {
-        let payload = from.handler.export(&ctx()).await.expect("export");
+        let payload = from.handler.export(&from.ctx()).await.expect("export");
         to.handler.validate(&payload).expect("valid");
-        to.handler.apply(&ctx(), &payload).await.expect("apply")
+        to.handler.apply(&to.ctx(), &payload).await.expect("apply")
     }
 
     fn mode(path: &Path) -> u32 {
@@ -952,6 +999,9 @@ mod tests {
     #[tokio::test]
     async fn rules_and_skills_arrive_and_nothing_else_does() {
         let (mac, boxed) = (Host::new(), Host::new());
+        // Sync was on before the Mac's files were written: they are edits
+        // made after the box's, which predate sync.
+        mac.handler.export(&mac.ctx()).await.expect("first look");
         mac.put(".alpha/RULES.md", "Be brief.\n");
         mac.put(".alpha/skills/deploy/SKILL.md", "# Deploy\n");
         mac.put(".alpha/skills/deploy/run.sh", "#!/bin/sh\necho hi\n");
@@ -1053,6 +1103,7 @@ mod tests {
             hash: file_hash(text.as_bytes(), false),
             files: Some(files),
             base: None,
+            stamp: None,
         }
     }
 
@@ -1086,7 +1137,7 @@ mod tests {
         };
         let result = boxed
             .handler
-            .apply(&ctx(), &ConfigSyncDomainPayload::CliHome(page))
+            .apply(&boxed.ctx(), &ConfigSyncDomainPayload::CliHome(page))
             .await
             .expect("apply");
         assert_eq!(result.outcome.applied_count, 0);
@@ -1125,7 +1176,7 @@ mod tests {
         )
         .expect("hard link");
         let ConfigSyncDomainPayload::CliHome(page) =
-            mac.handler.export(&ctx()).await.expect("export")
+            mac.handler.export(&mac.ctx()).await.expect("export")
         else {
             panic!("payload");
         };
@@ -1149,7 +1200,7 @@ mod tests {
         };
         let result = linked
             .handler
-            .apply(&ctx(), &ConfigSyncDomainPayload::CliHome(page))
+            .apply(&linked.ctx(), &ConfigSyncDomainPayload::CliHome(page))
             .await
             .expect("apply");
         assert_eq!(result.outcome.applied_count, 0);
@@ -1199,7 +1250,7 @@ mod tests {
             dir: boxed.path("no/such/parent/.beta"),
             entries: vec![entry("config/skills", true)],
         }]);
-        let payload = mac.handler.export(&ctx()).await.expect("export");
+        let payload = mac.handler.export(&mac.ctx()).await.expect("export");
         let result = orphan.apply(&ctx(), &payload).await.expect("apply");
         assert_eq!(result.outcome.applied_count, 0);
         assert!(!boxed.path("no").exists());
@@ -1219,7 +1270,7 @@ mod tests {
         // And a folder standing where a file entry belongs is not walked.
         mac.put(".alpha/RULES.md/secret-plans.md", "x");
         let ConfigSyncDomainPayload::CliHome(page) =
-            mac.handler.export(&ctx()).await.expect("export")
+            mac.handler.export(&mac.ctx()).await.expect("export")
         else {
             panic!("payload");
         };
@@ -1248,7 +1299,7 @@ mod tests {
             dir: PathBuf::from("relative-root"),
             entries: vec![entry("skills", true)],
         }]);
-        let payload = mac.handler.export(&ctx()).await.expect("export");
+        let payload = mac.handler.export(&mac.ctx()).await.expect("export");
         let result = relative.apply(&ctx(), &payload).await.expect("apply");
         assert_eq!(result.outcome.applied_count, 0);
         assert!(!Path::new("relative-root").exists());

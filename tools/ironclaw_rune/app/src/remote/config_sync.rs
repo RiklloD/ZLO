@@ -1,12 +1,16 @@
-//! Configuration sync: This Mac's settings, profiles, prompts and
-//! approvals carried to every other connected computer, so a thread there
-//! runs with what the person set up here.
+//! Configuration sync: settings, profiles, prompts, approvals, skills,
+//! memory, rules files, providers and keys kept the same on this computer
+//! and every other connected one, so a thread runs with what the person set
+//! up on either.
 //!
 //! The app is the carrier (`zlo_client::config_sync::sync_once`): it reads
-//! This Mac's backend and writes the other one over connections it already
-//! holds. This Mac is always the source; a computer is a target while it
+//! and writes this computer's backend and the other one over connections it
+//! already holds, both ways. The app on the other computer does the same
+//! from its side; the backends settle every difference alike (the later
+//! change wins), so the two carriers agree. A computer is synced while it
 //! is connected and its switch is on (on by default, `Prefs::
-//! config_sync_off` lists the ones turned off).
+//! config_sync_off` lists the ones turned off). Coding-agent CLI sign-ins
+//! are never carried.
 //!
 //! No timer (README rule 4). A target is checked when it connects, when
 //! the window comes to the front, when the person leaves a page (a setting
@@ -64,6 +68,8 @@ struct Row {
     /// Config sections waiting for that computer's IronClaw to restart.
     /// Kept across later passes; forgotten when its connection goes.
     restart: Vec<String>,
+    /// The same, for this computer's IronClaw.
+    restart_here: Vec<String>,
 }
 
 /// `State::remote.config_sync`: one row per connected target.
@@ -88,7 +94,7 @@ impl ConfigSync {
     }
 }
 
-/// Whether `key` receives This Mac's configuration.
+/// Whether `key` is synced with this computer.
 pub fn enabled(s: &State, key: &str) -> bool {
     !s.prefs.config_sync_off.iter().any(|k| k == key)
 }
@@ -271,6 +277,11 @@ fn finished(
                     row.restart.push(section.clone());
                 }
             }
+            for section in &report.restart_source {
+                if !row.restart_here.contains(section) {
+                    row.restart_here.push(section.clone());
+                }
+            }
             Phase::Synced(report)
         }
         Ok(SyncOutcome::Unsupported(side)) => Phase::NeedsUpdate(side),
@@ -314,7 +325,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
     let on = enabled(s, key);
     if !on {
         return Some(Line {
-            text: "Settings sync from This Mac is off".into(),
+            text: format!("Settings sync with {label} is off"),
             tone: Tone::Quiet,
             on,
             can_sync: false,
@@ -327,7 +338,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
         s.fixture || matches!(super::state_of(s, THIS_MAC), super::EnvState::Connected);
     if !source_ready {
         return Some(Line {
-            text: "Settings sync needs IronClaw running on this Mac".into(),
+            text: "Settings sync needs IronClaw running on this computer".into(),
             tone: Tone::Quiet,
             on,
             can_sync: false,
@@ -336,19 +347,20 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
     let row = s.remote.config_sync.rows.get(key);
     let running = row.is_some_and(|r| r.running.is_some());
     let restart = row.map(|r| r.restart.as_slice()).unwrap_or_default();
+    let restart_here = row.map(|r| r.restart_here.as_slice()).unwrap_or_default();
     let (text, tone) = if running {
-        ("Syncing settings from This Mac…".to_string(), Tone::Quiet)
+        (format!("Syncing settings with {label}…"), Tone::Quiet)
     } else {
         match row.map(|r| &r.phase) {
             None | Some(Phase::Pending) => {
-                ("Settings sync from This Mac is on".into(), Tone::Quiet)
+                (format!("Settings sync with {label} is on"), Tone::Quiet)
             }
             Some(Phase::NeedsUpdate(Side::Target)) => (
                 format!("Update IronClaw on {label} to sync settings"),
                 Tone::Warn,
             ),
             Some(Phase::NeedsUpdate(Side::Source)) => (
-                "Update IronClaw on this Mac to sync settings".into(),
+                "Update IronClaw on this computer to sync settings".into(),
                 Tone::Warn,
             ),
             Some(Phase::Failed(why)) => (format!("Settings sync failed: {why}"), Tone::Bad),
@@ -379,9 +391,18 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
                 ),
                 Tone::Warn,
             ),
-            Some(Phase::Matches | Phase::Synced(_)) => {
-                ("Settings match This Mac".into(), Tone::Good)
-            }
+            Some(Phase::Matches | Phase::Synced(_)) if !restart_here.is_empty() => (
+                format!(
+                    "Settings synced. Restart IronClaw on this computer to finish ({})",
+                    restart_here.join(", ")
+                ),
+                Tone::Warn,
+            ),
+            // Sign-ins are each computer's own: said where all is well.
+            Some(Phase::Matches | Phase::Synced(_)) => (
+                format!("In sync with {label}. Sign in to each coding CLI on each computer"),
+                Tone::Good,
+            ),
         }
     };
     Some(Line {

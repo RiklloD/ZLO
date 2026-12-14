@@ -5,7 +5,10 @@
 //! and the desktop client share one typed contract without coupling transport
 //! to product implementation.
 //!
-//! Later phases (2–4, 6) extend [`ConfigSyncDomain`] and
+//! Every domain is written on both computers; each side keeps when each
+//! item last changed (`stamps`) and a difference goes to the later change.
+//!
+//! Later phases extend [`ConfigSyncDomain`] and
 //! [`ConfigSyncDomainPayload`] with additional variants without changing the
 //! envelope or route shapes.
 
@@ -56,9 +59,14 @@ pub enum ConfigSyncDomain {
     /// moves to the other; one changed on both is kept twice.
     Memory,
     /// The person's own rules and skills files in the homes of the coding
-    /// agent CLIs (never their logins or settings). One way; files only the
-    /// receiver has are kept.
+    /// agent CLIs (never their logins or settings).
     CliHome,
+    /// The custom LLM provider catalog (provider definitions; never a key).
+    Providers,
+    /// Provider and service API keys, as values: decrypted for the trip and
+    /// stored again under the receiver's own master key. Never a peer-link
+    /// token, a lease, a device or identity secret, or a CLI sign-in.
+    Keys,
 }
 
 impl ConfigSyncDomain {
@@ -73,6 +81,8 @@ impl ConfigSyncDomain {
         Self::SkillUsage,
         Self::Memory,
         Self::CliHome,
+        Self::Providers,
+        Self::Keys,
     ];
 
     /// Sent in pages of items ([`ItemizedDomainPayload`]), one domain per
@@ -81,11 +91,11 @@ impl ConfigSyncDomain {
         matches!(self, Self::Skills | Self::Memory | Self::CliHome)
     }
 
-    /// Both computers write it: after the source's changes are applied to
-    /// the target, the target's are applied back with
-    /// [`ConfigSyncApplyRequest::merge_back`].
-    pub const fn two_way(self) -> bool {
-        matches!(self, Self::SkillUsage | Self::Memory)
+    /// Keeps, per other computer, what the two last agreed on, and brings
+    /// that record up to date on a pass over matching content: gone over
+    /// once per session even when the two match.
+    pub const fn keeps_peer_base(self) -> bool {
+        matches!(self, Self::Memory)
     }
 
     /// Canonical wire name for this domain.
@@ -100,6 +110,8 @@ impl ConfigSyncDomain {
             Self::SkillUsage => "skill_usage",
             Self::Memory => "memory",
             Self::CliHome => "cli_home",
+            Self::Providers => "providers",
+            Self::Keys => "keys",
         }
     }
 
@@ -115,6 +127,8 @@ impl ConfigSyncDomain {
             "skill_usage" => Some(Self::SkillUsage),
             "memory" => Some(Self::Memory),
             "cli_home" => Some(Self::CliHome),
+            "providers" => Some(Self::Providers),
+            "keys" => Some(Self::Keys),
             _ => None,
         }
     }
@@ -191,6 +205,11 @@ pub struct ConfigDomainPayload {
     /// update).
     #[serde(default)]
     pub sections: BTreeMap<String, serde_json::Value>,
+    /// When each item last changed on the sender (ms since the epoch), by
+    /// item key. A key here with no item is one the sender removed. Both
+    /// computers write every domain: on a difference the later change wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
 }
 
 /// Payload for [`ConfigSyncDomain::OrchestratorSettings`].
@@ -201,6 +220,9 @@ pub struct OrchestratorSettingsDomainPayload {
     /// The orchestrator's own settings document, as it stores it. Opaque
     /// here: the orchestrator owns its shape and validates it on apply.
     pub settings: serde_json::Value,
+    /// As [`ConfigDomainPayload::stamps`], keyed by top-level setting.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
 }
 
 /// Payload for [`ConfigSyncDomain::Prompts`].
@@ -211,6 +233,9 @@ pub struct PromptsDomainPayload {
     /// User-editable `SYSTEM.md` contents (`None` when absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_md: Option<String>,
+    /// As [`ConfigDomainPayload::stamps`] (key `system_md`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
 }
 
 /// Synced per-tool approval override state.
@@ -248,6 +273,10 @@ pub struct ApprovalsDomainPayload {
     pub global_auto_approve: bool,
     #[serde(default)]
     pub tool_overrides: Vec<ToolApprovalOverrideEntry>,
+    /// As [`ConfigDomainPayload::stamps`]: `auto_approve`, and `tool/<id>`
+    /// per override (a removed one is a reset).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
 }
 
 /// One profile row in [`ProfilesDomainPayload`].
@@ -271,6 +300,9 @@ pub struct ProfilesDomainPayload {
     pub hash: String,
     #[serde(default)]
     pub items: Vec<ProfileSyncItem>,
+    /// As [`ConfigDomainPayload::stamps`], by profile id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
 }
 
 /// One file of an item: a skill bundle's file, or a memory document's text.
@@ -303,6 +335,10 @@ pub struct ConfigSyncItem {
     /// the sender's content came from its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// When the item last changed on the sender (ms since the epoch): on a
+    /// difference the later change wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<i64>,
 }
 
 /// A page of an itemized domain (`skills`, `memory`).
@@ -330,6 +366,48 @@ pub struct ItemizedDomainPayload {
 pub struct SkillUsageDomainPayload {
     pub hash: String,
     pub document: serde_json::Value,
+    /// As [`ConfigDomainPayload::stamps`], for pins (`pin/<skill>`; a
+    /// removed one is an unpin). Uses merge and need none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
+}
+
+/// Payload for [`ConfigSyncDomain::Providers`]: custom provider
+/// definitions by id, each as the catalog stores it (opaque here; the
+/// receiver validates).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProvidersDomainPayload {
+    pub hash: String,
+    #[serde(default)]
+    pub providers: BTreeMap<String, serde_json::Value>,
+    /// As [`ConfigDomainPayload::stamps`], by provider id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
+}
+
+/// Payload for [`ConfigSyncDomain::Keys`]: key values by secret handle. A
+/// value is the stored text: a password-manager reference travels as its
+/// reference. `Debug` names the handles only.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeysDomainPayload {
+    pub hash: String,
+    #[serde(default)]
+    pub keys: BTreeMap<String, String>,
+    /// As [`ConfigDomainPayload::stamps`], by handle.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
+}
+
+impl fmt::Debug for KeysDomainPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeysDomainPayload")
+            .field("hash", &self.hash)
+            .field("keys", &self.keys.keys().collect::<Vec<_>>())
+            .field("stamps", &self.stamps)
+            .finish()
+    }
 }
 
 /// Tagged per-domain payload carried inside [`ConfigSnapshotV1`].
@@ -345,6 +423,8 @@ pub enum ConfigSyncDomainPayload {
     SkillUsage(SkillUsageDomainPayload),
     Memory(ItemizedDomainPayload),
     CliHome(ItemizedDomainPayload),
+    Providers(ProvidersDomainPayload),
+    Keys(KeysDomainPayload),
 }
 
 impl ConfigSyncDomainPayload {
@@ -360,6 +440,8 @@ impl ConfigSyncDomainPayload {
             Self::SkillUsage(_) => ConfigSyncDomain::SkillUsage,
             Self::Memory(_) => ConfigSyncDomain::Memory,
             Self::CliHome(_) => ConfigSyncDomain::CliHome,
+            Self::Providers(_) => ConfigSyncDomain::Providers,
+            Self::Keys(_) => ConfigSyncDomain::Keys,
         }
     }
 
@@ -373,6 +455,8 @@ impl ConfigSyncDomainPayload {
             Self::Profiles(p) => &p.hash,
             Self::Skills(p) | Self::Memory(p) | Self::CliHome(p) => &p.hash,
             Self::SkillUsage(p) => &p.hash,
+            Self::Providers(p) => &p.hash,
+            Self::Keys(p) => &p.hash,
         }
     }
 }
@@ -398,9 +482,10 @@ pub struct ConfigSyncApplyRequest {
     /// or omitted, every domain present in `snapshot.domains` is applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub domains: Vec<ConfigSyncDomain>,
-    /// The return leg of a two-way domain: only what merges is taken (uses,
-    /// documents the receiver did not change); nothing the receiver owns is
-    /// replaced.
+    /// The second leg of a pass (the other computer's changes coming
+    /// back). Only `memory` reads it: there it takes only documents the
+    /// receiver did not change. Every other domain settles both legs the
+    /// same way, by the later change.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub merge_back: bool,
 }

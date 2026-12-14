@@ -123,17 +123,20 @@ fn a_connected_computer_gets_what_differs_once_and_says_what_is_left() {
     let (mut s, mut pump, gw_a, gw_b) = two_computers(Computer::ThisMac);
     gw_a.route("/config-sync/manifest", manifest("mac", "c1", "p1"));
     gw_a.route("/config-sync/export", export());
+    gw_a.route("/config-sync/apply", applied(&[]));
     gw_b.route("/config-sync/manifest", manifest("env-b", "c1", "p0"));
+    gw_b.route("/config-sync/export", export());
     gw_b.route("/config-sync/apply", applied(&["budget"]));
 
     config_sync::sync(&mut s);
-    assert_eq!(text(&s), "Syncing settings from This Mac…");
+    assert_eq!(text(&s), "Syncing settings with Box B…");
     settle(&mut s, &mut pump);
-    // Read from the Mac, written to the box, never the other way.
+    // Both ways: each side read once and written once (the box's later
+    // changes come back after the Mac's reached it).
     assert_eq!(gw_a.requests_to("/config-sync/export"), 1);
-    assert_eq!(gw_a.requests_to("/config-sync/apply"), 0);
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 1);
-    assert_eq!(gw_b.requests_to("/config-sync/export"), 0);
+    assert_eq!(gw_b.requests_to("/config-sync/export"), 1);
+    assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
     assert_eq!(
         text(&s),
         "Settings synced. Restart IronClaw on Box B to finish (budget)"
@@ -168,7 +171,10 @@ fn matching_computers_exchange_two_reads_and_nothing_else() {
     assert_eq!(gw_a.requests_to("/config-sync/export"), 0);
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 0);
     let line = config_sync::line(&s, "env-b", "Box B").expect("line");
-    assert_eq!(line.text, "Settings match This Mac");
+    assert_eq!(
+        line.text,
+        "In sync with Box B. Sign in to each coding CLI on each computer"
+    );
     assert_eq!(line.tone, config_sync::Tone::Good);
 
     // Leaving a page too soon after a check does not ask again; the
@@ -202,7 +208,7 @@ fn an_older_backend_is_named_and_a_switched_off_computer_is_left_alone() {
     settle(&mut s, &mut pump);
     assert_eq!(gw_b.requests_to("/config-sync/manifest"), before);
     let line = config_sync::line(&s, "env-b", "Box B").expect("line");
-    assert_eq!(line.text, "Settings sync from This Mac is off");
+    assert_eq!(line.text, "Settings sync with Box B is off");
     assert!(!line.on && !line.can_sync);
 
     // Back on: it is checked at once.
@@ -296,12 +302,15 @@ fn memory_goes_there_and_comes_back_and_a_settled_difference_is_not_carried_agai
     config_sync::sync(&mut s);
     settle(&mut s, &mut pump);
     // Each leg: the receiver's index, then the sender's page, then the
-    // receiver's apply. The return leg writes This Mac (merge only).
+    // receiver's apply. The second leg writes this computer.
     assert_eq!(gw_a.requests_to("/config-sync/export"), 2);
     assert_eq!(gw_b.requests_to("/config-sync/export"), 2);
     assert_eq!(gw_b.requests_to("/config-sync/apply"), 1);
     assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
-    assert_eq!(text(&s), "Settings match This Mac");
+    assert_eq!(
+        text(&s),
+        "In sync with Box B. Sign in to each coding CLI on each computer"
+    );
 
     // Nothing was written and the hashes still differ (one side keeps a
     // document the other removed): the next check reads the two manifests
@@ -342,6 +351,9 @@ fn a_pass_on_a_replaced_connection_is_stopped_and_its_reply_dropped() {
     settle(&mut s, &mut pump);
     pump.run_for(&mut s, Duration::from_millis(400));
     // Only the new pass's reply was taken.
-    assert_eq!(text(&s), "Settings match This Mac");
+    assert_eq!(
+        text(&s),
+        "In sync with Box B. Sign in to each coding CLI on each computer"
+    );
     assert!(s.remote.config_sync.rows["env-b"].running.is_none());
 }

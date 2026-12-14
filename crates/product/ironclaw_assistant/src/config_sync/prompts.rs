@@ -15,10 +15,16 @@ use ironclaw_product_contracts::config_sync::{
 };
 use uuid::Uuid;
 
+use std::collections::BTreeMap;
+
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256,
 };
+
+const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Prompts;
+const ITEM: &str = "system_md";
 
 pub struct PromptsDomainHandler {
     storage_root: PathBuf,
@@ -123,6 +129,36 @@ impl PromptsDomainHandler {
         Ok(())
     }
 
+    /// The prompt as an item (`system_md`) when there is one, with the
+    /// file's own change time.
+    fn items(
+        system_md: &Option<String>,
+        updated_at: Option<DateTime<Utc>>,
+    ) -> (BTreeMap<String, serde_json::Value>, BTreeMap<String, i64>) {
+        let mut items = BTreeMap::new();
+        let mut hints = BTreeMap::new();
+        if let Some(text) = system_md {
+            items.insert(ITEM.to_string(), serde_json::Value::String(text.clone()));
+            if text.trim() == ironclaw_loop_host::DEFAULT_SYSTEM_PROMPT.trim() {
+                hints.insert(ITEM.to_string(), stamps::STOCK);
+            } else if let Some(at) = updated_at {
+                hints.insert(ITEM.to_string(), at.timestamp_millis());
+            }
+        }
+        (items, hints)
+    }
+
+    async fn observed(
+        ctx: &ConfigSyncContext,
+        system_md: &Option<String>,
+        updated_at: Option<DateTime<Utc>>,
+    ) -> Result<(BTreeMap<String, serde_json::Value>, Ledger), ConfigSyncError> {
+        let (items, hints) = Self::items(system_md, updated_at);
+        let held = stamps::hashes(DOMAIN, &items)?;
+        let ledger = Ledger::observed(ctx, DOMAIN, &held, &hints, false).await?;
+        Ok((items, ledger))
+    }
+
     fn hash_content(system_md: &Option<String>) -> Result<String, ConfigSyncError> {
         let value = serde_json::json!({ "system_md": system_md });
         canonical_json_sha256(ConfigSyncDomain::Prompts, &value)
@@ -150,13 +186,16 @@ impl ConfigSyncDomainHandler for PromptsDomainHandler {
 
     async fn export(
         &self,
-        _ctx: &ConfigSyncContext,
+        ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
-        let (system_md, _) = self.read_system_md()?;
+        let (system_md, updated_at) = self.read_system_md()?;
         let hash = Self::hash_content(&system_md)?;
+        let (_, mut ledger) = Self::observed(ctx, &system_md, updated_at).await?;
+        ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::Prompts(PromptsDomainPayload {
             hash,
             system_md,
+            stamps: ledger.stamps(),
         }))
     }
 
@@ -184,7 +223,7 @@ impl ConfigSyncDomainHandler for PromptsDomainHandler {
 
     async fn apply(
         &self,
-        _ctx: &ConfigSyncContext,
+        ctx: &ConfigSyncContext,
         payload: &ConfigSyncDomainPayload,
     ) -> Result<DomainApplyResult, ConfigSyncError> {
         let ConfigSyncDomainPayload::Prompts(p) = payload else {
@@ -193,17 +232,18 @@ impl ConfigSyncDomainHandler for PromptsDomainHandler {
                 "expected prompts payload",
             ));
         };
-        let Some(incoming) = p.system_md.as_deref() else {
-            return Ok(DomainApplyResult::skipped_with_reason(
-                "source has no SYSTEM.md",
-                0,
-            ));
-        };
-        let (existing, _) = self.read_system_md()?;
-        if existing.as_deref() == Some(incoming) {
+        let (existing, updated_at) = self.read_system_md()?;
+        let (local, mut ledger) = Self::observed(ctx, &existing, updated_at).await?;
+        let (incoming, _) = Self::items(&p.system_md, None);
+        let merge = stamps::merge(&mut ledger, &local, &incoming, &p.stamps)?;
+        // A missing SYSTEM.md is never a removal: only a text is taken.
+        let Some(Some(serde_json::Value::String(text))) = merge.changes.get(ITEM) else {
+            ledger.save(ctx).await?;
             return Ok(DomainApplyResult::unchanged(1));
-        }
-        self.write_system_md_atomic(incoming)?;
+        };
+        stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
+        self.write_system_md_atomic(text)?;
+        ledger.save(ctx).await?;
         Ok(DomainApplyResult::applied(1, 0))
     }
 }

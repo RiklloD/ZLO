@@ -90,6 +90,9 @@ fn host(environment_id: &'static str, config_toml: &str, system_md: &str) -> Hos
         Arc::new(Identity(environment_id)),
         dir.path().display().to_string(),
         dir.path().join("home").display().to_string(),
+        std::sync::Arc::new(ironclaw_assistant::config_sync::notes::SettingsNotes::new(
+            std::sync::Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
+        )),
     )
     .with_handler(Arc::new(ConfigDomainHandler::new(config.clone())))
     .with_handler(Arc::new(PromptsDomainHandler::new(
@@ -102,6 +105,19 @@ fn host(environment_id: &'static str, config_toml: &str, system_md: &str) -> Hos
         prompt,
         service,
     }
+}
+
+/// A host whose texts were written after sync first looked at it: they are
+/// edits, later than anything another host held before sync.
+async fn edited_host(environment_id: &'static str, config_toml: &str, system_md: &str) -> Host {
+    let host = host(environment_id, "", "");
+    host.service
+        .export(caller(), ConfigSyncExportRequest::default())
+        .await
+        .expect("first look");
+    std::fs::write(&host.config, config_toml).expect("config");
+    std::fs::write(&host.prompt, system_md).expect("prompt");
+    host
 }
 
 fn caller() -> ProductSurfaceCaller {
@@ -122,16 +138,17 @@ const BOX: &str = "1a7d3e1f-4c1b-4b62-8c8f-7c2d9a2a3b21";
 
 #[tokio::test]
 async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_sections() {
-    let mac = host(
-        MAC,
-        "[webui]\nlisten_port = 3000\n\n[budget]\nuser_daily_usd = 25.0\n\n[runner]\nworker_count = 4\n",
-        "You are the Mac's assistant.\n",
-    );
     let boxed = host(
         BOX,
         "[webui]\nlisten_port = 9090\n\n[remote]\nenabled = true\nowner_logins = [\"box@example.com\"]\ntailnet_url = \"https://box.tail0000.ts.net\"\n\n[budget]\nuser_daily_usd = 5.0\n",
         "You are the box's assistant.\n",
     );
+    let mac = edited_host(
+        MAC,
+        "[webui]\nlisten_port = 3000\n\n[budget]\nuser_daily_usd = 25.0\n\n[runner]\nworker_count = 4\n",
+        "You are the Mac's assistant.\n",
+    )
+    .await;
 
     let before = boxed.service.manifest(caller()).await.expect("manifest");
     let source = mac.service.manifest(caller()).await.expect("manifest");
@@ -214,8 +231,8 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
 
 #[tokio::test]
 async fn only_the_asked_domains_are_applied() {
-    let mac = host(MAC, "[budget]\nuser_daily_usd = 25.0\n", "Mac prompt\n");
     let boxed = host(BOX, "[budget]\nuser_daily_usd = 5.0\n", "Box prompt\n");
+    let mac = edited_host(MAC, "[budget]\nuser_daily_usd = 25.0\n", "Mac prompt\n").await;
     let snapshot = mac
         .service
         .export(caller(), ConfigSyncExportRequest::default())
@@ -269,6 +286,9 @@ async fn store_host(environment_id: &'static str) -> StoreHost {
         Arc::new(Identity(environment_id)),
         dir.path().join("zlo").display().to_string(),
         home.clone(),
+        std::sync::Arc::new(ironclaw_assistant::config_sync::notes::SettingsNotes::new(
+            std::sync::Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
+        )),
     )
     .with_handler(Arc::new(ProfilesDomainHandler::new(Arc::clone(&engine))))
     .with_handler(Arc::new(OrchestratorSettingsDomainHandler::new(
@@ -310,10 +330,34 @@ async fn profile_of(host: &StoreHost, id: &str) -> Option<ProfileSettings> {
 }
 
 #[tokio::test]
-async fn profiles_and_settings_follow_the_source_and_keep_what_only_the_target_has() {
+async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_has() {
     let mac = store_host(MAC).await;
     let boxed = store_host(BOX).await;
     let id = |raw: &str| ironclaw_orchestrator::model::ProfileId::new(raw).expect("profile id");
+    // The box: a profile of its own, and the same id with other words.
+    boxed
+        .engine
+        .store()
+        .create_profile(&owner(), &id("box-only"), &profile("Box only", "", None))
+        .await
+        .expect("box profile");
+    boxed
+        .engine
+        .store()
+        .create_profile(
+            &owner(),
+            &id("research"),
+            &profile("Old name", "Old.", None),
+        )
+        .await
+        .expect("box research");
+    // Sync looks at the Mac, then the person edits there: the Mac's
+    // edits are the later ones.
+    mac.service
+        .export(caller(), ConfigSyncExportRequest::default())
+        .await
+        .expect("first look");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 
     // The Mac: a profile working in a folder under its home, and a setting.
     mac.engine
@@ -334,23 +378,6 @@ async fn profiles_and_settings_follow_the_source_and_keep_what_only_the_target_h
         .set_settings(&serde_json::json!({ "max_depth": 7 }))
         .await
         .expect("mac settings");
-    // The box: a profile of its own, and the same id with other words.
-    boxed
-        .engine
-        .store()
-        .create_profile(&owner(), &id("box-only"), &profile("Box only", "", None))
-        .await
-        .expect("box profile");
-    boxed
-        .engine
-        .store()
-        .create_profile(
-            &owner(),
-            &id("research"),
-            &profile("Old name", "Old.", None),
-        )
-        .await
-        .expect("box research");
 
     let snapshot = mac
         .service

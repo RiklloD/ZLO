@@ -10,10 +10,15 @@ use ironclaw_product_contracts::config_sync::{
     OrchestratorSettingsDomainPayload,
 };
 
+use std::collections::BTreeMap;
+
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256,
 };
+
+const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::OrchestratorSettings;
 
 pub struct OrchestratorSettingsDomainHandler {
     engine: Arc<Engine>,
@@ -42,6 +47,26 @@ impl OrchestratorSettingsDomainHandler {
             ConfigSyncError::validation("orchestrator_settings.model_picker", reason)
         })?;
         Ok(settings)
+    }
+
+    /// The settings as items: one per top-level setting.
+    fn items(snapshot: &serde_json::Value) -> BTreeMap<String, serde_json::Value> {
+        snapshot
+            .as_object()
+            .map(|fields| fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default()
+    }
+
+    /// Settings still at what a new installation starts with.
+    fn stock_hints(
+        items: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, i64>, ConfigSyncError> {
+        let stock = Self::items(&Self::to_snapshot(Settings::default())?);
+        Ok(items
+            .iter()
+            .filter(|(key, value)| stock.get(*key) == Some(*value))
+            .map(|(key, _)| (key.clone(), stamps::STOCK))
+            .collect())
     }
 
     fn hash_snapshot(snapshot: &serde_json::Value) -> Result<String, ConfigSyncError> {
@@ -79,7 +104,7 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
 
     async fn export(
         &self,
-        _ctx: &ConfigSyncContext,
+        ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         let current =
             self.engine
@@ -92,8 +117,17 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 })?;
         let settings = Self::to_snapshot(current)?;
         let hash = Self::hash_snapshot(&settings)?;
+        let items = Self::items(&settings);
+        let held = stamps::hashes(DOMAIN, &items)?;
+        let mut ledger =
+            Ledger::observed(ctx, DOMAIN, &held, &Self::stock_hints(&items)?, false).await?;
+        ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::OrchestratorSettings(
-            OrchestratorSettingsDomainPayload { hash, settings },
+            OrchestratorSettingsDomainPayload {
+                hash,
+                settings,
+                stamps: ledger.stamps(),
+            },
         ))
     }
 
@@ -110,7 +144,7 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
 
     async fn apply(
         &self,
-        _ctx: &ConfigSyncContext,
+        ctx: &ConfigSyncContext,
         payload: &ConfigSyncDomainPayload,
     ) -> Result<DomainApplyResult, ConfigSyncError> {
         let ConfigSyncDomainPayload::OrchestratorSettings(p) = payload else {
@@ -119,7 +153,6 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 "expected orchestrator_settings payload",
             ));
         };
-        let desired = Self::from_snapshot(&p.settings)?;
         let current =
             self.engine
                 .store()
@@ -129,9 +162,24 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                     domain: ConfigSyncDomain::OrchestratorSettings,
                     reason: error.to_string(),
                 })?;
-        if current == desired {
+        let local = Self::items(&Self::to_snapshot(current)?);
+        let held = stamps::hashes(DOMAIN, &local)?;
+        let mut ledger =
+            Ledger::observed(ctx, DOMAIN, &held, &Self::stock_hints(&local)?, false).await?;
+        let merge = stamps::merge(&mut ledger, &local, &Self::items(&p.settings), &p.stamps)?;
+        if merge.changes.is_empty() {
+            ledger.save(ctx).await?;
             return Ok(DomainApplyResult::unchanged(1));
         }
+        stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
+        let mut merged = serde_json::Map::new();
+        merged.extend(local);
+        for (key, value) in merge.changes {
+            if let Some(value) = value {
+                merged.insert(key, value);
+            }
+        }
+        let desired = Self::from_snapshot(&serde_json::Value::Object(merged))?;
 
         let patch =
             serde_json::to_value(&desired).map_err(|source| ConfigSyncError::Serialization {
@@ -146,6 +194,7 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 domain: ConfigSyncDomain::OrchestratorSettings,
                 reason: error.to_string(),
             })?;
+        ledger.save(ctx).await?;
         Ok(DomainApplyResult::applied(1, 0))
     }
 }

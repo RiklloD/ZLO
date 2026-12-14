@@ -114,6 +114,20 @@ impl OperatorSecretValueStore for RuntimeOperatorSecretValueStore {
         Ok(Some(material))
     }
 
+    async fn read_stored(
+        &self,
+        handle: &SecretHandle,
+    ) -> Result<Option<SecretString>, OperatorSecretValueStoreError> {
+        // The stored text itself: a reference is not resolved, and no lease
+        // is taken.
+        Ok(self
+            .store
+            .read_versioned(&scope(), handle)
+            .await
+            .map_err(|error| classify(&error))?
+            .map(|versioned| versioned.material))
+    }
+
     async fn delete(&self, handle: &SecretHandle) -> Result<bool, OperatorSecretValueStoreError> {
         self.store
             .delete(&scope(), handle)

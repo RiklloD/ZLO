@@ -2,6 +2,9 @@
 //!
 //! Machine-local sections (`[boot]`, `[identity]`, `[storage]`, `[webui]`,
 //! `[remote]`, `[update]`) are never exported and never overwritten on apply.
+//! Each portable section is one item: a section edited on either computer
+//! moves to the other, the later edit wins, and a removed section is
+//! removed on the other side too (`stamps`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,10 +21,13 @@ use ironclaw_product_contracts::config_sync::{
 };
 use serde_json::Value;
 
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256, rewrite_json_strings,
 };
+
+const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Config;
 
 pub struct ConfigDomainHandler {
     config_path: PathBuf,
@@ -138,9 +144,13 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
                 source,
             })?;
         let hash = canonical_json_sha256(ConfigSyncDomain::Config, &value)?;
+        let held = stamps::hashes(DOMAIN, &sections)?;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), true).await?;
+        ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::Config(ConfigDomainPayload {
             hash,
             sections,
+            stamps: ledger.stamps(),
         }))
     }
 
@@ -167,7 +177,32 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
                 "expected config payload",
             ));
         };
-        let incoming = Self::sections_map_to_portable(&config_payload.sections, Some(ctx))?;
+        let (portable, _) = self.read_portable_sections()?;
+        let local = Self::portable_to_normalized_map(&portable, ctx)?;
+        let held = stamps::hashes(DOMAIN, &local)?;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), true).await?;
+        let prior = ledger.clone();
+        let merge = stamps::merge(
+            &mut ledger,
+            &local,
+            &config_payload.sections,
+            &config_payload.stamps,
+        )?;
+        if merge.changes.is_empty() {
+            ledger.save(ctx).await?;
+            return Ok(DomainApplyResult::unchanged(
+                config_payload.sections.len() as u64
+            ));
+        }
+        stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
+        let mut merged = local;
+        for (section, value) in merge.changes.clone() {
+            match value {
+                Some(value) => merged.insert(section, value),
+                None => merged.remove(&section),
+            };
+        }
+        let incoming = Self::sections_map_to_portable(&merged, Some(ctx))?;
         let result = apply_portable_config_file(&self.config_path, &incoming).map_err(|error| {
             ConfigSyncError::Store {
                 domain: ConfigSyncDomain::Config,
@@ -175,6 +210,21 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             }
         })?;
 
+        // A section this side refused (a loopback address, a sign-in) keeps
+        // its own text, and its record stays as it was: what stayed is not
+        // an edit made here.
+        let (after, _) = self.read_portable_sections()?;
+        let after = stamps::hashes(DOMAIN, &Self::portable_to_normalized_map(&after, ctx)?)?;
+        for (section, value) in &merge.changes {
+            let wanted = value
+                .as_ref()
+                .map(|v| stamps::item_hash(DOMAIN, v))
+                .transpose()?;
+            if after.get(section) != wanted.as_ref() {
+                ledger.restore(&prior, section);
+            }
+        }
+        ledger.save(ctx).await?;
         if !result.changed {
             let mut unchanged = DomainApplyResult::unchanged(config_payload.sections.len() as u64);
             unchanged.outcome.warnings = result.warnings;

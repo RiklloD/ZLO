@@ -351,6 +351,7 @@ where
             hash: hash.clone(),
             files: None,
             base: None,
+            stamp: None,
         };
         if out.items.len() >= PAGE_ITEMS || weight + sent(&item) > PAGE_ENCODED_BYTES {
             out.next = consumed.clone();
@@ -608,6 +609,7 @@ mod tests {
             hash: "h".into(),
             files: None,
             base: None,
+            stamp: None,
         };
         let page = |keys: &[&str]| ItemizedDomainPayload {
             hash: String::new(),
