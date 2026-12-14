@@ -6,7 +6,8 @@
 //! it to the other over the connections it already holds. The target makes
 //! one thread per source thread however often it is sent; the source keeps
 //! every row and marks the thread moved (the sidebar then hides it; search
-//! still finds it). What moves and what does not is the backend's
+//! still finds it; its composer says where it continues instead of
+//! sending). A failed send is a toast (`workspace::shell::thread_move`). What moves and what does not is the backend's
 //! (`ironclaw_orchestrator::thread_moves`): the conversation, title,
 //! profile, model and small attachments travel; folders, worktrees, running
 //! work and sign-ins stay.
@@ -36,8 +37,24 @@ struct Sending {
 pub struct ThreadMoveState {
     sending: Option<Sending>,
     next_run: u64,
-    /// The last send that failed: (computer key, thread id, why).
-    pub failed: Option<(String, String, String)>,
+    /// The last send that failed, until the person closes its toast or
+    /// sends again.
+    pub failed: Option<Failure>,
+}
+
+/// A send that failed: shown as a toast wherever the person is looking,
+/// and under the thread's "Continue on" choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// The computer the thread is on, and the thread there.
+    pub from: String,
+    pub thread: String,
+    /// The thread's title, when the sidebar knows it.
+    pub title: Option<String>,
+    /// The computer it was going to, by key and name.
+    pub to: String,
+    pub to_label: String,
+    pub why: String,
 }
 
 /// A computer a thread can continue on.
@@ -59,13 +76,27 @@ pub fn targets(s: &State, from: &str) -> Vec<Target> {
         .collect()
 }
 
-/// Why the thread cannot be sent now (it is working), or `None`.
+/// Why the thread cannot be sent now (it is working, waiting on the
+/// person, or its subagents are), or `None`. The backend refuses the same
+/// threads, and a thread with queued messages, with its own sentence.
 pub fn blocker(row: Option<&InboxRow>) -> Option<&'static str> {
     match row?.status {
         Some(InboxStatus::Working) => Some("Available once this turn ends"),
+        Some(InboxStatus::NeedsInput) => Some("Available once you answer it"),
         Some(InboxStatus::Background) => Some("Available once its subagents finish"),
         _ => None,
     }
+}
+
+/// Why `thread` on the focused computer takes no message: it was sent to
+/// another computer and continues there. Its rows stay here to read, and
+/// "Continue on" that computer opens the copy there.
+pub fn moved_away(s: &State, thread: &str) -> Option<String> {
+    let to = s.workspace.inbox.row(thread)?.moved_to.as_ref()?;
+    Some(format!(
+        "This thread continues on {}. Open it there, or start a new thread here.",
+        to.label
+    ))
 }
 
 /// A send of `thread` (on `from`) is in flight.
@@ -87,7 +118,17 @@ fn label_of(s: &State, key: &str) -> String {
 /// Send `thread` from the computer `from` to the computer `to`, then open
 /// it there. One send at a time.
 pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
-    if s.remote.thread_move.sending.is_some() {
+    if let Some(busy) = s.remote.thread_move.sending.clone() {
+        if !(busy.from == from && busy.thread == thread) {
+            failed(
+                s,
+                from,
+                thread,
+                to,
+                "Another thread is on its way to another computer. Send this one once it lands."
+                    .into(),
+            );
+        }
         return;
     }
     let connections = super::config_sync::connections(s);
@@ -102,6 +143,7 @@ pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
             s,
             from,
             thread,
+            to,
             "That computer is not connected now.".into(),
         );
         return;
@@ -162,20 +204,40 @@ fn finished(s: &mut State, run: u64, result: Result<Moved, ClientError>) -> bool
                 ClientError::Refused { message, .. } => message,
                 other => format!("The thread could not be sent: {other}"),
             };
-            failed(s, &sent.from, &sent.thread, why);
+            failed(s, &sent.from, &sent.thread, &sent.to, why);
         }
     }
     true
 }
 
-/// Say why a send failed, on the thread's chat when it is open.
-fn failed(s: &mut State, from: &str, thread: &str, why: String) {
-    if from == s.onboarding.computer.key()
-        && let Some(c) = crate::chat::chat_for(s, thread)
-    {
-        c.error = Some(why.clone());
+/// Keep why a send failed: the toast (`workspace::shell::thread_move`)
+/// shows it wherever the person is, whichever computer and thread it was.
+pub(crate) fn failed(s: &mut State, from: &str, thread: &str, to: &str, why: String) {
+    let title = crate::workspace::inbox::merged::find_row(
+        s,
+        &crate::workspace::inbox::merged::RowId::new(from, thread),
+    )
+    .map(|row| crate::workspace::inbox::title_of(row).to_string());
+    s.remote.thread_move.failed = Some(Failure {
+        from: from.to_string(),
+        thread: thread.to_string(),
+        title,
+        to: to.to_string(),
+        to_label: label_of(s, to),
+        why,
+    });
+}
+
+/// The person closed the failure toast.
+pub fn dismiss(s: &mut State) {
+    s.remote.thread_move.failed = None;
+}
+
+/// "Try again" on the failure toast: the same send.
+pub fn retry(s: &mut State) {
+    if let Some(f) = s.remote.thread_move.failed.clone() {
+        send(s, &f.from, &f.thread, &f.to);
     }
-    s.remote.thread_move.failed = Some((from.to_string(), thread.to_string(), why));
 }
 
 #[cfg(test)]

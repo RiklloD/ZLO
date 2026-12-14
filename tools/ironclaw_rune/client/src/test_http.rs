@@ -26,6 +26,21 @@ pub async fn serve(status: u16, body: &'static str) -> (String, Arc<Mutex<Vec<Se
 pub async fn serve_routes(
     routes: Vec<(&'static str, u16, &'static str)>,
 ) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    serve_scripted(
+        routes
+            .into_iter()
+            .map(|(path, status, body)| (path, vec![(status, body)]))
+            .collect(),
+    )
+    .await
+}
+
+/// [`serve_routes`] with a script per route: its answers in order, the
+/// last one repeated.
+pub async fn serve_scripted(
+    routes: Vec<(&'static str, Vec<(u16, &'static str)>)>,
+) -> (String, Arc<Mutex<Vec<Seen>>>) {
+    let hits = Arc::new(Mutex::new(vec![0usize; routes.len()]));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -37,6 +52,7 @@ pub async fn serve_routes(
             };
             let log = log.clone();
             let routes = routes.clone();
+            let hits = hits.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -76,8 +92,14 @@ pub async fn serve_routes(
                 let request_line = head.lines().next().unwrap_or_default().to_string();
                 let (status, body) = routes
                     .iter()
-                    .find(|(path, _, _)| request_line.contains(path))
-                    .map_or((404, "{}"), |(_, status, body)| (*status, *body));
+                    .position(|(path, _)| request_line.contains(path))
+                    .map_or((404, "{}"), |ix| {
+                        let mut hits = hits.lock().unwrap();
+                        let answers = &routes[ix].1;
+                        let answer = answers[hits[ix].min(answers.len() - 1)];
+                        hits[ix] += 1;
+                        answer
+                    });
                 let reason = if status < 300 { "OK" } else { "ERR" };
                 let resp = format!(
                     "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",

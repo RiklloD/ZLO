@@ -211,6 +211,13 @@ pub(super) fn close_menus(s: &mut State) {
     }
 }
 
+/// Scenes: the card with its "Run on" menu open.
+pub(super) fn fixture_environment_open(s: &mut State) {
+    if let Some(x) = side_mut(s) {
+        x.details.dropdown = Some(Dropdown::Environment);
+    }
+}
+
 fn toggle_dropdown(s: &mut State, which: Dropdown) {
     if let Some(x) = side_mut(s) {
         x.details.menu_at = None;

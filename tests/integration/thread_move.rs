@@ -21,7 +21,9 @@ use ironclaw_host_api::turn::{TurnRunId, TurnScope, TurnStatus};
 use ironclaw_llm::testing::provider_chain_over;
 use ironclaw_llm::{LlmProvider, SessionConfig, create_session_manager};
 use ironclaw_loop_host::{HostManagedModelGateway, LlmModelProfilePolicy, LlmProviderModelGateway};
-use ironclaw_product_contracts::inbound_requests::ProductSubmitTurnRequest;
+use ironclaw_product_contracts::inbound_requests::{
+    ProductInboundAttachment, ProductSubmitTurnRequest,
+};
 use ironclaw_product_contracts::inbox::{INBOX_VIEW, InboxListResponse, InboxState};
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::{
@@ -121,6 +123,33 @@ impl Computer {
 
     /// Send `text` in `thread` and wait for the turn to complete.
     async fn chat(&self, thread: &str, text: &str) -> HarnessResult<()> {
+        self.chat_with(thread, text, Vec::new()).await
+    }
+
+    /// A new thread on the default profile.
+    async fn new_thread(&self) -> HarnessResult<String> {
+        let created: ProfileThreadCreateResponse = serde_json::from_value(
+            PROFILE_THREAD_CREATE_COMMAND
+                .invoke_on(
+                    &self.surface()?,
+                    ProfileThreadCreateRequest {
+                        profile_id: "default".to_string(),
+                        client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                    },
+                    ActivityId::new(),
+                )
+                .await?,
+        )?;
+        Ok(created.thread_id)
+    }
+
+    /// [`Self::chat`] with files uploaded the way the app uploads them.
+    async fn chat_with(
+        &self,
+        thread: &str,
+        text: &str,
+        attachments: Vec<ProductInboundAttachment>,
+    ) -> HarnessResult<()> {
         let response = SUBMIT_TURN_COMMAND
             .invoke_on(
                 &self.surface()?,
@@ -128,6 +157,7 @@ impl Computer {
                     client_action_id: Some(uuid::Uuid::new_v4().to_string()),
                     thread_id: Some(thread.to_string()),
                     content: Some(text.to_string()),
+                    attachments,
                     ..ProductSubmitTurnRequest::default()
                 },
                 ActivityId::new(),
@@ -166,7 +196,17 @@ impl Computer {
 
     /// The thread's timeline rows' text, every page.
     async fn transcript(&self, thread: &str) -> HarnessResult<Vec<String>> {
-        let mut out = Vec::new();
+        Ok(self
+            .rows(thread)
+            .await?
+            .iter()
+            .map(|m| m["content"].as_str().unwrap_or_default().to_string())
+            .collect())
+    }
+
+    /// The thread's timeline rows, oldest first, every page.
+    async fn rows(&self, thread: &str) -> HarnessResult<Vec<Value>> {
+        let mut pages: Vec<Vec<Value>> = Vec::new();
         let mut cursor: Option<String> = None;
         loop {
             let page = self
@@ -179,12 +219,12 @@ impl Computer {
                 })
                 .await?;
             let item = page.items.into_iter().next().unwrap_or(Value::Null);
-            for m in item["messages"].as_array().into_iter().flatten() {
-                out.push(m["content"].as_str().unwrap_or_default().to_string());
-            }
+            let mut rows: Vec<Value> = item["messages"].as_array().cloned().unwrap_or_default();
+            rows.sort_by_key(|m| m["sequence"].as_u64().unwrap_or(0));
+            pages.push(rows);
             match page.next_cursor {
                 Some(next) => cursor = Some(next),
-                None => return Ok(out),
+                None => return Ok(pages.into_iter().rev().flatten().collect()),
             }
         }
     }
@@ -212,7 +252,31 @@ async fn carry(
     target: &Computer,
     thread: &str,
 ) -> HarnessResult<ThreadMoveImportResponse> {
+    carry_parts(source, target, thread, false, &mut Vec::new()).await
+}
+
+/// [`carry`], keeping every page the source gave.
+async fn carry_logged(
+    source: &Computer,
+    target: &Computer,
+    thread: &str,
+    pages: &mut Vec<ThreadMoveExportPage>,
+) -> HarnessResult<ThreadMoveImportResponse> {
+    carry_parts(source, target, thread, false, pages).await
+}
+
+/// The carrier, cut short after the first part when `cut` (the app quit
+/// or the target dropped away mid-send). The header comes on the first
+/// part; the carrier sends it with every part.
+async fn carry_parts(
+    source: &Computer,
+    target: &Computer,
+    thread: &str,
+    cut: bool,
+    pages: &mut Vec<ThreadMoveExportPage>,
+) -> HarnessResult<ThreadMoveImportResponse> {
     let mut part = 0;
+    let mut header = None;
     let mut answer: Option<ThreadMoveImportResponse> = None;
     loop {
         let page: ThreadMoveExportPage = serde_json::from_value(
@@ -227,6 +291,10 @@ async fn carry(
                 )
                 .await?,
         )?;
+        pages.push(page.clone());
+        if let Some(first) = page.header {
+            header = Some(first);
+        }
         let reply: ThreadMoveImportResponse = serde_json::from_value(
             THREAD_MOVE_IMPORT_COMMAND
                 .invoke_on(
@@ -234,11 +302,11 @@ async fn carry(
                     ThreadMoveImportRequest {
                         from_environment_id: "env-studio".to_string(),
                         from_label: "Studio".to_string(),
-                        header: page.header,
+                        header: header.clone().ok_or("the first part has the header")?,
                         first_row: page.first_row,
                         rows: page.rows,
                         file: page.file,
-                        done: page.next_part.is_none(),
+                        done: !cut && page.next_part.is_none(),
                     },
                     ActivityId::new(),
                 )
@@ -247,7 +315,7 @@ async fn carry(
         let already = reply.already_here;
         answer.get_or_insert(reply);
         match page.next_part {
-            Some(next) if !already => part = next,
+            Some(next) if !already && !cut => part = next,
             _ => return answer.ok_or_else(|| "no part was carried".into()),
         }
     }
@@ -308,6 +376,21 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
     let studio_rows = studio.transcript(&source).await?;
     let laptop_saw_history = laptop.model_saw(ASKED) && laptop.model_saw(ANSWERED);
     let laptop_saw_message = laptop.model_saw("which posts again?");
+    // Sent on from the laptop, the thread is the conversation once: the
+    // handoff its first message there carried is not in its rows or in the
+    // next handoff a second time.
+    let onward: ThreadMoveExportPage = serde_json::from_value(
+        THREAD_MOVE_EXPORT_COMMAND
+            .invoke_on(
+                &laptop.surface()?,
+                ThreadMoveExportRequest {
+                    thread_id: arrived.thread_id.clone(),
+                    part: 0,
+                },
+                ActivityId::new(),
+            )
+            .await?,
+    )?;
     studio.runtime.shutdown().await?;
     laptop.runtime.shutdown().await?;
 
@@ -348,6 +431,23 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
         "the first turn on the laptop carries the conversation"
     );
     assert!(laptop_saw_message);
+    let onward_handoff = onward.header.ok_or("part 0 has the header")?.handoff;
+    assert_eq!(onward_handoff.matches(ASKED).count(), 1, "{onward_handoff}");
+    let onward_rows: Vec<&str> = onward
+        .rows
+        .iter()
+        .filter_map(|r| r["content"].as_str())
+        .collect();
+    assert!(
+        onward_rows
+            .iter()
+            .all(|t| !t.starts_with("Context handoff (")),
+        "{onward_rows:?}"
+    );
+    assert!(
+        onward_rows.contains(&"which posts again?"),
+        "{onward_rows:?}"
+    );
     // The studio keeps every row and shows the thread moved and settled.
     assert!(
         studio_rows.iter().any(|t| t.contains(ANSWERED)),
@@ -364,5 +464,134 @@ async fn a_thread_continues_on_another_computer_with_its_conversation() -> Harne
         ("Laptop", arrived.thread_id.as_str())
     );
     assert_eq!(row.state, InboxState::Settled);
+    Ok(())
+}
+
+/// The files a thread was given travel with it: an upload IronClaw's own
+/// loop keeps (a row's `attachments`) and a file a prompt names by path —
+/// here under a folder whose name needs JSON escaping. On the target each
+/// is a file there, named by its path there; no row keeps a reference the
+/// target cannot open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
+    use base64::Engine as _;
+    let studio = Computer::start([
+        RebornScriptedReply::text(ANSWERED),
+        RebornScriptedReply::text("read it"),
+    ])
+    .await?;
+    let laptop = Computer::start([]).await?;
+    let source = studio.new_thread().await?;
+    let uploaded = b"fence posts: cedar, 8ft".to_vec();
+    studio
+        .chat_with(
+            &source,
+            ASKED,
+            vec![ProductInboundAttachment {
+                mime_type: "text/plain".to_string(),
+                filename: Some("fence.txt".to_string()),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(&uploaded),
+                path: None,
+            }],
+        )
+        .await?;
+    let odd = tempdir()?;
+    let folder = odd.path().join("we\"ird \\ dir");
+    std::fs::create_dir_all(&folder)?;
+    let named = folder.join("plan.md");
+    std::fs::write(&named, b"# plan")?;
+    let named = named.display().to_string();
+    studio
+        .chat(
+            &source,
+            &format!("and this [Attached file \"plan.md\" is saved at: {named}]"),
+        )
+        .await?;
+
+    let mut pages = Vec::new();
+    let arrived = carry_logged(&studio, &laptop, &source, &mut pages).await?;
+    let rows = laptop.rows(&arrived.thread_id).await?;
+    studio.runtime.shutdown().await?;
+    laptop.runtime.shutdown().await?;
+
+    // The header travels once, on the first part.
+    assert!(
+        pages.len() >= 3,
+        "rows, then one part per file: {}",
+        pages.len()
+    );
+    assert!(pages[0].header.is_some());
+    assert!(pages[1..].iter().all(|p| p.header.is_none()));
+    let users: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "user").collect();
+    assert_eq!(users.len(), 2, "{rows:?}");
+    for row in &users {
+        assert!(
+            row["attachments"].as_array().is_none_or(|a| a.is_empty()),
+            "no upload reference the laptop cannot serve: {row}"
+        );
+    }
+    let saved = |row: &Value| -> HarnessResult<String> {
+        let text = row["content"].as_str().unwrap_or_default();
+        let (_, rest) = text.split_once(" is saved at: ").ok_or("names a file")?;
+        let (path, _) = rest.split_once(']').ok_or("reference closes")?;
+        Ok(path.to_string())
+    };
+    let upload = saved(users[0])?;
+    assert!(
+        users[0]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(ASKED)
+    );
+    assert_eq!(std::fs::read(&upload)?, uploaded, "{upload}");
+    let plan = saved(users[1])?;
+    assert_ne!(plan, named, "the path is the laptop's own");
+    assert_eq!(std::fs::read(&plan)?, b"# plan");
+    Ok(())
+}
+
+/// A send that stopped half way and is sent again after a new turn on the
+/// source ends exactly as a clean first send of the thread as it is now:
+/// the same rows in the same order, and the first message on the target is
+/// given the whole conversation, the new turn included.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult<()> {
+    const LATER: &str = "and-a-gate-too-3f8";
+    let studio = Computer::start([
+        RebornScriptedReply::text(ANSWERED),
+        RebornScriptedReply::text("a gate fits"),
+    ])
+    .await?;
+    let laptop = Computer::start([RebornScriptedReply::text("ok")]).await?;
+    let desk = Computer::start([]).await?;
+    let source = studio.new_thread().await?;
+    studio.chat(&source, ASKED).await?;
+    carry_parts(&studio, &laptop, &source, true, &mut Vec::new()).await?;
+    studio.chat(&source, LATER).await?;
+
+    let retried = carry(&studio, &laptop, &source).await?;
+    let clean = carry(&studio, &desk, &source).await?;
+    let on_laptop = laptop.transcript(&retried.thread_id).await?;
+    let on_desk = desk.transcript(&clean.thread_id).await?;
+    laptop.chat(&retried.thread_id, "next?").await?;
+    let saw_later = laptop.model_saw(LATER);
+    let copies = laptop.inbox().await?.rows.len();
+    for computer in [studio, laptop, desk] {
+        computer.runtime.shutdown().await?;
+    }
+
+    assert!(!retried.already_here);
+    assert_eq!(on_laptop, on_desk);
+    assert!(on_laptop.iter().any(|t| t.contains(LATER)), "{on_laptop:?}");
+    assert_eq!(
+        on_laptop
+            .iter()
+            .filter(|t| *t == "Continued here from Studio.")
+            .count(),
+        1,
+        "{on_laptop:?}"
+    );
+    assert!(saw_later, "the handoff is the conversation as it is now");
+    assert_eq!(copies, 1, "one thread arrived");
     Ok(())
 }

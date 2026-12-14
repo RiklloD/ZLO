@@ -21,8 +21,8 @@ pub(super) fn items(s: &State, thread: &str, mut menu: Menu) -> Menu {
         .thread_move
         .failed
         .as_ref()
-        .filter(|(computer, t, _)| *computer == from && t == thread)
-        .map(|(_, _, why)| why.clone());
+        .filter(|f| f.from == from && f.thread == thread)
+        .map(|f| f.why.clone());
     for target in thread_move::targets(s, &from) {
         let (from, thread, to) = (from.clone(), thread.to_string(), target.key);
         let mut item = MenuItem::new(format!("Continue on {}", target.label))
