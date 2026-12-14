@@ -30,6 +30,8 @@ pub(crate) fn connected(
     s.session = Some(session);
     inbox::apply(s, list);
     s.conn = Conn::Ready;
+    // The launch's tailnet scan: own computers to offer or pair back with.
+    crate::remote::tailnet_offer::connected(s);
     // First-run setup decides before the launch import.
     crate::onboarding::decide(s);
     start_polling(s);

@@ -221,6 +221,7 @@ pub fn discover(s: &mut State) {
             page.tailscale_state = Some(ts_state);
             page.discovery = discovery;
             super::peers::sync(s);
+            super::tailnet_offer::discovered(s);
         });
     });
 }
@@ -251,6 +252,7 @@ fn me() -> PairClient {
         label: name,
         os: crate::system::OS_NAME.into(),
         app_version: env!("CARGO_PKG_VERSION").into(),
+        environment_id: None,
     }
 }
 
@@ -389,12 +391,28 @@ pub fn submit_ssh(s: &mut State) {
 
 /// One click on a computer found on the tailnet.
 pub fn one_click(s: &mut State, origin: String, label: String) {
+    one_click_with(s, origin, label, After::Switch);
+}
+
+/// What a finished pairing does with its computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    /// Save it and switch to it (Settings → Computers, setup).
+    Switch,
+    /// Save it and keep the focus (the main window's offer).
+    Stay,
+    /// Save it quietly, failures to the log only (pairing back).
+    Back,
+}
+
+pub(crate) fn one_click_with(s: &mut State, origin: String, label: String, after: After) {
     if s.remote.page.busy.is_some() {
         return;
     }
-    let target = (origin.clone(), label.clone());
-    s.remote.page.pair_target = Some(target);
-    run_pair(s, label, move |me| async move {
+    if after == After::Switch {
+        s.remote.page.pair_target = Some((origin.clone(), label.clone()));
+    }
+    run_pair_then(s, label, after, move |me| async move {
         zlo_client::pairing::by_tailnet(&origin, me).await
     });
 }
@@ -414,6 +432,16 @@ where
     F: FnOnce(PairClient) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<Paired, PairError>> + Send + 'static,
 {
+    run_pair_then(s, what, After::Switch, pair);
+}
+
+fn run_pair_then<F, Fut>(s: &mut State, what: String, after: After, pair: F)
+where
+    F: FnOnce(PairClient) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<Paired, PairError>> + Send + 'static,
+{
+    // The other computer's app pairs back by this (`tailnet_offer`).
+    let own_environment = super::tailnet_offer::this_mac_environment_id(s);
     let Some(net) = super::net() else {
         s.remote.page.error = Some("ZLO could not start its network runtime.".into());
         return;
@@ -434,7 +462,12 @@ where
                 label: "Mac".into(),
                 os: "macOS".into(),
                 app_version: env!("CARGO_PKG_VERSION").into(),
+                environment_id: None,
             });
+        let me = PairClient {
+            environment_id: own_environment,
+            ..me
+        };
         let result = match pair(me).await {
             // The token goes to the Keychain before anything is saved.
             Ok(paired) => {
@@ -450,18 +483,28 @@ where
             }
             Err(e) => Err(e),
         };
-        handle.update(move |s, _| paired(s, result));
+        handle.update(move |s, _| paired_with(s, result, after));
     });
 }
 
 /// A pairing finished: save the computer and switch to it.
+#[cfg(test)]
 pub(crate) fn paired(s: &mut State, result: Result<Paired, PairError>) {
+    paired_with(s, result, After::Switch);
+}
+
+/// A pairing finished: save the computer, then do what `after` says.
+pub(crate) fn paired_with(s: &mut State, result: Result<Paired, PairError>, after: After) {
     s.remote.page.busy = None;
     let paired = match result {
         Ok(p) => p,
         Err(e) => {
             // A tunnel opened for this pairing is not needed any more.
             super::retain_tunnels(s);
+            if after != After::Switch {
+                super::tailnet_offer::failed(s, e.to_string(), after);
+                return;
+            }
             if matches!(e, PairError::NotOwner(_) | PairError::TailnetDisabled(_)) {
                 // The code field is the way on: it goes to that computer.
                 s.remote.page.manual_open = true;
@@ -477,6 +520,13 @@ pub(crate) fn paired(s: &mut State, result: Result<Paired, PairError>) {
     s.remote.registry.upsert(paired.environment);
     if let Err(e) = super::save_registry(s) {
         s.remote.page.error = Some(e);
+        return;
+    }
+    if after != After::Switch {
+        // The focus stays; the computer joins as a warm peer.
+        s.remote.problems.remove(&id);
+        super::tailnet_offer::succeeded(s, &id);
+        super::peers::sync(s);
         return;
     }
     let page = &mut s.remote.page;
@@ -495,6 +545,8 @@ pub(crate) fn paired(s: &mut State, result: Result<Paired, PairError>) {
 /// its Paired devices).
 pub fn remove(s: &mut State, environment_id: String) {
     s.remote.page.confirm_remove = None;
+    // Removed on purpose: no offer for it and no pairing back with it.
+    super::tailnet_offer::dismiss(s, &environment_id);
     let removed = Active::Environment(environment_id.clone());
     let was_active = s.remote.registry.active == removed;
     // A switch to or from it ends here: its late answer must not install

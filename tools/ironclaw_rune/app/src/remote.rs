@@ -26,6 +26,7 @@ pub mod link_tasks;
 pub mod linked;
 pub mod pairing;
 pub mod peers;
+pub mod tailnet_offer;
 pub mod tunnel;
 pub mod updates;
 
@@ -103,6 +104,9 @@ pub struct RemoteState {
     /// A switch in flight: the old screen stays until the new one answers.
     pub switching: Option<Switching>,
     pub page: pairing::PageState,
+    /// Own computers found on the tailnet: the offer, pairing back
+    /// (`tailnet_offer.rs`).
+    pub offer: tailnet_offer::TailnetOffer,
     /// The SSH tunnel the connection in use goes through (`tunnel::key`).
     pub tunnel: Option<String>,
     /// A Light bundle: this Mac never runs a backend and is not offered
@@ -170,6 +174,7 @@ impl Default for RemoteState {
             navigation: Default::default(),
             switching: None,
             page: Default::default(),
+            offer: Default::default(),
             tunnel: None,
             app_only: false,
             updates: Default::default(),

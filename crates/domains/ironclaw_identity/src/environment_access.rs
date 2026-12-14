@@ -113,6 +113,9 @@ struct StoredDevice {
     scopes: Vec<DeviceScope>,
     #[serde(default)]
     peer_link: Option<PeerLinkAccess>,
+    /// The environment the pairing app runs, as it said.
+    #[serde(default)]
+    environment_id: Option<String>,
 }
 
 /// What a new device grant may do.
@@ -267,6 +270,11 @@ where
             tailnet_login,
             scopes: grant.scopes,
             peer_link: grant.peer_link,
+            environment_id: client
+                .environment_id
+                .as_deref()
+                .map(|id| bounded_client_field(id, ""))
+                .filter(|id| !id.is_empty()),
         };
         let path = device_path(&device_id)?;
         self.put_record(&path, &record, CasExpectation::Absent)
@@ -498,6 +506,7 @@ where
                 scopes: record.scopes,
                 peer_link: record.peer_link,
                 expires_at: record.expires_at,
+                environment_id: record.environment_id,
             });
         }
         devices.sort_by_key(|device| device.created_at);

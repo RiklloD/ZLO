@@ -480,6 +480,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
         "Choose the computer with your code. We'll set up agents and projects on it.",
     )
     .child(section(s, "computers", None, rows))
+    .children(super::tailnet_access::row_view(s, k))
     .child(pairing(s, k));
     if matches!(s.conn, Conn::Failed { .. }) {
         body = body.child(

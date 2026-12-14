@@ -41,6 +41,7 @@ fn client(label: &str) -> PairClient {
         label: label.to_string(),
         os: "macOS".to_string(),
         app_version: "0.1.0".to_string(),
+        environment_id: None,
     }
 }
 
@@ -323,14 +324,32 @@ async fn tailnet_owner_pairing_records_how_the_device_paired() {
     let root = root();
     let access = ready(&root).await;
     let paired = access
-        .pair_tailnet_owner("owner@example.com", client("Laptop"))
+        .pair_tailnet_owner(
+            "owner@example.com",
+            PairClient {
+                environment_id: Some(" env-laptop ".into()),
+                ..client("Laptop")
+            },
+        )
         .await
         .expect("pair");
+    // A device that names no environment lists none.
+    access
+        .pair_tailnet_owner("owner@example.com", client("Phone"))
+        .await
+        .expect("pair phone");
     let listed = access.list_devices(None).await.expect("list").devices;
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].device_id, paired.device_id);
-    assert_eq!(listed[0].paired_by, DevicePairedBy::TailnetIdentity);
-    assert!(!listed[0].current);
+    assert_eq!(listed.len(), 2);
+    let laptop = listed
+        .iter()
+        .find(|d| d.device_id == paired.device_id)
+        .expect("laptop listed");
+    assert_eq!(laptop.paired_by, DevicePairedBy::TailnetIdentity);
+    assert!(!laptop.current);
+    // The pairing app's own environment is kept, so its app can pair back.
+    assert_eq!(laptop.environment_id.as_deref(), Some("env-laptop"));
+    let phone = listed.iter().find(|d| d.label == "Phone").expect("phone");
+    assert_eq!(phone.environment_id, None);
 }
 
 #[test]

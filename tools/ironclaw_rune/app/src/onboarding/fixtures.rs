@@ -34,6 +34,23 @@ pub fn connect(s: &mut State) {
     }];
 }
 
+/// Tailscale is up on a fresh computer and its access still off: setup's
+/// Connect step offers it in one click (`onboarding/tailnet_access.rs`).
+pub fn connect_access(s: &mut State) {
+    use zlo_client::tailnet::{TailnetSelfInfo, TailscaleState};
+    base(s, Step::Connect);
+    s.remote.page.tailscale = Some(true);
+    s.remote.page.tailscale_state = Some(TailscaleState::Running(TailnetSelfInfo {
+        dns_name: "new-mac.tailabc123.ts.net".into(),
+        host_name: "new-mac".into(),
+        tailnet_name: "tailabc123.ts.net".into(),
+        login_name: Some("you@example.com".into()),
+        ips: Vec::new(),
+        https_ready: true,
+        version: "1.90.0".into(),
+    }));
+}
+
 pub fn pairing(s: &mut State) {
     base(s, Step::Connect);
     s.onboarding.connect.pairing_open = true;

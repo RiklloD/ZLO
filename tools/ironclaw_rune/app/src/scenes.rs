@@ -343,6 +343,10 @@ pub const SCENES: &[Scene] = &[
         crate::onboarding::fixtures::agents_long,
     ),
     ("onboarding-connect", crate::onboarding::fixtures::connect),
+    (
+        "onboarding-connect-access",
+        crate::onboarding::fixtures::connect_access,
+    ),
     ("onboarding-pairing", crate::onboarding::fixtures::pairing),
     ("onboarding-projects", crate::onboarding::fixtures::projects),
     (
@@ -541,6 +545,12 @@ pub const SCENES: &[Scene] = &[
     ("thread-drag-draft", ws::fixture_thread_drag_draft),
     ("traces", |s| {
         page_with(s, Page::Traces, crate::pages::settings::fixture)
+    }),
+    ("tailnet-offer", |s| {
+        crate::workspace::shell::tailnet_offer::fixture(s, false)
+    }),
+    ("tailnet-offer-connecting", |s| {
+        crate::workspace::shell::tailnet_offer::fixture(s, true)
     }),
     ("update-available", |s| {
         crate::workspace::fixtures::fixture_update(s, "available")

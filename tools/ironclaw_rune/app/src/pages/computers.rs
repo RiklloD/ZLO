@@ -725,6 +725,10 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
 
 // ── Add a computer (Tailscale peers + folded Other ways) ─────────────────
 
+/// The tailnet list's empty state: what to do on the other computer.
+pub(crate) const NOTHING_FOUND: &str = "Nothing found yet: on the other computer, install ZLO, \
+     sign in to Tailscale with this same account, and turn on Tailscale access (setup offers it, or Settings → Computers).";
+
 fn add_computer_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let page = &s.remote.page;
@@ -773,7 +777,7 @@ fn add_computer_card(s: &State, k: &Kit) -> El {
             zone_a = zone_a.child(
                 muted(
                     p,
-                    "No other computer running ZLO on your tailnet. On the other one, install ZLO and turn on Tailscale access.",
+                    NOTHING_FOUND,
                 )
                 .px(16.)
                 .pb(14.),
@@ -960,7 +964,7 @@ fn manual_pairing_body(s: &State, k: &Kit) -> El {
                 );
             (
                 r,
-                "On the other computer: Settings → Computers → Pair a phone or computer, or run `zlo pair`.",
+                "Make the code on the other computer: Settings → Computers → Pair a phone or computer, or `zlo pair` in its terminal.",
             )
         }
         AddVia::Ssh => {

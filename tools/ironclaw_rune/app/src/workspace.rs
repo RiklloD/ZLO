@@ -591,6 +591,8 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     crate::onboarding::window_focus(s, focused);
     // Back in front: catch up on whatever finished meanwhile.
     if focused {
+        // After the connection: the scan reads This Mac's devices.
+        crate::remote::tailnet_offer::window_active(s);
         inbox::refresh(s);
         restore_composer(s);
     }
