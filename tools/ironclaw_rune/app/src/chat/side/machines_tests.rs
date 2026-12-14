@@ -54,6 +54,16 @@ mod tab {
     fn fleet_state() -> State {
         let mut s = crate::chat::fixtures::test_state();
         fixtures::machines(&mut s);
+        // The fixture's unpaired computers would raise the "is on your
+        // tailnet" toast over the line; these tests press the line.
+        s.prefs.tailnet_offer_dismissed = s
+            .remote
+            .page
+            .discovery
+            .iter()
+            .flat_map(|d| d.found.iter())
+            .map(|f| f.descriptor.environment_id.clone())
+            .collect();
         s
     }
 
