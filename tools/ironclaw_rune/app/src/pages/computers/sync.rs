@@ -11,7 +11,8 @@ use crate::pages::common::{Btn, switch};
 use crate::remote::config_sync::{self, Tone as SyncTone};
 use crate::state::State;
 
-/// Whether This Mac's settings reach this computer, under its card.
+/// Whether this computer and that one keep the same settings, under its
+/// card.
 /// Shown when carrying news (warn/bad/actionable) or when toggled off.
 pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
     let p = &s.palette;
@@ -48,7 +49,7 @@ pub(super) fn line(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
         k,
         on,
         false,
-        &format!("Sync settings from This Mac to {label}"),
+        &format!("Sync settings with {label}"),
         move |s: &mut State| config_sync::set_enabled(s, &target, !on),
     )))
 }

@@ -286,21 +286,26 @@ fn host(id: &'static str) -> Host {
         Arc::new(InMemoryBackend::new()),
     );
     let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
-    let service = ConfigSyncService::new(Arc::new(Identity(id)), "/data", "/home/alice")
-        .with_handler(Arc::new(
-            MemoryDomainHandler::new(
-                documents.clone() as Arc<dyn MemoryDocumentsSource>,
-                Arc::new(Bases::default()),
-            )
-            .with_index_ttl(Duration::ZERO),
-        ))
-        .with_handler(Arc::new(SkillUsageDomainHandler::new(
-            SharedSkillUsage::new(usage.clone()),
-        )))
-        .with_handler(Arc::new(SkillsDomainHandler::new(
-            skills.clone(),
-            notes.clone(),
-        )));
+    let service = ConfigSyncService::new(
+        Arc::new(Identity(id)),
+        "/data",
+        "/home/alice",
+        notes.clone(),
+    )
+    .with_handler(Arc::new(
+        MemoryDomainHandler::new(
+            documents.clone() as Arc<dyn MemoryDocumentsSource>,
+            Arc::new(Bases::default()),
+        )
+        .with_index_ttl(Duration::ZERO),
+    ))
+    .with_handler(Arc::new(SkillUsageDomainHandler::new(
+        SharedSkillUsage::new(usage.clone()),
+    )))
+    .with_handler(Arc::new(SkillsDomainHandler::new(
+        skills.clone(),
+        notes.clone(),
+    )));
     Host {
         id,
         documents,
@@ -410,7 +415,7 @@ async fn leg(
 /// A whole pass: there, and back for a two-way domain.
 async fn sync(mac: &Host, boxed: &Host, domain: ConfigSyncDomain) -> Vec<String> {
     let mut reports = leg(mac, boxed, domain, false).await;
-    if domain.two_way() {
+    if domain != ConfigSyncDomain::Config {
         reports.extend(leg(boxed, mac, domain, true).await);
         // Something moved: one more round, which carries nothing and lets
         // each side record what both now hold.
@@ -567,7 +572,7 @@ fn name(raw: &str) -> SkillUsageName {
 }
 
 #[tokio::test]
-async fn skill_uses_merge_both_ways_and_pins_follow_the_mac() {
+async fn skill_uses_and_pins_merge_both_ways() {
     let (mac, boxed) = (host(MAC), host(BOX));
     let harness: SkillUsageSource =
         serde_json::from_value(serde_json::json!("harness")).expect("source");
@@ -603,10 +608,13 @@ async fn skill_uses_merge_both_ways_and_pins_follow_the_mac() {
         let ledger = &document.sources[&harness].ledger;
         assert_eq!(ledger[&name("deploy")], used(7, 100), "{}", host.id);
         assert_eq!(ledger[&name("review")], used(2, 300), "{}", host.id);
-        // The Mac's pins are the pins: its own kept, the box's own gone.
+        // Each side's pins reached the other.
         assert_eq!(
             document.pins,
-            BTreeMap::from([(name("deploy"), SkillPin::AlwaysFull)]),
+            BTreeMap::from([
+                (name("deploy"), SkillPin::AlwaysFull),
+                (name("old"), SkillPin::Off)
+            ]),
             "{}",
             host.id
         );
@@ -620,8 +628,21 @@ async fn skill_uses_merge_both_ways_and_pins_follow_the_mac() {
 const DEPLOY: &str = "---\nname: deploy\ndescription: ship it\n---\n# Deploy\n";
 
 #[tokio::test]
-async fn skills_arrive_whole_and_the_boxs_own_are_kept() {
+async fn skills_arrive_whole_both_ways_and_the_later_edit_wins() {
     let (mac, boxed) = (host(MAC), host(BOX));
+    // Sync looked at the Mac before its skill was written: the Mac's
+    // `deploy` is the later edit.
+    mac.service
+        .export(
+            caller(),
+            ConfigSyncExportRequest {
+                domains: vec![ConfigSyncDomain::Skills],
+                index_only: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("first look");
     mac.skills
         .install_for_scope(scope(), None, DEPLOY)
         .await
@@ -667,14 +688,22 @@ async fn skills_arrive_whole_and_the_boxs_own_are_kept() {
             .is_ok(),
         "a skill only the box has is kept"
     );
-    // The Mac was only read.
+    // The box's own skill reached the Mac; the Mac's `deploy` stayed.
     assert_eq!(
         mac.skills
             .list_for_scope(scope())
             .await
             .expect("list")
             .len(),
-        1
+        2
+    );
+    assert_eq!(
+        mac.skills
+            .read_content_for_scope(scope(), "deploy")
+            .await
+            .expect("deploy")
+            .content,
+        DEPLOY
     );
     // Nothing left to apply.
     let again = leg(&mac, &boxed, ConfigSyncDomain::Skills, false).await;
@@ -1128,7 +1157,7 @@ impl ironclaw_product_contracts::operator_tools::RebornOperatorToolCatalog for N
 }
 
 #[tokio::test]
-async fn a_restriction_the_mac_resets_is_taken_back_and_the_boxs_own_are_kept() {
+async fn an_override_reset_on_either_computer_is_reset_on_the_other_and_a_later_change_wins() {
     use ironclaw_approvals::test_support::{
         in_memory_backed_auto_approve_setting_store,
         in_memory_backed_capability_permission_override_store,
@@ -1151,13 +1180,12 @@ async fn a_restriction_the_mac_resets_is_taken_back_and_the_boxs_own_are_kept() 
             Arc::new(in_memory_backed_capability_permission_override_store());
         let notes: Arc<dyn SyncNotes> =
             Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
-        let service = ConfigSyncService::new(Arc::new(Identity(id)), "/data", "/home/alice")
+        let service = ConfigSyncService::new(Arc::new(Identity(id)), "/data", "/home/alice", notes)
             .with_handler(Arc::new(ApprovalsDomainHandler::new(
                 Arc::new(in_memory_backed_auto_approve_setting_store()),
                 overrides.clone(),
                 Arc::new(in_memory_backed_persistent_approval_policy_store()),
                 Arc::new(NoTools),
-                notes,
             )));
         Side { overrides, service }
     };
@@ -1204,8 +1232,8 @@ async fn a_restriction_the_mac_resets_is_taken_back_and_the_boxs_own_are_kept() 
             out
         }
     };
-    let pass = || async {
-        let snapshot = mac
+    let leg = |from: &'static Side, to: &'static Side| async move {
+        let snapshot = from
             .service
             .export(
                 caller(),
@@ -1216,8 +1244,7 @@ async fn a_restriction_the_mac_resets_is_taken_back_and_the_boxs_own_are_kept() 
             )
             .await
             .expect("export");
-        boxed
-            .service
+        to.service
             .apply(
                 caller(),
                 ConfigSyncApplyRequest {
@@ -1227,45 +1254,48 @@ async fn a_restriction_the_mac_resets_is_taken_back_and_the_boxs_own_are_kept() 
                 },
             )
             .await
-            .expect("apply");
+            .expect("apply")
+    };
+    let (mac, boxed): (&'static Side, &'static Side) =
+        (Box::leak(Box::new(mac)), Box::leak(Box::new(boxed)));
+    // Both legs, the way each app carries them.
+    let pass = || async {
+        leg(mac, boxed).await;
+        leg(boxed, mac).await;
     };
 
     let off = Some(CapabilityPermissionOverride::Disabled);
-    set(&mac, "demo.shared", off).await;
-    set(&mac, "demo.edited", off).await;
-    set(&mac, "demo.set_again", off).await;
-    set(&boxed, "demo.box_only", off).await;
+    set(mac, "demo.shared", off).await;
+    set(mac, "demo.edited", off).await;
+    set(boxed, "demo.box_only", off).await;
     pass().await;
-    assert_eq!(
-        held(&boxed).await,
-        [
-            "demo.box_only",
-            "demo.edited",
-            "demo.set_again",
-            "demo.shared"
-        ]
-    );
-    // On the box one is put back to default and then switched off again:
-    // the same state as sync left, and the box's own decision now.
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    set(&boxed, "demo.set_again", None).await;
-    set(&boxed, "demo.set_again", off).await;
+    // Each side's own reached the other.
+    let all = ["demo.box_only", "demo.edited", "demo.shared"];
+    assert_eq!(held(boxed).await, all);
+    assert_eq!(held(mac).await, all);
 
-    // The box changes one that sync made; the Mac then resets both of its.
+    // Reset on the box: reset on the Mac too.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    set(boxed, "demo.box_only", None).await;
+    set(mac, "demo.edited", None).await;
+    pass().await;
+    assert_eq!(held(boxed).await, ["demo.shared"]);
+    assert_eq!(held(mac).await, ["demo.shared"]);
+
+    // The box sets one again after the Mac's reset was seen: the later
+    // change wins on both.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     set(
-        &boxed,
+        boxed,
         "demo.edited",
         Some(CapabilityPermissionOverride::AskEachTime),
     )
     .await;
-    set(&mac, "demo.shared", None).await;
-    set(&mac, "demo.edited", None).await;
-    set(&mac, "demo.set_again", None).await;
     pass().await;
-    // Taken back: the one still as sync made it. Kept: the box's own, the
-    // one the box changed, and the one it set again itself.
-    assert_eq!(
-        held(&boxed).await,
-        ["demo.box_only", "demo.edited", "demo.set_again"]
-    );
+    assert_eq!(held(mac).await, ["demo.edited", "demo.shared"]);
+    // A second pass moves nothing.
+    let quiet = leg(mac, boxed).await;
+    assert_eq!(quiet.domains[&APPROVALS].applied_count, 0);
+    let quiet = leg(boxed, mac).await;
+    assert_eq!(quiet.domains[&APPROVALS].applied_count, 0);
 }

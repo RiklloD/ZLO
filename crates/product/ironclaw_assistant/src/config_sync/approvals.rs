@@ -2,6 +2,11 @@
 //! permission overrides (`always_allow`, `ask_each_time`, `disabled`).
 //!
 //! Never reads or writes `orch_cli_approvals` (runtime audit history).
+//!
+//! Each setting is one item (`auto_approve`, `tool/<id>`); a change on
+//! either computer moves to the other, the later one wins, and an override
+//! reset to the default on one computer is reset on the other too
+//! (`stamps`). A locked tool is never changed by sync.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -28,115 +33,85 @@ use ironclaw_product_contracts::operator_tools::{
     RebornOperatorToolCatalog, RebornOperatorToolInfo,
 };
 
+use serde_json::Value;
+
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256,
 };
+
+const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Approvals;
+const AUTO_APPROVE: &str = "auto_approve";
+const TOOL: &str = "tool/";
 
 pub struct ApprovalsDomainHandler {
     auto_approve: Arc<dyn AutoApproveSettingStorePort>,
     overrides: Arc<dyn CapabilityPermissionOverrideStorePort>,
     persistent_policies: Arc<dyn PersistentApprovalPolicyStorePort>,
     tool_catalog: Arc<dyn RebornOperatorToolCatalog>,
-    /// Where the overrides and grants a sync made here are remembered, so
-    /// one the source later resets can be taken back.
-    notes: Arc<dyn super::notes::SyncNotes>,
 }
 
-/// One override or grant a pass made here: the state it set, and when the
-/// record that holds it was last written, as read back after the pass.
-/// `at` is `None` between the note of an intent and the pass's end.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "MadeEntryWire")]
-struct MadeEntry {
-    state: ToolApprovalSyncState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    at: Option<DateTime<Utc>>,
-}
-
-/// A record as it may be found: as written now, or the bare state an
-/// earlier build wrote (read as an entry that was never stamped).
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum MadeEntryWire {
-    Stamped {
-        state: ToolApprovalSyncState,
-        #[serde(default)]
-        at: Option<DateTime<Utc>>,
-    },
-    Bare(ToolApprovalSyncState),
-}
-
-impl From<MadeEntryWire> for MadeEntry {
-    fn from(wire: MadeEntryWire) -> Self {
-        match wire {
-            MadeEntryWire::Stamped { state, at } => Self { state, at },
-            MadeEntryWire::Bare(state) => Self { state, at: None },
-        }
+fn store_error(error: impl std::fmt::Display) -> ConfigSyncError {
+    ConfigSyncError::Store {
+        domain: DOMAIN,
+        reason: error.to_string(),
     }
 }
 
-/// What sync made here for one other computer, by tool.
-type Made = BTreeMap<String, MadeEntry>;
+/// The approval settings as items: the global toggle, and one per tool
+/// override (`tool/<id>`; a removed one is a reset to the default).
+fn as_items(
+    global_auto_approve: bool,
+    tool_overrides: &[ToolApprovalOverrideEntry],
+) -> BTreeMap<String, Value> {
+    let mut items = BTreeMap::from([(AUTO_APPROVE.to_string(), Value::Bool(global_auto_approve))]);
+    for entry in tool_overrides {
+        items.insert(
+            format!("{TOOL}{}", entry.capability_id),
+            Value::String(entry.state.as_str().to_string()),
+        );
+    }
+    items
+}
+
+fn parse_state(value: &Value) -> Option<ToolApprovalSyncState> {
+    serde_json::from_value(value.clone()).ok()
+}
 
 impl ApprovalsDomainHandler {
-    /// The record's path, when there is a place to keep one and the ids
-    /// can name it.
-    fn made_path(ctx: &ConfigSyncContext) -> Option<[String; 4]> {
-        let names = [
-            "approvals-made".to_string(),
-            ctx.caller.tenant_id.as_str().to_string(),
-            ctx.caller.user_id.as_str().to_string(),
-            ctx.peer_environment_id.clone()?,
-        ];
-        names
-            .iter()
-            .all(|name| super::notes::safe_name(name))
-            .then_some(names)
-    }
-
-    async fn made(&self, ctx: &ConfigSyncContext) -> Result<Made, ConfigSyncError> {
-        let Some(path) = Self::made_path(ctx) else {
-            return Ok(Made::new());
-        };
-        let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        match self.notes.read(&path).await? {
-            Some(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|source| ConfigSyncError::Serialization {
-                    domain: ConfigSyncDomain::Approvals,
-                    source,
-                })
-            }
-            None => Ok(Made::new()),
-        }
-    }
-
-    async fn remember(&self, ctx: &ConfigSyncContext, made: &Made) -> Result<(), ConfigSyncError> {
-        let Some(path) = Self::made_path(ctx) else {
-            return Ok(());
-        };
-        let path: Vec<&str> = path.iter().map(String::as_str).collect();
-        let bytes = serde_json::to_vec(made).map_err(|source| ConfigSyncError::Serialization {
-            domain: ConfigSyncDomain::Approvals,
-            source,
-        })?;
-        self.notes.write(&path, &bytes).await
-    }
-
     pub fn new(
         auto_approve: Arc<dyn AutoApproveSettingStorePort>,
         overrides: Arc<dyn CapabilityPermissionOverrideStorePort>,
         persistent_policies: Arc<dyn PersistentApprovalPolicyStorePort>,
         tool_catalog: Arc<dyn RebornOperatorToolCatalog>,
-        notes: Arc<dyn super::notes::SyncNotes>,
     ) -> Self {
         Self {
             auto_approve,
             overrides,
             persistent_policies,
             tool_catalog,
-            notes,
         }
+    }
+
+    async fn local(
+        &self,
+        ctx: &ConfigSyncContext,
+    ) -> Result<
+        (
+            bool,
+            Vec<ToolApprovalOverrideEntry>,
+            BTreeMap<String, Value>,
+            Ledger,
+        ),
+        ConfigSyncError,
+    > {
+        let (auto, overrides, _) = self.read_state(ctx).await?;
+        let items = as_items(auto, &overrides);
+        let held = stamps::hashes(DOMAIN, &items)?;
+        let hints = self.changed_at(ctx).await?;
+        let ledger = Ledger::observed(ctx, DOMAIN, &held, &hints, true).await?;
+        Ok((auto, overrides, items, ledger))
     }
 
     fn settings_scope(ctx: &ConfigSyncContext) -> ResourceScope {
@@ -161,6 +136,56 @@ impl ApprovalsDomainHandler {
                     EffectKind::Financial | EffectKind::ModifyApproval | EffectKind::ModifyBudget
                 )
             })
+    }
+
+    /// When the record behind each item was last written, as the stores
+    /// say (ms since the epoch).
+    async fn changed_at(
+        &self,
+        ctx: &ConfigSyncContext,
+    ) -> Result<BTreeMap<String, i64>, ConfigSyncError> {
+        let scope = Self::settings_scope(ctx);
+        let mut out = BTreeMap::new();
+        if let Some(record) = self
+            .auto_approve
+            .get(&AutoApproveSettingKey::from_resource_scope(&scope))
+            .await
+            .map_err(store_error)?
+        {
+            out.insert(
+                AUTO_APPROVE.to_string(),
+                record.updated_at.timestamp_millis(),
+            );
+        }
+        if self.persistent_policies.supports_scope_listing() {
+            for policy in self
+                .persistent_policies
+                .list_for_scope_action(&scope, PersistentApprovalAction::Dispatch)
+                .await
+                .map_err(store_error)?
+            {
+                if policy.active_grant().is_some() {
+                    out.insert(
+                        format!("{TOOL}{}", policy.key.capability_id.as_str()),
+                        policy.updated_at.timestamp_millis(),
+                    );
+                }
+            }
+        }
+        if self.overrides.supports_scope_listing() {
+            for record in self
+                .overrides
+                .list_for_scope(&scope)
+                .await
+                .map_err(store_error)?
+            {
+                out.insert(
+                    format!("{TOOL}{}", record.key.capability_id.as_str()),
+                    record.updated_at.timestamp_millis(),
+                );
+            }
+        }
+        Ok(out)
     }
 
     async fn read_state(
@@ -238,50 +263,6 @@ impl ApprovalsDomainHandler {
         Ok((global_auto_approve, tool_overrides, latest_updated))
     }
 
-    /// When the record that decides each tool's state was last written:
-    /// a change made on this computer since, even back to the same state,
-    /// moves it.
-    async fn stamps(
-        &self,
-        ctx: &ConfigSyncContext,
-    ) -> Result<BTreeMap<String, DateTime<Utc>>, ConfigSyncError> {
-        let scope = Self::settings_scope(ctx);
-        let store = |error: &dyn std::fmt::Display| ConfigSyncError::Store {
-            domain: ConfigSyncDomain::Approvals,
-            reason: error.to_string(),
-        };
-        let mut out = BTreeMap::new();
-        if self.persistent_policies.supports_scope_listing() {
-            for policy in self
-                .persistent_policies
-                .list_for_scope_action(&scope, PersistentApprovalAction::Dispatch)
-                .await
-                .map_err(|error| store(&error))?
-            {
-                if policy.active_grant().is_some() {
-                    out.insert(
-                        policy.key.capability_id.as_str().to_string(),
-                        policy.updated_at,
-                    );
-                }
-            }
-        }
-        if self.overrides.supports_scope_listing() {
-            for record in self
-                .overrides
-                .list_for_scope(&scope)
-                .await
-                .map_err(|error| store(&error))?
-            {
-                out.insert(
-                    record.key.capability_id.as_str().to_string(),
-                    record.updated_at,
-                );
-            }
-        }
-        Ok(out)
-    }
-
     fn hash_state(
         global_auto_approve: bool,
         tool_overrides: &[ToolApprovalOverrideEntry],
@@ -327,12 +308,14 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
-        let (global_auto_approve, tool_overrides, _) = self.read_state(ctx).await?;
+        let (global_auto_approve, tool_overrides, _, mut ledger) = self.local(ctx).await?;
+        ledger.save(ctx).await?;
         let hash = Self::hash_state(global_auto_approve, &tool_overrides)?;
         Ok(ConfigSyncDomainPayload::Approvals(ApprovalsDomainPayload {
             hash,
             global_auto_approve,
             tool_overrides,
+            stamps: ledger.stamps(),
         }))
     }
 
@@ -372,18 +355,12 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
                 "expected approvals payload",
             ));
         };
+        let (_, _, local, mut ledger) = self.local(ctx).await?;
+        let prior = ledger.clone();
+        let incoming = as_items(p.global_auto_approve, &p.tool_overrides);
+        let merge = stamps::merge(&mut ledger, &local, &incoming, &p.stamps)?;
+        stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
         let scope = Self::settings_scope(ctx);
-        let (current_auto, current_overrides, _) = self.read_state(ctx).await?;
-        let current_map: BTreeMap<&str, ToolApprovalSyncState> = current_overrides
-            .iter()
-            .map(|e| (e.capability_id.as_str(), e.state))
-            .collect();
-        let desired_map: BTreeMap<&str, ToolApprovalSyncState> = p
-            .tool_overrides
-            .iter()
-            .map(|e| (e.capability_id.as_str(), e.state))
-            .collect();
-
         let tools = self
             .tool_catalog
             .list_operator_tools(&ctx.caller.user_id)
@@ -394,101 +371,69 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
             .collect();
 
         let mut applied_count: u64 = 0;
-        let mut skipped_count: u64 = 0;
         let mut warnings = Vec::new();
-        // What earlier passes from this computer made here, and what this
-        // one leaves standing.
-        let made_before = self.made(ctx).await?;
-        let stamps_before = self.stamps(ctx).await?;
-        // Still as a pass left it: the same state, in a record not written
-        // since (an entry noted but never stamped goes by its state).
-        let untouched = |cap_id: &str, entry: &MadeEntry| {
-            current_map.get(cap_id) == Some(&entry.state)
-                && entry
-                    .at
-                    .is_none_or(|at| stamps_before.get(cap_id) == Some(&at))
-        };
-        let mut made: BTreeMap<String, ToolApprovalSyncState> = BTreeMap::new();
-        // What this pass is about to make is noted before it is made: a
-        // grant must never stand on this computer without a note that
-        // sync put it there, or it could not be taken back.
-        let mut intent = made_before.clone();
-        for (&cap_id, &state) in &desired_map {
-            if current_map.get(cap_id) != Some(&state) {
-                intent.insert(cap_id.to_string(), MadeEntry { state, at: None });
-            }
-        }
-        if intent != made_before {
-            self.remember(ctx, &intent).await?;
-        }
-
-        // 1. Global auto-approve toggle.
-        if current_auto != p.global_auto_approve {
-            self.auto_approve
-                .set(AutoApproveSettingInput {
-                    scope: scope.clone(),
-                    enabled: p.global_auto_approve,
-                    updated_by: Principal::User(ctx.caller.user_id.clone()),
-                })
-                .await
-                .map_err(|error| ConfigSyncError::Store {
-                    domain: ConfigSyncDomain::Approvals,
-                    reason: error.to_string(),
-                })?;
-            applied_count += 1;
-        } else {
-            skipped_count += 1;
-        }
-
-        // 2. Upsert incoming per-tool overrides.
-        for (&cap_id, &desired_state) in &desired_map {
-            if current_map.get(cap_id) == Some(&desired_state) {
-                // Still as a pass made it: still sync's to take back.
-                if made_before
-                    .get(cap_id)
-                    .is_some_and(|entry| untouched(cap_id, entry))
-                {
-                    made.insert(cap_id.to_string(), desired_state);
-                }
-                skipped_count += 1;
+        for (key, value) in &merge.changes {
+            if key == AUTO_APPROVE {
+                let Some(enabled) = value.as_ref().and_then(Value::as_bool) else {
+                    ledger.restore(&prior, key);
+                    continue;
+                };
+                self.auto_approve
+                    .set(AutoApproveSettingInput {
+                        scope: scope.clone(),
+                        enabled,
+                        updated_by: Principal::User(ctx.caller.user_id.clone()),
+                    })
+                    .await
+                    .map_err(store_error)?;
+                applied_count += 1;
                 continue;
             }
+            let Some(cap_id) = key.strip_prefix(TOOL) else {
+                ledger.restore(&prior, key);
+                continue;
+            };
             let capability_id = CapabilityId::new(cap_id).map_err(|error| {
                 ConfigSyncError::validation(
                     "approvals.tool_overrides",
                     format!("invalid capability_id `{cap_id}`: {error}"),
                 )
             })?;
-            match desired_state {
-                ToolApprovalSyncState::AskEachTime | ToolApprovalSyncState::Disabled => {
-                    if let Some(tool) = tools_by_id.get(cap_id) {
-                        if Self::is_locked(tool) {
-                            warnings.push(format!("skipped locked tool `{cap_id}`"));
-                            skipped_count += 1;
-                            continue;
-                        }
-                        let policy_key = PersistentApprovalPolicyKey::new(
-                            &scope,
-                            PersistentApprovalAction::Dispatch,
-                            tool.capability_id.clone(),
-                            Principal::Extension(tool.provider.clone()),
-                        );
-                        match self.persistent_policies.revoke(&policy_key).await {
-                            Ok(_) | Err(PersistentApprovalPolicyError::UnknownPolicy) => {}
-                            Err(error) => {
-                                return Err(ConfigSyncError::Store {
-                                    domain: ConfigSyncDomain::Approvals,
-                                    reason: error.to_string(),
-                                });
-                            }
-                        }
-                    }
-                    let override_state = match desired_state {
-                        ToolApprovalSyncState::AskEachTime => {
-                            CapabilityPermissionOverride::AskEachTime
-                        }
-                        ToolApprovalSyncState::Disabled => CapabilityPermissionOverride::Disabled,
-                        ToolApprovalSyncState::AlwaysAllow => unreachable!(),
+            let tool = tools_by_id.get(cap_id).copied();
+            if tool.is_some_and(Self::is_locked) {
+                warnings.push(format!("skipped locked tool `{cap_id}`"));
+                ledger.restore(&prior, key);
+                continue;
+            }
+            let state = value.as_ref().and_then(parse_state);
+            if state == Some(ToolApprovalSyncState::AlwaysAllow) && tool.is_none() {
+                warnings.push(format!(
+                    "skipped always_allow for `{cap_id}`: tool not registered here"
+                ));
+                ledger.restore(&prior, key);
+                continue;
+            }
+            // Whatever stood before goes first: a grant, then an override.
+            if let Some(tool) = tool
+                && state != Some(ToolApprovalSyncState::AlwaysAllow)
+            {
+                let policy_key = PersistentApprovalPolicyKey::new(
+                    &scope,
+                    PersistentApprovalAction::Dispatch,
+                    tool.capability_id.clone(),
+                    Principal::Extension(tool.provider.clone()),
+                );
+                match self.persistent_policies.revoke(&policy_key).await {
+                    Ok(_) | Err(PersistentApprovalPolicyError::UnknownPolicy) => {}
+                    Err(error) => return Err(store_error(error)),
+                }
+            }
+            match state {
+                Some(ToolApprovalSyncState::AskEachTime | ToolApprovalSyncState::Disabled) => {
+                    let override_state = if state == Some(ToolApprovalSyncState::Disabled) {
+                        CapabilityPermissionOverride::Disabled
+                    } else {
+                        CapabilityPermissionOverride::AskEachTime
                     };
                     self.overrides
                         .set(CapabilityPermissionOverrideInput {
@@ -498,26 +443,10 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
                             updated_by: Principal::User(ctx.caller.user_id.clone()),
                         })
                         .await
-                        .map_err(|error| ConfigSyncError::Store {
-                            domain: ConfigSyncDomain::Approvals,
-                            reason: error.to_string(),
-                        })?;
-                    made.insert(cap_id.to_string(), desired_state);
-                    applied_count += 1;
+                        .map_err(store_error)?;
                 }
-                ToolApprovalSyncState::AlwaysAllow => {
-                    let Some(tool) = tools_by_id.get(cap_id) else {
-                        warnings.push(format!(
-                            "skipped always_allow for `{cap_id}`: tool not registered on target"
-                        ));
-                        skipped_count += 1;
-                        continue;
-                    };
-                    if Self::is_locked(tool) {
-                        warnings.push(format!("skipped locked tool `{cap_id}`"));
-                        skipped_count += 1;
-                        continue;
-                    }
+                Some(ToolApprovalSyncState::AlwaysAllow) => {
+                    let Some(tool) = tool else { continue };
                     self.persistent_policies
                         .allow(PersistentApprovalPolicyInput {
                             scope: scope.clone(),
@@ -537,97 +466,23 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
                             source_approval_request_id: None,
                         })
                         .await
-                        .map_err(|error| ConfigSyncError::Store {
-                            domain: ConfigSyncDomain::Approvals,
-                            reason: error.to_string(),
-                        })?;
-                    self.overrides
-                        .clear(&CapabilityPermissionOverrideKey::new(
-                            &scope,
-                            tool.capability_id.clone(),
-                        ))
-                        .await
-                        .map_err(|error| ConfigSyncError::Store {
-                            domain: ConfigSyncDomain::Approvals,
-                            reason: error.to_string(),
-                        })?;
-                    made.insert(cap_id.to_string(), desired_state);
-                    applied_count += 1;
-                }
-            }
-        }
-
-        // 3. A tool the source no longer mentions. What this computer set
-        // for itself is kept: only an override or grant an earlier pass
-        // made here, and that is still as that pass left it, is taken back
-        // (the source reset it; left standing, a grant would keep allowing
-        // a tool the person has put back to asking).
-        for (cap_id, entry) in &made_before {
-            if desired_map.contains_key(cap_id.as_str()) || !untouched(cap_id, entry) {
-                continue;
-            }
-            let was = &entry.state;
-            // Looked at again the moment before it is taken back: a change
-            // made on this computer while the pass ran is this computer's.
-            if entry.at.is_some() && self.stamps(ctx).await?.get(cap_id) != entry.at.as_ref() {
-                continue;
-            }
-            let Ok(capability_id) = CapabilityId::new(cap_id.as_str()) else {
-                continue;
-            };
-            match was {
-                ToolApprovalSyncState::AskEachTime | ToolApprovalSyncState::Disabled => {
+                        .map_err(store_error)?;
                     self.overrides
                         .clear(&CapabilityPermissionOverrideKey::new(&scope, capability_id))
                         .await
-                        .map_err(|error| ConfigSyncError::Store {
-                            domain: ConfigSyncDomain::Approvals,
-                            reason: error.to_string(),
-                        })?;
-                    applied_count += 1;
+                        .map_err(store_error)?;
                 }
-                ToolApprovalSyncState::AlwaysAllow => {
-                    let Some(tool) = tools_by_id.get(cap_id.as_str()) else {
-                        // Not here to revoke now: still remembered.
-                        made.insert(cap_id.clone(), *was);
-                        continue;
-                    };
-                    let policy_key = PersistentApprovalPolicyKey::new(
-                        &scope,
-                        PersistentApprovalAction::Dispatch,
-                        tool.capability_id.clone(),
-                        Principal::Extension(tool.provider.clone()),
-                    );
-                    match self.persistent_policies.revoke(&policy_key).await {
-                        Ok(_) | Err(PersistentApprovalPolicyError::UnknownPolicy) => {}
-                        Err(error) => {
-                            return Err(ConfigSyncError::Store {
-                                domain: ConfigSyncDomain::Approvals,
-                                reason: error.to_string(),
-                            });
-                        }
-                    }
-                    applied_count += 1;
+                // Reset on the other computer: back to the default here.
+                None => {
+                    self.overrides
+                        .clear(&CapabilityPermissionOverrideKey::new(&scope, capability_id))
+                        .await
+                        .map_err(store_error)?;
                 }
             }
+            applied_count += 1;
         }
-        // Each entry is stamped with its record as it stands now, so a
-        // later change on this computer can be told from sync's own.
-        let stamps_after = self.stamps(ctx).await?;
-        let made: Made = made
-            .into_iter()
-            .map(|(cap_id, state)| {
-                let at = stamps_after.get(&cap_id).copied();
-                (cap_id, MadeEntry { state, at })
-            })
-            .collect();
-        if made != intent
-            && let Err(error) = self.remember(ctx, &made).await
-        {
-            // The intent noted above still stands for these entries.
-            tracing::debug!(%error, "config sync: approvals record not updated");
-            warnings.push("what this sync set could not be fully recorded".to_string());
-        }
+        ledger.save(ctx).await?;
 
         let status = if applied_count > 0 {
             DomainApplyStatus::Applied
@@ -639,31 +494,10 @@ impl ConfigSyncDomainHandler for ApprovalsDomainHandler {
                 status,
                 reason: None,
                 applied_count,
-                skipped_count,
+                skipped_count: incoming.len() as u64 - applied_count.min(incoming.len() as u64),
                 warnings,
             },
             restart_required: Vec::new(),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_record_from_an_earlier_build_is_read_as_unstamped() {
-        let made: Made = serde_json::from_str(
-            r#"{"demo.old":"always_allow","demo.new":{"state":"disabled","at":"2026-11-26T10:00:00Z"},"demo.pending":{"state":"ask_each_time"}}"#,
-        )
-        .expect("record");
-        assert_eq!(made["demo.old"].state, ToolApprovalSyncState::AlwaysAllow);
-        assert_eq!(made["demo.old"].at, None);
-        assert!(made["demo.new"].at.is_some());
-        assert_eq!(made["demo.pending"].at, None);
-        // And it is written back in the current form.
-        let again: Made =
-            serde_json::from_str(&serde_json::to_string(&made).expect("json")).expect("round trip");
-        assert_eq!(again, made);
     }
 }

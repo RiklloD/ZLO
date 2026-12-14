@@ -1,16 +1,19 @@
 //! Configuration sync between two of the person's computers, carried by
-//! this client: it reads what changed on the source backend (This Mac) and
-//! applies it to the target (another computer) over the connections the
-//! app already holds, so the target never gets a credential that can read
-//! the source.
+//! this client over the connections the app already holds, so neither
+//! backend gets a credential that can read the other.
+//!
+//! Both computers are written: the app on each computer carries between
+//! its own backend and the others, and either may be running a pass at the
+//! same moment. Each backend keeps when every item last changed, and every
+//! domain settles a difference the same way on both sides (the later
+//! change wins), so a pass is idempotent and two carriers do not fight.
 //!
 //! One pass ([`sync_once`]): both manifests, then only the domains whose
-//! content hashes differ. Small domains travel together in one snapshot.
-//! An itemized domain (skills, memory) travels alone in pages: the
-//! receiver's index first, then the sender's pages with content only for
-//! what the receiver lacks. A two-way domain (memory, skill usage) then
-//! gets a return leg, target to source, that only merges. Unchanged
-//! domains cost two small reads and nothing else.
+//! content hashes differ, in two legs: `source` to `target`, then back.
+//! Small domains travel together in one snapshot. An itemized domain
+//! (skills, memory, rules files) travels alone in pages: the receiver's
+//! index first, then the sender's pages with content only for what the
+//! receiver lacks. Unchanged domains cost two small reads and nothing else.
 //!
 //! The backend decides what a domain holds and how it merges
 //! (`ironclaw_assistant::config_sync`). Snapshots pass through here as
@@ -58,6 +61,8 @@ pub struct SyncReport {
     pub warnings: Vec<String>,
     /// Config sections that take effect after the target restarts.
     pub restart_required: Vec<String>,
+    /// The same, for the source (written by the second leg).
+    pub restart_source: Vec<String>,
 }
 
 impl SyncReport {
@@ -147,8 +152,7 @@ pub fn differing(
             // which is what later tells an edit from a removal.
             // "Gone over" means this very pair of hashes was: a pair seen
             // only before an interrupted pass does not count.
-            let unrecorded = domain.two_way()
-                && domain.itemized()
+            let unrecorded = domain.keeps_peer_base()
                 && memo
                     .get(domain)
                     .is_none_or(|(a, b)| a != ours || b != theirs);
@@ -231,8 +235,8 @@ struct Tally {
 }
 
 impl Tally {
-    /// `to_target`: the forward leg, whose skips and restart notes are the
-    /// ones the person acts on.
+    /// `to_target`: the forward leg (restart notes are the target's);
+    /// otherwise the second leg, which wrote the source.
     fn add(&mut self, raw: RawReport, to_target: bool) {
         for (name, outcome) in raw.domains {
             let Some(domain) = ConfigSyncDomain::from_wire(&name) else {
@@ -256,11 +260,14 @@ impl Tally {
                 }
             }
         }
-        if to_target {
-            for section in raw.restart_required {
-                if !self.report.restart_required.contains(&section) {
-                    self.report.restart_required.push(section);
-                }
+        let restart = if to_target {
+            &mut self.report.restart_required
+        } else {
+            &mut self.report.restart_source
+        };
+        for section in raw.restart_required {
+            if !restart.contains(&section) {
+                restart.push(section);
             }
         }
     }
@@ -414,9 +421,8 @@ fn advanced(next: Option<String>, after: &Option<String>) -> Result<Option<Strin
     }
 }
 
-/// One pass from `source` to `target`. `source` is only written by the
-/// return leg of a two-way domain, which merges and never replaces.
-/// Returns the memo to pass next time.
+/// One pass between `source` (the app's own backend) and `target`, both
+/// ways. Returns the memo to pass next time.
 pub async fn sync_once(
     source: &Client,
     target: &Client,
@@ -435,7 +441,7 @@ pub async fn sync_once(
         Err(e) if e.is_not_found() => return Ok((SyncOutcome::Unsupported(Side::Target), memo)),
         Err(e) => return Err(e),
     };
-    // The same installation on both ends (a tunnel back to This Mac): there
+    // The same installation on both ends (a tunnel back to this computer): there
     // is nothing to carry.
     if ours.environment_id == theirs.environment_id {
         return Ok((SyncOutcome::UpToDate, memo));
@@ -456,19 +462,16 @@ pub async fn sync_once(
             target.config_sync_apply(&snapshot, &plain, false).await?,
             true,
         );
-        for domain in plain.iter().copied().filter(|d| d.two_way()) {
-            live(stop)?;
-            let back = target
-                .config_sync_export(&json!({ "domains": [domain] }))
-                .await?;
-            live(stop)?;
-            tally.add(
-                source.config_sync_apply(&back, &[domain], true).await?,
-                false,
-            );
-        }
+        // The second leg, after the first was applied: what the target
+        // changed later comes back.
+        live(stop)?;
+        let back = target
+            .config_sync_export(&json!({ "domains": plain }))
+            .await?;
+        live(stop)?;
+        tally.add(source.config_sync_apply(&back, &plain, true).await?, false);
     }
-    let mac = End {
+    let here = End {
         client: source,
         id: &ours.environment_id,
     };
@@ -479,13 +482,13 @@ pub async fn sync_once(
     for domain in paged {
         let tally = &mut tally;
         carry_items((source, &other), domain, false, Leg::Content, stop, tally).await?;
-        if domain.two_way() {
-            carry_items((target, &mac), domain, true, Leg::Content, stop, tally).await?;
+        carry_items((target, &here), domain, true, Leg::Content, stop, tally).await?;
+        if domain.keeps_peer_base() {
             // Something moved: one more round, of keys and hashes only,
             // lets each side record what both now hold.
             if tally.wrote.contains(&domain) {
                 carry_items((source, &other), domain, false, Leg::Confirm, stop, tally).await?;
-                carry_items((target, &mac), domain, true, Leg::Confirm, stop, tally).await?;
+                carry_items((target, &here), domain, true, Leg::Confirm, stop, tally).await?;
             }
         }
     }
@@ -607,7 +610,7 @@ mod tests {
                 "memory": {"status": "applied", "applied_count": 2, "skipped_count": 0,
                            "warnings": ["notes/plan.md changed on both computers"]}
             },
-            "restart_required": ["never shown: the return leg wrote This Mac"]
+            "restart_required": ["providers"]
         }))
         .expect("report");
         let mut tally = Tally::default();
@@ -622,6 +625,8 @@ mod tests {
             vec![(ConfigSyncDomain::Profiles, "not enabled".to_string())]
         );
         assert_eq!(tally.report.restart_required, vec!["budget".to_string()]);
+        // The second leg wrote the source: its restart note is the source's.
+        assert_eq!(tally.report.restart_source, vec!["providers".to_string()]);
         assert_eq!(tally.report.warnings.len(), 1);
     }
 

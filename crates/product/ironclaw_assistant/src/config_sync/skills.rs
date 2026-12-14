@@ -1,9 +1,11 @@
 //! `skills` domain handler: the person's own skills, whole bundles
 //! (`SKILL.md`, scripts, references), through the skill management port.
 //!
-//! One-way, the source wins: a skill that differs is replaced as a whole,
-//! one the receiver lacks is created, and a skill only the receiver has is
-//! kept. System skills ship with the build and are never carried.
+//! Both ways: a skill that differs is replaced as a whole by the side whose
+//! copy changed last (`stamps`), the replaced bundle kept in the sync notes;
+//! one the receiver lacks is created. A skill removed on one computer comes
+//! back from the other (removal does not travel). System skills ship with
+//! the build and are never carried.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use ironclaw_product_contracts::config_sync::{
 };
 use ironclaw_skills::{ManagedSkillSource, ScopedSkillManagementError, ScopedSkillManagementPort};
 
+use super::stamps::{Decision, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult, items,
 };
@@ -171,6 +174,11 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             }
         })
         .await?;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &index, &BTreeMap::new(), false).await?;
+        ledger.save(ctx).await?;
+        for item in &mut page.items {
+            item.stamp = ledger.stamp(&item.key);
+        }
         // Said once, with the first page.
         if ctx.page.after.is_none() {
             let room = items::PAGE_NOTES.saturating_sub(page.not_carried.len());
@@ -200,12 +208,9 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
                 "expected skills payload",
             ));
         };
-        // Skills go one way; a return leg has nothing to take.
-        if ctx.merge_back {
-            return Ok(DomainApplyResult::unchanged(page.items.len() as u64));
-        }
         let scope = caller_skill_scope(ctx.caller.clone());
         let (held, kept_here) = self.index(&scope).await?;
+        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
         let (mut applied, mut skipped) = (0u64, 0u64);
         let mut warnings: Vec<String> = page
             .not_carried
@@ -213,14 +218,22 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             .map(|item| format!("skill {item} was not carried"))
             .collect();
         for item in &page.items {
+            let at = item.stamp.unwrap_or(0);
+            let local = held.get(&item.key).map(String::as_str);
+            // Taken only when the other side's copy is the later one (the
+            // bundle it replaces is kept either way, by the store's keeper).
+            if !matches!(
+                ledger.decide(&item.key, local, Some(&item.hash), at),
+                Decision::Take { .. }
+            ) {
+                skipped += 1;
+                continue;
+            }
             let Some(files) = items::decode(DOMAIN, item)? else {
                 skipped += 1;
                 continue;
             };
-            if held.get(&item.key) == Some(&items::files_hash(&files)) {
-                skipped += 1;
-                continue;
-            }
+            let hash = items::files_hash(&files);
             if let Some(path) = keeps_a_secret(&files) {
                 warnings.push(format!(
                     "skill {} was not synced: `{path}` is a key or holds a secret",
@@ -249,7 +262,10 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
                 .replace_bundle_keeping_for_scope(scope.clone(), &item.key, files, Some(&keeper))
                 .await
             {
-                Ok(()) => applied += 1,
+                Ok(()) => {
+                    ledger.took(&item.key, Some(&hash), at);
+                    applied += 1;
+                }
                 Err(error) => {
                     tracing::debug!(skill = %item.key, %error, "config sync: skill not applied");
                     warnings.push(format!("skill {} was not synced: {error}", item.key));
@@ -257,6 +273,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
                 }
             }
         }
+        ledger.save(ctx).await?;
         let mut result = if applied == 0 {
             DomainApplyResult::unchanged(skipped)
         } else {

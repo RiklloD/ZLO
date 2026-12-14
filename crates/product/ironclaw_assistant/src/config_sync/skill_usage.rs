@@ -3,19 +3,25 @@
 //! every agent.
 //!
 //! Two-way. Uses merge (the larger count, the later use, per source and
-//! skill), so work done on either computer counts on both. Pins follow the
-//! source: applying its document sets its pins and clears the others; the
-//! return leg leaves pins alone. A source's catalog (what it last offered)
-//! is an observation of that computer and is not carried.
+//! skill), so work done on either computer counts on both. Each pin is an
+//! item (`pin/<skill>`): the later pin or unpin wins on both computers
+//! (`stamps`). A source's catalog (what it last offered) is an observation
+//! of that computer and is not carried.
 
 use async_trait::async_trait;
 use ironclaw_product_contracts::config_sync::{
     ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload, SkillUsageDomainPayload,
 };
 use ironclaw_skills::usage::{
-    SharedSkillUsage, SkillLedger, SkillUsageDocument, SkillUsageError, SkillUsageOwner,
+    SharedSkillUsage, SkillLedger, SkillUsageDocument, SkillUsageError, SkillUsageName,
+    SkillUsageOwner,
 };
 
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256,
@@ -73,6 +79,27 @@ impl SkillUsageDomainHandler {
     }
 }
 
+const PIN: &str = "pin/";
+
+/// The document's pins as items.
+fn pin_items(document: &SkillUsageDocument) -> BTreeMap<String, Value> {
+    document
+        .pins
+        .iter()
+        .filter_map(|(name, pin)| Some((format!("{PIN}{name}"), serde_json::to_value(pin).ok()?)))
+        .collect()
+}
+
+async fn observed(
+    ctx: &ConfigSyncContext,
+    document: &SkillUsageDocument,
+) -> Result<(BTreeMap<String, Value>, Ledger), ConfigSyncError> {
+    let pins = pin_items(document);
+    let held = stamps::hashes(DOMAIN, &pins)?;
+    let ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), true).await?;
+    Ok((pins, ledger))
+}
+
 fn store_error(error: SkillUsageError) -> ConfigSyncError {
     ConfigSyncError::Store {
         domain: DOMAIN,
@@ -120,9 +147,15 @@ impl ConfigSyncDomainHandler for SkillUsageDomainHandler {
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         let document = self.portable(ctx).await?.unwrap_or_default();
+        let (_, mut ledger) = observed(ctx, &document).await?;
+        ledger.save(ctx).await?;
         let (hash, document) = Self::encode(&document)?;
         Ok(ConfigSyncDomainPayload::SkillUsage(
-            SkillUsageDomainPayload { hash, document },
+            SkillUsageDomainPayload {
+                hash,
+                document,
+                stamps: ledger.stamps(),
+            },
         ))
     }
 
@@ -136,6 +169,12 @@ impl ConfigSyncDomainHandler for SkillUsageDomainHandler {
         payload: &ConfigSyncDomainPayload,
     ) -> Result<DomainApplyResult, ConfigSyncError> {
         let incoming = parse(payload)?;
+        let ConfigSyncDomainPayload::SkillUsage(raw) = payload else {
+            return Err(ConfigSyncError::validation(
+                "skill_usage",
+                "expected skill_usage payload",
+            ));
+        };
         let owner = Self::owner(ctx);
         let store = self.usage.store();
         let Some(existing) = store.load(&owner).await.map_err(store_error)? else {
@@ -169,26 +208,29 @@ impl ConfigSyncDomainHandler for SkillUsageDomainHandler {
                 }
             }
         }
-        if !ctx.merge_back {
-            for (name, pin) in &incoming.pins {
-                if existing.pins.get(name) != Some(pin) {
-                    store
-                        .set_pin(&owner, name, Some(*pin))
-                        .await
-                        .map_err(store_error)?;
-                    applied += 1;
-                }
-            }
-            for name in existing.pins.keys() {
-                if !incoming.pins.contains_key(name) {
-                    store
-                        .set_pin(&owner, name, None)
-                        .await
-                        .map_err(store_error)?;
-                    applied += 1;
-                }
-            }
+        let (local, mut ledger) = observed(ctx, &existing).await?;
+        let merge = stamps::merge(&mut ledger, &local, &pin_items(&incoming), &raw.stamps)?;
+        for (key, value) in &merge.changes {
+            let Some(name) = key
+                .strip_prefix(PIN)
+                .and_then(|name| SkillUsageName::try_from(name.to_string()).ok())
+            else {
+                continue;
+            };
+            let pin = value
+                .as_ref()
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|error| {
+                    ConfigSyncError::validation("skill_usage.pins", error.to_string())
+                })?;
+            store
+                .set_pin(&owner, &name, pin)
+                .await
+                .map_err(store_error)?;
+            applied += 1;
         }
+        ledger.save(ctx).await?;
         let mut result = if applied == 0 {
             DomainApplyResult::unchanged(0)
         } else {

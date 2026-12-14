@@ -94,7 +94,7 @@ pub struct RemoteState {
     pub pending_thread: Option<PendingThread>,
     /// The inbox push streams open now (`inbox_stream`).
     pub inbox_streams: inbox_stream::InboxStreams,
-    /// Configuration sync from This Mac to the others (`config_sync`).
+    /// Configuration sync between this computer and the others (`config_sync`).
     pub config_sync: config_sync::ConfigSync,
     /// Bumped by every explicit move of the focus (`peers::focus`,
     /// `peers::focus_thread`): a deferred handover runs only while it is

@@ -482,11 +482,9 @@ The open questions above, settled:
 1. **Secret scope.** `DeviceScope::SettingsManage` plus the per-computer
    sync switch; no new scope. Provider and extension keys sync by default
    when sync is on ("Providers & keys" can be unticked per computer).
-2. **Direction.** This Mac is the source for config, settings, profiles,
-   skills, prompts, providers, approvals, extensions and hooks. Items that
-   exist only on the other computer (a skill an agent wrote there, a profile
-   made there) are kept, never deleted by sync; on a conflict the Mac's
-   version wins. Memory and the skill-usage ledger merge both ways.
+2. **Direction.** ~~This Mac is the source…~~ Superseded 2026-12-14: the
+   owner uses the app on both computers, so every domain is two-way and a
+   conflict goes to the later change (see §7, "Two-way and keys").
 3. **Channels and automations** arrive paused on the other computer. A
    "primary runner" selector is a later change.
 4. **CLI-home rules.** A sixth phase adds an optional `cli_home` domain: the
@@ -688,5 +686,59 @@ Phases 1, 2 and 5 are in. What differs from the sketch above:
   conditional write, so a change made on the receiver in the instant
   between them can be cleared.
 
-Left: phase 3 (provider catalog and keys), phase 4 (extensions, hooks,
-automations).
+## 7a. Two-way and keys (2026-12-14)
+
+The owner now runs the app on both computers, and each app carried its own
+computer as "the source": whichever app ran a pass first pushed its side's
+values over the other's, so an edit on the other computer was lost (or
+undone) depending on timing. Fixed by making every domain two-way.
+
+- **Change stamps** (`config_sync::stamps`). Each backend keeps, per domain,
+  every item's digest and when it last changed (`stamps/<domain>` in the
+  sync notes); an item whose content no longer matches the record changed
+  here and is dated then, or by the store's own time when it has one
+  (profile `updated_at`, `SYSTEM.md` mtime, override `updated_at`). Items
+  that predate the first look are dated 0. Exports carry the stamps
+  (`stamps` on plain payloads, `ConfigSyncItem::stamp` on pages). The
+  receiver takes an item only when its stamp is later (equal stamps: the
+  larger digest), so both sides decide alike, a pass is idempotent and two
+  carriers at once settle on the same result: no lock, no lease.
+- **Conflict.** Replacing an item changed here that never reached the other
+  computer keeps a copy: plain domains under `sync-conflicts/<domain>/…` in
+  the notes; skills and rules files as before (skill backups, the root's
+  `.zlo-sync-backups/`); keys under `sync_backup_<handle>` in the secret
+  store (never in plain notes).
+- **Items.** `config`: one per portable section. `orchestrator_settings`:
+  one per top-level setting. `prompts`: `system_md`. `approvals`:
+  `auto_approve` and `tool/<id>` (the "what sync made" records are gone).
+  `profiles`: one per profile. `skill_usage`: uses still merge; each pin is
+  an item. `skills`, `cli_home`: as before, per bundle and per file.
+- **Deletion.** Travels where removing is a plain value: a config section,
+  a tool override (reset), a pin, a provider, a key. Profiles are archived,
+  never deleted. A skill or rules file removed on one side comes back from
+  the other. Memory keeps its own three-way merge and archive rules.
+- **Carrier.** Every differing domain goes in two legs, A to B then B to A;
+  restart notes are kept per side. Memory alone keeps the confirming round
+  (`ConfigSyncDomain::keeps_peer_base`).
+- **Phase 3, `providers`.** `providers.json` definitions by id, written under
+  the operator's `.lock` sidecar, whole, by rename. A definition whose
+  `default_base_url` is loopback, or that holds a key inline, is refused and
+  named in the status. Reports `restart_required: providers`. Model
+  policies and task models are not carried.
+- **Phase 3, `keys`.** Provider keys (`llm_provider_<id>_api_key`) and the
+  Settings → Keys ids (today the Supermemory key), read with
+  `OperatorSecretValueStore::read_stored` (the stored text, no lease, an
+  `op://` reference not resolved), sent over the existing route, stored by
+  the receiver under its own master key. Nothing else in the operator scope
+  leaves (`peer_link_token_*`, backups, device/identity secrets). Reports
+  `restart_required: keys`. CLI sign-ins live in each CLI's own home and
+  are never carried; the status line says to sign in on each computer.
+- **UI.** "Sync settings with <computer>", "In sync with <computer>",
+  "Syncing settings with <computer>…"; "Sync now" stays.
+- **Known and left.** A change is dated when sync first sees it unless the
+  store keeps a time, so two edits made between passes on different
+  computers are ordered by when each backend noticed them. The stamp
+  record is rewritten whole without a CAS: a lost update costs at most an
+  extra backup or one extra carry of identical content.
+
+Left: phase 4 (extensions, hooks, automations).

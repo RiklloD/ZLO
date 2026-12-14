@@ -22,10 +22,15 @@ use ironclaw_product_contracts::config_sync::{
 };
 use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
 
+use std::collections::BTreeMap;
+
+use super::stamps::{self, Ledger};
 use super::{
     ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult,
     canonical_json_sha256,
 };
+
+const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Profiles;
 
 pub struct ProfilesDomainHandler {
     engine: Arc<Engine>,
@@ -68,6 +73,55 @@ impl ProfilesDomainHandler {
         items.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
         let updated_at = latest_ms.and_then(DateTime::<Utc>::from_timestamp_millis);
         (items, updated_at)
+    }
+
+    /// Each profile as an item (its settings and whether it is archived),
+    /// and when the store says it last changed.
+    fn as_items(
+        items: &[ProfileSyncItem],
+    ) -> (BTreeMap<String, serde_json::Value>, BTreeMap<String, i64>) {
+        let values = items
+            .iter()
+            .map(|item| {
+                let value = serde_json::json!({
+                    "archived": item.archived_at.is_some(),
+                    "settings": item.settings,
+                });
+                (item.profile_id.clone(), value)
+            })
+            .collect();
+        let hints = items
+            .iter()
+            .map(|item| (item.profile_id.clone(), item.updated_at))
+            .collect();
+        (values, hints)
+    }
+
+    async fn local(
+        &self,
+        ctx: &ConfigSyncContext,
+    ) -> Result<
+        (
+            Vec<ProfileSyncItem>,
+            BTreeMap<String, serde_json::Value>,
+            Ledger,
+        ),
+        ConfigSyncError,
+    > {
+        let records = self
+            .engine
+            .store()
+            .list_profiles_for_sync(&Self::owner(ctx))
+            .await
+            .map_err(|error| ConfigSyncError::Store {
+                domain: DOMAIN,
+                reason: error.to_string(),
+            })?;
+        let (items, _) = Self::normalize_items(records, ctx);
+        let (values, hints) = Self::as_items(&items);
+        let held = stamps::hashes(DOMAIN, &values)?;
+        let ledger = Ledger::observed(ctx, DOMAIN, &held, &hints, false).await?;
+        Ok((items, values, ledger))
     }
 
     fn hash_items(items: &[ProfileSyncItem]) -> Result<String, ConfigSyncError> {
@@ -126,21 +180,13 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
-        let owner = Self::owner(ctx);
-        let records = self
-            .engine
-            .store()
-            .list_profiles_for_sync(&owner)
-            .await
-            .map_err(|error| ConfigSyncError::Store {
-                domain: ConfigSyncDomain::Profiles,
-                reason: error.to_string(),
-            })?;
-        let (items, _) = Self::normalize_items(records, ctx);
+        let (items, _, mut ledger) = self.local(ctx).await?;
+        ledger.save(ctx).await?;
         let hash = Self::hash_items(&items)?;
         Ok(ConfigSyncDomainPayload::Profiles(ProfilesDomainPayload {
             hash,
             items,
+            stamps: ledger.stamps(),
         }))
     }
 
@@ -198,9 +244,21 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             ));
         };
         let owner = Self::owner(ctx);
+        let (_, local, mut ledger) = self.local(ctx).await?;
+        let (incoming, _) = Self::as_items(&p.items);
+        let merge = stamps::merge(&mut ledger, &local, &incoming, &p.stamps)?;
+        if merge.changes.is_empty() {
+            ledger.save(ctx).await?;
+            return Ok(DomainApplyResult::unchanged(p.items.len() as u64));
+        }
+        stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
         let expand = ctx.from_tokens_rewrite();
-        let mut records = Vec::with_capacity(p.items.len());
-        for item in &p.items {
+        let mut records = Vec::with_capacity(merge.changes.len());
+        for item in p
+            .items
+            .iter()
+            .filter(|item| merge.changes.contains_key(&item.profile_id))
+        {
             let profile_id = parse_profile_slug(&item.profile_id).map_err(|error| {
                 ConfigSyncError::validation("profiles.items", error.to_string())
             })?;
@@ -227,6 +285,7 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
                 reason: error.to_string(),
             })?;
 
+        ledger.save(ctx).await?;
         if counts.applied == 0 {
             Ok(DomainApplyResult::unchanged(counts.skipped_unchanged))
         } else {

@@ -85,6 +85,17 @@ pub trait OperatorSecretValueStore: Send + Sync {
         handle: &SecretHandle,
     ) -> Result<Option<SecretString>, OperatorSecretValueStoreError>;
 
+    /// The value under `handle` exactly as stored: a password-manager
+    /// reference (`op://…`) comes back as its own text, never resolved.
+    /// Configuration sync copies keys with it. An implementation that
+    /// stores no references reads as [`Self::read`] does.
+    async fn read_stored(
+        &self,
+        handle: &SecretHandle,
+    ) -> Result<Option<SecretString>, OperatorSecretValueStoreError> {
+        self.read(handle).await
+    }
+
     /// Delete the value under `handle`; returns whether one existed.
     ///
     /// Idempotent: deleting an absent handle is `Ok(false)`, not an error.

@@ -23,14 +23,17 @@ pub mod approvals;
 pub mod cli_home;
 pub mod config;
 pub mod items;
+pub mod keys;
 pub mod memory;
 pub mod memory_base;
 pub mod notes;
 pub mod orchestrator_settings;
 pub mod profiles;
 pub mod prompts;
+pub mod providers;
 pub mod skill_usage;
 pub mod skills;
+pub mod stamps;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -91,7 +94,7 @@ impl ConfigSyncError {
 }
 
 /// Host-supplied context passed to every [`ConfigSyncDomainHandler`] call.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConfigSyncContext {
     pub caller: ProductSurfaceCaller,
     pub data_folder: String,
@@ -103,6 +106,9 @@ pub struct ConfigSyncContext {
     pub merge_back: bool,
     /// Apply: the installation the snapshot came from.
     pub peer_environment_id: Option<String>,
+    /// Sync's own records on this installation (change stamps, copies of
+    /// what a pass replaced).
+    pub notes: Arc<dyn notes::SyncNotes>,
 }
 
 impl ConfigSyncContext {
@@ -203,6 +209,7 @@ pub struct ConfigSyncService {
     environment_access: Arc<dyn EnvironmentAccessService>,
     data_folder: String,
     home_dir: String,
+    notes: Arc<dyn notes::SyncNotes>,
     handlers: BTreeMap<ConfigSyncDomain, Arc<dyn ConfigSyncDomainHandler>>,
 }
 
@@ -211,11 +218,13 @@ impl ConfigSyncService {
         environment_access: Arc<dyn EnvironmentAccessService>,
         data_folder: impl Into<String>,
         home_dir: impl Into<String>,
+        notes: Arc<dyn notes::SyncNotes>,
     ) -> Self {
         Self {
             environment_access,
             data_folder: data_folder.into(),
             home_dir: home_dir.into(),
+            notes,
             handlers: BTreeMap::new(),
         }
     }
@@ -235,6 +244,7 @@ impl ConfigSyncService {
             page: items::PageRequest::default(),
             merge_back: false,
             peer_environment_id: None,
+            notes: Arc::clone(&self.notes),
         }
     }
 

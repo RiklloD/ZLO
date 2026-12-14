@@ -19,6 +19,8 @@ mod support;
 mod backend_matrix;
 #[path = "../config_reload.rs"]
 mod config_reload;
+#[path = "../config_sync_two_way.rs"]
+mod config_sync_two_way;
 #[path = "../durable.rs"]
 mod durable;
 #[path = "../environment_access.rs"]
