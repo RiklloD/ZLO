@@ -876,6 +876,33 @@ async fn a_removed_provider_is_hidden_from_agents_and_refused() {
         ..Default::default()
     };
     assert!(h.engine.set_route(&thread, &switch).await.is_err());
+    let to_default = crate::delegation::Target {
+        provider: Some("cli".into()),
+        model: Some("default".into()),
+        ..Default::default()
+    };
+    assert!(h.engine.set_route(&thread, &to_default).await.is_err());
+    // A thread already on the removed CLI keeps it, but its children
+    // inherit nothing from it.
+    h.engine
+        .ensure_thread(
+            &tid("on-cli"),
+            &scope(),
+            Some(&RuntimeId::new("cli").unwrap()),
+        )
+        .await
+        .unwrap();
+    let mut on_cli_ctx = ctx("on-cli");
+    on_cli_ctx.provider = Some("cli".into());
+    let err = h
+        .engine
+        .delegate(
+            &on_cli_ctx,
+            serde_json::from_value(json!({"task": "x"})).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "provider_unavailable", "{err}");
 
     let view = h.engine.providers_view(&scope()).await.unwrap();
     let cli = view["providers"]

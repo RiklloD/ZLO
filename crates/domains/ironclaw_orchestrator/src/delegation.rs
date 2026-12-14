@@ -483,14 +483,10 @@ impl Engine {
         // A named profile without an engine override runs on its own engine.
         let profile_route = match &profile {
             Some(p) if trimmed(&target.provider).is_none() && trimmed(&target.model).is_none() => {
-                let route = self.profile_route(p, &parent.scope).await?;
-                if let Some(provider) = route
-                    .as_ref()
-                    .and_then(|(_, provider, _)| provider.as_deref())
-                {
-                    self.refuse_removed(provider).await?;
+                if let Some(provider) = trimmed(&p.settings.default_provider) {
+                    self.refuse_removed(&provider).await?;
                 }
-                route
+                self.profile_route(p, &parent.scope).await?
             }
             _ => None,
         };
@@ -514,6 +510,11 @@ impl Engine {
                 )
             }
         };
+        // Inherited from a parent on a removed provider, or reached by any
+        // other way: a child never starts on one.
+        if let Some(provider) = &provider {
+            self.refuse_removed(provider).await?;
+        }
         // The child's reasoning level: an explicit one, else the level its
         // model id carried.
         let child_effort = EffortPick::of(&target).or_route(route_effort);

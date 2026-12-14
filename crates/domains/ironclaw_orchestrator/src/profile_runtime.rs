@@ -402,6 +402,9 @@ impl Engine {
         let wants_default = target.model.as_deref().map(str::trim) == Some("default");
         // "Default" exists only on IronClaw's loop.
         let (runtime_id, provider, model, route_effort) = if wants_default {
+            if let Some(provider) = target.provider.as_deref() {
+                self.refuse_removed(provider.trim()).await?;
+            }
             (
                 self.default_runtime.clone(),
                 target.provider.clone(),
