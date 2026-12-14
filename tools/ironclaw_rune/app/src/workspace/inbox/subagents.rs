@@ -534,6 +534,7 @@ mod tests {
             title_pending: false,
             imported: None,
             imported_app: None,
+            side_chat_of: None,
         }
     }
 

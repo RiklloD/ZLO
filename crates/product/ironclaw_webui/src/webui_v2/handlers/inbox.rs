@@ -153,6 +153,9 @@ pub struct InboxMutateBody {
     pub action: InboxAction,
     #[serde(default)]
     pub until: Option<i64>,
+    /// With `mark_side_chat`: the parent thread.
+    #[serde(default)]
+    pub side_chat_of: Option<String>,
 }
 
 /// `POST /api/webchat/v2/inbox/{thread_id}` — answers with the list re-read.
@@ -166,6 +169,7 @@ pub async fn inbox_mutate(
         thread_id,
         action: body.action,
         until: body.until,
+        side_chat_of: body.side_chat_of,
     };
     Ok(Json(
         invoke_product_command(state.services(), caller, INBOX_MUTATE_COMMAND, request).await?,

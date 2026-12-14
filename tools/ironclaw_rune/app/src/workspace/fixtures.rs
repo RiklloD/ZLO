@@ -42,6 +42,7 @@ pub(crate) fn row(
         title_pending: false,
         imported: None,
         imported_app: None,
+        side_chat_of: None,
     }
 }
 

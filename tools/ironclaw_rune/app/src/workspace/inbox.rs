@@ -57,6 +57,9 @@ pub(super) const SETTLED_PAGE: usize = 30;
 
 pub struct Inbox {
     pub list: InboxListResponse,
+    /// The connection whose side chats kept in prefs were sent to its
+    /// backend (`chat::side::backfill_side_chats`).
+    pub side_chats_sent: Option<crate::remote::ConnTag>,
     /// The search field.
     pub search: TextEdit,
     pub filters_open: bool,
@@ -157,6 +160,7 @@ impl Inbox {
     pub(super) fn new() -> Self {
         Self {
             list: InboxListResponse::default(),
+            side_chats_sent: None,
             search: TextEdit::new(""),
             filters_open: false,
             picker: picker::ProfilePicker::new(),
@@ -581,12 +585,12 @@ pub fn refresh(s: &mut State) {
                     let changed = match result {
                         Ok(mut list) => {
                             hold_profiles(s, &mut list, epoch);
-                            if unchanged(s, &list, shown) {
-                                false
-                            } else {
+                            let changed = !unchanged(s, &list, shown);
+                            if changed {
                                 refreshed(s, list, shown, tx);
-                                true
                             }
+                            crate::chat::side::backfill_side_chats(s);
+                            changed
                         }
                         // silent-ok: the list keeps its last state; the next event retries.
                         Err(e) => {
@@ -887,6 +891,7 @@ mod tests {
             title_pending: false,
             imported: None,
             imported_app: None,
+            side_chat_of: None,
         }
     }
 
@@ -1007,6 +1012,22 @@ mod tests {
         );
         assert_eq!(next_after_settle(&s, "last"), None);
         assert_eq!(first_open(&s), None);
+    }
+
+    /// The backend marks side chats (`side_chat_of`), so a computer whose
+    /// prefs never heard of one hides it too. A search still finds it.
+    #[test]
+    fn a_side_chat_the_backend_marks_is_hidden_without_prefs() {
+        let mut side = row("side", InboxState::Inbox, None);
+        side.side_chat_of = Some("parent".into());
+        let mut s = settled_with(vec![side, row("parent", InboxState::Inbox, None)], &[]);
+        let shown = |s: &State| -> Vec<String> {
+            let sh = shelves(s);
+            sh.main.iter().map(|e| e.row.thread_id.clone()).collect()
+        };
+        assert_eq!(shown(&s), ["parent"]);
+        s.workspace.inbox.search = TextEdit::new("title side");
+        assert_eq!(shown(&s), ["side"]);
     }
 
     #[test]

@@ -104,10 +104,12 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
                     && merged::matches_entry(s, e, "", multi))
         })
         // Side chats live under their parent on their own computer; a search
-        // still finds them.
+        // still finds them. The backend says which they are; the prefs say
+        // it for a backend too old to.
         .filter(|e| {
             !query.is_empty()
-                || !side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str()))
+                || !(e.row.side_chat_of.is_some()
+                    || side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str())))
         })
         .collect();
     // Subagents fold under their parent on the same computer; the rest of the
