@@ -26,7 +26,7 @@ use crate::engine::{Engine, Result};
 use crate::error::OrchestratorError;
 use crate::model::*;
 use crate::profiles::{ProfileOwner, default_profile_id};
-use crate::runtime::CreateThread;
+use crate::runtime::{CreateThread, HistoryMessage, HistoryRole};
 use crate::store::{Cols, Store, opt, s};
 use crate::transfers::insert_transfer_sql;
 
@@ -251,6 +251,31 @@ fn with_notes(handoff: &str, notes: &[String]) -> String {
     }
 }
 
+/// The carried rows a model should know about, as history: what the person
+/// and the assistant said on the computers this thread came from.
+pub(crate) fn carried_messages(rows: &[String]) -> Vec<HistoryMessage> {
+    rows.iter()
+        .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter_map(|row| {
+            let role = match row["kind"].as_str()? {
+                "user" => HistoryRole::User,
+                "assistant" => HistoryRole::Assistant,
+                _ => return None,
+            };
+            let text = row["content"].as_str().filter(|t| !t.is_empty())?;
+            Some(HistoryMessage {
+                role,
+                text: text.to_string(),
+                tool_calls: Vec::new(),
+                run_id: None,
+                hidden: false,
+                at: None,
+                steer_id: None,
+            })
+        })
+        .collect()
+}
+
 impl Engine {
     /// The thread as it travels: route, profile, folder and the conversation
     /// so far as a bounded portable handoff. Refused while a turn runs.
@@ -432,7 +457,24 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use super::with_notes;
+    use super::{carried_messages, with_notes};
+    use crate::runtime::HistoryRole;
+
+    #[test]
+    fn carried_rows_are_history_for_the_next_trip() {
+        let rows = [
+            r#"{"kind":"user","content":"plan the garden"}"#.to_string(),
+            r#"{"kind":"tool","content":"ls"}"#.to_string(),
+            r#"{"kind":"assistant","content":"Beds first."}"#.to_string(),
+            r#"{"kind":"system","content":"Continued here from Studio."}"#.to_string(),
+            "not json".to_string(),
+        ];
+        let got = carried_messages(&rows);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].role, HistoryRole::User);
+        assert_eq!(got[0].text, "plan the garden");
+        assert_eq!(got[1].role, HistoryRole::Assistant);
+    }
 
     #[test]
     fn notes_go_after_the_handoff_header_line() {

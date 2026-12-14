@@ -157,7 +157,7 @@ fn finished(s: &mut State, run: u64, result: Result<Moved, ClientError>) -> bool
             peers::focus_thread(s, &sent.to, moved.thread_id);
         }
         Err(error) => {
-            tracing::warn!(%error, "thread move failed");
+            tracing::debug!(%error, "thread move failed");
             let why = match error {
                 ClientError::Refused { message, .. } => message,
                 other => format!("The thread could not be sent: {other}"),

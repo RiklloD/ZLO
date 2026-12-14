@@ -93,7 +93,20 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
         })
         .collect();
     let search = &s.workspace.message_search;
-    let entries: Vec<Entry<'_>> = merged::entries(s)
+    let all = merged::entries(s);
+    // Threads continued on another computer; their subagents went with them.
+    let moved: std::collections::HashSet<(String, String)> = all
+        .iter()
+        .filter(|e| e.row.moved_to.is_some())
+        .map(|e| (e.id.computer.clone(), e.row.thread_id.clone()))
+        .collect();
+    let under_moved = |e: &Entry<'_>| {
+        e.row
+            .parent_thread_id
+            .as_ref()
+            .is_some_and(|p| moved.contains(&(e.id.computer.clone(), p.clone())))
+    };
+    let entries: Vec<Entry<'_>> = all
         .into_iter()
         .filter(|e| {
             merged::matches_entry(s, e, &query, multi)
@@ -111,6 +124,7 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
             !query.is_empty()
                 || !(e.row.side_chat_of.is_some()
                     || e.row.moved_to.is_some()
+                    || under_moved(e)
                     || side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str())))
         })
         .collect();
