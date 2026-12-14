@@ -57,7 +57,10 @@ impl SystemTailscale {
 
 impl TailscaleCli for SystemTailscale {
     fn run(&self, args: &[&str]) -> anyhow::Result<TailscaleOutput> {
+        // Without TAILSCALE_BE_CLI the macOS app binary, started from ZLO's
+        // GUI environment, tries to open the Tailscale GUI and fails.
         let output = Command::new(&self.binary)
+            .env("TAILSCALE_BE_CLI", "1")
             .args(args)
             .output()
             .map_err(|error| anyhow::anyhow!("could not run {}: {error}", self.binary.display()))?;
