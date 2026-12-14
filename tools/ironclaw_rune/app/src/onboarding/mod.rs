@@ -36,6 +36,7 @@ mod memory;
 mod motion_tests;
 mod projects;
 mod stepper;
+pub(crate) mod tailnet_access;
 mod view;
 
 use std::path::PathBuf;

@@ -277,6 +277,11 @@ pub struct PairClient {
     pub label: String,
     pub os: String,
     pub app_version: String,
+    /// The pairing app's own environment id, when it runs a backend. Lets
+    /// that backend's app recognize this device as the computer it can
+    /// pair back with. Absent from older clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
 }
 
 /// `POST /api/auth/pair` body.
@@ -350,6 +355,9 @@ pub struct DeviceSummary {
     /// [`PEER_LINK_TTL_DAYS`]); `None` never expires.
     #[serde(default)]
     pub expires_at: Option<DateTime<Utc>>,
+    /// The environment id the device said it runs ([`PairClient::environment_id`]).
+    #[serde(default)]
+    pub environment_id: Option<String>,
 }
 
 /// `GET /api/auth/devices` response.
@@ -683,6 +691,7 @@ mod tests {
                 label: "Air".into(),
                 os: "macOS".into(),
                 app_version: "0.1.0".into(),
+                environment_id: None,
             },
         };
         for rendered in [

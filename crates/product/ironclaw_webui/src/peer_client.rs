@@ -294,6 +294,7 @@ impl PeerLinkService for HttpPeerLinkService {
                     label: local_label,
                     os: format!("zlo peer link ({})", std::env::consts::OS),
                     app_version: self.app_version.clone(),
+                    environment_id: None,
                 },
             })
             .send()

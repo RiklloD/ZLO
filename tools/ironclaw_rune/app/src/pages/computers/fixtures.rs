@@ -77,6 +77,7 @@ fn device(
         scopes: zlo_client::environment_access::DeviceScope::all(),
         peer_link: None,
         expires_at: None,
+        environment_id: None,
     }
 }
 

@@ -583,6 +583,7 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         crate::remote::peers::wake_asleep(s);
         crate::remote::peers::refresh(s);
         crate::remote::config_sync::window_active(s);
+        crate::remote::tailnet_offer::window_active(s);
         crate::chat::computer::on_focus(s);
     }
     if !matches!(s.conn, Conn::Ready) {
