@@ -361,6 +361,15 @@ async fn inbox_joins_sessions_automations_and_engine_threads_and_persists_marks(
             Some(code) => assert_eq!(out.unwrap()["error"], code, "{parent}"),
         }
     }
+    // A side chat hangs off a top-level thread only: "chat" already has a
+    // side chat, so linking it under "auto" would hide both of them.
+    let cycle = invoke(
+        &surface,
+        INBOX_MUTATE_COMMAND_ID,
+        json!({"thread_id": "chat", "action": "mark_side_chat", "side_chat_of": "auto"}),
+    )
+    .await;
+    assert_eq!(cycle.unwrap()["error"], "invalid_request");
     // The link survives a restart (a second engine on the same database)
     // and a later mark of another kind.
     invoke(

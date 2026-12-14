@@ -420,6 +420,18 @@ pub(super) async fn mutate(
             let parent = match (request.action, request.side_chat_of.as_deref()) {
                 (InboxAction::UnmarkSideChat, _) => None,
                 (_, Some(parent)) if before.rows.iter().any(|r| r.thread_id == parent) => {
+                    // One level only, so links never form a chain or a cycle
+                    // that would hide every thread in it.
+                    let nested = before.rows.iter().any(|r| {
+                        (r.thread_id == parent && r.side_chat_of.is_some())
+                            || r.side_chat_of.as_deref() == Some(request.thread_id.as_str())
+                    });
+                    if nested {
+                        return Ok(Err(OrchestratorError::invalid(
+                            "a side chat hangs off a top-level thread: the parent is itself a \
+                             side chat, or this thread already has side chats",
+                        )));
+                    }
                     match ThreadId::new(parent) {
                         Ok(id) => Some(id),
                         Err(error) => return Ok(Err(error.into())),
