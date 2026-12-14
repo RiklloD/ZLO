@@ -546,6 +546,19 @@ pub const SCENES: &[Scene] = &[
     ("traces", |s| {
         page_with(s, Page::Traces, crate::pages::settings::fixture)
     }),
+    ("continue-on-menu", |s| {
+        crate::chat::side::fixtures::continue_on(s, false, false)
+    }),
+    ("continue-on-menu-blocked", |s| {
+        crate::chat::side::fixtures::continue_on(s, true, false)
+    }),
+    ("continue-on-menu-failed", |s| {
+        crate::chat::side::fixtures::continue_on(s, false, true)
+    }),
+    (
+        "continue-on-failed-toast",
+        crate::workspace::shell::thread_move::fixture,
+    ),
     ("tailnet-offer", |s| {
         crate::workspace::shell::tailnet_offer::fixture(s, false)
     }),

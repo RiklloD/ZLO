@@ -18,6 +18,7 @@ mod frame;
 mod main_area;
 mod sidebar;
 pub(crate) mod tailnet_offer;
+pub(crate) mod thread_move;
 pub(crate) mod update_button;
 pub(crate) mod update_everything;
 
@@ -148,6 +149,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     update_everything::confirm(s, &k, &mut layer);
     update_everything::outcome_toast(s, &k, &mut layer);
     tailnet_offer::toast(s, &k, &mut layer);
+    thread_move::toast(s, &k, &mut layer);
     // First-run setup over the home screen, whatever the connection does
     // (it switches computers itself).
     if !s.intro.covers() {

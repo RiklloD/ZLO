@@ -400,6 +400,12 @@ pub fn send_as(s: &mut State, id: &str, alternate: bool, tx: &mut Tx) {
         refuse(s, &why, voice);
         return set_error(s, id, why);
     }
+    // A thread sent to another computer continues there; this copy keeps
+    // its history and takes no more turns (`remote::thread_move`).
+    if let Some(why) = crate::remote::thread_move::moved_away(s, id) {
+        refuse(s, &why, voice);
+        return set_error(s, id, why);
+    }
     // Each chat, side chats too, has its own goal (area H).
     if files.is_empty()
         && let Some(command) = goals::goal_command(&text)

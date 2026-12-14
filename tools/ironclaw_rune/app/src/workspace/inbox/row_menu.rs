@@ -160,3 +160,69 @@ pub(in crate::workspace) fn snooze_presets() -> Vec<(String, i64)> {
         .map(|(label, t)| (label, t.timestamp_millis()))
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use rune::{PopupEntry, PopupMenu};
+    use zlo_client::inbox::InboxStatus;
+
+    use super::*;
+    use crate::pages::computers::fixtures::STUDIO;
+
+    /// The "Continue on" submenu's items: (id, title, enabled).
+    fn continue_on_items(s: &State, id: &RowId, row: &InboxRow) -> Vec<(String, String, bool)> {
+        let menu = continue_on(s, id, row, PopupMenu::new());
+        let Some(PopupEntry::Submenu { title, menu, .. }) = menu.entries().first() else {
+            return Vec::new();
+        };
+        assert_eq!(title, "Continue on");
+        menu.entries()
+            .iter()
+            .filter_map(|e| match e {
+                PopupEntry::Item(i) => {
+                    Some((i.id().to_string(), i.title().to_string(), i.is_enabled()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A row of either computer offers every other connected computer; a
+    /// working or waiting thread shows the reason, greyed, with the choices
+    /// off.
+    #[test]
+    fn the_row_menu_offers_the_other_computers_and_says_why_not() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::workspace::fixtures::fixture_inbox_two_computers(&mut s);
+        let here = s.onboarding.computer.key();
+        let studio_row = RowId::new(STUDIO, "s-done");
+        let row = merged::find_row(&s, &studio_row)
+            .expect("studio row")
+            .clone();
+        assert_eq!(
+            continue_on_items(&s, &studio_row, &row),
+            vec![(
+                format!("{CONTINUE_ON}{here}"),
+                s.onboarding.computer.label(),
+                true
+            )]
+        );
+        let mut working = row.clone();
+        working.status = Some(InboxStatus::NeedsInput);
+        assert_eq!(
+            continue_on_items(&s, &studio_row, &working),
+            vec![
+                (
+                    "continue-why".to_string(),
+                    "Available once you answer it".to_string(),
+                    false
+                ),
+                (
+                    format!("{CONTINUE_ON}{here}"),
+                    s.onboarding.computer.label(),
+                    false
+                ),
+            ]
+        );
+    }
+}
