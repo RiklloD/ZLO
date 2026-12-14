@@ -1027,6 +1027,19 @@ impl ProductSurface for OrchestratedProductSurface {
         {
             return Ok(ProductSurfaceInvokeResponse { output });
         }
+        // A moved thread is closed to a retry of one of its runs too.
+        if operation == crate::reborn_services::RETRY_RUN_COMMAND_ID
+            && let Some(id) = request
+                .input
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .and_then(|raw| ThreadId::new(raw).ok())
+        {
+            self.engine
+                .refuse_moved(&id)
+                .await
+                .map_err(moves::refusal)?;
+        }
         match operation.as_str() {
             PROFILE_THREAD_CREATE_COMMAND_ID => {
                 let output = self.create_profile_thread(caller, request, &scope).await?;

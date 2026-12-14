@@ -363,10 +363,27 @@ pub(crate) fn deliver(
                 (Err(e), Some(sub)) => crate::voice::submission_refused(s, sub, &e.to_string()),
                 (_, None) => {}
             }
-            let landed = result.map_err(|e| e.to_string());
+            let landed = result.map_err(|e| moved_or(s, &thread_id, e));
             apply_landed(s, &thread_id, pending, landed, draft, tx);
         },
     );
+}
+
+/// What a failed send says. A thread sent to another computer since this
+/// window last looked answers 409 `thread_moved`: say where it continues,
+/// and refresh the sidebar so its composer closes.
+fn moved_or(s: &mut State, thread_id: &str, error: zlo_client::ClientError) -> String {
+    let moved = matches!(
+        &error,
+        zlo_client::ClientError::Api { status: 409, body, .. }
+            if body.field.as_deref() == Some("thread_moved")
+    );
+    if !moved {
+        return error.to_string();
+    }
+    crate::workspace::inbox::refresh(s);
+    crate::remote::thread_move::moved_away(s, thread_id)
+        .unwrap_or_else(|| crate::remote::thread_move::continues_on("another computer"))
 }
 
 /// [`show_sent`] for `draft`, noting the layout a steer replaced so its

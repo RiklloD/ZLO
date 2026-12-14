@@ -99,6 +99,35 @@ async fn a_moved_thread_takes_nothing_more() {
         moved_code(h.engine.queue_add(&t, "later", Author::User).await),
         "thread_moved"
     );
+    // Runtime operations (review, compact) and a fork merging back are
+    // refused too.
+    assert_eq!(
+        moved_code(
+            h.engine
+                .thread_action(
+                    &record().await,
+                    ironclaw_product_contracts::orchestration::ThreadAction::Compact,
+                )
+                .await
+        ),
+        "thread_moved"
+    );
+    let fork = h.engine.store().thread(&other).await.unwrap().unwrap();
+    assert_eq!(
+        moved_code(
+            h.engine
+                .merge_back(
+                    &ctx("move-other"),
+                    &fork,
+                    Some(&t),
+                    None,
+                    None,
+                    Author::User
+                )
+                .await
+        ),
+        "thread_moved"
+    );
 
     // The schedule switched back on fires at the moved thread: nothing is
     // posted, and the schedule says why.

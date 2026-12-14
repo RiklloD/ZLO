@@ -598,6 +598,10 @@ impl OrchestratedProductSurface {
         };
         let store = self.engine.store();
         store.mark_moved(&thread.thread_id, &moved).await?;
+        // Its background work here (a CLI thread's idle compaction) ends.
+        if let Some(external) = self.external(&thread.thread_id, scope).await {
+            super::soft("move cleanup", self.engine.forget_external(&external).await);
+        }
         store
             .inbox_mark(
                 &ProfileOwner::from(scope),

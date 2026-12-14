@@ -587,6 +587,13 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
     assert_ne!(plan, named, "the path is the laptop's own");
     assert_eq!(std::fs::read(&plan)?, b"# plan");
     assert!(plan.ends_with("-plan.md"), "{plan}");
+    // Landed files go under the real home's attachments folder (the
+    // surface reads `$HOME`): take this test's own away again.
+    for landed in [&upload, &plan] {
+        if let Some(folder) = std::path::Path::new(landed).parent() {
+            std::fs::remove_dir_all(folder)?;
+        }
+    }
     Ok(())
 }
 
@@ -742,6 +749,18 @@ async fn a_moved_thread_is_closed_and_leads_to_its_live_copy() -> HarnessResult<
             ActivityId::new(),
         )
         .await;
+    // A retry of one of its runs is a turn like any other.
+    let retried = ironclaw_assistant::RETRY_RUN_COMMAND
+        .invoke_on(
+            &studio.surface()?,
+            ironclaw_product_contracts::inbound_requests::ProductRetryRunRequest {
+                client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                thread_id: Some(source.clone()),
+                run_id: Some("any-run".to_string()),
+            },
+            ActivityId::new(),
+        )
+        .await;
     let again = studio.export_header(&source).await?;
 
     // An agent in another thread here sends to it, then steers it.
@@ -798,6 +817,10 @@ async fn a_moved_thread_is_closed_and_leads_to_its_live_copy() -> HarnessResult<
     match typed {
         Err(error) => assert_eq!(error.field.as_deref(), Some("thread_moved"), "{error:?}"),
         Ok(answer) => panic!("a send to a moved thread was taken: {answer:?}"),
+    }
+    match retried {
+        Err(error) => assert_eq!(error.field.as_deref(), Some("thread_moved"), "{error:?}"),
+        Ok(answer) => panic!("a retry on a moved thread was taken: {answer:?}"),
     }
     assert_eq!(again["error"], "thread_moved", "{again}");
     assert!(

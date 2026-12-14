@@ -688,6 +688,7 @@ impl Engine {
                 ));
             }
         };
+        self.refuse_moved(&target_id).await?;
         let target_thread = self.owned_thread(&target_id, &ctx.scope).await?;
         let messages = self.history(fork).await?;
         let cut = handoff::cut_for_run(&messages, run).map_err(OrchestratorError::invalid)?;

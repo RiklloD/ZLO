@@ -18,9 +18,11 @@ pub(super) fn closed(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     if chat.embedded {
         return None;
     }
-    let why = thread_move::moved_away(s, &chat.thread_id)?;
+    thread_move::moved_away(s, &chat.thread_id)?;
     let from = s.onboarding.computer.key();
     let live = thread_move::live_copy(s, &from, &chat.thread_id)?;
+    // The line names where the thread is now, as the button does.
+    let why = thread_move::continues_on(&live.label);
     let p = &s.palette;
     let (fill, rim) = super::composer::composer_surface(p, false);
     let thread = chat.thread_id.clone();

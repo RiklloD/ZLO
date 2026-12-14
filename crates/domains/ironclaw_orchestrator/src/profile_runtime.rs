@@ -310,6 +310,7 @@ impl Engine {
         action: ironclaw_product_contracts::orchestration::ThreadAction,
     ) -> Result<ironclaw_product_contracts::orchestration::ThreadActionOutcome> {
         use ironclaw_product_contracts::orchestration::ThreadActionOutcome;
+        self.refuse_moved(&thread.thread_id).await?;
         let current = self.store.thread(&thread.thread_id).await?;
         // Its program is being replaced (a CLI update): nothing starts it.
         if current.as_ref().unwrap_or(thread).is_running() || self.runtime_held(&thread.runtime_id)

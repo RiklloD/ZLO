@@ -96,10 +96,13 @@ pub fn blocker(row: Option<&InboxRow>) -> Option<&'static str> {
 /// ([`open_live`]). The backend refuses the same sends (`thread_moved`).
 pub fn moved_away(s: &State, thread: &str) -> Option<String> {
     let to = s.workspace.inbox.row(thread)?.moved_to.as_ref()?;
-    Some(format!(
-        "This thread continues on {}. Open it there, or start a new thread here.",
-        to.label
-    ))
+    Some(continues_on(&to.label))
+}
+
+/// The line a moved thread shows in place of its composer and on a send
+/// the backend refused.
+pub fn continues_on(label: &str) -> String {
+    format!("This thread continues on {label}. Open it there, or start a new thread here.")
 }
 
 /// Most `moved_to` links "Open on" follows (A→B→A→… stops here).
@@ -133,7 +136,13 @@ pub fn live_copy(s: &State, computer: &str, thread: &str) -> Option<LiveCopy> {
         )
     };
     let mut at = to(find(computer, thread)?)?;
+    let mut seen = vec![(computer.to_string(), thread.to_string())];
     for _ in 1..MAX_HOPS {
+        // Links that run in a circle (stale rows) stop where they close.
+        if seen.contains(&(at.key.clone(), at.thread.clone())) {
+            break;
+        }
+        seen.push((at.key.clone(), at.thread.clone()));
         match find(&at.key, &at.thread).and_then(to) {
             Some(next) => at = next,
             None => break,
