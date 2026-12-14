@@ -220,6 +220,7 @@ fn bare(
         title_pending: false,
         imported: None,
         imported_app: None,
+        side_chat_of: None,
     }
 }
 
@@ -286,14 +287,33 @@ async fn inbox_joins_sessions_automations_and_engine_threads_and_persists_marks(
             .await
             .unwrap(),
     );
+    // An inbox table from before the side chat column, with a record in
+    // it: opening upgrades it in place and keeps the record.
+    let conn = db.connect().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE orch_inbox (tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, \
+         thread_id TEXT NOT NULL, pinned_at INTEGER, snooze_until INTEGER, snoozed_at INTEGER, \
+         settled_at INTEGER, visited_at INTEGER, title TEXT, title_replies INTEGER, \
+         updated_at INTEGER NOT NULL, PRIMARY KEY (tenant_id, user_id, thread_id)); \
+         INSERT INTO orch_inbox (tenant_id, user_id, thread_id, pinned_at, updated_at) \
+         VALUES ('t1', 'u1', 'kept', 7, 7);",
+    )
+    .await
+    .unwrap();
+    drop(conn);
     let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
-    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let engine = Engine::open_libsql(Arc::clone(&runtime), "ironclaw")
+        .await
+        .unwrap();
     let scope = ThreadScope {
         tenant_id: TenantId::new("t1").unwrap(),
         user_id: UserId::new("u1").unwrap(),
         agent_id: None,
         project_id: None,
     };
+    let owner = ProfileOwner::from(&scope);
+    let kept = engine.store().inbox_records(&owner).await.unwrap();
+    assert_eq!(kept["kept"].pinned_at, Some(7), "the upgrade keeps records");
     engine
         .ensure_thread(&ThreadId::new("chat").unwrap(), &scope, None)
         .await
@@ -301,6 +321,68 @@ async fn inbox_joins_sessions_automations_and_engine_threads_and_persists_marks(
     let surface = OrchestratedProductSurface::new(Arc::new(Inner), Arc::clone(&engine), None);
 
     let list = list_of(&surface, "u1").await;
+    assert!(list.rows.iter().all(|r| r.side_chat_of.is_none()));
+
+    // A side chat is marked on the server, so every client hides it: the
+    // row names its parent, and keeps its section.
+    let marked = invoke(
+        &surface,
+        INBOX_MUTATE_COMMAND_ID,
+        json!({"thread_id": "auto", "action": "mark_side_chat", "side_chat_of": "chat"}),
+    )
+    .await
+    .unwrap();
+    // The wire shape other clients read: the field on the marked row only.
+    for row in marked["rows"].as_array().unwrap() {
+        let expected = (row["thread_id"] == "auto").then_some("chat");
+        assert_eq!(row.get("side_chat_of").and_then(Value::as_str), expected);
+    }
+    let marked: InboxListResponse = serde_json::from_value(marked).unwrap();
+    let side = |list: &InboxListResponse, id: &str| {
+        let row = list.rows.iter().find(|r| r.thread_id == id).unwrap();
+        row.side_chat_of.clone()
+    };
+    assert_eq!(side(&marked, "auto").as_deref(), Some("chat"));
+    assert_eq!(side(&marked, "chat"), None);
+    // The parent is a thread of the caller's, and not the thread itself.
+    for (parent, refusal) in [
+        (json!("someone-else"), None),
+        (json!("auto"), Some("invalid_request")),
+        (Value::Null, Some("invalid_request")),
+    ] {
+        let out = invoke(
+            &surface,
+            INBOX_MUTATE_COMMAND_ID,
+            json!({"thread_id": "auto", "action": "mark_side_chat", "side_chat_of": parent}),
+        )
+        .await;
+        match refusal {
+            None => assert!(out.is_err(), "a foreign parent is a 404"),
+            Some(code) => assert_eq!(out.unwrap()["error"], code, "{parent}"),
+        }
+    }
+    // The link survives a restart (a second engine on the same database)
+    // and a later mark of another kind.
+    invoke(
+        &surface,
+        INBOX_MUTATE_COMMAND_ID,
+        json!({"thread_id": "auto", "action": "visit"}),
+    )
+    .await
+    .unwrap();
+    let reopened = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let restarted = OrchestratedProductSurface::new(Arc::new(Inner), reopened, None);
+    let after_restart = list_of(&restarted, "u1").await;
+    assert_eq!(side(&after_restart, "auto").as_deref(), Some("chat"));
+    let cleared = invoke(
+        &surface,
+        INBOX_MUTATE_COMMAND_ID,
+        json!({"thread_id": "auto", "action": "unmark_side_chat"}),
+    )
+    .await
+    .unwrap();
+    let cleared: InboxListResponse = serde_json::from_value(cleared).unwrap();
+    assert_eq!(side(&cleared, "auto"), None);
     let chat = list.rows.iter().find(|r| r.thread_id == "chat").unwrap();
     assert_eq!(chat.title.as_deref(), Some("Plan the inbox"));
     assert_eq!(chat.profile_id, DEFAULT_PROFILE_ID);

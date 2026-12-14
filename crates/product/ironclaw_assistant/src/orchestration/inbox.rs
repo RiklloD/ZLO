@@ -336,6 +336,7 @@ pub(super) async fn list(
                 imported: imported.get(&thread_id).map(|i| i.source.clone()),
                 imported_app: imported.get(&thread_id).and_then(|i| i.app),
                 worktree_branch: worktree_branches.get(&thread_id).cloned(),
+                side_chat_of: record.and_then(|r| r.side_chat_of.clone()),
                 thread_id,
             }
         })
@@ -412,11 +413,41 @@ pub(super) async fn mutate(
         )));
     }
     let owner = ProfileOwner::from(&scope_of(caller));
-    if let Err(error) = engine
-        .store()
-        .inbox_mark(&owner, &thread, request.action, request.until, now_ms())
-        .await
-    {
+    let store = engine.store();
+    let written = match request.action {
+        InboxAction::MarkSideChat | InboxAction::UnmarkSideChat => {
+            // The parent is one of the caller's own threads too.
+            let parent = match (request.action, request.side_chat_of.as_deref()) {
+                (InboxAction::UnmarkSideChat, _) => None,
+                (_, Some(parent)) if before.rows.iter().any(|r| r.thread_id == parent) => {
+                    match ThreadId::new(parent) {
+                        Ok(id) => Some(id),
+                        Err(error) => return Ok(Err(error.into())),
+                    }
+                }
+                (_, Some(parent)) => {
+                    return Ok(Err(OrchestratorError::not_found(
+                        "thread_not_found",
+                        format!("No thread {parent} for this user."),
+                    )));
+                }
+                (_, None) => {
+                    return Ok(Err(OrchestratorError::invalid(
+                        "mark_side_chat needs `side_chat_of`, another thread of yours",
+                    )));
+                }
+            };
+            store
+                .inbox_set_side_chat(&owner, &thread, parent.as_ref(), now_ms())
+                .await
+        }
+        action => {
+            store
+                .inbox_mark(&owner, &thread, action, request.until, now_ms())
+                .await
+        }
+    };
+    if let Err(error) = written {
         return Ok(Err(error));
     }
     list(engine, home, inner, caller).await.map(Ok)

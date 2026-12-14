@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS orch_inbox (
   visited_at INTEGER,
   title TEXT,
   title_replies INTEGER,
+  side_chat_of TEXT,
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (tenant_id, user_id, thread_id)
 );
@@ -62,6 +63,8 @@ pub struct InboxRecord {
     pub visited_at: Option<Millis>,
     /// Written by the title task model; wins over the derived title.
     pub title: Option<String>,
+    /// The parent this thread is a side chat of.
+    pub side_chat_of: Option<String>,
 }
 
 /// A generated title and the thread's completed-reply count when it was
@@ -166,7 +169,8 @@ pub fn classify(
     (state, status)
 }
 
-/// Columns one action writes (`?4` = now, `?5` = until); the rest keep
+/// Columns one action writes (`?4` = now, `?5` = until, or the parent of a
+/// side chat); the rest keep
 /// their value (or stay NULL on a new record).
 fn action_columns(action: InboxAction) -> &'static [(&'static str, &'static str)] {
     match action {
@@ -196,6 +200,8 @@ fn action_columns(action: InboxAction) -> &'static [(&'static str, &'static str)
         ],
         InboxAction::Unsettle => &[("settled_at", "NULL")],
         InboxAction::Visit => &[("visited_at", "?4")],
+        InboxAction::MarkSideChat => &[("side_chat_of", "?5")],
+        InboxAction::UnmarkSideChat => &[("side_chat_of", "NULL")],
     }
 }
 
@@ -204,7 +210,7 @@ fn mark_statement(
     owner: &ProfileOwner,
     thread: &ThreadId,
     action: InboxAction,
-    until: Option<Millis>,
+    arg: Option<Value>,
     now: Millis,
 ) -> (String, Vec<Value>) {
     let columns = action_columns(action);
@@ -225,8 +231,8 @@ fn mark_statement(
         s(thread.as_str()),
         Value::Integer(now),
     ];
-    if let (InboxAction::Snooze, Some(until)) = (action, until) {
-        params.push(Value::Integer(until));
+    if let (InboxAction::Snooze | InboxAction::MarkSideChat, Some(arg)) = (action, arg) {
+        params.push(arg);
     }
     (sql, params)
 }
@@ -300,7 +306,8 @@ impl Store {
     ) -> Result<HashMap<String, InboxRecord>> {
         let rows = self
             .rows(
-                "SELECT thread_id, pinned_at, snooze_until, snoozed_at, settled_at, visited_at, title \
+                "SELECT thread_id, pinned_at, snooze_until, snoozed_at, settled_at, visited_at, title, \
+                 side_chat_of \
                  FROM orch_inbox WHERE tenant_id = ?1 AND user_id = ?2",
                 vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
                 |row| {
@@ -314,6 +321,7 @@ impl Store {
                             settled_at: c.oint()?,
                             visited_at: c.oint()?,
                             title: c.otext()?,
+                            side_chat_of: c.otext()?,
                         },
                     ))
                 },
@@ -322,7 +330,8 @@ impl Store {
         Ok(rows.into_iter().collect())
     }
 
-    /// Bring an `orch_inbox` created before the title column up to date.
+    /// Bring an `orch_inbox` created before the title and side chat columns
+    /// up to date.
     pub(crate) async fn upgrade_inbox_schema(&self) -> Result<()> {
         let present = self
             .rows("PRAGMA table_info(orch_inbox)", vec![], |r| {
@@ -340,7 +349,8 @@ impl Store {
                 .await?;
             }
         }
-        Ok(())
+        self.add_column_once("orch_inbox", "side_chat_of", "TEXT")
+            .await
     }
 
     /// The caller's saved title for a thread, if one was generated.
@@ -444,6 +454,7 @@ impl Store {
     /// settled in the same transaction, so a parent and its subagents leave
     /// the inbox together. Other actions touch `thread` alone, so a
     /// subagent can still be settled or brought back one by one.
+    /// A side chat link has its own writer, [`Store::inbox_set_side_chat`].
     pub async fn inbox_mark(
         &self,
         owner: &ProfileOwner,
@@ -457,15 +468,44 @@ impl Store {
                 "snooze needs `until` in the future (unix ms)",
             ));
         }
+        if action == InboxAction::MarkSideChat {
+            return Err(OrchestratorError::invalid(
+                "mark_side_chat needs `side_chat_of`, another thread of yours",
+            ));
+        }
+        let arg = until.map(Value::Integer);
         let mut threads = vec![thread.clone()];
         if action == InboxAction::Settle {
             threads.extend(self.delegated_descendants(owner, thread).await?);
         }
         let statements = threads
             .iter()
-            .map(|t| mark_statement(owner, t, action, until, now))
+            .map(|t| mark_statement(owner, t, action, arg.clone(), now))
             .collect();
         self.tx(statements).await
+    }
+
+    /// Record that `thread` is a side chat of `parent`, or (`None`) that it
+    /// is not one any more. The caller checks both are the owner's threads.
+    pub async fn inbox_set_side_chat(
+        &self,
+        owner: &ProfileOwner,
+        thread: &ThreadId,
+        parent: Option<&ThreadId>,
+        now: Millis,
+    ) -> Result<()> {
+        if parent == Some(thread) {
+            return Err(OrchestratorError::invalid(
+                "a thread cannot be a side chat of itself",
+            ));
+        }
+        let action = match parent {
+            Some(_) => InboxAction::MarkSideChat,
+            None => InboxAction::UnmarkSideChat,
+        };
+        let arg = parent.map(|p| s(p.as_str()));
+        self.tx(vec![mark_statement(owner, thread, action, arg, now)])
+            .await
     }
 
     /// Someone wrote into `thread`: a settle or snooze on it ends, for

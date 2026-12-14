@@ -100,6 +100,11 @@ pub struct InboxRow {
     /// The git branch of the thread's own worktree, while its folder exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_branch: Option<String>,
+    /// The thread this one is a side chat of (a fork opened beside its
+    /// parent). Clients keep such a row out of the inbox list; search still
+    /// finds it. Absent: not a side chat, or an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_of: Option<String>,
 }
 
 /// A profile as the inbox shows it: badge, branch, picker order.
@@ -149,6 +154,10 @@ pub enum InboxAction {
     Unsettle,
     /// The person opened the thread: clears Done and Woke.
     Visit,
+    /// The thread is a side chat of `side_chat_of` (a thread of the same
+    /// owner). An older server refuses the unknown action.
+    MarkSideChat,
+    UnmarkSideChat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +167,9 @@ pub struct InboxMutationRequest {
     pub action: InboxAction,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<i64>,
+    /// With `mark_side_chat`: the parent thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
