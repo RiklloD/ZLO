@@ -326,10 +326,14 @@ pub fn button(s: &State, p: &Palette) -> El {
         state,
         FooterUpdate::Checking | FooterUpdate::Downloading | FooterUpdate::Updating { .. }
     );
-    let mut mark =
-        el().size(16., 16.)
-            .center()
-            .child(kit::busy_glyph("update-glyph", glyph, busy, 16., ink));
+    // The refresh arrows turn round while they work; the download arrow
+    // breathes (a turning arrow pointing down reads as nothing).
+    let working = if std::ptr::eq(glyph, &icons::REFRESH_CW) {
+        kit::spin_glyph("update-glyph", glyph, busy, 16., ink)
+    } else {
+        kit::busy_glyph("update-glyph", glyph, busy, 16., ink)
+    };
+    let mut mark = el().size(16., 16.).center().child(working);
     match state {
         FooterUpdate::Available { .. } => {
             mark = mark.child(

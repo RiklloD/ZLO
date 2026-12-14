@@ -165,7 +165,7 @@ pub fn capsule_button(s: &State, p: &Palette) -> Option<El> {
         });
     // With an action at the end the footer has no room for the glyph too.
     if c.action.is_none() {
-        body = body.child(el().size(16., 16.).center().child(kit::busy_glyph(
+        body = body.child(el().size(16., 16.).center().child(kit::spin_glyph(
             "update-glyph",
             glyph,
             busy,

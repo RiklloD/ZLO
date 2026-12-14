@@ -1,6 +1,7 @@
 //! Small glyphs that move instead of swapping: the rotating disclosure
 //! chevron, the copy icon that morphs into a check, a glyph that breathes
-//! while its action runs, and the icon button that carries any of them.
+//! while its action runs, one that turns round while it works, and the icon
+//! button that carries any of them.
 //!
 //! Each is a keyed element whose change rides Rune: a rotation springs on
 //! `rotate_motion`, a swapped icon pops out while its replacement pops in
@@ -105,6 +106,28 @@ pub fn busy_glyph(key: &str, glyph: &'static Icon, busy: bool, size: f32, color:
         .a11y_hidden();
     if busy {
         mark.cycle(breathe(1.2, 0., &BREATH_35))
+    } else {
+        mark
+    }
+}
+
+/// How often a [`spin_glyph`] turn is drawn: smooth enough to read as a
+/// turn (15 fps steps visibly), a quarter of a 120 Hz display's frames.
+const SPIN_FPS: f32 = 30.;
+/// One full turn.
+const SPIN_PERIOD: f64 = 1.1;
+
+/// A glyph that turns round while `spinning` (the refresh arrows of an
+/// update at work) and rests upright otherwise. The turn is drawn on its
+/// own [`SPIN_FPS`] clock, only while spinning and on screen; Reduce Motion
+/// holds it still.
+pub fn spin_glyph(key: &str, glyph: &'static Icon, spinning: bool, size: f32, color: Color) -> El {
+    let mark = icon(glyph, size)
+        .key(key.to_string())
+        .color(color)
+        .a11y_hidden();
+    if spinning {
+        mark.looping(rune::LoopSpec::rotation(SPIN_PERIOD).fps(SPIN_FPS))
     } else {
         mark
     }
