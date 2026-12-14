@@ -524,7 +524,7 @@ pub(super) fn soul_import(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El>
 /// line.
 fn soul_popover(s: &State) -> El {
     let p = &s.palette;
-    let mut c = col().padding(4.0);
+    let mut c = col();
     for profile in soul_sources(&s.pages.profiles) {
         let id = profile.profile_id.clone();
         let first = profile
@@ -552,7 +552,9 @@ fn soul_popover(s: &State) -> El {
                 ),
         );
     }
-    c
+    col()
+        .padding(4.0)
+        .child(capped("profile-soul-list", 320.0, c))
 }
 
 pub(super) fn approval_summary(ps: &ProfilesState) -> String {

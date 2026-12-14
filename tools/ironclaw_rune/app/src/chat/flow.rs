@@ -264,6 +264,9 @@ pub fn fold<R: FoldRow>(
     }
     let working = live || stopping;
     let mut items = fold_turns(grouped, working, ctx);
+    // The delegated-result marker only tells the fold where a turn's
+    // subagents end: the results read on the subagent rows.
+    items.retain(|i| !matches!(i.row(), Some(Row::Delegated { .. })));
     // The thinking line closes the live turn, unless its trailing group
     // already shows the step at work.
     if stopping || (live && !matches!(items.last(), Some(Item::Activity { live: true, .. }))) {

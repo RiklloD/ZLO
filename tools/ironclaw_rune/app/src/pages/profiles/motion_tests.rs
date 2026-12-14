@@ -155,3 +155,45 @@ fn copy_from_puts_another_profiles_soul_in_the_editor() {
     assert_eq!(ps.menu, None);
     assert_eq!(ps.soul.text, source);
 }
+
+/// With more profiles than the window is tall, the "Copy from…" menu
+/// stays inside the window and the wheel reaches its last profile.
+#[test]
+fn a_long_copy_from_menu_scrolls() {
+    let mut rt = runtime_sized(
+        |s| {
+            editor(s);
+            let items = &mut s.pages.profiles.items;
+            let like = items
+                .iter()
+                .find(|p| p.profile_id == "research")
+                .cloned()
+                .expect("research");
+            for n in 0..30 {
+                let mut more = like.clone();
+                more.profile_id = format!("extra-{n}");
+                items.push(more);
+            }
+            s.pages.profiles.soul.replace_text("Be terse.");
+            super::pickers::toggle_menu(s, Menu::Soul);
+        },
+        (1280., 1100.),
+    );
+    frames(&mut rt, 60);
+    let pop = rect(&rt, "profile-soul-import-pop");
+    assert!(pop[1] >= 0. && pop[1] + pop[3] <= 1100., "inside: {pop:?}");
+    let last = "soul-from-extra-29";
+    let before = rect(&rt, last)[1];
+    assert!(before >= pop[1] + pop[3], "the last row starts out of view");
+    let (x, y) = (pop[0] + pop[2] / 2., pop[1] + pop[3] / 2.);
+    rt.pointer_move(x, y);
+    for _ in 0..40 {
+        rt.wheel(x, y, -120.);
+        frames(&mut rt, 4);
+    }
+    let after = rect(&rt, last);
+    assert!(
+        after[1] + after[3] <= pop[1] + pop[3] + 1.,
+        "reached: {after:?}"
+    );
+}

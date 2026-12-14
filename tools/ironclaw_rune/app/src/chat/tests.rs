@@ -779,11 +779,7 @@ fn a_subagent_row_stays_in_view_above_a_shut_turn() {
     let handed = vec![
         user("p"),
         tool("t1", "cli.read"),
-        Row::Delegated {
-            key: "d".into(),
-            title: "Delegated work finished".into(),
-            body: String::new(),
-        },
+        Row::Delegated { key: "d".into() },
         subagent("b"),
         answer("ans"),
     ];
@@ -795,8 +791,12 @@ fn a_subagent_row_stays_in_view_above_a_shut_turn() {
         false,
         &ctx(&spans, &HashMap::new()),
     );
-    let at = |k: &str| shape(&shut).iter().position(|s| s == k);
-    assert!(at("subagent:b") > at("d"), "{:?}", shape(&shut));
+    // The marker itself is never shown.
+    assert_eq!(
+        shape(&shut),
+        ["p", "fold:Worked for 2m 34s", "subagent:b", "ans"],
+        "b stays below the fold, and the result marker is gone"
+    );
     // Live, it sits where it was launched, under the working line.
     let live = fold(&rows[..4], true, false, false, false);
     assert_eq!(
