@@ -34,9 +34,10 @@ pub(crate) struct RemoteCommand {
 enum RemoteAction {
     /// Publish this backend on your tailnet with `tailscale serve` (never Funnel).
     Enable {
-        /// HTTPS port `tailscale serve` publishes.
-        #[arg(long, default_value_t = DEFAULT_REMOTE_HTTPS_PORT)]
-        https_port: u16,
+        /// HTTPS port `tailscale serve` publishes. Left out, ZLO keeps the
+        /// port it already serves on, or takes the first free one.
+        #[arg(long)]
+        https_port: Option<u16>,
         /// Allow one-click pairing even though other people have login
         /// accounts on this machine.
         #[arg(long)]
@@ -148,8 +149,13 @@ fn identity_port_is_listening(port: u16) -> bool {
     .is_ok()
 }
 
+/// HTTPS ports tried in order when none is named. The phone app probes the
+/// same list when a computer moves port.
+const AUTO_HTTPS_PORTS: [u16; 6] = [DEFAULT_REMOTE_HTTPS_PORT, 8443, 10000, 8444, 9443, 3443];
+
 struct EnableOptions {
-    https_port: u16,
+    /// `None` picks a port: see [`choose_https_port`].
+    https_port: Option<u16>,
     trust_local_users: bool,
     private_port: Option<u16>,
 }
@@ -175,7 +181,7 @@ fn enable(
     other_accounts: &[String],
     identity_listening: impl Fn(u16) -> bool,
 ) -> anyhow::Result<EnableOutcome> {
-    if options.https_port == 0 {
+    if options.https_port == Some(0) {
         anyhow::bail!("--https-port must be greater than 0");
     }
     let me = tailscale::status(cli)?;
@@ -207,50 +213,62 @@ fn enable(
         .identity_port
         .unwrap_or(DEFAULT_REMOTE_IDENTITY_PORT);
     let target = tailscale::identity_target(identity_port);
-    let port = tailscale::serve_port(cli, options.https_port)?;
-    if port.funnel {
-        anyhow::bail!(
-            "Funnel is on for HTTPS port {}; IronClaw never publishes to the internet. Turn \
-             Funnel off for that port or choose another --https-port.",
-            options.https_port
-        );
-    }
-    let already_ours = port.serves_only(&target);
-    if port.in_use && !already_ours {
-        let holder = if port.proxies.is_empty() {
-            "another Tailscale serve handler".to_string()
-        } else {
-            port.proxies.join(", ")
-        };
-        anyhow::bail!(
-            "HTTPS port {} is already served by {} on this machine; stop that handler or choose \
-             another --https-port",
-            options.https_port,
-            holder
-        );
-    }
+    let (https_port, already_ours) = match options.https_port {
+        Some(https_port) => {
+            let port = tailscale::serve_port(cli, https_port)?;
+            if port.funnel {
+                anyhow::bail!(
+                    "Funnel is on for HTTPS port {https_port}; IronClaw never publishes to the \
+                     internet. Turn Funnel off for that port or choose another --https-port."
+                );
+            }
+            let already_ours = port.serves_only(&target);
+            if port.in_use && !already_ours {
+                let holder = if port.proxies.is_empty() {
+                    "another Tailscale serve handler".to_string()
+                } else {
+                    port.proxies.join(", ")
+                };
+                anyhow::bail!(
+                    "HTTPS port {https_port} is already served by {holder} on this machine; stop \
+                     that handler or choose another --https-port"
+                );
+            }
+            (https_port, already_ours)
+        }
+        None => choose_https_port(cli, existing.https_port, &target)?,
+    };
 
-    let tailnet_url = tailscale::tailnet_url(&me.dns_name, options.https_port);
+    let tailnet_url = tailscale::tailnet_url(&me.dns_name, https_port);
     let section = RemoteSection {
         enabled: Some(true),
         identity_port: Some(identity_port),
         owner_logins: Some(vec![owner]),
         trust_local_users: Some(options.trust_local_users),
         tailnet_url: Some(tailnet_url.clone()),
-        https_port: Some(options.https_port),
+        https_port: Some(https_port),
         private_port: options.private_port,
     };
     if !already_ours {
-        tailscale::serve_on(cli, options.https_port, &target)?;
+        tailscale::serve_on(cli, https_port, &target)?;
     }
     if let Err(error) = write_remote_section(config_path, &section) {
         // Do not leave the tailnet port published without the config that
         // says so: undo our own serve entry, then report the write failure.
-        if !already_ours && let Err(undo) = tailscale::serve_off(cli, options.https_port) {
+        if !already_ours && let Err(undo) = tailscale::serve_off(cli, https_port) {
             return Err(anyhow::Error::from(error)
                 .context(format!("and undoing `tailscale serve` failed too: {undo}")));
         }
         return Err(anyhow::Error::from(error).context("could not write [remote] to config.toml"));
+    }
+    // A move to another port must not leave our old entry published where
+    // `disable` and `status` no longer look.
+    if let Some(old) = existing
+        .https_port
+        .filter(|old| *old != 0 && *old != https_port)
+        && tailscale::serve_port(cli, old)?.serves_only(&target)
+    {
+        tailscale::serve_off(cli, old)?;
     }
     let settings = section
         .resolve()
@@ -259,6 +277,54 @@ fn enable(
         tailnet_url,
         one_click: settings.one_click(!other_accounts.is_empty()),
         restart_required: !identity_listening(identity_port),
+    })
+}
+
+/// The port to serve on when the caller named none, and whether it already
+/// serves `target`: the configured port and then [`AUTO_HTTPS_PORTS`], taking
+/// one that is already ours before the first free one. Ports another handler
+/// or Funnel holds are left alone.
+fn choose_https_port(
+    cli: &dyn TailscaleCli,
+    configured: Option<u16>,
+    target: &str,
+) -> anyhow::Result<(u16, bool)> {
+    let mut candidates: Vec<u16> = configured.filter(|port| *port != 0).into_iter().collect();
+    for port in AUTO_HTTPS_PORTS {
+        if !candidates.contains(&port) {
+            candidates.push(port);
+        }
+    }
+    let mut free = None;
+    for https_port in &candidates {
+        let port = tailscale::serve_port(cli, *https_port)?;
+        if port.funnel {
+            if port.serves_only(target) {
+                anyhow::bail!(
+                    "Funnel is on for HTTPS port {https_port}, which serves ZLO; IronClaw never \
+                     publishes to the internet. Turn Funnel off for that port and retry."
+                );
+            }
+            continue;
+        }
+        if port.serves_only(target) {
+            return Ok((*https_port, true));
+        }
+        if !port.in_use && free.is_none() {
+            free = Some(*https_port);
+        }
+    }
+    free.map(|port| (port, false)).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Every HTTPS port ZLO tries ({}) is already served by something else on this \
+             machine; free one with `tailscale serve --https=<port> off` or name another with \
+             --https-port",
+            candidates
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     })
 }
 
@@ -394,7 +460,7 @@ mod tests {
 
     fn options() -> EnableOptions {
         EnableOptions {
-            https_port: 443,
+            https_port: Some(443),
             trust_local_users: false,
             private_port: None,
         }
@@ -438,6 +504,75 @@ mod tests {
     }
 
     #[test]
+    fn enable_without_a_port_moves_past_a_port_another_handler_holds() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let auto = || EnableOptions {
+            https_port: None,
+            trust_local_users: false,
+            private_port: None,
+        };
+        // Another app serves 443, Funnel is on for 8443: ZLO takes 10000.
+        let taken = r#"{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},
+            "Web":{"studio.tailabc123.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3773"}}},
+                   "studio.tailabc123.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}},
+            "AllowFunnel":{"studio.tailabc123.ts.net:8443":true}}"#;
+        let fake = FakeTailscale::new(STATUS_RUNNING, taken);
+        let outcome = enable(&fake, &config(&dir), auto(), &[], |_| false).expect("enable");
+        assert_eq!(
+            outcome.tailnet_url,
+            "https://studio.tailabc123.ts.net:10000"
+        );
+        assert!(
+            fake.calls().contains(&vec![
+                "serve".into(),
+                "--bg".into(),
+                "--https=10000".into(),
+                "http://127.0.0.1:3001".into()
+            ]),
+            "{:?}",
+            fake.calls()
+        );
+        assert_eq!(
+            load_remote(&config(&dir)).expect("load").https_port,
+            Some(10000)
+        );
+
+        // Named 443 once it is free: the entry on 10000 is turned off.
+        let fake = FakeTailscale::new(
+            STATUS_RUNNING,
+            r#"{"TCP":{"10000":{"HTTPS":true}},
+            "Web":{"studio.tailabc123.ts.net:10000":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#,
+        );
+        let dir_moved = tempfile::tempdir().expect("tempdir");
+        std::fs::copy(config(&dir), config(&dir_moved)).expect("copy config");
+        enable(&fake, &config(&dir_moved), options(), &[], |_| true).expect("enable");
+        assert!(
+            fake.calls()
+                .contains(&vec!["serve".into(), "--https=10000".into(), "off".into()]),
+            "{:?}",
+            fake.calls()
+        );
+
+        // Asked again once 10000 is ours (443 is free now): it stays on 10000
+        // and serves nothing new.
+        let ours = r#"{"TCP":{"10000":{"HTTPS":true}},
+            "Web":{"studio.tailabc123.ts.net:10000":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#;
+        let fake = FakeTailscale::new(STATUS_RUNNING, ours);
+        let outcome = enable(&fake, &config(&dir), auto(), &[], |_| true).expect("enable");
+        assert_eq!(
+            outcome.tailnet_url,
+            "https://studio.tailabc123.ts.net:10000"
+        );
+        assert!(
+            fake.calls()
+                .iter()
+                .all(|call| !call.contains(&"--bg".to_string())),
+            "{:?}",
+            fake.calls()
+        );
+    }
+
+    #[test]
     fn other_local_accounts_turn_one_click_off_unless_trusted() {
         let dir = tempfile::tempdir().expect("tempdir");
         let others = vec!["guest".to_string()];
@@ -449,7 +584,7 @@ mod tests {
             &FakeTailscale::new(STATUS_RUNNING, SERVE_EMPTY),
             &config(&dir),
             EnableOptions {
-                https_port: 443,
+                https_port: Some(443),
                 trust_local_users: true,
                 private_port: None,
             },
