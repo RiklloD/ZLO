@@ -25,6 +25,7 @@ use ironclaw_product_contracts::inbound_requests::{
     ProductInboundAttachment, ProductSubmitTurnRequest,
 };
 use ironclaw_product_contracts::inbox::{INBOX_VIEW, InboxListResponse, InboxState};
+use ironclaw_product_contracts::orchestration::ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND;
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::{
     PROFILE_CREATE_COMMAND, PROFILE_THREAD_CREATE_COMMAND, ProfileThreadCreateRequest,
@@ -52,6 +53,9 @@ const ANSWERED: &str = "use-cedar-posts-9e4";
 
 /// One backend: its own storage and its own scripted model.
 struct Computer {
+    /// How the app names this computer to the others.
+    environment: &'static str,
+    label: &'static str,
     _root: TempDir,
     _session: TempDir,
     llm: Arc<TraceLlm>,
@@ -106,11 +110,25 @@ impl Computer {
             .with_model_gateway_override(gateway);
         let runtime = Box::new(build_reborn_runtime(input).await?);
         Ok(Self {
+            environment: "env-studio",
+            label: "Studio",
             _root: root,
             _session: session,
             llm,
             runtime,
         })
+    }
+
+    /// [`Self::start`], named `label` (`env-<label>` to the app).
+    async fn named(
+        label: &'static str,
+        environment: &'static str,
+        script: impl IntoIterator<Item = RebornScriptedReply>,
+    ) -> HarnessResult<Self> {
+        let mut computer = Self::start(script).await?;
+        computer.label = label;
+        computer.environment = environment;
+        Ok(computer)
     }
 
     fn surface(&self) -> HarnessResult<BoundProductSurface> {
@@ -255,6 +273,24 @@ async fn carry(
     carry_parts(source, target, thread, false, &mut Vec::new()).await
 }
 
+/// The app's whole send: every part, then the source marked moved.
+async fn send_thread(source: &Computer, target: &Computer, thread: &str) -> HarnessResult<String> {
+    let arrived = carry(source, target, thread).await?.thread_id;
+    THREAD_MOVE_DONE_COMMAND
+        .invoke_on(
+            &source.surface()?,
+            ThreadMoveDoneRequest {
+                thread_id: thread.to_string(),
+                to_environment_id: target.environment.to_string(),
+                to_label: target.label.to_string(),
+                to_thread_id: arrived.clone(),
+            },
+            ActivityId::new(),
+        )
+        .await?;
+    Ok(arrived)
+}
+
 /// [`carry`], keeping every page the source gave.
 async fn carry_logged(
     source: &Computer,
@@ -300,8 +336,8 @@ async fn carry_parts(
                 .invoke_on(
                     &target.surface()?,
                     ThreadMoveImportRequest {
-                        from_environment_id: "env-studio".to_string(),
-                        from_label: "Studio".to_string(),
+                        from_environment_id: source.environment.to_string(),
+                        from_label: source.label.to_string(),
                         header: header.clone().ok_or("the first part has the header")?,
                         first_row: page.first_row,
                         rows: page.rows,
@@ -544,9 +580,13 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
             .contains(ASKED)
     );
     assert_eq!(std::fs::read(&upload)?, uploaded, "{upload}");
+    // Landed under its own name: the extension the chip and CLI engines
+    // go by stays.
+    assert!(upload.ends_with("-fence.txt"), "{upload}");
     let plan = saved(users[1])?;
     assert_ne!(plan, named, "the path is the laptop's own");
     assert_eq!(std::fs::read(&plan)?, b"# plan");
+    assert!(plan.ends_with("-plan.md"), "{plan}");
     Ok(())
 }
 
@@ -593,5 +633,192 @@ async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult
     );
     assert!(saw_later, "the handoff is the conversation as it is now");
     assert_eq!(copies, 1, "one thread arrived");
+    Ok(())
+}
+
+impl Computer {
+    /// Agents' calls run without asking (as the owner's own setting does).
+    async fn auto_approve(&self) -> HarnessResult<()> {
+        let (tenant, _, user) = ids()?;
+        self.runtime
+            .standalone_auto_approve_settings_for_test()
+            .ok_or("no auto-approve settings")?
+            .set(ironclaw_approvals::AutoApproveSettingInput {
+                updated_by: ironclaw_host_api::scope::Principal::User(user.clone()),
+                scope: ironclaw_host_api::resource::ResourceScope {
+                    tenant_id: tenant,
+                    user_id: user,
+                    agent_id: None,
+                    project_id: None,
+                    mission_id: None,
+                    thread_id: None,
+                    invocation_id: ironclaw_host_api::ids::InvocationId::new(),
+                },
+                enabled: true,
+            })
+            .await
+            .map_err(|error| format!("auto-approve write failed: {error}"))?;
+        Ok(())
+    }
+
+    async fn schedule(&self, body: Value) -> HarnessResult<Value> {
+        Ok(ORCHESTRATOR_SCHEDULE_MUTATE_COMMAND
+            .invoke_on(
+                &self.surface()?,
+                serde_json::from_value(body)?,
+                ActivityId::new(),
+            )
+            .await?)
+    }
+
+    /// Part 0 of an export, as the answer document (a refusal included).
+    async fn export_header(&self, thread: &str) -> HarnessResult<Value> {
+        Ok(THREAD_MOVE_EXPORT_COMMAND
+            .invoke_on(
+                &self.surface()?,
+                ThreadMoveExportRequest {
+                    thread_id: thread.to_string(),
+                    part: 0,
+                },
+                ActivityId::new(),
+            )
+            .await?)
+    }
+
+    /// Where the inbox says `thread` continues, if it moved.
+    async fn moved_to(&self, thread: &str) -> HarnessResult<Option<(String, String)>> {
+        Ok(self
+            .inbox()
+            .await?
+            .rows
+            .into_iter()
+            .find(|r| r.thread_id == thread)
+            .ok_or_else(|| format!("{thread} is not in the inbox"))?
+            .moved_to
+            .map(|m| (m.environment_id, m.thread_id)))
+    }
+}
+
+/// A moved thread is closed: the person's send, an agent's send or steer
+/// and a second trip are refused with `thread_moved`, and a thread with a
+/// schedule posting into it is not sent. Sent there and back (A→B→A), the
+/// first copy's `moved_to` chain ends on the live copy back on A.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_thread_is_closed_and_leads_to_its_live_copy() -> HarnessResult<()> {
+    const SENT: &str = "agent-sent-to-moved-5d2";
+    let studio = Computer::start([RebornScriptedReply::text(ANSWERED)]).await?;
+    let laptop = Computer::named("Laptop", "env-laptop", []).await?;
+    let source = studio.new_thread().await?;
+    studio.chat(&source, ASKED).await?;
+
+    let created = studio
+        .schedule(json!({
+            "action": "create",
+            "thread_id": source,
+            "title": "Daily",
+            "prompt": "Check the fence.",
+            "schedule": {"type": "interval", "everyMs": 3_600_000},
+        }))
+        .await?;
+    let schedule_id = created["schedule"]["id"]
+        .as_str()
+        .ok_or_else(|| format!("no schedule id in {created}"))?
+        .to_string();
+    let scheduled = studio.export_header(&source).await?;
+    studio
+        .schedule(json!({"action": "update", "schedule_id": schedule_id, "enabled": false}))
+        .await?;
+    let far = send_thread(&studio, &laptop, &source).await?;
+
+    let typed = SUBMIT_TURN_COMMAND
+        .invoke_on(
+            &studio.surface()?,
+            ProductSubmitTurnRequest {
+                client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                thread_id: Some(source.clone()),
+                content: Some("still here?".to_string()),
+                ..ProductSubmitTurnRequest::default()
+            },
+            ActivityId::new(),
+        )
+        .await;
+    let again = studio.export_header(&source).await?;
+
+    // An agent in another thread here sends to it, then steers it.
+    studio.auto_approve().await?;
+    for reply in [
+        RebornScriptedReply::tool_call(
+            "t3_thread",
+            json!({"action": "send", "thread": source, "message": SENT}),
+        ),
+        RebornScriptedReply::tool_call(
+            "t3_thread",
+            json!({"action": "send", "thread": source, "message": SENT, "mode": "steer"}),
+        ),
+        RebornScriptedReply::text("done"),
+    ] {
+        studio.llm.push_step(reply.into_step());
+    }
+    let other = studio.new_thread().await?;
+    studio.chat(&other, "tell the fence thread").await?;
+    let refusals = studio
+        .llm
+        .captured_requests()
+        .iter()
+        .flatten()
+        .filter(|m| m.content.contains("thread_moved"))
+        .count();
+    let source_rows = studio.transcript(&source).await?;
+
+    // There and back: the laptop's copy comes home as a new thread.
+    let home = send_thread(&laptop, &studio, &far).await?;
+    let computers = [&studio, &laptop];
+    let (mut environment, mut thread) = ("env-studio".to_string(), source.clone());
+    for _ in 0..8 {
+        let here = computers
+            .iter()
+            .find(|c| c.environment == environment)
+            .ok_or("an unknown computer")?;
+        match here.moved_to(&thread).await? {
+            Some(next) => (environment, thread) = next,
+            None => break,
+        }
+    }
+    for computer in [studio, laptop] {
+        computer.runtime.shutdown().await?;
+    }
+
+    assert_eq!(scheduled["error"], "thread_scheduled", "{scheduled}");
+    assert!(
+        scheduled["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Switch it off or delete it first")),
+        "{scheduled}"
+    );
+    match typed {
+        Err(error) => assert_eq!(error.field.as_deref(), Some("thread_moved"), "{error:?}"),
+        Ok(answer) => panic!("a send to a moved thread was taken: {answer:?}"),
+    }
+    assert_eq!(again["error"], "thread_moved", "{again}");
+    assert!(
+        again["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("continues on Laptop")),
+        "{again}"
+    );
+    assert!(
+        refusals >= 2,
+        "the agent's send and steer were both refused"
+    );
+    assert!(
+        source_rows.iter().all(|t| !t.contains(SENT)),
+        "{source_rows:?}"
+    );
+    assert_ne!(home, source);
+    assert_eq!(
+        (environment.as_str(), thread.as_str()),
+        ("env-studio", home.as_str()),
+        "the first copy leads to the live copy back home"
+    );
     Ok(())
 }

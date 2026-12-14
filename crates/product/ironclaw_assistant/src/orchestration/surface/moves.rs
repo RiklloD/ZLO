@@ -26,8 +26,8 @@ use ironclaw_orchestrator::thread_moves::{self, Landing, MAX_CARRIED_ROWS};
 use ironclaw_product_contracts::inbox::{InboxAction, InboxMovedTo};
 use ironclaw_product_contracts::product_wire::{RebornAttachmentBytes, RebornAttachmentRequest};
 use ironclaw_product_contracts::surface::{
-    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
-    ProductSurfaceQueryRequest,
+    ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode, ProductSurfaceErrorKind,
+    ProductSurfaceInvokeRequest, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::thread_move::*;
 use serde_json::{Value, json};
@@ -262,27 +262,33 @@ async fn carried_files(rows: &mut [Value], thread: &str) -> Carried {
     let mut budget = Budget::new();
     for row in rows.iter_mut().filter(|r| r["kind"] == "user") {
         uploads_as_references(row, thread, &mut plan, &mut budget);
-        for (name, path) in saved_files(row["content"].as_str().unwrap_or_default()) {
-            if plan.files.iter().any(|f| f.named_by == path) {
+        let named = saved_files(row["content"].as_str().unwrap_or_default());
+        for (i, (name, path)) in named.iter().enumerate() {
+            // A path named twice in one row is one file (its every
+            // reference is rewritten below).
+            if plan.files.iter().any(|f| &f.named_by == path)
+                || named.iter().take(i).any(|(_, seen)| seen == path)
+            {
                 continue;
             }
-            let size = match tokio::fs::metadata(&path).await {
+            let size = match tokio::fs::metadata(path).await {
                 Ok(meta) if meta.is_file() => Some(meta.len()),
                 // silent-ok: a file gone from the source is reported as left behind
                 _ => None,
             };
             if size.is_some_and(|n| budget.take(n)) {
                 plan.files.push(CarriedFile {
-                    name,
-                    named_by: path,
+                    name: name.clone(),
+                    named_by: path.clone(),
                     origin: Origin::Path,
                 });
             } else {
-                // Its path names nothing on the target: named without one.
+                // Its path names nothing on the target: named without one,
+                // wherever the row names it.
                 let text = row["content"].as_str().unwrap_or_default();
-                let unpathed = text.replacen(&format!("{SAVED_AT}{path}]"), "]", 1);
+                let unpathed = text.replace(&format!("{SAVED_AT}{path}]"), "]");
                 row["content"] = json!(unpathed);
-                plan.left_behind.push(name);
+                plan.left_behind.push(name.clone());
             }
         }
     }
@@ -605,6 +611,24 @@ impl OrchestratedProductSurface {
     }
 }
 
+/// The person's send to a moved thread, refused: 409 with `field`
+/// `thread_moved` (the client names the computer from the thread's
+/// `moved_to`); any other failure stays a sanitized 5xx.
+pub(super) fn refusal(error: OrchestratorError) -> ProductSurfaceError {
+    if error.code() != "thread_moved" {
+        return ProductSurfaceError::internal_from(error);
+    }
+    ProductSurfaceError {
+        field: Some("thread_moved".to_string()),
+        ..ProductSurfaceError::from_status_kind(
+            ProductSurfaceErrorCode::Conflict,
+            ProductSurfaceErrorKind::Conflict,
+            409,
+            false,
+        )
+    }
+}
+
 /// Write a carried file under this computer's attachments for `thread`.
 async fn land_file(
     root: &Path,
@@ -615,7 +639,9 @@ async fn land_file(
         .decode(&file.data)
         .map_err(|e| invalid(format!("attachment data: {e}")))?;
     let dir = root.join(super::super::cli_attachments::safe_segment(thread.as_str()));
-    let name = super::super::cli_attachments::safe_segment(&file.name);
+    // `safe_name` keeps the extension, so the chip opens it and CLI
+    // engines read it.
+    let name = super::super::cli_attachments::safe_name(&file.name);
     let path = dir.join(format!("moved-{}-{name}", uuid::Uuid::new_v4().simple()));
     let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment write: {e}"));
     tokio::fs::create_dir_all(&dir).await.map_err(io)?;
@@ -649,5 +675,27 @@ mod tests {
     fn an_overlong_row_is_cut_on_a_char_boundary() {
         let row = bounded_row(json!({"content": "é".repeat(THREAD_MOVE_MAX_ROW_BYTES)}));
         assert!(row.to_string().len() <= THREAD_MOVE_MAX_ROW_BYTES);
+    }
+
+    /// A file that stays behind loses its path wherever the row names it:
+    /// a path named twice is stripped twice and left behind once.
+    #[tokio::test]
+    async fn a_path_named_twice_is_stripped_everywhere() {
+        let gone = "/no/such/dir/shot.png";
+        let reference = format!("[Attached image \"shot.png\"{SAVED_AT}{gone}]");
+        let mut rows = vec![json!({
+            "kind": "user",
+            "content": format!("{reference} and again {reference}"),
+        })];
+        let plan = carried_files(&mut rows, "t").await;
+        let text = rows[0]["content"].as_str().unwrap_or_default();
+        assert!(!text.contains(gone), "{text}");
+        assert_eq!(
+            text.matches("[Attached image \"shot.png\"]").count(),
+            2,
+            "{text}"
+        );
+        assert_eq!(plan.left_behind, vec!["shot.png".to_string()]);
+        assert!(plan.files.is_empty());
     }
 }

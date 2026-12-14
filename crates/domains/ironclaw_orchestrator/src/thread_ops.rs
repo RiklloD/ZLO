@@ -127,6 +127,7 @@ impl Engine {
         unattended: bool,
     ) -> Result<Value> {
         let text = require_text(text, "text")?;
+        self.refuse_moved(thread).await?;
         let id = QueueItemId::generate();
         self.store
             .queue_add_prepared(&id, thread, &text, prepared, author, unattended)
@@ -373,6 +374,8 @@ impl Engine {
             ));
         }
         let record = self.owned_thread(thread, &ctx.scope).await?;
+        // Every mode (send, steer, restart, queue) of a moved thread.
+        self.refuse_moved(thread).await?;
         // From a run nobody started by hand, the turn this starts (now or
         // from the queue) runs unattended too.
         let unattended = self.caller_unattended(ctx);

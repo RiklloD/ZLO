@@ -343,6 +343,7 @@ mod schedule_desktop;
 mod schedule_reads;
 mod schedules_and_goals;
 mod subagent_anchor;
+mod thread_moved;
 mod unattended_hands_off;
 
 pub(crate) use delegation_and_queue::{delegate_from, delivery_of};

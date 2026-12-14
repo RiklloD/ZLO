@@ -1040,6 +1040,12 @@ impl ProductSurface for OrchestratedProductSurface {
                         .as_deref()
                         .and_then(|raw| ThreadId::new(raw).ok())
                 {
+                    // A moved thread is closed: refused before anything here
+                    // changes (a pending handoff stays pending).
+                    self.engine
+                        .refuse_moved(&id)
+                        .await
+                        .map_err(moves::refusal)?;
                     soft(
                         "register thread",
                         self.engine.ensure_thread(&id, &scope, None).await,

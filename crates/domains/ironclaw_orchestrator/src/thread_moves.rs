@@ -6,16 +6,16 @@
 //! [`Store::mark_moved`] records where it went once the target holds it. Nothing is deleted: the source keeps every row,
 //! and the inbox shows the thread settled and moved.
 //!
-//! **Target side.** [`Engine::arrive`] creates the thread once per (source
-//! computer, source thread) — the `orch_thread_arrivals` ledger is the
-//! idempotency key, so sending the same thread twice returns the first copy;
-//! a first part to a copy an earlier send left half way starts it over.
-//! The conversation so far rides on the first message there as a pending
-//! next-message context transfer (kind `arrival`), exactly like a portable
-//! fork; the transcript the person sees is stored as carried timeline rows
-//! (`orch_carried_rows`) that the product timeline serves ahead of the
-//! thread's own. A working folder that exists here is the thread's folder
-//! ([`Store::arrival_folder`], read by `Engine::turn_profile`).
+//! **A moved thread is closed.** It takes no turn and no queued message
+//! and is not sent again: the live copy is where it went
+//! ([`Engine::refuse_moved`], code `thread_moved`). Every turn the engine
+//! starts passes `Engine::deliver_inner`, which refuses it; the entry
+//! points refuse before they write anything: the person's send (the
+//! product surface's turn submit), an agent's `t3_thread send` in every
+//! mode, a queued message (`Engine::queue_add_with`), a schedule's fire
+//! (`Engine::post_schedule`, which leaves the reason on the schedule's
+//! `last_error`). A subagent result still waiting for a moved parent stays
+//! on its task row, undelivered (`Store::pending_deliveries` skips it).
 
 use std::collections::HashMap;
 
@@ -111,6 +111,25 @@ impl Store {
         )
         .await?;
         Ok(())
+    }
+
+    /// Where `thread` continues, once it moved.
+    pub async fn moved_to(&self, thread: &ThreadId) -> Result<Option<InboxMovedTo>> {
+        self.row(
+            "SELECT to_environment, to_label, to_thread, moved_at FROM orch_thread_moves \
+             WHERE thread_id = ?1",
+            vec![s(thread.as_str())],
+            |r| {
+                let mut c = Cols::new(r);
+                Ok(InboxMovedTo {
+                    environment_id: c.text()?,
+                    label: c.text()?,
+                    thread_id: c.text()?,
+                    moved_at: c.int()?,
+                })
+            },
+        )
+        .await
     }
 
     /// The owner's moved threads, by thread id.
@@ -363,10 +382,32 @@ pub(crate) fn carried_messages(rows: &[String]) -> Vec<HistoryMessage> {
         .collect()
 }
 
+/// Why a moved thread takes nothing more here.
+pub fn moved_error(to: &InboxMovedTo) -> OrchestratorError {
+    OrchestratorError::request(
+        "thread_moved",
+        format!(
+            "This thread continues on {}. Open it there, or start a new thread here.",
+            to.label
+        ),
+    )
+}
+
 impl Engine {
+    /// A moved thread is closed (see the module docs): refused, naming
+    /// the computer it continues on.
+    pub async fn refuse_moved(&self, thread: &ThreadId) -> Result<()> {
+        match self.store.moved_to(thread).await? {
+            Some(to) => Err(moved_error(&to)),
+            None => Ok(()),
+        }
+    }
+
     /// The thread as it travels: route, profile, folder and the conversation
     /// so far as a bounded portable handoff. Refused while a turn runs.
     pub async fn move_header(&self, thread: &ThreadRecord) -> Result<ThreadMoveHeader> {
+        // Sent once: the live copy is where it went.
+        self.refuse_moved(&thread.thread_id).await?;
         if thread.is_running() {
             return Err(OrchestratorError::request(
                 "thread_running",
@@ -390,6 +431,12 @@ impl Engine {
             return Err(OrchestratorError::request(
                 "messages_queued",
                 "It has queued messages. Send or remove them first, then send the thread.",
+            ));
+        }
+        if self.store.posting_schedule(&thread.thread_id).await? {
+            return Err(OrchestratorError::request(
+                "thread_scheduled",
+                "This thread has an automation that posts into it. Switch it off or delete it first.",
             ));
         }
         let mut messages = self.history(thread).await?;

@@ -883,7 +883,9 @@ impl Store {
     pub async fn pending_deliveries(&self) -> Result<Vec<TaskRecord>> {
         self.rows(
             &format!(
-                "SELECT {TASK_COLS} FROM orch_tasks WHERE delivery = 'pending' ORDER BY finished_at"
+                "SELECT {TASK_COLS} FROM orch_tasks WHERE delivery = 'pending' \
+                 AND parent_thread NOT IN (SELECT thread_id FROM orch_thread_moves) \
+                 ORDER BY finished_at"
             ),
             vec![],
             task_row,

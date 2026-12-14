@@ -401,7 +401,7 @@ pub(crate) fn safe_segment(raw: &str) -> String {
 }
 
 /// A filename without separators or leading dots, at most 100 characters.
-fn safe_name(raw: &str) -> String {
+pub(crate) fn safe_name(raw: &str) -> String {
     let s: String = raw
         .chars()
         .map(|c| {
