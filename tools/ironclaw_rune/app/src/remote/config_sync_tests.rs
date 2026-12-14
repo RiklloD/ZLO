@@ -173,7 +173,7 @@ fn matching_computers_exchange_two_reads_and_nothing_else() {
     let line = config_sync::line(&s, "env-b", "Box B").expect("line");
     assert_eq!(
         line.text,
-        "In sync with Box B. Sign in to each coding CLI on each computer"
+        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
     );
     assert_eq!(line.tone, config_sync::Tone::Good);
 
@@ -309,7 +309,7 @@ fn memory_goes_there_and_comes_back_and_a_settled_difference_is_not_carried_agai
     assert_eq!(gw_a.requests_to("/config-sync/apply"), 1);
     assert_eq!(
         text(&s),
-        "In sync with Box B. Sign in to each coding CLI on each computer"
+        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
     );
 
     // Nothing was written and the hashes still differ (one side keeps a
@@ -353,7 +353,7 @@ fn a_pass_on_a_replaced_connection_is_stopped_and_its_reply_dropped() {
     // Only the new pass's reply was taken.
     assert_eq!(
         text(&s),
-        "In sync with Box B. Sign in to each coding CLI on each computer"
+        "In sync with Box B. Sign in to coding CLIs and extensions, and connect channels, on each computer"
     );
     assert!(s.remote.config_sync.rows["env-b"].running.is_none());
 }

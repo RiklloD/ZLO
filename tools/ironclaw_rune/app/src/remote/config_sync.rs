@@ -398,9 +398,12 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
                 ),
                 Tone::Warn,
             ),
-            // Sign-ins are each computer's own: said where all is well.
+            // Sign-ins and channel connections are each computer's own:
+            // said where all is well.
             Some(Phase::Matches | Phase::Synced(_)) => (
-                format!("In sync with {label}. Sign in to each coding CLI on each computer"),
+                format!(
+                    "In sync with {label}. Sign in to coding CLIs and extensions, and connect channels, on each computer"
+                ),
                 Tone::Good,
             ),
         }

@@ -148,12 +148,12 @@ pub struct ScheduleRecord {
     pub computer_use_reads: Vec<String>,
 }
 
-const COLS: &str = "id, tenant_id, user_id, thread_id, title, prompt, spec, enabled, next_run_at, \
+pub(crate) const COLS: &str = "id, tenant_id, user_id, thread_id, title, prompt, spec, enabled, next_run_at, \
                     last_run_at, run_count, last_error, created_at, new_thread, webhook_token, \
                     signature, last_run_thread_id, last_delivery_at, last_delivery_status, \
                     computer_use_reads";
 
-fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
+pub(crate) fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
     let mut c = Cols::new(row);
     Ok(ScheduleRecord {
         id: ScheduleId::new(c.text()?)?,
@@ -374,7 +374,10 @@ impl Engine {
             .await
     }
 
-    fn check_schedule_text(planner: &dyn SchedulePlanner, prompt: &str) -> Result<String> {
+    pub(crate) fn check_schedule_text(
+        planner: &dyn SchedulePlanner,
+        prompt: &str,
+    ) -> Result<String> {
         let prompt = prompt.trim();
         if prompt.is_empty() || prompt.len() > MAX_PROMPT_BYTES {
             return Err(OrchestratorError::invalid(
@@ -826,7 +829,7 @@ impl Engine {
 }
 
 /// The canonical spec: webhooks are ours, every clock goes to the planner.
-fn normalize_spec(planner: &dyn SchedulePlanner, raw: &Value) -> Result<Value> {
+pub(crate) fn normalize_spec(planner: &dyn SchedulePlanner, raw: &Value) -> Result<Value> {
     if is_webhook(raw) {
         Ok(json!({"type": "webhook"}))
     } else {
@@ -835,7 +838,7 @@ fn normalize_spec(planner: &dyn SchedulePlanner, raw: &Value) -> Result<Value> {
 }
 
 /// Next clock slot; a webhook has none.
-fn next_slot(
+pub(crate) fn next_slot(
     planner: &dyn SchedulePlanner,
     spec: &Value,
     last: Option<Millis>,

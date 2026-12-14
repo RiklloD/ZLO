@@ -741,4 +741,74 @@ undone) depending on timing. Fixed by making every domain two-way.
   record is rewritten whole without a CAS: a lost update costs at most an
   extra backup or one extra carry of identical content.
 
-Left: phase 4 (extensions, hooks, automations).
+## 7b. Phase 4: automations, MCP servers, extensions, hooks (2026-12-14)
+
+The rule that must never break: an automation, schedule, routine or channel
+that runs on one computer is never started on the other by sync. It holds
+because whether something runs is never part of a synced item.
+
+- **`automations`** (`config_sync::automations`). Items: `schedule/<id>`
+  (the orchestrator's `orch_schedules`, made by an agent or on the
+  Automations page) and `trigger/<id>` (routines, `ironclaw_triggers`), the
+  same id on both computers. An item is the definition: a schedule's title,
+  prompt, spec, whether each run starts a new thread, and its thread; a
+  routine's name, source, schedule, prompt, execution spec, agent and
+  project. Never carried: a schedule's `enabled`, a routine's state, run
+  state (next/last run, counts, errors, active fire), a webhook's address
+  token and signing secret, the screen reads the person allowed. A copy
+  arrives switched off (`enabled = 0` with no next run; a `Paused`
+  routine), and taking a later edit of one already here keeps its switch
+  and run state, so a switch flipped on one computer never reaches the
+  other, and the original keeps running where it was turned on. Schedules
+  are written through `Engine::put_synced_schedule` /
+  `remove_synced_schedule` (`ironclaw_orchestrator::schedule_sync`);
+  routines through `TriggerRepository`, never while a fire is active (the
+  item is carried again next pass). Later change wins (`stamps`); an edit
+  that loses, and an automation about to be removed, are kept under
+  `sync-conflicts/automations/` first. Removal travels. A schedule's
+  thread stays on the computer it was made on: the copy can be edited or
+  removed there, but switching it on or running it is refused with "its
+  thread is on another computer, so it runs there" (the Automations
+  route's `schedule_thread_elsewhere`). A routine copy can be resumed,
+  which is the person's explicit choice to run it there too. The status
+  names each automation that arrived paused.
+- **`mcp_servers`** (`config_sync::extensions`). Item: a registered hosted
+  MCP server by id, as its registration (name, address, sign-in kind:
+  none, bearer or OAuth). Registered on the other computer through the
+  host's registration pipeline (an OAuth one probes the server from there),
+  not installed. Never carried: a bearer token, an OAuth grant. A
+  registration that differs on the two computers cannot be replaced (the
+  lifecycle has no edit) and is named in the status; removal does not
+  travel.
+- **`extensions`** (`config_sync::extensions`). Item: an installed
+  extension's id, from the catalog or a registered server, with no channel
+  surface; imported packages (their bundle and consent) are each
+  computer's own. Taken by the host's install step alone
+  (`ExtensionLifecycleManager::install`), never activation, a credential
+  binding or a channel connection; credentials are not carried, so an
+  extension that needs a sign-in arrives signed out and the status says to
+  sign in on that computer. The host records an install as wanted-on (it
+  has no "installed but off" state), so an extension that needs no sign-in
+  is usable there at once: tools only, which run only when an agent calls
+  them. Channels are never carried, so nothing answers twice; each
+  computer connects its own. Removal does not travel. Extension settings
+  and admin/channel configuration are not carried yet.
+- **Hooks: no domain.** There is no user-owned hook store to carry: a hook
+  comes from an installed extension's manifest (installed tier, run only
+  while that extension is active and, for a third-party package, only
+  under the person's consent grant on that computer, `hooks::live`) or is
+  a run-scoped self-authored hook. Worktree setup hooks are approved per
+  computer by content hash (`orch_worktree_hook_approvals`, not carried).
+  Both approval steps cover a hook arriving from the other computer.
+- **Wiring.** `ExtensionSyncPort` (declared in `config_sync::extensions`,
+  implemented in composition's config-sync module over the lifecycle
+  manager: list, hosted-MCP registrations, register, install). The status
+  notes name the computer (`ConfigSyncContext::here`, the environment
+  label). The app's in-sync line now reads "Sign in to coding CLIs and
+  extensions, and connect channels, on each computer".
+- **Known and left.** Two computers with different agent ids would each
+  list the other's routine copies under the original's agent. A routine
+  edit is written as a whole record after a read that found no fire
+  running: a fire claimed in the instant between can have its claim
+  overwritten. Its fire identity is the same slot's, which the trigger path
+  is built to see as a replay, but this is not proven by a test.

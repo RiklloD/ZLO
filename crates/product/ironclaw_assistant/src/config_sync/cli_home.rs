@@ -976,6 +976,7 @@ mod tests {
             page: items::PageRequest::default(),
             merge_back: false,
             peer_environment_id: Some("peer".into()),
+            here: "this computer".into(),
             notes,
         }
     }

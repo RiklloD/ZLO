@@ -6,9 +6,13 @@
 use std::sync::Arc;
 
 use ironclaw_assistant::config_sync::approvals::ApprovalsDomainHandler;
+use ironclaw_assistant::config_sync::automations::AutomationsDomainHandler;
 #[cfg(unix)]
 use ironclaw_assistant::config_sync::cli_home::CliHomeDomainHandler;
 use ironclaw_assistant::config_sync::config::ConfigDomainHandler;
+use ironclaw_assistant::config_sync::extensions::{
+    ExtensionSyncPort, ExtensionsDomainHandler, McpServersDomainHandler,
+};
 use ironclaw_assistant::config_sync::keys::KeysDomainHandler;
 use ironclaw_assistant::config_sync::memory::MemoryDomainHandler;
 use ironclaw_assistant::config_sync::memory_base::SettingsMemorySyncBase;
@@ -20,13 +24,48 @@ use ironclaw_assistant::config_sync::providers::ProvidersDomainHandler;
 use ironclaw_assistant::config_sync::skill_usage::SkillUsageDomainHandler;
 use ironclaw_assistant::config_sync::skills::SkillsDomainHandler;
 use ironclaw_assistant::config_sync::{ConfigSyncService, ConfigSyncSurface};
+use ironclaw_extension_contracts::hosted_mcp::RegisterHostedMcpRequest;
+use ironclaw_extension_host::ExtensionLifecycleManager;
 use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
+use ironclaw_host_api::{ids::UserId, resource::ResourceScope};
+use ironclaw_product_contracts::error::ProductOperationFailure as Failure;
+use ironclaw_product_contracts::package_lifecycle::{
+    LifecyclePackageRef, LifecycleProductResponse as Response,
+};
 use ironclaw_product_contracts::surface::ProductSurface;
 
 use super::{RuntimeModule, SurfaceDecorationContext};
 use crate::RebornBuildError;
 
 pub(super) struct ConfigSyncModule;
+
+/// Sync's way into the extension lifecycle: list, register, install. The
+/// lifecycle manager owns each step; nothing here activates.
+struct LifecycleSync(Arc<ExtensionLifecycleManager>);
+
+#[async_trait::async_trait]
+impl ExtensionSyncPort for LifecycleSync {
+    async fn installed(&self, caller: &UserId) -> Result<Response, Failure> {
+        self.0.list_installed(caller).await
+    }
+    async fn hosted_mcp_servers(&self) -> Result<Vec<RegisterHostedMcpRequest>, Failure> {
+        self.0.hosted_mcp_registrations().await
+    }
+    async fn register_hosted_mcp(
+        &self,
+        request: RegisterHostedMcpRequest,
+        scope: ResourceScope,
+    ) -> Result<Response, Failure> {
+        self.0.register_hosted_mcp(request, scope).await
+    }
+    async fn install(
+        &self,
+        package: LifecyclePackageRef,
+        caller: &UserId,
+    ) -> Result<Response, Failure> {
+        self.0.install(package, caller).await
+    }
+}
 
 impl RuntimeModule for ConfigSyncModule {
     fn id(&self) -> &'static str {
@@ -81,7 +120,15 @@ impl RuntimeModule for ConfigSyncModule {
         )))
         .with_handler(Arc::new(SkillUsageDomainHandler::new(
             runtime.skill_usage.clone(),
+        )))
+        .with_handler(Arc::new(AutomationsDomainHandler::new(
+            runtime.orchestrator.clone(),
+            Arc::clone(&runtime.trigger_repository),
         )));
+        let lifecycle = Arc::new(LifecycleSync(Arc::clone(&runtime.extension_management)));
+        service = service
+            .with_handler(Arc::new(McpServersDomainHandler::new(lifecycle.clone())))
+            .with_handler(Arc::new(ExtensionsDomainHandler::new(lifecycle)));
         // The coding-agent CLIs' own rules and skills files.
         #[cfg(unix)]
         if !user_home.is_empty() {

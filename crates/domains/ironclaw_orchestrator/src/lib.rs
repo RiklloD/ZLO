@@ -57,6 +57,7 @@ pub mod resources;
 pub mod restart;
 pub mod runtime;
 pub mod schedule_reads;
+pub mod schedule_sync;
 pub mod schedule_webhooks;
 pub mod schedules;
 pub mod segments;

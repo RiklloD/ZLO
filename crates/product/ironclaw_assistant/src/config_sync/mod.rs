@@ -19,9 +19,11 @@
 //!   touched.
 
 pub mod approvals;
+pub mod automations;
 #[cfg(unix)]
 pub mod cli_home;
 pub mod config;
+pub mod extensions;
 pub mod items;
 pub mod keys;
 pub mod memory;
@@ -106,6 +108,9 @@ pub struct ConfigSyncContext {
     pub merge_back: bool,
     /// Apply: the installation the snapshot came from.
     pub peer_environment_id: Option<String>,
+    /// This installation's name, as the person sees it ("studio-mac"):
+    /// what a note says needs doing on this computer names it.
+    pub here: String,
     /// Sync's own records on this installation (change stamps, copies of
     /// what a pass replaced).
     pub notes: Arc<dyn notes::SyncNotes>,
@@ -244,11 +249,17 @@ impl ConfigSyncService {
             page: items::PageRequest::default(),
             merge_back: false,
             peer_environment_id: None,
+            here: "this computer".to_string(),
             notes: Arc::clone(&self.notes),
         }
     }
 
     async fn environment_id(&self) -> Result<String, ConfigSyncError> {
+        Ok(self.environment().await?.0)
+    }
+
+    /// This installation's id and name.
+    async fn environment(&self) -> Result<(String, String), ConfigSyncError> {
         let env = self
             .environment_access
             .environment()
@@ -256,7 +267,7 @@ impl ConfigSyncService {
             .map_err(|error| ConfigSyncError::Unavailable {
                 reason: error.to_string(),
             })?;
-        Ok(env.environment_id.as_str().to_string())
+        Ok((env.environment_id.as_str().to_string(), env.label))
     }
 
     /// Compute the per-domain manifest for every registered domain.
@@ -352,8 +363,9 @@ impl ConfigSyncService {
         // Pre-write validation across the whole snapshot.
         self.validate_apply_request(&request)?;
 
-        let target_environment_id = self.environment_id().await?;
+        let (target_environment_id, here) = self.environment().await?;
         let mut ctx = self.context(caller);
+        ctx.here = here;
         ctx.merge_back = request.merge_back;
         ctx.peer_environment_id = Some(request.snapshot.source_environment_id.clone());
         let selected: Vec<ConfigSyncDomain> = if request.domains.is_empty() {
