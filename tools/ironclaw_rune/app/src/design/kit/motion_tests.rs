@@ -198,3 +198,49 @@ fn default_prefs_keep_the_style_springs() {
     let st = crate::design::styles::Style::of(&Prefs::default());
     assert_eq!(st.slide, crate::design::motion::slide());
 }
+
+thread_local! {
+    static SPINNING: Cell<bool> = const { Cell::new(true) };
+}
+
+fn spin_view(s: &State, cx: &mut Cx<State>) -> El {
+    cx.reduced_motion(REDUCED.get());
+    col().child(super::spin_glyph(
+        "spin",
+        &crate::icons::REFRESH_CW,
+        SPINNING.get(),
+        16.,
+        s.palette.text,
+    ))
+}
+
+/// A refresh glyph at work turns round, on its own 30 fps clock (never the
+/// display's 120 Hz), and rests still otherwise and under Reduce Motion.
+#[test]
+fn a_spinning_glyph_turns_on_a_paced_clock() {
+    SPINNING.set(true);
+    let mut rt = runtime(spin_view);
+    // Rune turns the loop at paint time (not in the pose); the turn shows
+    // as the frames it asks for: about 60 in 2 s at 30 fps.
+    assert!(
+        !rt.frame(1. / 120.),
+        "it never asks for display-rate frames"
+    );
+    let frames = frames_over(&mut rt, 2.);
+    assert!(
+        (45..=75).contains(&frames),
+        "a spinning glyph drew {frames} frames in 2 s"
+    );
+
+    SPINNING.set(false);
+    let mut rt = runtime(spin_view);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.wake_deadline(), None, "at rest it asks for nothing");
+    SPINNING.set(true);
+
+    REDUCED.set(true);
+    let mut rt = runtime(spin_view);
+    rt.frame(1. / 60.);
+    assert_eq!(rt.wake_deadline(), None, "reduced motion holds it still");
+    REDUCED.set(false);
+}

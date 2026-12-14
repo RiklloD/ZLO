@@ -53,6 +53,8 @@
 //! - `copy_glyph(key, copied, size, color) -> El` copy icon ↔ check, with
 //!   `copied(at)` (`glyphs::COPIED_FOR`)
 //! - `busy_glyph(key, icon, busy, size, color) -> El` breathes while busy
+//! - `spin_glyph(key, icon, spinning, size, color) -> El` turns round while
+//!   it works (the update button's arrows)
 //! - `glyph_button(k, key, variant, tip, glyph, on_press_tx) -> El` kit's
 //!   small icon button around one of those; `icon_ink(k, variant)`
 //!
@@ -77,7 +79,7 @@ mod segmented;
 
 pub use editor::mono_editor;
 pub use glyphs::{
-    Turn, busy_glyph, chevron, copied, copy_glyph, glyph_button, glyph_button_sized, icon_ink,
+    Turn, busy_glyph, spin_glyph, chevron, copied, copy_glyph, glyph_button, glyph_button_sized, icon_ink,
 };
 pub use segmented::segmented;
 
