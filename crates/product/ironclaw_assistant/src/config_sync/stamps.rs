@@ -58,6 +58,12 @@ pub struct Ledger {
     dirty: bool,
 }
 
+/// The hint for an item that still holds what a new installation starts
+/// with (the seeded prompt, the untouched default profile, a default
+/// setting): on the first sync with a computer that has real values, the
+/// real values win, whatever the clocks and file times say.
+pub const STOCK: i64 = -1;
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -131,12 +137,17 @@ impl Ledger {
             }
             let hint = hints.get(key).map(|at| (*at).min(now));
             let at = match (prior, hint) {
+                // What a new installation starts with ([`STOCK`]) is older
+                // than anything a person set, on the first look only: put
+                // back later, it is a change like any other.
+                (None, Some(STOCK)) if self.fresh => STOCK,
+                (_, Some(STOCK)) => now,
                 (_, Some(at)) => at,
                 (None, None) if self.fresh => 0,
                 _ => now,
             };
             // A change always comes after what it replaced.
-            let at = at.max(prior.map_or(0, |e| e.at + 1));
+            let at = prior.map_or(at, |e| at.max(e.at + 1));
             self.entries.insert(
                 key.clone(),
                 Entry {
@@ -360,6 +371,49 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_new_installations_stock_value_loses_the_first_sync_to_a_real_one() {
+        // The Mac: an old, customised value. The new computer: the stock
+        // value, written minutes ago.
+        let mut mac = ledger();
+        let mut new = ledger();
+        mac.observe(
+            &held(&[("x", "mine")]),
+            &BTreeMap::from([("x".into(), 1_000)]),
+            false,
+        );
+        new.observe(
+            &held(&[("x", "stock")]),
+            &BTreeMap::from([("x".into(), STOCK)]),
+            false,
+        );
+        let (mac_at, new_at) = (mac.stamp("x").unwrap(), new.stamp("x").unwrap());
+        assert_eq!(
+            new.decide("x", Some("stock"), Some("mine"), mac_at),
+            Decision::Take { own_edit: true }
+        );
+        assert_eq!(
+            mac.decide("x", Some("mine"), Some("stock"), new_at),
+            Decision::Keep
+        );
+        // An untimed real value (stamp 0) wins too, whatever the digests.
+        let mut untimed = ledger();
+        untimed.observe(&held(&[("x", "a")]), &BTreeMap::new(), false);
+        assert_eq!(
+            untimed.decide("x", Some("a"), Some("zzz"), STOCK),
+            Decision::Keep
+        );
+        // Put back to stock later: a change dated now, which travels.
+        new.took("x", Some("mine"), mac_at);
+        new.fresh = false;
+        new.observe(
+            &held(&[("x", "stock")]),
+            &BTreeMap::from([("x".into(), STOCK)]),
+            false,
+        );
+        assert!(new.stamp("x").unwrap() > mac_at);
     }
 
     #[test]

@@ -57,6 +57,18 @@ impl OrchestratorSettingsDomainHandler {
             .unwrap_or_default()
     }
 
+    /// Settings still at what a new installation starts with.
+    fn stock_hints(
+        items: &BTreeMap<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, i64>, ConfigSyncError> {
+        let stock = Self::items(&Self::to_snapshot(Settings::default())?);
+        Ok(items
+            .iter()
+            .filter(|(key, value)| stock.get(*key) == Some(*value))
+            .map(|(key, _)| (key.clone(), stamps::STOCK))
+            .collect())
+    }
+
     fn hash_snapshot(snapshot: &serde_json::Value) -> Result<String, ConfigSyncError> {
         canonical_json_sha256(ConfigSyncDomain::OrchestratorSettings, snapshot)
     }
@@ -105,8 +117,10 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 })?;
         let settings = Self::to_snapshot(current)?;
         let hash = Self::hash_snapshot(&settings)?;
-        let held = stamps::hashes(DOMAIN, &Self::items(&settings))?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
+        let items = Self::items(&settings);
+        let held = stamps::hashes(DOMAIN, &items)?;
+        let mut ledger =
+            Ledger::observed(ctx, DOMAIN, &held, &Self::stock_hints(&items)?, false).await?;
         ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::OrchestratorSettings(
             OrchestratorSettingsDomainPayload {
@@ -150,7 +164,8 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 })?;
         let local = Self::items(&Self::to_snapshot(current)?);
         let held = stamps::hashes(DOMAIN, &local)?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
+        let mut ledger =
+            Ledger::observed(ctx, DOMAIN, &held, &Self::stock_hints(&local)?, false).await?;
         let merge = stamps::merge(&mut ledger, &local, &Self::items(&p.settings), &p.stamps)?;
         if merge.changes.is_empty() {
             ledger.save(ctx).await?;

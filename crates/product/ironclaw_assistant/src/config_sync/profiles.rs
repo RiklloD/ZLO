@@ -20,7 +20,7 @@ use ironclaw_product_contracts::config_sync::{
     ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload, ProfileSyncItem,
     ProfilesDomainPayload,
 };
-use ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID;
+use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, ProfileSettings};
 
 use std::collections::BTreeMap;
 
@@ -80,7 +80,7 @@ impl ProfilesDomainHandler {
     fn as_items(
         items: &[ProfileSyncItem],
     ) -> (BTreeMap<String, serde_json::Value>, BTreeMap<String, i64>) {
-        let values = items
+        let values: BTreeMap<String, serde_json::Value> = items
             .iter()
             .map(|item| {
                 let value = serde_json::json!({
@@ -90,9 +90,26 @@ impl ProfilesDomainHandler {
                 (item.profile_id.clone(), value)
             })
             .collect();
+        // The default profile as a new installation makes it.
+        let stock = serde_json::json!({
+            "archived": false,
+            "settings": ProfileSettings {
+                display_name: "Default".to_string(),
+                ..ProfileSettings::default()
+            },
+        });
         let hints = items
             .iter()
-            .map(|item| (item.profile_id.clone(), item.updated_at))
+            .map(|item| {
+                let untouched = item.profile_id == DEFAULT_PROFILE_ID
+                    && values.get(&item.profile_id) == Some(&stock);
+                let at = if untouched {
+                    stamps::STOCK
+                } else {
+                    item.updated_at
+                };
+                (item.profile_id.clone(), at)
+            })
             .collect();
         (values, hints)
     }

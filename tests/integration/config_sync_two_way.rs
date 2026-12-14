@@ -358,3 +358,38 @@ async fn settings_and_keys_cross_both_ways_and_two_carriers_settle_without_thras
     mac.runtime.shutdown().await.expect("shutdown");
     other.runtime.shutdown().await.expect("shutdown");
 }
+
+/// The owner pairs a brand-new computer with the Mac that holds his real
+/// prompt: the new computer's seeded prompt is newer on disk, and still the
+/// Mac's is the one both end up with.
+#[tokio::test]
+async fn a_new_computers_seeded_prompt_does_not_replace_the_macs_own() {
+    fn prompt_file(c: &Computer) -> std::path::PathBuf {
+        c._root
+            .path()
+            .join("storage/system/prompts/default-system.md")
+    }
+    let mac = computer("mac").await;
+    let mac_prompt = prompt_file(&mac);
+    std::fs::write(&mac_prompt, "You are my own assistant.\n").expect("mac prompt");
+    // Booted after the Mac's prompt was written: its seeded file is later.
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let new = computer("new").await;
+    let new_prompt = prompt_file(&new);
+    let seeded = std::fs::read_to_string(&new_prompt).expect("seeded prompt");
+    assert_ne!(seeded, "You are my own assistant.\n");
+
+    pass(&new, &mac).await;
+    pass(&mac, &new).await;
+
+    assert_eq!(
+        std::fs::read_to_string(&mac_prompt).expect("mac prompt"),
+        "You are my own assistant.\n",
+        "the Mac keeps its prompt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&new_prompt).expect("new prompt"),
+        "You are my own assistant.\n",
+        "the new computer takes the Mac's prompt"
+    );
+}
