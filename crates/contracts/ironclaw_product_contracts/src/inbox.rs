@@ -105,6 +105,20 @@ pub struct InboxRow {
     /// finds it. Absent: not a side chat, or an older server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat_of: Option<String>,
+    /// The thread was continued on another computer: where, and since when.
+    /// Clients keep such a row out of the inbox list (it is settled too);
+    /// it stays openable. Absent: not moved, or an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to: Option<InboxMovedTo>,
+}
+
+/// Where a thread was continued (`crate::thread_move`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxMovedTo {
+    pub environment_id: String,
+    pub label: String,
+    pub thread_id: String,
+    pub moved_at: i64,
 }
 
 /// A profile as the inbox shows it: badge, branch, picker order.

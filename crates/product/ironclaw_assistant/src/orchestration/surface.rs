@@ -38,10 +38,12 @@ use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::product_wire::RebornSubmitTurnResponse;
 use ironclaw_product_contracts::profiles::*;
 use ironclaw_product_contracts::surface::{
-    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceErrorCode,
-    ProductSurfaceInvokeRequest, ProductSurfaceInvokeResponse, ProductSurfaceQueryPage,
-    ProductSurfaceQueryRequest, ProductSurfaceStreamRequest, ProductSurfaceStreamResponse,
-    ProductSurfaceValidationCode,
+    ProductSurface, ProductSurfaceCaller, ProductSurfaceError, ProductSurfaceInvokeRequest,
+    ProductSurfaceInvokeResponse, ProductSurfaceQueryPage, ProductSurfaceQueryRequest,
+    ProductSurfaceStreamRequest, ProductSurfaceStreamResponse, ProductSurfaceValidationCode,
+};
+use ironclaw_product_contracts::thread_move::{
+    THREAD_MOVE_DONE_COMMAND_ID, THREAD_MOVE_EXPORT_COMMAND_ID, THREAD_MOVE_IMPORT_COMMAND_ID,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -59,8 +61,10 @@ use ironclaw_product_contracts::workspace_views::{
     PROJECT_FS_INDEX_VIEW, RebornProjectFsIndexRequest,
 };
 
+mod moves;
 mod offload;
 mod outgoing;
+mod timeline;
 
 use outgoing::Outgoing;
 
@@ -899,6 +903,11 @@ impl OrchestratedProductSurface {
                 )
             }
             ORCHESTRATOR_OFFLOAD_COMMAND_ID => answer(self.offload(decode(input)?, scope).await),
+            THREAD_MOVE_EXPORT_COMMAND_ID
+            | THREAD_MOVE_IMPORT_COMMAND_ID
+            | THREAD_MOVE_DONE_COMMAND_ID => {
+                self.thread_move(caller, operation, input, scope).await
+            }
             ORCHESTRATOR_THREAD_ACTION_COMMAND_ID => {
                 let req: OrchestratorThreadActionRequest = decode(input)?;
                 answer(
@@ -1401,78 +1410,8 @@ impl ProductSurface for OrchestratedProductSurface {
         {
             return Ok(page(value));
         }
-        // A thread that switched provider reads across its segments.
-        if request.view_id == TIMELINE_VIEW.id
-            && let Some(id) = request.input["thread_id"]
-                .as_str()
-                .and_then(|raw| ThreadId::new(raw).ok())
-            && let Ok(thread) = self.engine.owned_thread(&id, &scope).await
-        {
-            match self.engine.segments(&id).await {
-                Ok(segments) if !segments.is_empty() => {
-                    return super::stitched::timeline(
-                        &self.inner,
-                        &self.engine,
-                        caller,
-                        request,
-                        &thread,
-                        &segments,
-                    )
-                    .await;
-                }
-                Ok(_) => {}
-                Err(error) => soft("thread segments", Err::<(), _>(error)),
-            }
-        }
-        if request.view_id == TIMELINE_VIEW.id
-            && let Some(id) = request.input["thread_id"]
-                .as_str()
-                .and_then(|raw| ThreadId::new(raw).ok())
-            && let Some(thread) = self.external(&id, &scope).await
-        {
-            let limit = request.input["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize;
-            let mut request = request;
-            let cursor = request
-                .cursor
-                .take()
-                .or_else(|| request.input["cursor"].as_str().map(str::to_string));
-            request.input["cursor"] = Value::Null;
-            let mut history = self
-                .engine
-                .external_history(&thread)
-                .await
-                .map_err(ProductSurfaceError::internal_from)?;
-            let steers = self
-                .engine
-                .thread_steers(&id)
-                .await
-                .map_err(ProductSurfaceError::internal_from)?;
-            external::adopt_steer_runs(&mut history, &steers);
-            // A fork or delegated child the orchestrator made has no
-            // session thread for the inner timeline to read: its own header
-            // stands in, for a caller in the thread's project. (Not the
-            // agent: one person's threads span their own agent profiles.)
-            let in_scope = caller.project_id == thread.scope.project_id;
-            let caller_agent_id = caller.agent_id.clone();
-            let mut result = match self.inner.query(caller, request).await {
-                Ok(result) => result,
-                Err(e) if e.code == ProductSurfaceErrorCode::NotFound && in_scope => {
-                    external::bare_timeline(&thread, caller_agent_id.as_ref()).ok_or(e)?
-                }
-                Err(e) => return Err(e),
-            };
-            // Rows over the whole runtime history (stable ids), paged
-            // backwards with a `cli:` cursor.
-            let mut rows = external::timeline_values(&id, &history);
-            external::annotate_steers(&mut rows, &steers);
-            let (page, next) = external::page_rows(rows, limit, cursor.as_deref());
-            if let Some(item) = result.items.first_mut() {
-                item["steer_marks"] = external::steer_marks(&page);
-                item["messages"] = Value::Array(page);
-                item["next_cursor"] = next.clone().map_or(Value::Null, Value::String);
-            }
-            result.next_cursor = next;
-            return Ok(result);
+        if request.view_id == TIMELINE_VIEW.id {
+            return self.timeline(caller, request, &scope).await;
         }
         self.inner.query(caller, request).await
     }

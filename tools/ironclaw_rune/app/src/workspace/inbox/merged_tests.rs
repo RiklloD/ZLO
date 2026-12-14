@@ -54,6 +54,7 @@ fn make_row(id: &str, title: &str, state: InboxState, last_activity_at: i64) -> 
         imported: None,
         imported_app: None,
         side_chat_of: None,
+        moved_to: None,
     }
 }
 

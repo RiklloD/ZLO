@@ -26,6 +26,7 @@ pub mod link_tasks;
 pub mod linked;
 pub mod pairing;
 pub mod peers;
+pub mod thread_move;
 pub mod tunnel;
 pub mod updates;
 
@@ -120,6 +121,8 @@ pub struct RemoteState {
     pub link_tasks: link_tasks::LinkTasksState,
     /// Background connections to every non-focused usable computer (`peers.rs`).
     pub peers: peers::Peers,
+    /// "Continue on another computer" in flight, and the last failure (`thread_move.rs`).
+    pub thread_move: thread_move::ThreadMoveState,
     /// Cached computer-use readiness of the focused backend, when last queried.
     pub focused_computer_readiness: Option<zlo_client::computer_use::ComputerUseReadiness>,
     /// Tests: injectable path for `save_registry` (so tests write to a temp dir
@@ -178,6 +181,7 @@ impl Default for RemoteState {
             linked: Default::default(),
             link_tasks: Default::default(),
             peers: Default::default(),
+            thread_move: Default::default(),
             focused_computer_readiness: None,
             #[cfg(test)]
             registry_path: None,

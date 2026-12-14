@@ -35,6 +35,8 @@ mod operator_metrics;
 mod outbound_store_durability;
 #[path = "../secrets.rs"]
 mod secrets;
+#[path = "../thread_move.rs"]
+mod thread_move;
 #[path = "../tracecap.rs"]
 mod tracecap;
 #[path = "../webui_v2_product_api.rs"]

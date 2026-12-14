@@ -317,7 +317,18 @@ impl Engine {
             }
         };
         match source.turn_profile(&profile).await {
-            Ok(context) => Some(context),
+            Ok(mut context) => {
+                // A thread carried from another computer keeps the folder it
+                // worked in there when that folder is here too.
+                match self.store.arrival_folder(thread_id).await {
+                    Ok(Some(folder)) => context.folder = Some(folder.into()),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "arrival folder lookup failed; the profile's folder applies");
+                    }
+                }
+                Some(context)
+            }
             Err(error) => {
                 tracing::warn!(%error, "profile context unavailable; turn runs without it");
                 None // silent-ok: the profile context is additive, the turn still runs

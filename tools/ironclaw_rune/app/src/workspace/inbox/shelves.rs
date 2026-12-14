@@ -103,12 +103,14 @@ pub(in crate::workspace) fn shelves(s: &State) -> Shelves<'_> {
                     && search.hit(&query, &e.row.thread_id).is_some()
                     && merged::matches_entry(s, e, "", multi))
         })
-        // Side chats live under their parent on their own computer; a search
-        // still finds them. The backend says which they are; the prefs say
+        // Side chats live under their parent on their own computer, and a
+        // thread continued on another computer lives there now; a search
+        // still finds both. The backend says which they are; the prefs say
         // it for a backend too old to.
         .filter(|e| {
             !query.is_empty()
                 || !(e.row.side_chat_of.is_some()
+                    || e.row.moved_to.is_some()
                     || side_chats.contains(&(e.id.computer.as_str(), e.row.thread_id.as_str())))
         })
         .collect();

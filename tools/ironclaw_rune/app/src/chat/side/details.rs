@@ -27,6 +27,7 @@
 //! Escape or a press outside closes. Actions that take you elsewhere close
 //! the card; push and pull keep it open to show their progress.
 
+mod continue_on;
 mod items;
 mod open_in;
 mod rows;
@@ -569,14 +570,15 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
         Dropdown::Environment,
     );
     let open = x.details.dropdown == Some(Dropdown::Environment);
-    let mut menu = dropdown("thread-details-environment", trigger, open)
+    let menu = dropdown("thread-details-environment", trigger, open)
         .group_label("Run on")
         .item(
             MenuItem::new(computer)
                 .icon(&icons::MONITOR)
                 .checked(true)
                 .on_select(close_menus),
-        )
+        );
+    let mut menu = continue_on::items(s, &c.thread, menu)
         .item(
             MenuItem::new("Manage computers…").on_select(|s: &mut State| {
                 close(s);

@@ -892,6 +892,7 @@ mod tests {
             imported: None,
             imported_app: None,
             side_chat_of: None,
+            moved_to: None,
         }
     }
 
@@ -1028,6 +1029,27 @@ mod tests {
         assert_eq!(shown(&s), ["parent"]);
         s.workspace.inbox.search = TextEdit::new("title side");
         assert_eq!(shown(&s), ["side"]);
+    }
+
+    /// A thread continued on another computer lives there now: its row
+    /// here (settled, every message kept) leaves the list; search finds it.
+    #[test]
+    fn a_thread_moved_to_another_computer_is_hidden_and_searchable() {
+        let mut moved = row("moved", InboxState::Inbox, None);
+        moved.moved_to = Some(zlo_client::inbox::InboxMovedTo {
+            environment_id: "env-b".into(),
+            label: "Box B".into(),
+            thread_id: "t9".into(),
+            moved_at: 1,
+        });
+        let mut s = settled_with(vec![moved, row("stays", InboxState::Inbox, None)], &[]);
+        let shown = |s: &State| -> Vec<String> {
+            let sh = shelves(s);
+            sh.main.iter().map(|e| e.row.thread_id.clone()).collect()
+        };
+        assert_eq!(shown(&s), ["stays"]);
+        s.workspace.inbox.search = TextEdit::new("title moved");
+        assert_eq!(shown(&s), ["moved"]);
     }
 
     #[test]

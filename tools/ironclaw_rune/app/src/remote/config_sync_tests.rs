@@ -74,7 +74,7 @@ fn applied(restart: &[&str]) -> Answer {
 }
 
 /// `focused` has the focus on gateway A; Box B is a ready peer on gateway B.
-fn two_computers(focused: Computer) -> (State, Pump, Gateway, Gateway) {
+pub(in crate::remote) fn two_computers(focused: Computer) -> (State, Pump, Gateway, Gateway) {
     let gw_a = Gateway::start(vec![Answer::ok(INBOX)]);
     let gw_b = Gateway::start(vec![
         Answer::ok(descriptor_json("env-b", "Box B")),
@@ -108,7 +108,7 @@ fn two_computers(focused: Computer) -> (State, Pump, Gateway, Gateway) {
     (s, pump, gw_a, gw_b)
 }
 
-fn settle(s: &mut State, pump: &mut Pump) {
+pub(in crate::remote) fn settle(s: &mut State, pump: &mut Pump) {
     pump.run_for(s, Duration::from_millis(400));
 }
 
