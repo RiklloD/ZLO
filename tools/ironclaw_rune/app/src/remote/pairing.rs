@@ -545,6 +545,8 @@ pub(crate) fn paired_with(s: &mut State, result: Result<Paired, PairError>, afte
 /// its Paired devices).
 pub fn remove(s: &mut State, environment_id: String) {
     s.remote.page.confirm_remove = None;
+    // Removed on purpose: no offer for it and no pairing back with it.
+    super::tailnet_offer::dismiss(s, &environment_id);
     let removed = Active::Environment(environment_id.clone());
     let was_active = s.remote.registry.active == removed;
     // A switch to or from it ends here: its late answer must not install

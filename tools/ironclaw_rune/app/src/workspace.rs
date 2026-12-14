@@ -583,7 +583,6 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         crate::remote::peers::wake_asleep(s);
         crate::remote::peers::refresh(s);
         crate::remote::config_sync::window_active(s);
-        crate::remote::tailnet_offer::window_active(s);
         crate::chat::computer::on_focus(s);
     }
     if !matches!(s.conn, Conn::Ready) {
@@ -592,6 +591,8 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
     crate::onboarding::window_focus(s, focused);
     // Back in front: catch up on whatever finished meanwhile.
     if focused {
+        // After the connection: the scan reads This Mac's devices.
+        crate::remote::tailnet_offer::window_active(s);
         inbox::refresh(s);
         restore_composer(s);
     }

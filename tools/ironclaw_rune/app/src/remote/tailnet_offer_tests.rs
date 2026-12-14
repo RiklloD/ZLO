@@ -332,3 +332,14 @@ fn the_tailnet_list_says_what_to_do_on_the_other_computer() {
     assert!(line.contains("Tailscale access"), "{line}");
     assert!(!line.contains("zlo pair"), "{line}");
 }
+
+#[test]
+fn a_removed_computer_is_not_offered_or_paired_back() {
+    let mut s = state();
+    s.remote.registry.environments.push(saved("env-b", "Studio"));
+    on_tailnet(&mut s, vec![found("env-b", "Studio", true, true)]);
+    pairing::remove(&mut s, "env-b".into());
+    assert_eq!(offered(&s), None);
+    let by_tailnet = device(Some("env-b"), DevicePairedBy::TailnetIdentity);
+    assert_eq!(pair_back_target(&s, &[by_tailnet]), None);
+}

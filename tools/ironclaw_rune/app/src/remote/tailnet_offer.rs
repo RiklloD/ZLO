@@ -158,9 +158,13 @@ pub(crate) fn pair_back_target(s: &State, devices: &[DeviceSummary]) -> Option<O
         .filter(|d| d.expires_at.is_none_or(|at| at > now))
         .filter_map(|d| d.environment_id.as_deref())
         .collect();
+    // A computer closed in the offer or removed here stays away until the
+    // person connects it again from Settings → Computers.
+    let dismissed = &s.prefs.tailnet_offer_dismissed;
     candidates(s).into_iter().find(|o| {
         paired_here.contains(o.environment_id.as_str())
             && !s.remote.offer.tried.contains(&o.environment_id)
+            && !dismissed.contains(&o.environment_id)
     })
 }
 

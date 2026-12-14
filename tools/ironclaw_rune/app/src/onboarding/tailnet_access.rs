@@ -20,12 +20,10 @@ pub const WHAT_IT_DOES: &str = "Your computers signed in to the same Tailscale a
 pub fn row_view(s: &State, k: &Kit) -> Option<El> {
     let p = &s.palette;
     let access = &s.remote.page.remote_access;
-    if !tailnet_offer::access_offer(s) && !access.busy {
-        // Just turned on: what `remote enable` said, once.
-        let note = access
-            .note
-            .as_ref()
-            .filter(|_| pairing::remote_access_on(s))?;
+    if !access.busy && (access.note.is_some() || !tailnet_offer::access_offer(s)) {
+        // Turned on: what `remote enable` said (a restart it still needs
+        // included), in place of the button.
+        let note = access.note.as_ref()?;
         return Some(
             text(note.clone())
                 .key("tailnet-access-note")
