@@ -605,11 +605,6 @@ impl EpochTickerHandle {
             shared: Arc::clone(&self.shared),
         }
     }
-
-    #[cfg(test)]
-    fn ticks(&self) -> u64 {
-        self.shared.lock().ticks
-    }
 }
 
 impl Drop for EpochTickerHandle {
@@ -1177,6 +1172,12 @@ fn note_category_for_code(code: i32) -> Option<NoteCategory> {
 mod tests {
     use super::{EPOCH_TICK_INTERVAL, spawn_epoch_ticker};
     use wasmtime::{Config, Engine};
+
+    impl super::EpochTickerHandle {
+        fn ticks(&self) -> u64 {
+            self.shared.lock().ticks
+        }
+    }
 
     fn ticker_engine() -> Engine {
         let mut config = Config::new();

@@ -6,7 +6,19 @@ use ironclaw_host_api::mount::{MountGrant, MountPermissions, MountView};
 use ironclaw_host_api::path::{MountAlias, ScopedPath, VirtualPath};
 use ironclaw_host_api::resource::ResourceScope;
 
+use ironclaw_filesystem::RootFilesystem;
+
 use super::{StoreUserSkillFiles, UserSkillFiles};
+
+impl<F> StoreUserSkillFiles<F>
+where
+    F: RootFilesystem + 'static,
+{
+    fn with_max_total_bytes(mut self, max_total_bytes: usize) -> Self {
+        self.max_total_bytes = max_total_bytes;
+        self
+    }
+}
 
 fn scope() -> ResourceScope {
     ResourceScope::local_default(

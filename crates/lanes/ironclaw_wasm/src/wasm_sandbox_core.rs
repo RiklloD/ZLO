@@ -137,11 +137,6 @@ impl EpochTicker {
         }
         EpochActivityGuard { shared }
     }
-
-    #[cfg(test)]
-    fn ticks(&self) -> u64 {
-        self.owner.shared.lock().ticks
-    }
 }
 
 /// RAII marker for one in-flight guest execution; see
@@ -214,6 +209,12 @@ fn spawn_epoch_ticker(
 mod tests {
     use ironclaw_wasm_limiter::WasmResourceLimiter;
     use wasmtime::ResourceLimiter;
+
+    impl super::EpochTicker {
+        fn ticks(&self) -> u64 {
+            self.owner.shared.lock().ticks
+        }
+    }
 
     #[test]
     fn limiter_tracks_aggregate_growth_across_memories() {

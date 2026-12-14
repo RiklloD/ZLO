@@ -227,15 +227,19 @@ impl SettleRetries {
 #[derive(Default)]
 pub(crate) struct TurnEndsInFlight {
     children: std::sync::Mutex<HashMap<ThreadId, usize>>,
-    /// Tests: a turn end stops here (reached, release) after its end is
-    /// recorded, before its settle.
-    #[cfg(test)]
-    pub(crate) pause: std::sync::Mutex<
-        Option<(
-            std::sync::Arc<tokio::sync::Notify>,
-            std::sync::Arc<tokio::sync::Notify>,
-        )>,
-    >,
+}
+
+/// Tests: a turn end run inside [`test_pause::PAUSE`]`.scope(..)` stops
+/// (reached, release) after its end is recorded, before its settle.
+#[cfg(test)]
+pub(crate) mod test_pause {
+    use std::sync::Arc;
+
+    use tokio::sync::Notify;
+
+    tokio::task_local! {
+        pub(crate) static PAUSE: (Arc<Notify>, Arc<Notify>);
+    }
 }
 
 impl TurnEndsInFlight {
@@ -259,15 +263,12 @@ impl TurnEndsInFlight {
         self.children().contains_key(thread)
     }
 
-    /// Tests: stop at the pause point when one is set.
+    /// Tests: stop at the pause point when the turn end runs inside a
+    /// [`test_pause::PAUSE`] scope.
     pub(crate) async fn paused_for_test(&self) {
         #[cfg(test)]
         {
-            let pause = self
-                .pause
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            let pause = test_pause::PAUSE.try_with(Clone::clone).ok();
             if let Some((reached, release)) = pause {
                 reached.notify_one();
                 release.notified().await;

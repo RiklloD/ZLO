@@ -312,17 +312,6 @@ impl UnattendedRuns {
         })
     }
 
-    /// [`Self::begin_declared`] declaring no reads.
-    #[cfg(test)]
-    pub(crate) fn begin(
-        self: &Arc<Self>,
-        thread: &ThreadId,
-        origin: TurnOrigin,
-        sent_unattended: bool,
-    ) -> Starting {
-        self.begin_declared(thread, origin, sent_unattended, no_reads())
-    }
-
     /// Before the engine asks a runtime for a turn on `thread`: whether
     /// that turn is unattended — a schedule's, one an unattended run asked
     /// for (`sent_unattended`: a subagent it delegated, a message it sent or
