@@ -1128,13 +1128,20 @@ pub(super) async fn build_backend_production(
     );
     extension_management.attach_channel_config(&admin_configuration_resolver);
     admin_configuration_credential_slot.fill(&admin_configuration_resolver);
-    let initialized_channel_bootstraps = ironclaw_assistant::initialize_first_party_channels(
-        channel_extension_bindings.iter().filter_map(|binding| {
+    // Collected before the await: a lazy `filter_map` held across the
+    // initializers' awaits makes this future's closure lifetime too specific
+    // for callers that need it `Send` (e.g. a test spawned on its own thread).
+    let first_party_initializers: Vec<_> = channel_extension_bindings
+        .iter()
+        .filter_map(|binding| {
             binding
                 .first_party_initializer
                 .as_deref()
                 .map(|initializer| (&binding.extension_id, initializer))
-        }),
+        })
+        .collect();
+    let initialized_channel_bootstraps = ironclaw_assistant::initialize_first_party_channels(
+        first_party_initializers,
         secret_store.as_ref(),
         channel_egress_scope.clone(),
     )

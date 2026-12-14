@@ -49,6 +49,24 @@ async fn runtime_composition_test_guard() -> tokio::sync::MutexGuard<'static, ()
     RUNTIME_COMPOSITION_TEST_LOCK.lock().await
 }
 
+/// A runtime can be built on a spawned task (`tokio::spawn` needs a `Send`
+/// future). A lazy iterator held across the first-party channel
+/// initializers' awaits once made the build future "not general enough",
+/// which broke every caller building a runtime inside a `Send` future
+/// (`reborn_integration_sandbox_shell_turn` stopped compiling).
+#[tokio::test]
+async fn a_runtime_builds_on_a_spawned_task() {
+    let input =
+        RebornRuntimeInput::from_build_input(RebornHostBindings::disabled("runtime-spawned-owner"));
+    let built = tokio::spawn(build_reborn_runtime(input))
+        .await
+        .expect("build task joins");
+    assert!(
+        matches!(built, Err(RebornRuntimeError::InvalidArgument { .. })),
+        "the disabled profile is refused on the spawned task too"
+    );
+}
+
 #[tokio::test]
 async fn runtime_rejects_disabled_profile_before_local_substrate_lookup() {
     let input = RebornRuntimeInput::from_build_input(RebornHostBindings::disabled(
