@@ -1012,8 +1012,8 @@ impl Engine {
         if !self.store.tx_when(terminal, vec![transfer]).await? {
             return Ok(false);
         }
-        if status == TaskStatus::Completed
-            && let Some(child) = &task.child_thread
+        if let Some(child) = &task.child_thread
+            && self.leaves_inbox(task, status).await
         {
             // The subagent is done and its result is on its way to the
             // parent: its thread leaves the inbox by itself. A failure here
@@ -1029,18 +1029,6 @@ impl Engine {
             w.notify.notify_waiters();
         }
         Ok(true)
-    }
-
-    /// Settle a finished subagent's thread for the person who owns it.
-    async fn auto_settle_child(&self, child: &ThreadId) -> Result<()> {
-        let Some(thread) = self.store.thread(child).await? else {
-            return Ok(());
-        };
-        let owner = crate::profiles::ProfileOwner::from(&thread.scope);
-        self.store
-            .inbox_auto_settle(&owner, child, now_ms())
-            .await?;
-        Ok(())
     }
 
     /// Register a `mode=wait` caller on `id`; it stays registered until the

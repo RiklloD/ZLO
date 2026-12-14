@@ -6,7 +6,9 @@
 //!
 //! Settling a parent settles its subagents with it (the backend carries the
 //! delegation tree); each subagent row settles or comes back on its own. A
-//! subagent that finished its task settles by itself.
+//! subagent that finished its task settles by itself, as does one its
+//! delegator cancelled or launched again after a failure. In an unfolded list
+//! the settled ones sit behind one "N settled" line while others are open.
 
 use std::collections::{HashMap, HashSet};
 
@@ -58,11 +60,14 @@ fn live(row: &InboxRow) -> bool {
     )
 }
 
+/// Failed and still open. A settled failure was dealt with (retried,
+/// replaced, or put away by hand) and no longer asks for a look.
 fn failed(row: &InboxRow) -> bool {
-    matches!(
-        row.status,
-        Some(InboxStatus::Failed | InboxStatus::Interrupted)
-    )
+    row.state != InboxState::Settled
+        && matches!(
+            row.status,
+            Some(InboxStatus::Failed | InboxStatus::Interrupted)
+        )
 }
 
 /// Settled or snoozed: the row sits on a shelf that is closed by default.
@@ -313,18 +318,31 @@ pub(super) fn list(s: &State, tree: &Tree, entry: &Entry<'_>, now: i64, k: &Kit)
     if !open(s, &entry.id) {
         return None;
     }
-    let rows = tree.descendants(&entry.id);
-    if rows.is_empty() {
+    let all = tree.descendants(&entry.id);
+    if all.is_empty() {
         return None;
     }
     let p = &s.palette;
     let active = merged::active_row(s);
+    // Settled subagents fold behind one line while others are still open;
+    // the one on screen and a search's matches always show.
+    let is_settled = |kid: &Kid| kid.row.state == InboxState::Settled;
+    let settled = all.iter().filter(|(_, kid)| is_settled(kid)).count();
+    let folds = settled > 0 && settled < all.len();
+    let shown = !folds
+        || !s.workspace.inbox.query().is_empty()
+        || s.workspace.inbox.settled_shown.contains(&entry.id);
+    let rows: Vec<&(usize, &Kid)> = all
+        .iter()
+        .filter(|(_, kid)| shown || !is_settled(kid) || active.as_ref() == Some(&kid.id))
+        .collect();
     let items: Vec<El> = rows
         .iter()
         .map(|(depth, kid)| {
             let is_active = active.as_ref() == Some(&kid.id);
             subagent_row(s, kid, *depth, is_active, now, k)
         })
+        .chain(folds.then(|| settled_fold(s, &entry.id, settled, shown)))
         .collect();
     Some(
         // Unfolds from the parent's edge and folds back into it.
@@ -339,6 +357,46 @@ pub(super) fn list(s: &State, tree: &Tree, entry: &Entry<'_>, now: i64, k: &Kit)
     )
 }
 
+/// The line that shows or hides a list's settled subagents.
+fn settled_fold(s: &State, root: &RowId, settled: usize, shown: bool) -> El {
+    let p = &s.palette;
+    let key = root.key();
+    let label = format!("{settled} settled");
+    let root = root.clone();
+    row()
+        .key(format!("subagents-settled-{key}"))
+        .role("button")
+        .label(if shown {
+            format!("Hide {label}")
+        } else {
+            format!("Show {label}")
+        })
+        .w_full()
+        .min_h(26.)
+        .pl(2.)
+        .gap(6.)
+        .center_y()
+        .radius(design::ROW_RADIUS)
+        .cursor(rune::Cursor::Pointer)
+        .hover(crate::workspace::ui::hover_wash(p))
+        .child(design::kit::chevron(
+            &format!("subagents-settled-{key}-chevron"),
+            shown,
+            design::kit::Turn::Disclose,
+            12.,
+            p.text_faint,
+        ))
+        .child(
+            text(label)
+                .font(crate::workspace::ui::sidebar_style(
+                    design::SIDEBAR_META_SIZE - 1.,
+                    400.,
+                ))
+                .color(p.text_faint),
+        )
+        .on_press(move |s: &mut State| super::toggle_settled_subagents(s, &root))
+}
+
 fn subagent_row(s: &State, kid: &Kid, depth: usize, active: bool, now: i64, k: &Kit) -> El {
     let p = &s.palette;
     let row_data = &kid.row;
@@ -349,8 +407,8 @@ fn subagent_row(s: &State, kid: &Kid, depth: usize, active: bool, now: i64, k: &
     let dot = match row_data.status {
         Some(InboxStatus::NeedsInput) => p.warning,
         _ if live(row_data) => p.accent,
-        _ if failed(row_data) => p.danger,
         _ if settled => p.text_faint.alpha(0.5),
+        _ if failed(row_data) => p.danger,
         _ => p.success,
     };
     let (open_id, mark_id, menu_id) = (id.clone(), id.clone(), id.clone());
@@ -555,6 +613,30 @@ mod tests {
         );
         assert!(tree.is_nested(&rid("finished")));
         assert_eq!(tree.summary(&rid("root")).total, 1);
+    }
+
+    /// The thread that prompted this: failed attempts that were retried and
+    /// settled must not keep the parent's line red.
+    #[test]
+    fn a_settled_failure_is_not_counted_as_failed() {
+        let settled = |id: &str| InboxRow {
+            state: InboxState::Settled,
+            ..row(id, Some("root"), Some(InboxStatus::Failed))
+        };
+        let rows = vec![
+            row("root", None, None),
+            settled("retried"),
+            row("open", Some("root"), Some(InboxStatus::Failed)),
+        ];
+        let tree = Tree::for_computer("this-mac", &rows);
+        let sum = tree.summary(&rid("root"));
+        assert_eq!((sum.total, sum.failed), (2, 1));
+        let order: Vec<&str> = tree
+            .descendants(&rid("root"))
+            .into_iter()
+            .map(|(_, k)| k.row.thread_id.as_str())
+            .collect();
+        assert_eq!(order, ["open", "retried"], "settled rows go last");
     }
 
     #[test]

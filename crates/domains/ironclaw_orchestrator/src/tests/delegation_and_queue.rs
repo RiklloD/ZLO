@@ -856,7 +856,14 @@ async fn a_held_runtime_keeps_new_turns_queued_and_counts_running_ones() {
     let b = tid("b");
     h.engine.ensure_thread(&a, &scope(), None).await.unwrap();
     h.engine.ensure_thread(&b, &scope(), None).await.unwrap();
-    let runtime = h.engine.store().thread(&a).await.unwrap().unwrap().runtime_id;
+    let runtime = h
+        .engine
+        .store()
+        .thread(&a)
+        .await
+        .unwrap()
+        .unwrap()
+        .runtime_id;
     let other = RuntimeId::new("other-cli").unwrap();
     h.engine
         .store()
@@ -892,9 +899,15 @@ async fn a_held_runtime_keeps_new_turns_queued_and_counts_running_ones() {
             .unwrap(),
         ironclaw_product_contracts::orchestration::ThreadActionOutcome::Busy
     );
-    h.engine.queue_add(&a, "after the update", Author::User).await.unwrap();
+    h.engine
+        .queue_add(&a, "after the update", Author::User)
+        .await
+        .unwrap();
     h.engine.tick().await;
-    assert!(h.rt.starts_on(&a).is_empty(), "no turn starts on a held runtime");
+    assert!(
+        h.rt.starts_on(&a).is_empty(),
+        "no turn starts on a held runtime"
+    );
     // A second hold on the same runtime keeps it held when the first goes.
     let again = h.engine.hold_runtimes(vec![runtime.clone()]).await;
     drop(hold);
@@ -906,4 +919,87 @@ async fn a_held_runtime_keeps_new_turns_queued_and_counts_running_ones() {
     h.engine.tick().await;
     assert_eq!(h.rt.starts_on(&a), vec!["after the update".to_string()]);
     drop(elsewhere);
+}
+
+/// A subagent its delegator gave up on leaves the inbox by itself: one the
+/// delegator cancelled, and a failed one the delegator launched again under
+/// the same title. A failure nobody retried stays for the person.
+#[tokio::test]
+async fn cancelled_and_retried_subagents_settle_by_themselves() {
+    let h = harness().await;
+    let owner = crate::profiles::ProfileOwner::from(&scope());
+    let launch = |title: &'static str| {
+        let h = &h;
+        async move {
+            let task = h
+                .engine
+                .delegate(
+                    &ctx("p"),
+                    serde_json::from_value(json!({"task": "build it", "title": title})).unwrap(),
+                )
+                .await
+                .unwrap();
+            (
+                TaskId::new(task["taskId"].as_str().unwrap()).unwrap(),
+                tid(task["childThreadId"].as_str().unwrap()),
+            )
+        }
+    };
+    let settled = |thread: ThreadId| {
+        let (h, owner) = (&h, &owner);
+        async move {
+            h.engine
+                .store()
+                .inbox_records(owner)
+                .await
+                .unwrap()
+                .get(thread.as_str())
+                .is_some_and(|r| r.settled_at.is_some())
+        }
+    };
+
+    // The delegator swaps a worker for another model: the first is cancelled.
+    let (swapped_task, swapped) = launch("Worker A").await;
+    h.engine
+        .cancel_task(&ctx("p"), &swapped_task, "replacing it")
+        .await
+        .unwrap();
+    finish(
+        &h.engine,
+        &swapped,
+        TurnOutcome::ended(TurnEndStatus::Cancelled, None),
+    )
+    .await;
+    assert_eq!(
+        task_status(&h.engine, swapped_task.as_str()).await,
+        TaskStatus::Cancelled
+    );
+    assert!(
+        settled(swapped.clone()).await,
+        "a subagent its delegator cancelled is auto-settled"
+    );
+
+    // Two workers fail at once (a signed-out account).
+    let (_, failed_b) = launch("Worker B").await;
+    let (_, failed_c) = launch("Worker C").await;
+    for child in [&failed_b, &failed_c] {
+        finish(
+            &h.engine,
+            child,
+            TurnOutcome::ended(TurnEndStatus::Failed, Some("not signed in".into())),
+        )
+        .await;
+    }
+    assert!(
+        !settled(failed_b.clone()).await,
+        "a failure stays in the inbox until something replaces it"
+    );
+    // Only Worker B is launched again.
+    let (_, retry_b) = launch("Worker B").await;
+    assert!(
+        settled(failed_b).await,
+        "the failed attempt settles when its retry starts"
+    );
+    assert!(!settled(failed_c).await, "nobody retried Worker C");
+    assert!(!settled(retry_b).await, "the retry itself is open");
 }
