@@ -261,6 +261,15 @@ fn enable(
         }
         return Err(anyhow::Error::from(error).context("could not write [remote] to config.toml"));
     }
+    // A move to another port must not leave our old entry published where
+    // `disable` and `status` no longer look.
+    if let Some(old) = existing
+        .https_port
+        .filter(|old| *old != 0 && *old != https_port)
+        && tailscale::serve_port(cli, old)?.serves_only(&target)
+    {
+        tailscale::serve_off(cli, old)?;
+    }
     let settings = section
         .resolve()
         .context("[remote] did not resolve after enabling")?;
@@ -280,7 +289,7 @@ fn choose_https_port(
     configured: Option<u16>,
     target: &str,
 ) -> anyhow::Result<(u16, bool)> {
-    let mut candidates: Vec<u16> = configured.into_iter().collect();
+    let mut candidates: Vec<u16> = configured.filter(|port| *port != 0).into_iter().collect();
     for port in AUTO_HTTPS_PORTS {
         if !candidates.contains(&port) {
             candidates.push(port);
@@ -290,6 +299,12 @@ fn choose_https_port(
     for https_port in &candidates {
         let port = tailscale::serve_port(cli, *https_port)?;
         if port.funnel {
+            if port.serves_only(target) {
+                anyhow::bail!(
+                    "Funnel is on for HTTPS port {https_port}, which serves ZLO; IronClaw never \
+                     publishes to the internet. Turn Funnel off for that port and retry."
+                );
+            }
             continue;
         }
         if port.serves_only(target) {
@@ -520,6 +535,22 @@ mod tests {
         assert_eq!(
             load_remote(&config(&dir)).expect("load").https_port,
             Some(10000)
+        );
+
+        // Named 443 once it is free: the entry on 10000 is turned off.
+        let fake = FakeTailscale::new(
+            STATUS_RUNNING,
+            r#"{"TCP":{"10000":{"HTTPS":true}},
+            "Web":{"studio.tailabc123.ts.net:10000":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}"#,
+        );
+        let dir_moved = tempfile::tempdir().expect("tempdir");
+        std::fs::copy(config(&dir), config(&dir_moved)).expect("copy config");
+        enable(&fake, &config(&dir_moved), options(), &[], |_| true).expect("enable");
+        assert!(
+            fake.calls()
+                .contains(&vec!["serve".into(), "--https=10000".into(), "off".into()]),
+            "{:?}",
+            fake.calls()
         );
 
         // Asked again once 10000 is ours (443 is free now): it stays on 10000
