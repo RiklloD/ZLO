@@ -118,12 +118,12 @@ pub enum Row {
         key: String,
         text: String,
     },
-    /// Finished delegated tasks the engine handed to this thread. Stored as
-    /// a user-kind message, but the person never typed it.
+    /// Where the engine handed finished delegated tasks to this thread: a
+    /// user-kind message the person never typed. Marks where the next
+    /// turn's work starts and is never drawn; the results show on the
+    /// subagent rows.
     Delegated {
         key: String,
-        title: String,
-        body: String,
     },
     Gate {
         key: String,
@@ -534,71 +534,9 @@ pub fn readable(text: &str, chips: &[AttachmentChip]) -> String {
 }
 
 /// The engine's result-delivery turn (`result_turn_text` in the
-/// orchestrator): a title naming each task, and the results below it.
-/// Characters of a delegated result its card keeps: a few lines' worth.
-const RESULT_SUMMARY_CHARS: usize = 600;
-
-fn delegated_result(text: &str) -> Option<(String, String)> {
-    let body = text.strip_prefix("Delegated work finished.")?;
-    let body = body
-        .trim_start()
-        .strip_prefix("Use these results to continue.")
-        .unwrap_or(body)
-        .trim();
-    let mut titles: Vec<&str> = Vec::new();
-    let mut summaries: Vec<String> = Vec::new();
-    // Bold and heading marks would only cost the card's few lines.
-    let plain = |text: &str| {
-        let text = text.replace("**", "");
-        let lines: Vec<&str> = text
-            .lines()
-            .map(|l| l.trim_start().trim_start_matches('#'))
-            .collect();
-        plain_line(&lines.join("\n"), RESULT_SUMMARY_CHARS)
-    };
-    for part in body.split("\n\n---\n\n") {
-        let (head, rest) = part.split_once('\n').unwrap_or((part, ""));
-        let Some(head) = head.strip_prefix("[T3 delegated task ") else {
-            // A rule inside a result, not the next task: its text goes on.
-            match summaries.last_mut() {
-                Some(last) => *last = plain(&format!("{last}\n{part}")),
-                None => summaries.push(plain(part)),
-            }
-            continue;
-        };
-        titles.extend(head.split('"').nth(1));
-        // "completed" reads from the card's title; any other end is said.
-        let status = head.split(']').next().unwrap_or_default();
-        let rest = plain(rest);
-        summaries.push(match status {
-            "completed" => rest,
-            _ if rest.to_ascii_lowercase().starts_with(status) => rest,
-            _ => {
-                let mut said = status.to_string();
-                if let Some(first) = said.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
-                format!("{said}: {rest}")
-            }
-        });
-    }
-    let title = match titles.as_slice() {
-        [] => "Delegated work finished".to_string(),
-        list => format!("Delegated work finished: {}", list.join(", ")),
-    };
-    // One paragraph per task: the card shows a few lines of each.
-    let named = titles.len() == summaries.len() && titles.len() > 1;
-    let body = summaries
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| !s.is_empty())
-        .map(|(i, s)| match named {
-            true => format!("{}: {s}", titles[i]),
-            false => s.clone(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    Some((title, body))
+/// orchestrator).
+fn is_delegated_result(text: &str) -> bool {
+    text.starts_with("Delegated work finished.")
 }
 
 /// A message's text as a person reads it: without the attachments-only
@@ -641,7 +579,9 @@ fn borrowed_rows(messages: &[TimelineMessage], prefix: &str, rows: &mut Vec<Row>
     for message in messages {
         let key = format!("{prefix}{}", message.message_id);
         let text = shown_text(message);
-        if text.trim().is_empty() {
+        if text.trim().is_empty()
+            || (message.kind == MessageKind::User && is_delegated_result(&text))
+        {
             continue;
         }
         rows.push(match message.kind {
@@ -850,6 +790,7 @@ impl Transcript {
                     && !claimed.contains(m.message_id.as_str())
                     && m.steer_id.is_none()
                     && m.steer.is_none()
+                    && !is_delegated_result(m.content.as_deref().unwrap_or_default())
             };
             let same_text = |m: &&TimelineMessage| {
                 let content = m.content.as_deref().unwrap_or_default();
@@ -1674,6 +1615,8 @@ impl Transcript {
         self.durable
             .iter()
             .filter(|m| m.kind == MessageKind::User && m.is_visible())
+            // The engine's result turn is no prompt: nothing shows for it.
+            .filter(|m| !is_delegated_result(&shown_text(m)))
             .filter(|m| {
                 m.turn_run_id
                     .as_deref()
@@ -1935,10 +1878,8 @@ impl Transcript {
                 continue;
             }
             let key = self.key_of_message(&message.message_id);
-            if message.kind == MessageKind::User
-                && let Some((title, body)) = delegated_result(&text)
-            {
-                rows.push(Row::Delegated { key, title, body });
+            if message.kind == MessageKind::User && is_delegated_result(&text) {
+                rows.push(Row::Delegated { key });
                 continue;
             }
             match message.kind {
@@ -3124,7 +3065,7 @@ mod tests {
                 Row::User { text, .. } => format!("user:{text}"),
                 Row::Tool { title, .. } => format!("tool:{title}"),
                 Row::Assistant { text, .. } => format!("reply:{text}"),
-                Row::Delegated { title, .. } => format!("result:{title}"),
+                Row::Delegated { .. } => "result".to_string(),
                 other => format!("{other:?}"),
             })
             .collect();
@@ -3136,9 +3077,12 @@ mod tests {
                 "user:give feedback now",
                 "tool:Read b",
                 "reply:Here it is.",
-                "result:Delegated work finished: Review page",
+                "result",
             ]
         );
+        // The result turn is no prompt of the person's (Outputs headings).
+        let prompts: Vec<String> = t.prompts().into_iter().map(|p| p.text).collect();
+        assert_eq!(prompts, ["review it"]);
     }
 
     /// A CLI thread's stored calls show when it is opened again: named by
@@ -3205,23 +3149,6 @@ mod tests {
         assert_eq!(tools(&t).len(), 1);
         t.set_timeline(page);
         assert_eq!(tools(&t).len(), 1, "a reload adds no stored copy");
-    }
-
-    #[test]
-    fn a_delegated_result_card_is_a_short_plain_summary() {
-        let (title, body) = delegated_result(
-            "Delegated work finished. Use these results to continue.\n\n\
-             [T3 delegated task completed] \"A\" — task t1, glm / glm-5.4, 9s, child thread c1\n\n\
-             **Verdict:** none.\n\n---\n\n## Facts\n\n- one\n\n---\n\n\
-             [T3 delegated task cancelled] \"B\" — task t2\n\nCancelled: found it.\n\nWork so far (3 tool calls): reading",
-        )
-        .expect("a result turn");
-        assert_eq!(title, "Delegated work finished: A, B");
-        assert_eq!(
-            body,
-            "A: Verdict: none. Facts one\n\
-             B: Cancelled: found it. Work so far (3 tool calls): reading"
-        );
     }
 
     /// A steered run stores its earlier replies while it still streams.
