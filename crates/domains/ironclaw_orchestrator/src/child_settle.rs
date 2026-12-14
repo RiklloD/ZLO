@@ -479,6 +479,59 @@ impl Drop for Draining<'_> {
 }
 
 impl Engine {
+    /// Whether a task ending as `status` takes its thread out of the inbox:
+    /// it finished, or its delegator cancelled it and carries on without
+    /// it. A person's Stop holds the parent, and the subagents it cancelled
+    /// stay beside it. A failure stays until it is retried
+    /// (`settle_earlier_attempts`).
+    pub(crate) async fn leaves_inbox(&self, task: &TaskRecord, status: TaskStatus) -> bool {
+        match status {
+            TaskStatus::Completed => true,
+            TaskStatus::Cancelled => match self.store.hold(&task.parent_thread).await {
+                Ok(hold) => hold.is_none(),
+                Err(error) => {
+                    tracing::debug!(%error, "could not read the delegator's hold; subagent stays");
+                    false
+                }
+            },
+            _ => false,
+        }
+    }
+
+    /// `task` is a new attempt: every earlier failed or cancelled attempt
+    /// its parent made under the same title leaves the inbox, so a retried
+    /// failure is not left asking for a look.
+    pub(crate) async fn settle_earlier_attempts(&self, task: &TaskRecord) -> Result<()> {
+        let siblings = self
+            .store
+            .tasks_for_parent(&task.parent_thread, false)
+            .await?;
+        for earlier in siblings {
+            if earlier.id != task.id
+                && earlier.title == task.title
+                && matches!(earlier.status, TaskStatus::Failed | TaskStatus::Cancelled)
+                && let Some(child) = &earlier.child_thread
+            {
+                self.auto_settle_child(child).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Settle a finished subagent's thread for the person who owns it.
+    pub(crate) async fn auto_settle_child(&self, child: &ThreadId) -> Result<()> {
+        let Some(thread) = self.store.thread(child).await? else {
+            return Ok(());
+        };
+        let owner = crate::profiles::ProfileOwner::from(&thread.scope);
+        self.store
+            .inbox_auto_settle(&owner, child, now_ms())
+            .await?;
+        Ok(())
+    }
+}
+
+impl Engine {
     /// [`Self::settle_child_task`] from a turn event callback. A worktree
     /// settle that would wait on `dispatch` is owed (it wrote nothing) and
     /// paid later; so is every end of a child that already owes one, so its

@@ -98,6 +98,8 @@ pub struct Inbox {
     shown: bool,
     /// Parents whose subagent list is unfolded (closed by default).
     pub expanded: BTreeSet<RowId>,
+    /// Parents whose unfolded list also shows its settled subagents.
+    pub settled_shown: BTreeSet<RowId>,
     /// The thread whose parents were last unfolded to show it.
     revealed: Option<RowId>,
     /// ⌘ alone is held: cards show their `⌘N` jump badge.
@@ -177,6 +179,7 @@ impl Inbox {
             profiles_epoch: 0,
             shown: false,
             expanded: BTreeSet::new(),
+            settled_shown: BTreeSet::new(),
             revealed: None,
             cmd_held: false,
             shelf_gap: view::list::ShelfGap::default(),
@@ -827,6 +830,13 @@ pub(super) fn toggle_subagents(s: &mut State, root: &RowId) {
     let expanded = &mut s.workspace.inbox.expanded;
     if !expanded.remove(root) {
         expanded.insert(root.clone());
+    }
+}
+
+pub(super) fn toggle_settled_subagents(s: &mut State, root: &RowId) {
+    let shown = &mut s.workspace.inbox.settled_shown;
+    if !shown.remove(root) {
+        shown.insert(root.clone());
     }
 }
 

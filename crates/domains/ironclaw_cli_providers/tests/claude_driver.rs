@@ -471,6 +471,32 @@ async fn a_compact_turn_reports_the_context_it_left() {
     );
 }
 
+/// What the CLI prints for a login that expired: an ordinary result,
+/// `subtype: success`, flagged `is_error`.
+const SIGNED_OUT: &str = r#"#!/bin/sh
+read -r _line
+echo '{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"duration_api_ms":0,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again","session_id":"s","total_cost_usd":0}'
+"#;
+
+/// A turn on an expired login fails naming the sign-in and how to renew
+/// it, not "claude cli error (success)".
+#[tokio::test]
+async fn an_expired_login_fails_the_turn_naming_its_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = Arc::new(Recorder::default());
+    let rt = runtime(dir.path(), script(dir.path(), "claude", SIGNED_OUT), &sink);
+    let thread = thread(&rt).await;
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| !sink.finished.lock().unwrap().is_empty()).await;
+    let outcome = sink.finished.lock().unwrap()[0].clone();
+    assert_eq!(outcome.status, TurnEndStatus::Failed);
+    let error = outcome.error.unwrap_or_default();
+    assert!(
+        error.starts_with("claude cli: sign-in required") && error.contains("`claude auth login`"),
+        "{error}"
+    );
+}
+
 /// A turn that leaves a large context, then the idle `/compact` run on the
 /// same session. The real CLI compacts, prints its result and then does not
 /// exit on closed input; before the post-result grace every idle compaction

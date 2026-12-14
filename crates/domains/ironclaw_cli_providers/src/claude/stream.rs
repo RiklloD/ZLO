@@ -287,6 +287,8 @@ impl TurnFold {
                 "usage_limit: the Claude {} limit is reached",
                 self.limit_window.unwrap_or("subscription")
             )
+        } else if mentions_sign_in(text) {
+            SIGN_IN_REQUIRED.to_string()
         } else {
             format!("claude cli error ({})", result.subtype)
         };
@@ -321,6 +323,27 @@ fn legacy_limit_reset(text: &str) -> Option<i64> {
     let (_, tail) = text.rsplit_once('|')?;
     let secs: i64 = tail.trim().parse().ok()?;
     (secs > 1_000_000_000).then_some(secs * 1000)
+}
+
+/// The turn failed because the CLI's login is missing or expired. One
+/// text for both logins: the fold does not know which it ran on.
+pub(crate) const SIGN_IN_REQUIRED: &str = "claude cli: sign-in required, its login expired or is missing \
+     (run `claude auth login` in a terminal; for Claude CLI 2, \
+     `CLAUDE_CONFIG_DIR=~/.claude-account2 claude auth login`)";
+
+/// The CLI reports a dead login as an ordinary result (`subtype: success`,
+/// `is_error`), told apart only by its text.
+fn mentions_sign_in(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "failed to authenticate",
+        "claude auth login",
+        "please run /login",
+        "invalid api key",
+        "not logged in",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
 }
 
 fn mentions_usage_limit(text: &str) -> bool {
@@ -410,6 +433,21 @@ mod tests {
         assert_eq!(outcome.status, TurnEndStatus::Failed);
         assert_eq!(outcome.usage_limit_resets_at, Some(1_792_801_800_000));
         assert!(!outcome.error.unwrap_or_default().contains("hit your"));
+    }
+
+    /// An expired login comes back as `subtype: success` with `is_error`:
+    /// the error names the sign-in, not "claude cli error (success)".
+    #[test]
+    fn an_expired_login_says_sign_in_required() {
+        let mut fold = TurnFold::default();
+        fold.push_line(
+            r#"{"type":"result","subtype":"success","is_error":true,"duration_ms":5,"duration_api_ms":0,"num_turns":1,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again","session_id":"s","total_cost_usd":0}"#,
+            Instant::now(),
+        );
+        let outcome = fold.outcome(false, Some(1));
+        assert_eq!(outcome.status, TurnEndStatus::Failed);
+        assert_eq!(outcome.error.as_deref(), Some(SIGN_IN_REQUIRED));
+        assert_eq!(outcome.usage_limit_resets_at, None);
     }
 
     /// 2.1.292+ repeats a refusal on the blocked assistant frame (the

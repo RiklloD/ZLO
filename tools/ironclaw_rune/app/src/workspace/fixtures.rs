@@ -528,6 +528,17 @@ pub fn fixture_inbox_subagents(s: &mut State) {
             "t-parent",
         ),
     ];
+    // Finished, and a failed attempt that was retried: both settled, folded
+    // behind one line while the others are open.
+    for (id, title, status) in [
+        ("t-d", "Port merged.rs", None),
+        ("t-e", "Port context.rs", Some(InboxStatus::Failed)),
+    ] {
+        let mut r = kid(id, title, status, "t-parent");
+        r.state = InboxState::Settled;
+        r.settled_at = Some(r.last_activity_at);
+        rows.push(r);
+    }
     rows.append(&mut s.workspace.inbox.list.rows);
     s.workspace.inbox.list.rows = rows;
     let p_id = super::inbox::RowId::focused(s, "t-parent");

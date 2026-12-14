@@ -584,6 +584,9 @@ impl Engine {
             parent_run_id: ctx.run_id.clone().or_else(|| parent.active_run_id.clone()),
         };
         self.store.insert_task(&task).await?;
+        if let Err(error) = self.settle_earlier_attempts(&task).await {
+            tracing::debug!(%error, "could not settle the earlier attempts of a retried task");
+        }
         if req.peer_origin.is_some() {
             // The linking side reads the result over the link.
             self.store
