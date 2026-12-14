@@ -38,10 +38,21 @@ const OWNER: &str = "sync-owner";
 const TENANT: &str = "sync-tenant";
 /// The domains this test carries. The rules-files domain reads the process
 /// `HOME`, which both runtimes share here; it is left out.
-const DOMAINS: &[&str] = &["config", "providers", "keys", "approvals", "prompts"];
+const DOMAINS: &[&str] = &[
+    "config",
+    "providers",
+    "keys",
+    "approvals",
+    "prompts",
+    "automations",
+    "mcp_servers",
+    "extensions",
+];
 const OPENAI_KEY: &str = "llm_provider_openai_api_key";
 
 struct Computer {
+    /// The runtime's agent (`<name>-agent`), for operations a chat makes.
+    agent: String,
     _root: TempDir,
     home: RebornHome,
     runtime: RebornRuntime,
@@ -78,6 +89,7 @@ async fn computer(name: &str) -> Computer {
     let surface = runtime.product_surface(None).expect("product surface");
     let secrets = runtime.operator_secret_values();
     Computer {
+        agent: format!("{name}-agent"),
         _root: root,
         home,
         runtime,
@@ -392,4 +404,393 @@ async fn a_new_computers_seeded_prompt_does_not_replace_the_macs_own() {
         "You are my own assistant.\n",
         "the new computer takes the Mac's prompt"
     );
+}
+
+// ---- automations, MCP servers, extensions -------------------------------
+
+impl Computer {
+    async fn invoke(&self, operation: &str, input: Value) -> Value {
+        let caller = ProductSurfaceCaller::new(
+            TenantId::new(TENANT).expect("tenant"),
+            UserId::new(OWNER).expect("user"),
+            Some(ironclaw_host_api::ids::AgentId::new(&self.agent).expect("agent")),
+            None,
+        );
+        self.surface
+            .invoke(
+                caller,
+                ProductSurfaceInvokeRequest {
+                    operation_id: CapabilityId::new(operation).expect("operation id"),
+                    input,
+                    activity_id: ActivityId::new(),
+                },
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{operation}: {error:?}"))
+            .output
+    }
+
+    /// A thread of this computer's own, as the desktop makes one.
+    async fn thread(&self) -> String {
+        self.invoke(
+            "profiles.create",
+            json!({ "profile_id": "sync-work", "display_name": "Work" }),
+        )
+        .await;
+        let created = self
+            .invoke(
+                "profiles.thread_create",
+                json!({ "profile_id": "sync-work", "client_action_id": uuid::Uuid::new_v4().to_string() }),
+            )
+            .await;
+        created["thread_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("thread: {created}"))
+            .to_string()
+    }
+
+    /// A schedule made on the Automations page, switched on.
+    async fn make_schedule(&self, title: &str) -> String {
+        let thread = self.thread().await;
+        let made = self
+            .invoke(
+                "orchestrator.schedule_mutate",
+                json!({
+                    "action": "create", "thread_id": thread, "title": title,
+                    "prompt": "Summarise the day's mail.",
+                    "schedule": {"type": "interval", "everyMs": 3_600_000},
+                }),
+            )
+            .await;
+        made["schedule"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("schedule: {made}"))
+            .to_string()
+    }
+
+    async fn edit_schedule(&self, id: &str, prompt: &str) {
+        let edited = self
+            .invoke(
+                "orchestrator.schedule_mutate",
+                json!({ "action": "update", "schedule_id": id, "prompt": prompt }),
+            )
+            .await;
+        assert!(edited["ok"].as_bool().unwrap_or(false), "{edited}");
+    }
+
+    /// Schedule id to (enabled, prompt, next run).
+    async fn schedules(&self) -> BTreeMap<String, (bool, String, Option<i64>)> {
+        let listed = self.query("orchestrator.schedules", json!({})).await; // safety: product view read, no transaction
+        listed["schedules"]
+            .as_array()
+            .unwrap_or_else(|| panic!("schedules: {listed}"))
+            .iter()
+            .map(|s| {
+                (
+                    s["id"].as_str().unwrap_or_default().to_string(),
+                    (
+                        s["enabled"].as_bool().unwrap_or(false),
+                        s["prompt"].as_str().unwrap_or_default().to_string(),
+                        s["nextRunAt"].as_i64(),
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// A routine, running (as `builtin.trigger_create` stores one).
+    async fn make_routine(&self, name: &str) -> ironclaw_triggers::TriggerId {
+        let now = chrono::Utc::now();
+        let schedule = ironclaw_triggers::TriggerSchedule::cron_with_timezone("0 * * * *", "UTC")
+            .expect("cron");
+        let id = ironclaw_triggers::TriggerId::new();
+        self.runtime
+            .trigger_repository()
+            .upsert_trigger(ironclaw_triggers::TriggerRecord {
+                trigger_id: id,
+                tenant_id: TenantId::new(TENANT).expect("tenant"),
+                creator_user_id: UserId::new(OWNER).expect("user"),
+                agent_id: None,
+                project_id: None,
+                name: name.to_string(),
+                source: ironclaw_triggers::TriggerSourceKind::Schedule,
+                next_run_at: schedule
+                    .next_slot_after(now)
+                    .expect("slot")
+                    .expect("future"),
+                schedule,
+                prompt: "Check the build.".to_string(),
+                execution_spec: None,
+                delivery_target: None,
+                state: ironclaw_triggers::TriggerState::Scheduled,
+                last_run_at: None,
+                last_fired_slot: None,
+                last_status: None,
+                active_fire_slot: None,
+                active_run_ref: None,
+                created_at: now,
+                computer_use_reads: Vec::new(),
+            })
+            .await
+            .expect("routine");
+        id
+    }
+
+    async fn routine(
+        &self,
+        id: ironclaw_triggers::TriggerId,
+    ) -> Option<ironclaw_triggers::TriggerRecord> {
+        self.runtime
+            .trigger_repository()
+            .get_trigger(TenantId::new(TENANT).expect("tenant"), id)
+            .await
+            .expect("routine read")
+    }
+
+    /// What this computer's poller would fire, given time enough.
+    async fn due_routines(&self) -> Vec<ironclaw_triggers::TriggerId> {
+        self.runtime
+            .trigger_repository()
+            .list_due_triggers(chrono::Utc::now() + chrono::Duration::days(2), 100)
+            .await
+            .expect("due")
+            .into_iter()
+            .map(|r| r.trigger_id)
+            .collect()
+    }
+
+    /// Extension id to its caller-visible state (`active`/`setup_needed`).
+    async fn extensions(&self) -> BTreeMap<String, String> {
+        let listed = self.query("extensions", json!({})).await; // safety: product view read, no transaction
+        listed["extensions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("extensions: {listed}"))
+            .iter()
+            .map(|e| {
+                (
+                    e["package_ref"]["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    e["installation_state"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// Every copy sync kept here of an automation a later edit replaced.
+    async fn kept_automation_copies(&self) -> Vec<String> {
+        use ironclaw_filesystem::FileType;
+        use ironclaw_host_api::path::VirtualPath;
+        let fs = self
+            .runtime
+            .standalone_profile_filesystem_for_test()
+            .expect("filesystem");
+        let mut out = Vec::new();
+        let mut folders = vec![
+            VirtualPath::new("/system/settings/config-sync/sync-conflicts/automations")
+                .expect("path"),
+        ];
+        while let Some(folder) = folders.pop() {
+            for entry in fs.list_dir(&folder).await.unwrap_or_default() {
+                match entry.file_type {
+                    FileType::Directory => folders.push(entry.path),
+                    _ => out.push(
+                        String::from_utf8(fs.read_file(&entry.path).await.expect("copy"))
+                            .expect("text"),
+                    ),
+                }
+            }
+        }
+        out
+    }
+
+    async fn every_export(&self) -> String {
+        let domains: Vec<String> = DOMAINS.iter().map(|d| (*d).to_string()).collect();
+        self.export(&domains).await.to_string()
+    }
+}
+
+#[tokio::test]
+async fn automations_cross_both_ways_paused_and_the_original_never_runs_twice() {
+    let mac = computer("mac").await;
+    let other = computer("box").await;
+    // The Mac already has automations; the other computer is new and
+    // empty: its first syncs, in either order, take nothing away.
+    let mac_schedule = mac.make_schedule("Morning mail").await;
+    let mac_routine = mac.make_routine("Hourly build check").await;
+    pass(&other, &mac).await;
+    pass(&mac, &other).await;
+    assert!(settled(&mac, &other).await);
+    let on_mac = mac.schedules().await;
+    assert!(on_mac[&mac_schedule].0, "the original stays on");
+    assert!(on_mac[&mac_schedule].2.is_some(), "and keeps its next run");
+    assert_eq!(
+        mac.routine(mac_routine).await.expect("original").state,
+        ironclaw_triggers::TriggerState::Scheduled
+    );
+    // The copies arrived switched off, with no run planned.
+    let on_box = other.schedules().await;
+    assert_eq!(
+        on_box[&mac_schedule],
+        (false, "Summarise the day's mail.".into(), None)
+    );
+    assert_eq!(
+        other.routine(mac_routine).await.expect("copy").state,
+        ironclaw_triggers::TriggerState::Paused
+    );
+
+    // One made on the other computer comes the other way, paused on the Mac.
+    let box_routine = other.make_routine("Nightly backup").await;
+    pass(&mac, &other).await;
+    assert_eq!(
+        mac.routine(box_routine).await.expect("copy").state,
+        ironclaw_triggers::TriggerState::Paused
+    );
+
+    // Three more rounds, one of them two carriers at once: each original
+    // still runs where it was made and nowhere else, and nothing moves.
+    let (_, _) = tokio::join!(pass(&mac, &other), pass(&other, &mac));
+    for _ in 0..2 {
+        let again = pass(&mac, &other).await;
+        assert!(again.values().all(|count| *count == 0), "{again:?}");
+    }
+    assert_eq!(mac.due_routines().await, vec![mac_routine]);
+    assert_eq!(other.due_routines().await, vec![box_routine]);
+    assert!(mac.schedules().await[&mac_schedule].0);
+    assert!(!other.schedules().await[&mac_schedule].0);
+
+    // The copy cannot be switched on where its thread is not: it says why.
+    let refused = other
+        .invoke(
+            "orchestrator.schedule_mutate",
+            json!({ "action": "update", "schedule_id": mac_schedule, "enabled": true }),
+        )
+        .await;
+    assert_eq!(refused["error"], "schedule_thread_elsewhere", "{refused}");
+    assert!(!other.schedules().await[&mac_schedule].0);
+
+    // An edit on the paused copy reaches the Mac; the Mac's switch is kept.
+    other
+        .edit_schedule(&mac_schedule, "Summarise the day's mail and calendar.")
+        .await;
+    pass(&mac, &other).await;
+    let on_mac = mac.schedules().await;
+    assert_eq!(
+        on_mac[&mac_schedule].1,
+        "Summarise the day's mail and calendar."
+    );
+    assert!(on_mac[&mac_schedule].0, "the Mac's switch is its own");
+    assert!(!other.schedules().await[&mac_schedule].0);
+
+    // Edited on both: the later edit wins on both sides.
+    mac.edit_schedule(&mac_schedule, "Mac's wording.").await;
+    mac.export(&["automations".to_string()]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    other
+        .edit_schedule(&mac_schedule, "Box's later wording.")
+        .await;
+    pass(&mac, &other).await;
+    for side in [&mac, &other] {
+        assert_eq!(
+            side.schedules().await[&mac_schedule].1,
+            "Box's later wording."
+        );
+    }
+    // The Mac's own wording, which never reached the other computer, is kept.
+    let kept = mac.kept_automation_copies().await;
+    assert!(
+        kept.iter().any(|copy| copy.contains("Mac's wording.")),
+        "{kept:?}"
+    );
+    assert!(mac.schedules().await[&mac_schedule].0);
+
+    // A routine removed on one computer is removed on the other.
+    mac.runtime
+        .trigger_repository()
+        .remove_trigger(TenantId::new(TENANT).expect("tenant"), box_routine)
+        .await
+        .expect("remove");
+    pass(&mac, &other).await;
+    assert!(other.routine(box_routine).await.is_none());
+    assert!(settled(&mac, &other).await);
+
+    mac.runtime.shutdown().await.expect("shutdown");
+    other.runtime.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn mcp_servers_and_extensions_cross_and_no_secret_leaves() {
+    let mac = computer("mac").await;
+    let other = computer("box").await;
+    pass(&mac, &other).await;
+
+    // On the Mac, through the product surface the Settings page uses: a
+    // hosted MCP server, and an extension that needs a sign-in it has.
+    mac.invoke(
+        "builtin.extension_register_hosted_mcp",
+        json!({
+            "desired_id": "docs", "desired_name": "Team docs",
+            "endpoint": "https://mcp.example.com/mcp", "auth_selection": {"kind": "no_auth"},
+        }),
+    )
+    .await;
+    mac.invoke(
+        "builtin.extension_install",
+        json!({ "extension_id": "nearai" }),
+    )
+    .await;
+    assert!(mac.extensions().await.contains_key("nearai"));
+    // Secrets that must never leave: a peer link, and a user OAuth token.
+    mac.put_key("peer_link_token_box", "peer-secret-0123456789")
+        .await;
+    let scope = ironclaw_host_api::resource::ResourceScope::local_default(
+        UserId::new(OWNER).expect("user"),
+        ironclaw_host_api::ids::InvocationId::new(),
+    )
+    .expect("scope");
+    mac.runtime
+        .secret_store_for_test()
+        .put(
+            scope,
+            SecretHandle::new("google_oauth_token").expect("handle"),
+            ironclaw_secrets::SecretMaterial::from("ya29.oauth-secret-0123456789".to_string()),
+            None,
+        )
+        .await
+        .expect("oauth token");
+    let wire = mac.every_export().await;
+    assert!(
+        !wire.contains("peer-secret") && !wire.contains("oauth-secret"),
+        "{wire}"
+    );
+    assert!(!wire.contains("peer_link_token") && !wire.contains("google_oauth_token"));
+
+    // Hooks are not carried: what may run on the other computer's runs is
+    // exactly what it had before.
+    let hooks_before = other.query("hooks.catalog", json!({})).await; // safety: product view read, no transaction
+    let wrote = pass(&mac, &other).await;
+    assert!(
+        wrote["mcp_servers"] > 0 && wrote["extensions"] > 0,
+        "{wrote:?}"
+    );
+    assert_eq!(other.query("hooks.catalog", json!({})).await, hooks_before); // safety: product view read, no transaction
+    // The server is registered on the other computer (not installed), and
+    // the extension installed there.
+    let registry = other.query("extension_registry", json!({})).await; // safety: product view read, no transaction
+    assert!(registry.to_string().contains("mcp-docs"), "{registry}");
+    let on_box = other.extensions().await;
+    assert!(on_box.contains_key("nearai"), "{on_box:?}");
+    assert!(!on_box.contains_key("mcp-docs"), "{on_box:?}");
+    // Both carriers at once settle, and the next round moves nothing.
+    let (_, _) = tokio::join!(pass(&mac, &other), pass(&other, &mac));
+    assert!(settled(&mac, &other).await);
+    let again = pass(&other, &mac).await;
+    assert!(again.values().all(|count| *count == 0), "{again:?}");
+
+    mac.runtime.shutdown().await.expect("shutdown");
+    other.runtime.shutdown().await.expect("shutdown");
 }

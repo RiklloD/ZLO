@@ -312,6 +312,14 @@ impl ExtensionLifecycleManager {
         self.hosted_mcp_preparation.register(request, scope).await
     }
 
+    /// Every registered hosted MCP server as its registration (no
+    /// credential), for configuration sync between one person's computers.
+    pub async fn hosted_mcp_registrations(
+        &self,
+    ) -> Result<Vec<RegisterHostedMcpRequest>, ProductOperationFailure> {
+        self.hosted_mcp_preparation.registrations().await
+    }
+
     /// Run the composed preparation strategy, if this installation's generic
     /// definition declared that preparation is required.
     pub async fn prepare_if_pending(

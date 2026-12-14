@@ -177,6 +177,48 @@ impl HostedMcpPreparationService {
         ))
     }
 
+    /// Every registered hosted MCP server, as the registration that would
+    /// make it again: its name, its address and how it signs in, never a
+    /// credential. A definition without a hosted endpoint is left out.
+    pub(crate) async fn registrations(
+        &self,
+    ) -> Result<Vec<RegisterHostedMcpRequest>, ProductOperationFailure> {
+        let definitions = self
+            .installation_store
+            .list_registered_package_definitions()
+            .await
+            .map_err(crate::product_lifecycle::map_extension_installation_error)?;
+        let mut out = Vec::new();
+        for definition in definitions {
+            let resolved = definition.resolved();
+            let Some(mcp) = resolved.mcp.as_ref() else {
+                continue;
+            };
+            let Some(desired) = resolved.id.as_str().strip_prefix("mcp-") else {
+                continue;
+            };
+            let (Ok(desired_id), Ok(endpoint)) = (
+                ironclaw_extension_contracts::lifecycle_id::LifecyclePackageId::new(desired),
+                ironclaw_extension_contracts::hosted_mcp::HostedMcpEndpoint::new(
+                    mcp.server.clone(),
+                ),
+            ) else {
+                tracing::debug!(
+                    extension_id = resolved.id.as_str(),
+                    "registered hosted MCP definition not described for sync"
+                );
+                continue;
+            };
+            out.push(RegisterHostedMcpRequest {
+                desired_id,
+                desired_name: resolved.name.clone(),
+                endpoint,
+                auth_selection: Some(mcp.registration_auth.clone()),
+            });
+        }
+        Ok(out)
+    }
+
     async fn resolve_registration_auth(
         &self,
         extension_id: &ironclaw_host_api::ids::ExtensionId,

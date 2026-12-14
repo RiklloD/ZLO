@@ -303,12 +303,33 @@ pub(super) async fn mutate(
                     })?,
                 (_, _, None) => return Err(OrchestratorError::invalid("schedule_id is required")),
             };
-            let home = engine.owned_thread(&thread, scope).await?;
+            // A schedule synced from another computer belongs to a thread
+            // that stays there: it can be edited or removed here, but it
+            // runs only where its thread is.
+            let home = match engine.owned_thread(&thread, scope).await {
+                Ok(home) => Some(home),
+                Err(error)
+                    if error.code() == "thread_not_found"
+                        && !matches!(req.action, OrchestratorScheduleAction::Create) =>
+                {
+                    if matches!(req.action, OrchestratorScheduleAction::RunNow)
+                        || req.enabled == Some(true)
+                    {
+                        return Err(OrchestratorError::request(
+                            "schedule_thread_elsewhere",
+                            "This automation's thread is on another computer, so it runs \
+                             there. Make a schedule here to run it on this computer.",
+                        ));
+                    }
+                    None
+                }
+                Err(error) => return Err(error),
+            };
             let ctx = CallContext {
-                thread_id: home.thread_id.clone(),
+                thread_id: thread.clone(),
                 scope: scope.clone(),
-                provider: home.provider.clone(),
-                model: home.model.clone(),
+                provider: home.as_ref().and_then(|h| h.provider.clone()),
+                model: home.as_ref().and_then(|h| h.model.clone()),
                 run_id: None,
                 unattended: false,
             };

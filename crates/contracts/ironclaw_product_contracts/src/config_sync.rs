@@ -67,10 +67,19 @@ pub enum ConfigSyncDomain {
     /// stored again under the receiver's own master key. Never a peer-link
     /// token, a lease, a device or identity secret, or a CLI sign-in.
     Keys,
+    /// Schedules and routines, as definitions. Whether one runs is each
+    /// computer's own switch, never carried: a copy arrives paused.
+    Automations,
+    /// The hosted MCP servers the person registered (name, address, how it
+    /// signs in), registered on the other computer. Never a token.
+    McpServers,
+    /// Which catalog extensions are installed (never a channel), installed
+    /// on the other computer without a sign-in.
+    Extensions,
 }
 
 impl ConfigSyncDomain {
-    /// All Phase 1 domains in canonical order.
+    /// Every domain in canonical (apply) order.
     pub const ALL: &'static [Self] = &[
         Self::Config,
         Self::OrchestratorSettings,
@@ -83,6 +92,9 @@ impl ConfigSyncDomain {
         Self::CliHome,
         Self::Providers,
         Self::Keys,
+        Self::Automations,
+        Self::McpServers,
+        Self::Extensions,
     ];
 
     /// Sent in pages of items ([`ItemizedDomainPayload`]), one domain per
@@ -112,6 +124,9 @@ impl ConfigSyncDomain {
             Self::CliHome => "cli_home",
             Self::Providers => "providers",
             Self::Keys => "keys",
+            Self::Automations => "automations",
+            Self::McpServers => "mcp_servers",
+            Self::Extensions => "extensions",
         }
     }
 
@@ -129,6 +144,9 @@ impl ConfigSyncDomain {
             "cli_home" => Some(Self::CliHome),
             "providers" => Some(Self::Providers),
             "keys" => Some(Self::Keys),
+            "automations" => Some(Self::Automations),
+            "mcp_servers" => Some(Self::McpServers),
+            "extensions" => Some(Self::Extensions),
             _ => None,
         }
     }
@@ -410,6 +428,21 @@ impl fmt::Debug for KeysDomainPayload {
     }
 }
 
+/// Payload for the definition domains ([`ConfigSyncDomain::Automations`],
+/// [`ConfigSyncDomain::McpServers`], [`ConfigSyncDomain::Extensions`]):
+/// items by key, each as its owner describes it (opaque here; the receiver
+/// validates through the owning service).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefinitionsDomainPayload {
+    pub hash: String,
+    #[serde(default)]
+    pub items: BTreeMap<String, serde_json::Value>,
+    /// As [`ConfigDomainPayload::stamps`], by item key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stamps: BTreeMap<String, i64>,
+}
+
 /// Tagged per-domain payload carried inside [`ConfigSnapshotV1`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -425,6 +458,9 @@ pub enum ConfigSyncDomainPayload {
     CliHome(ItemizedDomainPayload),
     Providers(ProvidersDomainPayload),
     Keys(KeysDomainPayload),
+    Automations(DefinitionsDomainPayload),
+    McpServers(DefinitionsDomainPayload),
+    Extensions(DefinitionsDomainPayload),
 }
 
 impl ConfigSyncDomainPayload {
@@ -442,6 +478,9 @@ impl ConfigSyncDomainPayload {
             Self::CliHome(_) => ConfigSyncDomain::CliHome,
             Self::Providers(_) => ConfigSyncDomain::Providers,
             Self::Keys(_) => ConfigSyncDomain::Keys,
+            Self::Automations(_) => ConfigSyncDomain::Automations,
+            Self::McpServers(_) => ConfigSyncDomain::McpServers,
+            Self::Extensions(_) => ConfigSyncDomain::Extensions,
         }
     }
 
@@ -457,6 +496,7 @@ impl ConfigSyncDomainPayload {
             Self::SkillUsage(p) => &p.hash,
             Self::Providers(p) => &p.hash,
             Self::Keys(p) => &p.hash,
+            Self::Automations(p) | Self::McpServers(p) | Self::Extensions(p) => &p.hash,
         }
     }
 }
