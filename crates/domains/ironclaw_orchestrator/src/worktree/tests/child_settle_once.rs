@@ -270,17 +270,18 @@ async fn the_sweep_leaves_a_turn_end_in_flight_to_its_live_settle() {
             Arc::new(tokio::sync::Notify::new()),
             Arc::new(tokio::sync::Notify::new()),
         );
-        *r.engine.turn_ends_in_flight.pause.lock().unwrap() =
-            Some((reached.clone(), release.clone()));
         let engine = r.engine.clone();
-        let ended = tokio::spawn({
-            let child = child.clone();
-            async move {
-                engine
-                    .turn_finished(&child, None, outcome, now_ms() - 300_000)
-                    .await;
-            }
-        });
+        let ended = tokio::spawn(crate::child_settle::test_pause::PAUSE.scope(
+            (reached.clone(), release.clone()),
+            {
+                let child = child.clone();
+                async move {
+                    engine
+                        .turn_finished(&child, None, outcome, now_ms() - 300_000)
+                        .await;
+                }
+            },
+        ));
         reached.notified().await;
         r.engine.sweep_lost_child_settles().await.unwrap();
         release.notify_one();

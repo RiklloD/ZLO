@@ -42,12 +42,6 @@ where
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_max_total_bytes(mut self, max_total_bytes: usize) -> Self {
-        self.max_total_bytes = max_total_bytes;
-        self
-    }
-
     fn path(raw: &str) -> Result<ScopedPath, String> {
         ScopedPath::new(raw).map_err(|e| e.to_string())
     }

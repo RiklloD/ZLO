@@ -3,6 +3,18 @@
 use super::*;
 use crate::engine::CallContext;
 
+impl UnattendedRuns {
+    /// [`Self::begin_declared`] declaring no reads.
+    pub(crate) fn begin(
+        self: &Arc<Self>,
+        thread: &ThreadId,
+        origin: TurnOrigin,
+        sent_unattended: bool,
+    ) -> Starting {
+        self.begin_declared(thread, origin, sent_unattended, no_reads())
+    }
+}
+
 fn thread(raw: &str) -> ThreadId {
     ThreadId::new(raw).unwrap()
 }
