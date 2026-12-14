@@ -552,7 +552,8 @@ fn delete_provider(s: &mut State, id: String) {
 }
 
 /// Remove a CLI agent from ZLO (`removed`), or bring it back. The binary
-/// stays installed; a removed agent is gone from the model picker, with no
+/// stays installed; a removed agent is gone from the model picker and from
+/// what agents may delegate or switch to (the backend refuses it), with no
 /// way back but "Add back" here.
 fn set_cli_removed(s: &mut State, provider: String, removed: bool) {
     edit_picker(s, move |prefs| {

@@ -273,6 +273,7 @@ impl Engine {
     /// Every provider a thread of this scope can run on, and the user's
     /// model-picker preferences: `{providers, picker}`. Needs no thread.
     pub async fn providers_view(&self, scope: &ThreadScope) -> Result<Value> {
+        let settings = self.store.settings().await?;
         let providers: Vec<Value> = self
             .catalog(scope)
             .await
@@ -287,10 +288,11 @@ impl Engine {
                     "authenticated": p.authenticated, "models": p.models,
                     "efforts": p.efforts, "modelEfforts": p.model_efforts,
                     "brand": p.brand, "launch": p.launch, "worktrees": worktrees,
+                    // Removed in Settings → Providers: no agent may use it.
+                    "removed": settings.model_picker.hides(&p.provider),
                 })
             })
             .collect();
-        let settings = self.store.settings().await?;
         Ok(json!({
             "providers": providers,
             "picker": settings.model_picker,

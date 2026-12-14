@@ -825,3 +825,70 @@ async fn an_effort_pick_rides_the_route_and_a_switch_keeps_only_its_own() {
     assert_eq!(r["effort"], serde_json::Value::Null, "{r}");
     assert_eq!(store.thread_effort(&a).await.unwrap(), None);
 }
+
+/// A CLI the user removed in Settings → Providers is gone for agents:
+/// `t3_capabilities` leaves it out, naming it in a delegation or a route
+/// switch is refused, and a model-only target never lands on it. The
+/// Settings view still lists it, marked removed, so it can be added back.
+#[tokio::test]
+async fn a_removed_provider_is_hidden_from_agents_and_refused() {
+    let h = harness().await;
+    h.engine.register_runtime(Arc::new(FakeRuntime {
+        name: Some("cli"),
+        ..Default::default()
+    }));
+    h.engine
+        .ensure_thread(&tid("p"), &scope(), None)
+        .await
+        .unwrap();
+    let delegate = |target: serde_json::Value| {
+        let engine = h.engine.clone();
+        async move {
+            engine
+                .delegate(
+                    &ctx("p"),
+                    serde_json::from_value(json!({"task": "x", "target": target})).unwrap(),
+                )
+                .await
+        }
+    };
+    let caps = h.engine.capabilities(&ctx("p")).await.unwrap();
+    assert!(caps["providers"].to_string().contains("\"cli\""));
+
+    h.engine
+        .set_model_picker(json!({"hiddenProviders": ["cli"]}))
+        .await
+        .unwrap();
+
+    let caps = h.engine.capabilities(&ctx("p")).await.unwrap();
+    assert!(!caps["providers"].to_string().contains("\"cli\""), "{caps}");
+    let err = delegate(json!({"provider": "cli", "model": "m1"}))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "provider_unavailable");
+    assert!(err.to_string().contains("removed"), "{err}");
+    let err = delegate(json!({"model": "m1"})).await.unwrap_err();
+    assert_eq!(err.code(), "model_unavailable");
+    let thread = h.engine.store().thread(&tid("p")).await.unwrap().unwrap();
+    let switch = crate::delegation::Target {
+        provider: Some("cli".into()),
+        model: Some("m1".into()),
+        ..Default::default()
+    };
+    assert!(h.engine.set_route(&thread, &switch).await.is_err());
+
+    let view = h.engine.providers_view(&scope()).await.unwrap();
+    let cli = view["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["provider"] == "cli")
+        .expect("Settings still lists a removed provider");
+    assert_eq!(cli["removed"], true);
+
+    // Added back: usable again.
+    h.engine.set_model_picker(json!({})).await.unwrap();
+    delegate(json!({"provider": "cli", "model": "m1"}))
+        .await
+        .unwrap();
+}

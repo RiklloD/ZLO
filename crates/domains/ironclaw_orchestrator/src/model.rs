@@ -521,7 +521,8 @@ pub struct Settings {
     pub max_depth: u32,
     pub max_running_per_parent: u32,
     pub handoff_bytes: usize,
-    /// What the model picker hides or pins; display only, routing ignores it.
+    /// What the model picker hides or pins. A hidden provider is one the
+    /// user removed: agents can neither see nor route to it.
     pub model_picker: ModelPickerPrefs,
     /// Claude CLI threads idle for ~4.5 minutes send `/compact` while the
     /// prompt cache is still warm. Off by default.
@@ -547,6 +548,11 @@ pub struct ModelPickerPrefs {
 
 impl ModelPickerPrefs {
     const MAX_ENTRIES: usize = 512;
+
+    /// Whether the user removed `provider` (Settings → Providers).
+    pub fn hides(&self, provider: &str) -> bool {
+        self.hidden_providers.iter().any(|p| p == provider)
+    }
     const MAX_ID_BYTES: usize = 256;
 
     /// Bounded, trimmed and de-duplicated.

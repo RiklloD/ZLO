@@ -148,6 +148,16 @@ impl EffortPick {
     }
 }
 
+fn removed_provider(provider: &str) -> OrchestratorError {
+    OrchestratorError::request(
+        "provider_unavailable",
+        format!(
+            "Provider '{provider}' was removed by the user in Settings → Providers. \
+             Do not use it; t3_capabilities lists the providers you can use."
+        ),
+    )
+}
+
 fn trimmed(v: &Option<String>) -> Option<String> {
     v.as_deref()
         .map(str::trim)
@@ -166,6 +176,29 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// The catalog an agent may route to: the live catalog minus the
+    /// providers the user removed in Settings → Providers. The Settings
+    /// screen itself reads [`Self::catalog`], so a removed agent can be
+    /// added back.
+    pub(crate) async fn routable_catalog(
+        &self,
+        scope: &ThreadScope,
+    ) -> Result<Vec<(RuntimeId, CatalogProvider)>> {
+        let picker = self.store.settings().await?.model_picker;
+        let mut catalog = self.catalog(scope).await;
+        catalog.retain(|(_, p)| !picker.hides(&p.provider));
+        Ok(catalog)
+    }
+
+    /// Refuse a provider the user removed in Settings → Providers.
+    pub(crate) async fn refuse_removed(&self, provider: &str) -> Result<()> {
+        let settings = self.store.settings().await?;
+        if settings.model_picker.hides(provider) {
+            return Err(removed_provider(provider));
+        }
+        Ok(())
     }
 
     /// An active profile of the caller's user, for `target.profile`.
@@ -202,7 +235,12 @@ impl Engine {
                 effort: None,
             });
         }
-        let catalog = self.catalog(&ctx.scope).await;
+        // A provider the user removed is refused, and never picked.
+        let picker = self.store.settings().await?.model_picker;
+        if let Some(provider) = provider.as_deref().filter(|p| picker.hides(p)) {
+            return Err(removed_provider(provider));
+        }
+        let mut catalog = self.catalog(&ctx.scope).await;
         if catalog.is_empty() {
             // The runtime advertises no catalog: pass the hint through.
             return Ok(Route {
@@ -212,6 +250,7 @@ impl Engine {
                 effort: None,
             });
         }
+        catalog.retain(|(_, p)| !picker.hides(&p.provider));
         if let Some(provider) = provider {
             let Some((rt, p)) = catalog.iter().find(|(_, p)| p.provider == provider) else {
                 let names: Vec<&str> = catalog.iter().map(|(_, p)| p.provider.as_str()).collect();
@@ -291,8 +330,8 @@ impl Engine {
             .map(|p| json!({"name": p.profile_id.as_str(), "displayName": p.settings.display_name}))
             .collect();
         let providers: Vec<Value> = self
-            .catalog(&ctx.scope)
-            .await
+            .routable_catalog(&ctx.scope)
+            .await?
             .into_iter()
             .map(|(rt, p)| {
                 json!({
@@ -444,7 +483,14 @@ impl Engine {
         // A named profile without an engine override runs on its own engine.
         let profile_route = match &profile {
             Some(p) if trimmed(&target.provider).is_none() && trimmed(&target.model).is_none() => {
-                self.profile_route(p, &parent.scope).await?
+                let route = self.profile_route(p, &parent.scope).await?;
+                if let Some(provider) = route
+                    .as_ref()
+                    .and_then(|(_, provider, _)| provider.as_deref())
+                {
+                    self.refuse_removed(provider).await?;
+                }
+                route
             }
             _ => None,
         };
