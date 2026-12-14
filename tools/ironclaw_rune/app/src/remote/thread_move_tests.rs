@@ -165,3 +165,99 @@ fn a_working_thread_cannot_be_sent() {
     assert!(blocker(Some(&row(None))).is_none());
     assert_eq!(row(None).state, InboxState::Inbox);
 }
+
+fn moved(row: &mut InboxRow, key: &str, label: &str, thread: &str) {
+    row.moved_to = Some(zlo_client::inbox::InboxMovedTo {
+        environment_id: key.into(),
+        label: label.into(),
+        thread_id: thread.into(),
+        moved_at: 1,
+    });
+}
+
+/// Sent there and back (this Mac → Studio → this Mac: tA1 → s-done → tA2),
+/// "Open on" from the first copy ends on the live one, not on Studio's
+/// dead copy. Links that loop or lead to a computer not connected stop at
+/// the furthest copy found.
+#[test]
+fn open_on_follows_the_thread_to_its_live_copy() {
+    use crate::pages::computers::fixtures::STUDIO;
+    use crate::workspace::fixtures::row as inbox_row;
+    let mut s = crate::chat::fixtures::test_state();
+    crate::workspace::fixtures::fixture_inbox_two_computers(&mut s);
+    let here = s.onboarding.computer.key();
+    let mut first = inbox_row("tA1", "Fence", "default", InboxState::Settled, 9);
+    moved(&mut first, STUDIO, "Studio", "s-done");
+    let home = inbox_row("tA2", "Fence", "default", InboxState::Inbox, 1);
+    s.workspace.inbox.list.rows = vec![first, home];
+    let studio = |s: &mut State, to: (&str, &str, &str)| {
+        use crate::remote::peers::{Peer, PeerConn};
+        let mut done = inbox_row("s-done", "Fence", "default", InboxState::Settled, 5);
+        moved(&mut done, to.0, to.1, to.2);
+        let mut peer = Peer::fixture(Computer::remote(STUDIO, "Studio"), PeerConn::Ready);
+        peer.inbox = Some(zlo_client::inbox::InboxListResponse {
+            rows: vec![done],
+            profiles: Vec::new(),
+            last_used_profile_id: None,
+        });
+        s.remote.peers.insert_fixture(peer);
+    };
+    studio(&mut s, (&here, "This Mac", "tA2"));
+
+    let live = live_copy(&s, &here, "tA1").expect("moved");
+    assert_eq!(
+        (live.key.as_str(), live.thread.as_str(), live.label.as_str()),
+        (here.as_str(), "tA2", "This Mac")
+    );
+    assert!(
+        live_copy(&s, &here, "tA2").is_none(),
+        "the live copy did not move"
+    );
+
+    // A loop ends after the hop cap, on a copy of the thread.
+    if let Some(r) = s
+        .workspace
+        .inbox
+        .list
+        .rows
+        .iter_mut()
+        .find(|r| r.thread_id == "tA2")
+    {
+        moved(r, STUDIO, "Studio", "s-done");
+    }
+    let looped = live_copy(&s, &here, "tA1").expect("moved");
+    assert!(
+        ["tA2", "s-done"].contains(&looped.thread.as_str()),
+        "{looped:?}"
+    );
+
+    // A computer whose sidebar is not here: its copy is as far as it goes.
+    studio(&mut s, ("env-gone", "Gone", "g1"));
+    let far = live_copy(&s, &here, "tA1").expect("moved");
+    assert_eq!((far.key.as_str(), far.thread.as_str()), ("env-gone", "g1"));
+}
+
+/// Scene `chat-moved`: the composer of a moved thread is closed (no
+/// field to type in) and says where it continues, with "Open on".
+#[test]
+fn a_moved_threads_composer_is_closed() {
+    use rune::{App, AppSpec, Env, Runtime};
+    fn no_init() -> State {
+        unreachable!("tests build the state themselves")
+    }
+    let app = App::new(AppSpec::new(
+        "ZLO test",
+        (1280., 820.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    crate::chat::side::fixtures::moved(&mut s, false);
+    let mut rt = Runtime::new(s, crate::view, (1280., 820.), Env::new(true, 1.));
+    for i in 0..30 {
+        rt.frame(f64::from(i) / 60.);
+    }
+    assert!(rt.find("composer-input").is_none(), "no field to type in");
+    assert!(rt.find("composer-moved-why").is_some());
+    assert!(rt.find("composer-moved-open").is_some());
+}

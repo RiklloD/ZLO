@@ -555,6 +555,12 @@ pub const SCENES: &[Scene] = &[
     ("continue-on-menu-failed", |s| {
         crate::chat::side::fixtures::continue_on(s, false, true)
     }),
+    ("continue-on-moved", |s| {
+        crate::chat::side::fixtures::moved(s, true)
+    }),
+    ("chat-moved", |s| {
+        crate::chat::side::fixtures::moved(s, false)
+    }),
     (
         "continue-on-failed-toast",
         crate::workspace::shell::thread_move::fixture,

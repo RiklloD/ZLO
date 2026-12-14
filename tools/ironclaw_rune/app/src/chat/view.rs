@@ -229,7 +229,11 @@ pub(crate) fn column(
             .px(16.)
             .pb(16.)
             .pt(8.)
-            .child(composer::view(s, chat, running, cx, k, layer)),
+            // A thread sent to another computer takes no more messages.
+            .child(match super::moved::closed(s, chat, k) {
+                Some(closed) => closed,
+                None => composer::view(s, chat, running, cx, k, layer),
+            }),
     )
 }
 

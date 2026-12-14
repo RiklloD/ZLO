@@ -35,6 +35,7 @@ mod hooks;
 pub mod inline_files;
 pub mod menu;
 pub mod model_picker;
+mod moved;
 mod notes;
 pub(crate) mod offload;
 pub mod orchestration;

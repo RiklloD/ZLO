@@ -7,7 +7,9 @@
 //! one thread per source thread however often it is sent; the source keeps
 //! every row and marks the thread moved (the sidebar then hides it; search
 //! still finds it; its composer says where it continues instead of
-//! sending). A failed send is a toast (`workspace::shell::thread_move`). What moves and what does not is the backend's
+//! sending, with "Open on <computer>", which follows the thread to its
+//! live copy however many trips it took, `live_copy`). A moved thread is
+//! not offered "Continue on" again. A failed send is a toast (`workspace::shell::thread_move`). What moves and what does not is the backend's
 //! (`ironclaw_orchestrator::thread_moves`): the conversation, title,
 //! profile, model and small attachments travel; folders, worktrees, running
 //! work and sign-ins stay.
@@ -89,14 +91,62 @@ pub fn blocker(row: Option<&InboxRow>) -> Option<&'static str> {
 }
 
 /// Why `thread` on the focused computer takes no message: it was sent to
-/// another computer and continues there. Its rows stay here to read, and
-/// "Continue on" that computer opens the copy there.
+/// another computer and continues there. Its rows stay here to read; its
+/// composer is closed and "Open on" that computer opens the live copy
+/// ([`open_live`]). The backend refuses the same sends (`thread_moved`).
 pub fn moved_away(s: &State, thread: &str) -> Option<String> {
     let to = s.workspace.inbox.row(thread)?.moved_to.as_ref()?;
     Some(format!(
         "This thread continues on {}. Open it there, or start a new thread here.",
         to.label
     ))
+}
+
+/// Most `moved_to` links "Open on" follows (A→B→A→… stops here).
+const MAX_HOPS: usize = 8;
+
+/// The live copy of a moved thread: the computer it is on now and the
+/// thread there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCopy {
+    pub key: String,
+    pub label: String,
+    pub thread: String,
+}
+
+/// Where `thread` on `computer` continues: its `moved_to` followed across
+/// the connected computers whose sidebars are known, at most [`MAX_HOPS`]
+/// links; the furthest copy found when a computer is not known or the
+/// links run on. `None` when the thread did not move.
+pub fn live_copy(s: &State, computer: &str, thread: &str) -> Option<LiveCopy> {
+    let to = |row: &InboxRow| {
+        row.moved_to.as_ref().map(|m| LiveCopy {
+            key: m.environment_id.clone(),
+            label: m.label.clone(),
+            thread: m.thread_id.clone(),
+        })
+    };
+    let find = |key: &str, thread: &str| {
+        crate::workspace::inbox::merged::find_row(
+            s,
+            &crate::workspace::inbox::merged::RowId::new(key, thread),
+        )
+    };
+    let mut at = to(find(computer, thread)?)?;
+    for _ in 1..MAX_HOPS {
+        match find(&at.key, &at.thread).and_then(to) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    Some(at)
+}
+
+/// "Open on <computer>": the live copy of a moved thread, opened there.
+pub fn open_live(s: &mut State, computer: &str, thread: &str) {
+    if let Some(live) = live_copy(s, computer, thread) {
+        peers::focus_thread(s, &live.key, live.thread);
+    }
 }
 
 /// A send of `thread` (on `from`) is in flight.
