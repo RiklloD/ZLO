@@ -123,10 +123,7 @@ impl ExtensionHostLifecycleProductService {
                     .await
             }
             LifecycleProductAction::SkillSearch { query } => {
-                let scope = self
-                    .skill_management
-                    .owner_scope()
-                    .map_err(map_local_skill_management_error)?;
+                let scope = lifecycle_resource_scope(&context)?;
                 let result = self
                     .skill_management
                     .search_for_scope(scope, &query, SKILL_SEARCH_RESULT_LIMIT)
@@ -150,10 +147,7 @@ impl ExtensionHostLifecycleProductService {
                 ))
             }
             LifecycleProductAction::SkillInstall { name, content } => {
-                let scope = self
-                    .skill_management
-                    .owner_scope()
-                    .map_err(map_local_skill_management_error)?;
+                let scope = lifecycle_resource_scope(&context)?;
                 let installed = self
                     .skill_management
                     .install_for_scope(
@@ -174,10 +168,7 @@ impl ExtensionHostLifecycleProductService {
             }
             LifecycleProductAction::SkillRemove { package_ref } => {
                 package_ref.require_kind(LifecyclePackageKind::Skill)?;
-                let scope = self
-                    .skill_management
-                    .owner_scope()
-                    .map_err(map_local_skill_management_error)?;
+                let scope = lifecycle_resource_scope(&context)?;
                 let removed = self
                     .skill_management
                     .remove_for_scope(scope, package_ref.id.as_str())
@@ -1511,6 +1502,90 @@ mod tests {
         assert!(
             !storage_root
                 .join("tenants/tenant-alpha/users/bob/skills/shared-name/SKILL.md")
+                .exists()
+        );
+    }
+
+    #[tokio::test]
+    async fn skill_lifecycle_actions_scope_to_caller_tenant_instead_of_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage_root = dir.path().join("standalone");
+        std::fs::create_dir_all(&storage_root).expect("storage root");
+
+        let mut filesystem = DiskFilesystem::new();
+        filesystem
+            .mount_local(
+                VirtualPath::new("/projects").expect("valid virtual path"),
+                HostPath::from_path_buf(storage_root.clone()),
+            )
+            .expect("mount storage root");
+        let skill_management = build_scoped_skill_management_port(
+            UserId::new("reborn-cli").expect("valid user"),
+            Arc::new(filesystem),
+        );
+        let service = ExtensionHostLifecycleProductService::new(skill_management);
+        let context = LifecycleProductContext::Surface(LifecycleProductSurfaceContext {
+            tenant_id: TenantId::new("reborn-cli").expect("tenant"),
+            user_id: UserId::new("reborn-cli").expect("user"),
+            agent_id: Some(AgentId::new("reborn-cli-agent").expect("agent")),
+            project_id: None,
+        });
+
+        service
+            .execute_action(
+                context.clone(),
+                LifecycleProductAction::SkillInstall {
+                    name: None,
+                    content: skill_content("tenant-scoped-skill"),
+                },
+            )
+            .await
+            .expect("install skill");
+
+        assert!(
+            storage_root
+                .join("tenants/reborn-cli/users/reborn-cli/skills/tenant-scoped-skill/SKILL.md")
+                .exists(),
+            "skill install must land in the caller's tenant, not the hardcoded default tenant"
+        );
+        assert!(
+            !storage_root
+                .join("tenants/default/users/reborn-cli/skills/tenant-scoped-skill/SKILL.md")
+                .exists(),
+            "skill install must not write into tenants/default when caller tenant is reborn-cli"
+        );
+
+        let search = service
+            .execute_action(
+                context.clone(),
+                LifecycleProductAction::SkillSearch {
+                    query: "tenant-scoped-skill".to_string(),
+                },
+            )
+            .await
+            .expect("search skill");
+        let Some(LifecycleProductPayload::SkillSearch { count, .. }) = search.payload.as_ref()
+        else {
+            panic!("expected skill search payload");
+        };
+        assert_eq!(*count, 1);
+
+        service
+            .execute_action(
+                context,
+                LifecycleProductAction::SkillRemove {
+                    package_ref: LifecyclePackageRef::new(
+                        LifecyclePackageKind::Skill,
+                        "tenant-scoped-skill",
+                    )
+                    .expect("valid skill ref"),
+                },
+            )
+            .await
+            .expect("remove skill");
+        assert!(
+            !storage_root
+                .join("tenants/reborn-cli/users/reborn-cli/skills/tenant-scoped-skill/SKILL.md")
                 .exists()
         );
     }

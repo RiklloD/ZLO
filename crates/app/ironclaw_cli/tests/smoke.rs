@@ -1996,7 +1996,7 @@ Use {name}.
 }
 
 fn reborn_cli_skill_root(reborn_home: &std::path::Path) -> std::path::PathBuf {
-    reborn_home.join("local-dev/tenants/default/users/reborn-cli/skills")
+    reborn_home.join("local-dev/tenants/reborn-cli/users/reborn-cli/skills")
 }
 
 #[test]
