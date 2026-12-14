@@ -590,7 +590,9 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
     // Landed files go under the real home's attachments folder (the
     // surface reads `$HOME`): take this test's own away again.
     for landed in [&upload, &plan] {
-        if let Some(folder) = std::path::Path::new(landed).parent() {
+        if let Some(folder) = std::path::Path::new(landed).parent()
+            && folder.exists()
+        {
             std::fs::remove_dir_all(folder)?;
         }
     }
