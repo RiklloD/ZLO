@@ -206,7 +206,7 @@ pub(in crate::workspace) fn entry_of<'a>(s: &'a State, id: &RowId) -> Option<Ent
 }
 
 /// Look up a row by its `(computer, thread_id)` identity.
-pub(in crate::workspace) fn find_row<'a>(s: &'a State, id: &RowId) -> Option<&'a InboxRow> {
+pub(crate) fn find_row<'a>(s: &'a State, id: &RowId) -> Option<&'a InboxRow> {
     if id.computer == s.onboarding.computer.key() {
         return s.workspace.inbox.row(&id.thread_id);
     }

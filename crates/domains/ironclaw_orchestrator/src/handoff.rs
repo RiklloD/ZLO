@@ -311,21 +311,26 @@ pub fn switch_context(
 pub const HANDOFF_SEP: &str = "\n\n---\n\n";
 
 /// The user's own text of a message that had pending context prepended to
-/// it (`{context}\n\n---\n\n{typed}`); `None` when it carries none.
+/// it (`{context}\n\n---\n\n{typed}`); `None` when it carries none. Only
+/// the generated prefix goes: the first end marker of its kind followed by
+/// [`HANDOFF_SEP`], so typed words that mention the marker or start with
+/// `---` stay whole. Context sent with no typed words after the separator
+/// (a handoff turn of its own) loses everything up to its last marker.
 pub fn strip_context(text: &str) -> Option<&str> {
-    if !(text.starts_with("Context handoff (") || text.starts_with("Merged context from fork")) {
+    let end = if text.starts_with("Context handoff (") {
+        "[End of context handoff]"
+    } else if text.starts_with("Merged context from fork") {
+        "[End of merged fork context]"
+    } else {
         return None;
+    };
+    let generated = format!("{end}{HANDOFF_SEP}");
+    if let Some(i) = text.find(&generated) {
+        return text.get(i + generated.len()..);
     }
-    ["[End of context handoff]", "[End of merged fork context]"]
-        .iter()
-        .filter_map(|end| text.rfind(end).map(|i| i + end.len()))
-        .max()
-        .map(|i| {
-            text[i..]
-                .trim_start_matches('\n')
-                .trim_start_matches("---")
-                .trim_start()
-        })
+    text.rfind(end)
+        .and_then(|i| text.get(i + end.len()..))
+        .map(|rest| rest.trim_start_matches('\n'))
 }
 
 /// Strip prepended context from user messages in place (see
@@ -394,5 +399,30 @@ mod tests {
         let text = portable_context(&[msg(HistoryRole::User, &big)], "t", "x", "r", "fork", 2048);
         assert!(text.len() < 4096);
         assert!(delta_context(&m, "f", "k", 2, 4096).contains("a2"));
+    }
+
+    /// Only the generated prefix goes: typed words that mention the end
+    /// marker, or start with `---`, stay as typed.
+    #[test]
+    fn stripping_keeps_every_typed_word() {
+        let context = "Context handoff (x). body\n\n[End of context handoff]";
+        let typed = "why does [End of context handoff] show up here?";
+        let sent = format!("{context}{HANDOFF_SEP}{typed}");
+        assert_eq!(strip_context(&sent), Some(typed));
+        let ruled = "--- a heading rule\nthen words";
+        let sent = format!("{context}{HANDOFF_SEP}{ruled}");
+        assert_eq!(strip_context(&sent), Some(ruled));
+        let quoted = format!("{context}{HANDOFF_SEP}see {context}{HANDOFF_SEP}twice");
+        assert_eq!(
+            strip_context(&quoted),
+            Some(format!("see {context}{HANDOFF_SEP}twice").as_str())
+        );
+        // Context alone, and a fork merge, still read as before.
+        assert_eq!(strip_context(context), Some(""));
+        let merged = format!(
+            "Merged context from fork \"f\" (k). b\n\n[End of merged fork context]{HANDOFF_SEP}go"
+        );
+        assert_eq!(strip_context(&merged), Some("go"));
+        assert_eq!(strip_context("plain words"), None);
     }
 }

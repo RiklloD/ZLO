@@ -127,6 +127,7 @@ impl Engine {
         unattended: bool,
     ) -> Result<Value> {
         let text = require_text(text, "text")?;
+        self.refuse_moved(thread).await?;
         let id = QueueItemId::generate();
         self.store
             .queue_add_prepared(&id, thread, &text, prepared, author, unattended)
@@ -373,6 +374,8 @@ impl Engine {
             ));
         }
         let record = self.owned_thread(thread, &ctx.scope).await?;
+        // Every mode (send, steer, restart, queue) of a moved thread.
+        self.refuse_moved(thread).await?;
         // From a run nobody started by hand, the turn this starts (now or
         // from the queue) runs unattended too.
         let unattended = self.caller_unattended(ctx);
@@ -685,6 +688,7 @@ impl Engine {
                 ));
             }
         };
+        self.refuse_moved(&target_id).await?;
         let target_thread = self.owned_thread(&target_id, &ctx.scope).await?;
         let messages = self.history(fork).await?;
         let cut = handoff::cut_for_run(&messages, run).map_err(OrchestratorError::invalid)?;

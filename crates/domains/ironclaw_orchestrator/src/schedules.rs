@@ -182,6 +182,22 @@ pub(crate) fn schedule_row(row: &libsql::Row) -> Result<ScheduleRecord> {
     })
 }
 
+impl crate::store::Store {
+    /// Whether an enabled schedule posts into `thread` itself (not into a
+    /// fresh thread per run).
+    pub(crate) async fn posting_schedule(&self, thread: &ThreadId) -> Result<bool> {
+        Ok(self
+            .row(
+                "SELECT 1 FROM orch_schedules WHERE thread_id = ?1 AND enabled = 1 \
+                 AND new_thread = 0 LIMIT 1",
+                vec![s(thread.as_str())],
+                |_| Ok(()),
+            )
+            .await?
+            .is_some())
+    }
+}
+
 fn opt_int(v: Option<Millis>) -> Sql {
     v.map_or(Sql::Null, Sql::Integer)
 }
@@ -608,6 +624,8 @@ impl Engine {
         let target = if r.new_thread {
             self.schedule_run_thread(r, now).await?
         } else {
+            // A moved thread is closed: the fire ends on `last_error`.
+            self.refuse_moved(&r.thread_id).await?;
             r.thread_id.clone()
         };
         let id = self

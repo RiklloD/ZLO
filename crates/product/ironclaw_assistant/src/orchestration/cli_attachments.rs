@@ -361,7 +361,7 @@ fn prompt_text(
 
 /// `[Attached image "a.png" is saved at: /path]`, or without the path for a
 /// file the loop carries inline. `mime` only decides image or file.
-fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
+pub(super) fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
     let kind = if mime.starts_with("image/") {
         "image"
     } else if mime == "inode/directory" {
@@ -401,7 +401,7 @@ pub(crate) fn safe_segment(raw: &str) -> String {
 }
 
 /// A filename without separators or leading dots, at most 100 characters.
-fn safe_name(raw: &str) -> String {
+pub(crate) fn safe_name(raw: &str) -> String {
     let s: String = raw
         .chars()
         .map(|c| {

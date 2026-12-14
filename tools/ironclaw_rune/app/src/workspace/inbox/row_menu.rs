@@ -11,9 +11,18 @@ use crate::state::State;
 
 const CONTINUE_ON: &str = "continue-on:";
 
+const OPEN_LIVE: &str = "open-live";
+
 /// "Continue on" with every other connected computer; off, with the reason,
-/// while the thread works or a send is under way.
+/// while the thread works or a send is under way. A thread already sent
+/// offers "Open on" the computer its live copy is on instead.
 fn continue_on(s: &State, id: &RowId, row: &InboxRow, menu: PopupMenu) -> PopupMenu {
+    if row.moved_to.is_some() {
+        return match thread_move::live_copy(s, &id.computer, &id.thread_id) {
+            Some(live) => menu.item(PopupItem::new(OPEN_LIVE, format!("Open on {}", live.label))),
+            None => menu,
+        };
+    }
     let targets = thread_move::targets(s, &id.computer);
     if targets.is_empty() {
         return menu;
@@ -106,6 +115,7 @@ pub(in crate::workspace) fn open_row_menu(
             "copy-id" => tx.copy(row_id.thread_id),
             "delete" => s.workspace.confirm_delete = Some(row_id),
             "snooze-custom" => super::custom_snooze::open(s, row_id),
+            OPEN_LIVE => thread_move::open_live(s, &row_id.computer, &row_id.thread_id),
             other => {
                 if let Some(to) = other.strip_prefix(CONTINUE_ON) {
                     thread_move::send(s, &row_id.computer, &row_id.thread_id, to);
@@ -159,4 +169,103 @@ pub(in crate::workspace) fn snooze_presets() -> Vec<(String, i64)> {
     out.into_iter()
         .map(|(label, t)| (label, t.timestamp_millis()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{PopupEntry, PopupMenu};
+    use zlo_client::inbox::InboxStatus;
+
+    use super::*;
+    use crate::pages::computers::fixtures::STUDIO;
+
+    /// The "Continue on" submenu's items: (id, title, enabled).
+    fn continue_on_items(s: &State, id: &RowId, row: &InboxRow) -> Vec<(String, String, bool)> {
+        let menu = continue_on(s, id, row, PopupMenu::new());
+        let Some(PopupEntry::Submenu { title, menu, .. }) = menu.entries().first() else {
+            return Vec::new();
+        };
+        assert_eq!(title, "Continue on");
+        menu.entries()
+            .iter()
+            .filter_map(|e| match e {
+                PopupEntry::Item(i) => {
+                    Some((i.id().to_string(), i.title().to_string(), i.is_enabled()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A row of either computer offers every other connected computer; a
+    /// working or waiting thread shows the reason, greyed, with the choices
+    /// off.
+    #[test]
+    fn the_row_menu_offers_the_other_computers_and_says_why_not() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::workspace::fixtures::fixture_inbox_two_computers(&mut s);
+        let here = s.onboarding.computer.key();
+        let studio_row = RowId::new(STUDIO, "s-done");
+        let row = merged::find_row(&s, &studio_row)
+            .expect("studio row")
+            .clone();
+        assert_eq!(
+            continue_on_items(&s, &studio_row, &row),
+            vec![(
+                format!("{CONTINUE_ON}{here}"),
+                s.onboarding.computer.label(),
+                true
+            )]
+        );
+        let mut working = row.clone();
+        working.status = Some(InboxStatus::NeedsInput);
+        assert_eq!(
+            continue_on_items(&s, &studio_row, &working),
+            vec![
+                (
+                    "continue-why".to_string(),
+                    "Available once you answer it".to_string(),
+                    false
+                ),
+                (
+                    format!("{CONTINUE_ON}{here}"),
+                    s.onboarding.computer.label(),
+                    false
+                ),
+            ]
+        );
+    }
+
+    /// A thread already sent is not offered "Continue on" again: its menu
+    /// opens the live copy on the computer it went to.
+    #[test]
+    fn a_moved_row_offers_open_on_instead_of_continue_on() {
+        let mut s = crate::chat::fixtures::test_state();
+        crate::workspace::fixtures::fixture_inbox_two_computers(&mut s);
+        let here = s.onboarding.computer.key();
+        let mut row =
+            crate::workspace::fixtures::row("t-moved", "Fence", "default", InboxState::Settled, 3);
+        row.moved_to = Some(zlo_client::inbox::InboxMovedTo {
+            environment_id: STUDIO.into(),
+            label: "Studio".into(),
+            thread_id: "s-done".into(),
+            moved_at: 1,
+        });
+        s.workspace.inbox.list.rows.push(row.clone());
+        let id = RowId::new(&here, "t-moved");
+        let menu = continue_on(&s, &id, &row, PopupMenu::new());
+        let entries: Vec<(String, String)> = menu
+            .entries()
+            .iter()
+            .map(|e| match e {
+                PopupEntry::Item(i) => (i.id().to_string(), i.title().to_string()),
+                PopupEntry::Submenu { title, .. } => ("submenu".into(), title.clone()),
+                _ => ("other".into(), String::new()),
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            vec![(OPEN_LIVE.to_string(), "Open on Studio".to_string())]
+        );
+    }
 }

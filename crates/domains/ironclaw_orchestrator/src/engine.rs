@@ -717,6 +717,9 @@ impl Engine {
         if thread.is_running() || self.goal_check_running(thread_id) {
             return Ok(false);
         }
+        // Every turn the engine starts comes through here: none on a
+        // thread that moved to another computer.
+        self.refuse_moved(thread_id).await?;
         // A worktree lifecycle step (merge, removal, settle) holds the
         // folder: the turn waits, like for a hold.
         if self.worktree_reserved(thread_id).await? {

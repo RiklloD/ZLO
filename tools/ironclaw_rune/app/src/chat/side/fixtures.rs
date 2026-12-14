@@ -1182,3 +1182,70 @@ impl SideState {
         self.activity.open_step(key);
     }
 }
+
+/// Scenes `continue-on-menu*`: the details card's "Run on" menu with Studio
+/// connected, so "Continue on Studio" is offered; `blocked` while the thread
+/// works (off, with the reason), `failed` after a send to Studio failed
+/// (the reason under the choice, and the toast).
+pub fn continue_on(s: &mut State, blocked: bool, failed: bool) {
+    use crate::onboarding::gateway::Computer;
+    use crate::pages::computers::fixtures::STUDIO;
+    use crate::remote::peers::{Peer, PeerConn};
+    details(s);
+    s.remote.peers.insert_fixture(Peer::fixture(
+        Computer::remote(STUDIO, "Studio"),
+        PeerConn::Ready,
+    ));
+    let mut row = crate::workspace::fixtures::row(
+        "t1",
+        "Match the thread details card to t3code",
+        "default",
+        zlo_client::inbox::InboxState::Inbox,
+        2,
+    );
+    if blocked {
+        row.state = zlo_client::inbox::InboxState::Working;
+        row.status = Some(zlo_client::inbox::InboxStatus::Working);
+    }
+    s.workspace.inbox.list.rows.retain(|r| r.thread_id != "t1");
+    s.workspace.inbox.list.rows.push(row);
+    if failed {
+        let here = s.onboarding.computer.key();
+        crate::remote::thread_move::failed(
+            s,
+            &here,
+            "t1",
+            STUDIO,
+            "Studio stopped answering half way. Nothing was lost: send it again.".into(),
+        );
+    }
+    super::details::fixture_environment_open(s);
+}
+
+/// Scenes `continue-on-moved` (`card`) and `chat-moved`: the open thread
+/// was sent to Studio. Its card offers "Open on Studio" instead of
+/// "Continue on", and its composer is closed with the line saying where it
+/// continues.
+pub fn moved(s: &mut State, card: bool) {
+    use crate::pages::computers::fixtures::STUDIO;
+    continue_on(s, false, false);
+    if let Some(row) = s
+        .workspace
+        .inbox
+        .list
+        .rows
+        .iter_mut()
+        .find(|r| r.thread_id == "t1")
+    {
+        row.state = zlo_client::inbox::InboxState::Settled;
+        row.moved_to = Some(zlo_client::inbox::InboxMovedTo {
+            environment_id: STUDIO.into(),
+            label: "Studio".into(),
+            thread_id: "s-t1".into(),
+            moved_at: 1,
+        });
+    }
+    if !card {
+        super::details::close(s);
+    }
+}

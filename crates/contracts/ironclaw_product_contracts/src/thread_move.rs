@@ -5,9 +5,10 @@
 //!
 //! The source pages its thread out ([`ThreadMoveExportPage`]: the header on
 //! part 0, transcript rows, then one carried file per part); the target
-//! takes each page ([`ThreadMoveImportRequest`]), idempotent on the source
-//! computer and thread; the source is then marked as moved
-//! ([`ThreadMoveDoneRequest`]), keeping every row.
+//! takes each page with that header ([`ThreadMoveImportRequest`]),
+//! idempotent on the source computer and thread (a part 0 to a thread whose
+//! earlier send stopped half way starts that thread over); the source is
+//! then marked as moved ([`ThreadMoveDoneRequest`]), keeping every row.
 
 use serde::{Deserialize, Serialize};
 
@@ -62,7 +63,8 @@ pub struct ThreadMoveHeader {
 #[serde(deny_unknown_fields)]
 pub struct ThreadMoveFile {
     pub name: String,
-    /// The path the rows name it by on the source.
+    /// The text the rows name it by on the source: its path, or for an
+    /// upload the source's loop kept, a `zlo-upload:` reference.
     pub path: String,
     /// Its bytes, base64.
     pub data: String,
@@ -78,7 +80,9 @@ pub struct ThreadMoveExportRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThreadMoveExportPage {
-    pub header: ThreadMoveHeader,
+    /// On part 0 only: the carrier keeps it and sends it with every part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<ThreadMoveHeader>,
     /// Position of `rows[0]` in the whole transcript.
     #[serde(default)]
     pub first_row: u64,
