@@ -200,7 +200,11 @@ impl AutomationsDomainHandler {
                     .map_err(store_error)?;
             } else if let Some(id) = key.strip_prefix(TRIGGER) {
                 let id = TriggerId::parse(id).map_err(store_error)?;
-                if let Some(record) = self.routines(ctx).await?.get(&id)
+                if let Some(record) = self
+                    .triggers
+                    .get_trigger(tenant.clone(), id)
+                    .await
+                    .map_err(store_error)?
                     && record.has_active_fire()
                 {
                     return Err(store_error("the routine is running; removed after the run"));

@@ -287,6 +287,20 @@ impl Engine {
         }
     }
 
+    /// A schedule synced from another computer belongs to a thread that
+    /// stays there: it can be edited or removed here, by the person or an
+    /// agent, but it is switched on and run only where its thread is.
+    async fn schedule_thread_is_here(&self, r: &ScheduleRecord) -> Result<()> {
+        if self.store.thread(&r.thread_id).await?.is_some() {
+            return Ok(());
+        }
+        Err(OrchestratorError::request(
+            "schedule_thread_elsewhere",
+            "This automation's thread is on another computer, so it runs there. Make a \
+             schedule here to run it on this computer.",
+        ))
+    }
+
     async fn owned_schedule(&self, ctx: &CallContext, id: &ScheduleId) -> Result<ScheduleRecord> {
         match self.schedule(id).await? {
             Some(r) if r.tenant_id == ctx.scope.tenant_id && r.user_id == ctx.scope.user_id => {
@@ -513,6 +527,9 @@ impl Engine {
         let reads_cleared = !r.computer_use_reads.is_empty() && reads.is_empty();
         crate::schedule_reads::refuse_on_webhook(&spec, &reads)?;
         let enabled = a.enabled.unwrap_or(r.enabled);
+        if enabled && !r.enabled {
+            self.schedule_thread_is_here(&r).await?;
+        }
         let title = a
             .title
             .as_deref()
@@ -521,7 +538,10 @@ impl Engine {
             .map(|v| v.chars().take(MAX_TITLE_CHARS).collect::<String>())
             .unwrap_or_else(|| r.title.clone());
         // A new grammar or a re-enable starts from now; otherwise keep the slot.
-        let next = if a.schedule.is_some() || (enabled && !r.enabled) {
+        // One that is off has no next run.
+        let next = if !enabled {
+            None
+        } else if a.schedule.is_some() || !r.enabled {
             next_slot(&*planner, &spec, None, now_ms())?
         } else {
             r.next_run_at
@@ -564,6 +584,7 @@ impl Engine {
     }
 
     async fn schedule_run_now(&self, r: ScheduleRecord) -> Result<Value> {
+        self.schedule_thread_is_here(&r).await?;
         let (queued, thread) = self.post_schedule(&r, &r.prompt, now_ms()).await?;
         let mut view = self.schedule_readback(&r.id).await?;
         view["queuedId"] = json!(queued.as_str());

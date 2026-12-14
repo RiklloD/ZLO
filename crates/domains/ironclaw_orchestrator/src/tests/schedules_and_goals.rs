@@ -919,3 +919,41 @@ async fn a_removed_provider_is_hidden_from_agents_and_refused() {
         .await
         .unwrap();
 }
+
+/// A schedule synced from another computer names a thread that is not
+/// here: an agent can no more switch it on or run it than the person can.
+#[tokio::test]
+async fn a_schedule_whose_thread_is_elsewhere_is_not_switched_on_or_run_by_an_agent() {
+    let h = harness().await;
+    h.engine.set_schedule_planner(Arc::new(FakePlanner));
+    let id = ScheduleId::generate();
+    let definition = crate::schedule_sync::ScheduleDefinition {
+        title: "Mail".into(),
+        prompt: "check mail".into(),
+        spec: json!({"type": "interval", "everyMs": 3600000}),
+        new_thread: false,
+        thread_id: "thread-on-the-other-computer".into(),
+    };
+    let s = scope();
+    h.engine
+        .put_synced_schedule(&s.tenant_id, &s.user_id, &id, &definition)
+        .await
+        .unwrap();
+
+    for call in [
+        json!({"action": "update", "id": id.as_str(), "enabled": true}),
+        json!({"action": "run_now", "id": id.as_str()}),
+    ] {
+        let out = h.engine.call_tool("t3_schedule", &ctx("a"), &call).await;
+        assert_eq!(out["error"], "schedule_thread_elsewhere", "{out}");
+    }
+    // Editing its timing while it is off gives it no next run.
+    let edit = json!({"action": "update", "id": id.as_str(),
+                      "schedule": {"type": "interval", "everyMs": 7200000}});
+    let out = h.engine.call_tool("t3_schedule", &ctx("a"), &edit).await;
+    assert_eq!(out["ok"], true, "{out}");
+    assert!(out["schedule"]["nextRunAt"].is_null(), "{out}");
+    let record = h.engine.schedule(&id).await.unwrap().unwrap();
+    assert!(!record.enabled);
+    assert_eq!(record.run_count, 0);
+}
