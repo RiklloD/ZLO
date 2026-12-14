@@ -60,6 +60,7 @@ impl Client {
                 title_pending: false,
                 imported: None,
                 imported_app: None,
+                side_chat_of: None,
             })
             .collect();
         Ok(InboxListResponse {
@@ -78,6 +79,30 @@ impl Client {
         let body = json!({ "action": action, "until": until });
         let path = format!("{V2}/inbox/{}", seg(thread_id));
         document(self.post(&path, &body).await?)
+    }
+
+    /// Record on the backend that `thread_id` is a side chat of `parent`
+    /// (`None`: not one any more), so every client keeps it out of the
+    /// inbox. `false`: the backend is too old to know side chats (it refuses
+    /// the action), nothing was recorded.
+    pub async fn inbox_side_chat(
+        &self,
+        thread_id: &str,
+        parent: Option<&str>,
+    ) -> Result<bool, ClientError> {
+        let action = match parent {
+            Some(_) => InboxAction::MarkSideChat,
+            None => InboxAction::UnmarkSideChat,
+        };
+        let body = json!({ "action": action, "side_chat_of": parent });
+        let path = format!("{V2}/inbox/{}", seg(thread_id));
+        match self.post(&path, &body).await {
+            Ok(value) => document::<InboxListResponse>(value).map(|_| true),
+            Err(ClientError::Api {
+                status: 400 | 422, ..
+            }) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Terminal session import: settings, last run, and whether one runs.

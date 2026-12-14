@@ -74,7 +74,11 @@ pub fn new_side_chat(s: &mut State) {
             if let Ok(forked) = &result {
                 let child = forked.fork_thread_id.clone();
                 let key = scoped_key(&scope, &parent);
-                s.update_prefs(|p| p.side_chats.entry(key).or_default().push(child));
+                s.update_prefs(|p| p.side_chats.entry(key).or_default().push(child.clone()));
+                // The backend records it too, so the phone and the other
+                // computers hide it. The prefs stay: an older backend
+                // records nothing.
+                record(s, vec![(child, Some(parent.clone()))]);
             }
             let Some(x) = super::side_of(s, &parent) else {
                 return;
@@ -89,6 +93,79 @@ pub fn new_side_chat(s: &mut State) {
             }
         },
     );
+}
+
+/// Tell the computer in use which threads are side chats of which parent
+/// (`None`: not one any more), in the background. Nothing here reaches the
+/// person: a backend too old to record side chats ends the batch, and the
+/// local prefs keep hiding them.
+fn record(s: &mut State, links: Vec<(String, Option<String>)>) {
+    jobs::run(
+        s,
+        "side chat link",
+        move |c| async move {
+            let mut recorded = false;
+            for (child, parent) in links {
+                match c.inbox_side_chat(&child, parent.as_deref()).await {
+                    Ok(true) => recorded = true,
+                    Ok(false) => break,
+                    // silent-ok: a deleted thread has no link to record.
+                    Err(e) if e.is_not_found() => {}
+                    // silent-ok: the prefs still hide it; the next connection retries.
+                    Err(e) => {
+                        tracing::debug!(error = %e, "side chat link not recorded");
+                        break;
+                    }
+                }
+            }
+            Ok(recorded)
+        },
+        |s, recorded, _| {
+            if recorded.unwrap_or(false) {
+                crate::workspace::refresh_inbox(s);
+            }
+        },
+    );
+}
+
+/// The links `prefs` holds for `computer` that its inbox does not report
+/// yet: `(side chat, parent)`, both still listed there.
+fn unrecorded(
+    side_chats: &std::collections::HashMap<String, Vec<String>>,
+    computer: &str,
+    rows: &[zlo_client::inbox::InboxRow],
+) -> Vec<(String, Option<String>)> {
+    let listed = |id: &str| rows.iter().find(|r| r.thread_id == id);
+    side_chats
+        .iter()
+        .filter_map(|(key, children)| {
+            let (scope, parent) = key
+                .split_once('~')
+                .unwrap_or((zlo_client::environments::THIS_MAC, key));
+            (scope == computer && listed(parent).is_some()).then_some((parent, children))
+        })
+        .flat_map(|(parent, children)| {
+            children
+                .iter()
+                .filter(|child| listed(child).is_some_and(|r| r.side_chat_of.is_none()))
+                .map(move |child| (child.clone(), Some(parent.to_string())))
+        })
+        .collect()
+}
+
+/// Once per connection, after its inbox was read: send the side chats this
+/// app made before the backend recorded them (they are only in the prefs).
+pub(crate) fn backfill(s: &mut State) {
+    if s.workspace.inbox.side_chats_sent.as_ref() == Some(&s.remote.tag) {
+        return;
+    }
+    s.workspace.inbox.side_chats_sent = Some(s.remote.tag.clone());
+    let scope = crate::remote::scope(s);
+    let links = unrecorded(&s.prefs.side_chats, &scope, &s.workspace.inbox.list.rows);
+    if !links.is_empty() {
+        tracing::debug!(count = links.len(), "sending side chat links kept in prefs");
+        record(s, links);
+    }
 }
 
 /// Show side chat `thread_id` in the right pane and focus its composer.
@@ -117,6 +194,7 @@ pub(super) fn open(s: &mut State, thread_id: String) {
 pub(crate) fn prune_missing(s: &mut State, thread_id: &str) {
     let scope = crate::remote::scope(s);
     let parent = super::thread_id(s);
+    record(s, vec![(thread_id.to_string(), None)]);
     if let Some(parent) = parent {
         let key = scoped_key(&scope, &parent);
         s.update_prefs(|p| {
@@ -248,4 +326,41 @@ pub(super) fn toggle(s: &State, k: &Kit, layer: &mut Vec<El>, window_h: f32) -> 
         super::details::card(s, k, layer, TOGGLE_KEY, window_h);
     }
     toggle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unrecorded;
+
+    /// The backfill sends only what this computer's backend lacks: links of
+    /// its own scope whose two threads it still lists.
+    #[test]
+    fn only_links_the_backend_lacks_are_sent() {
+        let rows: Vec<zlo_client::inbox::InboxRow> = serde_json::from_value(serde_json::json!([
+            {"thread_id": "p", "profile_id": "default", "state": "inbox", "last_activity_at": 1},
+            {"thread_id": "new", "profile_id": "default", "state": "inbox", "last_activity_at": 1},
+            {"thread_id": "known", "profile_id": "default", "state": "inbox",
+             "last_activity_at": 1, "side_chat_of": "p"},
+            {"thread_id": "orphan", "profile_id": "default", "state": "inbox",
+             "last_activity_at": 1},
+        ]))
+        .unwrap();
+        let prefs = std::collections::HashMap::from([
+            (
+                "p".to_string(),
+                vec!["new".into(), "known".into(), "deleted".into()],
+            ),
+            ("gone-parent".to_string(), vec!["orphan".into()]),
+            ("studio~p".to_string(), vec!["new".into()]),
+        ]);
+        let this_mac = zlo_client::environments::THIS_MAC;
+        assert_eq!(
+            unrecorded(&prefs, this_mac, &rows),
+            [("new".to_string(), Some("p".to_string()))]
+        );
+        assert_eq!(
+            unrecorded(&prefs, "studio", &rows),
+            [("new".to_string(), Some("p".to_string()))]
+        );
+    }
 }
