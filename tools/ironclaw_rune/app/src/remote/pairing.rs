@@ -1023,7 +1023,7 @@ pub fn start_tailscale(s: &mut State) {
                     .output();
             }
             if let Some(cli) = tailnet::find_cli() {
-                let out = std::process::Command::new(&cli)
+                let out = tailnet::command(&cli)
                     .args(["up"])
                     .stdin(std::process::Stdio::null())
                     .output()

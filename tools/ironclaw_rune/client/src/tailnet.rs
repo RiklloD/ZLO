@@ -29,6 +29,16 @@ const FALLBACK_CLIS: &[&str] = &[
     "/usr/bin/tailscale",
 ];
 
+/// A `Command` for the Tailscale CLI at `cli`. `TAILSCALE_BE_CLI=1` makes the
+/// macOS app's binary act as the CLI when started from a GUI app (ZLO): without
+/// it, it tries to open the Tailscale GUI, prints nothing and fails, and a
+/// running Tailscale read as stopped.
+pub fn command(cli: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(cli);
+    cmd.env("TAILSCALE_BE_CLI", "1");
+    cmd
+}
+
 /// This machine's Tailscale identity and capabilities when running.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TailnetSelfInfo {
@@ -290,7 +300,7 @@ pub fn status_snapshot() -> TailnetSnapshot {
             peers: Vec::new(),
         };
     };
-    let out = match std::process::Command::new(&cli)
+    let out = match command(&cli)
         .args(["status", "--json"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -451,6 +461,15 @@ mod tests {
         let no_peers = r#"{"BackendState": "Running"}"#;
         assert_eq!(parse_status(no_peers.as_bytes()).unwrap(), Some(vec![]));
         assert!(parse_status(b"not json").is_err());
+    }
+
+    #[test]
+    fn the_cli_runs_in_cli_mode() {
+        let cmd = command(Path::new(MAC_APP_CLI));
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == "TAILSCALE_BE_CLI" && v == Some(std::ffi::OsStr::new("1")))
+        );
     }
 
     #[test]
