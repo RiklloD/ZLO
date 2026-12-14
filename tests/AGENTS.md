@@ -103,7 +103,7 @@ assertions) and `tests/e2e/AGENTS.md` (pytest fixtures, Playwright, mock LLM).
 | Providers (Google/Slack/GitHub contracts) | — | — | ✓ | ✓ |
 | Coverage/meta gates | — | 2 | ✓ | ✓ |
 
-Totals: **66** group scenarios · **71** flat integration files (64 in
+Totals: **66** group scenarios · **72** flat integration files (65 in
 `tests/integration/`, 7 in `tests/integration/auth/` including the shared
 `auth/common.rs`; built as 4 suite
 binaries plus 5 standalone targets) · **39** top-level Rust bins ·
@@ -231,7 +231,7 @@ ones speak MTProto over a raw socket with no injectable seam.
 
 ---
 
-## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (71)
+## 4. Flat integration files — `tests/integration/*.rs` and `tests/integration/auth/*.rs` (72)
 
 One thread, whole real turn. Grouped by what the user experiences.
 
@@ -370,6 +370,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | Instruction-safety context renders into the prompt | `safety.rs` |
 | Scheduled-origin runs carry their origin into persisted state | `triggered_submit.rs` |
 | The test harness's runtime wiring stays field-identical to production's | `wiring_parity.rs` |
+| Continue a thread on another of their computers: the client carries it between two runtimes that share nothing — the transcript arrives with where it came from, a profile or folder the target lacks is said and replaced by the default, a second send finds the first copy, the source keeps every row and shows the thread settled and moved, and the first message on the target is given the conversation so far (a new file because no existing scenario composes two runtimes) | `thread_move.rs` |
 | An operator edits the default model in `config.toml` and the next turn uses it without a restart; an invalid file or a selection that does not resolve is rejected and the old model keeps serving; edits to listener/origin/identity settings — including one made while the server was booting — are reported restart-required and never applied; a Settings → Inference model change for the same provider keeps the hand-set `base_url`, and a Settings save the live swap refuses answers `409` and leaves `config.toml` and the serving model unchanged (drives `build_reborn_runtime` with a boot config, because the turn harness wires neither a boot config nor the live LLM reload handle) | `config_reload.rs` |
 | WebUI v2 routes work over the real services facade | `webui_v2_product_api.rs`, `webui_v2_router_smoke.rs` |
 | An OpenAI-compatible client gets embeddings from `/v1/embeddings` (and `/api/v1/embeddings`) in the OpenAI shape — float or base64 — only with a valid bearer, with a wrong model, token-id input, oversized batch/input or body refused before the provider is called, and the same per-route, per-caller 60/min rate limit as chat completions (each embeddings path its own bucket); and native memory recall works through the production `[embeddings]` chain (real provider + network egress + bound operator key store, against a loopback OpenAI-format stub), with the stored key in `authorization` and degradation to full text when the provider starts failing; and a document stored text-only while the provider was down becomes searchable by meaning after the re-embed backfill (production chain, a provider 500 retried, a second run calling nothing), while a runtime built the way a one-shot CLI command builds it (`zlo memory reembed --dry-run`) starts no background re-embed worker — no provider call, vector, or cursor after the dry run and a wait — and the same runtime opted in as `serve` is backfills on its own; and a runtime's own `/v1/embeddings` route charges each call to the caller's user and project budget and answers `429` without calling the provider once the next call cannot fit; a new bin because no existing suite mounts the OpenAI-compatible routes behind the real WebUI middleware | `openai_compat_embeddings.rs` |
@@ -379,7 +380,7 @@ One thread, whole real turn. Grouped by what the user experiences.
 | A canonical 10-tool-call agent turn's database write volume is measured and reported (for tracking, not gated) on both libSQL and Postgres, and custom-actor group threads are rejected from canonical durable milestones | `db_write_canonical.rs` |
 | A downloaded run artifact carries per-iteration model-call timing evidence for a completed run, and still carries durable per-message timestamps (with an explicit `run_not_resident` reason) when the process-local timing buffer was evicted or the process restarted | `run_artifact_timings.rs` |
 
-One of the 71 flat files, `delivery_user_journeys.rs`, holds the explicit
+One of the 72 flat files, `delivery_user_journeys.rs`, holds the explicit
 channel-delivery journeys (two-lane model):
 
 | A user can… | Scenario |

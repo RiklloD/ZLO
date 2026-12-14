@@ -6,7 +6,32 @@ use zlo_client::inbox::{InboxAction, InboxRow, InboxState, InboxStatus};
 
 use super::merged::{self, RowId};
 use super::{mark_row, open_row, settle_row, title_of};
+use crate::remote::thread_move;
 use crate::state::State;
+
+const CONTINUE_ON: &str = "continue-on:";
+
+/// "Continue on" with every other connected computer; off, with the reason,
+/// while the thread works or a send is under way.
+fn continue_on(s: &State, id: &RowId, row: &InboxRow, menu: PopupMenu) -> PopupMenu {
+    let targets = thread_move::targets(s, &id.computer);
+    if targets.is_empty() {
+        return menu;
+    }
+    let blocker = thread_move::blocker(Some(row));
+    let busy = thread_move::sending(s, &id.computer, &id.thread_id);
+    let mut sub = PopupMenu::new();
+    if let Some(why) = blocker.or(busy.then_some("Sending…")) {
+        sub = sub.item(PopupItem::new("continue-why", why).enabled(false));
+    }
+    for t in targets {
+        sub = sub.item(
+            PopupItem::new(format!("{CONTINUE_ON}{}", t.key), t.label)
+                .enabled(blocker.is_none() && !busy),
+        );
+    }
+    menu.submenu("Continue on", sub)
+}
 
 /// The right-click menu of an inbox row (a native menu). Every mark goes
 /// through the same calls as the hover buttons; "unread" is the local set.
@@ -44,6 +69,7 @@ pub(in crate::workspace) fn open_row_menu(
                 .item(PopupItem::new("settle", "Settle").enabled(blocker.is_none()))
         }
     };
+    let menu = continue_on(s, id, row, menu);
     let menu = menu
         .item(PopupItem::new(
             "unread",
@@ -81,7 +107,9 @@ pub(in crate::workspace) fn open_row_menu(
             "delete" => s.workspace.confirm_delete = Some(row_id),
             "snooze-custom" => super::custom_snooze::open(s, row_id),
             other => {
-                if let Some(until) = other
+                if let Some(to) = other.strip_prefix(CONTINUE_ON) {
+                    thread_move::send(s, &row_id.computer, &row_id.thread_id, to);
+                } else if let Some(until) = other
                     .strip_prefix("snooze:")
                     .and_then(|u| u.parse::<i64>().ok())
                 {

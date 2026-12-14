@@ -317,7 +317,18 @@ impl Engine {
             }
         };
         match source.turn_profile(&profile).await {
-            Ok(context) => Some(context),
+            Ok(mut context) => {
+                // A thread carried from another computer keeps the folder it
+                // worked in there when that folder is here too.
+                match self.store.arrival_folder(thread_id).await {
+                    Ok(Some(folder)) => context.folder = Some(folder.into()),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, "arrival folder lookup failed; the profile's folder applies");
+                    }
+                }
+                Some(context)
+            }
             Err(error) => {
                 tracing::warn!(%error, "profile context unavailable; turn runs without it");
                 None // silent-ok: the profile context is additive, the turn still runs
@@ -531,15 +542,23 @@ impl Engine {
 
     /// The thread's transcript; across provider switches when it had any.
     pub(crate) async fn history(&self, thread: &ThreadRecord) -> Result<Vec<HistoryMessage>> {
+        // A thread that came from another computer starts with what was
+        // said there, so a fork, a provider switch or a trip onward (or
+        // back) carries the whole conversation.
+        let mut messages = crate::thread_moves::carried_messages(
+            &self.store.carried_rows(&thread.thread_id).await?,
+        );
         let segments = self.store.segments(&thread.thread_id).await?;
         if !segments.is_empty() {
-            return self.stitched_history(thread, &segments).await;
+            messages.extend(self.stitched_history(thread, &segments).await?);
+            return Ok(messages);
         }
-        let mut messages = self
+        let mut own = self
             .runtime(&thread.runtime_id)?
             .history(thread, HISTORY_LIMIT)
             .await?;
-        crate::handoff::strip_carried_context(&mut messages);
+        crate::handoff::strip_carried_context(&mut own);
+        messages.extend(own);
         Ok(messages)
     }
 

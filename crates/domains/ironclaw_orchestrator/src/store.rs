@@ -441,6 +441,7 @@ impl Store {
                 crate::steers::STEERS_SCHEMA,
                 crate::thread_plugins::THREAD_PLUGINS_SCHEMA,
                 crate::child_settle::CHILD_SETTLES_SCHEMA,
+                crate::thread_moves::THREAD_MOVES_SCHEMA,
             ] {
                 conn.execute_batch(schema).await?;
             }

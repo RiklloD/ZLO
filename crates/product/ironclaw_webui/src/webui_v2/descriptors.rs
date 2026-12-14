@@ -181,6 +181,9 @@ pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_MERGE_BACK: &str =
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_WORKTREE: &str =
     "webui.v2.orchestrator.thread_worktree";
 pub const WEBUI_V2_ROUTE_ORCHESTRATOR_THREAD_OFFLOAD: &str = "webui.v2.orchestrator.thread_offload";
+pub const WEBUI_V2_ROUTE_THREAD_MOVE_EXPORT: &str = "webui.v2.orchestrator.thread_move_export";
+pub const WEBUI_V2_ROUTE_THREAD_MOVE_DONE: &str = "webui.v2.orchestrator.thread_move_done";
+pub const WEBUI_V2_ROUTE_THREAD_MOVE_IMPORT: &str = "webui.v2.orchestrator.thread_move_import";
 pub const WEBUI_V2_ROUTE_THREAD_GIT: &str = "webui.v2.orchestrator.thread_git";
 pub const WEBUI_V2_ROUTE_THREAD_GIT_CHANGE: &str = "webui.v2.orchestrator.thread_git_change";
 pub const WEBUI_V2_ROUTE_THREAD_CONSOLE: &str = "webui.v2.orchestrator.thread_console";
@@ -223,6 +226,13 @@ pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE: &str =
 /// Send the thread to a linked environment as one task.
 pub const WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_OFFLOAD: &str =
     "/api/webchat/v2/threads/{thread_id}/offload";
+/// "Continue on another computer": one part of the thread, read on the source.
+pub const WEBUI_V2_PATTERN_THREAD_MOVE_EXPORT: &str =
+    "/api/webchat/v2/threads/{thread_id}/move/export";
+/// The source learns where its thread now continues.
+pub const WEBUI_V2_PATTERN_THREAD_MOVE_DONE: &str = "/api/webchat/v2/threads/{thread_id}/move/done";
+/// One part of a thread arriving from another computer.
+pub const WEBUI_V2_PATTERN_THREAD_MOVE_IMPORT: &str = "/api/webchat/v2/thread-arrivals";
 /// GET (a read) and POST (a change) of the thread's repository on the backend.
 pub const WEBUI_V2_PATTERN_THREAD_GIT: &str = "/api/webchat/v2/threads/{thread_id}/git";
 /// GET (output after a cursor) and POST (start / cancel / clear) of its console.
@@ -584,6 +594,9 @@ pub fn webui_v2_routes_with_artifact_flags(
         orchestrator_thread_merge_back_descriptor(),
         orchestrator_thread_worktree_descriptor(),
         orchestrator_thread_offload_descriptor(),
+        thread_move_export_descriptor(),
+        thread_move_done_descriptor(),
+        thread_move_import_descriptor(),
         thread_git_descriptor(),
         thread_git_change_descriptor(),
         thread_console_descriptor(),
@@ -1812,6 +1825,35 @@ fn orchestrator_thread_worktree_descriptor() -> IngressRouteDescriptor {
         NetworkMethod::Post,
         WEBUI_V2_PATTERN_ORCHESTRATOR_THREAD_WORKTREE,
         16,
+    )
+}
+
+fn thread_move_export_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_THREAD_MOVE_EXPORT,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_THREAD_MOVE_EXPORT,
+        16,
+    )
+}
+
+fn thread_move_done_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_THREAD_MOVE_DONE,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_THREAD_MOVE_DONE,
+        16,
+    )
+}
+
+/// One part: rows bounded at the export's part size, or one attachment
+/// (`THREAD_MOVE_MAX_FILE_BASE64`), under the config-sync snapshot limit.
+fn thread_move_import_descriptor() -> IngressRouteDescriptor {
+    mutation_route(
+        WEBUI_V2_ROUTE_THREAD_MOVE_IMPORT,
+        NetworkMethod::Post,
+        WEBUI_V2_PATTERN_THREAD_MOVE_IMPORT,
+        4096,
     )
 }
 

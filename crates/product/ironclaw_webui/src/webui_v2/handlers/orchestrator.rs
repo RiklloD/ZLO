@@ -12,6 +12,10 @@ use ironclaw_product_contracts::cli_updates::{
 use ironclaw_product_contracts::descriptors::ProductView;
 use ironclaw_product_contracts::orchestration::*;
 use ironclaw_product_contracts::surface::ProductSurfaceCaller;
+use ironclaw_product_contracts::thread_move::{
+    THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND, THREAD_MOVE_IMPORT_COMMAND,
+    ThreadMoveDoneRequest, ThreadMoveExportRequest, ThreadMoveImportRequest,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -509,5 +513,74 @@ pub async fn orchestrator_thread_worktree(
             request,
         )
         .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadMoveExportBody {
+    #[serde(default)]
+    pub part: u32,
+}
+
+/// `POST /api/webchat/v2/threads/{thread_id}/move/export` — one part of
+/// the thread for another computer (header, rows, or one attachment).
+pub async fn thread_move_export(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path(thread_id): Path<String>,
+    Json(body): Json<ThreadMoveExportBody>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    let request = ThreadMoveExportRequest {
+        thread_id,
+        part: body.part,
+    };
+    Ok(Json(
+        invoke_product_command(
+            state.services(),
+            caller,
+            THREAD_MOVE_EXPORT_COMMAND,
+            request,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadMoveDoneBody {
+    pub to_environment_id: String,
+    pub to_label: String,
+    pub to_thread_id: String,
+}
+
+/// `POST /api/webchat/v2/threads/{thread_id}/move/done` — the thread now
+/// continues on another computer: marked moved and settled, rows kept.
+pub async fn thread_move_done(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Path(thread_id): Path<String>,
+    Json(body): Json<ThreadMoveDoneBody>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    let request = ThreadMoveDoneRequest {
+        thread_id,
+        to_environment_id: body.to_environment_id,
+        to_label: body.to_label,
+        to_thread_id: body.to_thread_id,
+    };
+    Ok(Json(
+        invoke_product_command(state.services(), caller, THREAD_MOVE_DONE_COMMAND, request).await?,
+    ))
+}
+
+/// `POST /api/webchat/v2/thread-arrivals` — one part of a thread arriving
+/// from another of the caller's computers.
+pub async fn thread_move_import(
+    State(state): State<WebUiV2State>,
+    Extension(caller): Extension<ProductSurfaceCaller>,
+    Json(body): Json<ThreadMoveImportRequest>,
+) -> Result<Json<Value>, WebUiV2HttpError> {
+    Ok(Json(
+        invoke_product_command(state.services(), caller, THREAD_MOVE_IMPORT_COMMAND, body).await?,
     ))
 }

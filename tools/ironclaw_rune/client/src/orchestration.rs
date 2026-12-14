@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{Client, V2, seg};
+
+pub mod thread_move;
 use crate::error::ClientError;
 use crate::wire::{MessageKind, TimelineMessage};
 use ironclaw_product_contracts::inbound_requests::ProductInboundAttachment;

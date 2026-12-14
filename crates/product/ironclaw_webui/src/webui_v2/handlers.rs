@@ -25,6 +25,7 @@ pub use orchestrator::{
     orchestrator_thread_merge_back, orchestrator_thread_offload, orchestrator_thread_queue,
     orchestrator_thread_route, orchestrator_thread_route_set, orchestrator_thread_runs,
     orchestrator_thread_tasks, orchestrator_thread_telemetry, orchestrator_thread_worktree,
+    thread_move_done, thread_move_export, thread_move_import,
 };
 mod profiles;
 pub use computer_use::{

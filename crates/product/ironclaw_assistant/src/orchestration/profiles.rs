@@ -70,6 +70,11 @@ impl ProfileHome {
         }
     }
 
+    /// The user's home folder.
+    pub(crate) fn user_home(&self) -> &Path {
+        &self.user_home
+    }
+
     /// Where files sent to CLI-engine threads land (see `cli_attachments`).
     pub(crate) fn attachments(&self) -> PathBuf {
         self.user_home.join(".ironclaw/attachments")

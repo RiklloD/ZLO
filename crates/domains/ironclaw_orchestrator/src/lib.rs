@@ -69,6 +69,7 @@ mod store_recoveries;
 #[cfg(test)]
 mod store_tests;
 pub mod telemetry;
+pub mod thread_moves;
 mod thread_ops;
 pub mod thread_plugins;
 pub(crate) mod tick_pacing;

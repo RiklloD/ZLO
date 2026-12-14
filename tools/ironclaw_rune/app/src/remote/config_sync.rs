@@ -138,7 +138,7 @@ fn mark_due(s: &mut State, gap: Duration) {
 
 /// Every ready connection, with the generation that names it: the focused
 /// computer, then the peers.
-fn connections(s: &State) -> Vec<(String, u64, Backend)> {
+pub(super) fn connections(s: &State) -> Vec<(String, u64, Backend)> {
     let mut out = Vec::new();
     if matches!(s.conn, Conn::Ready)
         && let Some(backend) = s.rt.backend.as_ref()
@@ -401,4 +401,4 @@ fn domain_name(domain: zlo_client::config_sync::ConfigSyncDomain) -> String {
 
 #[cfg(test)]
 #[path = "config_sync_tests.rs"]
-mod tests;
+pub(in crate::remote) mod tests;

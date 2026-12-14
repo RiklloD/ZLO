@@ -241,6 +241,7 @@ text_enum!(TransferKind {
     SubagentResult => "subagent_result",
     RestartNote => "restart_note",
     RouteSwitch => "route_switch",
+    Arrival => "arrival",
 });
 
 text_enum!(TransferStatus {

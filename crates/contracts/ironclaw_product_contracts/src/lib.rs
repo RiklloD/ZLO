@@ -88,6 +88,7 @@ pub mod surface;
 pub mod task_models;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+pub mod thread_move;
 pub mod thread_repo;
 pub mod triage;
 pub mod usage;

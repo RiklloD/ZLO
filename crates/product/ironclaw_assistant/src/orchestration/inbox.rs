@@ -307,6 +307,7 @@ pub(super) async fn list(
     }
 
     let worktree_branches = store.live_worktree_branches().await.map_err(internal)?;
+    let moves = store.thread_moves(&owner).await.map_err(internal)?;
     let now = now_ms();
     let mut rows: Vec<InboxRow> = drafts
         .into_iter()
@@ -337,6 +338,7 @@ pub(super) async fn list(
                 imported_app: imported.get(&thread_id).and_then(|i| i.app),
                 worktree_branch: worktree_branches.get(&thread_id).cloned(),
                 side_chat_of: record.and_then(|r| r.side_chat_of.clone()),
+                moved_to: moves.get(&thread_id).cloned(),
                 thread_id,
             }
         })

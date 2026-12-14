@@ -1,0 +1,491 @@
+//! "Continue on another computer" (`ironclaw_product_contracts::thread_move`).
+//!
+//! **Source side.** [`Engine::move_header`] describes a thread for the trip
+//! (refused while a turn runs); [`Store::mark_moved`] records where it went
+//! once the target holds it. Nothing is deleted: the source keeps every row,
+//! and the inbox shows the thread settled and moved.
+//!
+//! **Target side.** [`Engine::arrive`] creates the thread once per (source
+//! computer, source thread) — the `orch_thread_arrivals` ledger is the
+//! idempotency key, so sending the same thread twice returns the first copy.
+//! The conversation so far rides on the first message there as a pending
+//! next-message context transfer (kind `arrival`), exactly like a portable
+//! fork; the transcript the person sees is stored as carried timeline rows
+//! (`orch_carried_rows`) that the product timeline serves ahead of the
+//! thread's own. A working folder that exists here is the thread's folder
+//! ([`Store::arrival_folder`], read by `Engine::turn_profile`).
+
+use std::collections::HashMap;
+
+use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::inbox::InboxMovedTo;
+use ironclaw_product_contracts::thread_move::ThreadMoveHeader;
+use libsql::Value;
+
+use crate::engine::{Engine, Result};
+use crate::error::OrchestratorError;
+use crate::model::*;
+use crate::profiles::{ProfileOwner, default_profile_id};
+use crate::runtime::{CreateThread, HistoryMessage, HistoryRole};
+use crate::store::{Cols, Store, opt, s};
+use crate::transfers::insert_transfer_sql;
+
+pub(crate) const THREAD_MOVES_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS orch_thread_moves (
+  thread_id TEXT PRIMARY KEY,
+  to_environment TEXT NOT NULL,
+  to_label TEXT NOT NULL,
+  to_thread TEXT NOT NULL,
+  moved_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orch_thread_arrivals (
+  from_environment TEXT NOT NULL,
+  from_thread TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  from_label TEXT NOT NULL,
+  folder TEXT,
+  complete INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (from_environment, from_thread)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS orch_thread_arrivals_thread ON orch_thread_arrivals(thread_id);
+CREATE TABLE IF NOT EXISTS orch_carried_rows (
+  thread_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  row TEXT NOT NULL,
+  PRIMARY KEY (thread_id, ordinal)
+);
+"#;
+
+/// Most carried rows one thread keeps (the export is cut to this).
+pub const MAX_CARRIED_ROWS: u64 = 20_000;
+
+/// A thread that came from another computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    pub thread_id: ThreadId,
+    pub from_label: String,
+    /// Every part has landed.
+    pub complete: bool,
+}
+
+/// What [`Engine::arrive`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrived {
+    pub thread_id: ThreadId,
+    /// The thread was already here (whole when `complete`).
+    pub existing: bool,
+    pub complete: bool,
+    /// What did not come across as it was, in the order it was found.
+    pub notes: Vec<String>,
+}
+
+/// Where the thread lands, decided by the caller (it knows this computer's
+/// folders): the source folder when it exists here, and the notes the
+/// caller already has ("The folder … is not on this computer").
+#[derive(Debug, Clone, Default)]
+pub struct Landing {
+    pub folder: Option<String>,
+    pub notes: Vec<String>,
+}
+
+fn int(v: u64) -> Value {
+    Value::Integer(i64::try_from(v).unwrap_or(i64::MAX))
+}
+
+impl Store {
+    /// Record that `thread` now continues on another computer.
+    pub async fn mark_moved(&self, thread: &ThreadId, to: &InboxMovedTo) -> Result<()> {
+        self.exec(
+            "INSERT OR REPLACE INTO orch_thread_moves \
+             (thread_id, to_environment, to_label, to_thread, moved_at) VALUES (?1,?2,?3,?4,?5)",
+            vec![
+                s(thread.as_str()),
+                s(&to.environment_id),
+                s(&to.label),
+                s(&to.thread_id),
+                to.moved_at.into(),
+            ],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// The owner's moved threads, by thread id.
+    pub async fn thread_moves(
+        &self,
+        owner: &ProfileOwner,
+    ) -> Result<HashMap<String, InboxMovedTo>> {
+        let rows = self
+            .rows(
+                "SELECT m.thread_id, m.to_environment, m.to_label, m.to_thread, m.moved_at \
+                 FROM orch_thread_moves m JOIN orch_threads t ON t.thread_id = m.thread_id \
+                 WHERE t.tenant_id = ?1 AND t.user_id = ?2",
+                vec![s(owner.tenant_id.as_str()), s(owner.user_id.as_str())],
+                |r| {
+                    let mut c = Cols::new(r);
+                    Ok((
+                        c.text()?,
+                        InboxMovedTo {
+                            environment_id: c.text()?,
+                            label: c.text()?,
+                            thread_id: c.text()?,
+                            moved_at: c.int()?,
+                        },
+                    ))
+                },
+            )
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub async fn arrival(
+        &self,
+        from_environment: &str,
+        from_thread: &str,
+    ) -> Result<Option<Arrival>> {
+        self.row(
+            "SELECT thread_id, from_label, complete FROM orch_thread_arrivals \
+             WHERE from_environment = ?1 AND from_thread = ?2",
+            vec![s(from_environment), s(from_thread)],
+            arrival_row,
+        )
+        .await
+    }
+
+    /// The source's folder, when it exists on this computer.
+    pub async fn arrival_folder(&self, thread: &ThreadId) -> Result<Option<String>> {
+        Ok(self
+            .row(
+                "SELECT folder FROM orch_thread_arrivals WHERE thread_id = ?1",
+                vec![s(thread.as_str())],
+                |r| Cols::new(r).otext(),
+            )
+            .await?
+            .flatten())
+    }
+
+    pub async fn complete_arrival(&self, thread: &ThreadId) -> Result<()> {
+        self.exec(
+            "UPDATE orch_thread_arrivals SET complete = 1 WHERE thread_id = ?1",
+            vec![s(thread.as_str())],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Store carried rows at `first..`: a part sent again overwrites itself.
+    pub async fn put_carried_rows(
+        &self,
+        thread: &ThreadId,
+        first: u64,
+        rows: &[String],
+    ) -> Result<()> {
+        if first.saturating_add(rows.len() as u64) > MAX_CARRIED_ROWS {
+            return Err(OrchestratorError::invalid(format!(
+                "a carried thread keeps at most {MAX_CARRIED_ROWS} rows"
+            )));
+        }
+        let statements = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                (
+                    "INSERT OR REPLACE INTO orch_carried_rows (thread_id, ordinal, row) VALUES (?1,?2,?3)"
+                        .to_string(),
+                    vec![s(thread.as_str()), int(first + i as u64), s(row)],
+                )
+            })
+            .collect();
+        self.tx(statements).await
+    }
+
+    /// Carried rows of `thread`, oldest first.
+    pub async fn carried_rows(&self, thread: &ThreadId) -> Result<Vec<String>> {
+        self.rows(
+            "SELECT row FROM orch_carried_rows WHERE thread_id = ?1 ORDER BY ordinal",
+            vec![s(thread.as_str())],
+            |r| Cols::new(r).text(),
+        )
+        .await
+    }
+
+    /// A carried file landed here: rows naming its source path name its new one.
+    pub async fn repoint_carried_rows(
+        &self,
+        thread: &ThreadId,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        if from.is_empty() {
+            return Ok(());
+        }
+        self.exec(
+            "UPDATE orch_carried_rows SET row = replace(row, ?2, ?3) WHERE thread_id = ?1",
+            vec![s(thread.as_str()), s(from), s(to)],
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+fn arrival_row(r: &libsql::Row) -> Result<Arrival> {
+    let mut c = Cols::new(r);
+    Ok(Arrival {
+        thread_id: c.thread()?,
+        from_label: c.text()?,
+        complete: c.int()? != 0,
+    })
+}
+
+/// `handoff` with `notes` after its first line (the "Context handoff (…)"
+/// header that `crate::handoff::strip_context` keys on stays first).
+fn with_notes(handoff: &str, notes: &[String]) -> String {
+    if notes.is_empty() {
+        return handoff.to_string();
+    }
+    let notes = notes.join(" ");
+    match handoff.split_once('\n') {
+        Some((first, rest)) => format!("{first}\n{notes}\n{rest}"),
+        None => format!("{handoff}\n{notes}"),
+    }
+}
+
+/// The carried rows a model should know about, as history: what the person
+/// and the assistant said on the computers this thread came from.
+pub(crate) fn carried_messages(rows: &[String]) -> Vec<HistoryMessage> {
+    rows.iter()
+        .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .filter_map(|row| {
+            let role = match row["kind"].as_str()? {
+                "user" => HistoryRole::User,
+                "assistant" => HistoryRole::Assistant,
+                _ => return None,
+            };
+            let text = row["content"].as_str().filter(|t| !t.is_empty())?;
+            Some(HistoryMessage {
+                role,
+                text: text.to_string(),
+                tool_calls: Vec::new(),
+                run_id: None,
+                hidden: false,
+                at: None,
+                steer_id: None,
+            })
+        })
+        .collect()
+}
+
+impl Engine {
+    /// The thread as it travels: route, profile, folder and the conversation
+    /// so far as a bounded portable handoff. Refused while a turn runs.
+    pub async fn move_header(&self, thread: &ThreadRecord) -> Result<ThreadMoveHeader> {
+        if thread.is_running() {
+            return Err(OrchestratorError::request(
+                "thread_running",
+                "This thread is still working. Send it once the turn ends.",
+            ));
+        }
+        let messages = self.history(thread).await?;
+        let title = thread.title.clone().unwrap_or_else(|| "thread".into());
+        let route = format!(
+            "{} / {}",
+            thread.provider.as_deref().unwrap_or("default provider"),
+            thread.model.as_deref().unwrap_or("default model")
+        );
+        let budget = self.store.settings().await?.handoff_bytes;
+        let handoff = crate::handoff::portable_context(
+            &messages,
+            &title,
+            thread.thread_id.as_str(),
+            &route,
+            "continued on another computer",
+            budget,
+        );
+        let profile = self.store.thread_profile(&thread.thread_id).await?;
+        let folder = match self.thread_work_dir(&thread.thread_id).await {
+            Ok(Some(dir)) => Some(dir.display().to_string()),
+            // A removed shared worktree only means no folder travels.
+            Ok(None) | Err(_) => profile
+                .as_ref()
+                .and_then(|p| p.settings.working_folder.clone()),
+        };
+        Ok(ThreadMoveHeader {
+            source_thread_id: thread.thread_id.as_str().to_string(),
+            title: thread.title.clone(),
+            profile_id: profile.as_ref().map(|p| p.profile_id.as_str().to_string()),
+            profile_name: profile.as_ref().map(|p| p.settings.display_name.clone()),
+            runtime_id: thread.runtime_id.as_str().to_string(),
+            provider: thread.provider.clone(),
+            model: thread.model.clone(),
+            effort: self.store.thread_effort(&thread.thread_id).await?,
+            folder,
+            handoff,
+            rows: 0,
+            files: Vec::new(),
+            left_behind: Vec::new(),
+        })
+    }
+
+    /// The thread `header` describes, here: created on the first part, the
+    /// same one on every later part and on a second send.
+    pub async fn arrive(
+        &self,
+        scope: &ThreadScope,
+        from_environment: &str,
+        from_label: &str,
+        header: &ThreadMoveHeader,
+        landing: Landing,
+    ) -> Result<Arrived> {
+        let from_thread = ThreadId::new(header.source_thread_id.clone())
+            .map_err(|e| OrchestratorError::invalid(format!("source thread id: {e}")))?;
+        if let Some(existing) = self
+            .store
+            .arrival(from_environment, from_thread.as_str())
+            .await?
+        {
+            self.owned_thread(&existing.thread_id, scope).await?;
+            return Ok(Arrived {
+                thread_id: existing.thread_id,
+                existing: true,
+                complete: existing.complete,
+                notes: Vec::new(),
+            });
+        }
+        let mut notes = landing.notes;
+        let wanted = RuntimeId::new(header.runtime_id.clone())?;
+        let (runtime_id, provider, model) = if self.has_runtime(&wanted) {
+            (wanted, header.provider.clone(), header.model.clone())
+        } else {
+            notes.push(format!(
+                "The engine this thread used ({}) is not set up on this computer; it continues on \
+                 this computer's default engine.",
+                header.runtime_id
+            ));
+            (self.default_runtime.clone(), None, None)
+        };
+        let owner = ProfileOwner::from(scope);
+        let profile_id = match header
+            .profile_id
+            .as_deref()
+            .map(ProfileId::new)
+            .transpose()?
+        {
+            Some(id) if self.store.profile(&owner, &id, false).await?.is_some() => id,
+            Some(id) if id.as_str() != ironclaw_product_contracts::profiles::DEFAULT_PROFILE_ID => {
+                notes.push(format!(
+                    "The profile \"{}\" is not on this computer; this thread uses the default profile.",
+                    header.profile_name.as_deref().unwrap_or(id.as_str())
+                ));
+                default_profile_id()?
+            }
+            _ => default_profile_id()?,
+        };
+        let runtime = self.runtime(&runtime_id)?;
+        let created = runtime
+            .create_thread(CreateThread {
+                scope: scope.clone(),
+                title: header.title.clone(),
+                provider: provider.clone(),
+                model: model.clone(),
+                idempotency_key: format!("move:{from_environment}:{from_thread}"),
+            })
+            .await?;
+        let mut record = ThreadRecord::new(created.thread_id.clone(), scope.clone(), runtime_id);
+        record.profile_id = Some(profile_id.clone());
+        record.provider = created.provider.or(provider);
+        record.model = created.model.or(model);
+        record.title = header.title.clone();
+        record.native_session_id = created.native_session_id;
+        self.store.ensure_thread(&record).await?;
+        self.store
+            .set_thread_profile(&record.thread_id, &profile_id)
+            .await?;
+        if header.effort.is_some() {
+            self.store
+                .set_thread_effort(&record.thread_id, header.effort.as_deref())
+                .await?;
+        }
+        let mut handoff_notes = vec![format!(
+            "This thread was moved to this computer from \"{from_label}\"; files on that computer \
+             are not here unless the person put them here."
+        )];
+        handoff_notes.extend(notes.iter().cloned());
+        let now = now_ms();
+        let transfer = TransferRecord {
+            id: TransferId::generate(),
+            kind: TransferKind::Arrival,
+            source_thread: from_thread.clone(),
+            target_thread: Some(record.thread_id.clone()),
+            source_point: Some(serde_json::json!({
+                "environmentId": from_environment, "label": from_label,
+            })),
+            base_point: None,
+            strategy: TransferStrategy::PortableContext,
+            status: TransferStatus::Pending,
+            delivery: TransferDelivery::NextMessage,
+            handoff: Some(with_notes(&header.handoff, &handoff_notes)),
+            created_by: Author::User,
+            created_at: now,
+            consumed_at: None,
+            unattended: false,
+        };
+        let arrival = (
+            "INSERT INTO orch_thread_arrivals (from_environment, from_thread, thread_id, from_label, \
+             folder, complete, created_at) VALUES (?1,?2,?3,?4,?5,0,?6)"
+                .to_string(),
+            vec![
+                s(from_environment),
+                s(from_thread.as_str()),
+                s(record.thread_id.as_str()),
+                s(from_label),
+                opt(landing.folder),
+                now.into(),
+            ],
+        );
+        self.store
+            .tx(vec![arrival, insert_transfer_sql(&transfer)?])
+            .await?;
+        Ok(Arrived {
+            thread_id: record.thread_id,
+            existing: false,
+            complete: false,
+            notes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{carried_messages, with_notes};
+    use crate::runtime::HistoryRole;
+
+    #[test]
+    fn carried_rows_are_history_for_the_next_trip() {
+        let rows = [
+            r#"{"kind":"user","content":"plan the garden"}"#.to_string(),
+            r#"{"kind":"tool","content":"ls"}"#.to_string(),
+            r#"{"kind":"assistant","content":"Beds first."}"#.to_string(),
+            r#"{"kind":"system","content":"Continued here from Studio."}"#.to_string(),
+            "not json".to_string(),
+        ];
+        let got = carried_messages(&rows);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].role, HistoryRole::User);
+        assert_eq!(got[0].text, "plan the garden");
+        assert_eq!(got[1].role, HistoryRole::Assistant);
+    }
+
+    #[test]
+    fn notes_go_after_the_handoff_header_line() {
+        let text = with_notes(
+            "Context handoff (x). Source.\nbody\n[End of context handoff]",
+            &["Moved.".into()],
+        );
+        assert!(text.starts_with("Context handoff (x). Source.\nMoved.\nbody"));
+        assert_eq!(
+            crate::handoff::strip_context(&format!("{text}\n\n---\n\nhi")),
+            Some("hi")
+        );
+    }
+}

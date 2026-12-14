@@ -108,7 +108,7 @@ pub(super) fn standalone_host_runtime_with_registry_egress_and_mcp(
 /// No `runtime_credentials` are declared because `LoopbackMcpRuntimeHttpEgress`
 /// injects the Bearer token directly for test purposes.
 ///
-/// Uses `from_host_bundled_manifest_with_inline_dynamic_schemas` with an inline
+/// Uses `from_materialized_manifest_with_inline_dynamic_schemas` with an inline
 /// `{"type":"object"}` parameters_schema so `surface_descriptor` in the host
 /// runtime skips the `$ref` filesystem read (no schema file exists for the mock
 /// extension). All descriptor fields except `parameters_schema` still match the
@@ -181,7 +181,7 @@ pub(super) fn mock_mcp_extension_package(
     }];
     let root = VirtualPath::new(format!("/system/extensions/{provider_id}"))?;
     Ok(
-        ExtensionPackage::from_host_bundled_manifest_with_inline_dynamic_schemas(
+        ExtensionPackage::from_materialized_manifest_with_inline_dynamic_schemas(
             manifest,
             root,
             None,

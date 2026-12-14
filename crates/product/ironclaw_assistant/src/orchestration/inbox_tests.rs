@@ -221,6 +221,7 @@ fn bare(
         imported: None,
         imported_app: None,
         side_chat_of: None,
+        moved_to: None,
     }
 }
 
