@@ -361,7 +361,7 @@ fn prompt_text(
 
 /// `[Attached image "a.png" is saved at: /path]`, or without the path for a
 /// file the loop carries inline. `mime` only decides image or file.
-fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
+pub(super) fn reference(name: &str, mime: &str, path: Option<&Path>) -> String {
     let kind = if mime.starts_with("image/") {
         "image"
     } else if mime == "inode/directory" {

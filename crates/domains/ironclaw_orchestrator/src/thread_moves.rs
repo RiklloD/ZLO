@@ -1,13 +1,15 @@
 //! "Continue on another computer" (`ironclaw_product_contracts::thread_move`).
 //!
 //! **Source side.** [`Engine::move_header`] describes a thread for the trip
-//! (refused while a turn runs); [`Store::mark_moved`] records where it went
-//! once the target holds it. Nothing is deleted: the source keeps every row,
+//! (refused while a turn runs or waits on the person, while its subagents
+//! work, or with messages queued: that work would go on here without it);
+//! [`Store::mark_moved`] records where it went once the target holds it. Nothing is deleted: the source keeps every row,
 //! and the inbox shows the thread settled and moved.
 //!
 //! **Target side.** [`Engine::arrive`] creates the thread once per (source
 //! computer, source thread) — the `orch_thread_arrivals` ledger is the
-//! idempotency key, so sending the same thread twice returns the first copy.
+//! idempotency key, so sending the same thread twice returns the first copy;
+//! a first part to a copy an earlier send left half way starts it over.
 //! The conversation so far rides on the first message there as a pending
 //! next-message context transfer (kind `arrival`), exactly like a portable
 //! fork; the transcript the person sees is stored as carried timeline rows
@@ -210,7 +212,9 @@ impl Store {
         .await
     }
 
-    /// A carried file landed here: rows naming its source path name its new one.
+    /// A carried file landed here: rows naming its source path name its new
+    /// one. Paths are replaced in the rows' parsed text, so a path that JSON
+    /// escapes (a `"` or `\\` in it) is found and the row stays valid JSON.
     pub async fn repoint_carried_rows(
         &self,
         thread: &ThreadId,
@@ -220,12 +224,80 @@ impl Store {
         if from.is_empty() {
             return Ok(());
         }
-        self.exec(
-            "UPDATE orch_carried_rows SET row = replace(row, ?2, ?3) WHERE thread_id = ?1",
-            vec![s(thread.as_str()), s(from), s(to)],
-        )
-        .await?;
-        Ok(())
+        // The path as the stored JSON text spells it narrows the rows read.
+        let escaped = serde_json::Value::String(from.to_string()).to_string();
+        let escaped = escaped
+            .strip_prefix('"')
+            .and_then(|e| e.strip_suffix('"'))
+            .unwrap_or(from)
+            .to_string();
+        let rows = self
+            .rows(
+                "SELECT ordinal, row FROM orch_carried_rows \
+                 WHERE thread_id = ?1 AND instr(row, ?2) > 0",
+                vec![s(thread.as_str()), s(&escaped)],
+                |r| {
+                    let mut c = Cols::new(r);
+                    Ok((c.int()?, c.text()?))
+                },
+            )
+            .await?;
+        let mut statements = Vec::new();
+        for (ordinal, raw) in rows {
+            let Ok(mut row) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue; // silent-ok: an unreadable row is shown as a note, never rewritten
+            };
+            if repoint(&mut row, from, to) {
+                statements.push((
+                    "UPDATE orch_carried_rows SET row = ?3 WHERE thread_id = ?1 AND ordinal = ?2"
+                        .to_string(),
+                    vec![s(thread.as_str()), ordinal.into(), s(row.to_string())],
+                ));
+            }
+        }
+        if statements.is_empty() {
+            return Ok(());
+        }
+        self.tx(statements).await
+    }
+
+    /// How many carried rows `thread` holds (the next ordinal: parts land
+    /// in order from 0).
+    pub async fn carried_count(&self, thread: &ThreadId) -> Result<u64> {
+        let n = self
+            .row(
+                "SELECT COUNT(*) FROM orch_carried_rows WHERE thread_id = ?1",
+                vec![s(thread.as_str())],
+                |r| Cols::new(r).int(),
+            )
+            .await?
+            .unwrap_or(0);
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+}
+
+/// Every string in `value` with `from` replaced by `to`; whether one changed.
+fn repoint(value: &mut serde_json::Value, from: &str, to: &str) -> bool {
+    match value {
+        serde_json::Value::String(text) if text.contains(from) => {
+            *text = text.replace(from, to);
+            true
+        }
+        serde_json::Value::Array(items) => {
+            let mut changed = false;
+            for item in items {
+                changed |= repoint(item, from, to);
+            }
+            changed
+        }
+        serde_json::Value::Object(map) => {
+            let mut changed = false;
+            for item in map.values_mut() {
+                changed |= repoint(item, from, to);
+            }
+            changed
+        }
+        _ => false,
     }
 }
 
@@ -236,6 +308,21 @@ fn arrival_row(r: &libsql::Row) -> Result<Arrival> {
         from_label: c.text()?,
         complete: c.int()? != 0,
     })
+}
+
+/// Why a moved thread's handoff says it was made (its first line reads
+/// "Context handoff (continued on another computer)…").
+const MOVE_REASON: &str = "continued on another computer";
+
+/// `text` without the arrival handoff a moved thread's first message here
+/// carried in front of the person's words. A thread sent on travels with
+/// its carried rows; the handoff in front of that message is the same
+/// conversation again, so neither its rows nor the next handoff repeat it.
+pub fn without_arrival_handoff(text: &str) -> &str {
+    if !text.starts_with(&format!("Context handoff ({MOVE_REASON})")) {
+        return text;
+    }
+    crate::handoff::strip_context(text).unwrap_or(text)
 }
 
 /// `handoff` with `notes` after its first line (the "Context handoff (…)"
@@ -283,10 +370,35 @@ impl Engine {
         if thread.is_running() {
             return Err(OrchestratorError::request(
                 "thread_running",
-                "This thread is still working. Send it once the turn ends.",
+                "This thread is still working (or waiting on you). Send it once the turn ends.",
             ));
         }
-        let messages = self.history(thread).await?;
+        // Work that would go on here after the thread left: refused, not
+        // stranded.
+        if !self
+            .store
+            .tasks_for_parent(&thread.thread_id, true)
+            .await?
+            .is_empty()
+        {
+            return Err(OrchestratorError::request(
+                "subagents_working",
+                "Its subagents are still working. Send it once they finish.",
+            ));
+        }
+        if !self.store.queue(&thread.thread_id, false).await?.is_empty() {
+            return Err(OrchestratorError::request(
+                "messages_queued",
+                "It has queued messages. Send or remove them first, then send the thread.",
+            ));
+        }
+        let mut messages = self.history(thread).await?;
+        for m in messages.iter_mut().filter(|m| m.role == HistoryRole::User) {
+            let typed = without_arrival_handoff(&m.text);
+            if typed.len() != m.text.len() {
+                m.text = typed.to_string();
+            }
+        }
         let title = thread.title.clone().unwrap_or_else(|| "thread".into());
         let route = format!(
             "{} / {}",
@@ -299,7 +411,7 @@ impl Engine {
             &title,
             thread.thread_id.as_str(),
             &route,
-            "continued on another computer",
+            MOVE_REASON,
             budget,
         );
         let profile = self.store.thread_profile(&thread.thread_id).await?;
@@ -327,32 +439,16 @@ impl Engine {
         })
     }
 
-    /// The thread `header` describes, here: created on the first part, the
-    /// same one on every later part and on a second send.
-    pub async fn arrive(
+    /// What this computer runs the thread on: its engine (this computer's
+    /// default when the thread's is not set up here) and profile (the
+    /// default when the thread's is not here), with a note for each that
+    /// changed after the caller's own.
+    async fn landing_choices(
         &self,
         scope: &ThreadScope,
-        from_environment: &str,
-        from_label: &str,
         header: &ThreadMoveHeader,
-        landing: Landing,
-    ) -> Result<Arrived> {
-        let from_thread = ThreadId::new(header.source_thread_id.clone())
-            .map_err(|e| OrchestratorError::invalid(format!("source thread id: {e}")))?;
-        if let Some(existing) = self
-            .store
-            .arrival(from_environment, from_thread.as_str())
-            .await?
-        {
-            self.owned_thread(&existing.thread_id, scope).await?;
-            return Ok(Arrived {
-                thread_id: existing.thread_id,
-                existing: true,
-                complete: existing.complete,
-                notes: Vec::new(),
-            });
-        }
-        let mut notes = landing.notes;
+        mut notes: Vec<String>,
+    ) -> Result<LandingChoices> {
         let wanted = RuntimeId::new(header.runtime_id.clone())?;
         let (runtime_id, provider, model) = if self.has_runtime(&wanted) {
             (wanted, header.provider.clone(), header.model.clone())
@@ -381,6 +477,86 @@ impl Engine {
             }
             _ => default_profile_id()?,
         };
+        Ok(LandingChoices {
+            runtime_id,
+            provider,
+            model,
+            profile_id,
+            notes,
+        })
+    }
+
+    /// The thread `header` describes, here: created on the first part, the
+    /// same one on every later part and on a second send. A first part
+    /// (`restart`) to a thread whose earlier send stopped half way starts
+    /// it over: its carried rows are replaced (they are copies; the source
+    /// keeps the originals) and its pending handoff is the one this send
+    /// carries, so a retried send ends as a clean first send would.
+    pub async fn arrive(
+        &self,
+        scope: &ThreadScope,
+        from_environment: &str,
+        from_label: &str,
+        header: &ThreadMoveHeader,
+        landing: Landing,
+        restart: bool,
+    ) -> Result<Arrived> {
+        let from_thread = ThreadId::new(header.source_thread_id.clone())
+            .map_err(|e| OrchestratorError::invalid(format!("source thread id: {e}")))?;
+        let existing = self
+            .store
+            .arrival(from_environment, from_thread.as_str())
+            .await?;
+        if let Some(existing) = &existing {
+            self.owned_thread(&existing.thread_id, scope).await?;
+            if existing.complete {
+                return Ok(Arrived {
+                    thread_id: existing.thread_id.clone(),
+                    existing: true,
+                    complete: true,
+                    notes: Vec::new(),
+                });
+            }
+        }
+        let choices = self.landing_choices(scope, header, landing.notes).await?;
+        let handoff = with_notes(&header.handoff, &arrival_notes(from_label, &choices.notes));
+        if let Some(existing) = existing {
+            if restart {
+                let thread = existing.thread_id.as_str();
+                self.store
+                    .tx(vec![
+                        (
+                            "DELETE FROM orch_carried_rows WHERE thread_id = ?1".to_string(),
+                            vec![s(thread)],
+                        ),
+                        (
+                            "UPDATE orch_thread_arrivals SET folder = ?2 WHERE thread_id = ?1"
+                                .to_string(),
+                            vec![s(thread), opt(landing.folder)],
+                        ),
+                        (
+                            "UPDATE orch_transfers SET handoff = ?2 WHERE target_thread = ?1 \
+                             AND kind = 'arrival' AND status = 'pending'"
+                                .to_string(),
+                            vec![s(thread), s(&handoff)],
+                        ),
+                    ])
+                    .await?;
+            }
+            return Ok(Arrived {
+                thread_id: existing.thread_id,
+                existing: true,
+                complete: false,
+                notes: choices.notes,
+            });
+        }
+        let LandingChoices {
+            runtime_id,
+            provider,
+            model,
+            profile_id,
+            notes,
+        } = choices;
         let runtime = self.runtime(&runtime_id)?;
         let created = runtime
             .create_thread(CreateThread {
@@ -406,11 +582,6 @@ impl Engine {
                 .set_thread_effort(&record.thread_id, header.effort.as_deref())
                 .await?;
         }
-        let mut handoff_notes = vec![format!(
-            "This thread was moved to this computer from \"{from_label}\"; files on that computer \
-             are not here unless the person put them here."
-        )];
-        handoff_notes.extend(notes.iter().cloned());
         let now = now_ms();
         let transfer = TransferRecord {
             id: TransferId::generate(),
@@ -424,7 +595,7 @@ impl Engine {
             strategy: TransferStrategy::PortableContext,
             status: TransferStatus::Pending,
             delivery: TransferDelivery::NextMessage,
-            handoff: Some(with_notes(&header.handoff, &handoff_notes)),
+            handoff: Some(handoff),
             created_by: Author::User,
             created_at: now,
             consumed_at: None,
@@ -455,6 +626,24 @@ impl Engine {
     }
 }
 
+struct LandingChoices {
+    runtime_id: RuntimeId,
+    provider: Option<String>,
+    model: Option<String>,
+    profile_id: ProfileId,
+    notes: Vec<String>,
+}
+
+/// What the first turn here is told before the conversation.
+fn arrival_notes(from_label: &str, notes: &[String]) -> Vec<String> {
+    let mut out = vec![format!(
+        "This thread was moved to this computer from \"{from_label}\"; files on that computer \
+         are not here unless the person put them here."
+    )];
+    out.extend(notes.iter().cloned());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::{carried_messages, with_notes};
@@ -474,6 +663,53 @@ mod tests {
         assert_eq!(got[0].role, HistoryRole::User);
         assert_eq!(got[0].text, "plan the garden");
         assert_eq!(got[1].role, HistoryRole::Assistant);
+    }
+
+    /// A thread whose subagents still work, or with messages queued (held
+    /// after a Stop), stays: that work would carry on here without it.
+    #[tokio::test]
+    async fn a_thread_with_work_still_to_run_here_is_not_sent() {
+        use crate::model::Author;
+        use crate::tests::{harness, scope, tid};
+        let h = harness().await;
+        let t = tid("move-src");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        let record = || async { h.engine.store().thread(&t).await.unwrap().unwrap() };
+        assert!(h.engine.move_header(&record().await).await.is_ok());
+
+        h.engine
+            .store()
+            .exec(
+                "INSERT INTO orch_tasks (id, parent_thread, root_thread, depth, title, role, \
+                 runtime_id, prompt, status, created_at) \
+                 VALUES ('k1', ?1, ?1, 1, 'x', 'general', 'fake', 'p', 'running', 1)",
+                vec![crate::store::s(t.as_str())],
+            )
+            .await
+            .unwrap();
+        let err = h.engine.move_header(&record().await).await.unwrap_err();
+        assert!(err.to_string().contains("subagents"), "{err}");
+        h.engine
+            .store()
+            .exec(
+                "UPDATE orch_tasks SET status = 'completed' WHERE id = 'k1'",
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+
+        h.engine
+            .store()
+            .set_hold(&t, Some(crate::model::HoldReason::Stopped))
+            .await
+            .unwrap();
+        h.engine
+            .store()
+            .queue_add(&t, "later", Author::User)
+            .await
+            .unwrap();
+        let err = h.engine.move_header(&record().await).await.unwrap_err();
+        assert!(err.to_string().contains("queued"), "{err}");
     }
 
     #[test]
