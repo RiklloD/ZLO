@@ -1,7 +1,7 @@
 use clap::{Args, Subcommand};
 use ironclaw_composition::{RebornSkillSummary, reborn_skill_summary_json};
 use ironclaw_config::{RebornBootConfig, RebornProfile};
-use ironclaw_extension_host::skill_listing::list_reborn_local_skills;
+use ironclaw_extension_host::skill_listing::list_reborn_local_skills_for_tenant;
 use std::path::PathBuf;
 
 use crate::context::RebornCliContext;
@@ -40,7 +40,8 @@ impl SkillsCommand {
 impl SkillsListCommand {
     fn execute(self, context: RebornCliContext) -> anyhow::Result<()> {
         let config = build_skill_list_config(context.boot_config())?;
-        let skills = crate::runtime::block_on_cli(list_reborn_local_skills(
+        let skills = crate::runtime::block_on_cli(list_reborn_local_skills_for_tenant(
+            config.tenant_id.clone(),
             config.owner_id.clone(),
             config.standalone_root.clone(),
         ))?;
@@ -83,6 +84,7 @@ impl SkillsListCommand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SkillListConfig {
+    tenant_id: String,
     owner_id: String,
     standalone_root: PathBuf,
     profile: RebornProfile,
@@ -96,7 +98,9 @@ fn build_skill_list_config(config: &RebornBootConfig) -> anyhow::Result<SkillLis
             "zlo skills currently supports profile=local-dev, profile=local-dev-yolo, profile=hosted-single-tenant, profile=hosted-single-tenant-volume, profile=hosted-single-tenant-volume-sandboxed, or profile=hosted-single-tenant-volume-sandboxed-railway; got profile={profile}"
         );
     }
+    let identity = crate::runtime::runtime_identity(config_file.as_ref());
     Ok(SkillListConfig {
+        tenant_id: identity.tenant_id,
         owner_id: crate::runtime::default_owner_id(config_file.as_ref()).to_string(),
         standalone_root: crate::runtime::local_runtime_storage_root(config, profile),
         profile,

@@ -68,3 +68,51 @@ async fn mirrors_skill_folders_with_relative_paths_and_skips_metadata() {
         .expect("script mirrored");
     assert_eq!(body.as_slice(), b"/skills/alpha/scripts/run.py");
 }
+
+#[tokio::test]
+async fn skips_oversized_skill_without_failing_other_skills() {
+    let fs = filesystem();
+    let owner = scope();
+    write(&fs, &owner, "/skills/alpha/SKILL.md").await;
+    fs.write_bytes(
+        &owner,
+        &ScopedPath::new("/skills/huge/SKILL.md").expect("path"),
+        vec![b'x'; 256],
+    )
+    .await
+    .expect("write huge");
+    write(&fs, &owner, "/skills/zeta/SKILL.md").await;
+
+    let skills = StoreUserSkillFiles::new(Arc::clone(&fs), owner)
+        .with_max_total_bytes(128)
+        .user_skills()
+        .await
+        .expect("oversized skill must be skipped, not fail the mirror");
+
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["alpha", "zeta"]);
+}
+
+#[tokio::test]
+async fn hidden_skills_do_not_consume_mirror_budget() {
+    let fs = filesystem();
+    let owner = scope();
+    fs.write_bytes(
+        &owner,
+        &ScopedPath::new("/skills/hidden-big/SKILL.md").expect("path"),
+        vec![b'x'; 100],
+    )
+    .await
+    .expect("write hidden-big");
+    write(&fs, &owner, "/skills/visible/SKILL.md").await;
+
+    let hidden = std::collections::HashSet::from(["hidden-big".to_string()]);
+    let skills = StoreUserSkillFiles::new(Arc::clone(&fs), owner)
+        .with_max_total_bytes(64)
+        .visible_user_skills(&hidden)
+        .await
+        .expect("visible skills read");
+
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["visible"]);
+}

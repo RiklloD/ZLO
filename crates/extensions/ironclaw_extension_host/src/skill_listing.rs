@@ -1,5 +1,7 @@
 use std::collections::HashSet;
 
+use ironclaw_host_api::ids::{InvocationId, TenantId};
+use ironclaw_host_api::resource::LOCAL_DEFAULT_TENANT_ID;
 use ironclaw_skills::{
     ManagedSkillSource, ScopedSkillManagementBuildError, ScopedSkillManagementError,
     SkillManagementError, SkillManagementErrorKind,
@@ -13,12 +15,27 @@ pub async fn list_reborn_local_skills(
     owner_id: impl Into<String>,
     standalone_storage_root: impl Into<std::path::PathBuf>,
 ) -> Result<Vec<ironclaw_skills::SkillSummary>, RebornSkillListError> {
+    list_reborn_local_skills_for_tenant(LOCAL_DEFAULT_TENANT_ID, owner_id, standalone_storage_root)
+        .await
+}
+
+pub async fn list_reborn_local_skills_for_tenant(
+    tenant_id: impl Into<String>,
+    owner_id: impl Into<String>,
+    standalone_storage_root: impl Into<std::path::PathBuf>,
+) -> Result<Vec<ironclaw_skills::SkillSummary>, RebornSkillListError> {
+    let tenant_id =
+        TenantId::new(tenant_id.into()).map_err(|error| RebornSkillListError::InvalidRequest {
+            reason: error.to_string(),
+        })?;
     let mut skills =
         match build_existing_standalone_skill_management_port(owner_id, standalone_storage_root)? {
             Some(skill_management) => {
-                let scope = skill_management
+                let mut scope = skill_management
                     .owner_scope()
                     .map_err(map_local_skill_management_error)?;
+                scope.tenant_id = tenant_id;
+                scope.invocation_id = InvocationId::new();
                 skill_management
                     .list_for_scope(scope)
                     .await
@@ -252,6 +269,29 @@ mod tests {
         assert_eq!(system_coding.len(), 1);
         assert_eq!(system_coding[0].description, bundled_coding.description);
         assert_ne!(system_coding[0].description, "old system description");
+    }
+
+    #[tokio::test]
+    async fn local_skill_list_for_tenant_reads_configured_tenant_instead_of_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage_root = dir.path().join("standalone");
+        let skill_dir = storage_root.join("tenants/reborn-cli/users/list-owner/skills/cli-skill");
+        std::fs::create_dir_all(&skill_dir).expect("skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: cli-skill\ndescription: tenant test\n---\nUse cli-skill.\n",
+        )
+        .expect("skill file");
+
+        let result = list_reborn_local_skills_for_tenant("reborn-cli", "list-owner", &storage_root)
+            .await
+            .expect("list skills for reborn-cli tenant");
+        assert!(result.iter().any(|skill| skill.name == "cli-skill"));
+
+        let default_result = list_reborn_local_skills("list-owner", &storage_root)
+            .await
+            .expect("list skills for default tenant");
+        assert!(!default_result.iter().any(|skill| skill.name == "cli-skill"));
     }
 
     fn write_skill(storage_root: &std::path::Path, name: &str) {

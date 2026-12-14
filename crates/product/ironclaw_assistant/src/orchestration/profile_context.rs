@@ -39,6 +39,18 @@ pub struct SkillFiles {
 #[async_trait]
 pub trait UserSkillFiles: Send + Sync {
     async fn user_skills(&self) -> Result<Vec<SkillFiles>, String>;
+
+    /// Like [`Self::user_skills`], skipping skills named in `hidden` before
+    /// reading their file bytes so hidden skills neither slow turns nor
+    /// consume the mirror size budget.
+    async fn visible_user_skills(
+        &self,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<SkillFiles>, String> {
+        let mut skills = self.user_skills().await?;
+        skills.retain(|skill| !hidden.contains(&skill.name));
+        Ok(skills)
+    }
 }
 
 /// [`ProfileContextSource`] over the skill store and the profile folders.
@@ -60,16 +72,17 @@ impl ProfileContextSource for CliProfileContext {
         profile: &ProfileRecord,
     ) -> Result<TurnProfile, OrchestratorError> {
         let folder = Some(self.home.folder(profile)).filter(|f| f.is_dir());
-        let hidden: HashSet<&str> = profile
-            .settings
-            .hidden_skills
-            .iter()
-            .map(String::as_str)
-            .collect();
-        let mut shown = self.skills.user_skills().await.map_err(|reason| {
-            OrchestratorError::Runtime(RuntimeError::Unavailable(format!("skill store: {reason}")))
-        })?;
-        shown.retain(|s| !hidden.contains(s.name.as_str()));
+        let hidden: HashSet<String> = profile.settings.hidden_skills.iter().cloned().collect();
+        let mut shown = self
+            .skills
+            .visible_user_skills(&hidden)
+            .await
+            .map_err(|reason| {
+                OrchestratorError::Runtime(RuntimeError::Unavailable(format!(
+                    "skill store: {reason}"
+                )))
+            })?;
+        shown.retain(|s| !hidden.contains(&s.name));
         shown.sort_by(|a, b| a.name.cmp(&b.name));
         let dir = self.home.cli_skills().join(profile.profile_id.as_str());
         let skills = mirror(&dir, &shown).await.map_err(|error| {

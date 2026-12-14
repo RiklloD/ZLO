@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
-use ironclaw_host_api::ids::UserId;
+use ironclaw_host_api::ids::{TenantId, UserId};
+use ironclaw_host_api::resource::LOCAL_DEFAULT_TENANT_ID;
 
 use crate::RebornBuildError;
 use crate::root::default_system_prompt::seed_default_system_prompt;
@@ -8,27 +9,24 @@ use crate::root::default_system_prompt::seed_default_system_prompt;
 const DEFAULT_SYSTEM_PROMPT_PATH: &str = "system/prompts/default-system.md";
 #[cfg(all(test, unix))]
 pub(crate) use ironclaw_extension_host::bundled_skills::LEGACY_SKILLS_BACKFILL_MARKER;
-const STANDALONE_LEGACY_SKILL_TENANTS: [&str; 2] = ["default", "reborn-cli"];
 
-/// Apply the legacy standalone skill-tree migration to every tenant identity
-/// this standalone host profile supports.
+/// Apply the legacy standalone skill-tree migration to the active runtime tenant.
 pub(crate) fn backfill_legacy_user_skills(
     storage_root: &Path,
+    tenant_id: &TenantId,
     owner_user_id: &UserId,
 ) -> Result<(), RebornBuildError> {
     let legacy_root = storage_root.join("skills");
-    for tenant_id in STANDALONE_LEGACY_SKILL_TENANTS {
-        let scoped_root = storage_root
-            .join("tenants")
-            .join(tenant_id)
-            .join("users")
-            .join(owner_user_id.as_str())
-            .join("skills");
-        ironclaw_extension_host::bundled_skills::backfill_legacy_skill_tree(
-            &legacy_root,
-            &scoped_root,
-        )?;
-    }
+    let scoped_root = storage_root
+        .join("tenants")
+        .join(tenant_id.as_str())
+        .join("users")
+        .join(owner_user_id.as_str())
+        .join("skills");
+    ironclaw_extension_host::bundled_skills::backfill_legacy_skill_tree(
+        &legacy_root,
+        &scoped_root,
+    )?;
     Ok(())
 }
 
@@ -81,13 +79,33 @@ async fn record_skill_disk_import(
 pub(crate) async fn import_host_disk_skills_into_database(
     storage_root: &Path,
     filesystem: &std::sync::Arc<ironclaw_filesystem::CompositeRootFilesystem>,
+    active_tenant_id: &TenantId,
 ) -> Result<(), RebornBuildError> {
     use ironclaw_filesystem::RootFilesystem;
     use ironclaw_host_api::path::VirtualPath;
 
     let tenants_root = storage_root.join("tenants");
     let mut imported = 0usize;
-    for (host_path, virtual_path) in disk_skill_files(&tenants_root) {
+
+    // Import the active tenant first, then consolidate any legacy `default` tenant
+    // disk skills into the active tenant (without duplicating into `/tenants/default`).
+    // Because both passes share the target's per-file marker under `active_tenant_id`,
+    // a skill deleted from the active tenant is never resurrected by a stale `default`
+    // copy on this host or another machine sharing the same database.
+    let mut candidates = disk_skill_files_for_tenant(
+        &tenants_root,
+        active_tenant_id.as_str(),
+        active_tenant_id.as_str(),
+    );
+    if active_tenant_id.as_str() != LOCAL_DEFAULT_TENANT_ID {
+        candidates.extend(disk_skill_files_for_tenant(
+            &tenants_root,
+            LOCAL_DEFAULT_TENANT_ID,
+            active_tenant_id.as_str(),
+        ));
+    }
+
+    for (host_path, virtual_path) in candidates {
         let target = VirtualPath::new(&virtual_path)?;
         let marker = VirtualPath::new(format!("{SKILL_DISK_IMPORT_MARKER_ROOT}{virtual_path}"))?;
         // Already migrated. Re-reading the disk copy here resurrects a skill the user has deleted.
@@ -116,38 +134,152 @@ pub(crate) async fn import_host_disk_skills_into_database(
             imported += 1;
         }
     }
+
+    // Consolidate any pre-fix DB-only skills previously written under `/tenants/default/...`
+    // (for example via the old `LifecycleProductAction::SkillInstall` default-tenant bug)
+    // into `/tenants/<active_tenant_id>/...`, gated by the same per-file target marker.
+    if active_tenant_id.as_str() != LOCAL_DEFAULT_TENANT_ID {
+        imported += consolidate_legacy_default_db_skills(filesystem, active_tenant_id).await?;
+    }
+
     if imported > 0 {
         tracing::info!(
             imported,
+            tenant = active_tenant_id.as_str(),
             "imported host-disk skills into the database-backed skill tree"
         );
     }
     Ok(())
 }
 
-/// Every file under `tenants/<tenant>/users/<user>/skills/**`, paired with its database path.
-///
-/// Walks only that shape, so nothing else under `tenants/` is copied into the skill tree.
-fn disk_skill_files(tenants_root: &Path) -> Vec<(PathBuf, String)> {
-    let mut found = Vec::new();
-    let Ok(tenants) = std::fs::read_dir(tenants_root) else {
-        return found;
+async fn consolidate_legacy_default_db_skills(
+    filesystem: &std::sync::Arc<ironclaw_filesystem::CompositeRootFilesystem>,
+    active_tenant_id: &TenantId,
+) -> Result<usize, RebornBuildError> {
+    use ironclaw_filesystem::{FileType, RootFilesystem};
+    use ironclaw_host_api::path::VirtualPath;
+
+    let legacy_users_root = VirtualPath::new(format!("/tenants/{LOCAL_DEFAULT_TENANT_ID}/users"))?;
+    let Ok(users) = RootFilesystem::list_dir(filesystem.as_ref(), &legacy_users_root).await else {
+        return Ok(0);
     };
-    for tenant in tenants.flatten() {
-        let tenant_id = tenant.file_name().to_string_lossy().to_string();
-        let Ok(users) = std::fs::read_dir(tenant.path().join("users")) else {
+
+    let mut imported = 0usize;
+    for user in users {
+        if user.file_type != FileType::Directory {
+            continue;
+        }
+        let user_id = user.name;
+        let source_skills_root =
+            format!("/tenants/{LOCAL_DEFAULT_TENANT_ID}/users/{user_id}/skills");
+        let Ok(source_root_path) = VirtualPath::new(&source_skills_root) else {
             continue;
         };
-        for user in users.flatten() {
-            let user_id = user.file_name().to_string_lossy().to_string();
-            let skills_root = user.path().join("skills");
-            collect_files_under(&skills_root, &skills_root, &mut |relative, host_path| {
-                found.push((
-                    host_path.to_path_buf(),
-                    format!("/tenants/{tenant_id}/users/{user_id}/skills/{relative}"),
-                ));
-            });
+        let mut stack = vec![source_root_path];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = RootFilesystem::list_dir(filesystem.as_ref(), &dir).await else {
+                continue;
+            };
+            for entry in entries {
+                if entry.name.starts_with('.') {
+                    continue;
+                }
+                let child_raw = format!("{}/{}", dir.as_str(), entry.name);
+                let Ok(child_path) = VirtualPath::new(&child_raw) else {
+                    continue;
+                };
+                match entry.file_type {
+                    FileType::Directory => stack.push(child_path),
+                    FileType::File => {
+                        let Some(relative) = child_raw
+                            .strip_prefix(&source_skills_root)
+                            .and_then(|rest| rest.strip_prefix('/'))
+                        else {
+                            continue;
+                        };
+                        let target_raw = format!(
+                            "/tenants/{}/users/{user_id}/skills/{relative}",
+                            active_tenant_id.as_str()
+                        );
+                        let Ok(target) = VirtualPath::new(&target_raw) else {
+                            continue;
+                        };
+                        let Ok(marker) = VirtualPath::new(format!(
+                            "{SKILL_DISK_IMPORT_MARKER_ROOT}{target_raw}"
+                        )) else {
+                            continue;
+                        };
+                        if RootFilesystem::stat(filesystem.as_ref(), &marker)
+                            .await
+                            .is_ok()
+                        {
+                            continue;
+                        }
+                        if RootFilesystem::stat(filesystem.as_ref(), &target)
+                            .await
+                            .is_ok()
+                        {
+                            record_skill_disk_import(filesystem, &marker).await;
+                            continue;
+                        }
+                        let Ok(bytes) =
+                            RootFilesystem::read_file(filesystem.as_ref(), &child_path).await
+                        else {
+                            continue;
+                        };
+                        if RootFilesystem::write_file(filesystem.as_ref(), &target, &bytes)
+                            .await
+                            .is_ok()
+                        {
+                            record_skill_disk_import(filesystem, &marker).await;
+                            imported += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
+    }
+    Ok(imported)
+}
+
+/// Every regular file under `tenants/<source_tenant>/users/<user>/skills/**`,
+/// paired with its target database path under `<target_tenant>`.
+///
+/// Walks only that shape, skips symlinks and top-level dot-files (such as
+/// `.legacy-skills-backfilled`), so nothing else under `tenants/` is copied
+/// into the skill tree and symlink loops cannot hang startup.
+fn disk_skill_files_for_tenant(
+    tenants_root: &Path,
+    source_tenant_id: &str,
+    target_tenant_id: &str,
+) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    let users_root = tenants_root.join(source_tenant_id).join("users");
+    let Ok(users) = std::fs::read_dir(&users_root) else {
+        return found;
+    };
+    for user in users.flatten() {
+        let Ok(meta) = user.path().symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let user_id = user.file_name().to_string_lossy().to_string();
+        let skills_root = user.path().join("skills");
+        let Ok(skills_meta) = skills_root.symlink_metadata() else {
+            continue;
+        };
+        if !skills_meta.is_dir() {
+            continue;
+        }
+        collect_files_under(&skills_root, &skills_root, &mut |relative, host_path| {
+            found.push((
+                host_path.to_path_buf(),
+                format!("/tenants/{target_tenant_id}/users/{user_id}/skills/{relative}"),
+            ));
+        });
     }
     found
 }
@@ -158,11 +290,24 @@ fn collect_files_under(base: &Path, dir: &Path, visit: &mut impl FnMut(String, &
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             collect_files_under(base, &path, visit);
-        } else if path.is_file()
+        } else if meta.is_file()
             && let Ok(relative) = path.strip_prefix(base)
         {
+            if relative
+                .components()
+                .next()
+                .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'))
+            {
+                continue;
+            }
             // Forward slashes: this becomes a VirtualPath, not a host path.
             let relative = relative
                 .components()
@@ -177,12 +322,14 @@ fn collect_files_under(base: &Path, dir: &Path, visit: &mut impl FnMut(String, &
 /// Initializes standalone host content after storage roots are prepared.
 pub(crate) async fn bootstrap_standalone_host(
     storage_root: &Path,
+    tenant_id: &TenantId,
     owner_user_id: &UserId,
 ) -> Result<PathBuf, RebornBuildError> {
     let backfill_root = storage_root.to_path_buf();
+    let backfill_tenant_id = tenant_id.clone();
     let backfill_owner_user_id = owner_user_id.clone();
     tokio::task::spawn_blocking(move || {
-        backfill_legacy_user_skills(&backfill_root, &backfill_owner_user_id)
+        backfill_legacy_user_skills(&backfill_root, &backfill_tenant_id, &backfill_owner_user_id)
     })
     .await
     .map_err(|error| RebornBuildError::InvalidConfig {
@@ -202,17 +349,22 @@ pub(crate) async fn bootstrap_standalone_host(
 }
 
 #[cfg(test)]
-mod skill_disk_import_tests {
+mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
     use ironclaw_filesystem::{InMemoryBackend, RootFilesystem};
+    use ironclaw_host_api::ids::TenantId;
     use ironclaw_host_api::path::VirtualPath;
 
     use super::import_host_disk_skills_into_database;
 
     const TENANT: &str = "import-tenant";
     const USER: &str = "import-user";
+
+    fn active_tenant() -> TenantId {
+        TenantId::new(TENANT).expect("tenant id")
+    }
 
     fn virtual_skill_path(name: &str) -> VirtualPath {
         VirtualPath::new(format!(
@@ -221,10 +373,10 @@ mod skill_disk_import_tests {
         .expect("virtual skill path")
     }
 
-    fn seed_skill_on_disk(storage_root: &Path, name: &str) {
+    fn seed_skill_on_disk_for_tenant(storage_root: &Path, tenant: &str, name: &str) {
         let dir = storage_root
             .join("tenants")
-            .join(TENANT)
+            .join(tenant)
             .join("users")
             .join(USER)
             .join("skills")
@@ -235,6 +387,10 @@ mod skill_disk_import_tests {
             format!("---\nname: {name}\ndescription: {name}\n---\n\nbody\n"),
         )
         .expect("skill body");
+    }
+
+    fn seed_skill_on_disk(storage_root: &Path, name: &str) {
+        seed_skill_on_disk_for_tenant(storage_root, TENANT, name);
     }
 
     fn database_filesystem() -> Arc<ironclaw_filesystem::CompositeRootFilesystem> {
@@ -254,14 +410,15 @@ mod skill_disk_import_tests {
     async fn a_skill_appearing_on_disk_after_the_first_import_is_still_imported() {
         let storage = tempfile::tempdir().expect("temp storage root");
         let filesystem = database_filesystem();
+        let tenant = active_tenant();
 
         seed_skill_on_disk(storage.path(), "first");
-        import_host_disk_skills_into_database(storage.path(), &filesystem)
+        import_host_disk_skills_into_database(storage.path(), &filesystem, &tenant)
             .await
             .expect("first import runs");
 
         seed_skill_on_disk(storage.path(), "second");
-        import_host_disk_skills_into_database(storage.path(), &filesystem)
+        import_host_disk_skills_into_database(storage.path(), &filesystem, &tenant)
             .await
             .expect("second import runs");
 
@@ -284,9 +441,10 @@ mod skill_disk_import_tests {
     async fn an_imported_skill_deleted_from_the_database_is_not_resurrected() {
         let storage = tempfile::tempdir().expect("temp storage root");
         let filesystem = database_filesystem();
+        let tenant = active_tenant();
 
         seed_skill_on_disk(storage.path(), "removed-later");
-        import_host_disk_skills_into_database(storage.path(), &filesystem)
+        import_host_disk_skills_into_database(storage.path(), &filesystem, &tenant)
             .await
             .expect("first import runs");
 
@@ -295,7 +453,7 @@ mod skill_disk_import_tests {
             .await
             .expect("user deletes the skill through the product");
 
-        import_host_disk_skills_into_database(storage.path(), &filesystem)
+        import_host_disk_skills_into_database(storage.path(), &filesystem, &tenant)
             .await
             .expect("second import runs");
 
@@ -306,5 +464,82 @@ mod skill_disk_import_tests {
             "a skill the user deleted must stay deleted; the disk copy outlives the deletion, so an \
              import that re-reads it resurrects a skill the user removed"
         );
+    }
+
+    /// Legacy `tenants/default` disk skills are consolidated into the active tenant
+    /// without duplicating `/tenants/default` in the database, and a second host with
+    /// a stale `tenants/default` copy cannot resurrect a deleted skill.
+    #[tokio::test]
+    async fn legacy_default_disk_skills_consolidate_into_active_tenant_without_duplicating_or_resurrecting()
+     {
+        let machine_a = tempfile::tempdir().expect("machine a");
+        let machine_b = tempfile::tempdir().expect("machine b");
+        let filesystem = database_filesystem();
+        let tenant = active_tenant();
+
+        seed_skill_on_disk_for_tenant(machine_a.path(), "default", "legacy-only");
+        import_host_disk_skills_into_database(machine_a.path(), &filesystem, &tenant)
+            .await
+            .expect("machine a import runs");
+
+        let target = virtual_skill_path("legacy-only");
+        let default_db_path = VirtualPath::new(format!(
+            "/tenants/default/users/{USER}/skills/legacy-only/SKILL.md"
+        ))
+        .expect("default db path");
+        assert!(
+            RootFilesystem::stat(filesystem.as_ref(), &target)
+                .await
+                .is_ok(),
+            "legacy default-tenant skill must consolidate into the active tenant"
+        );
+        assert!(
+            RootFilesystem::stat(filesystem.as_ref(), &default_db_path)
+                .await
+                .is_err(),
+            "import must not create a duplicate /tenants/default entry in the database"
+        );
+
+        RootFilesystem::delete(filesystem.as_ref(), &target)
+            .await
+            .expect("user deletes skill on machine a");
+
+        // Machine B shares the database and still has a stale legacy `tenants/default` copy on disk.
+        seed_skill_on_disk_for_tenant(machine_b.path(), "default", "legacy-only");
+        import_host_disk_skills_into_database(machine_b.path(), &filesystem, &tenant)
+            .await
+            .expect("machine b import runs");
+
+        assert!(
+            RootFilesystem::stat(filesystem.as_ref(), &target)
+                .await
+                .is_err(),
+            "a second machine with a stale tenants/default copy must not resurrect a deleted skill"
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_default_db_skills_consolidate_into_active_tenant_without_overwriting() {
+        let storage = tempfile::tempdir().expect("storage");
+        let filesystem = database_filesystem();
+        let tenant = active_tenant();
+
+        let default_only = VirtualPath::new(format!(
+            "/tenants/default/users/{USER}/skills/db-legacy/SKILL.md"
+        ))
+        .expect("default db path");
+        RootFilesystem::write_file(filesystem.as_ref(), &default_only, b"from-default")
+            .await
+            .expect("seed default db skill");
+
+        import_host_disk_skills_into_database(storage.path(), &filesystem, &tenant)
+            .await
+            .expect("consolidate default db skill");
+
+        let migrated =
+            RootFilesystem::read_file(filesystem.as_ref(), &virtual_skill_path("db-legacy"))
+                .await
+                .expect("consolidated skill readable in active tenant");
+        assert_eq!(migrated, b"from-default");
     }
 }

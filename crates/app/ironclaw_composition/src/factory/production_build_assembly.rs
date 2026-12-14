@@ -293,7 +293,13 @@ async fn build_local_storage_production_shaped(
         UserId::new(context.owner_id.clone()).map_err(|error| RebornBuildError::InvalidConfig {
             reason: error.to_string(),
         })?;
-    let default_system_prompt_path = bootstrap_standalone_host(root, &owner_user_id).await?;
+    let active_tenant_id = super::extension_lifecycle_surface_context(
+        owner_user_id.clone(),
+        context.local_runtime_identity.as_ref(),
+    )?
+    .tenant_id;
+    let default_system_prompt_path =
+        bootstrap_standalone_host(root, &active_tenant_id, &owner_user_id).await?;
 
     let filesystem_bundle =
         build_filesystem(root, workspace_root, host_home_root, storage_backend_input).await?;
@@ -308,11 +314,7 @@ async fn build_local_storage_production_shaped(
     let cli_skill_usage = ironclaw_cli_providers::skill_listing::CliSkillUsage::new(
         skill_usage.clone(),
         ironclaw_skills::usage::SkillUsageOwner {
-            tenant_id: super::extension_lifecycle_surface_context(
-                owner_user_id.clone(),
-                context.local_runtime_identity.as_ref(),
-            )?
-            .tenant_id,
+            tenant_id: active_tenant_id.clone(),
             user_id: owner_user_id.clone(),
         },
     );
@@ -342,8 +344,12 @@ async fn build_local_storage_production_shaped(
     let filesystem = filesystem_bundle.filesystem;
     // Skills are read only from the database now, so anything the legacy backfill (or a pre-upgrade
     // agent install) left on the host disk has to be brought across or it is silently lost.
-    crate::standalone_bootstrap_assembly::import_host_disk_skills_into_database(root, &filesystem)
-        .await?;
+    crate::standalone_bootstrap_assembly::import_host_disk_skills_into_database(
+        root,
+        &filesystem,
+        &active_tenant_id,
+    )
+    .await?;
     context.workspace_filesystems = Some(host_access.build_workspace_filesystems(
         Arc::clone(&filesystem),
         context.workspace_scoped_per_caller,
