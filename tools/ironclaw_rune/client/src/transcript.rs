@@ -579,7 +579,9 @@ fn borrowed_rows(messages: &[TimelineMessage], prefix: &str, rows: &mut Vec<Row>
     for message in messages {
         let key = format!("{prefix}{}", message.message_id);
         let text = shown_text(message);
-        if text.trim().is_empty() {
+        if text.trim().is_empty()
+            || (message.kind == MessageKind::User && is_delegated_result(&text))
+        {
             continue;
         }
         rows.push(match message.kind {
@@ -788,6 +790,7 @@ impl Transcript {
                     && !claimed.contains(m.message_id.as_str())
                     && m.steer_id.is_none()
                     && m.steer.is_none()
+                    && !is_delegated_result(m.content.as_deref().unwrap_or_default())
             };
             let same_text = |m: &&TimelineMessage| {
                 let content = m.content.as_deref().unwrap_or_default();
@@ -1612,6 +1615,8 @@ impl Transcript {
         self.durable
             .iter()
             .filter(|m| m.kind == MessageKind::User && m.is_visible())
+            // The engine's result turn is no prompt: nothing shows for it.
+            .filter(|m| !is_delegated_result(&shown_text(m)))
             .filter(|m| {
                 m.turn_run_id
                     .as_deref()
@@ -3075,6 +3080,9 @@ mod tests {
                 "result",
             ]
         );
+        // The result turn is no prompt of the person's (Outputs headings).
+        let prompts: Vec<String> = t.prompts().into_iter().map(|p| p.text).collect();
+        assert_eq!(prompts, ["review it"]);
     }
 
     /// A CLI thread's stored calls show when it is opened again: named by
