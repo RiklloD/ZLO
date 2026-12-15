@@ -244,7 +244,7 @@ pub fn start(s: &mut State) {
     if s.fixture {
         return;
     }
-    let path = crate::system::search_path();
+    let path = with_install_dirs(&crate::system::search_path());
     let Some(agy) = crate::system::find_on_path("agy", &path) else {
         fail(
             s,
@@ -276,6 +276,7 @@ pub fn start(s: &mut State) {
     });
     match spawned {
         Ok(process) => {
+            crate::cli_install::track_group(process.pgid);
             if let Some(l) = s.agy_login.current_mut(generation) {
                 l.process = Some(process);
             }
@@ -299,6 +300,24 @@ pub fn start(s: &mut State) {
             );
         }
     });
+}
+
+/// The login PATH plus where installers put agy, so an agy installed this
+/// session (the login PATH is read once) is found like the backend finds it.
+fn with_install_dirs(path: &str) -> String {
+    let mut parts: Vec<String> = vec![path.to_string()];
+    if let Some(home) = dirs::home_dir() {
+        parts.push(home.join(".local/bin").to_string_lossy().into_owned());
+    }
+    parts.extend(
+        [
+            "/opt/homebrew/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/usr/local/bin",
+        ]
+        .map(String::from),
+    );
+    parts.join(":")
 }
 
 /// The profile folder, private like the backend makes it.
@@ -332,12 +351,21 @@ fn landed(s: &mut State, generation: u64, event: Event, tx: &mut rune::Tx) {
             }
         }
         Event::Done(Ok(())) => {
+            if let Some(process) = l.process.take() {
+                crate::cli_install::untrack_group(process.pgid);
+            }
             s.agy_login.current = None;
             signed_in(s);
         }
         Event::Done(Err(why)) => {
-            l.process = None;
-            l.phase = Phase::Failed(why);
+            // The timeout already said why; agy's exit from its SIGTERM
+            // must not replace that.
+            if !matches!(l.phase, Phase::Failed(_)) {
+                l.phase = Phase::Failed(why);
+            }
+            if let Some(process) = l.process.take() {
+                crate::cli_install::untrack_group(process.pgid);
+            }
         }
     }
 }
@@ -377,6 +405,7 @@ pub fn cancel(s: &mut State) {
 fn stop_process(s: &mut State) {
     if let Some(process) = s.agy_login.current.as_mut().and_then(|l| l.process.take()) {
         crate::cli_install::signal_group(process.pgid, "-TERM");
+        crate::cli_install::untrack_group(process.pgid);
     }
 }
 
