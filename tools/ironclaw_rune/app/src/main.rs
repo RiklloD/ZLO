@@ -15,6 +15,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_code))]
 
 mod alerts;
+mod auto_login;
 mod backdrop;
 mod bench;
 mod chat;
