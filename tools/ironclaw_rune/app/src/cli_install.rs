@@ -639,6 +639,20 @@ fn live_groups() -> &'static std::sync::Mutex<LiveGroups> {
     LIVE.get_or_init(Default::default)
 }
 
+/// Another process group the app owns (the Antigravity sign-in), so
+/// [`stop_all`] kills it at quit too.
+pub(crate) fn track_group(pgid: u32) {
+    if let Ok(mut live) = live_groups().lock() {
+        live.groups.insert(pgid);
+    }
+}
+
+pub(crate) fn untrack_group(pgid: u32) {
+    if let Ok(mut live) = live_groups().lock() {
+        live.groups.remove(&pgid);
+    }
+}
+
 /// How long a killed group gets to be gone before the worker moves on.
 const GROUP_GONE_WAIT: Duration = Duration::from_secs(2);
 
@@ -684,7 +698,7 @@ pub fn stop_all() {
     }
 }
 
-fn signal_group(pgid: u32, signal: &str) {
+pub(crate) fn signal_group(pgid: u32, signal: &str) {
     // silent-ok: the group may have exited already.
     let _ = Command::new("/bin/kill")
         .args([signal, "--", &format!("-{pgid}")])

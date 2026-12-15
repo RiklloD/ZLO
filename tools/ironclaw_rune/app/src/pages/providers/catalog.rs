@@ -123,7 +123,9 @@ pub const KNOWN_CLIS: &[KnownCli] = &[
         install: Some("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
         // Signs in with Google in the browser, then exits (`agy acp
         // --help`: "ACP terminal auth"). agy 1.5 keeps the sign-in in the OS
-        // keyring, which `agy acp` shares whatever profile it runs on.
+        // keyring, which `agy acp` shares whatever profile it runs on. On
+        // the backend's own computer the app runs it itself on ZLO's
+        // profile (`agy_login`); this is the command for another computer.
         login: Some("agy acp --login"),
         planned: false,
         legacy_runtime: true,

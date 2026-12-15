@@ -113,6 +113,8 @@ pub struct State {
     pub intro: crate::workspace::intro::Intro,
     /// Coding-agent CLIs being installed from the app (`cli_install`).
     pub cli_installs: crate::cli_install::Installs,
+    /// Antigravity's sign-in run from the app (`agy_login`).
+    pub agy_login: crate::agy_login::AgyLogin,
     /// One live-stream slot per chat pane (`chat::StreamLanes`).
     pub stream_lanes: crate::chat::StreamLanes,
 }
@@ -159,6 +161,7 @@ impl State {
             prewarm: Default::default(),
             intro: Default::default(),
             cli_installs: Default::default(),
+            agy_login: Default::default(),
             stream_lanes: Default::default(),
         }
     }

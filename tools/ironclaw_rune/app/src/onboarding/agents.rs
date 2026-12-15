@@ -419,6 +419,13 @@ fn close_terminal(s: &mut State) {
     request_catalog(s, true);
 }
 
+/// A sign-in run from the app (`agy_login`) finished: look for it as
+/// after a sign-in panel closed.
+pub(crate) fn sign_in_finished(s: &mut State, driver: Driver) {
+    watch_sign_in(s, driver);
+    request_catalog(s, true);
+}
+
 /// How often setup looks again while it waits for a sign-in, and for how
 /// long. However late the gateway learns of a sign-in (some agents keep it
 /// where it can only check now and then), a look lands within a poll of
@@ -508,6 +515,9 @@ pub fn view(s: &State, k: &Kit) -> StepView {
     if let Some(t) = &a.terminal {
         body = body.child(terminal_panel(s, k, t));
     }
+    if let Some(panel) = crate::agy_login::panel(s, k) {
+        body = body.child(panel);
+    }
     if crate::cli_install::restarting(s) {
         body = body.child(
             spinner_line(p, k, "Restarting IronClaw so it finds the new agent…")
@@ -592,7 +602,7 @@ fn agent_row(s: &State, k: &Kit, driver: Driver) -> El {
             "Installed. Sign in to use your plan; if it has no sign-in, install the CLI."
         }
     };
-    let terminal_open = a.terminal.is_some();
+    let terminal_open = a.terminal.is_some() || s.agy_login.current.is_some();
     // Each state's trailing part is its own keyed element, so a change
     // (Checking… → Ready) fades one out as the next comes in.
     let button = |label: &'static str, install: bool, key: String| {
@@ -687,10 +697,13 @@ fn agent_row(s: &State, k: &Kit, driver: Driver) -> El {
 }
 
 /// Install runs the installer here when this Mac has the backend
-/// (`cli_install`); another computer's install, and every sign-in, opens the
-/// command in Terminal.
+/// (`cli_install`), and Antigravity signs in here too (`agy_login`);
+/// another computer's install, and every other sign-in, opens the command
+/// in Terminal.
 fn press(s: &mut State, driver: Driver, install: bool) {
-    if install
+    if !install && driver == Driver::Antigravity && crate::agy_login::available(s) {
+        crate::agy_login::start(s);
+    } else if install
         && driver
             .known()
             .is_some_and(|k| crate::cli_install::can_install_here(s, k))
@@ -1291,6 +1304,28 @@ mod tests {
                 Driver::ClaudeCode
             ),
             AgentState::SignIn
+        );
+    }
+
+    /// Antigravity signs in inside the app (link, then the pasted code),
+    /// never in Terminal; the other agents keep their Terminal sign-in.
+    #[test]
+    fn antigravity_signs_in_here_and_the_others_in_terminal() {
+        let mut s = state();
+        s.fixture = true;
+        press(&mut s, Driver::Antigravity, false);
+        assert!(s.onboarding.agents.terminal.is_none());
+        assert_eq!(
+            s.agy_login.current.as_ref().map(|l| l.phase.clone()),
+            Some(crate::agy_login::Phase::Starting)
+        );
+        crate::agy_login::cancel(&mut s);
+        assert!(s.agy_login.current.is_none());
+        press(&mut s, Driver::ClaudeCode, false);
+        assert!(s.agy_login.current.is_none());
+        assert_eq!(
+            s.onboarding.agents.terminal.as_ref().map(|t| t.command),
+            Some("claude auth login")
         );
     }
 

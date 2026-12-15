@@ -26,7 +26,7 @@
 //! anyone out. Closing it finishes setup without importing (ZLO's usual
 //! import of every folder then runs, as before setup existed).
 
-mod agents;
+pub(crate) mod agents;
 pub mod fixtures;
 pub mod gateway;
 #[cfg(test)]

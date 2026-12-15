@@ -371,6 +371,22 @@ pub(super) fn render_cli(s: &State, k: &Kit) -> El {
                 && r.launch == Some(zlo_client::orchestration::CatalogLaunch::Legacy);
             let (status, action, below) = if legacy && s.cli_installs.get(known.runtime).is_some() {
                 not_found(s, k, known)
+            } else if known.runtime == "antigravity"
+                && !r.authenticated
+                && !hidden
+                && !r.needs_native_cli()
+                && crate::agy_login::available(s)
+            {
+                // Signs in from the row, as setup does (`agy_login`).
+                let busy = s.agy_login.current.is_some();
+                let action = pressable(
+                    button_sized("Sign in", Look::Outline, Size::XSmall)
+                        .disabled(busy)
+                        .on_press(crate::agy_login::start)
+                        .build(k),
+                )
+                .key("cli-signin-antigravity");
+                (status, Some(action), crate::agy_login::panel(s, k))
             } else {
                 let action = (legacy
                     && r.needs_native_cli()

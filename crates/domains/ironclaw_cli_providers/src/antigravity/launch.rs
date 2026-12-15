@@ -44,6 +44,22 @@ const KEPT_ENV: [&str; 10] = [
     "NO_PROXY",
 ];
 
+/// What `SSH_CONNECTION` the native CLI gets, if any. agy 1.5 ignores
+/// `AGY_ACP_FORCE_FILE_STORAGE` and keeps a Google sign-in in one OS
+/// keyring entry, unless it believes it runs over SSH (t3code
+/// `antigravityEnvironment`). ZLO can look that entry up only on macOS
+/// ([`super::signin::KeyringEntry::agy`]); elsewhere the agent, and the
+/// app's sign-in (Rune `agy_login`, which sets the same), run "over SSH",
+/// so the sign-in is the profile's `antigravity-oauth-token` that
+/// [`super::signin`] reads.
+fn ssh_connection(macos: bool) -> Option<std::ffi::OsString> {
+    (!macos).then(|| {
+        std::env::var_os("SSH_CONNECTION")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "127.0.0.1 0 127.0.0.1 0".into())
+    })
+}
+
 /// Which agent program a turn starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentLaunch {
@@ -117,6 +133,9 @@ pub(super) fn agent_command(c: &AntigravityConfig, cwd: &Path) -> Command {
         AgentLaunch::Cli { .. } => {
             if let Some(tmp) = std::env::var_os("TMPDIR") {
                 cmd.env("TMPDIR", tmp);
+            }
+            if let Some(ssh) = ssh_connection(cfg!(target_os = "macos")) {
+                cmd.env("SSH_CONNECTION", ssh);
             }
         }
     }
@@ -668,6 +687,24 @@ mod tests {
                 .any(|(k, v)| *k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v.is_some_and(|v| v == "true")),
             "{env:?}"
         );
+    }
+
+    /// Off macOS agy keeps its sign-in in the profile file ZLO reads (it
+    /// believes it runs over SSH); on macOS it stays in the keychain entry
+    /// ZLO looks up.
+    #[test]
+    fn off_macos_the_sign_in_stays_in_the_profile() {
+        assert_eq!(ssh_connection(true), None);
+        assert!(ssh_connection(false).is_some_and(|v| !v.is_empty()));
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path().join("p"), dir.path().join("s"), None);
+        let command = agent_command(&config, &config.work_dir);
+        let ssh = command
+            .as_std()
+            .get_envs()
+            .find(|(k, _)| *k == "SSH_CONNECTION")
+            .and_then(|(_, v)| v.map(ToOwned::to_owned));
+        assert_eq!(ssh, ssh_connection(cfg!(target_os = "macos")));
     }
 
     fn args(command: &Command) -> Vec<String> {
