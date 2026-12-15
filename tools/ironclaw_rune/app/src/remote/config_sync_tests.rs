@@ -160,6 +160,36 @@ fn a_connected_computer_gets_what_differs_once_and_says_what_is_left() {
 }
 
 #[test]
+fn profiles_that_arrive_show_in_the_pickers_at_once() {
+    let (mut s, mut pump, gw_a, gw_b) = two_computers(Computer::ThisMac);
+    let manifest = |id: &str, hash: &str| {
+        Answer::ok(
+            serde_json::json!({"schema_version": 1, "environment_id": id, "os": "linux",
+                "domains": {"profiles": {"hash": hash, "item_count": 1}}})
+            .to_string(),
+        )
+    };
+    let wrote = Answer::ok(
+        serde_json::json!({"outcome": "completed", "schema_version": 1,
+            "target_environment_id": "mac", "restart_required": [],
+            "domains": {"profiles": {"status": "applied", "applied_count": 19, "skipped_count": 0}}})
+        .to_string(),
+    );
+    gw_a.route("/config-sync/manifest", manifest("mac", "p0"));
+    gw_a.route("/config-sync/export", export());
+    gw_a.route("/config-sync/apply", wrote);
+    gw_a.route("/inbox", Answer::ok(INBOX));
+    gw_b.route("/config-sync/manifest", manifest("env-b", "p1"));
+    gw_b.route("/config-sync/export", export());
+    gw_b.route("/config-sync/apply", applied(&[]));
+    let before = gw_a.requests_to("/inbox");
+
+    config_sync::sync(&mut s);
+    settle(&mut s, &mut pump);
+    assert_eq!(gw_a.requests_to("/inbox"), before + 1);
+}
+
+#[test]
 fn matching_computers_exchange_two_reads_and_nothing_else() {
     let (mut s, mut pump, gw_a, gw_b) = two_computers(Computer::ThisMac);
     gw_a.route("/config-sync/manifest", manifest("mac", "c1", "p1"));
