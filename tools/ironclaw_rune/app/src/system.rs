@@ -126,6 +126,39 @@ pub fn computer_name_ready() -> Option<&'static str> {
     COMPUTER_NAME.get().map(String::as_str)
 }
 
+/// The name this computer's own backend reports (its environment label:
+/// the host name, unless the owner renamed it in setup), once known.
+static THIS_COMPUTER: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Remember the name this computer's own backend reports or just saved.
+/// Only ever this computer's backend: another computer's name (a peer, a
+/// synced setup) never lands here.
+pub fn set_this_computer_label(label: &str) {
+    if let Ok(mut saved) = THIS_COMPUTER.write() {
+        *saved = Some(label.trim().to_string()).filter(|l| !l.is_empty());
+    }
+}
+
+/// What ZLO calls the computer it runs on: the name its backend reports,
+/// else the host name, else a word that names no platform.
+pub fn this_computer_label() -> String {
+    let saved = THIS_COMPUTER.read().ok().and_then(|saved| saved.clone());
+    label_for_this_computer(saved.as_deref(), computer_name_ready())
+}
+
+/// The platform-neutral word for this computer when no name is known.
+pub const THIS_COMPUTER_WORD: &str = "This computer";
+
+fn label_for_this_computer(backend: Option<&str>, host: Option<&str>) -> String {
+    [backend, host]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or(THIS_COMPUTER_WORD)
+        .to_string()
+}
+
 /// What this computer is called when nothing better is known.
 pub const FALLBACK_NAME: &str = if cfg!(target_os = "macos") {
     "Mac"
@@ -186,6 +219,24 @@ pub fn find_on_path(name: &str, path: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Setup on a Linux PC said "This Mac" and offered no way to rename
+    /// it: the name is the backend's, else the host's, never a Mac.
+    #[test]
+    fn this_computer_is_named_by_its_backend_then_its_host_never_mac() {
+        assert_eq!(label_for_this_computer(None, Some("fedora")), "fedora");
+        assert_eq!(
+            label_for_this_computer(Some("Fedora desk"), Some("fedora")),
+            "Fedora desk",
+            "the name the owner saved wins over the host name"
+        );
+        assert_eq!(
+            label_for_this_computer(Some("  "), Some("fedora")),
+            "fedora"
+        );
+        assert_eq!(label_for_this_computer(None, None), THIS_COMPUTER_WORD);
+        assert!(!THIS_COMPUTER_WORD.contains("Mac"));
+    }
 
     #[test]
     fn the_script_shell_has_pipefail_where_it_can() {

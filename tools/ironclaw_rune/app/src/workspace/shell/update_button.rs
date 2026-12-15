@@ -194,7 +194,7 @@ pub fn tip(state: &FooterUpdate) -> String {
 /// A computer's name as the Computers page shows it.
 fn computer_label(s: &State, key: &str) -> String {
     if key == THIS_MAC {
-        return "This Mac".into();
+        return crate::system::this_computer_label();
     }
     crate::remote::saved(s)
         .iter()

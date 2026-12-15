@@ -23,6 +23,9 @@ pub const PAIR_PATH: &str = "/api/auth/pair";
 pub const PAIR_TAILNET_PATH: &str = "/api/auth/pair/tailnet";
 /// Operator route listing paired devices; `/{device_id}` revokes one.
 pub const DEVICES_PATH: &str = "/api/auth/devices";
+/// Operator route that renames this installation (`PUT`, body
+/// [`RenameEnvironmentRequest`], answers [`RenamedEnvironment`]).
+pub const ENVIRONMENT_LABEL_PATH: &str = "/api/auth/environment/label";
 /// How long a peer-link grant stays valid; linking again renews it.
 pub const PEER_LINK_TTL_DAYS: i64 = 30;
 
@@ -552,6 +555,20 @@ impl From<EnvironmentId> for String {
     }
 }
 
+/// Body of `PUT` [`ENVIRONMENT_LABEL_PATH`]: the name the owner gives this
+/// computer (trimmed; at most 128 characters are kept).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameEnvironmentRequest {
+    pub label: String,
+}
+
+/// Answer of `PUT` [`ENVIRONMENT_LABEL_PATH`]: the name as saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenamedEnvironment {
+    pub environment_id: String,
+    pub label: String,
+}
+
 /// The installation's permanent identity: id plus display name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentIdentity {
@@ -570,6 +587,9 @@ pub enum EnvironmentAccessError {
     /// No device record with that id.
     #[error("device not found")]
     DeviceNotFound,
+    /// A new name that is empty once trimmed.
+    #[error("invalid environment label")]
+    InvalidLabel,
     /// The store failed; the cause was logged by the implementor.
     #[error("environment access store unavailable")]
     Unavailable,
@@ -586,6 +606,16 @@ pub enum EnvironmentAccessError {
 pub trait EnvironmentAccessService: Send + Sync {
     /// The installation's permanent id and label.
     async fn environment(&self) -> Result<EnvironmentIdentity, EnvironmentAccessError>;
+
+    /// Give this installation a new display name; later starts keep it
+    /// (they only name a new installation after the host). Implementations
+    /// without a store refuse with [`EnvironmentAccessError::Unavailable`].
+    async fn rename_environment(
+        &self,
+        _label: &str,
+    ) -> Result<EnvironmentIdentity, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
 
     /// Issue a new single-use code, valid five minutes, for a device with
     /// the scopes (or peer-link access) `request` names.

@@ -133,6 +133,15 @@ pub struct Toast {
 pub struct ConnectState {
     /// "Add a computer" is unfolded (its form is `remote::pairing`'s).
     pub pairing_open: bool,
+    /// This computer's name, as the person edits it; starts from the name
+    /// its backend reports (the host name until renamed).
+    pub name: rune::TextEdit,
+    /// What [`ConnectState::name`] was filled with: until the person types,
+    /// a newer report replaces it.
+    name_filled: String,
+    pub name_saving: bool,
+    /// "Saved", or why not.
+    pub name_note: Option<String>,
 }
 
 /// The saved record (t3code's `onboardingCompletedAt` client setting).
@@ -242,7 +251,71 @@ pub fn wizard_shown(s: &State) -> bool {
 }
 
 /// Setup switched computers: what it learned about the old one is gone.
+/// This computer's backend reported its name: the name field shows it,
+/// unless the person has typed another.
+pub fn this_computer_named(s: &mut State, label: &str) {
+    let c = &mut s.onboarding.connect;
+    if c.name.text == c.name_filled {
+        c.name = rune::TextEdit::new(label);
+        c.name_filled = label.to_string();
+    }
+}
+
+/// Save the name field as this computer's name, on its own backend (which
+/// every other computer reads it from). Only while this computer is the
+/// one in use, so the call reaches its backend.
+pub(crate) fn save_name(s: &mut State) {
+    let c = &s.onboarding.connect;
+    let name = c.name.text.trim().to_string();
+    if name.is_empty()
+        || c.name_saving
+        || !matches!(s.onboarding.computer, gateway::Computer::ThisMac)
+    {
+        return;
+    }
+    let c = &mut s.onboarding.connect;
+    c.name_saving = true;
+    c.name_note = None;
+    crate::jobs::run(
+        s,
+        "onboarding-name",
+        move |client| async move { client.rename_environment(&name).await },
+        |s, result, tx| {
+            tx.animated();
+            s.onboarding.connect.name_saving = false;
+            match result {
+                Ok(saved) => name_saved(s, saved.label),
+                Err(e) => s.onboarding.connect.name_note = Some(format!("Not saved: {e}")),
+            }
+        },
+    );
+}
+
+/// The backend saved `label` as this computer's name.
+fn name_saved(s: &mut State, label: String) {
+    crate::system::set_this_computer_label(&label);
+    let c = &mut s.onboarding.connect;
+    c.name = rune::TextEdit::new(label.clone());
+    c.name_filled = label.clone();
+    c.name_note = Some("Saved.".into());
+    // Switching back to this computer reads the cached descriptor: keep it
+    // on the new name.
+    if let (gateway::Computer::ThisMac, Some(d)) =
+        (&s.onboarding.computer, s.remote.descriptor.as_mut())
+    {
+        d.label = label;
+    }
+}
+
+/// The person changed the name field and has not saved it.
+pub(crate) fn name_unsaved(s: &State) -> bool {
+    let c = &s.onboarding.connect;
+    !c.name.text.trim().is_empty() && c.name.text.trim() != c.name_filled
+}
+
 pub fn computer_switched(s: &mut State) {
+    // A save asked of the computer left behind answers nobody.
+    s.onboarding.connect.name_saving = false;
     projects::reset(s);
     agents::reset(s);
     memory::reset(s);
@@ -424,6 +497,31 @@ mod tests {
 
     fn unreachable_main() -> State {
         unreachable!("tests build their own state")
+    }
+
+    #[test]
+    fn a_saved_name_survives_switching_back_to_this_computer() {
+        let mut s = state();
+        s.onboarding.computer = gateway::Computer::ThisMac;
+        s.remote.descriptor = Some(zlo_client::environment_access::EnvironmentDescriptor {
+            environment_id: "env-local".into(),
+            label: "fedora".into(),
+            server_version: "0.41.0".into(),
+            protocol_version: 1,
+            pairing: Vec::new(),
+            tailnet_url: None,
+            build_commit: None,
+            self_update: false,
+            addresses: Vec::new(),
+            peer_links: false,
+        });
+        name_saved(&mut s, "Studio PC".into());
+        assert_eq!(s.onboarding.connect.name.text, "Studio PC");
+        // A switch back adopts this cached descriptor's label.
+        assert_eq!(
+            s.remote.descriptor.as_ref().map(|d| d.label.as_str()),
+            Some("Studio PC")
+        );
     }
 
     #[test]

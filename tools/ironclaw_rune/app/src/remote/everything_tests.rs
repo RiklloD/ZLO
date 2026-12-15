@@ -109,7 +109,7 @@ fn the_plan_lists_each_computers_zlo_and_clis_and_why_anything_is_skipped() {
     assert_eq!(plan.cli_count(), 1);
     assert_eq!(
         plan.summary(false).as_deref(),
-        Some("Update this Mac, 1 computer and 1 CLI")
+        Some("Update this computer, 1 computer and 1 CLI")
     );
 
     // Only This Mac's own ZLO, nothing skipped: the plain two-step flow.
@@ -138,7 +138,7 @@ fn the_plan_lists_each_computers_zlo_and_clis_and_why_anything_is_skipped() {
 fn sentences_name_every_combination() {
     assert_eq!(
         sentence("Update", true, 0, 0).as_deref(),
-        Some("Update this Mac")
+        Some("Update this computer")
     );
     assert_eq!(
         sentence("Update", false, 2, 3).as_deref(),
@@ -146,7 +146,7 @@ fn sentences_name_every_combination() {
     );
     assert_eq!(
         sentence("Updated", true, 1, 1).as_deref(),
-        Some("Updated this Mac, 1 computer and 1 CLI")
+        Some("Updated this computer, 1 computer and 1 CLI")
     );
     assert_eq!(sentence("Update", false, 0, 0), None);
     assert_eq!(elapsed(Duration::from_secs(30)), "<1m");

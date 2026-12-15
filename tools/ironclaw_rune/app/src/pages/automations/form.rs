@@ -627,7 +627,7 @@ pub fn render_form(
 
     let zone = (form.kind == Kind::Clock && form.preset != Preset::EveryHours).then(|| {
         let zones = [
-            (Zone::Local, "This Mac"),
+            (Zone::Local, "This computer"),
             (Zone::Utc, "UTC"),
             (Zone::Other, "Other"),
         ];

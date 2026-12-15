@@ -207,11 +207,11 @@ impl Plan {
     }
 }
 
-/// "Update this Mac, 2 computers and 3 CLIs", in every combination.
+/// "Update this computer, 2 computers and 3 CLIs", in every combination.
 pub fn sentence(verb: &str, this_mac: bool, computers: usize, clis: usize) -> Option<String> {
     let mut parts = Vec::new();
     if this_mac {
-        parts.push("this Mac".to_string());
+        parts.push("this computer".to_string());
     }
     if computers > 0 {
         parts.push(count(computers, "computer"));
@@ -356,7 +356,7 @@ pub fn members(s: &State) -> Vec<Member> {
     if !s.remote.app_only {
         out.push(Member {
             key: THIS_MAC.into(),
-            label: "This Mac".into(),
+            label: crate::system::this_computer_label(),
         });
     }
     out

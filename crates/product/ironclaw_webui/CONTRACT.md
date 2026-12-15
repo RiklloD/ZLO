@@ -129,6 +129,7 @@ Error bodies are `{"error": "<code>", "message": "<text>"}`.
 | `POST /api/auth/pairing-codes` | bearer, operator | 30/min per caller | `{code, expires_at}`; 12 Crockford characters as `XXXX-XXXX-XXXX`, five minutes, single use. |
 | `GET /api/auth/devices` | bearer, operator | 120/min per caller | `DeviceList`, revoked rows included, `current` marks the caller's device. |
 | `DELETE /api/auth/devices/{device_id}` | bearer, operator | 30/min per caller | `204`, idempotent; unknown id → `404 not_found`. |
+| `PUT /api/auth/environment/label` | bearer, operator | 30/min per caller | `{label}` → `{environment_id, label}`: renames this installation (trimmed, 128 characters kept); later starts keep the name. Blank → `400 invalid_label`. |
 
 Invariants:
 

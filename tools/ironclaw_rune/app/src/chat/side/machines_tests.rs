@@ -165,7 +165,13 @@ mod tab {
     fn one_mac_alone_still_has_a_line_and_adding_another_is_the_computer_tabs() {
         let mut s = crate::chat::fixtures::test_state();
         fixtures::machines_solo(&mut s);
-        assert_eq!(status(&s), ("This Mac · idle".to_string(), false));
+        assert_eq!(
+            status(&s),
+            (
+                format!("{} · idle", crate::system::this_computer_label()),
+                false
+            )
+        );
         let rt = runtime(s);
         for key in [
             "machines-origin",

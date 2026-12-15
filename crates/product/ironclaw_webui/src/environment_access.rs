@@ -30,7 +30,7 @@ use axum::extract::{Extension, Path, Request, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use ironclaw_host_api::action::NetworkMethod;
 use ironclaw_host_api::ids::UserId;
@@ -43,9 +43,10 @@ use ironclaw_host_api::ingress::{
 use ironclaw_host_ingress::SplitRouteMount;
 use ironclaw_product_contracts::environment_access::{
     DEVICE_TOKEN_PREFIX, DEVICES_PATH, DeviceId, ENVIRONMENT_DESCRIPTOR_PATH,
-    ENVIRONMENT_PROTOCOL_VERSION, EnvironmentAccessError, EnvironmentAccessService,
-    EnvironmentDescriptor, PAIR_PATH, PAIR_TAILNET_PATH, PAIRING_CODES_PATH, PairRequest,
-    PairingCodeRequest, PairingErrorCode, PairingMethod, TailnetPairRequest,
+    ENVIRONMENT_LABEL_PATH, ENVIRONMENT_PROTOCOL_VERSION, EnvironmentAccessError,
+    EnvironmentAccessService, EnvironmentDescriptor, PAIR_PATH, PAIR_TAILNET_PATH,
+    PAIRING_CODES_PATH, PairRequest, PairingCodeRequest, PairingErrorCode, PairingMethod,
+    RenameEnvironmentRequest, RenamedEnvironment, TailnetPairRequest,
 };
 use serde::Serialize;
 
@@ -149,6 +150,7 @@ pub fn environment_access_route_mount(config: EnvironmentAccessRouteConfig) -> S
         .route(PAIRING_CODES_PATH, post(issue_pairing_code))
         .route(DEVICES_PATH, get(list_devices))
         .route(DEVICE_PATH, delete(revoke_device))
+        .route(ENVIRONMENT_LABEL_PATH, put(rename_environment))
         .with_state(state);
     SplitRouteMount::new(protected, public, route_descriptors())
 }
@@ -275,6 +277,11 @@ fn service_error(error: EnvironmentAccessError) -> Response {
     match error {
         EnvironmentAccessError::InvalidCode => pairing_error(PairingErrorCode::InvalidCode),
         EnvironmentAccessError::DeviceNotFound => not_found(),
+        EnvironmentAccessError::InvalidLabel => error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_label",
+            "The computer needs a name.",
+        ),
         EnvironmentAccessError::Unavailable => error_response(
             StatusCode::SERVICE_UNAVAILABLE,
             "unavailable",
@@ -430,6 +437,27 @@ async fn issue_pairing_code(
     }
 }
 
+async fn rename_environment(
+    State(state): State<Arc<RouteState>>,
+    capabilities: Option<Extension<WebUiV2Capabilities>>,
+    body: Result<Json<RenameEnvironmentRequest>, JsonRejection>,
+) -> Response {
+    if !is_operator(capabilities) {
+        return operator_required();
+    }
+    let Ok(Json(request)) = body else {
+        return bad_request_body();
+    };
+    match state.service.rename_environment(&request.label).await {
+        Ok(identity) => Json(RenamedEnvironment {
+            environment_id: identity.environment_id.into_inner(),
+            label: identity.label,
+        })
+        .into_response(),
+        Err(error) => service_error(error),
+    }
+}
+
 async fn list_devices(
     State(state): State<Arc<RouteState>>,
     capabilities: Option<Extension<WebUiV2Capabilities>>,
@@ -496,6 +524,17 @@ fn route_descriptors() -> Vec<IngressRouteDescriptor> {
             "webui.environment.pairing_codes",
             NetworkMethod::Post,
             PAIRING_CODES_PATH,
+            operator_policy(
+                BodyLimitPolicy::Limited {
+                    max_bytes: PAIRING_CODES_BODY_LIMIT_BYTES,
+                },
+                OPERATOR_MUTATION_MAX_REQUESTS,
+            ),
+        ),
+        descriptor(
+            "webui.environment.rename",
+            NetworkMethod::Put,
+            ENVIRONMENT_LABEL_PATH,
             operator_policy(
                 BodyLimitPolicy::Limited {
                     max_bytes: PAIRING_CODES_BODY_LIMIT_BYTES,

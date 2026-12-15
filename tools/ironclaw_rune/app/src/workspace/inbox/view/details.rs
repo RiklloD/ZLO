@@ -123,9 +123,10 @@ pub(in crate::workspace) fn close(s: &mut State) {
 /// name it: this Mac by its own name, a peer by the name it paired with.
 pub(super) fn computer(s: &State, entry: &Entry<'_>) -> (&'static rune::Icon, String) {
     let this = entry.id.computer == THIS_MAC;
-    let name = match crate::system::computer_name_ready() {
-        Some(name) if this && !s.fixture => name.to_string(),
-        _ => entry.label.clone(),
+    let name = if this && !s.fixture {
+        crate::system::this_computer_label()
+    } else {
+        entry.label.clone()
     };
     let glyph = if name.contains("MacBook") {
         &icons::LAPTOP

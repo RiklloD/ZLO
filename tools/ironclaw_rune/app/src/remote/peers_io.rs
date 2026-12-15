@@ -162,6 +162,12 @@ fn open_peer(s: &mut State, key: &str, generation: Generation, r: Resolved, tx: 
                     {
                         tracing::warn!(error = %e, "learned routes not saved");
                     }
+                    // This computer connected in the background: its name
+                    // still labels it everywhere.
+                    if let (Computer::ThisMac, Some(d)) = (&computer, descriptor.as_ref()) {
+                        crate::system::set_this_computer_label(&d.label);
+                        crate::onboarding::this_computer_named(s, &d.label);
+                    }
                     let arm_poll = s.workspace.window_active && !crate::design::look::saving(s);
                     let now = Instant::now();
                     let mut wake_at = None;

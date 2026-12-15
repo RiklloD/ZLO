@@ -398,7 +398,12 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
                     row()
                         .gap(8.)
                         .center_y()
-                        .child(text("This Mac").font(sm_medium()).color(p.text).truncate())
+                        .child(
+                            text(crate::system::this_computer_label())
+                                .font(sm_medium())
+                                .color(p.text)
+                                .truncate(),
+                        )
                         .children(computer_state_tag(s, &st, focused, update_warn)),
                 )
                 .child(route),
@@ -1158,7 +1163,7 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     }
     let mut machines: Vec<(String, String)> = Vec::new();
     if !s.remote.app_only {
-        machines.push((THIS_MAC.to_string(), "This Mac".into()));
+        machines.push((THIS_MAC.to_string(), crate::system::this_computer_label()));
     }
     machines.extend(
         remote::saved(s)

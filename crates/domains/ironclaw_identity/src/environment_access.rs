@@ -334,6 +334,42 @@ where
             .ok_or_else(|| unavailable("environment record", "missing; ensure_environment not run"))
     }
 
+    async fn rename_environment(
+        &self,
+        label: &str,
+    ) -> Result<EnvironmentIdentity, EnvironmentAccessError> {
+        let label = bounded_client_field(label, "");
+        if label.is_empty() {
+            return Err(EnvironmentAccessError::InvalidLabel);
+        }
+        let path = environment_path()?;
+        cas_update(
+            &self.filesystem,
+            &self.scope,
+            &path,
+            |bytes| {
+                serde_json::from_slice::<StoredEnvironment>(bytes)
+                    .map_err(|error| unavailable("decode environment record", error))
+            },
+            encode_json::<StoredEnvironment>,
+            |current: Option<StoredEnvironment>| {
+                let label = label.clone();
+                async move {
+                    let Some(mut record) = current else {
+                        return Err(unavailable(
+                            "environment record",
+                            "missing; ensure_environment not run",
+                        ));
+                    };
+                    record.label = label;
+                    Ok(CasApply::new(record.clone(), identity_of(record)))
+                }
+            },
+        )
+        .await
+        .map_err(|error| map_cas_error("rename environment", error))
+    }
+
     async fn issue_pairing_code(
         &self,
         request: PairingCodeRequest,
