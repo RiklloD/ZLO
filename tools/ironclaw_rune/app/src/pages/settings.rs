@@ -82,6 +82,8 @@ pub struct SettingsState {
     pub notice: Option<String>,
     /// Settings → Worktrees' clean-up is running.
     pub cleaning_worktrees: bool,
+    /// General → Sign in automatically is writing GDM's config.
+    pub auto_login_busy: bool,
     /// The Appearance select whose menu is open.
     pub appearance_menu: Option<&'static str>,
 }
@@ -203,18 +205,57 @@ fn render_desktop(s: &State, k: &Kit) -> El {
             }
         },
     );
-    rows_card(
+    let mut rows = vec![setting_row(
         p,
-        [setting_row(
-            p,
-            "Open at login",
-            Some(if bundled {
-                "Starts ZLO when you log in to your Mac."
-            } else {
+        "Open at login",
+        Some(if !bundled {
+            if cfg!(target_os = "macos") {
                 "Available when ZLO runs from ZLO.app (tools/ironclaw_rune/bundle.sh)."
-            }),
-            login,
-        )],
+            } else {
+                "Available when ZLO runs from its install (install-linux.sh)."
+            }
+        } else if cfg!(target_os = "macos") {
+            "Starts ZLO when you log in to your Mac."
+        } else {
+            "Starts ZLO when you log in to this computer."
+        }),
+        login,
+    )];
+    if cfg!(target_os = "linux") {
+        rows.push(render_auto_login(s, k));
+    }
+    rows_card(p, rows)
+}
+
+/// Linux: GDM signs this user in by itself, so a computer left on as a
+/// server brings ZLO back after a reboot or power cut (`auto_login`).
+fn render_auto_login(s: &State, k: &Kit) -> El {
+    let p = &s.palette;
+    let gdm = crate::auto_login::config_path().is_some();
+    let busy = s.pages.settings.auto_login_busy;
+    let control = switch(
+        k,
+        crate::auto_login::is_enabled(),
+        !gdm || busy,
+        "Sign in automatically",
+        |s: &mut State| {
+            let on = !crate::auto_login::is_enabled();
+            crate::auto_login::set_enabled(s, on);
+        },
+    );
+    setting_row(
+        p,
+        "Sign in automatically",
+        Some(if !gdm {
+            "Needs GDM, GNOME's login screen."
+        } else if busy {
+            "Waiting for the admin password…"
+        } else {
+            "Signs you in whenever this computer turns on, so ZLO starts with no one at \
+             the keyboard. Also turns on Open at login. Anyone at the computer gets your \
+             desktop; asks for the admin password."
+        }),
+        control.key("auto-login"),
     )
 }
 

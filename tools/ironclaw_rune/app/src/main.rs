@@ -16,6 +16,7 @@
 
 mod agy_login;
 mod alerts;
+mod auto_login;
 mod backdrop;
 mod bench;
 mod chat;
