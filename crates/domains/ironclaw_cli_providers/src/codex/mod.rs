@@ -1184,13 +1184,15 @@ async fn saved_thread(config: &CodexConfig, session: &str) -> Option<String> {
 }
 
 /// `(approval policy, sandbox)`: with a bridge to ask, the workspace
-/// sandbox and `untrusted`; on a "Full access" profile, no sandbox and
-/// nothing asked (on Linux Codex's sandbox is bubblewrap/Landlock, which a
-/// fresh box may not run, so even approved commands failed); without a
-/// bridge, read-only and nothing asked.
+/// sandbox and `untrusted`; on a "Full access" profile, no sandbox (on
+/// Linux Codex's sandbox is bubblewrap/Landlock, which a fresh box may not
+/// run, so even approved commands failed) but still `untrusted`, so every
+/// call reaches the bridge, which allows it without a card, keeps the bridge
+/// MCP tools and computer use's gate, and follows a mid-turn switch to Ask
+/// first; without a bridge, read-only and nothing asked.
 fn session_policy(bridged: bool, full_access: bool) -> (&'static str, &'static str) {
     match (bridged, full_access) {
-        (true, true) => ("never", "danger-full-access"),
+        (true, true) => ("untrusted", "danger-full-access"),
         (true, false) => ("untrusted", "workspace-write"),
         (false, _) => ("never", "read-only"),
     }

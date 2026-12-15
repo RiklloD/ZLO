@@ -2567,7 +2567,7 @@ async fn codex_on_a_full_access_profile_runs_without_its_sandbox() {
 
     let log = std::fs::read_to_string(dir.path().join("codex.log")).unwrap();
     assert!(log.contains(r#""sandbox":"danger-full-access""#), "{log}");
-    assert!(log.contains(r#""approvalPolicy":"never""#), "{log}");
+    assert!(log.contains(r#""approvalPolicy":"untrusted""#), "{log}");
     assert!(!log.contains("workspace-write"), "{log}");
     assert_eq!(
         recorder.finished.lock().unwrap()[0].status,
@@ -2608,7 +2608,7 @@ async fn codex_follows_the_global_switch_when_its_profile_sets_no_mode() {
             wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
             let log = std::fs::read_to_string(dir.path().join("codex.log")).unwrap();
             assert!(log.contains(r#""sandbox":"danger-full-access""#), "{log}");
-            assert!(log.contains(r#""approvalPolicy":"never""#), "{log}");
+            assert!(log.contains(r#""approvalPolicy":"untrusted""#), "{log}");
             assert!(
                 bridge
                     .snapshot(&thread.thread_id)
