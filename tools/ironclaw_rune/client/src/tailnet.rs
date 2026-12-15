@@ -1,7 +1,8 @@
 //! Finding IronClaw on the user's tailnet: `tailscale status --json` lists
 //! this machine's Tailscale state and peers, and each online peer's descriptor
-//! is probed at `https://<MagicDNS name>/.well-known/ironclaw/environment` (the
-//! `tailscale serve` URL `zlo remote enable` sets up).
+//! is probed at `https://<MagicDNS name>[:port]/.well-known/ironclaw/environment`
+//! on every port `zlo remote enable` may pick ([`SERVE_HTTPS_PORTS`]): when
+//! another program (T3 Code, say) already serves 443, ZLO sits on 8443.
 //!
 //! On macOS the CLI may be the app's own binary
 //! (`/Applications/Tailscale.app/Contents/MacOS/Tailscale`) or a Homebrew
@@ -114,11 +115,30 @@ impl Peer {
     }
 }
 
+/// HTTPS ports `zlo remote enable` picks from, in its order
+/// (`AUTO_HTTPS_PORTS` in `crates/app/ironclaw_cli/src/commands/remote.rs`;
+/// keep the two lists the same).
+pub const SERVE_HTTPS_PORTS: [u16; 6] = [443, 8443, 10000, 8444, 9443, 3443];
+
+/// The addresses a peer's ZLO may answer at, in [`SERVE_HTTPS_PORTS`] order.
+pub fn peer_origins(peer: &Peer) -> Vec<String> {
+    SERVE_HTTPS_PORTS
+        .iter()
+        .map(|&port| match port {
+            443 => peer.origin(),
+            port => format!("{}:{port}", peer.origin()),
+        })
+        .collect()
+}
+
 /// An online peer that answered as an IronClaw environment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub peer: Peer,
     pub descriptor: EnvironmentDescriptor,
+    /// Where it answered (`https://studio.ts.net:8443` when another program
+    /// holds 443): pair and connect here.
+    pub origin: String,
 }
 
 /// What discovery learned.
@@ -360,10 +380,12 @@ pub async fn probe(peers: Vec<Peer>) -> Discovery {
     let probes: Vec<_> = online
         .into_iter()
         .map(|peer| async move {
-            match fetch_descriptor(&peer.origin(), PROBE_TIMEOUT).await {
-                Ok(descriptor) => Some(Found { peer, descriptor }),
-                Err(_) => None, // silent-ok: a peer without IronClaw is simply not listed
-            }
+            let (origin, descriptor) = first_answering(peer_origins(&peer)).await?;
+            Some(Found {
+                peer,
+                descriptor,
+                origin,
+            })
         })
         .collect();
     let found = futures::stream::iter(probes)
@@ -374,6 +396,19 @@ pub async fn probe(peers: Vec<Peer>) -> Discovery {
         .flatten()
         .collect();
     Discovery { peers, found }
+}
+
+/// The first of `origins` (in order) that answers as an IronClaw
+/// environment. All are asked at once, so a peer costs one
+/// [`PROBE_TIMEOUT`] at most.
+async fn first_answering(origins: Vec<String>) -> Option<(String, EnvironmentDescriptor)> {
+    let answers = futures::future::join_all(origins.into_iter().map(|origin| async move {
+        // silent-ok: a port without IronClaw (or another program) is simply skipped
+        let descriptor = fetch_descriptor(&origin, PROBE_TIMEOUT).await.ok()?;
+        Some((origin, descriptor))
+    }))
+    .await;
+    answers.into_iter().flatten().next()
 }
 
 #[cfg(test)]
@@ -484,6 +519,38 @@ mod tests {
         std::fs::write(bin.join("tailscale"), b"").unwrap();
         let path = std::env::join_paths([&bin]).unwrap();
         assert_eq!(find_cli_in(Some(&path), &app), Some(bin.join("tailscale")));
+    }
+
+    #[test]
+    fn every_port_remote_enable_picks_is_probed() {
+        let peer = Peer {
+            dns_name: "loriks-macbook-pro.tail1.ts.net".into(),
+            host_name: "loriks-macbook-pro".into(),
+            online: true,
+            addresses: Vec::new(),
+            os: "macOS".into(),
+            is_self_owner: true,
+        };
+        let origins = peer_origins(&peer);
+        assert_eq!(origins[0], "https://loriks-macbook-pro.tail1.ts.net");
+        assert_eq!(origins[1], "https://loriks-macbook-pro.tail1.ts.net:8443");
+        assert_eq!(origins.len(), SERVE_HTTPS_PORTS.len());
+    }
+
+    /// 2026-12-15: T3 Code served 443 on the Mac, ZLO sat on 8443, and the
+    /// Fedora box never saw the Mac (only 443 was probed).
+    #[tokio::test]
+    async fn another_program_on_443_does_not_hide_zlo_on_the_next_port() {
+        use crate::test_http::serve;
+        let (other, _) = serve(200, "<!doctype html><html>T3 Code</html>").await;
+        let (zlo, _) = serve(
+            200,
+            r#"{"environment_id":"e","label":"Mac","server_version":"1.2.0","protocol_version":1,"pairing":["tailnet_identity"],"tailnet_url":null}"#,
+        )
+        .await;
+        let (origin, d) = first_answering(vec![other, zlo.clone()]).await.unwrap();
+        assert_eq!(origin, zlo);
+        assert_eq!(d.label, "Mac");
     }
 
     #[tokio::test]

@@ -75,7 +75,11 @@ pub fn fixture(s: &mut State, connecting: bool) {
     };
     s.remote.page.discovery = Some(Discovery {
         peers: vec![peer.clone()],
-        found: vec![Found { peer, descriptor }],
+        found: vec![Found {
+            origin: peer.origin(),
+            peer,
+            descriptor,
+        }],
     });
     if connecting {
         tailnet_offer::connect(s, "env-studio-offer");

@@ -792,7 +792,7 @@ fn add_computer_card(s: &State, k: &Kit) -> El {
                             .a11y_hidden(),
                     );
                 }
-                let origin = f.peer.origin();
+                let origin = f.origin.clone();
                 let label_text = f.descriptor.label.clone();
                 let one_click = f
                     .descriptor

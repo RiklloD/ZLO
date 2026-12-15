@@ -188,7 +188,8 @@ fn identity_port_holder(port: u16) -> PortHolder {
 const IDENTITY_PORT_SPAN: u16 = 20;
 
 /// HTTPS ports tried in order when none is named. The phone app probes the
-/// same list when a computer moves port.
+/// same list when a computer moves port, and so does the desktop app's
+/// tailnet scan (`SERVE_HTTPS_PORTS` in `tools/ironclaw_rune/client/src/tailnet.rs`).
 const AUTO_HTTPS_PORTS: [u16; 6] = [DEFAULT_REMOTE_HTTPS_PORT, 8443, 10000, 8444, 9443, 3443];
 
 struct EnableOptions {

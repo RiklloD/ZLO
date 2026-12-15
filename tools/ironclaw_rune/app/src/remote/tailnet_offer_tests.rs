@@ -46,6 +46,7 @@ fn found(id: &str, label: &str, own: bool, one_click: bool) -> Found {
             is_self_owner: own,
         },
         descriptor: descriptor(id, label, one_click),
+        origin: format!("https://{}.tail1.ts.net", label.to_lowercase()),
     }
 }
 
