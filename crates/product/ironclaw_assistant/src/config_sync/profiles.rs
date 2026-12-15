@@ -1,13 +1,18 @@
 //! `profiles` domain handler (`orch_profiles`).
 //!
-//! - Export normalizes `working_folder` to `$ZLO_HOME` / `$HOME` tokens.
+//! - Export normalizes `working_folder` to `$ZLO_HOME` / `$HOME` tokens (a
+//!   Windows `C:\Users\<name>\…` folder too), and names the folder's git
+//!   `origin`.
 //! - Apply expands `$ZLO_HOME` / `$HOME` tokens to the target's folders,
 //!   upserts by `profile_id` (source wins on conflict), preserves target-only
-//!   profiles, and propagates archive (`archived_at`).
+//!   profiles, and propagates archive (`archived_at`). A folder the target
+//!   lacks is made there: cloned from the origin when there is one (as t3code
+//!   adds a project from its remote), empty otherwise.
 //! - Canonical hash excludes volatile timestamps (`updated_at` / `created_at`)
 //!   and derived fields (`last_used_at` / `thread_count`) so identical profile
 //!   sets hash identically across macOS and Linux.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -60,13 +65,17 @@ impl ProfilesDomainHandler {
                 latest_ms = Some(latest_ms.map_or(rec.updated_at, |m| m.max(rec.updated_at)));
                 let mut settings = rec.settings;
                 if let Some(folder) = settings.working_folder.as_deref() {
-                    settings.working_folder = Some(rewrite.rewrite_or_keep(folder));
+                    settings.working_folder = Some(
+                        windows_home_token(folder)
+                            .unwrap_or_else(|| rewrite.rewrite_or_keep(folder)),
+                    );
                 }
                 ProfileSyncItem {
                     profile_id: rec.profile_id.as_str().to_string(),
                     updated_at: rec.updated_at,
                     archived_at: rec.archived_at,
                     settings,
+                    git_remote: None,
                 }
             })
             .collect();
@@ -197,8 +206,13 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
-        let (items, _, mut ledger) = self.local(ctx).await?;
+        let (mut items, _, mut ledger) = self.local(ctx).await?;
         ledger.save(ctx).await?;
+        for item in &mut items {
+            if let Some(folder) = item.settings.working_folder.as_deref() {
+                item.git_remote = origin_url(&on_disk(ctx, folder));
+            }
+        }
         let hash = Self::hash_items(&items)?;
         Ok(ConfigSyncDomainPayload::Profiles(ProfilesDomainPayload {
             hash,
@@ -237,7 +251,7 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             if let Some(folder) = probe_settings.working_folder.as_deref() {
                 let probe_rewrite =
                     ironclaw_config::HomePathRewrite::from_tokens("/zlo-home", "/home-dir");
-                probe_settings.working_folder = Some(probe_rewrite.rewrite_or_keep(folder));
+                probe_settings.working_folder = expanded(&probe_rewrite, folder);
             }
             validate_settings(&probe_settings).map_err(|error| {
                 ConfigSyncError::validation(
@@ -271,6 +285,8 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
         let expand = ctx.from_tokens_rewrite();
         let mut records = Vec::with_capacity(merge.changes.len());
+        // One entry per folder: two profiles on one repo clone it once.
+        let mut folders = std::collections::BTreeMap::<PathBuf, Option<String>>::new();
         for item in p
             .items
             .iter()
@@ -281,7 +297,16 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             })?;
             let mut settings = item.settings.clone();
             if let Some(folder) = settings.working_folder.as_deref() {
-                settings.working_folder = Some(expand.rewrite_or_keep(folder));
+                let folder = expanded(&expand, folder);
+                if let Some(folder) = folder.as_deref()
+                    && item.archived_at.is_none()
+                {
+                    let remote = folders.entry(on_disk(ctx, folder)).or_default();
+                    if remote.is_none() {
+                        *remote = item.git_remote.clone();
+                    }
+                }
+                settings.working_folder = folder;
             }
             records.push(ProfileSyncRecord {
                 profile_id,
@@ -303,6 +328,9 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             })?;
 
         ledger.save(ctx).await?;
+        for (path, remote) in folders {
+            prepare_folder(path, remote).await;
+        }
         if counts.applied == 0 {
             Ok(DomainApplyResult::unchanged(counts.skipped_unchanged))
         } else {
@@ -311,5 +339,180 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
                 counts.skipped_unchanged,
             ))
         }
+    }
+}
+
+/// `folder` on this computer: tokens expanded, and a Windows home folder
+/// taken as the same folder under this computer's home. A Windows folder
+/// outside the home has no place here: the profile arrives without one
+/// (its default folder) instead of failing the whole snapshot.
+fn expanded(expand: &ironclaw_config::HomePathRewrite, folder: &str) -> Option<String> {
+    match windows_home_token(folder) {
+        Some(portable) => Some(expand.rewrite_or_keep(&portable)),
+        None if is_windows_path(folder) => None,
+        None => Some(expand.rewrite_or_keep(folder)),
+    }
+}
+
+fn is_windows_path(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// How long a profile folder's clone may take before it is given up.
+const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// A folder under a Windows user's home (`C:\Users\<name>\Dev\x`) as the
+/// same folder under `$HOME` (`$HOME/Dev/x`).
+fn windows_home_token(folder: &str) -> Option<String> {
+    let bytes = folder.as_bytes();
+    if bytes.len() < 3
+        || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':'
+        || !matches!(bytes[2], b'\\' | b'/')
+    {
+        return None;
+    }
+    let mut parts = folder
+        .get(3..)?
+        .split(['\\', '/'])
+        .filter(|p| !p.is_empty());
+    if !parts.next()?.eq_ignore_ascii_case("users") {
+        return None;
+    }
+    parts.next()?;
+    let rest: Vec<&str> = parts.collect();
+    let home = ironclaw_config::USER_HOME_TOKEN;
+    Some(if rest.is_empty() {
+        home.to_string()
+    } else {
+        format!("{home}/{}", rest.join("/"))
+    })
+}
+
+/// Where a stored folder (absolute, `~/…`, or tokens) is on this computer.
+fn on_disk(ctx: &ConfigSyncContext, folder: &str) -> PathBuf {
+    let folder = ctx.from_tokens_rewrite().rewrite_or_keep(folder);
+    match folder.strip_prefix("~/") {
+        Some(rest) => Path::new(&ctx.home_dir).join(rest),
+        None => PathBuf::from(folder),
+    }
+}
+
+/// The `origin` remote of the git checkout at `folder`.
+fn origin_url(folder: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(folder.join(".git/config")).ok()?; // silent-ok: a folder that is not a git checkout has no origin
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if in_origin
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Remotes git clones without running anything of the sender's choosing
+/// (never `ext::` and its kind).
+fn cloneable(remote: &str) -> bool {
+    ["https://", "ssh://", "file://"]
+        .iter()
+        .any(|scheme| remote.starts_with(scheme))
+        || (remote.starts_with("git@") && remote.contains(':'))
+}
+
+/// Make a profile's folder this computer lacks: a clone of `remote` when
+/// there is one, cloned in the background (nothing waits on it; a clone
+/// that fails leaves the folder empty), an empty folder otherwise.
+async fn prepare_folder(path: PathBuf, remote: Option<String>) {
+    if path.exists() {
+        return;
+    }
+    let Some(remote) = remote.filter(|r| cloneable(r)) else {
+        if let Err(error) = tokio::fs::create_dir_all(&path).await {
+            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        }
+        return;
+    };
+    tokio::spawn(async move {
+        if let Some(parent) = path.parent()
+            && let Err(error) = tokio::fs::create_dir_all(parent).await
+        {
+            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+            return;
+        }
+        // Nothing may prompt: no terminal, no askpass, ssh in batch mode
+        // (a fresh computer has not accepted the host key yet).
+        let mut clone = tokio::process::Command::new("git");
+        clone
+            .args(["clone", "--quiet", "--"])
+            .arg(&remote)
+            .arg(&path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "")
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new",
+            )
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        match tokio::time::timeout(CLONE_TIMEOUT, clone.status()).await {
+            Ok(Ok(status)) if status.success() => return,
+            Ok(Ok(status)) => tracing::debug!(%status, "config sync: profile folder not cloned"),
+            Ok(Err(error)) => tracing::debug!(%error, "config sync: profile folder not cloned"),
+            Err(_) => tracing::debug!("config sync: profile folder clone timed out"),
+        }
+        if let Err(error) = tokio::fs::create_dir_all(&path).await {
+            tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_home_folder_is_the_same_folder_under_home() {
+        assert_eq!(
+            windows_home_token(r"C:\Users\ana\Dev\CyberZen").as_deref(),
+            Some("$HOME/Dev/CyberZen")
+        );
+        assert_eq!(
+            windows_home_token(r"d:/users/Ana/").as_deref(),
+            Some("$HOME")
+        );
+        assert_eq!(windows_home_token(r"C:\dev\CyberZen"), None);
+        assert_eq!(windows_home_token("/Users/ana/Dev"), None);
+        let expand = ironclaw_config::HomePathRewrite::from_tokens("/home/b/.zlo", "/home/b");
+        assert_eq!(
+            expanded(&expand, r"C:\Users\ana\Dev\x y").as_deref(),
+            Some("/home/b/Dev/x y")
+        );
+        // A Windows folder outside the home arrives as no folder, so the
+        // profile still validates and the rest of the snapshot lands.
+        assert_eq!(expanded(&expand, r"C:\dev\CyberZen"), None);
+        assert_eq!(
+            expanded(&expand, "$HOME/Dev/x").as_deref(),
+            Some("/home/b/Dev/x")
+        );
+    }
+
+    #[test]
+    fn only_plain_remotes_are_cloned() {
+        assert!(cloneable("https://github.com/a/b.git"));
+        assert!(cloneable("git@github.com:a/b.git"));
+        assert!(!cloneable("ext::sh -c touch% /tmp/x"));
+        assert!(!cloneable("-uhttps://x"));
     }
 }

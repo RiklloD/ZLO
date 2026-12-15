@@ -269,6 +269,10 @@ fn finished(
         row.memo = memo;
         outcome
     });
+    // Profiles written here (or there) show in the pickers and the sidebar
+    // now, not on the next refocus.
+    let profiles = matches!(&result, Ok(SyncOutcome::Applied(report))
+        if report.applied.contains(&zlo_client::config_sync::ConfigSyncDomain::Profiles));
     row.phase = match result {
         Ok(SyncOutcome::UpToDate) => Phase::Matches,
         Ok(SyncOutcome::Applied(report)) => {
@@ -293,6 +297,9 @@ fn finished(
             Phase::Failed(super::first_line(&e.to_string()))
         }
     };
+    if profiles {
+        crate::workspace::inbox::refresh(s);
+    }
     true
 }
 

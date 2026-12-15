@@ -47,6 +47,7 @@ const DOMAINS: &[&str] = &[
     "automations",
     "mcp_servers",
     "extensions",
+    "profiles",
 ];
 const OPENAI_KEY: &str = "llm_provider_openai_api_key";
 
@@ -793,4 +794,121 @@ async fn mcp_servers_and_extensions_cross_and_no_secret_leaves() {
 
     mac.runtime.shutdown().await.expect("shutdown");
     other.runtime.shutdown().await.expect("shutdown");
+}
+
+// ---- profiles ------------------------------------------------------------
+
+impl Computer {
+    fn data_folder(&self) -> std::path::PathBuf {
+        self.home.path().to_path_buf()
+    }
+
+    async fn profiles(&self) -> Vec<Value> {
+        let list = self.query("profiles.list", json!({})).await; // safety: product view read, no transaction
+        list["profiles"].as_array().cloned().unwrap_or_default()
+    }
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?}");
+}
+
+/// A fresh computer paired with the Mac gets every profile with what it
+/// holds (soul, tools, skills, MCP servers, section), its folder mapped
+/// from the Mac's home onto its own and made there, without a click: a
+/// clone of the folder's git origin, or an empty folder.
+#[tokio::test]
+async fn profiles_cross_with_everything_and_their_folders_are_made_on_the_new_computer() {
+    let mac = computer("mac").await;
+    // A checkout whose origin the new computer can reach, and a plain folder.
+    let origin = mac.data_folder().join("origin.git");
+    let site = mac.data_folder().join("Dev/site");
+    let notes = mac.data_folder().join("Notes/uni");
+    for dir in [&origin, &site, &notes] {
+        std::fs::create_dir_all(dir).expect("mac folder");
+    }
+    git(&site, &["init", "--quiet"]);
+    std::fs::write(site.join("README.md"), "site\n").expect("readme");
+    git(&site, &["add", "README.md"]);
+    git(&site, &["commit", "--quiet", "-m", "first"]);
+    git(&origin, &["init", "--quiet", "--bare"]);
+    let origin_url = format!("file://{}", origin.display());
+    git(&site, &["remote", "add", "origin", &origin_url]);
+    git(&site, &["push", "--quiet", "origin", "HEAD"]);
+    mac.invoke(
+        "profiles.create",
+        json!({
+            "profile_id": "client-site", "display_name": "Client site", "section": "Work",
+            "soul": "You build the client's site.",
+            "allowed_capabilities": ["builtin.shell"], "hidden_skills": ["slides"],
+            "enabled_mcp_servers": ["docs"],
+            "working_folder": site.display().to_string(),
+        }),
+    )
+    .await;
+    mac.invoke(
+        "profiles.create",
+        json!({ "profile_id": "uni", "display_name": "Uni",
+                "working_folder": notes.display().to_string() }),
+    )
+    .await;
+    let new = computer("new").await;
+
+    // The new computer's app carries as soon as the two connect.
+    pass(&new, &mac).await;
+
+    let profiles = new.profiles().await;
+    let got = |id: &str| {
+        profiles
+            .iter()
+            .find(|p| p["profile_id"] == id)
+            .unwrap_or_else(|| panic!("{id} arrived: {profiles:?}"))
+            .clone()
+    };
+    let site_there = got("client-site");
+    assert_eq!(site_there["soul"], "You build the client's site.");
+    assert_eq!(site_there["section"], "Work");
+    assert_eq!(site_there["allowed_capabilities"], json!(["builtin.shell"]));
+    assert_eq!(site_there["hidden_skills"], json!(["slides"]));
+    assert_eq!(site_there["enabled_mcp_servers"], json!(["docs"]));
+    let mapped_site = new.data_folder().join("Dev/site");
+    assert_eq!(
+        site_there["working_folder"],
+        mapped_site.display().to_string()
+    );
+    let mapped_notes = new.data_folder().join("Notes/uni");
+    assert_eq!(
+        got("uni")["working_folder"],
+        mapped_notes.display().to_string()
+    );
+    assert!(mapped_notes.is_dir(), "the plain folder is made at once");
+    // The checkout is cloned from its origin in the background.
+    let cloned = mapped_site.join("README.md");
+    for _ in 0..100 {
+        if cloned.is_file() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(std::fs::read_to_string(&cloned).expect("cloned"), "site\n");
+    assert!(settled(&mac, &new).await);
+    // Back on the Mac, its folder is still its own.
+    let on_mac = mac.profiles().await;
+    let site_here = on_mac
+        .iter()
+        .find(|p| p["profile_id"] == "client-site")
+        .expect("mac profile");
+    assert_eq!(site_here["working_folder"], site.display().to_string());
+
+    mac.runtime.shutdown().await.expect("shutdown");
+    new.runtime.shutdown().await.expect("shutdown");
 }

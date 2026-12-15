@@ -300,15 +300,19 @@ pub struct ApprovalsDomainPayload {
 /// One profile row in [`ProfilesDomainPayload`].
 ///
 /// `settings.working_folder` is normalized with `$HOME`/`$ZLO_HOME` on export
-/// and expanded to the target's home/data folder on apply.
+/// (a Windows `C:\Users\<name>\…` folder becomes `$HOME/…`) and expanded to
+/// the target's home/data folder on apply, where a missing folder is made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProfileSyncItem {
     pub profile_id: String,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<i64>,
     pub settings: ProfileSettings,
+    /// The folder's git `origin` on the sender: a receiver without the
+    /// folder clones it there. Not part of the profile's hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_remote: Option<String>,
 }
 
 /// Payload for [`ConfigSyncDomain::Profiles`].
