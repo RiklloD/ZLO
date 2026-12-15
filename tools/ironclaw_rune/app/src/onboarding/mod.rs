@@ -282,19 +282,29 @@ pub(crate) fn save_name(s: &mut State) {
         move |client| async move { client.rename_environment(&name).await },
         |s, result, tx| {
             tx.animated();
-            let c = &mut s.onboarding.connect;
-            c.name_saving = false;
+            s.onboarding.connect.name_saving = false;
             match result {
-                Ok(saved) => {
-                    crate::system::set_this_computer_label(&saved.label);
-                    c.name = rune::TextEdit::new(saved.label.clone());
-                    c.name_filled = saved.label;
-                    c.name_note = Some("Saved.".into());
-                }
-                Err(e) => c.name_note = Some(format!("Not saved: {e}")),
+                Ok(saved) => name_saved(s, saved.label),
+                Err(e) => s.onboarding.connect.name_note = Some(format!("Not saved: {e}")),
             }
         },
     );
+}
+
+/// The backend saved `label` as this computer's name.
+fn name_saved(s: &mut State, label: String) {
+    crate::system::set_this_computer_label(&label);
+    let c = &mut s.onboarding.connect;
+    c.name = rune::TextEdit::new(label.clone());
+    c.name_filled = label.clone();
+    c.name_note = Some("Saved.".into());
+    // Switching back to this computer reads the cached descriptor: keep it
+    // on the new name.
+    if let (gateway::Computer::ThisMac, Some(d)) =
+        (&s.onboarding.computer, s.remote.descriptor.as_mut())
+    {
+        d.label = label;
+    }
 }
 
 /// The person changed the name field and has not saved it.
@@ -487,6 +497,31 @@ mod tests {
 
     fn unreachable_main() -> State {
         unreachable!("tests build their own state")
+    }
+
+    #[test]
+    fn a_saved_name_survives_switching_back_to_this_computer() {
+        let mut s = state();
+        s.onboarding.computer = gateway::Computer::ThisMac;
+        s.remote.descriptor = Some(zlo_client::environment_access::EnvironmentDescriptor {
+            environment_id: "env-local".into(),
+            label: "fedora".into(),
+            server_version: "0.41.0".into(),
+            protocol_version: 1,
+            pairing: Vec::new(),
+            tailnet_url: None,
+            build_commit: None,
+            self_update: false,
+            addresses: Vec::new(),
+            peer_links: false,
+        });
+        name_saved(&mut s, "Studio PC".into());
+        assert_eq!(s.onboarding.connect.name.text, "Studio PC");
+        // A switch back adopts this cached descriptor's label.
+        assert_eq!(
+            s.remote.descriptor.as_ref().map(|d| d.label.as_str()),
+            Some("Studio PC")
+        );
     }
 
     #[test]
