@@ -251,7 +251,7 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             if let Some(folder) = probe_settings.working_folder.as_deref() {
                 let probe_rewrite =
                     ironclaw_config::HomePathRewrite::from_tokens("/zlo-home", "/home-dir");
-                probe_settings.working_folder = Some(expanded(&probe_rewrite, folder));
+                probe_settings.working_folder = expanded(&probe_rewrite, folder);
             }
             validate_settings(&probe_settings).map_err(|error| {
                 ConfigSyncError::validation(
@@ -285,7 +285,8 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
         stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
         let expand = ctx.from_tokens_rewrite();
         let mut records = Vec::with_capacity(merge.changes.len());
-        let mut folders = Vec::new();
+        // One entry per folder: two profiles on one repo clone it once.
+        let mut folders = std::collections::BTreeMap::<PathBuf, Option<String>>::new();
         for item in p
             .items
             .iter()
@@ -297,10 +298,15 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             let mut settings = item.settings.clone();
             if let Some(folder) = settings.working_folder.as_deref() {
                 let folder = expanded(&expand, folder);
-                if item.archived_at.is_none() {
-                    folders.push((on_disk(ctx, &folder), item.git_remote.clone()));
+                if let Some(folder) = folder.as_deref()
+                    && item.archived_at.is_none()
+                {
+                    let remote = folders.entry(on_disk(ctx, folder)).or_default();
+                    if remote.is_none() {
+                        *remote = item.git_remote.clone();
+                    }
                 }
-                settings.working_folder = Some(folder);
+                settings.working_folder = folder;
             }
             records.push(ProfileSyncRecord {
                 profile_id,
@@ -337,11 +343,27 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
 }
 
 /// `folder` on this computer: tokens expanded, and a Windows home folder
-/// taken as the same folder under this computer's home.
-fn expanded(expand: &ironclaw_config::HomePathRewrite, folder: &str) -> String {
-    let portable = windows_home_token(folder);
-    expand.rewrite_or_keep(portable.as_deref().unwrap_or(folder))
+/// taken as the same folder under this computer's home. A Windows folder
+/// outside the home has no place here: the profile arrives without one
+/// (its default folder) instead of failing the whole snapshot.
+fn expanded(expand: &ironclaw_config::HomePathRewrite, folder: &str) -> Option<String> {
+    match windows_home_token(folder) {
+        Some(portable) => Some(expand.rewrite_or_keep(&portable)),
+        None if is_windows_path(folder) => None,
+        None => Some(expand.rewrite_or_keep(folder)),
+    }
 }
+
+fn is_windows_path(folder: &str) -> bool {
+    let bytes = folder.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
+/// How long a profile folder's clone may take before it is given up.
+const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// A folder under a Windows user's home (`C:\Users\<name>\Dev\x`) as the
 /// same folder under `$HOME` (`$HOME/Dev/x`).
@@ -426,20 +448,29 @@ async fn prepare_folder(path: PathBuf, remote: Option<String>) {
             tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
             return;
         }
-        let cloned = tokio::process::Command::new("git")
+        // Nothing may prompt: no terminal, no askpass, ssh in batch mode
+        // (a fresh computer has not accepted the host key yet).
+        let mut clone = tokio::process::Command::new("git");
+        clone
             .args(["clone", "--quiet", "--"])
             .arg(&remote)
             .arg(&path)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS", "")
+            .env(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new",
+            )
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
-            .await;
-        match cloned {
-            Ok(status) if status.success() => return,
-            Ok(status) => tracing::debug!(%status, "config sync: profile folder not cloned"),
-            Err(error) => tracing::debug!(%error, "config sync: profile folder not cloned"),
+            .kill_on_drop(true);
+        match tokio::time::timeout(CLONE_TIMEOUT, clone.status()).await {
+            Ok(Ok(status)) if status.success() => return,
+            Ok(Ok(status)) => tracing::debug!(%status, "config sync: profile folder not cloned"),
+            Ok(Err(error)) => tracing::debug!(%error, "config sync: profile folder not cloned"),
+            Err(_) => tracing::debug!("config sync: profile folder clone timed out"),
         }
         if let Err(error) = tokio::fs::create_dir_all(&path).await {
             tracing::debug!(%error, path = %path.display(), "config sync: profile folder not made");
@@ -465,8 +496,15 @@ mod tests {
         assert_eq!(windows_home_token("/Users/ana/Dev"), None);
         let expand = ironclaw_config::HomePathRewrite::from_tokens("/home/b/.zlo", "/home/b");
         assert_eq!(
-            expanded(&expand, r"C:\Users\ana\Dev\x y"),
-            "/home/b/Dev/x y"
+            expanded(&expand, r"C:\Users\ana\Dev\x y").as_deref(),
+            Some("/home/b/Dev/x y")
+        );
+        // A Windows folder outside the home arrives as no folder, so the
+        // profile still validates and the rest of the snapshot lands.
+        assert_eq!(expanded(&expand, r"C:\dev\CyberZen"), None);
+        assert_eq!(
+            expanded(&expand, "$HOME/Dev/x").as_deref(),
+            Some("/home/b/Dev/x")
         );
     }
 

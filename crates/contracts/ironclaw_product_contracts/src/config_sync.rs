@@ -303,7 +303,6 @@ pub struct ApprovalsDomainPayload {
 /// (a Windows `C:\Users\<name>\…` folder becomes `$HOME/…`) and expanded to
 /// the target's home/data folder on apply, where a missing folder is made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ProfileSyncItem {
     pub profile_id: String,
     pub updated_at: i64,
