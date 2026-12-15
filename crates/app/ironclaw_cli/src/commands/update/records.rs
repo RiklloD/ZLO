@@ -246,6 +246,12 @@ pub(crate) struct StagedRecord {
     /// else got installed (a newer `zlo update`, `bundle.sh`), installing
     /// it could go backwards.
     pub base: Option<String>,
+    /// Nothing was built: `commit` is already the installed binary, and
+    /// only the backend still runs `base` (it outlived an install). The
+    /// install step restarts it and swaps nothing in. Absent from records
+    /// of real downloads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installed: bool,
 }
 
 impl StagedRecord {
@@ -520,6 +526,7 @@ mod tests {
             commit: "b".repeat(40),
             staged_at: Utc::now(),
             base: Some("a".repeat(40)),
+            installed: false,
         };
         write_staged(&paths, &staged).expect("write");
         assert_eq!(
@@ -541,6 +548,7 @@ mod tests {
         assert_eq!(staged.offer(None), None, "a build without a commit");
         let unstamped = StagedRecord {
             base: None,
+            installed: false,
             ..staged.clone()
         };
         assert_eq!(unstamped.offer(None), None);

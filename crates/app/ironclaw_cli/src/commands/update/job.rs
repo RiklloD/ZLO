@@ -34,6 +34,7 @@ use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use anyhow::Context as _;
 use ironclaw_config::{REBORN_HOME_ENV, REBORN_PROFILE_ENV, SourceUpdateSettings};
@@ -211,7 +212,16 @@ pub(crate) trait UpdateHost {
 
     /// Restart what runs the backend, after a successful install. `paths`
     /// locates the Reborn home (the desktop window's backend pid file).
-    fn restart(&self, kind: &InstallKind, paths: &UpdatePaths) -> anyhow::Result<Restarted>;
+    /// `backend_pid`: the backend that was serving when the job started;
+    /// wherever something starts the new one, that process must be gone
+    /// afterwards (a backend that outlives its install keeps answering as
+    /// the old build).
+    fn restart(
+        &self,
+        kind: &InstallKind,
+        paths: &UpdatePaths,
+        backend_pid: Option<u32>,
+    ) -> anyhow::Result<Restarted>;
 }
 
 /// Everything one job needs, all from local config and the process itself.
@@ -223,8 +233,16 @@ pub(crate) struct JobInput<'a> {
     pub expect: Option<UpdateCommit>,
     pub paths: &'a UpdatePaths,
     pub settings: &'a SourceUpdateSettings,
-    /// The commit the running build came from, when known.
+    /// The commit of the backend that is serving now, when known. Not
+    /// this process's own build: the job runs a copy of the installed
+    /// binary, which is newer than a backend that outlived an install.
     pub running_commit: Option<&'a str>,
+    /// The commit of the installed binary (this process's own build), when
+    /// it differs in meaning from `running_commit`: `None` reads as "the
+    /// same build".
+    pub installed_commit: Option<&'a str>,
+    /// The serving backend's process, for the restart to replace.
+    pub backend_pid: Option<u32>,
     pub install: InstallKind,
 }
 
@@ -308,6 +326,30 @@ fn steps(
             records::clear_staged(input.paths)?;
             return Ok(message);
         }
+        // Installed already, by an install the serving backend outlived:
+        // nothing to build or swap, only that backend to replace.
+        Fetched::Installed(head) => {
+            let short = short(&head);
+            records::clear_staged(input.paths)?;
+            if input.job == UpdateJob::Download {
+                let staging = input.paths.staged_dir();
+                std::fs::create_dir_all(&staging)
+                    .with_context(|| format!("create {}", staging.display()))?;
+                records::write_staged(
+                    input.paths,
+                    &StagedRecord {
+                        commit: head.clone(),
+                        staged_at: chrono::Utc::now(),
+                        base: input.running_commit.map(str::to_string),
+                        installed: true,
+                    },
+                )?;
+                return Ok(format!(
+                    "{short} is already installed here. Restart to run it."
+                ));
+            }
+            return restart_into(input, host, record, log, step, short);
+        }
         Fetched::Build(head) => head,
     };
     let short = short(&head);
@@ -337,6 +379,9 @@ enum Fetched {
     Nothing(String),
     /// The fast-forwarded head, which this computer needs built.
     Build(String),
+    /// The upstream head is what is installed here, but an older backend
+    /// still serves: restart it.
+    Installed(String),
 }
 
 fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
@@ -365,6 +410,9 @@ fn fetch(input: &JobInput<'_>) -> anyhow::Result<Fetched> {
     // is left exactly as it is.
     if let Err(refusal) = checkout.fast_forward(&tracking) {
         tracing::debug!(target: "ironclaw::reborn::cli::update", %refusal, "update: the checkout stays where it is");
+    }
+    if input.running_commit.is_some() && input.installed_commit == Some(head.as_str()) {
+        return Ok(Fetched::Installed(head));
     }
     // New commits that change nothing this computer runs (the app's sources
     // on a plain backend, docs anywhere): no rebuild, no restart.
@@ -438,6 +486,7 @@ fn stage(
             commit: head.to_string(),
             staged_at: chrono::Utc::now(),
             base: input.running_commit.map(str::to_string),
+            installed: false,
         },
     )
 }
@@ -483,13 +532,24 @@ fn install(
             "The downloaded update changed to {short} after {confirmed} was confirmed; nothing was installed."
         );
     }
+    if downloaded.installed {
+        // Recorded as installed, but something else was installed since.
+        if input.installed_commit != Some(staged.commit.as_str()) {
+            records::clear_staged(input.paths)?;
+            anyhow::bail!(
+                "{short} is no longer the build installed here. Check for updates again."
+            );
+        }
+        records::clear_staged(input.paths)?;
+        return restart_into(input, host, record, log, step, &short);
+    }
     step(record, &format!("Installing {short}; restarting"), log)?;
     host.install_staged(&input.install, &input.paths.staged_dir(), log)
         .map_err(|e| anyhow::anyhow!("Installing {short} failed: {e:#}. See the log."))?;
     // Installed: the staged copy is spent (the install copied it).
     records::clear_staged(input.paths)?;
     let restarted = host
-        .restart(&input.install, input.paths)
+        .restart(&input.install, input.paths, input.backend_pid)
         .map_err(|e| anyhow::anyhow!("Installed {short}, but the restart failed: {e:#}"))?;
     Ok(match restarted {
         Restarted::ByZlo => format!("Updated to {short}; ZLO reopened."),
@@ -503,6 +563,37 @@ fn install(
             )
         }
         Restarted::OpenWindow => format!("Updated to {short}. Open ZLO to run it."),
+    })
+}
+
+/// Replace the backend that outlived the install of `short`: nothing is
+/// built or swapped in.
+fn restart_into(
+    input: &JobInput<'_>,
+    host: &dyn UpdateHost,
+    record: &mut RunRecord,
+    log: &mut std::fs::File,
+    step: &mut Step<'_>,
+    short: &str,
+) -> anyhow::Result<String> {
+    step(
+        record,
+        &format!("Restarting into {short}, which is already installed"),
+        log,
+    )?;
+    let restarted = host
+        .restart(&input.install, input.paths, input.backend_pid)
+        .map_err(|e| anyhow::anyhow!("{short} is installed, but the restart failed: {e:#}"))?;
+    Ok(match restarted {
+        Restarted::ByZlo | Restarted::Service | Restarted::ByWindow => {
+            format!(
+                "Updated to {short}: it was already installed, and IronClaw restarted to run it."
+            )
+        }
+        Restarted::No => {
+            format!("{short} is installed. Restart `zlo serve` on this machine to run it.")
+        }
+        Restarted::OpenWindow => format!("{short} is installed. Open ZLO to run it."),
     })
 }
 
@@ -529,7 +620,24 @@ pub(crate) struct JobOrder<'a> {
     pub job: UpdateJob,
     pub expect: Option<&'a UpdateCommit>,
     pub run_id: Option<&'a str>,
+    /// The backend that starts the job: the build it runs and its process.
+    /// `None` from the CLI, which is no backend.
+    pub backend: Option<ServingBackend<'a>>,
 }
+
+/// The backend serving while a job runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ServingBackend<'a> {
+    pub commit: Option<&'a str>,
+    pub pid: u32,
+}
+
+/// Names the build the backend that started the job runs. In the
+/// environment, not on the command line: the job runs a copy of the
+/// installed binary, and an older one ignores what it does not know.
+pub(crate) const RUNNING_COMMIT_ENV: &str = "ZLO_UPDATE_RUNNING_COMMIT";
+/// The pid of the backend that started the job.
+pub(crate) const BACKEND_PID_ENV: &str = "ZLO_UPDATE_BACKEND_PID";
 
 impl JobOrder<'_> {
     /// A whole update, as every updater understands it.
@@ -537,6 +645,7 @@ impl JobOrder<'_> {
         job: UpdateJob::Update,
         expect: None,
         run_id: None,
+        backend: None,
     };
 }
 
@@ -554,6 +663,12 @@ pub(crate) fn detached_command(
     )];
     if let Some(profile) = profile {
         env.push((REBORN_PROFILE_ENV.to_string(), profile));
+    }
+    if let Some(backend) = order.backend {
+        env.push((BACKEND_PID_ENV.to_string(), backend.pid.to_string().into()));
+        if let Some(commit) = backend.commit {
+            env.push((RUNNING_COMMIT_ENV.to_string(), commit.into()));
+        }
     }
     let mut job_args: Vec<OsString> = vec![
         "update".into(),
@@ -601,6 +716,58 @@ pub(crate) fn detached_command(
 }
 
 /// `--job`'s value for `job`, `None` for a full update (the default).
+/// Which backend a detached job works for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Serving {
+    /// The commit of the build that backend runs.
+    pub commit: Option<String>,
+    pub pid: Option<u32>,
+}
+
+/// Work out which backend serves, for a job whose own build is `installed`
+/// (the installed binary). `said`: what the backend that started the job
+/// put in its environment ([`RUNNING_COMMIT_ENV`], [`BACKEND_PID_ENV`]).
+/// A backend from before it said so is, when the job's own code knows to
+/// ask, older than the installed binary: its last check names the build it
+/// runs (`checked`), and it is the job's parent (`parent`, when that is a
+/// backend). With nothing to go by, the installed binary is what runs.
+pub(crate) fn serving_backend(
+    said: (Option<String>, Option<String>),
+    checked: Option<String>,
+    parent: Option<u32>,
+    installed: Option<&str>,
+) -> Serving {
+    let (said_commit, said_pid) = said;
+    let full = |commit: String| super::git::is_full_hash(&commit).then_some(commit);
+    if let Some(pid) = said_pid.and_then(|pid| pid.parse::<u32>().ok()) {
+        return Serving {
+            commit: said_commit.and_then(full),
+            pid: Some(pid),
+        };
+    }
+    Serving {
+        commit: checked
+            .and_then(full)
+            .or_else(|| installed.map(str::to_string)),
+        pid: parent,
+    }
+}
+
+/// The job's parent process, when it is a backend (the one that started
+/// it). Under `systemd-run` the parent is systemd: none.
+#[cfg(unix)]
+pub(crate) fn parent_backend() -> Option<u32> {
+    let parent = std::os::unix::process::parent_id();
+    process_name(parent)
+        .is_some_and(|name| names_backend(&name))
+        .then_some(parent)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn parent_backend() -> Option<u32> {
+    None
+}
+
 pub(crate) fn job_flag(job: UpdateJob) -> Option<&'static str> {
     match job {
         UpdateJob::Update => None,
@@ -799,6 +966,84 @@ fn process_exe(pid: u32) -> Option<PathBuf> {
         None
     }
 }
+
+/// How long a backend gets to exit by itself after an install (its window
+/// was asked to quit, which stops it) before it is stopped from here.
+const BACKEND_EXIT_GRACE: Duration = Duration::from_secs(15);
+/// How long it gets after SIGTERM before SIGKILL.
+const BACKEND_TERM_GRACE: Duration = Duration::from_secs(10);
+
+/// Whether a process named `comm` (`ps -o comm=`: a path on macOS, a name
+/// cut to 15 bytes on Linux) is a ZLO backend (`zlo-backend`, or a plain
+/// `zlo`), not the detached updater (`zlo-updater`) or whatever else took
+/// the pid over.
+pub(crate) fn names_backend(comm: &str) -> bool {
+    let name = comm.trim().rsplit('/').next().unwrap_or_default();
+    matches!(name, "zlo-backend" | "zlo" | "ironclaw")
+}
+
+/// What `ps` calls process `pid`; `None` once it is gone.
+fn process_name(pid: u32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-o", "comm=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?; // silent-ok: without `ps` nothing is known about the pid, and nothing is stopped
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !name.is_empty()).then_some(name)
+}
+
+/// Make sure backend `pid` is gone: wait `grace` for it to exit by itself,
+/// then SIGTERM, then SIGKILL. Only ever a process that still is a backend
+/// (the pid may have been reused). True when it had to be stopped here.
+fn retire_backend(pid: u32, grace: Duration) -> bool {
+    retire_backend_with(pid, grace, BACKEND_TERM_GRACE, &|pid| {
+        process_name(pid).is_some_and(|name| names_backend(&name))
+    })
+}
+
+pub(crate) fn retire_backend_with(
+    pid: u32,
+    grace: Duration,
+    term_grace: Duration,
+    is_backend: &dyn Fn(u32) -> bool,
+) -> bool {
+    let gone_within = |limit: Duration| {
+        let deadline = std::time::Instant::now() + limit;
+        loop {
+            if !is_backend(pid) {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    if pid <= 1 || pid == std::process::id() || gone_within(grace) {
+        return false;
+    }
+    if let Err(error) = terminate(pid) {
+        tracing::debug!(%error, pid, "update: could not stop the old backend");
+    }
+    if !gone_within(term_grace) {
+        force_kill(pid);
+    }
+    true
+}
+
+#[cfg(unix)]
+fn force_kill(pid: u32) {
+    if let Ok(raw) = libc::pid_t::try_from(pid) {
+        // SAFETY: `kill` takes plain integers.
+        unsafe {
+            libc::kill(raw, libc::SIGKILL);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn force_kill(_pid: u32) {}
 
 #[cfg(unix)]
 fn terminate(pid: u32) -> anyhow::Result<()> {
@@ -1009,9 +1254,27 @@ impl UpdateHost for SystemUpdateHost {
         }
     }
 
-    fn restart(&self, kind: &InstallKind, paths: &UpdatePaths) -> anyhow::Result<Restarted> {
+    fn restart(
+        &self,
+        kind: &InstallKind,
+        paths: &UpdatePaths,
+        backend_pid: Option<u32>,
+    ) -> anyhow::Result<Restarted> {
         match kind {
-            InstallKind::Zlo { .. } => Ok(Restarted::ByZlo),
+            InstallKind::Zlo { app } => {
+                // Quitting ZLO stops its backend, and the ZLO that reopens
+                // starts the new one. A backend still there after that (it
+                // outlived its window, or nothing was reinstalled at all)
+                // is stopped here, and ZLO opened so one runs again.
+                if let Some(pid) = backend_pid
+                    && retire_backend(pid, BACKEND_EXIT_GRACE)
+                {
+                    let mut open = Command::new("/usr/bin/open");
+                    open.arg("-g").arg(app).stdin(Stdio::null());
+                    run_checked(open, "open ZLO")?;
+                }
+                Ok(Restarted::ByZlo)
+            }
             InstallKind::Binary { .. } => {
                 if crate::commands::service::restart_if_installed()? {
                     Ok(Restarted::Service)
@@ -1027,6 +1290,11 @@ impl UpdateHost for SystemUpdateHost {
                     // The window supervises it and starts the (new) binary
                     // again once it exits.
                     terminate(pid)?;
+                    // Another backend that held on (not the window's own
+                    // child) would keep the port from the new one.
+                    if let Some(other) = backend_pid.filter(|other| *other != pid) {
+                        retire_backend(other, Duration::ZERO);
+                    }
                     return Ok(Restarted::ByWindow);
                 }
                 if crate::commands::service::restart_if_installed()? {

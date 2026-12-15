@@ -143,4 +143,6 @@ An update stops with a clear reason, and changes nothing, when:
 
 **A machine is stuck on "updating…"**: run `zlo update --check` there, and look at `~/.zlo/update/run.json`. A run whose process is gone is reported as failed after 30 seconds.
 
+**A computer keeps saying "Update available" after it was updated**: its app was replaced but the backend that was serving kept running the old build (`zlo update --json` there shows the old commit under `current`). The update job is told which build is serving, so the next **Get update** says the new build *is already installed here*, and **Restart to install** only replaces that backend: nothing is rebuilt. A backend from before this fix gets there in two rounds from another computer (a download it does not offer is followed by a one-go update at the install step); quitting and reopening ZLO on that computer does the same at once.
+
 **After updating, ZLO says a computer is older or newer than it**: the protocol versions differ until both sides run the same build. Update the other side too.

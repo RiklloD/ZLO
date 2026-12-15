@@ -721,9 +721,7 @@ fn capturing(report: updates::Report) -> (updates::Report, Seen) {
     let seen: Seen = Arc::new(std::sync::Mutex::new(None));
     let keep = seen.clone();
     let capture = Arc::new(move |key: String, row: RowState| {
-        *keep
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row.clone());
+        *keep.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row.clone());
         report(key, row);
     }) as updates::Report;
     (capture, seen)
@@ -782,6 +780,9 @@ async fn run_part(
                     })),
                     // Nothing to build after all (already current).
                     Some(RowState::UpToDate) => Ok(None),
+                    // Downloaded, but its backend does not offer it
+                    // (`updates::still_behind`): in one go.
+                    Some(RowState::Behind(_)) => Ok(Some(Task::from(UpdateJob::Update))),
                     Some(RowState::Failed(why)) => Err(why),
                     Some(other) => Err(other.label().to_string()),
                     None => Err("no answer".into()),

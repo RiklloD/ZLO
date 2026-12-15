@@ -45,6 +45,9 @@ pub(crate) trait JobSpawner: Send + Sync {
 struct DetachedSpawner {
     exe: PathBuf,
     reborn_home: PathBuf,
+    /// The commit this backend runs: the job is told, because the binary
+    /// it runs (a copy of the installed one) may be a newer build.
+    commit: Option<String>,
 }
 
 impl JobSpawner for DetachedSpawner {
@@ -60,6 +63,10 @@ impl JobSpawner for DetachedSpawner {
                 job,
                 expect,
                 run_id,
+                backend: Some(job::ServingBackend {
+                    commit: self.commit.as_deref(),
+                    pid: std::process::id(),
+                }),
             },
             paths,
             &self.exe,
@@ -126,6 +133,7 @@ impl SourceSelfUpdate {
             spawner: Some(Arc::new(DetachedSpawner {
                 exe: exe.clone(),
                 reborn_home: reborn_home.to_path_buf(),
+                commit: build.commit.clone(),
             })),
             ..Self::new(reborn_home, None, build, job::InstallKind::scope_of(&exe))
         })
@@ -605,6 +613,7 @@ mod tests {
                 commit: tip.clone(),
                 staged_at: Utc::now(),
                 base: Some(running.clone()),
+                installed: false,
             },
         )
         .expect("staged");
@@ -644,6 +653,7 @@ mod tests {
                     commit,
                     staged_at: Utc::now(),
                     base: Some(base),
+                    installed: false,
                 },
             )
             .expect("staged");

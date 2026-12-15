@@ -317,6 +317,18 @@ impl UpdateCommand {
                 anyhow::bail!("{ENABLE_HINT}");
             };
             let install = job::InstallKind::detect(&install_path);
+            // This process is a copy of the installed binary; the backend
+            // that started it may be an older build that outlived an
+            // install.
+            let serving = job::serving_backend(
+                (
+                    std::env::var(job::RUNNING_COMMIT_ENV).ok(), // silent-ok: unset when an older backend started the job
+                    std::env::var(job::BACKEND_PID_ENV).ok(), // silent-ok: unset when an older backend started the job
+                ),
+                records::read_check(&paths)?.and_then(|check| check.checked_commit),
+                job::parent_backend(),
+                build.commit.as_deref(),
+            );
             job::run_locked(
                 &lock,
                 job::JobInput {
@@ -325,7 +337,9 @@ impl UpdateCommand {
                     expect: self.expect.clone(),
                     paths: &paths,
                     settings: &settings,
-                    running_commit: build.commit.as_deref(),
+                    running_commit: serving.commit.as_deref(),
+                    installed_commit: build.commit.as_deref(),
+                    backend_pid: serving.pid,
                     install,
                 },
                 &job::SystemUpdateHost,
@@ -408,6 +422,8 @@ impl UpdateCommand {
                 paths: &paths,
                 settings: &settings,
                 running_commit: build.commit.as_deref(),
+                installed_commit: None,
+                backend_pid: None,
                 install,
             },
             &job::SystemUpdateHost,

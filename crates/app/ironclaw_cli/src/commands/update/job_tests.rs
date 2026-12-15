@@ -18,6 +18,8 @@ struct RecordingHost {
     installs: RefCell<Vec<Vec<u8>>>,
     fail_build: bool,
     restarted: Option<Restarted>,
+    /// The backend each restart was told to make sure is replaced.
+    restarts: RefCell<Vec<Option<u32>>>,
 }
 
 impl UpdateHost for RecordingHost {
@@ -54,7 +56,13 @@ impl UpdateHost for RecordingHost {
         Ok(())
     }
 
-    fn restart(&self, _kind: &InstallKind, _paths: &UpdatePaths) -> anyhow::Result<Restarted> {
+    fn restart(
+        &self,
+        _kind: &InstallKind,
+        _paths: &UpdatePaths,
+        backend_pid: Option<u32>,
+    ) -> anyhow::Result<Restarted> {
+        self.restarts.borrow_mut().push(backend_pid);
         Ok(self.restarted.unwrap_or(Restarted::No))
     }
 }
@@ -192,6 +200,8 @@ fn a_job_fast_forwards_builds_and_records_success() {
             paths: &paths,
             settings: &settings,
             running_commit: Some(&built),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -251,6 +261,8 @@ fn edits_and_commits_in_the_checkout_neither_block_an_update_nor_change() {
             settings: &settings,
             // The installed build came from the published commit.
             running_commit: Some(&built),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -298,6 +310,8 @@ fn a_download_builds_without_installing_and_install_swaps_it_in() {
                 paths: &paths,
                 settings: &settings,
                 running_commit: Some(&built),
+                installed_commit: None,
+                backend_pid: None,
                 install: binary(),
             },
             &host,
@@ -351,6 +365,8 @@ fn a_download_builds_without_installing_and_install_swaps_it_in() {
             paths: &paths,
             settings: &settings,
             running_commit: Some(&built),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -403,6 +419,8 @@ fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
             paths,
             settings,
             running_commit: Some(running),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         }
     }
@@ -415,6 +433,7 @@ fn a_failed_download_leaves_no_staged_build_and_an_up_to_date_one_drops_it() {
             commit: "c".repeat(40),
             staged_at: chrono::Utc::now(),
             base: None,
+            installed: false,
         },
     )
     .expect("old staged");
@@ -464,6 +483,7 @@ fn a_download_over_another_build_is_never_installed() {
             commit: "b".repeat(40),
             staged_at: chrono::Utc::now(),
             base: Some("a".repeat(40)),
+            installed: false,
         },
     )
     .expect("staged");
@@ -477,6 +497,8 @@ fn a_download_over_another_build_is_never_installed() {
             paths: &paths,
             settings: &settings,
             running_commit: Some(&running),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -519,6 +541,8 @@ fn a_job_carries_its_reservations_id_to_its_outcome() {
                 paths: &paths,
                 settings: &settings,
                 running_commit: Some(&head),
+                installed_commit: None,
+                backend_pid: None,
                 install: binary(),
             },
             &RecordingHost::default(),
@@ -562,6 +586,8 @@ fn builds_run_in_a_pinned_worktree_the_checkout_cannot_touch() {
                 paths: &paths,
                 settings: &settings,
                 running_commit: Some(&built),
+                installed_commit: None,
+                backend_pid: None,
                 install: binary(),
             },
             host,
@@ -635,6 +661,8 @@ fn an_up_to_date_build_is_not_rebuilt() {
             paths: &paths,
             settings: &settings,
             running_commit: Some(&head),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -679,6 +707,8 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
                 paths: &paths,
                 settings: &settings,
                 running_commit: Some(&built),
+                installed_commit: None,
+                backend_pid: None,
                 install,
             },
             host,
@@ -754,6 +784,8 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
         paths: &paths,
         settings: &settings,
         running_commit: None,
+        installed_commit: None,
+        backend_pid: None,
         install: binary(),
     };
     // A build of local work (here: a commit the source does not have) is
@@ -826,6 +858,8 @@ fn a_status_probe_holding_the_lock_does_not_refuse_a_starting_job() {
             paths: &paths,
             settings: &settings,
             running_commit: Some(&head),
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &RecordingHost::default(),
@@ -856,6 +890,8 @@ fn one_job_at_a_time() {
             paths: &paths,
             settings: &settings,
             running_commit: None,
+            installed_commit: None,
+            backend_pid: None,
             install: binary(),
         },
         &host,
@@ -907,6 +943,7 @@ fn the_detached_command_carries_only_local_values() {
             job: UpdateJob::Download,
             expect: None,
             run_id: None,
+            backend: None,
         },
         Path::new("/u/zlo-updater"),
         Path::new("/u/ironclaw"),
@@ -1239,4 +1276,203 @@ fn only_the_windows_own_backend_is_stopped_for_a_restart() {
             "{text:?}"
         );
     }
+}
+
+/// The MacBook case: an install replaced the app, but the backend that was
+/// serving kept running the old build. The job is a copy of the *installed*
+/// binary, so judging by its own build it answered "Already up to date"
+/// while the backend's check kept saying "behind", forever. It is told
+/// which build serves, builds nothing, and replaces that backend.
+#[test]
+fn a_backend_that_outlived_an_install_is_restarted_not_called_up_to_date() {
+    let r = repos();
+    let old = super::super::git::tests::sh(&r.checkout, &["rev-parse", "HEAD"]);
+    let tip = push_upstream(&r, &["New feature"]);
+    let home = tempfile::tempdir().expect("home");
+    let paths = UpdatePaths::new(home.path());
+    let settings = SourceUpdateSettings {
+        repo: r.checkout.clone(),
+        branch: None,
+    };
+    let host = RecordingHost {
+        restarted: Some(Restarted::ByZlo),
+        ..Default::default()
+    };
+    let run = |job: UpdateJob, installed: &str| {
+        run_job(
+            JobInput {
+                job,
+                run_id: None,
+                expect: UpdateCommit::new(tip.clone())
+                    .ok()
+                    .filter(|_| job == UpdateJob::Install),
+                paths: &paths,
+                settings: &settings,
+                running_commit: Some(&old),
+                installed_commit: Some(installed),
+                backend_pid: Some(4242),
+                install: binary(),
+            },
+            &host,
+            &mut |_| {},
+        )
+        .expect("runs")
+        .expect("not locked")
+    };
+
+    // "Get update": nothing to build, and it says what is really the case.
+    let downloaded = run(UpdateJob::Download, &tip);
+    assert_eq!(downloaded.state, UpdateRunState::Succeeded);
+    let message = downloaded.message.expect("message");
+    assert!(message.contains("already installed"), "{message}");
+    assert!(!message.contains("up to date"), "{message}");
+    assert!(host.builds.borrow().is_empty(), "nothing is rebuilt");
+    assert!(
+        host.restarts.borrow().is_empty(),
+        "a download restarts nothing"
+    );
+    // The serving backend (still the old build) offers it as ready.
+    let staged = records::read_staged(&paths).expect("read").expect("staged");
+    assert!(staged.installed);
+    assert_eq!(
+        staged.offer(Some(&old)).map(|s| s.commit),
+        Some(tip.clone())
+    );
+
+    // "Restart to install": swaps nothing in, replaces that backend.
+    let installed = run(UpdateJob::Install, &tip);
+    assert_eq!(installed.state, UpdateRunState::Succeeded);
+    let message = installed.message.expect("message");
+    assert!(
+        message.contains(short(&tip)) && message.contains("restarted"),
+        "{message}"
+    );
+    assert!(host.installs.borrow().is_empty(), "nothing is swapped in");
+    assert_eq!(*host.restarts.borrow(), vec![Some(4242)]);
+    assert_eq!(records::read_staged(&paths).expect("read"), None);
+
+    // A whole update (`zlo update`, an older client) does both at once.
+    let whole = run(UpdateJob::Update, &tip);
+    assert_eq!(whole.state, UpdateRunState::Succeeded);
+    assert!(host.builds.borrow().is_empty());
+    assert_eq!(*host.restarts.borrow(), vec![Some(4242), Some(4242)]);
+
+    // Recorded as installed, then something else got installed: refused.
+    run(UpdateJob::Download, &tip);
+    let moved = run(UpdateJob::Install, &old);
+    assert_eq!(moved.state, UpdateRunState::Failed);
+    assert_eq!(*host.restarts.borrow(), vec![Some(4242), Some(4242)]);
+    assert_eq!(records::read_staged(&paths).expect("read"), None);
+
+    // Installed something older than upstream: an ordinary update, built
+    // over the build that serves, and the restart still names its backend.
+    let between = "c".repeat(40);
+    let built = run(UpdateJob::Update, &between);
+    assert_eq!(built.state, UpdateRunState::Succeeded);
+    assert_eq!(host.builds.borrow().len(), 1);
+    assert_eq!(host.restarts.borrow().last(), Some(&Some(4242)));
+}
+
+#[test]
+fn a_job_is_told_which_backend_serves_and_guesses_only_for_an_older_one() {
+    let (old, new) = ("a".repeat(40), "b".repeat(40));
+    // The backend says which build it runs and who it is.
+    let order = JobOrder {
+        backend: Some(ServingBackend {
+            commit: Some(&old),
+            pid: 77,
+        }),
+        ..JobOrder::UPDATE
+    };
+    let spec = detached_command(
+        order,
+        Path::new("/u/zlo-updater"),
+        Path::new("/u/zlo"),
+        Path::new("/u/home"),
+        None,
+        false,
+    );
+    assert!(
+        spec.env
+            .contains(&(RUNNING_COMMIT_ENV.to_string(), OsString::from(&old)))
+    );
+    assert!(
+        spec.env
+            .contains(&(BACKEND_PID_ENV.to_string(), OsString::from("77")))
+    );
+    // Never on the command line: an older installed binary would refuse a
+    // flag it does not know.
+    assert_eq!(spec.args.len(), 4, "{:?}", spec.args);
+    let systemd = detached_command(
+        order,
+        Path::new("/u/zlo-updater"),
+        Path::new("/u/zlo"),
+        Path::new("/u/home"),
+        None,
+        true,
+    );
+    assert!(systemd.args.contains(&OsString::from(format!(
+        "--setenv={RUNNING_COMMIT_ENV}={old}"
+    ))));
+
+    // Told: taken as said, whatever this (installed) binary is.
+    assert_eq!(
+        serving_backend(
+            (Some(old.clone()), Some("77".into())),
+            Some(new.clone()),
+            Some(5),
+            Some(&new)
+        ),
+        Serving {
+            commit: Some(old.clone()),
+            pid: Some(77)
+        }
+    );
+    // Started by a backend from before it said so, which is then older than
+    // the installed binary: its last check names its build, and it is the
+    // job's parent.
+    assert_eq!(
+        serving_backend((None, None), Some(old.clone()), Some(5), Some(&new)),
+        Serving {
+            commit: Some(old),
+            pid: Some(5)
+        }
+    );
+    // Nothing to go by: the installed build is what runs.
+    assert_eq!(
+        serving_backend((None, None), Some("junk".into()), None, Some(&new)),
+        Serving {
+            commit: Some(new),
+            pid: None
+        }
+    );
+}
+
+#[test]
+fn only_a_backend_that_is_still_there_is_stopped() {
+    assert!(names_backend(
+        "/Users/me/Applications/ZLO.app/Contents/MacOS/zlo-backend\n"
+    ));
+    assert!(names_backend("zlo-backend") && names_backend("zlo"));
+    assert!(!names_backend("zlo-updater") && !names_backend("/usr/bin/vim") && !names_backend(""));
+
+    let quick = Duration::from_millis(1);
+    // Exited by itself (its window stopped it): left alone.
+    assert!(!retire_backend_with(999_999_990, quick, quick, &|_| false));
+    // Never this process, and never pid 0 or 1.
+    assert!(!retire_backend_with(
+        std::process::id(),
+        quick,
+        quick,
+        &|_| true
+    ));
+    assert!(!retire_backend_with(1, quick, quick, &|_| true));
+    // Still serving after its grace: stopped from here.
+    let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+    let pid = child.id();
+    let alive =
+        |pid: u32| Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux"));
+    assert!(retire_backend_with(pid, quick, quick, &alive));
+    let status = child.wait().expect("reaped");
+    assert!(!status.success(), "it was signalled: {status:?}");
 }

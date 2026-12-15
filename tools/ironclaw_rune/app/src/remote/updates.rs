@@ -440,8 +440,10 @@ pub(crate) async fn update_all(
     }
 }
 
-/// Download on every machine at once. Answers the keys whose backend
-/// predates the download route (their row is left as it was).
+/// Download on every machine at once. Answers the keys that update in
+/// one go at the install step instead: a backend that predates the
+/// download route (its row is left as it was), and one whose download
+/// ended with it still behind ([`still_behind`]).
 pub(crate) async fn download_all(
     machines: Vec<Arc<dyn Machine>>,
     report: Report,
@@ -451,15 +453,32 @@ pub(crate) async fn download_all(
         let report = report.clone();
         async move {
             let key = m.key().to_string();
-            run_one(m, UpdateJob::Download.into(), report, timing)
-                .await
-                .then_some(key)
+            let last = Arc::new(Mutex::new(None));
+            let seen = last.clone();
+            let tee: Report = Arc::new(move |key: String, row: RowState| {
+                if let Ok(mut slot) = seen.lock() {
+                    *slot = Some(row.clone());
+                }
+                report(key, row);
+            });
+            let too_old = run_one(m, UpdateJob::Download.into(), tee, timing).await;
+            let ended = last.lock().ok().and_then(|slot| slot.clone());
+            (too_old || still_behind(ended.as_ref())).then_some(key)
         }
     }))
     .await
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// A download that ran to its end and left the computer still behind: its
+/// backend does not offer what was downloaded (a backend that outlived an
+/// install judges the download by another build than the one that made
+/// it). Downloading again would end the same way, so the install step
+/// updates it in one go, which builds, installs and restarts regardless.
+pub(crate) fn still_behind(ended: Option<&RowState>) -> bool {
+    matches!(ended, Some(RowState::Behind(_)))
 }
 
 /// Run `job` on `m` and watch it to its end. True when the backend
@@ -1757,6 +1776,45 @@ mod tests {
             installable_keys(&u),
             vec!["old".to_string(), "studio".to_string()]
         );
+    }
+
+    /// The MacBook case, from the computer that presses the button: the
+    /// download succeeds there, yet its backend still says "behind" (it
+    /// outlived an install and does not offer the download). Pressing
+    /// "Get update" again would loop; the install step updates it in one go.
+    #[tokio::test]
+    async fn a_download_that_leaves_a_computer_behind_updates_it_in_one_go() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut running = status(UpdateRunState::Running, Some(10), "Building");
+        running.last_run.job = UpdateJob::Download;
+        let mut done = behind(4);
+        done.last_run = status(UpdateRunState::Succeeded, Some(10), "Downloaded").last_run;
+        done.last_run.job = UpdateJob::Download;
+        let mac = Arc::new(Fake {
+            key: "macbook".into(),
+            log: log.clone(),
+            start: Ok(behind(4)),
+            download: Some(Ok(running)),
+            statuses: Mutex::new(vec![Ok(done)]),
+            enabled: Err(UpdateCallError::TooOld),
+        });
+        let (report, seen) = recorder();
+        let one_go = download_all(vec![mac], report, fast()).await;
+        assert_eq!(one_go, vec!["macbook".to_string()]);
+        let row = last(&seen.lock().unwrap(), "macbook");
+        assert_eq!(row, RowState::behind(4));
+
+        let mut u = UpdatesState::default();
+        u.rows.insert("macbook".into(), row);
+        u.no_download.extend(one_go);
+        assert!(waiting_keys(&u).is_empty(), "not offered to download again");
+        assert_eq!(installable_keys(&u), vec!["macbook".to_string()]);
+        assert_eq!(install_job(&u, "macbook"), Some(UpdateJob::Update.into()));
+        // A download that ends downloaded, up to date or failed is not one.
+        assert!(!still_behind(Some(&RowState::downloaded(4))));
+        assert!(!still_behind(Some(&RowState::UpToDate)));
+        assert!(!still_behind(Some(&RowState::Failed("x".into()))));
+        assert!(!still_behind(None));
     }
 
     #[tokio::test]
