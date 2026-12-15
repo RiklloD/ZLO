@@ -280,7 +280,7 @@ pub fn submit(s: &mut State) {
             let target = page.pair_target.clone().or_else(|| {
                 // One computer found on the tailnet: the code is for it.
                 match found_unsaved(s).as_slice() {
-                    [only] => Some((only.peer.origin(), only.descriptor.label.clone())),
+                    [only] => Some((only.origin.clone(), only.descriptor.label.clone())),
                     _ => None,
                 }
             });

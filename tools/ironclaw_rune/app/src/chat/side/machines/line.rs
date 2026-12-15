@@ -313,7 +313,7 @@ pub(in crate::chat::side) fn offers(s: &State, k: &Kit) -> Vec<(String, El)> {
             .pairing
             .contains(&PairingMethod::TailnetIdentity);
         let pairing_this = page.busy.as_deref() == Some(label.as_str());
-        let (origin, name) = (found.peer.origin(), label.clone());
+        let (origin, name) = (found.origin.clone(), label.clone());
         let button = ui::busy(
             ui::outline(if one_click { "Connect" } else { "Pair" }).on_press(
                 move |s: &mut State| {

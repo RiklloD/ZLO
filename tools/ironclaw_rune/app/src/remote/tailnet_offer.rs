@@ -180,7 +180,7 @@ fn candidates(s: &State) -> Vec<Offer> {
         .map(|f| Offer {
             environment_id: f.descriptor.environment_id.clone(),
             label: f.descriptor.label.clone(),
-            origin: f.peer.origin(),
+            origin: f.origin.clone(),
         })
         .collect()
 }

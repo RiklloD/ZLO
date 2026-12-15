@@ -118,6 +118,7 @@ pub(crate) fn base(s: &mut State) {
                 "Office",
                 Some("https://office.tailabc123.ts.net"),
             ),
+            origin: "https://office.tailabc123.ts.net".into(),
         }],
     });
     r.page.devices = Some(Ok(vec![
