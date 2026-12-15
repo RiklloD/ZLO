@@ -422,6 +422,14 @@ async fn build_local_storage_production_shaped(
         let _ = runtime_stores
             .profile_approval_engine
             .set(Arc::clone(&engine));
+        // CLI agents and peer access follow the global switch for profiles
+        // that set no approval mode, as the composer pill shows.
+        engine.store().set_global_auto_approve(Arc::new(
+            crate::profile_approval_mode::GlobalAutoApproveReader(Arc::clone(
+                &runtime_stores.auto_approve_settings,
+            )
+                as Arc<dyn ironclaw_approvals::AutoApproveSettingStorePort>),
+        ));
         runtime_stores.orchestrator = Some(engine);
         runtime_stores.cli_bridge = Some(bridge);
         runtime_stores.workspace_host_root = Some(workspace_root.clone());

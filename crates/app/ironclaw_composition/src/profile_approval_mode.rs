@@ -36,6 +36,32 @@ use ironclaw_host_api::{
 use ironclaw_orchestrator::engine::Engine;
 use ironclaw_product_contracts::profiles::ApprovalMode;
 
+/// The global auto-approve store, read by the orchestrator for CLI agents
+/// and peer access on threads whose profile follows the global switch.
+pub(crate) struct GlobalAutoApproveReader(
+    pub(crate) Arc<dyn ironclaw_approvals::AutoApproveSettingStorePort>,
+);
+
+#[async_trait]
+impl ironclaw_orchestrator::profiles::GlobalAutoApprove for GlobalAutoApproveReader {
+    async fn enabled(&self, owner: &ironclaw_orchestrator::profiles::ProfileOwner) -> bool {
+        let key = ironclaw_approvals::AutoApproveSettingKey {
+            tenant_id: owner.tenant_id.clone(),
+            user_id: owner.user_id.clone(),
+        };
+        match self.0.get(&key).await {
+            Ok(record) => record.map_or(ironclaw_approvals::AUTO_APPROVE_DEFAULT_ENABLED, |r| {
+                r.enabled
+            }),
+            Err(error) => {
+                // Fail safe like the store provider: an unreadable switch asks.
+                tracing::debug!(%error, "global auto-approve unreadable; asking");
+                false
+            }
+        }
+    }
+}
+
 /// Filled with the orchestrator engine once it exists (libSQL deployments).
 pub(crate) type ProfileApprovalEngineSlot = Arc<OnceLock<Arc<Engine>>>;
 

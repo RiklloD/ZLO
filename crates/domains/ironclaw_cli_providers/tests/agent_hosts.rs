@@ -2575,6 +2575,64 @@ async fn codex_on_a_full_access_profile_runs_without_its_sandbox() {
     );
 }
 
+/// A profile that follows the global setting gets "Full access" in Codex
+/// when the global auto-approve switch is on, as the composer pill shows;
+/// with the switch off it keeps asking.
+#[tokio::test]
+async fn codex_follows_the_global_switch_when_its_profile_sets_no_mode() {
+    use ironclaw_orchestrator::profiles::{GlobalAutoApprove, ProfileOwner};
+
+    struct Global(bool);
+    #[async_trait::async_trait]
+    impl GlobalAutoApprove for Global {
+        async fn enabled(&self, _owner: &ProfileOwner) -> bool {
+            self.0
+        }
+    }
+
+    for global in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let recorder = Arc::new(Recorder::default());
+        let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+        let engine = ledger(dir.path()).await;
+        engine
+            .store()
+            .set_global_auto_approve(Arc::new(Global(global)));
+        bridge.record_to(engine.store().clone());
+        let rt = codex(dir.path(), &recorder, Some(Arc::clone(&bridge)));
+        let thread = thread(&rt, "gpt-b").await;
+        engine.store().ensure_thread(&thread).await.unwrap();
+
+        rt.start_turn(&thread, input()).await.unwrap();
+        if global {
+            wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+            let log = std::fs::read_to_string(dir.path().join("codex.log")).unwrap();
+            assert!(log.contains(r#""sandbox":"danger-full-access""#), "{log}");
+            assert!(log.contains(r#""approvalPolicy":"never""#), "{log}");
+            assert!(
+                bridge
+                    .snapshot(&thread.thread_id)
+                    .is_none_or(|s| s.gates.is_empty())
+            );
+        } else {
+            let gate = loop {
+                if let Some(g) = bridge
+                    .snapshot(&thread.thread_id)
+                    .and_then(|s| s.gates.first().cloned())
+                {
+                    break g;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            };
+            assert!(bridge.resolve_gate(&thread.thread_id, &gate.gate_ref, GateAnswer::Approve));
+            wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+            let log = std::fs::read_to_string(dir.path().join("codex.log")).unwrap();
+            assert!(log.contains(r#""sandbox":"workspace-write""#), "{log}");
+            assert!(log.contains(r#""approvalPolicy":"untrusted""#), "{log}");
+        }
+    }
+}
+
 // ── Antigravity: t3code nightly 2026-11-24 ports ────────────────────────────
 
 fn has_sqlite3() -> bool {

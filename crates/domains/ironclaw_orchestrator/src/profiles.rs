@@ -8,7 +8,7 @@
 //! profile archives it: it leaves the list, its threads keep resolving it.
 
 use ironclaw_host_api::ids::{CapabilityId, TenantId, ThreadId, UserId};
-use ironclaw_product_contracts::profiles::{DEFAULT_PROFILE_ID, ProfileSettings};
+use ironclaw_product_contracts::profiles::{ApprovalMode, DEFAULT_PROFILE_ID, ProfileSettings};
 
 use crate::error::OrchestratorError;
 use crate::model::{Millis, ProfileId, ThreadScope, now_ms};
@@ -55,6 +55,14 @@ impl From<&ThreadScope> for ProfileOwner {
             user_id: scope.user_id.clone(),
         }
     }
+}
+
+/// The global auto-approve switch (`agent.auto_approve_tools`), read for a
+/// profile that sets no approval mode. Composition sets it on the store
+/// ([`Store::set_global_auto_approve`]); without one it reads off.
+#[async_trait::async_trait]
+pub trait GlobalAutoApprove: Send + Sync {
+    async fn enabled(&self, owner: &ProfileOwner) -> bool;
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -398,6 +406,53 @@ impl Store {
             )
             .await?;
         Ok(written > 0)
+    }
+
+    /// Whether `thread` runs on "Full access", as the composer pill shows
+    /// it: its profile's approval mode, or the global auto-approve switch
+    /// for a profile that follows it. Unregistered threads and unreadable
+    /// rows ask. Read per call, so a switch reaches the next tool call.
+    pub async fn thread_full_access(&self, thread: &ThreadId) -> bool {
+        match self.full_access_lookup(thread).await {
+            Ok(full) => full,
+            Err(error) => {
+                tracing::debug!(%error, "profile approval mode unreadable; asking");
+                false
+            }
+        }
+    }
+
+    async fn full_access_lookup(&self, thread: &ThreadId) -> Result<bool> {
+        let Some(record) = self.thread(thread).await? else {
+            return Ok(false);
+        };
+        // `thread_profile` turns work from a below-full link into "Ask
+        // first"; a thread without a profile row yet still gets that here.
+        if let Some(origin) = self.link_origin(thread).await?
+            && origin.access < ironclaw_product_contracts::environment_access::PeerLinkAccess::Full
+        {
+            return Ok(false);
+        }
+        let mode = self
+            .thread_profile(thread)
+            .await?
+            .and_then(|profile| profile.settings.approval_mode);
+        if mode.is_some() {
+            return Ok(ApprovalMode::resolve_auto_approve(mode, false));
+        }
+        Ok(match self.global_auto_approve.get() {
+            Some(global) => global.enabled(&ProfileOwner::from(&record.scope)).await,
+            None => false,
+        })
+    }
+
+    /// Wire the global auto-approve reader (first call wins).
+    pub fn set_global_auto_approve(&self, reader: std::sync::Arc<dyn GlobalAutoApprove>) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "first call wins: composition wires one reader per process"
+        )]
+        let _ = self.global_auto_approve.set(reader);
     }
 
     /// The profile a thread runs as: its own (even when archived), else the

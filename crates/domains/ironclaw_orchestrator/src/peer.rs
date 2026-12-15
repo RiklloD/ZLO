@@ -502,9 +502,10 @@ impl Engine {
             // Linked work never reaches further than the link it came from.
             return origin.access.min(PeerLinkAccess::Operate);
         }
-        match self.store.thread_profile(thread).await {
-            Ok(Some(profile)) if profile.settings.auto_approve(false) => PeerLinkAccess::Full,
-            _ => PeerLinkAccess::Operate,
+        if self.store.thread_full_access(thread).await {
+            PeerLinkAccess::Full
+        } else {
+            PeerLinkAccess::Operate
         }
     }
 

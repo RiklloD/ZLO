@@ -652,21 +652,14 @@ impl CliBridge {
         let _ = self.ledger.set(store);
     }
 
-    /// Whether `thread`'s profile is on "Full access", so its CLI tool calls
-    /// run without a gate. An unset mode keeps asking: CLI calls never
-    /// followed the global auto-approve switch. Read per call, so a switch
-    /// reaches running turns on their next tool call.
+    /// Whether `thread` is on "Full access" (its profile's mode, or the
+    /// global switch for a profile that follows it), so its CLI tool calls
+    /// run without a gate. Read per call, so a switch reaches running turns
+    /// on their next tool call.
     pub(crate) async fn profile_full_access(&self, thread: &ThreadId) -> bool {
-        let Some(ledger) = self.ledger.get() else {
-            return false;
-        };
-        match ledger.thread_profile(thread).await {
-            Ok(Some(profile)) => profile.settings.auto_approve(false),
-            Ok(None) => false,
-            Err(error) => {
-                tracing::debug!(%error, "cli bridge: profile approval mode unreadable; asking");
-                false
-            }
+        match self.ledger.get() {
+            Some(ledger) => ledger.thread_full_access(thread).await,
+            None => false,
         }
     }
 

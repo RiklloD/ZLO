@@ -354,6 +354,9 @@ pub struct Store {
     pub(crate) activity: Arc<crate::tick_pacing::StoreActivity>,
     /// Settings read once and kept until this store writes them.
     settings_cache: Arc<crate::tick_pacing::SettingsCache>,
+    /// The global auto-approve switch, for profiles that follow it.
+    pub(crate) global_auto_approve:
+        Arc<std::sync::OnceLock<Arc<dyn crate::profiles::GlobalAutoApprove>>>,
 }
 
 impl Store {
@@ -362,6 +365,7 @@ impl Store {
             db,
             activity: Arc::default(),
             settings_cache: Arc::default(),
+            global_auto_approve: Arc::default(),
         }
     }
 
