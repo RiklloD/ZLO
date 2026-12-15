@@ -442,7 +442,7 @@ fn entries(s: &State) -> Vec<Entry> {
         Cmd::NewThreadIn,
         &icons::SQUARE_PEN,
         "New thread in…",
-        "⌘N",
+        zlo_client::mac_or!("⌘N", "Ctrl+N"),
     ));
     // Every profile is searchable from the root too (t3code's project
     // results); unsearched, "New thread in…" stands for them.
@@ -532,7 +532,7 @@ fn entries(s: &State) -> Vec<Entry> {
         cmd: Cmd::StatusBar,
         icon: &icons::PANEL_BOTTOM,
         title: "Toggle status bar".into(),
-        hint: "⇧⌘S".into(),
+        hint: zlo_client::mac_or!("⇧⌘S", "Ctrl+Shift+S").into(),
         hit: None,
         profile: None,
     });
@@ -540,7 +540,7 @@ fn entries(s: &State) -> Vec<Entry> {
         cmd: Cmd::ToggleScheme,
         icon: &icons::PALETTE,
         title: "Toggle light and dark".into(),
-        hint: "⇧⌘Y".into(),
+        hint: zlo_client::mac_or!("⇧⌘Y", "Ctrl+Shift+Y").into(),
         hit: None,
         profile: None,
     });
@@ -548,7 +548,7 @@ fn entries(s: &State) -> Vec<Entry> {
         cmd: Cmd::Tune,
         icon: &icons::SLIDERS_HORIZONTAL,
         title: "Tune motion".into(),
-        hint: "⌃⌥⌘K".into(),
+        hint: zlo_client::mac_or!("⌃⌥⌘K", "Ctrl+Alt+K").into(),
         hit: None,
         profile: None,
     });
@@ -877,7 +877,13 @@ pub(super) fn view(s: &State, k: &Kit, layer: &mut Vec<El>) {
             XS,
             p.text_faint,
         ))
-        .children((in_profiles && !menu.adding).then(|| t("⇧⌘P pin", XS, p.text_faint)))
+        .children((in_profiles && !menu.adding).then(|| {
+            t(
+                zlo_client::mac_or!("⇧⌘P pin", "Ctrl+Shift+P pin"),
+                XS,
+                p.text_faint,
+            )
+        }))
         .children(
             (in_profiles && !section_tabs(s).is_empty()).then(|| t("⇥ section", XS, p.text_faint)),
         )

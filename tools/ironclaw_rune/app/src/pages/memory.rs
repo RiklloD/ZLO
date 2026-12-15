@@ -477,7 +477,10 @@ fn tabs(s: &State, k: &Kit) -> El {
         k,
         "memory-tabs",
         &[
-            (Tab::Local, "Local (on this Mac)"),
+            (
+                Tab::Local,
+                zlo_client::mac_or!("Local (on this Mac)", "Local (on this computer)"),
+            ),
             (Tab::Supermemory, "Supermemory (remote)"),
         ],
         s.pages.memory.tab,

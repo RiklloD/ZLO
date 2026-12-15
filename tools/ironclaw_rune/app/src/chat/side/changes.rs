@@ -11,6 +11,7 @@
 //! - on Codex threads, Codex's own diff, review and revert (`codex.rs`).
 
 use std::time::{Duration, Instant};
+use zlo_client::os_words::THIS_COMPUTER;
 
 use rune::{El, TextEdit, Tx, col, el, icon, row};
 use rune_kit::diff::{Annotation, DiffMode, DiffState, DiffView, LineRange, LineRef, Side};
@@ -751,7 +752,7 @@ pub(super) fn view(s: &State, k: &Kit) -> El {
         col = col.child(
             ui::line(
                 format!(
-                    "Commit, push and pull run on this Mac only; {} is changed in place.",
+                    "Commit, push and pull run on {THIS_COMPUTER} only; {} is changed in place.",
                     crate::remote::computer_label(s)
                 ),
                 xs(),

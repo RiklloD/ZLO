@@ -78,7 +78,7 @@ pub fn view(s: &State, k: &Kit) -> El {
         .w_full()
         .child(group_header(
             p,
-            "Folders on this Mac",
+            zlo_client::mac_or!("Folders on this Mac", "Folders on this computer"),
             Some("What ZLO may read and change in folders macOS protects."),
         ))
         .child(rows_card(p, rows))

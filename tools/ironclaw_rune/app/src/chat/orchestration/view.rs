@@ -177,11 +177,15 @@ fn queued_row(
         let mut hover = row().gap(1.).center_y().group_opacity(0., 1.);
         let send_tip = match (running, ix) {
             (false, _) => "Start a turn with this message".to_string(),
-            (true, 0) => "Send into the current turn (⇧⌘↩)".to_string(),
+            (true, 0) => zlo_client::mac_or!(
+                "Send into the current turn (⇧⌘↩)",
+                "Send into the current turn (Ctrl+Shift+Enter)"
+            )
+            .to_string(),
             (true, _) => "Send into the current turn".to_string(),
         };
         let edit_tip = if ix + 1 == n {
-            "Edit in the composer (⌥↑)"
+            zlo_client::mac_or!("Edit in the composer (⌥↑)", "Edit in the composer (Alt+↑)")
         } else {
             "Edit in the composer"
         };

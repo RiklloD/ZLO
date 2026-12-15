@@ -767,7 +767,11 @@ mod tests {
             crate::onboarding::gateway::Computer::remote("env-studio", "Studio");
         assert_eq!(
             crate::remote::check_outgoing(&s, &files).err().as_deref(),
-            Some("Attach a.txt again: it was added for this Mac's backend.")
+            Some(format!(
+                "Attach a.txt again: it was added for {}'s backend.",
+                zlo_client::os_words::THIS_COMPUTER
+            ))
+            .as_deref()
         );
     }
 

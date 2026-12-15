@@ -269,7 +269,10 @@ pub fn run_card(s: &State, k: &Kit, layer: &mut Vec<El>) -> bool {
         Phase::Countdown { .. } => {
             "Every other computer is done. ZLO restarts on its new version next."
         }
-        Phase::Installing => "Installing on This Mac. ZLO quits and reopens.",
+        Phase::Installing => zlo_client::mac_or!(
+            "Installing on This Mac. ZLO quits and reopens.",
+            "Installing on this computer. ZLO quits and reopens."
+        ),
         Phase::Finished if run.failed().is_empty() => "Everything updated.",
         Phase::Finished => "Some updates did not go through.",
         Phase::Running => "Updating your computers and CLIs.",
@@ -419,7 +422,7 @@ pub fn notes(plan: &Plan) -> Vec<String> {
     }
     if plan.restarts_this_mac() {
         out.push(
-            "This Mac goes last: after a 5-second countdown (Later keeps the download), ZLO quits and reopens on the new version."
+            zlo_client::mac_or!("This Mac goes last: after a 5-second countdown (Later keeps the download), ZLO quits and reopens on the new version.", "This computer goes last: after a 5-second countdown (Later keeps the download), ZLO quits and reopens on the new version.")
                 .into(),
         );
     }
@@ -438,7 +441,11 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
     let (title, description) = match plan.summary(false) {
         Some(line) => (
             format!("{line}?"),
-            "Each computer updates at once; This Mac last.".to_string(),
+            zlo_client::mac_or!(
+                "Each computer updates at once; This Mac last.",
+                "Each computer updates at once; this computer last."
+            )
+            .to_string(),
         ),
         None if checking => ("Checking for updates…".to_string(), String::new()),
         None => (
@@ -684,9 +691,16 @@ mod tests {
         };
         let said = notes(&plan);
         assert_eq!(said.len(), 3, "{said:?}");
-        assert!(said[0].contains("the 1 running thread on it has finished"), "{}", said[0]);
+        assert!(
+            said[0].contains("the 1 running thread on it has finished"),
+            "{}",
+            said[0]
+        );
         assert!(said[1].contains("interrupts 3 running threads"));
-        assert!(said[2].starts_with("This Mac goes last"));
+        assert!(said[2].starts_with(zlo_client::mac_or!(
+            "This Mac goes last",
+            "This computer goes last"
+        )));
 
         let clis_only = Plan {
             rows: vec![row(THIS_MAC, None, vec![cli("Codex")], 0)],

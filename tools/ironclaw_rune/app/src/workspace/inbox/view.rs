@@ -97,7 +97,10 @@ fn new_thread_button(k: &Kit) -> El {
         .variant(rune_kit::IconButtonVariant::Ghost)
         .control_size(ControlSize::Large)
         .label("New thread")
-        .help("New thread (⌘N)\nShift-click: in the current profile (⇧⌘N)")
+        .help(zlo_client::mac_or!(
+            "New thread (⌘N)\nShift-click: in the current profile (⇧⌘N)",
+            "New thread (Ctrl+N)\nShift-click: in the current profile (Ctrl+Shift+N)"
+        ))
         .on_press(|s: &mut State, tx: &mut rune::Tx| {
             tx.animated();
             picker::new_thread(s, tx.mods().shift);

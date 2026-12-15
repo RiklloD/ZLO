@@ -102,7 +102,8 @@ mod tab {
         let s = fleet_state();
         let fleet = fleet(&s);
         let labels: Vec<&str> = fleet.iter().map(|m| m.label.as_str()).collect();
-        assert_eq!(labels, ["This Mac", "Studio", "Mac mini", "Old laptop"]);
+        let me = crate::system::this_computer_label();
+        assert_eq!(labels, [me.as_str(), "Studio", "Mac mini", "Old laptop"]);
         // This Mac's own threads, and Studio's from its peer connection.
         assert_eq!(fleet[0].running().len(), 5);
         assert_eq!(fleet[0].needs(), 1);

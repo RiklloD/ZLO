@@ -6,6 +6,7 @@
 //! the gateway's limits; these checks only stop a doomed send early with a
 //! clear message.
 
+use crate::os_words::THIS_COMPUTER;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -208,7 +209,7 @@ pub async fn stage(
         // can take one.
         if backend == Backend::Remote {
             return Err(format!(
-                "{filename} is a folder; another computer can't open this Mac's folders."
+                "{filename} is a folder; another computer can't open {THIS_COMPUTER}'s folders."
             ));
         }
         return Ok(StagedFile {
@@ -282,7 +283,7 @@ pub fn local_paths_for_remote(files: &[StagedFile]) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "Attach {} again: it was added for this Mac's backend.",
+        "Attach {} again: it was added for {THIS_COMPUTER}'s backend.",
         names.join(", ")
     ))
 }

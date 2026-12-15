@@ -2,6 +2,7 @@
 
 use super::polling::{session_import_tick, start_polling};
 use super::*;
+use zlo_client::os_words::THIS_COMPUTER;
 
 pub(super) fn connect(s: &mut State) {
     crate::remote::connect(s);
@@ -169,7 +170,7 @@ pub(crate) fn connect_failed(s: &mut State, problem: crate::remote::connect::Pro
     s.conn = Conn::Failed {
         message: match crashed {
             Some(error) => format!(
-                "ZLO's engine on this Mac stopped while starting:\n\n{error}\n\n\
+                "ZLO's engine on {THIS_COMPUTER} stopped while starting:\n\n{error}\n\n\
                  ZLO keeps trying. Triage looks into it for you."
             ),
             None if network && local => {
@@ -224,7 +225,10 @@ pub(crate) fn triage_in_terminal(s: &mut State) {
 /// Terminal would not open: say exactly what to run, rather than "copy the
 /// command" with no command on screen.
 pub(super) fn terminal_failed_note(command: &str) -> String {
-    format!("Terminal did not open. In a terminal, run:\n{command}")
+    format!(
+        "{} did not open. In a terminal, run:\n{command}",
+        zlo_client::mac_or!("Terminal", "The terminal")
+    )
 }
 
 /// The shell line for [`triage_in_terminal`].
@@ -262,7 +266,7 @@ pub(super) fn friendly_unreachable(message: &str, runs_local: bool) -> String {
         )
     } else {
         format!(
-            "{message}\n\n\"Run IronClaw on this Mac\" is off in Settings → Computers, so ZLO does not start it. \
+            "{message}\n\n\"Run IronClaw on {THIS_COMPUTER}\" is off in Settings → Computers, so ZLO does not start it. \
              Start `zlo serve` yourself, turn the switch on, or pick another computer."
         )
     }

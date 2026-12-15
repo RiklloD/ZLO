@@ -180,7 +180,9 @@ pub enum SshError {
     #[error("Set up an SSH key for {0} first (ZLO never asks for a password).")]
     AuthFailed(String),
     #[error(
-        "This Mac doesn't know {host}'s SSH key yet. Run `ssh {destination}` once in Terminal to trust it, then try again."
+        "{this} doesn't know {host}'s SSH key yet. Run `ssh {destination}` once in {terminal} to trust it, then try again.",
+        this = crate::os_words::THIS_COMPUTER_UPPER,
+        terminal = crate::os_words::A_TERMINAL
     )]
     UnknownHostKey { host: String, destination: String },
     #[error("Couldn't reach {0} over SSH. Check the address and that it is awake.")]

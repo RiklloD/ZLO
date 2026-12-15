@@ -372,7 +372,8 @@ pub enum TransportError {
     #[error("The address is not a computer's address.")]
     BadHost,
     #[error(
-        "Plain http is allowed only to this Mac. Use the computer's https address (its Tailscale name), or a pairing code."
+        "Plain http is allowed only to {this}. Use the computer's https address (its Tailscale name), or a pairing code.",
+        this = crate::os_words::THIS_COMPUTER
     )]
     PlainHttp,
 }

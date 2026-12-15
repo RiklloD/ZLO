@@ -52,7 +52,10 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 page: Page::Settings,
                 icon: &i::SETTINGS,
                 label: "General",
-                blurb: "Startup, updates and SnapShots for ZLO on this Mac.",
+                blurb: zlo_client::mac_or!(
+                    "Startup, updates and SnapShots for ZLO on this Mac.",
+                    "Startup, updates and SnapShots for ZLO on this computer."
+                ),
                 finds: &[
                     "Open at login",
                     "Check for updates",
@@ -100,7 +103,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Speech recognition",
                     "Dictation key",
                     "Send on release",
-                    "On this Mac only",
+                    zlo_client::mac_or!("On this Mac only", "On this computer only"),
                     "Read replies aloud",
                     "Spoken replies",
                     "Reading pace",
@@ -197,7 +200,10 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 page: Page::Memory,
                 icon: &i::FILE_TEXT,
                 label: "Memory",
-                blurb: "What ZLO remembers, on this Mac and in Supermemory.",
+                blurb: zlo_client::mac_or!(
+                    "What ZLO remembers, on this Mac and in Supermemory.",
+                    "What ZLO remembers, on this computer and in Supermemory."
+                ),
                 finds: &[
                     "Local memory",
                     "MEMORY.md",
@@ -264,7 +270,7 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                     "Auto-approve",
                     "Tool permissions",
                     "Per tool",
-                    "Folders on this Mac",
+                    zlo_client::mac_or!("Folders on this Mac", "Folders on this computer"),
                     "Folder access",
                     "Add a folder",
                     "Allow all my files",
@@ -318,11 +324,20 @@ pub const GROUPS: &[(&str, &[NavPage])] = &[
                 page: Page::Computers,
                 icon: &i::MONITOR,
                 label: "Computers",
-                blurb: "This Mac and the other computers ZLO runs threads on, and the devices paired with them.",
+                blurb: zlo_client::mac_or!(
+                    "This Mac and the other computers ZLO runs threads on, and the devices paired with them.",
+                    "This computer and the other computers ZLO runs threads on, and the devices paired with them."
+                ),
                 finds: &[
-                    "This Mac",
-                    "Run IronClaw on this Mac",
-                    "Let my other devices use this Mac",
+                    zlo_client::mac_or!("This Mac", "This computer"),
+                    zlo_client::mac_or!(
+                        "Run IronClaw on this Mac",
+                        "Run IronClaw on this computer"
+                    ),
+                    zlo_client::mac_or!(
+                        "Let my other devices use this Mac",
+                        "Let my other devices use this computer"
+                    ),
                     "Add a computer",
                     "Tailscale",
                     "Default computer",

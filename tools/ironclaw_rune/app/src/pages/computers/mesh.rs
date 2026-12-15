@@ -561,7 +561,7 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
         .child(map_node(
             p,
             &crate::icons::LAPTOP,
-            "This Mac",
+            &crate::system::this_computer_label(),
             &hub_caption,
             hub_tone,
             hub_breathing,
@@ -622,7 +622,7 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
                 &crate::icons::TRIANGLE_ALERT,
                 p.warning,
                 false,
-                "Tailscale is off on this Mac".into(),
+                zlo_client::mac_or!("Tailscale is off on this Mac", "Tailscale is off on this computer").into(),
                 "Your other computers and phone can't reach it until it's on.".into(),
             ),
             NextStep::SignInTailscale => (
@@ -644,7 +644,7 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
                 p.warning,
                 false,
                 "Turn on MagicDNS".into(),
-                "So your devices find this Mac by name.".into(),
+                zlo_client::mac_or!("So your devices find this Mac by name.", "So your devices find this computer by name.").into(),
             ),
             NextStep::EnableHttps => (
                 &crate::icons::TRIANGLE_ALERT,
@@ -658,7 +658,7 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
                 p.text_muted,
                 false,
                 "Tailscale is ready".into(),
-                "Turn on Tailscale access so your phone and other computers can use this Mac."
+                zlo_client::mac_or!("Turn on Tailscale access so your phone and other computers can use this Mac.", "Turn on Tailscale access so your phone and other computers can use this computer.")
                     .into(),
             ),
             NextStep::Ready {

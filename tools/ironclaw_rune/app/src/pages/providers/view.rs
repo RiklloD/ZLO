@@ -880,7 +880,9 @@ fn render_accounts(s: &State, k: &Kit, columns: usize) -> El {
                     text(match kind {
                         Kind::Account => "Use a subscription or an existing login",
                         Kind::ApiKey => "Paste an API key",
-                        Kind::Local => "Run on this Mac",
+                        Kind::Local => {
+                            zlo_client::mac_or!("Run on this Mac", "Run on this computer")
+                        }
                     })
                     .font(xs_medium())
                     .color(p.text_muted),

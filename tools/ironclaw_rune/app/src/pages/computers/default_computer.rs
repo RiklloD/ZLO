@@ -28,7 +28,7 @@ pub fn effective(s: &State) -> Option<(String, String)> {
     if key == THIS_MAC {
         let local_ok = !s.remote.app_only
             && (s.remote.registry.run_local_backend || s.onboarding.computer.key() == THIS_MAC);
-        return local_ok.then(|| (THIS_MAC.to_string(), "This Mac".to_string()));
+        return local_ok.then(|| (THIS_MAC.to_string(), crate::system::this_computer_label()));
     }
     s.remote
         .registry
@@ -42,7 +42,7 @@ fn options(s: &State) -> Vec<(String, String)> {
     if !s.remote.app_only
         && (s.remote.registry.run_local_backend || s.onboarding.computer.key() == THIS_MAC)
     {
-        out.push((THIS_MAC.into(), "This Mac".into()));
+        out.push((THIS_MAC.into(), crate::system::this_computer_label()));
     }
     for env in remote::saved(s) {
         out.push((env.environment_id.clone(), env.label.clone()));

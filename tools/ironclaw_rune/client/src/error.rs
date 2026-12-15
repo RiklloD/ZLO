@@ -23,7 +23,7 @@ pub enum ClientError {
     /// This Mac's backend has not written its `webui-token` yet: it makes
     /// one on its first start (`zlo serve`), so this is "still starting"
     /// while ZLO runs that backend, never a step for the person.
-    #[error("ZLO's engine on this Mac has not finished its first start (no key at {}).", .0.display())]
+    #[error("ZLO's engine on {this} has not finished its first start (no key at {}).", .0.display(), this = crate::os_words::THIS_COMPUTER)]
     NoToken(std::path::PathBuf),
     #[error("cannot reach the IronClaw gateway: {0}")]
     Network(#[from] reqwest::Error),

@@ -309,7 +309,15 @@ pub(super) fn toggle(s: &State, k: &Kit, layer: &mut Vec<El>, window_h: f32) -> 
         if open { p.text } else { p.text_muted },
     )
     .group_color(p.text);
-    let toggle = panels::toggle_with(s, TOGGLE_KEY, "Thread details · ⌥⌘N new side chat", glyph);
+    let toggle = panels::toggle_with(
+        s,
+        TOGGLE_KEY,
+        zlo_client::mac_or!(
+            "Thread details · ⌥⌘N new side chat",
+            "Thread details · Ctrl+Alt+N new side chat"
+        ),
+        glyph,
+    );
     let mut toggle = super::dock::active(s, toggle, open).on_press(|s: &mut State| {
         if side(s).is_some_and(|x| x.session_open) {
             super::details::close(s);

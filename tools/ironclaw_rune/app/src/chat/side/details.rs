@@ -548,7 +548,7 @@ fn environment_row(c: &Ctx, remote: bool, menus: &mut Vec<El>) -> El {
                 el().key("thread-details-copy-path")
                     .role("button")
                     .label(if copied { "Path copied" } else { "Copy path" })
-                    .help("Copy path · ⌘C")
+                    .help(zlo_client::mac_or!("Copy path · ⌘C", "Copy path · Ctrl+C"))
                     .size(26., 26.)
                     .center()
                     .radius(7.)
@@ -1462,7 +1462,7 @@ fn side_chats(c: &Ctx) -> Section {
     new_chat = if busy {
         new_chat.child(crate::design::kit::Spinner::new().size(12.).build(c.k))
     } else {
-        new_chat.child(meta(s, "⌥⌘N"))
+        new_chat.child(meta(s, zlo_client::mac_or!("⌥⌘N", "Ctrl+Alt+N")))
     };
     if ready {
         new_chat = pressable(s, new_chat).on_press(session::new_side_chat);

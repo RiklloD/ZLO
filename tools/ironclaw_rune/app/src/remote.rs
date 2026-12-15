@@ -373,7 +373,10 @@ pub fn save_registry(s: &mut State) -> Result<(), String> {
     // renamed over the old one, retried if it fails; quit flushes it).
     #[cfg(not(test))]
     {
-        let path = registry_path().ok_or("No settings folder on this Mac.")?;
+        let path = registry_path().ok_or(zlo_client::mac_or!(
+            "No settings folder on this Mac.",
+            "No settings folder on this computer."
+        ))?;
         crate::persist::global().write(path, bytes);
     }
     // A registry written by hand is the new truth.

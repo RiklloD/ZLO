@@ -715,7 +715,12 @@ mod tests {
         let own = friendly_unreachable("down", true);
         assert!(own.contains("Triage"), "{own}");
         assert!(!own.contains("zlo "), "{own}");
-        assert!(friendly_unreachable("down", false).contains("Run IronClaw on this Mac"));
+        assert!(
+            friendly_unreachable("down", false).contains(zlo_client::mac_or!(
+                "Run IronClaw on this Mac",
+                "Run IronClaw on this computer"
+            ))
+        );
     }
 
     /// A thread switch gives the new dock its own flight id, so the

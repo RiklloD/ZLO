@@ -96,7 +96,7 @@ fn check(s: &mut State) {
                 let client = Client::new(Connection {
                     base_url: origin,
                     token: token.clone(),
-                    token_source: "Keychain".into(),
+                    token_source: zlo_client::mac_or!("Keychain", "token file").into(),
                 });
                 if let Ok(client) = client
                     && client.session().await.is_ok()

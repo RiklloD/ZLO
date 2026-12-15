@@ -60,7 +60,11 @@ fn frameworks() -> Result<&'static Frameworks, String> {
                     RTLD_LAZY,
                 );
                 if speech.is_null() || avf.is_null() {
-                    return Err("This Mac is missing the Speech or AVFoundation framework.".into());
+                    return Err(zlo_client::mac_or!(
+                        "This Mac is missing the Speech or AVFoundation framework.",
+                        "This computer is missing the Speech or AVFoundation framework."
+                    )
+                    .into());
                 }
                 Ok(Frameworks { avf: avf as usize })
             }

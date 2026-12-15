@@ -177,9 +177,12 @@ fn not_found(s: &State, k: &Kit, known: &'static KnownCli) -> (El, Option<El>, O
                 )
                 .child(
                     pressable(
-                        small("Open in Terminal", Look::Ghost)
-                            .on_press(move |s: &mut State| super::install_in_terminal(s, runtime))
-                            .build(k),
+                        small(
+                            zlo_client::mac_or!("Open in Terminal", "Open in a terminal"),
+                            Look::Ghost,
+                        )
+                        .on_press(move |s: &mut State| super::install_in_terminal(s, runtime))
+                        .build(k),
                     )
                     .key(format!("cli-install-terminal-{runtime}")),
                 );

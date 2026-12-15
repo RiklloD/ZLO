@@ -832,10 +832,13 @@ fn toolbar(s: &State, k: &Kit, o: &OutputsState, opened: &Opened, stage: Stage, 
                 .key("outputs-open"),
         )
         .child(
-            ui::ibtn(&icons::FOLDER, "Show in Finder")
-                .on_press(move |_: &mut State| ui::open_path(&reveal, true))
-                .build(k)
-                .key("outputs-reveal"),
+            ui::ibtn(
+                &icons::FOLDER,
+                zlo_client::mac_or!("Show in Finder", "Show in Files"),
+            )
+            .on_press(move |_: &mut State| ui::open_path(&reveal, true))
+            .build(k)
+            .key("outputs-reveal"),
         );
     col()
         .w_full()

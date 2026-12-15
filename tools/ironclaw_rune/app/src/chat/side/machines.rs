@@ -220,7 +220,12 @@ pub(super) fn fleet(s: &State) -> Vec<Machine<'_>> {
         let shared = own
             .and_then(|d| d.tailnet_url.as_deref())
             .map(|url| zlo_client::environments::host_of(url).to_string());
-        out.push(Machine::new(s, THIS_MAC, "This Mac".into(), shared));
+        out.push(Machine::new(
+            s,
+            THIS_MAC,
+            crate::system::this_computer_label(),
+            shared,
+        ));
     }
     for env in remote::saved(s) {
         out.push(Machine::new(

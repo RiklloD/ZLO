@@ -545,10 +545,13 @@ pub(super) fn actions(s: &State, k: &Kit) -> Vec<El> {
     // A remote workspace is not on this Mac's disk.
     if !crate::remote::backend_is_remote(s) {
         out.push(
-            ui::ibtn(&icons::EXTERNAL_LINK, "Show in Finder")
-                .on_press(move |_: &mut State| ui::open_path(&root, true))
-                .build(k)
-                .key("project-reveal"),
+            ui::ibtn(
+                &icons::EXTERNAL_LINK,
+                zlo_client::mac_or!("Show in Finder", "Show in Files"),
+            )
+            .on_press(move |_: &mut State| ui::open_path(&root, true))
+            .build(k)
+            .key("project-reveal"),
         );
     }
     out.push(

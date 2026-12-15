@@ -638,7 +638,11 @@ pub(in crate::chat::side) fn facts(s: &State, m: &Machine<'_>) -> Vec<El> {
             s,
             format!("machine-fact-address-{}", m.key),
             "Address",
-            "Only this Mac can reach it".into(),
+            zlo_client::mac_or!(
+                "Only this Mac can reach it",
+                "Only this computer can reach it"
+            )
+            .into(),
             p.text_faint,
             false,
         ));

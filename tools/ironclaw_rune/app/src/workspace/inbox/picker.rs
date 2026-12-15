@@ -643,9 +643,15 @@ pub(in crate::workspace) fn pin_button(
 ) -> El {
     let id = id.to_string();
     let help = if pinned {
-        format!("Unpin {name} (⇧⌘P)")
+        format!(
+            "Unpin {name} ({})",
+            zlo_client::mac_or!("⇧⌘P", "Ctrl+Shift+P")
+        )
     } else {
-        format!("Pin {name} (⇧⌘P)")
+        format!(
+            "Pin {name} ({})",
+            zlo_client::mac_or!("⇧⌘P", "Ctrl+Shift+P")
+        )
     };
     row()
         .key(key)

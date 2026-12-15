@@ -7,6 +7,7 @@
 
 use rune::{Cx, Edge, El, Transition, col, el, row};
 use rune_kit::{Dialog, Kit};
+use zlo_client::os_words::THIS_COMPUTER;
 
 use super::ui::{SEMIBOLD, SM, XS, t, tw};
 use super::{command, status};
@@ -272,12 +273,18 @@ fn failed(s: &State, p: &Palette, k: &Kit, message: &str, retry_in: Option<u64>)
                     .build(k),
             )
             .children(local_off.then(|| {
-                rune_kit::Button::new("Run IronClaw on this Mac")
-                    .icon(&icons::MONITOR)
-                    .help("Turn this Mac's backend back on")
-                    .on_press(|s: &mut State| crate::remote::pairing::set_run_local(s, true))
-                    .build(k)
-                    .key("failed-run-local")
+                rune_kit::Button::new(zlo_client::mac_or!(
+                    "Run IronClaw on this Mac",
+                    "Run IronClaw on this computer"
+                ))
+                .icon(&icons::MONITOR)
+                .help(zlo_client::mac_or!(
+                    "Turn this Mac's backend back on",
+                    "Turn this computer's backend back on"
+                ))
+                .on_press(|s: &mut State| crate::remote::pairing::set_run_local(s, true))
+                .build(k)
+                .key("failed-run-local")
             }))
             .children(ready_peers.into_iter().map(|(key, label)| {
                 rune_kit::Button::new(format!("Use {label}"))
@@ -293,10 +300,10 @@ fn failed(s: &State, p: &Palette, k: &Kit, message: &str, retry_in: Option<u64>)
             .children(remote.then(|| {
                 // A paired computer that does not answer must not strand
                 // the app: back to this Mac's own gateway.
-                rune_kit::Button::new("Use this Mac")
+                rune_kit::Button::new(zlo_client::mac_or!("Use this Mac", "Use this computer"))
                     .icon(&icons::MONITOR)
                     .help(format!(
-                        "Work on this Mac instead of {} (it stays saved)",
+                        "Work on {THIS_COMPUTER} instead of {} (it stays saved)",
                         s.onboarding.computer.label()
                     ))
                     .on_press(crate::remote::use_this_mac)
@@ -308,7 +315,10 @@ fn failed(s: &State, p: &Palette, k: &Kit, message: &str, retry_in: Option<u64>)
                 // backend and no PATH (the bundled CLI, by full path).
                 rune_kit::Button::new("Triage")
                     .icon(&icons::SQUARE_TERMINAL)
-                    .help("Open Terminal with a coding agent that looks into what went wrong")
+                    .help(zlo_client::mac_or!(
+                        "Open Terminal with a coding agent that looks into what went wrong",
+                        "Open a terminal with a coding agent that looks into what went wrong"
+                    ))
                     .on_press(super::triage_in_terminal)
                     .build(k)
             }))
