@@ -301,6 +301,48 @@ async fn descriptor_is_public_and_carries_no_secrets() {
     assert_eq!(off_body["pairing"], json!(["one_time_code"]));
 }
 
+/// The owner names the computer in setup: the descriptor every other
+/// computer reads carries the new name, and a restart (which passes the
+/// host name again) keeps it.
+#[tokio::test]
+async fn the_operator_renames_the_environment_and_a_restart_keeps_it() {
+    let root = Arc::new(InMemoryBackend::default());
+    let (app, _) = listeners(&root, None).await;
+    let rename = |bearer: Option<&'static str>, label: &str| {
+        request(
+            Method::PUT,
+            "/api/auth/environment/label",
+            bearer,
+            Some(json!({ "label": label })),
+            [127, 0, 0, 1],
+        )
+    };
+    let (status, _) = send(&app.main, rename(None, "Fedora desk")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = send(&app.main, rename(Some(MASTER), "   ")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(&app.main, rename(Some(MASTER), " Fedora desk ")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["label"], json!("Fedora desk"));
+
+    // A restart names a new installation after the host only; this one
+    // keeps the owner's name.
+    let (again, _) = listeners(&root, None).await;
+    let (_, descriptor) = send(
+        &again.main,
+        request(
+            Method::GET,
+            "/.well-known/ironclaw/environment",
+            None,
+            None,
+            [10, 0, 0, 1],
+        ),
+    )
+    .await;
+    assert_eq!(descriptor["label"], json!("Fedora desk"));
+    assert_eq!(descriptor["environment_id"], body["environment_id"]);
+}
+
 #[tokio::test]
 async fn pairing_codes_require_an_operator_bearer() {
     let root = Arc::new(InMemoryBackend::default());

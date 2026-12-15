@@ -8,9 +8,10 @@
 use std::time::Duration;
 
 use ironclaw_product_contracts::environment_access::{
-    DEVICES_PATH, DeviceList, ENVIRONMENT_DESCRIPTOR_PATH, EnvironmentDescriptor, PAIR_PATH,
-    PAIR_TAILNET_PATH, PAIRING_CODES_PATH, PairClient, PairRequest, PairedDevice,
-    PairingCodeIssued, PairingCodeRequest, PairingErrorCode, TailnetPairRequest,
+    DEVICES_PATH, DeviceList, ENVIRONMENT_DESCRIPTOR_PATH, ENVIRONMENT_LABEL_PATH,
+    EnvironmentDescriptor, PAIR_PATH, PAIR_TAILNET_PATH, PAIRING_CODES_PATH, PairClient,
+    PairRequest, PairedDevice, PairingCodeIssued, PairingCodeRequest, PairingErrorCode,
+    RenameEnvironmentRequest, RenamedEnvironment, TailnetPairRequest,
 };
 use ironclaw_product_contracts::peer::{
     AGENT_REQUESTS_PATH, AgentRequestAnswer, AgentRequestList, AgentRequestView, BalancePreference,
@@ -177,6 +178,19 @@ pub fn pairing_error(error: &ClientError) -> Option<PairingErrorCode> {
 }
 
 impl Client {
+    /// `PUT /api/auth/environment/label` (operator): give the computer this
+    /// backend runs on a new name. The answer is the name as saved.
+    pub async fn rename_environment(&self, label: &str) -> Result<RenamedEnvironment, ClientError> {
+        let body = RenameEnvironmentRequest {
+            label: label.to_string(),
+        };
+        self.send(
+            self.request(Method::PUT, ENVIRONMENT_LABEL_PATH)
+                .json(&body),
+        )
+        .await
+    }
+
     /// `POST /api/auth/pairing-codes` (operator): a code for a device with
     /// every scope.
     pub async fn issue_pairing_code(&self) -> Result<PairingCodeIssued, ClientError> {

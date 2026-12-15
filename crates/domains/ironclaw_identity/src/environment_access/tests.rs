@@ -66,6 +66,29 @@ async fn environment_id_is_created_once_and_survives_reopen() {
 }
 
 #[tokio::test]
+async fn a_renamed_environment_keeps_its_name_across_restarts() {
+    let root = root();
+    let first = ready(&root).await;
+    let renamed = first
+        .rename_environment("  Fedora desk  ")
+        .await
+        .expect("rename");
+    assert_eq!(renamed.label, "Fedora desk");
+    // The next start passes the host name again; the owner's name stays.
+    let again = open(&root)
+        .ensure_environment("fedora")
+        .await
+        .expect("restart");
+    assert_eq!(again.label, "Fedora desk");
+    assert_eq!(again.environment_id, renamed.environment_id);
+    assert_eq!(
+        first.rename_environment(" \n ").await,
+        Err(EnvironmentAccessError::InvalidLabel),
+        "a blank name is refused, not saved"
+    );
+}
+
+#[tokio::test]
 async fn issued_code_is_crockford_and_stored_only_as_a_hash() {
     let root = root();
     let access = ready(&root).await;

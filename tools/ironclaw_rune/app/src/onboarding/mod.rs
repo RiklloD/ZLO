@@ -133,6 +133,15 @@ pub struct Toast {
 pub struct ConnectState {
     /// "Add a computer" is unfolded (its form is `remote::pairing`'s).
     pub pairing_open: bool,
+    /// This computer's name, as the person edits it; starts from the name
+    /// its backend reports (the host name until renamed).
+    pub name: rune::TextEdit,
+    /// What [`ConnectState::name`] was filled with: until the person types,
+    /// a newer report replaces it.
+    name_filled: String,
+    pub name_saving: bool,
+    /// "Saved", or why not.
+    pub name_note: Option<String>,
 }
 
 /// The saved record (t3code's `onboardingCompletedAt` client setting).
@@ -242,7 +251,61 @@ pub fn wizard_shown(s: &State) -> bool {
 }
 
 /// Setup switched computers: what it learned about the old one is gone.
+/// This computer's backend reported its name: the name field shows it,
+/// unless the person has typed another.
+pub fn this_computer_named(s: &mut State, label: &str) {
+    let c = &mut s.onboarding.connect;
+    if c.name.text == c.name_filled {
+        c.name = rune::TextEdit::new(label);
+        c.name_filled = label.to_string();
+    }
+}
+
+/// Save the name field as this computer's name, on its own backend (which
+/// every other computer reads it from). Only while this computer is the
+/// one in use, so the call reaches its backend.
+pub(crate) fn save_name(s: &mut State) {
+    let c = &s.onboarding.connect;
+    let name = c.name.text.trim().to_string();
+    if name.is_empty()
+        || c.name_saving
+        || !matches!(s.onboarding.computer, gateway::Computer::ThisMac)
+    {
+        return;
+    }
+    let c = &mut s.onboarding.connect;
+    c.name_saving = true;
+    c.name_note = None;
+    crate::jobs::run(
+        s,
+        "onboarding-name",
+        move |client| async move { client.rename_environment(&name).await },
+        |s, result, tx| {
+            tx.animated();
+            let c = &mut s.onboarding.connect;
+            c.name_saving = false;
+            match result {
+                Ok(saved) => {
+                    crate::system::set_this_computer_label(&saved.label);
+                    c.name = rune::TextEdit::new(saved.label.clone());
+                    c.name_filled = saved.label;
+                    c.name_note = Some("Saved.".into());
+                }
+                Err(e) => c.name_note = Some(format!("Not saved: {e}")),
+            }
+        },
+    );
+}
+
+/// The person changed the name field and has not saved it.
+pub(crate) fn name_unsaved(s: &State) -> bool {
+    let c = &s.onboarding.connect;
+    !c.name.text.trim().is_empty() && c.name.text.trim() != c.name_filled
+}
+
 pub fn computer_switched(s: &mut State) {
+    // A save asked of the computer left behind answers nobody.
+    s.onboarding.connect.name_saving = false;
     projects::reset(s);
     agents::reset(s);
     memory::reset(s);

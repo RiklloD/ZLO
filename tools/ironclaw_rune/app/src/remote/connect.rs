@@ -689,6 +689,10 @@ pub(super) fn switched(
     } else {
         false
     };
+    if let (Computer::ThisMac, Some(d)) = (&computer, descriptor.as_ref()) {
+        crate::system::set_this_computer_label(&d.label);
+        crate::onboarding::this_computer_named(s, &d.label);
+    }
     adopt(s, computer, descriptor);
     s.rt.backend = Some(backend);
     super::failback::schedule(s);

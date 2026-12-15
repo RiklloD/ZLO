@@ -372,14 +372,14 @@ struct Choice {
     active: Active,
 }
 
-/// This Mac, then every saved computer.
+/// This computer, then every saved computer.
 fn computers(s: &State) -> Vec<Choice> {
     let mut out = Vec::new();
     // A Light bundle has no IronClaw of its own to offer.
     if !s.remote.app_only {
         out.push(Choice {
             key: zlo_client::environments::THIS_MAC.into(),
-            label: "This Mac".into(),
+            label: crate::system::this_computer_label(),
             caption: None,
             active: Active::ThisMac,
         });
@@ -480,6 +480,7 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
         "Choose the computer with your code. We'll set up agents and projects on it.",
     )
     .child(section(s, "computers", None, rows))
+    .children(name_row(s, k))
     .children(super::tailnet_access::row_view(s, k))
     .child(pairing(s, k));
     if matches!(s.conn, Conn::Failed { .. }) {
@@ -499,11 +500,63 @@ fn connect_step(s: &State, k: &Kit) -> StepView {
             button_sized("Continue", Look::Primary, Size::Small)
                 .icon(&crate::icons::ARROW_RIGHT)
                 .disabled(!ready || s.remote.page.busy.is_some())
-                .on_press(|s: &mut State| super::go_to(s, Step::Agents))
+                .on_press(|s: &mut State| {
+                    // A name typed and not saved is saved on the way on.
+                    if super::name_unsaved(s) {
+                        super::save_name(s);
+                    }
+                    super::go_to(s, Step::Agents)
+                })
                 .build(k),
         )
         .key("connect-continue"),
     )
+}
+
+/// This computer's name, editable: other computers and every list in ZLO
+/// show it. Only while this computer is the one connected (the save goes
+/// to its backend).
+fn name_row(s: &State, k: &Kit) -> Option<El> {
+    let on_this = matches!(s.onboarding.computer, super::gateway::Computer::ThisMac);
+    if s.remote.app_only || !on_this || !matches!(s.conn, Conn::Ready) {
+        return None;
+    }
+    let p = &s.palette;
+    let c = &s.onboarding.connect;
+    let mut block = col().w_full().gap(6.).px(16.).py(12.).child(
+        row()
+            .w_full()
+            .gap(8.)
+            .center_y()
+            .child(
+                col().grow(1.).min_w(0.).child(
+                    crate::pages::common::controls::input(&c.name)
+                        .placeholder(crate::system::THIS_COMPUTER_WORD)
+                        .label("Computer name")
+                        .on_edit(|s: &mut State| &mut s.onboarding.connect.name)
+                        .on_submit(|s: &mut State, _| super::save_name(s))
+                        .build(k)
+                        .key("computer-name-input"),
+                ),
+            )
+            .child(
+                button_sized("Save", Look::Secondary, Size::Small)
+                    .disabled(c.name_saving || c.name.text.trim().is_empty())
+                    .on_press(super::save_name)
+                    .build(k)
+                    .key("computer-name-save")
+                    .press_scale(motion::press()),
+            ),
+    );
+    if let Some(note) = &c.name_note {
+        block = block.child(text(note.clone()).font(xs()).color(p.text_muted).wrap());
+    }
+    Some(section(
+        s,
+        "computer-name",
+        Some("Computer name"),
+        vec![block],
+    ))
 }
 
 /// t3code "Add a computer": the Computers page's pairing form.

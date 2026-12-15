@@ -45,7 +45,10 @@ fn a_thread_is_carried_to_the_other_computer_and_opened_there() {
     assert!(done[0].contains(r#""to_label":"Box B""#), "{}", done[0]);
     let posted = gw_b.bodies_to("/thread-arrivals");
     assert!(
-        posted[0].contains(r#""from_label":"This Mac""#),
+        posted[0].contains(&format!(
+            r#""from_label":"{}""#,
+            crate::system::this_computer_label()
+        )),
         "{}",
         posted[0]
     );
