@@ -709,7 +709,7 @@ fn finished(s: &mut State, runtime: &'static str, generation: u64, exit: Exit) {
         (Phase::Running, Exit::Failed(why)) => install.phase = Phase::Failed(why),
         (Phase::Running, Exit::TimedOut) => {
             install.phase = Phase::Failed(
-                "The installer ran for 10 minutes without finishing, so it was stopped. Run it in Terminal instead."
+                zlo_client::mac_or!("The installer ran for 10 minutes without finishing, so it was stopped. Run it in Terminal instead.", "The installer ran for 10 minutes without finishing, so it was stopped. Run it in a terminal instead.")
                     .into(),
             )
         }

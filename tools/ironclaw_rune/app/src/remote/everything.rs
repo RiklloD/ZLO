@@ -211,7 +211,10 @@ impl Plan {
 pub fn sentence(verb: &str, this_mac: bool, computers: usize, clis: usize) -> Option<String> {
     let mut parts = Vec::new();
     if this_mac {
-        parts.push("this Mac".to_string());
+        parts.push(zlo_client::mac_or!(
+            "this Mac".to_string(),
+            crate::system::this_computer_label()
+        ));
     }
     if computers > 0 {
         parts.push(count(computers, "computer"));
@@ -356,7 +359,7 @@ pub fn members(s: &State) -> Vec<Member> {
     if !s.remote.app_only {
         out.push(Member {
             key: THIS_MAC.into(),
-            label: "This Mac".into(),
+            label: crate::system::this_computer_label(),
         });
     }
     out
@@ -721,9 +724,7 @@ fn capturing(report: updates::Report) -> (updates::Report, Seen) {
     let seen: Seen = Arc::new(std::sync::Mutex::new(None));
     let keep = seen.clone();
     let capture = Arc::new(move |key: String, row: RowState| {
-        *keep
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row.clone());
+        *keep.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(row.clone());
         report(key, row);
     }) as updates::Report;
     (capture, seen)

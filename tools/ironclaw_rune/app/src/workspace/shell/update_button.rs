@@ -194,7 +194,7 @@ pub fn tip(state: &FooterUpdate) -> String {
 /// A computer's name as the Computers page shows it.
 fn computer_label(s: &State, key: &str) -> String {
     if key == THIS_MAC {
-        return "This Mac".into();
+        return crate::system::this_computer_label();
     }
     crate::remote::saved(s)
         .iter()
@@ -732,7 +732,7 @@ mod tests {
 
     fn label(key: &str) -> String {
         if key == THIS_MAC {
-            "This Mac".into()
+            crate::system::this_computer_label()
         } else {
             key.to_uppercase()
         }
@@ -880,7 +880,7 @@ mod tests {
     fn the_dialog_names_the_range_and_what_it_interrupts() {
         let one = vec![(
             THIS_MAC.to_string(),
-            "This Mac".to_string(),
+            crate::system::this_computer_label(),
             pending(7, &[]),
         )];
         assert_eq!(

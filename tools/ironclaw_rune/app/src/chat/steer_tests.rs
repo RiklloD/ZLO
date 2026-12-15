@@ -655,7 +655,7 @@ fn the_typed_delivery_settles_the_row() {
         chat(&s)
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("⌘↵ to queue"))
+            .is_some_and(|e| e.contains(zlo_client::mac_or!("⌘↵ to queue", "Ctrl+Enter to queue")))
     );
     assert!(pending_rows(&s).is_empty());
     let _ = &mut s;

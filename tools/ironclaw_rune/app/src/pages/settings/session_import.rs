@@ -9,6 +9,7 @@
 //! and reads only session files that changed.
 
 use std::time::Duration;
+use zlo_client::os_words::THIS_COMPUTER;
 
 use rune::{El, col};
 use rune_kit::Kit;
@@ -150,7 +151,7 @@ pub fn view(s: &State, k: &Kit) -> El {
                 move |s: &mut State| set_source(s, id.clone(), !on),
             );
             let note = if !source.available {
-                format!("{} is not installed on this Mac.", source.label)
+                format!("{} is not installed on {THIS_COMPUTER}.", source.label)
             } else {
                 match &source.counts {
                     Some(c) => format!("Last run: {}", counts_line(c)),

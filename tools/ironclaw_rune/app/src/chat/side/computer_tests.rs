@@ -134,7 +134,10 @@ fn the_tab_draws_a_card_a_computer_and_meters_for_the_ones_that_answer() {
     fixtures::computer(&mut s);
     assert_eq!(
         status(&s),
-        ("This Mac · CPU 84%".to_string(), super::super::Tone::Warn)
+        (
+            format!("{} · CPU 84%", crate::system::this_computer_label()),
+            super::super::Tone::Warn
+        )
     );
     let rt = runtime(s);
     for key in [

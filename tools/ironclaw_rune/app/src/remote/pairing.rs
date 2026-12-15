@@ -459,8 +459,8 @@ where
         let me = tokio::task::spawn_blocking(me)
             .await
             .unwrap_or_else(|_| PairClient {
-                label: "Mac".into(),
-                os: "macOS".into(),
+                label: crate::system::FALLBACK_NAME.into(),
+                os: crate::system::OS_NAME.into(),
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 environment_id: None,
             });
@@ -478,7 +478,10 @@ where
                 match tokio::task::spawn_blocking(move || tokens.set(&id, &token)).await {
                     Ok(Ok(())) => Ok(paired),
                     Ok(Err(e)) => Err(PairError::Other(e.to_string())),
-                    Err(e) => Err(PairError::Other(format!("Keychain: {e}"))),
+                    Err(e) => Err(PairError::Other(format!(
+                        "{}: {e}",
+                        zlo_client::os_words::TOKEN_STORE
+                    ))),
                 }
             }
             Err(e) => Err(e),
@@ -610,8 +613,10 @@ pub fn remove(s: &mut State, environment_id: String) {
             |s, result, _| {
                 if let Err(e) = result {
                     tracing::warn!(error = %e, "computer's token not removed from the Keychain");
-                    s.remote.page.error =
-                        Some(format!("{e}. Its token may still be in the Keychain."));
+                    s.remote.page.error = Some(format!(
+                        "{e}. Its token may still be in {}.",
+                        zlo_client::mac_or!("the Keychain", "the token file")
+                    ));
                 }
             },
         );
@@ -707,9 +712,13 @@ pub fn set_run_local(s: &mut State, on: bool) {
         s.rt.backend = None;
         s.remote.tag = super::ConnTag::default();
         s.conn = crate::state::Conn::Failed {
-            message: "\"Run IronClaw on this Mac\" is off. Turn it back on here, \
+            message: zlo_client::mac_or!(
+                "\"Run IronClaw on this Mac\" is off. Turn it back on here, \
+                      or start `zlo serve` yourself and try again.",
+                "\"Run IronClaw on this computer\" is off. Turn it back on here, \
                       or start `zlo serve` yourself and try again."
-                .into(),
+            )
+            .into(),
             retry_in: None,
         };
     }
@@ -950,7 +959,7 @@ pub fn set_remote_access(s: &mut State, on: bool) {
                     });
                     if restart && !crate::service::restart() {
                         access.note = Some(
-                            "Restart IronClaw on this Mac to finish (it was not started by ZLO)."
+                            zlo_client::mac_or!("Restart IronClaw on this Mac to finish (it was not started by ZLO).", "Restart IronClaw on this computer to finish (it was not started by ZLO).")
                                 .into(),
                         );
                     }
@@ -964,8 +973,10 @@ pub fn set_remote_access(s: &mut State, on: bool) {
 
 /// `Ok(Some)` after an enable, `Ok(None)` after a disable.
 fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
-    let binary =
-        crate::service::backend_binary().ok_or("ZLO cannot find IronClaw's binary on this Mac.")?;
+    let binary = crate::service::backend_binary().ok_or(zlo_client::mac_or!(
+        "ZLO cannot find IronClaw's binary on this Mac.",
+        "ZLO cannot find IronClaw's binary on this computer."
+    ))?;
     let args: &[&str] = if on {
         &["remote", "enable", "--json"]
     } else {
@@ -985,7 +996,11 @@ fn run_remote_command(on: bool) -> Result<Option<EnableReport>, String> {
             Some(l)
                 if l.contains("unrecognized subcommand") || l.contains("unexpected argument") =>
             {
-                "This IronClaw has no `remote` command yet. Update IronClaw on this Mac.".into()
+                zlo_client::mac_or!(
+                    "This IronClaw has no `remote` command yet. Update IronClaw on this Mac.",
+                    "This IronClaw has no `remote` command yet. Update IronClaw on this computer."
+                )
+                .into()
             }
             Some(l) => l.trim().to_string(),
             None => format!("`ironclaw {}` failed ({}).", args.join(" "), out.status),

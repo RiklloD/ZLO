@@ -72,7 +72,11 @@ pub(crate) fn send_look(
             icon: &icons::CHECK,
             help: match mode {
                 Mode::Start => "Save the queued message (Enter)".into(),
-                _ => "Save the queued message (Enter) · save and steer (⌘↩)".into(),
+                _ => zlo_client::mac_or!(
+                    "Save the queued message (Enter) · save and steer (⌘↩)",
+                    "Save the queued message (Enter) · save and steer (Ctrl+Enter)"
+                )
+                .into(),
             },
         };
     }
@@ -109,13 +113,24 @@ pub(crate) fn running_help(default: FollowUps, can_steer: bool) -> String {
         return "Queue message: steering waits until compaction finishes".into();
     }
     match default {
-        FollowUps::Steer => "Click to steer, ⌘-click or ⌘↩ to queue".into(),
-        FollowUps::Queue => "Click to queue, ⌘-click or ⌘↩ to steer".into(),
+        FollowUps::Steer => zlo_client::mac_or!(
+            "Click to steer, ⌘-click or ⌘↩ to queue",
+            "Click to steer, Ctrl-click or Ctrl+Enter to queue"
+        )
+        .into(),
+        FollowUps::Queue => zlo_client::mac_or!(
+            "Click to queue, ⌘-click or ⌘↩ to steer",
+            "Click to queue, Ctrl-click or Ctrl+Enter to steer"
+        )
+        .into(),
     }
 }
 
 /// Settings → Follow-ups, under its title.
-pub(crate) const FOLLOW_UPS_HELP: &str = "Steer the current turn with messages you send while the agent works, or queue them for after it. Press ⌘ + Enter to do the opposite for one message.";
+pub(crate) const FOLLOW_UPS_HELP: &str = zlo_client::mac_or!(
+    "Steer the current turn with messages you send while the agent works, or queue them for after it. Press ⌘ + Enter to do the opposite for one message.",
+    "Steer the current turn with messages you send while the agent works, or queue them for after it. Press Ctrl + Enter to do the opposite for one message."
+);
 
 /// What the composer has, for its keys.
 #[derive(Clone, Copy, Debug, Default)]
@@ -284,13 +299,25 @@ mod tests {
         let look = send_look(Mode::Steer, FollowUps::Steer, true, false, false);
         assert_eq!(look.label, "Steer message");
         assert_eq!(look.icon.name, "corner-up-right");
-        assert_eq!(look.help, "Click to steer, ⌘-click or ⌘↩ to queue");
+        assert_eq!(
+            look.help,
+            zlo_client::mac_or!(
+                "Click to steer, ⌘-click or ⌘↩ to queue",
+                "Click to steer, Ctrl-click or Ctrl+Enter to queue"
+            )
+        );
         // ⌘ held: the same button now queues, its tooltip stays the rule.
         let held = send_look(Mode::Queue, FollowUps::Steer, true, false, false);
         assert_eq!(held.label, "Queue message");
         assert_eq!(held.icon.name, "list-plus");
         let queue_first = send_look(Mode::Queue, FollowUps::Queue, true, false, false);
-        assert_eq!(queue_first.help, "Click to queue, ⌘-click or ⌘↩ to steer");
+        assert_eq!(
+            queue_first.help,
+            zlo_client::mac_or!(
+                "Click to queue, ⌘-click or ⌘↩ to steer",
+                "Click to queue, Ctrl-click or Ctrl+Enter to steer"
+            )
+        );
         let resume = send_look(Mode::Start, FollowUps::Steer, true, false, true);
         assert_eq!((resume.label, resume.icon.name), ("Resume thread", "play"));
         let edit = send_look(Mode::Steer, FollowUps::Steer, true, true, false);

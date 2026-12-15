@@ -200,7 +200,11 @@ pub fn shortcut_badge(p: &Palette, index: usize) -> El {
         .radius(4.)
         .border(1., p.border_strong)
         .fill(p.hover)
-        .child(t(format!("⌘{}", index + 1), XS, p.text_muted))
+        .child(t(
+            format!("{}{}", zlo_client::mac_or!("⌘", "Ctrl+"), index + 1),
+            XS,
+            p.text_muted,
+        ))
 }
 
 /// The floating card of menus and popovers: overlay fill, a hairline and a

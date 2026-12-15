@@ -172,7 +172,10 @@ fn completed(s: &State) -> bool {
 
 /// Write the record; `Err` keeps the wizard open with the error.
 fn write_record() -> Result<(), String> {
-    let file = record_file().ok_or("No settings folder on this Mac.")?;
+    let file = record_file().ok_or(zlo_client::mac_or!(
+        "No settings folder on this Mac.",
+        "No settings folder on this computer."
+    ))?;
     let record = Record {
         completed_at: Some(chrono::Utc::now().to_rfc3339()),
     };

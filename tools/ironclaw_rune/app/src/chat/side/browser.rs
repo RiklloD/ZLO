@@ -406,7 +406,7 @@ fn launchpad(s: &State, recent: &[String]) -> El {
             .child(icon(&icons::INFO, 13.).color(p.text_faint))
             .child(
                 ui::para(
-                    "Type a URL or search in the bar above. Click links in chat to preview here, or ⌘-click to open externally.",
+                    zlo_client::mac_or!("Type a URL or search in the bar above. Click links in chat to preview here, or ⌘-click to open externally.", "Type a URL or search in the bar above. Click links in chat to preview here, or Ctrl-click to open externally."),
                     xs(),
                     p.text_faint,
                 )

@@ -719,10 +719,13 @@ pub(super) fn toolbar(
                         .key(format!("{key}-open")),
                 )
                 .child(
-                    ui::ibtn(&icons::FOLDER, "Show in Finder")
-                        .on_press(move |_: &mut State| ui::open_path(&reveal, true))
-                        .build(k)
-                        .key(format!("{key}-reveal")),
+                    ui::ibtn(
+                        &icons::FOLDER,
+                        zlo_client::mac_or!("Show in Finder", "Show in Files"),
+                    )
+                    .on_press(move |_: &mut State| ui::open_path(&reveal, true))
+                    .build(k)
+                    .key(format!("{key}-reveal")),
                 ),
         )
         .child(el().w_full().h(1.).fill(p.border))

@@ -572,7 +572,13 @@ impl LiveMachine {
             Reach::ThisMac => match Connection::discover() {
                 Ok(conn) => Client::new(conn).map_err(|e| UpdateCallError::Other(e.to_string())),
                 Err(_) => self.live.clone().ok_or_else(|| {
-                    UpdateCallError::Unreachable("IronClaw isn't running on this Mac".into())
+                    UpdateCallError::Unreachable(
+                        zlo_client::mac_or!(
+                            "IronClaw isn't running on this Mac",
+                            "IronClaw isn't running on this computer"
+                        )
+                        .into(),
+                    )
                 }),
             },
             Reach::Saved(env) => match resolve_saved(env, &self.tokens).await {
@@ -647,7 +653,9 @@ async fn resolve_saved(
         let (tokens, id) = (tokens.clone(), id.clone());
         tokio::task::spawn_blocking(move || tokens.get(&id))
             .await
-            .map_err(|e| UpdateCallError::Other(format!("Keychain: {e}")))?
+            .map_err(|e| {
+                UpdateCallError::Other(format!("{}: {e}", zlo_client::os_words::TOKEN_STORE))
+            })?
     };
     let token = match lookup {
         Ok(Some(t)) => Token::new(t).map_err(|e| UpdateCallError::Other(e.to_string()))?,
@@ -672,7 +680,7 @@ async fn resolve_saved(
                 return Client::new(Connection {
                     base_url: origin,
                     token,
-                    token_source: "Keychain".into(),
+                    token_source: zlo_client::mac_or!("Keychain", "token file").into(),
                 })
                 .map_err(|e| UpdateCallError::Other(e.to_string()));
             }

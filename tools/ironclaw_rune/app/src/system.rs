@@ -126,6 +126,17 @@ pub fn computer_name_ready() -> Option<&'static str> {
     COMPUTER_NAME.get().map(String::as_str)
 }
 
+/// How the app labels its own computer next to the others: "This Mac" on
+/// macOS, the host name (say `fedora`) elsewhere, so a Linux computer is not
+/// called a Mac. Never blocks: before [`warm_computer_name`] lands it reads
+/// [`FALLBACK_NAME`].
+pub fn this_computer_label() -> String {
+    if cfg!(target_os = "macos") {
+        return "This Mac".into();
+    }
+    computer_name_ready().unwrap_or(FALLBACK_NAME).to_string()
+}
+
 /// What this computer is called when nothing better is known.
 pub const FALLBACK_NAME: &str = if cfg!(target_os = "macos") {
     "Mac"

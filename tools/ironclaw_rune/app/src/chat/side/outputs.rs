@@ -765,7 +765,10 @@ fn file_menu(s: &State, path: &str, at: rune::PointerPress, tx: &mut Tx) {
     if on_disk.is_some() {
         menu = menu
             .item(PopupItem::new("app", "Open in its app"))
-            .item(PopupItem::new("reveal", "Show in Finder"));
+            .item(PopupItem::new(
+                "reveal",
+                zlo_client::mac_or!("Show in Finder", "Show in Files"),
+            ));
     }
     let path = path.to_string();
     tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use zlo_client::os_words::THIS_COMPUTER;
 
 use rune::{Cursor, El, col, el, icon, row, text};
 use rune_kit::Kit;
@@ -76,7 +77,7 @@ pub(in crate::chat::side) fn no_folder(s: &State, k: &Kit, tab: Tab) -> El {
         tab.icon(),
         "Connect a project folder",
         format!(
-            "{} reads a folder on this Mac. Pick the project for this thread to inspect diffs, files, git history, and run commands.",
+            "{} reads a folder on {THIS_COMPUTER}. Pick the project for this thread to inspect diffs, files, git history, and run commands.",
             tab.label()
         ),
         Some(pick_btn),

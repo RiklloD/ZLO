@@ -398,7 +398,12 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
                     row()
                         .gap(8.)
                         .center_y()
-                        .child(text("This Mac").font(sm_medium()).color(p.text).truncate())
+                        .child(
+                            text(crate::system::this_computer_label())
+                                .font(sm_medium())
+                                .color(p.text)
+                                .truncate(),
+                        )
                         .children(computer_state_tag(s, &st, focused, update_warn)),
                 )
                 .child(route),
@@ -421,13 +426,16 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
     c = c.child(card_hairline(p)).child(card_switch_row(
         p,
         "setting-run-local",
-        "Run ZLO on this Mac",
-        "Starts here, stops when you quit. Off: this Mac only connects to others.",
+        zlo_client::mac_or!("Run ZLO on this Mac", "Run ZLO on this computer"),
+        zlo_client::mac_or!(
+            "Starts here, stops when you quit. Off: this Mac only connects to others.",
+            "Starts here, stops when you quit. Off: this computer only connects to others."
+        ),
         switch(
             k,
             runs,
             false,
-            "Run ZLO on this Mac",
+            zlo_client::mac_or!("Run ZLO on this Mac", "Run ZLO on this computer"),
             move |s: &mut State| pairing::set_run_local(s, !runs),
         ),
     ));
@@ -452,7 +460,11 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
         {
             format!("Reachable at {url} on your tailnet.")
         } else {
-            "Let your phone and other computers reach this Mac over Tailscale HTTPS.".to_string()
+            zlo_client::mac_or!(
+                "Let your phone and other computers reach this Mac over Tailscale HTTPS.",
+                "Let your phone and other computers reach this computer over Tailscale HTTPS."
+            )
+            .to_string()
         };
         c = c.child(card_hairline(p)).child(card_switch_row(
             p,
@@ -717,7 +729,7 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
         c = c.child(muted(
             p,
-            "Removes it and its token from this Mac only. Its conversations stay on that computer.",
+            zlo_client::mac_or!("Removes it and its token from this Mac only. Its conversations stay on that computer.", "Removes it and its token from this computer only. Its conversations stay on that computer."),
         ));
     }
     c
@@ -749,7 +761,10 @@ fn add_computer_card(s: &State, k: &Kit) -> El {
     if !tailnet_ready && page.tailscale == Some(false) {
         zone_a = zone_a.child(
             styled(
-                "Tailscale isn't ready on this Mac. Fix it above ↑",
+                zlo_client::mac_or!(
+                    "Tailscale isn't ready on this Mac. Fix it above ↑",
+                    "Tailscale isn't ready on this computer. Fix it above ↑"
+                ),
                 xs(),
                 p.text_muted,
             )
@@ -774,14 +789,7 @@ fn add_computer_card(s: &State, k: &Kit) -> El {
                     .child(styled("Looking on your tailnet…", xs(), p.text_muted)),
             );
         } else if found.is_empty() {
-            zone_a = zone_a.child(
-                muted(
-                    p,
-                    NOTHING_FOUND,
-                )
-                .px(16.)
-                .pb(14.),
-            );
+            zone_a = zone_a.child(muted(p, NOTHING_FOUND).px(16.).pb(14.));
         } else {
             for (ix, f) in found.into_iter().enumerate() {
                 if ix > 0 {
@@ -1076,7 +1084,10 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     let busy = u.busy();
     let step = update_button::next_step(s);
     let note = match step {
-        _ if u.updating => "Installing… This Mac goes last; ZLO reopens when it is done.",
+        _ if u.updating => zlo_client::mac_or!(
+            "Installing… This Mac goes last; ZLO reopens when it is done.",
+            "Installing… This computer goes last; ZLO reopens when it is done."
+        ),
         Some(update_button::Step::Download) => {
             "An update is available. It downloads in the background while you keep working; nothing restarts until you say so."
         }
@@ -1158,7 +1169,7 @@ pub(crate) fn updates_card(s: &State, k: &Kit) -> El {
     }
     let mut machines: Vec<(String, String)> = Vec::new();
     if !s.remote.app_only {
-        machines.push((THIS_MAC.to_string(), "This Mac".into()));
+        machines.push((THIS_MAC.to_string(), crate::system::this_computer_label()));
     }
     machines.extend(
         remote::saved(s)

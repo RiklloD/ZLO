@@ -80,9 +80,12 @@ pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
         s,
         "side-work-toggle",
         if work_open {
-            "Hide workspace (⌘J)"
+            zlo_client::mac_or!("Hide workspace (⌘J)", "Hide workspace (Ctrl+J)")
         } else {
-            "Workspace · Changes, Files, Outputs (⌘J)"
+            zlo_client::mac_or!(
+                "Workspace · Changes, Files, Outputs (⌘J)",
+                "Workspace · Changes, Files, Outputs (Ctrl+J)"
+            )
         },
         panels::work_glyph(
             "side-work-toggle-glyph",
@@ -104,9 +107,12 @@ pub fn titlebar_actions(s: &State, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<
         s,
         "side-pane-toggle",
         if side_open {
-            "Hide tools pane (⌥⌘B)"
+            zlo_client::mac_or!("Hide tools pane (⌥⌘B)", "Hide tools pane (Ctrl+Alt+B)")
         } else {
-            "Tools · Activity, Browser, Agents, Console (⌥⌘B)"
+            zlo_client::mac_or!(
+                "Tools · Activity, Browser, Agents, Console (⌥⌘B)",
+                "Tools · Activity, Browser, Agents, Console (Ctrl+Alt+B)"
+            )
         },
         panels::glyph(
             "side-pane-toggle-glyph",

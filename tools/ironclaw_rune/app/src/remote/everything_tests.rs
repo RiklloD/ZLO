@@ -109,7 +109,7 @@ fn the_plan_lists_each_computers_zlo_and_clis_and_why_anything_is_skipped() {
     assert_eq!(plan.cli_count(), 1);
     assert_eq!(
         plan.summary(false).as_deref(),
-        Some("Update this Mac, 1 computer and 1 CLI")
+        Some(format!("Update {}, 1 computer and 1 CLI", this_mac_words()).as_str())
     );
 
     // Only This Mac's own ZLO, nothing skipped: the plain two-step flow.
@@ -138,7 +138,7 @@ fn the_plan_lists_each_computers_zlo_and_clis_and_why_anything_is_skipped() {
 fn sentences_name_every_combination() {
     assert_eq!(
         sentence("Update", true, 0, 0).as_deref(),
-        Some("Update this Mac")
+        Some(format!("Update {}", this_mac_words()).as_str())
     );
     assert_eq!(
         sentence("Update", false, 2, 3).as_deref(),
@@ -146,7 +146,7 @@ fn sentences_name_every_combination() {
     );
     assert_eq!(
         sentence("Updated", true, 1, 1).as_deref(),
-        Some("Updated this Mac, 1 computer and 1 CLI")
+        Some(format!("Updated {}, 1 computer and 1 CLI", this_mac_words()).as_str())
     );
     assert_eq!(sentence("Update", false, 0, 0), None);
     assert_eq!(elapsed(Duration::from_secs(30)), "<1m");
@@ -616,4 +616,10 @@ fn retry_keeps_the_zlo_step_that_did_not_go_through() {
     assert_eq!(again.clis.len(), 1);
     // ZLO went through; only a CLI failed and none is offered any more.
     assert_eq!(retry_row(&failed(true), None), None);
+}
+
+/// How the plan's sentences name this computer: "this Mac" on macOS, its
+/// host name elsewhere.
+fn this_mac_words() -> String {
+    zlo_client::mac_or!("this Mac".to_string(), crate::system::this_computer_label())
 }

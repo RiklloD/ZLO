@@ -100,7 +100,10 @@ pub(super) fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>
         .child(group_header(
             s,
             "Dictation",
-            Some("Speak into any composer. Speech is recognized on this Mac by Apple Speech."),
+            Some(zlo_client::mac_or!(
+                "Speak into any composer. Speech is recognized on this Mac by Apple Speech.",
+                "Speak into any composer. Speech is recognized on this computer by Apple Speech."
+            )),
         ))
         .child(rows_card(
             s,
@@ -135,16 +138,22 @@ pub(super) fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>
                 ),
                 setting_row(
                     s,
-                    "On this Mac only",
-                    Some(
+                    zlo_client::mac_or!("On this Mac only", "On this computer only"),
+                    Some(zlo_client::mac_or!(
                         "Audio never leaves your Mac. Turn off to let Apple's servers \
                          recognize speech when your language has no on-device model. Cloud \
                          engines (Whisper, OpenAI and ElevenLabs voices) need a gateway voice \
                          endpoint that does not exist yet.",
+                        "Audio never leaves your computer. Turn off to let Apple's servers \
+                         recognize speech when your language has no on-device model. Cloud \
+                         engines (Whisper, OpenAI and ElevenLabs voices) need a gateway voice \
+                         endpoint that does not exist yet."
+                    )),
+                    switch(
+                        prefs.on_device_only,
+                        zlo_client::mac_or!("On this Mac only", "On this computer only"),
+                        |p, on| p.on_device_only = on,
                     ),
-                    switch(prefs.on_device_only, "On this Mac only", |p, on| {
-                        p.on_device_only = on
-                    }),
                 ),
             ],
         ))
@@ -160,11 +169,14 @@ pub(super) fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>
                 setting_row(
                     s,
                     "Read replies aloud",
-                    Some(
+                    Some(zlo_client::mac_or!(
                         "In every chat, with the Mac's own voice. Code and tables are not \
                          read out; ZLO says to see the screen. Talking or the pill's Stop \
                          ends it.",
-                    ),
+                        "In every chat, with the computer's own voice. Code and tables are not \
+                         read out; ZLO says to see the screen. Talking or the pill's Stop \
+                         ends it."
+                    )),
                     switch(prefs.read_aloud, "Read replies aloud", |p, on| {
                         p.read_aloud = on
                     }),

@@ -626,8 +626,9 @@ pub fn render_form(
     });
 
     let zone = (form.kind == Kind::Clock && form.preset != Preset::EveryHours).then(|| {
+        let local = crate::system::this_computer_label();
         let zones = [
-            (Zone::Local, "This Mac"),
+            (Zone::Local, local.as_str()),
             (Zone::Utc, "UTC"),
             (Zone::Other, "Other"),
         ];

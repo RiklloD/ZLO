@@ -30,7 +30,7 @@ impl Computer {
 
     pub fn label(&self) -> String {
         match self {
-            Computer::ThisMac => "This Mac".into(),
+            Computer::ThisMac => crate::system::this_computer_label(),
             Computer::Remote(r) => r.label.clone(),
         }
     }
@@ -51,7 +51,10 @@ mod tests {
 
     #[test]
     fn computers_are_named_and_keyed() {
-        assert_eq!(Computer::ThisMac.label(), "This Mac");
+        assert_eq!(
+            Computer::ThisMac.label(),
+            crate::system::this_computer_label()
+        );
         assert_eq!(Computer::ThisMac.key(), "this-mac");
         let studio = Computer::remote("env-1", "Studio");
         assert_eq!(studio.label(), "Studio");

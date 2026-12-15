@@ -79,7 +79,8 @@ mod segmented;
 
 pub use editor::mono_editor;
 pub use glyphs::{
-    Turn, busy_glyph, spin_glyph, chevron, copied, copy_glyph, glyph_button, glyph_button_sized, icon_ink,
+    Turn, busy_glyph, chevron, copied, copy_glyph, glyph_button, glyph_button_sized, icon_ink,
+    spin_glyph,
 };
 pub use segmented::segmented;
 
@@ -664,9 +665,13 @@ pub fn shortcut_badge(s: &State, index: usize) -> El {
         .border(1., p.border_strong)
         .fill(p.hover)
         .child(
-            text(format!("⌘{}", index + 1))
-                .font(font(st.text(XS), 400.))
-                .color(p.text_muted),
+            text(format!(
+                "{}{}",
+                zlo_client::mac_or!("⌘", "Ctrl+"),
+                index + 1
+            ))
+            .font(font(st.text(XS), 400.))
+            .color(p.text_muted),
         )
 }
 

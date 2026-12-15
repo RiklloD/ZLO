@@ -379,7 +379,7 @@ fn computers(s: &State) -> Vec<Choice> {
     if !s.remote.app_only {
         out.push(Choice {
             key: zlo_client::environments::THIS_MAC.into(),
-            label: "This Mac".into(),
+            label: crate::system::this_computer_label(),
             caption: None,
             active: Active::ThisMac,
         });

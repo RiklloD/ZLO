@@ -451,7 +451,7 @@ pub(crate) fn apply_landed(
         Ok(ack) => match ack.landed() {
             // The turn refused it: never show it as sent.
             Landed::Refused => Some(
-                "The running turn didn't take this message. Press Stop to end it, or ⌘↵ to queue it for after the turn.".to_string(),
+                zlo_client::mac_or!("The running turn didn't take this message. Press Stop to end it, or ⌘↵ to queue it for after the turn.", "The running turn didn't take this message. Press Stop to end it, or Ctrl+Enter to queue it for after the turn.").to_string(),
             ),
             _ => None,
         },

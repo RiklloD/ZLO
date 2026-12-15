@@ -754,14 +754,14 @@ fn render_gate(s: &State, chat: &ChatState, g: Gate<'_>, k: &Kit) -> El {
         )),
         (GateState::Open, kind) => {
             let mut buttons = row().gap(8.).flex_wrap().child(decide(
-                "Approve  ⌘↵",
+                zlo_client::mac_or!("Approve  ⌘↵", "Approve  Ctrl+Enter"),
                 "approve",
                 GateDecision::Approve { always: false },
                 ButtonVariant::Contrast,
             ));
             if g.allow_always {
                 buttons = buttons.child(decide(
-                    "Always allow  ⇧⌘↵",
+                    zlo_client::mac_or!("Always allow  ⇧⌘↵", "Always allow  Ctrl+Shift+Enter"),
                     "always",
                     GateDecision::Approve { always: true },
                     ButtonVariant::Neutral,

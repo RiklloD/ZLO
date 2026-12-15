@@ -9,6 +9,7 @@ mod api;
 pub mod attachments;
 pub mod auth_calls;
 mod backend;
+pub mod cli_update_calls;
 pub mod commands;
 pub mod computer_use;
 pub mod config_sync;
@@ -25,6 +26,7 @@ mod memory_calls;
 pub mod mentions;
 pub mod operator;
 pub mod orchestration;
+pub mod os_words;
 mod pages;
 pub mod pairing;
 pub mod plugin_ui;
@@ -42,7 +44,6 @@ pub mod tailnet;
 mod test_http;
 pub mod transcript;
 pub mod triage_calls;
-pub mod cli_update_calls;
 pub mod update_calls;
 pub mod usage;
 pub mod visual;
@@ -65,8 +66,7 @@ pub use ironclaw_product_contracts::orchestration::{
 /// Contract types the app renders directly.
 pub use ironclaw_product_contracts::outbound as contract;
 pub use ironclaw_product_contracts::{
-    environment_access, history, hooks_catalog, inbound_requests, inbox, memory_page,
-    cli_updates, notification_inbox, operator_llm, package_lifecycle, peer, product_wire, profiles,
-    self_update,
+    cli_updates, environment_access, history, hooks_catalog, inbound_requests, inbox, memory_page,
+    notification_inbox, operator_llm, package_lifecycle, peer, product_wire, profiles, self_update,
     service_keys, session_import, skill_listing, task_models, workspace_views,
 };

@@ -9,6 +9,7 @@
 //! machine, protocol, token, unreadable registry) wait for the person.
 
 use std::sync::Arc;
+use zlo_client::os_words::THIS_COMPUTER;
 
 use zlo_client::environment_access::EnvironmentDescriptor;
 use zlo_client::environment_calls::fetch_descriptor;
@@ -81,7 +82,7 @@ fn target(s: &State) -> Result<Target, Problem> {
     }
     if let Some(e) = &s.remote.registry_error {
         return Err(Problem::Blocked(format!(
-            "{e}\n\nFix or delete that file, then try again. Nothing starts on this Mac until then."
+            "{e}\n\nFix or delete that file, then try again. Nothing starts on {THIS_COMPUTER} until then."
         )));
     }
     if s.remote.switching.is_none()
@@ -252,7 +253,7 @@ pub(super) async fn resolve(
                     Problem::Unreachable(line)
                 } else {
                     Problem::Blocked(format!(
-                        "{line}\n\nPick This Mac, or pair it again in Settings → Computers."
+                        "{line}\n\nPick {THIS_COMPUTER}, or pair it again in Settings → Computers."
                     ))
                 }
             })?;
@@ -276,7 +277,7 @@ async fn store_token(
     );
     tokio::task::spawn_blocking(move || tokens.set(&id, &token))
         .await
-        .map_err(|e| Problem::Blocked(format!("Keychain: {e}")))?
+        .map_err(|e| Problem::Blocked(format!("{}: {e}", zlo_client::os_words::TOKEN_STORE)))?
         .map_err(|e| Problem::Blocked(e.to_string()))
 }
 
@@ -392,7 +393,7 @@ async fn environment(
         let (tokens, id) = (tokens.clone(), id.clone());
         tokio::task::spawn_blocking(move || tokens.get(&id))
             .await
-            .map_err(|e| Problem::Blocked(format!("Keychain: {e}")))?
+            .map_err(|e| Problem::Blocked(format!("{}: {e}", zlo_client::os_words::TOKEN_STORE)))?
     };
     let token = match lookup {
         Ok(Some(t)) => Token::new(t).map_err(|e| Problem::Blocked(e.to_string()))?,
@@ -448,7 +449,7 @@ async fn environment(
                     conn: Connection {
                         base_url: origin,
                         token,
-                        token_source: "Keychain".into(),
+                        token_source: zlo_client::mac_or!("Keychain", "token file").into(),
                     },
                     computer: Computer::remote(id, d.label.clone()),
                     descriptor: Some(d),
@@ -467,7 +468,7 @@ async fn environment(
                         conn: Connection {
                             base_url: origin,
                             token,
-                            token_source: "Keychain".into(),
+                            token_source: zlo_client::mac_or!("Keychain", "token file").into(),
                         },
                         computer: Computer::remote(id, d.label.clone()),
                         descriptor: Some(d),
@@ -624,11 +625,11 @@ pub(super) fn problem_of(computer: &Computer, e: &ClientError) -> Problem {
     match (e, computer) {
         (ClientError::Network(_), _) => Problem::Unreachable(e.to_string()),
         (e, Computer::Remote(r)) if e.is_unauthorized() => Problem::Blocked(format!(
-            "{} turned this Mac's token down (it may have been revoked). Pair it again in Settings → Computers.",
+            "{} turned {THIS_COMPUTER}'s token down (it may have been revoked). Pair it again in Settings → Computers.",
             r.label
         )),
         (e, Computer::ThisMac) if e.is_unauthorized() => Problem::Blocked(format!(
-            "{e}\n\nThe program answering on this Mac's ZLO address turned ZLO's key down. \
+            "{e}\n\nThe program answering on {THIS_COMPUTER}'s ZLO address turned ZLO's key down. \
              Another app may be using that address, or ZLO's engine was set up by hand. \
              Triage looks into it for you."
         )),
