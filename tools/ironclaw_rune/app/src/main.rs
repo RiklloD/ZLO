@@ -14,6 +14,7 @@
 // state and helpers unused there; macOS builds keep the full check.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code, unreachable_code))]
 
+mod agy_login;
 mod alerts;
 mod backdrop;
 mod bench;

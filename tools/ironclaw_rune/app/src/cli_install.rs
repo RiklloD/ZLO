@@ -684,7 +684,7 @@ pub fn stop_all() {
     }
 }
 
-fn signal_group(pgid: u32, signal: &str) {
+pub(crate) fn signal_group(pgid: u32, signal: &str) {
     // silent-ok: the group may have exited already.
     let _ = Command::new("/bin/kill")
         .args([signal, "--", &format!("-{pgid}")])
