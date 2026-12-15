@@ -153,7 +153,16 @@ fn instance_id() -> &'static str {
     }
 }
 
+/// The id the window reports to a Linux desktop (Wayland `app_id`, X11
+/// `WM_CLASS`): the name of the app-menu entry `install-linux.sh` writes
+/// (`zlo.desktop`, `zlo-light.desktop`), so the dock and the window switcher
+/// show ZLO's name and icon instead of an unknown app.
+fn desktop_app_id(light: bool) -> &'static str {
+    if light { "zlo-light" } else { "zlo" }
+}
+
 fn main() {
+    rune::set_app_id(desktop_app_id(service::light_bundle()));
     // `zlo --apply-update …` is the restart-to-install supervisor
     // (`install_app.sh`): it runs instead of the app and exits here.
     #[cfg(target_os = "macos")]
@@ -276,4 +285,21 @@ fn main() {
 /// Headless scenes use this one, with no window behind its handle.
 fn placeholder_init() -> State {
     unreachable!("ZLO's state is built by App::init")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::desktop_app_id;
+
+    /// The app id must name the entry the installer writes, or GNOME shows
+    /// the window as an unknown app with a generic icon.
+    #[test]
+    fn desktop_app_id_names_the_installed_menu_entry() {
+        let script = include_str!("../../install-linux.sh");
+        assert!(script.contains("StartupWMClass=$entry\n"));
+        assert!(script.contains("  entry=zlo-light\n"));
+        assert!(script.contains("  entry=zlo\n"));
+        assert_eq!(desktop_app_id(false), "zlo");
+        assert_eq!(desktop_app_id(true), "zlo-light");
+    }
 }

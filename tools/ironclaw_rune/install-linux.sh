@@ -178,7 +178,7 @@ Exec="$exec_value"
 Icon=$entry
 Terminal=false
 Categories=Development;
-StartupWMClass=zlo
+StartupWMClass=$entry
 DESKTOP
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$share/applications" >/dev/null 2>&1 || true
 
