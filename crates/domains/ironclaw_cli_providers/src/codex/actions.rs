@@ -109,8 +109,9 @@ pub(super) async fn run_compaction(
         };
         let deadline = tokio::time::sleep(COMPACT_TIMEOUT);
         tokio::pin!(deadline);
+        // Compaction runs no commands: the sandbox it opens in never matters.
         let opened = tokio::select! {
-            opened = open_session(&client, config, session, &cwd, model, session_policy(bridged), None) => opened,
+            opened = open_session(&client, config, session, &cwd, model, session_policy(bridged, false), None) => opened,
             _ = cancelled.wait_for(|c| *c) => return Compacted::Cancelled,
         };
         let codex_thread = match opened {

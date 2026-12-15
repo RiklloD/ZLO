@@ -12,7 +12,9 @@
 //! sandbox with the `untrusted` approval policy: anything outside Codex's
 //! known-safe read-only commands asks first, and every request becomes an
 //! IronClaw approval through [`crate::permissions::decide`] (allow once or
-//! decline; never "for session"). Without a bridge the sandbox is
+//! decline; never "for session"). A thread whose profile is on "Full
+//! access" runs with no sandbox and nothing asked instead (read at each
+//! turn's start). Without a bridge the sandbox is
 //! read-only and nothing is asked. With a bridge, each turn also gets the
 //! bridge's loopback MCP route (orchestrator, history, memory and computer
 //! use tools) through a per-turn `config` override and token; Codex's ask
@@ -671,8 +673,14 @@ impl Turn {
         steers.extend(settled);
     }
 
-    fn policy(&self) -> (&'static str, &'static str) {
-        session_policy(self.bridge.is_some())
+    /// Read at each turn's open: a switch to or from "Full access" reaches
+    /// the sandbox on the thread's next turn.
+    async fn policy(&self) -> (&'static str, &'static str) {
+        let full_access = match &self.bridge {
+            Some(bridge) => bridge.profile_full_access(&self.thread_id).await,
+            None => false,
+        };
+        session_policy(self.bridge.is_some(), full_access)
     }
 
     /// One message from Codex, folded and shown. `true` once the turn has
@@ -985,7 +993,7 @@ impl Turn {
             &self.session,
             &self.cwd,
             self.model.as_deref(),
-            self.policy(),
+            self.policy().await,
             mcp,
         )
         .await?;
@@ -1176,12 +1184,15 @@ async fn saved_thread(config: &CodexConfig, session: &str) -> Option<String> {
 }
 
 /// `(approval policy, sandbox)`: with a bridge to ask, the workspace
-/// sandbox and `untrusted`; without, read-only and nothing asked.
-fn session_policy(bridged: bool) -> (&'static str, &'static str) {
-    if bridged {
-        ("untrusted", "workspace-write")
-    } else {
-        ("never", "read-only")
+/// sandbox and `untrusted`; on a "Full access" profile, no sandbox and
+/// nothing asked (on Linux Codex's sandbox is bubblewrap/Landlock, which a
+/// fresh box may not run, so even approved commands failed); without a
+/// bridge, read-only and nothing asked.
+fn session_policy(bridged: bool, full_access: bool) -> (&'static str, &'static str) {
+    match (bridged, full_access) {
+        (true, true) => ("never", "danger-full-access"),
+        (true, false) => ("untrusted", "workspace-write"),
+        (false, _) => ("never", "read-only"),
     }
 }
 

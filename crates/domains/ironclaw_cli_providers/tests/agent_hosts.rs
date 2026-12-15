@@ -2531,6 +2531,50 @@ async fn codex_with_a_bridge_asks_the_owner_and_accepts_once() {
     assert_ne!(rows[0].1, ToolState::Running, "{rows:?}");
 }
 
+/// A "Full access" profile runs Codex outside its own sandbox and without
+/// its asks: on Linux that sandbox is bubblewrap/Landlock, which a fresh
+/// Fedora box may not run, so every command failed even when approved.
+#[tokio::test]
+async fn codex_on_a_full_access_profile_runs_without_its_sandbox() {
+    use ironclaw_orchestrator::profiles::{ProfileOwner, default_profile_id};
+    use ironclaw_product_contracts::profiles::{ApprovalMode, ProfileSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let bridge = CliBridge::new(DEFAULT_APPROVAL_TIMEOUT);
+    let engine = ledger(dir.path()).await;
+    bridge.record_to(engine.store().clone());
+    let rt = codex(dir.path(), &recorder, Some(Arc::clone(&bridge)));
+    let thread = thread(&rt, "gpt-b").await;
+    engine.store().ensure_thread(&thread).await.unwrap();
+    let settings = ProfileSettings {
+        display_name: "Default".into(),
+        approval_mode: Some(ApprovalMode::FullAccess),
+        ..ProfileSettings::default()
+    };
+    engine
+        .store()
+        .update_profile(
+            &ProfileOwner::from(&thread.scope),
+            &default_profile_id().unwrap(),
+            &settings,
+        )
+        .await
+        .unwrap();
+
+    rt.start_turn(&thread, input()).await.unwrap();
+    wait_for(|| recorder.finished.lock().unwrap().len() == 1).await;
+
+    let log = std::fs::read_to_string(dir.path().join("codex.log")).unwrap();
+    assert!(log.contains(r#""sandbox":"danger-full-access""#), "{log}");
+    assert!(log.contains(r#""approvalPolicy":"never""#), "{log}");
+    assert!(!log.contains("workspace-write"), "{log}");
+    assert_eq!(
+        recorder.finished.lock().unwrap()[0].status,
+        TurnEndStatus::Completed
+    );
+}
+
 // ── Antigravity: t3code nightly 2026-11-24 ports ────────────────────────────
 
 fn has_sqlite3() -> bool {

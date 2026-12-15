@@ -656,7 +656,7 @@ impl CliBridge {
     /// run without a gate. An unset mode keeps asking: CLI calls never
     /// followed the global auto-approve switch. Read per call, so a switch
     /// reaches running turns on their next tool call.
-    async fn profile_full_access(&self, thread: &ThreadId) -> bool {
+    pub(crate) async fn profile_full_access(&self, thread: &ThreadId) -> bool {
         let Some(ledger) = self.ledger.get() else {
             return false;
         };
