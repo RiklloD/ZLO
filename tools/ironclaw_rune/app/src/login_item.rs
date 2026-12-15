@@ -28,9 +28,19 @@ pub fn bundle_path() -> Option<PathBuf> {
 /// install (what `install-linux.sh` lays out).
 #[cfg(not(target_os = "macos"))]
 pub fn bundle_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = installed_path(std::env::current_exe().ok()?);
     let dir = exe.parent()?;
     (dir.join("zlo-backend").is_file() || dir.join("zlo-light").is_file()).then_some(exe)
+}
+
+/// Linux names a running binary that an update replaced `<path> (deleted)`:
+/// the installed app is the path without that mark.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn installed_path(exe: PathBuf) -> PathBuf {
+    match exe.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(path) => PathBuf::from(path),
+        None => exe,
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -154,8 +164,8 @@ fn xml_escape(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::login_file;
-    use std::path::Path;
+    use super::{installed_path, login_file};
+    use std::path::{Path, PathBuf};
 
     #[cfg(target_os = "macos")]
     #[test]
@@ -174,6 +184,18 @@ mod tests {
         assert!(
             text.contains("Exec=\"/home/a b/.local/share/zlo/app/zlo\"\n"),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn an_updated_binary_still_names_the_installed_app() {
+        assert_eq!(
+            installed_path(PathBuf::from("/home/a/.local/share/zlo/app/zlo (deleted)")),
+            PathBuf::from("/home/a/.local/share/zlo/app/zlo")
+        );
+        assert_eq!(
+            installed_path(PathBuf::from("/home/a/.local/share/zlo/app/zlo")),
+            PathBuf::from("/home/a/.local/share/zlo/app/zlo")
         );
     }
 
