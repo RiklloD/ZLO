@@ -785,6 +785,7 @@ impl ServeCommand {
                     tools: multi_machine.receiver.clone(),
                     links: Some(Arc::clone(&peer_links)),
                     requests: multi_machine.requests.clone(),
+                    access: Some(Arc::clone(&environment_access)),
                 },
             ));
             serve_config = serve_config.with_protected_route_mount(

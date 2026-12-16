@@ -172,8 +172,11 @@ for other mutations — and answers `403 {"error": "scope_required",
 /api/auth/pairing-codes` takes an optional `PairingCodeRequest` body
 (`{scopes?, peer_link?}`); a device cannot mint a code for a scope it lacks,
 and a peer link cannot mint links. A peer-link grant (`peer_link:
-read_only|operate|full`) has no ordinary scope below `full` and expires after
-30 days.
+read_only|operate|full`) has no ordinary scope below `full` and expires 30
+days after its last use: each authenticated use slides it forward (written at
+most once a day). A device that pairs again naming the same
+`client.environment_id` supersedes (revokes) that computer's older live grant
+of the same kind (app device or peer link).
 
 ## Several machines (`src/peer_routes.rs`, `src/peer_client.rs`, `src/outside_mcp.rs`)
 
@@ -184,6 +187,7 @@ DTOs, paths and ports are `ironclaw_product_contracts::peer`; behaviour is
 |---|---|---|
 | `POST /api/peer/v1/tools/{tool}` | a peer-link grant only | Runs one `t3_*` tool here through `PeerToolHandler` with access `min(link access, body.mode_limit)`; the orchestrator fences it (below full access: only threads the link started, no schedules, no further hops). An optional `body.unattended` (default `false`; older peers omit it, older receivers ignore it) says the calling run was unattended there: what the call starts here runs unattended too (`PeerCaller::unattended`). |
 | `GET /api/peer/v1/resources` | peer link, or `orchestration:read` | `EnvironmentResources` (CPU, load, memory, running turns). |
+| `DELETE /api/peer/v1/link` | a peer-link grant only | The linking machine forgot this link: its own grant here is revoked (`204`). |
 | `GET/POST /api/peer-links`, `DELETE /api/peer-links/{id}`, `POST /api/peer-links/{id}/preference` | `access:manage`, never a peer link | This machine's links out: list, link with a peer-link code from the other machine (`LinkEnvironmentRequest`), forget, balance preference. |
 | `GET /api/agent-requests`, `POST /api/agent-requests/{id}` | `orchestration:read` / `:operate`; link answers also `access:manage`; never a peer link | Secret and machine-link requests agents wait for (`t3_request_secret`, `t3_environment_link`), answerable from any paired device. A secret answer never comes back. |
 | `POST /api/mcp` | any device with `orchestration:read` (scopes set the access), or the operator token (Full) | MCP (JSON-RPC over HTTP) for outside agents: `initialize` (mints `Mcp-Session-Id`; an id the route could not have minted answers 404), `tools/list`, `tools/call` over the `OutsideAgentTools` port (`ironclaw_cli_providers::outside_agent`). Below Full the orchestrator tools take the same fenced `PeerToolHandler` path and only bridge tools that run without asking are offered; at Full every orchestrator tool keeps `environment` and every bridge tool is offered, run as the session's own thread. A bridge call that would ask the owner is never run (`approval_required`). |
@@ -192,7 +196,11 @@ DTOs, paths and ports are `ironclaw_product_contracts::peer`; behaviour is
 operator secret store (`peer_link_token_handle`), sends it only over https or
 to loopback — never plain http to 100.64/10, which other CGNAT VPNs share —
 and only to an address whose descriptor reports the linked environment's id.
-A `401` marks the link revoked.
+A `401` marks the link revoked. Peer-route answers to a link carry its
+renewed expiry (`x-zlo-peer-link-expires-at`), which renews the record here;
+forgetting a link first calls `DELETE /api/peer/v1/link` there (best effort).
+Linking names this machine's environment id, so the other side supersedes
+an older link from here.
 
 `serve_private_listener` serves the same router on `[remote] private_port`
 (every IPv4 interface) and answers only loopback, RFC 1918 and tailnet peers;

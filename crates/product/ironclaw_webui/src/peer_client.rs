@@ -8,6 +8,11 @@
 //! address whose public descriptor reports the linked environment's id — a LAN address that now answers as
 //! another machine never receives it. Each call walks the link's addresses
 //! in order and uses the first that answers as that environment.
+//!
+//! A link in use stays alive: the other side slides its grant on each use
+//! and says the new expiry in `PEER_LINK_EXPIRES_HEADER`, which renews the
+//! record here. Forgetting a link first asks the other side to revoke its
+//! grant (best effort), so no stale grant lingers there.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -15,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ironclaw_host_api::ids::SecretHandle;
 use ironclaw_product_contracts::environment_access::{
     ENVIRONMENT_DESCRIPTOR_PATH, ENVIRONMENT_PROTOCOL_VERSION, EnvironmentAccessService,
@@ -24,9 +29,9 @@ use ironclaw_product_contracts::environment_access::{
 };
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
-    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PEER_RESOURCES_PATH,
-    PeerLinkError, PeerLinkRecords, PeerLinkService, PeerLinkSummary, PeerToolRequest,
-    peer_link_token_handle, peer_tool_path,
+    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PEER_LINK_EXPIRES_HEADER,
+    PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords, PeerLinkService,
+    PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -35,6 +40,8 @@ use serde_json::Value;
 const VERIFIED_FOR: Duration = Duration::from_secs(120);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(4);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// The other side's revoke on forget waits no longer than this.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// [`PeerLinkService`] over HTTP.
 pub struct HttpPeerLinkService {
@@ -147,6 +154,57 @@ impl HttpPeerLinkService {
         }
     }
 
+    /// The other side renewed the link's grant on this use: renew the
+    /// record here too (only ever forward, never past one full period).
+    async fn renewed(&self, link: &PeerLinkSummary, headers: &reqwest::header::HeaderMap) {
+        let Some(at) = headers
+            .get(PEER_LINK_EXPIRES_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+            .map(|at| at.with_timezone(&Utc))
+        else {
+            return;
+        };
+        let ceiling = Utc::now() + chrono::Duration::days(PEER_LINK_TTL_DAYS);
+        let at = at.min(ceiling);
+        if at <= link.expires_at {
+            return;
+        }
+        let mut renewed = link.clone();
+        renewed.expires_at = at;
+        if let Err(error) = self.records.put(&renewed).await {
+            tracing::debug!(%error, "renewed peer link expiry not recorded");
+        }
+    }
+
+    /// Ask the linked environment to revoke this link's grant there. Best
+    /// effort: an unreachable or older peer keeps the grant until it
+    /// expires or is revoked from its own Paired devices.
+    async fn revoke_remote(&self, link: &PeerLinkSummary) {
+        let Ok(token) = self.token(&link.environment_id).await else {
+            return;
+        };
+        for base in &link.urls {
+            if !transport_allowed(base) || !self.answers_as(base, &link.environment_id).await {
+                continue;
+            }
+            match self
+                .client
+                .delete(format!("{base}{PEER_SELF_PATH}"))
+                .bearer_auth(token.expose_secret())
+                .timeout(REVOKE_TIMEOUT)
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    tracing::debug!(status = %response.status(), "peer link revoked on the other side");
+                    return;
+                }
+                Err(error) => tracing::debug!(%error, "peer link revoke not delivered"),
+            }
+        }
+    }
+
     /// One authenticated request over the first address that answers as
     /// the linked environment.
     async fn send(
@@ -188,6 +246,7 @@ impl HttpPeerLinkService {
             };
             let status = response.status();
             if status.is_success() {
+                self.renewed(&link, response.headers()).await;
                 return response.json::<Value>().await.map_err(|_| {
                     PeerLinkError::Refused(format!("{} sent an unreadable answer", link.label))
                 });
@@ -294,7 +353,8 @@ impl PeerLinkService for HttpPeerLinkService {
                     label: local_label,
                     os: format!("zlo peer link ({})", std::env::consts::OS),
                     app_version: self.app_version.clone(),
-                    environment_id: None,
+                    // Named, so the other side supersedes an older link of ours.
+                    environment_id: Some(local_id.as_str().to_string()),
                 },
             })
             .send()
@@ -368,6 +428,9 @@ impl PeerLinkService for HttpPeerLinkService {
     }
 
     async fn forget(&self, environment_id: &str) -> Result<bool, PeerLinkError> {
+        if let Some(link) = self.records.get(environment_id).await? {
+            self.revoke_remote(&link).await;
+        }
         let removed = self.records.remove(environment_id).await?;
         if let Ok(handle) = Self::handle(environment_id) {
             self.tokens

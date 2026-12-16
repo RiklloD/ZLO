@@ -26,8 +26,12 @@ pub const DEVICES_PATH: &str = "/api/auth/devices";
 /// Operator route that renames this installation (`PUT`, body
 /// [`RenameEnvironmentRequest`], answers [`RenamedEnvironment`]).
 pub const ENVIRONMENT_LABEL_PATH: &str = "/api/auth/environment/label";
-/// How long a peer-link grant stays valid; linking again renews it.
+/// How long a peer-link grant stays valid after its last use: every
+/// authenticated use slides it forward (at most once per
+/// [`PEER_LINK_RENEW_AFTER_HOURS`]), and linking again renews it too.
 pub const PEER_LINK_TTL_DAYS: i64 = 30;
+/// A peer-link grant used this long after its last renewal is renewed.
+pub const PEER_LINK_RENEW_AFTER_HOURS: i64 = 24;
 
 /// The remote-access protocol this build speaks. A client and a backend
 /// connect only when both report the same value.
@@ -266,6 +270,9 @@ pub struct DeviceGrant {
     pub scopes: Vec<DeviceScope>,
     /// `Some` for a peer link from another environment.
     pub peer_link: Option<PeerLinkAccess>,
+    /// When the grant stops working, as of this use (a peer link's
+    /// sliding expiry; `None` never expires).
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
 impl DeviceGrant {

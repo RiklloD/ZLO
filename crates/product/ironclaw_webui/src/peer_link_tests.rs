@@ -96,14 +96,22 @@ impl PeerToolHandler for Recorder {
 /// The receiver's peer routes, as the bearer middleware hands them a
 /// peer-link grant.
 fn receiver_routes(recorder: Arc<Recorder>) -> Router {
+    receiver_routes_with(recorder, Arc::new(Revokes::default()))
+}
+
+/// The receiver's peer routes over `access` (which records revokes).
+fn receiver_routes_with(recorder: Arc<Recorder>, access: Arc<Revokes>) -> Router {
     let grant = DeviceGrant {
         device_id: DeviceId::new(DEVICE).unwrap(),
         label: "laptop".into(),
         scopes: Vec::new(),
         peer_link: Some(PeerLinkAccess::Full),
+        // The use the middleware just authenticated renewed the grant.
+        expires_at: Some(Utc::now() + chrono::Duration::days(30)),
     };
     peer_route_mount(PeerRouteConfig {
         tools: Some(recorder),
+        access: Some(access),
         ..PeerRouteConfig::default()
     })
     .protected
@@ -205,6 +213,53 @@ impl OperatorSecretValueStore for Tokens {
     }
 }
 
+/// The receiver's device grants: records which ones were revoked.
+#[derive(Default)]
+struct Revokes(Mutex<Vec<String>>);
+
+#[async_trait]
+impl EnvironmentAccessService for Revokes {
+    async fn environment(&self) -> Result<EnvironmentIdentity, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn issue_pairing_code(
+        &self,
+        _: PairingCodeRequest,
+    ) -> Result<PairingCodeIssued, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn redeem_pairing_code(
+        &self,
+        _: &str,
+        _: PairClient,
+    ) -> Result<PairedDevice, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn pair_tailnet_owner(
+        &self,
+        _: &str,
+        _: PairClient,
+    ) -> Result<PairedDevice, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn authenticate_device(
+        &self,
+        _: &str,
+    ) -> Result<Option<DeviceGrant>, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn list_devices(
+        &self,
+        _: Option<&DeviceId>,
+    ) -> Result<DeviceList, EnvironmentAccessError> {
+        Err(EnvironmentAccessError::Unavailable)
+    }
+    async fn revoke_device(&self, device_id: &DeviceId) -> Result<(), EnvironmentAccessError> {
+        self.0.lock().unwrap().push(device_id.as_str().to_string());
+        Ok(())
+    }
+}
+
 /// This side's own identity; nothing else is asked of it by a call.
 struct NoAccess;
 
@@ -254,7 +309,22 @@ impl EnvironmentAccessService for NoAccess {
 /// up-to-date or older build would say) and its real peer routes. Returns
 /// the linking side's service, linked to it, and what the receiver ran.
 async fn linked_to() -> (HttpPeerLinkService, Arc<Recorder>) {
+    let (service, recorder, _, _) = linked_with(chrono::Duration::days(30)).await;
+    (service, recorder)
+}
+
+/// [`linked_to`], with the link record here expiring after `left`; also
+/// returns the receiver's revokes and this side's records.
+async fn linked_with(
+    left: chrono::Duration,
+) -> (
+    HttpPeerLinkService,
+    Arc<Recorder>,
+    Arc<Revokes>,
+    Arc<Records>,
+) {
     let recorder = Arc::new(Recorder::default());
+    let revokes = Arc::new(Revokes::default());
     let descriptor = EnvironmentDescriptor {
         environment_id: ENV.into(),
         label: "vps".into(),
@@ -267,7 +337,7 @@ async fn linked_to() -> (HttpPeerLinkService, Arc<Recorder>) {
         addresses: Vec::new(),
         peer_links: true,
     };
-    let app = receiver_routes(Arc::clone(&recorder)).route(
+    let app = receiver_routes_with(Arc::clone(&recorder), Arc::clone(&revokes)).route(
         ENVIRONMENT_DESCRIPTOR_PATH,
         get(move || {
             let descriptor = descriptor.clone();
@@ -287,7 +357,7 @@ async fn linked_to() -> (HttpPeerLinkService, Arc<Recorder>) {
             urls: vec![base],
             access: PeerLinkAccess::Full,
             linked_at: now,
-            expires_at: now + chrono::Duration::days(30),
+            expires_at: now + left,
             preference: Default::default(),
             revoked: false,
         })
@@ -301,8 +371,48 @@ async fn linked_to() -> (HttpPeerLinkService, Arc<Recorder>) {
         )
         .await
         .unwrap();
-    let service = HttpPeerLinkService::new(records, tokens, Arc::new(NoAccess), "test").unwrap();
-    (service, recorder)
+    let service = HttpPeerLinkService::new(
+        Arc::clone(&records) as Arc<dyn PeerLinkRecords>,
+        tokens,
+        Arc::new(NoAccess),
+        "test",
+    )
+    .unwrap();
+    (service, recorder, revokes, records)
+}
+
+/// A link in use never lapses: the receiver's renewed expiry comes back
+/// with the answer and renews the record here.
+#[tokio::test]
+async fn a_used_link_renews_its_record_here() {
+    let (service, _, _, records) = linked_with(chrono::Duration::days(3)).await;
+    service
+        .call_tool(ENV, "t3_delegate", call(Some(false)))
+        .await
+        .unwrap();
+    let link = records.get(ENV).await.unwrap().unwrap();
+    assert!(
+        link.expires_at > Utc::now() + chrono::Duration::days(29),
+        "renewed to the receiver's expiry: {}",
+        link.expires_at
+    );
+    assert!(!link.revoked);
+}
+
+/// Forgetting a link asks the other side to revoke its grant there, then
+/// drops the record and token here.
+#[tokio::test]
+async fn forgetting_a_link_revokes_its_grant_there() {
+    let (service, _, revokes, records) = linked_with(chrono::Duration::days(30)).await;
+    assert!(service.forget(ENV).await.unwrap());
+    assert_eq!(*revokes.0.lock().unwrap(), vec![DEVICE.to_string()]);
+    assert!(records.get(ENV).await.unwrap().is_none());
+    assert!(matches!(
+        service
+            .call_tool(ENV, "t3_delegate", call(Some(false)))
+            .await,
+        Err(PeerLinkError::NotLinked(_))
+    ));
 }
 
 fn call(unattended: Option<bool>) -> PeerToolRequest {
@@ -453,7 +563,9 @@ async fn a_linked_computers_limits_are_read_and_set_from_here() {
     assert_eq!(tool, "t3_task");
     assert!(!caller.unattended);
     let bad = router
-        .oneshot(set(json!({"max_machine": "large", "agent": "sets its own cap"})))
+        .oneshot(set(
+            json!({"max_machine": "large", "agent": "sets its own cap"}),
+        ))
         .await
         .unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);

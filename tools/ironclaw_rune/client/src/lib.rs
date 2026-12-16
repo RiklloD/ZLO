@@ -29,6 +29,7 @@ pub mod orchestration;
 pub mod os_words;
 mod pages;
 pub mod pairing;
+pub mod peer_link_pair;
 pub mod plugin_ui;
 pub mod plugins;
 mod profile_calls;

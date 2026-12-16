@@ -726,6 +726,9 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     if let Some(sync_el) = sync::line(s, k, &id, &env.label) {
         c = c.child(card_hairline(p)).child(sync_el);
     }
+    if let Some(agents_el) = sync::agents_line(s, k, &id, &env.label) {
+        c = c.child(card_hairline(p)).child(agents_el);
+    }
     if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
         c = c.child(muted(
             p,

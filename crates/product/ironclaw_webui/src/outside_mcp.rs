@@ -341,6 +341,7 @@ mod tests {
             label: "terminal".into(),
             scopes,
             peer_link: None,
+            expires_at: None,
         }))
     }
 
