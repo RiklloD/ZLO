@@ -1,5 +1,6 @@
 use chrono::Utc;
 use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary, PeerLinkAccess};
+use zlo_client::environments::{Route, RouteKind, SavedEnvironment};
 use zlo_client::os_words::{THIS_COMPUTER, THIS_COMPUTER_UPPER};
 use zlo_client::peer::PeerLinkSummary;
 use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState};
@@ -7,7 +8,7 @@ use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState};
 use super::*;
 use crate::onboarding::gateway::Computer;
 use crate::pages::computers::qr::{arm_revoke, cancel_revoke, confirm_revoke};
-use crate::pages::computers::sync::agent_model;
+use crate::pages::computers::sync::{agent_model, operator_hints};
 use crate::remote::agent_links::{Phase, set_phase_for_test};
 use crate::remote::peers::{Peer, PeerConn};
 use crate::state::State;
@@ -80,13 +81,16 @@ fn two_fedora_devices_say_what_each_one_is() {
 
     assert_eq!(
         agent.subtitle("fedora", "this Mac"),
-        "Lets fedora's agents run tasks on this Mac"
+        "Lets fedora's agents start, message & stop their own threads on this Mac"
     );
     assert_eq!(
         app.subtitle("fedora", "this Mac"),
         "Lets you open & start threads from fedora's ZLO app"
     );
-    assert_eq!(phone.subtitle("Pixel", "this Mac"), "Mobile app access");
+    assert_eq!(
+        phone.subtitle("Pixel", "this Mac"),
+        "Lets the ZLO phone app on Pixel open & start threads on this Mac"
+    );
     assert_ne!(app.badge(), agent.badge());
     assert_ne!(app.subtitle("fedora", "x"), agent.subtitle("fedora", "x"));
 
@@ -170,10 +174,13 @@ fn direction_pills_and_fix() {
         "this computer",
         "fedora",
     );
+    // The pill stays short; the reason goes on its own wrapping line.
+    assert_eq!(blocked.pill(), "✗ Blocked");
     assert_eq!(
-        blocked.pill(),
-        "✗ Blocked: turn on Tailscale access on this computer"
+        blocked.reason(),
+        Some("turn on Tailscale access on this computer")
     );
+    assert_eq!(none.reason(), None);
 
     let ok = DirStatus::Linked(Some(PeerLinkAccess::Operate));
     assert_eq!(agent_fix(&ok, &ok), None);
@@ -184,8 +191,9 @@ fn direction_pills_and_fix() {
     );
     assert_eq!(agent_fix(&none, &ok), Some(AgentFix::LinkBoth));
     assert_eq!(agent_fix(&ok, &blocked), Some(AgentFix::LinkBoth));
-    assert_eq!(AgentFix::Relink.label(), "Re-link agents");
-    assert_eq!(AgentFix::LinkBoth.label(), "Link both ways");
+    // The buttons say what pressing grants.
+    assert_eq!(AgentFix::Relink.label(), "Re-link agents (Supervised)");
+    assert_eq!(AgentFix::LinkBoth.label(), "Link both ways (Supervised)");
 }
 
 /// The card reads the link records: an outbound link revoked on fedora
@@ -256,7 +264,11 @@ fn local_computer_words_follow_the_os() {
     );
     assert_eq!(
         DeviceRole::AgentLink(PeerLinkAccess::Operate).subtitle("studio", "this computer"),
-        "Lets studio's agents run tasks on this computer"
+        "Lets studio's agents start, message & stop their own threads on this computer"
+    );
+    assert_eq!(
+        devices_explainer("fedora"),
+        "Apps and agent links allowed to reach fedora."
     );
 
     let mut s = state();
@@ -275,21 +287,215 @@ fn local_computer_words_follow_the_os() {
 #[test]
 fn threads_and_os_badges() {
     use crate::remote::EnvState;
+    let pill = |st: &EnvState| threads_row(st, false).pill;
     assert_eq!(
-        threads_status(&EnvState::Connected, false).0,
+        pill(&EnvState::Connected),
         "Connected — open & start threads there"
     );
-    assert_eq!(threads_status(&EnvState::Asleep, false).0, "Offline");
-    assert_eq!(threads_status(&EnvState::Saved, false).0, "Offline");
+    assert_eq!(pill(&EnvState::Asleep), "Offline");
+    assert_eq!(pill(&EnvState::Saved), "Offline");
     assert_eq!(
-        threads_status(
-            &EnvState::Blocked("fedora turned this Mac's token down".into()),
-            false
-        )
-        .0,
+        pill(&EnvState::Blocked(
+            "fedora turned this Mac's token down".into()
+        )),
         "Needs pairing"
     );
     assert_eq!(os_badge("linux"), Some("Linux"));
     assert_eq!(os_badge("macOS"), Some("macOS"));
     assert_eq!(os_badge(""), None);
+}
+
+/// P1 #1: what each access level allows, in one line.
+#[test]
+fn access_legend_names_every_level() {
+    assert_eq!(
+        ACCESS_LEGEND,
+        "Read only: see tasks & threads · Supervised: start, message & stop its own threads \
+         · Full access: everything local agents can do"
+    );
+    for level in [
+        PeerLinkAccess::ReadOnly,
+        PeerLinkAccess::Operate,
+        PeerLinkAccess::Full,
+    ] {
+        let name = crate::remote::linked::access_label(level);
+        assert!(ACCESS_LEGEND.contains(&format!("{name}:")), "{name}");
+    }
+}
+
+/// P1 #2: an agent link's sentence follows its access level.
+#[test]
+fn agent_link_subtitle_follows_access() {
+    let say = |a| DeviceRole::AgentLink(a).subtitle("fedora", "this Mac");
+    assert_eq!(
+        say(PeerLinkAccess::ReadOnly),
+        "Lets fedora's agents see tasks & threads on this Mac"
+    );
+    assert_eq!(
+        say(PeerLinkAccess::Operate),
+        "Lets fedora's agents start, message & stop their own threads on this Mac"
+    );
+    assert_eq!(
+        say(PeerLinkAccess::Full),
+        "Lets fedora's agents do everything local agents can on this Mac"
+    );
+}
+
+/// P1 #3: a read-only desktop app is its own role, never "open & start
+/// threads"; phones are detected like the mesh map does.
+#[test]
+fn read_only_app_and_phones_are_their_own_roles() {
+    let mut ro = device("d1", "studio", "macOS", None);
+    ro.scopes = vec![DeviceScope::OrchestrationRead];
+    let role = DeviceRole::of(&ro);
+    assert_eq!(role, DeviceRole::DesktopReadOnly);
+    assert_eq!(role.badge(), "Desktop app · Read only");
+    assert_eq!(
+        role.subtitle("studio", "this Mac"),
+        "Lets studio view threads on this Mac (read only)"
+    );
+    assert!(!role.subtitle("studio", "this Mac").contains("start"));
+    assert_eq!(role.revoke_label(), "Revoke app");
+
+    // Full scopes stay a plain desktop app.
+    assert_eq!(
+        DeviceRole::of(&device("d2", "studio", "macOS", None)),
+        DeviceRole::Desktop
+    );
+    for os in ["Android 15", "iOS", "iPhone", "iPadOS", "ipados"] {
+        assert!(is_mobile(os), "{os}");
+        assert_eq!(
+            DeviceRole::of(&device("p", "phone", os, None)),
+            DeviceRole::Mobile,
+            "{os}"
+        );
+    }
+    for os in ["macOS", "linux", "windows", ""] {
+        assert!(!is_mobile(os), "{os}");
+    }
+}
+
+/// P1 #4: the Threads row is the one place a card says its state; a
+/// blocked reason or a legacy token folds into it.
+#[test]
+fn threads_row_folds_reasons_in() {
+    use crate::remote::EnvState;
+    let blocked = threads_row(&EnvState::Blocked("connection refused".into()), false);
+    assert_eq!(blocked.pill, "Can't connect");
+    assert_eq!(blocked.note.as_deref(), Some("connection refused"));
+
+    let legacy = threads_row(&EnvState::Connected, true);
+    assert_eq!(legacy.pill, "Connected — re-pair soon");
+    assert_eq!(legacy.note.as_deref(), Some(LEGACY_TOKEN_NOTE));
+
+    // Blocked wins: one note, never two.
+    let both = threads_row(&EnvState::Blocked("connection refused".into()), true);
+    assert_eq!(both.note.as_deref(), Some("connection refused"));
+
+    assert!(threads_row(&EnvState::Connected, false).note.is_none());
+    assert!(threads_row(&EnvState::Asleep, false).note.is_none());
+}
+
+/// P1 #5: an agent link to a saved computer is shown on that computer's
+/// card; the bottom list does not repeat its tags.
+#[test]
+fn saved_computer_links_are_not_repeated_below() {
+    let mut s = state();
+    assert!(!crate::pages::agent_requests::shown_on_computer_card(
+        &s, "env-b"
+    ));
+    s.remote.registry.environments.push(SavedEnvironment {
+        environment_id: "env-b".into(),
+        label: "fedora".into(),
+        routes: vec![Route {
+            kind: RouteKind::Tailnet,
+            url: "https://fedora.tail1.ts.net".into(),
+            remote_port: None,
+            learned: false,
+        }],
+        legacy_token: false,
+    });
+    assert!(crate::pages::agent_requests::shown_on_computer_card(
+        &s, "env-b"
+    ));
+    // A cloud-only link (no saved computer) keeps its full row.
+    assert!(!crate::pages::agent_requests::shown_on_computer_card(
+        &s,
+        "verpin-cloud"
+    ));
+}
+
+/// P1 #7: Linux needs the Tailscale operator step on whichever side
+/// cannot be reached.
+#[test]
+fn operator_hint_both_directions() {
+    let unreachable = LinkState::Blocked(Blocker::TargetUnreachableAddress);
+    let both = BothWays {
+        here_to_there: unreachable.clone(),
+        there_to_here: unreachable.clone(),
+    };
+    let cmd = "run `sudo tailscale set --operator=$USER` first.";
+    assert_eq!(
+        operator_hints(&both, "fedora", true, true),
+        vec![
+            format!("On fedora, {cmd}"),
+            format!("On {THIS_COMPUTER}, {cmd}"),
+        ]
+    );
+    // Inbound only, this computer on Linux.
+    let inbound = BothWays {
+        here_to_there: LinkState::Kept,
+        there_to_here: unreachable.clone(),
+    };
+    assert_eq!(
+        operator_hints(&inbound, "fedora", true, true),
+        vec![format!("On {THIS_COMPUTER}, {cmd}")]
+    );
+    // Not on Linux here: no hint for this computer.
+    assert!(operator_hints(&inbound, "fedora", true, false).is_empty());
+    // Outbound only, target on Linux.
+    let outbound = BothWays {
+        here_to_there: unreachable,
+        there_to_here: LinkState::Kept,
+    };
+    assert_eq!(
+        operator_hints(&outbound, "fedora", true, true),
+        vec![format!("On fedora, {cmd}")]
+    );
+    assert!(operator_hints(&outbound, "fedora", false, true).is_empty());
+}
+
+/// P2 #12: a stale revoked record never hides a real blocker.
+#[test]
+fn revoked_record_never_hides_a_blocker() {
+    let stale = Some((PeerLinkAccess::Operate, true));
+    let blocked = dir_status(
+        &LinkState::Blocked(Blocker::TargetNeedsUpdate),
+        stale,
+        "fedora",
+        "this Mac",
+    );
+    assert_eq!(blocked, DirStatus::Blocked("update ZLO on fedora".into()));
+    assert_eq!(
+        dir_status(
+            &LinkState::Blocked(Blocker::NotLinked),
+            stale,
+            "fedora",
+            "this Mac"
+        ),
+        DirStatus::Revoked
+    );
+    assert_eq!(
+        dir_status(&LinkState::Kept, stale, "fedora", "this Mac"),
+        DirStatus::Revoked
+    );
+}
+
+/// P2 #14: opening the page disarms a revoke left from the last visit.
+#[test]
+fn opening_the_page_disarms_revoke() {
+    let mut s = state();
+    arm_revoke(&mut s, "d2");
+    crate::pages::computers::opened(&mut s);
+    assert_eq!(s.remote.page.confirm_revoke, None);
 }

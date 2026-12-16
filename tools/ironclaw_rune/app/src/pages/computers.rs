@@ -19,6 +19,7 @@ use rune::{Color, Cx, El, col, el, row, text};
 use rune_kit::Kit;
 use zlo_client::environment_access::PairingMethod;
 use zlo_client::environments::{Route, RouteKind, SavedEnvironment, THIS_MAC, host_of};
+use zlo_client::os_words::THIS_COMPUTER_UPPER;
 
 use super::common::controls::{input, muted, press_button, styled};
 use super::common::ts::{MONO_XS, sm_medium, xs};
@@ -28,7 +29,6 @@ use super::common::{
 };
 use crate::design::kit::loops;
 use crate::design::{CONTROL_RADIUS, Palette, motion};
-use crate::remote::config_sync::{self, Tone as SyncTone};
 use crate::remote::pairing::{self, AddVia};
 use crate::remote::updates::{self, RowState};
 use crate::remote::{self, EnvState};
@@ -43,6 +43,8 @@ mod roles;
 mod sync;
 
 pub fn opened(s: &mut State) {
+    // Never come back to a revoke still armed from the last visit.
+    s.remote.page.confirm_revoke = None;
     pairing::opened(s);
 }
 
@@ -511,13 +513,7 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
         .unwrap_or("");
     let icon = mesh::os_icon(peer_os, ssh_only);
 
-    let sync_info = config_sync::line(s, &id, &env.label);
     let update_state = s.remote.updates.rows.get(&id);
-    let needs_attention = env.legacy_token
-        || update_state.is_some_and(|u| matches!(u, RowState::Failed(_)))
-        || sync_info
-            .as_ref()
-            .is_some_and(|l| matches!(l.tone, SyncTone::Warn | SyncTone::Bad));
 
     let route = match env.routes.first() {
         Some(r) => {
@@ -645,7 +641,7 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
                                 .truncate()
                                 .min_w(0.),
                         )
-                        .children(computer_state_tag(s, &st, focused, needs_attention)),
+                        .children(roles::os_badge(peer_os).map(|os| tag(p, os, Tone::Secondary))),
                 )
                 .child(route),
         )
@@ -661,31 +657,32 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     if !pills.is_empty() {
         c = c.child(row().w_full().gap(6.).flex_wrap().children(pills));
     }
-    if env.legacy_token {
-        c = c.child(styled(
-            "Using a legacy token — re-pair for a per-device token.",
-            xs(),
-            p.warning,
-        ));
-    }
-    if let EnvState::Blocked(why) = &st {
-        c = c.child(styled(why.clone(), xs(), p.danger).wrap());
-    }
 
     // Three separate things, each on its own labelled row: threads (the
-    // app), agents (each way), sync & updates.
-    let (threads_text, threads_tone) = roles::threads_status(&st, env.legacy_token);
+    // app), agents (each way), sync & updates. The Threads row is the one
+    // place the card says its connection state: no head tag, no second
+    // warning line.
+    let threads = roles::threads_row(&st, env.legacy_token);
+    let threads_ink = match threads.tone {
+        Tone::Danger => p.danger,
+        Tone::Warning => p.warning,
+        _ => p.text_muted,
+    };
+    let threads_dir = roles::direction_title(THIS_COMPUTER_UPPER, &env.label);
     c = c.child(card_hairline(p)).child(sync::section(
         s,
         &format!("threads-{id}"),
         "Threads",
-        Some("ZLO app"),
-        row()
-            .gap(6.)
-            .center_y()
-            .flex_wrap()
-            .child(tag(p, threads_text, threads_tone))
-            .children(roles::os_badge(peer_os).map(|os| tag(p, os, Tone::Secondary))),
+        Some(&threads_dir),
+        col()
+            .w_full()
+            .gap(4.)
+            .child(row().child(tag(p, threads.pill, threads.tone)))
+            .children(
+                threads
+                    .note
+                    .map(|note| styled(note, xs(), threads_ink).wrap()),
+            ),
     ));
     if let Some(agents_el) = sync::agents_body(s, k, &id, &env.label) {
         c = c.child(sync::section(

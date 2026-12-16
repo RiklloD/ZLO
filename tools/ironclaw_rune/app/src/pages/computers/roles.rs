@@ -15,15 +15,22 @@
 //! macOS words ("This Mac") and the Linux words ("This computer") are
 //! tested on either OS; the views pass `zlo_client::os_words`.
 
-use zlo_client::environment_access::{DeviceSummary, PeerLinkAccess};
+use zlo_client::environment_access::{DeviceScope, DeviceSummary, PeerLinkAccess};
 use zlo_client::peer_link_pair::{Blocker, LinkState};
 
 use crate::pages::common::Tone;
 use crate::remote::EnvState;
 use crate::remote::linked::access_label;
 
-/// The one-line explanation under the paired-devices heading.
-pub(crate) const DEVICES_EXPLAINER: &str = "Apps and agent links allowed to reach this computer.";
+/// The one-line explanation under the paired-devices heading. `target`
+/// is the computer they reach, mid-sentence.
+pub(crate) fn devices_explainer(target: &str) -> String {
+    format!("Apps and agent links allowed to reach {target}.")
+}
+
+/// What each agent-link access level allows, said once on the page.
+pub(crate) const ACCESS_LEGEND: &str = "Read only: see tasks & threads · Supervised: start, message & \
+     stop its own threads · Full access: everything local agents can do";
 
 /// The heading over a computer's paired devices. `target` is the computer
 /// they reach, mid-sentence ("this Mac", "this computer", "fedora").
@@ -33,8 +40,31 @@ pub(crate) fn devices_heading(target: &str) -> String {
 
 // ── Threads ──────────────────────────────────────────────────────────────
 
+/// The legacy-token warning, folded into the Threads row.
+pub(crate) const LEGACY_TOKEN_NOTE: &str = "Using a legacy token — re-pair for a per-device token.";
+
+/// The one place a saved computer's card says its connection state: the
+/// Threads row's pill, and the line under it when there is more to say
+/// (why it is blocked, a legacy token).
+#[derive(Clone)]
+pub(crate) struct ThreadsRow {
+    pub pill: &'static str,
+    pub tone: Tone,
+    pub note: Option<String>,
+}
+
 /// Whether the app can open and start threads on a saved computer.
-pub(crate) fn threads_status(st: &EnvState, legacy_token: bool) -> (&'static str, Tone) {
+pub(crate) fn threads_row(st: &EnvState, legacy_token: bool) -> ThreadsRow {
+    let (pill, tone) = threads_status(st, legacy_token);
+    let note = match st {
+        EnvState::Blocked(why) => Some(why.clone()),
+        _ if legacy_token => Some(LEGACY_TOKEN_NOTE.to_string()),
+        _ => None,
+    };
+    ThreadsRow { pill, tone, note }
+}
+
+fn threads_status(st: &EnvState, legacy_token: bool) -> (&'static str, Tone) {
     match st {
         EnvState::Connected if legacy_token => ("Connected — re-pair soon", Tone::Warning),
         EnvState::Connected => ("Connected — open & start threads there", Tone::Success),
@@ -64,11 +94,13 @@ pub(crate) fn os_badge(os: &str) -> Option<&'static str> {
     }
 }
 
-fn is_mobile(os: &str) -> bool {
-    matches!(
-        os.trim().to_ascii_lowercase().as_str(),
-        "android" | "ios" | "ipados"
-    )
+/// Whether a device's OS string names a phone or tablet. The mesh map
+/// and the paired-devices list share it, so they never disagree.
+pub(crate) fn is_mobile(os: &str) -> bool {
+    let os = os.to_ascii_lowercase();
+    ["android", "ios", "iphone", "ipados"]
+        .iter()
+        .any(|m| os.contains(m))
 }
 
 // ── Agents, each way ─────────────────────────────────────────────────────
@@ -92,7 +124,15 @@ impl DirStatus {
             Self::Linked(None) => "✓ Linked".into(),
             Self::Revoked => "✗ Revoked".into(),
             Self::NotLinked => "— Not linked".into(),
-            Self::Blocked(why) => format!("✗ Blocked: {why}"),
+            Self::Blocked(_) => "✗ Blocked".into(),
+        }
+    }
+
+    /// The reason under a blocked row, on its own wrapping line.
+    pub(crate) fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Blocked(why) => Some(why),
+            _ => None,
         }
     }
 
@@ -124,7 +164,12 @@ pub(crate) fn dir_status(
     match state {
         // Made on this pass: whatever the old record said is gone.
         LinkState::Linked => DirStatus::Linked(record.map(|(access, _)| access)),
-        _ if record.is_some_and(|(_, revoked)| revoked) => DirStatus::Revoked,
+        // A stale revoked record never hides a real blocker.
+        LinkState::Kept | LinkState::Blocked(Blocker::NotLinked)
+            if record.is_some_and(|(_, revoked)| revoked) =>
+        {
+            DirStatus::Revoked
+        }
         LinkState::Kept => DirStatus::Linked(record.map(|(access, _)| access)),
         LinkState::Blocked(Blocker::NotLinked) => DirStatus::NotLinked,
         LinkState::Blocked(Blocker::TargetUnreachableAddress) => {
@@ -154,8 +199,8 @@ pub(crate) enum AgentFix {
 impl AgentFix {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Relink => "Re-link agents",
-            Self::LinkBoth => "Link both ways",
+            Self::Relink => "Re-link agents (Supervised)",
+            Self::LinkBoth => "Link both ways (Supervised)",
         }
     }
 }
@@ -182,6 +227,8 @@ pub(crate) enum DeviceRole {
     Mobile,
     /// The ZLO app on another computer.
     Desktop,
+    /// The ZLO app on another computer, allowed only to look.
+    DesktopReadOnly,
 }
 
 impl DeviceRole {
@@ -189,6 +236,7 @@ impl DeviceRole {
         match d.peer_link {
             Some(access) => Self::AgentLink(access),
             None if is_mobile(&d.os) => Self::Mobile,
+            None if d.scopes == [DeviceScope::OrchestrationRead] => Self::DesktopReadOnly,
             None => Self::Desktop,
         }
     }
@@ -198,6 +246,7 @@ impl DeviceRole {
             Self::AgentLink(access) => format!("Agent link · {}", access_label(access)),
             Self::Mobile => "Mobile app".into(),
             Self::Desktop => "Desktop app".into(),
+            Self::DesktopReadOnly => "Desktop app · Read only".into(),
         }
     }
 
@@ -212,9 +261,20 @@ impl DeviceRole {
     /// `target` the computer it reaches, mid-sentence.
     pub(crate) fn subtitle(self, label: &str, target: &str) -> String {
         match self {
-            Self::AgentLink(_) => format!("Lets {label}'s agents run tasks on {target}"),
-            Self::Mobile => "Mobile app access".into(),
+            Self::AgentLink(PeerLinkAccess::ReadOnly) => {
+                format!("Lets {label}'s agents see tasks & threads on {target}")
+            }
+            Self::AgentLink(PeerLinkAccess::Operate) => {
+                format!("Lets {label}'s agents start, message & stop their own threads on {target}")
+            }
+            Self::AgentLink(PeerLinkAccess::Full) => {
+                format!("Lets {label}'s agents do everything local agents can on {target}")
+            }
+            Self::Mobile => {
+                format!("Lets the ZLO phone app on {label} open & start threads on {target}")
+            }
             Self::Desktop => format!("Lets you open & start threads from {label}'s ZLO app"),
+            Self::DesktopReadOnly => format!("Lets {label} view threads on {target} (read only)"),
         }
     }
 
@@ -222,7 +282,7 @@ impl DeviceRole {
     pub(crate) fn revoke_label(self) -> &'static str {
         match self {
             Self::AgentLink(_) => "Revoke agent",
-            Self::Mobile | Self::Desktop => "Revoke app",
+            Self::Mobile | Self::Desktop | Self::DesktopReadOnly => "Revoke app",
         }
     }
 
@@ -237,6 +297,9 @@ impl DeviceRole {
             }
             Self::Desktop => {
                 format!("The ZLO app on {label} can no longer open or start threads on {target}.")
+            }
+            Self::DesktopReadOnly => {
+                format!("The ZLO app on {label} can no longer view threads on {target}.")
             }
         }
     }
