@@ -2,9 +2,11 @@
 //! sync.
 //!
 //! Machine-local sections ([`MACHINE_LOCAL_SECTIONS`]) are NEVER overwritten
-//! by sync. Every other section is portable: together they replace the
-//! target's portable sections, so removing a portable key on the source
-//! reverts it to its compiled default on the target.
+//! by sync, nor is the `[llm.default]` slot (the default model names a
+//! provider signed in on this machine). Every other section is portable:
+//! together they replace the target's portable sections, so removing a
+//! portable key on the source reverts it to its compiled default on the
+//! target.
 
 use std::path::Path;
 
@@ -58,8 +60,22 @@ const EMBEDDINGS_SECTION: &str = "embeddings";
 /// than refused, so one old peer does not stop the whole `config` domain.
 const FORMERLY_PORTABLE_SECTIONS: &[&str] = &["runner", "drivers", "harness"];
 
+/// The portable `[llm]` section whose `default` slot stays on this machine:
+/// the default model names a provider signed in here, which another
+/// computer may not have (a Mac on `openai_codex` must not move a Linux
+/// box off its working default). Other slots still travel.
+const LLM_SECTION: &str = "llm";
+/// The machine-local slot inside [`LLM_SECTION`].
+const LLM_MACHINE_LOCAL_SLOT: &str = "default";
+
 fn is_machine_local(section: &str) -> bool {
     MACHINE_LOCAL_SECTIONS.contains(&section)
+}
+
+/// Whether a top-level `config.toml` section belongs to one machine and
+/// never travels (see [`MACHINE_LOCAL_SECTIONS`]).
+pub fn is_machine_local_section(section: &str) -> bool {
+    is_machine_local(section)
 }
 
 /// The portable sections of a `config.toml`, by top-level section name.
@@ -100,6 +116,7 @@ pub fn extract_portable_sections(
 ) -> Result<PortableConfigSections, RebornConfigFileError> {
     let mut table = to_table(file)?;
     table.retain(|section, _| !is_machine_local(section));
+    strip_machine_local_llm_slot(&mut table);
     // A sign-in written into an address (`https://user:pass@host`) never
     // leaves this machine; the receiver sees that one was there and keeps
     // its own section.
@@ -131,7 +148,13 @@ pub fn merge_portable_sections(
     let own = merged.clone();
     merged.retain(|section, _| is_machine_local(section));
     let mut warnings = Vec::new();
-    for (section, value) in &incoming.0 {
+    let mut incoming = incoming.0.clone();
+    if strip_machine_local_llm_slot(&mut incoming) {
+        warnings.push(format!(
+            "skipped [{LLM_SECTION}.{LLM_MACHINE_LOCAL_SLOT}]: the default model is machine-local"
+        ));
+    }
+    for (section, value) in &incoming {
         if FORMERLY_PORTABLE_SECTIONS.contains(&section.as_str()) {
             warnings.push(format!(
                 "skipped [{section}]: machine-local on this computer (sent by an older peer)"
@@ -165,10 +188,42 @@ pub fn merge_portable_sections(
         }
         merged.insert(section.clone(), value.clone());
     }
+    restore_machine_local_llm_slot(&mut merged, &own);
     let file: RebornConfigFile = merged
         .try_into()
         .map_err(|error| invalid("portable", error))?;
     Ok((file, warnings))
+}
+
+/// Remove the machine-local `[llm.default]` slot from a table of sections,
+/// dropping `[llm]` when nothing portable is left in it. Returns whether a
+/// slot was removed.
+fn strip_machine_local_llm_slot(sections: &mut toml::Table) -> bool {
+    let Some(toml::Value::Table(llm)) = sections.get_mut(LLM_SECTION) else {
+        return false;
+    };
+    let removed = llm.remove(LLM_MACHINE_LOCAL_SLOT).is_some();
+    if llm.is_empty() {
+        sections.remove(LLM_SECTION);
+    }
+    removed
+}
+
+/// Put this machine's own `[llm.default]` (from `own`) back into `merged`,
+/// whose `[llm]` was replaced by the incoming portable slots.
+fn restore_machine_local_llm_slot(merged: &mut toml::Table, own: &toml::Table) {
+    let Some(slot) = own
+        .get(LLM_SECTION)
+        .and_then(|llm| llm.get(LLM_MACHINE_LOCAL_SLOT))
+    else {
+        return;
+    };
+    let llm = merged
+        .entry(LLM_SECTION.to_string())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let toml::Value::Table(llm) = llm {
+        llm.insert(LLM_MACHINE_LOCAL_SLOT.to_string(), slot.clone());
+    }
 }
 
 /// Validate portable sections by round-tripping through [`RebornConfigFile::parse_text`],
@@ -584,6 +639,73 @@ worker_count = 4
                 "{section}: {warnings:?}"
             );
         }
+    }
+
+    /// `[llm.default]` names a provider signed in on this computer: it never
+    /// leaves, an incoming one is dropped with a warning, the receiver keeps
+    /// its own, and every other `[llm]` slot still travels.
+    #[test]
+    fn the_default_llm_slot_stays_on_each_computer() {
+        let mac = RebornConfigFile::parse_text(
+            "[llm.default]\nprovider_id = \"openai_codex\"\nmodel = \"gpt-5\"\n\n\
+             [llm.mission]\nprovider_id = \"anthropic\"\n",
+            Path::new("config.toml"),
+        )
+        .expect("mac");
+        let exported = extract_portable_sections(&mac).expect("extract");
+        let llm = exported.0.get("llm").expect("other slots travel");
+        assert!(llm.get("default").is_none(), "{exported:?}");
+        assert!(llm.get("mission").is_some(), "{exported:?}");
+
+        let only_default = RebornConfigFile::parse_text(
+            "[llm.default]\nprovider_id = \"openai_codex\"\n",
+            Path::new("config.toml"),
+        )
+        .expect("only default");
+        let exported_only = extract_portable_sections(&only_default).expect("extract");
+        assert!(!exported_only.0.contains_key("llm"), "{exported_only:?}");
+
+        let fedora = RebornConfigFile::parse_text(
+            "[llm.default]\nprovider_id = \"antigravity\"\n",
+            Path::new("config.toml"),
+        )
+        .expect("fedora");
+        // An older peer still sends its default slot.
+        let legacy: PortableConfigSections = toml::from_str(
+            "[llm.default]\nprovider_id = \"openai_codex\"\n\n[llm.mission]\nprovider_id = \"anthropic\"\n",
+        )
+        .expect("legacy");
+        validate_portable_sections(&legacy).expect("legacy validates");
+        let (merged, warnings) = merge_portable_sections(Some(&fedora), &legacy).expect("merge");
+        let slots = merged.llm.as_ref().expect("llm kept");
+        assert_eq!(
+            slots.get("default").and_then(|s| s.provider_id.as_deref()),
+            Some("antigravity"),
+            "own default kept"
+        );
+        assert_eq!(
+            slots.get("mission").and_then(|s| s.provider_id.as_deref()),
+            Some("anthropic"),
+            "other slots arrive"
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("[llm.default]")),
+            "{warnings:?}"
+        );
+
+        // A peer with no `[llm]` at all never removes this computer's default.
+        let (merged, warnings) =
+            merge_portable_sections(Some(&fedora), &PortableConfigSections::default())
+                .expect("merge empty");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            merged
+                .llm
+                .as_ref()
+                .and_then(|l| l.get("default"))
+                .and_then(|s| s.provider_id.as_deref()),
+            Some("antigravity")
+        );
     }
 
     #[test]

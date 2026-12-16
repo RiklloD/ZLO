@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn linux_is_not_ready_without_a_desktop_or_its_wayland_helper() {
         use ComputerUseDisplayServer::{None as Headless, Wayland, X11};
-        use ComputerUseWaylandHelper::{Active, Missing, NotLoaded, NotNeeded};
+        use ComputerUseWaylandHelper::{Active, Missing, NotLoaded, NotNeeded, Unsupported};
         let linux = |display, helper| {
             HostComputerUseReadiness::new(
                 ComputerUsePlatform::Linux,
@@ -344,6 +344,19 @@ mod tests {
                 Some("install the GNOME Wayland helper"),
             ),
             (Wayland, NotLoaded, false, Some("log out and back in")),
+            (
+                Wayland,
+                Unsupported,
+                false,
+                Some("GNOME 50+ for session safety"),
+            ),
+            (Wayland, Unsupported, false, Some("will not enable it")),
+            (
+                Wayland,
+                Unsupported,
+                false,
+                Some("Open Computer Use engine"),
+            ),
             (Headless, NotNeeded, false, Some("no desktop session")),
         ] {
             let readiness = linux(display, helper);
@@ -359,6 +372,14 @@ mod tests {
                 None => assert_eq!(readiness.linux_guidance(), None),
             }
         }
+        // GNOME 50+ is never told that a login will help.
+        let unsupported = linux(Wayland, Unsupported)
+            .linux_guidance()
+            .unwrap_or_default();
+        assert!(
+            !unsupported.contains("log out and back in"),
+            "{unsupported}"
+        );
     }
 
     #[test]

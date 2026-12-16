@@ -239,6 +239,19 @@ mod tests {
             "{missing}"
         );
         assert!(!missing.contains("macOS") && !missing.contains("Screen Recording"));
+        // GNOME 49: the helper is installed and a login loads it.
+        let not_loaded = line("Fedora", &fedora(ComputerUseWaylandHelper::NotLoaded));
+        assert!(not_loaded.contains("log out and back in"), "{not_loaded}");
+        // GNOME 50+: the helper refuses to run, so a login never helps.
+        let unsupported = line("Fedora", &fedora(ComputerUseWaylandHelper::Unsupported));
+        assert!(
+            unsupported.starts_with("Computer use on Fedora: ")
+                && unsupported.contains("GNOME 50+")
+                && unsupported.contains("Open Computer Use engine in Settings → Plugins")
+                && !unsupported.contains("log out and back in"),
+            "{unsupported}"
+        );
+        assert!(!fedora(ComputerUseWaylandHelper::Unsupported).ready());
     }
 
     /// A backend elsewhere is always asked; this computer's own backend is

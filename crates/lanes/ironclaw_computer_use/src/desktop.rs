@@ -33,6 +33,10 @@ pub(crate) const HELPER_UUID: &str = "winrects@cua";
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long asking GNOME Shell for its active extensions may take.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// The first GNOME Shell the helper refuses to run on: `winrects@cua`
+/// disables itself on GNOME 50 and newer for session safety, so installing
+/// or enabling it there never helps.
+pub(crate) const HELPER_REFUSED_FROM_GNOME: u32 = 50;
 
 /// The session, from the backend's environment variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +233,27 @@ fn installer_command(
     command
 }
 
+/// GNOME Shell's major version from `gnome-shell --version` output
+/// (`GNOME Shell 51.1` → `51`); `None` when it does not say.
+fn parse_gnome_shell_major(output: &str) -> Option<u32> {
+    let version = output.trim().strip_prefix("GNOME Shell")?.trim_start();
+    let digits: String = version.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The running GNOME Shell's major version, or `None` when it cannot be
+/// asked (then the helper is judged as before).
+fn gnome_shell_major(run: &Runner<'_>) -> Option<u32> {
+    run(Command::new("gnome-shell").arg("--version"), QUERY_TIMEOUT)
+        .as_deref()
+        .and_then(parse_gnome_shell_major)
+}
+
+/// GNOME Shell is new enough that the helper refuses to run on it.
+fn helper_refused(run: &Runner<'_>) -> bool {
+    gnome_shell_major(run).is_some_and(|major| major >= HELPER_REFUSED_FROM_GNOME)
+}
+
 /// The desktop as readiness reports it, for an engine at `engine_root`
 /// (none attached: the helper is judged by whether it is installed).
 pub(crate) fn linux_desktop(
@@ -240,6 +265,7 @@ pub(crate) fn linux_desktop(
     let needs_helper = session.gnome_wayland() && engine_root.is_none_or(ships_helper);
     let wayland_helper = match home {
         _ if !needs_helper => ComputerUseWaylandHelper::NotNeeded,
+        _ if helper_refused(run) => ComputerUseWaylandHelper::Unsupported,
         None => ComputerUseWaylandHelper::Missing,
         Some(home) if !helper_dir(home).is_dir() => ComputerUseWaylandHelper::Missing,
         Some(_) => {
@@ -271,11 +297,15 @@ pub(crate) enum HelperInstall {
     AlreadyInstalled,
     /// Installed now: GNOME Shell loads it at the next login.
     InstalledLoginNeeded,
+    /// GNOME Shell 50 or newer: the helper refuses to run there, so it is
+    /// neither installed nor enabled.
+    UnsupportedGnomeVersion,
     Failed,
 }
 
 /// After an engine at `engine_root` is installed: on GNOME Wayland, run
-/// its helper installer unless the helper is already there. Never prompts
+/// its helper installer unless the helper is already there or GNOME Shell
+/// is one the helper refuses (50 and newer). Never prompts
 /// (no terminal, stdin closed); a failure is logged and reported, never
 /// fatal to the engine install.
 pub(crate) fn install_helper(
@@ -286,6 +316,9 @@ pub(crate) fn install_helper(
 ) -> HelperInstall {
     if !session.gnome_wayland() || !ships_helper(engine_root) {
         return HelperInstall::NotNeeded;
+    }
+    if helper_refused(run) {
+        return HelperInstall::UnsupportedGnomeVersion;
     }
     if helper_dir(home).is_dir() {
         return HelperInstall::AlreadyInstalled;
@@ -408,6 +441,9 @@ mod tests {
         package_with_helper(engine.path());
         let calls = Mutex::new(Vec::new());
         let installs = |command: &mut Command, _: Duration| -> Option<String> {
+            if is_shell_version(command) {
+                return Some("GNOME Shell 49.2\n".to_string());
+            }
             let args: Vec<String> = command
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -436,6 +472,113 @@ mod tests {
         let x11 = env(&[("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "GNOME")]);
         assert_eq!(
             install_helper(x11, fresh.path(), engine.path(), &|_, _| None),
+            HelperInstall::NotNeeded
+        );
+    }
+
+    fn is_shell_version(command: &Command) -> bool {
+        command.get_program() == "gnome-shell"
+    }
+
+    /// A runner on GNOME Shell `version`: answers `gnome-shell --version`,
+    /// lists `active` for `gnome-extensions`, and records every other
+    /// command (an installer run) after creating the helper in `home`.
+    fn shell<'a>(
+        version: &'a str,
+        active: &'a str,
+        home: &'a Path,
+        installs: &'a Mutex<usize>,
+    ) -> impl Fn(&mut Command, Duration) -> Option<String> + 'a {
+        move |command, _| {
+            if is_shell_version(command) {
+                return Some(format!("GNOME Shell {version}\n"));
+            }
+            if command.get_program() == "gnome-extensions" {
+                return Some(active.to_string());
+            }
+            *installs.lock().expect("installs") += 1;
+            std::fs::create_dir_all(helper_dir(home)).ok()?;
+            Some(String::new())
+        }
+    }
+
+    #[test]
+    fn the_gnome_shell_major_version_is_parsed() {
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 51.1\n"), Some(51));
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 49.2"), Some(49));
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 50.rc"), Some(50));
+        assert_eq!(parse_gnome_shell_major("GNOME Shell 50~beta"), Some(50));
+        assert_eq!(parse_gnome_shell_major(""), None);
+        assert_eq!(parse_gnome_shell_major("winrects@cua"), None);
+        assert_eq!(parse_gnome_shell_major("GNOME Shell"), None);
+    }
+
+    /// GNOME 49 gets the helper installed and, until the next login,
+    /// reported not loaded; GNOME 50 and 51 (which `winrects@cua` refuses
+    /// for session safety) never get it installed or enabled, and readiness
+    /// says it is unsupported there, installed or not.
+    #[test]
+    fn the_helper_is_never_installed_on_gnome_50_or_newer() {
+        let engine = tempfile::tempdir().expect("engine");
+        package_with_helper(engine.path());
+
+        let home = tempfile::tempdir().expect("home");
+        let installs = Mutex::new(0);
+        let gnome49 = shell("49.2", "other@ext\n", home.path(), &installs);
+        assert_eq!(
+            install_helper(gnome_wayland(), home.path(), engine.path(), &gnome49),
+            HelperInstall::InstalledLoginNeeded
+        );
+        assert_eq!(*installs.lock().expect("installs"), 1);
+        assert_eq!(
+            linux_desktop(
+                gnome_wayland(),
+                Some(home.path()),
+                Some(engine.path()),
+                &gnome49
+            )
+            .wayland_helper,
+            ComputerUseWaylandHelper::NotLoaded
+        );
+
+        for version in ["50.0", "51.1"] {
+            let home = tempfile::tempdir().expect("home");
+            let installs = Mutex::new(0);
+            let modern = shell(version, "", home.path(), &installs);
+            let state = || {
+                linux_desktop(
+                    gnome_wayland(),
+                    Some(home.path()),
+                    Some(engine.path()),
+                    &modern,
+                )
+                .wayland_helper
+            };
+            assert_eq!(state(), ComputerUseWaylandHelper::Unsupported, "{version}");
+            assert_eq!(
+                install_helper(gnome_wayland(), home.path(), engine.path(), &modern),
+                HelperInstall::UnsupportedGnomeVersion,
+                "{version}"
+            );
+            assert_eq!(*installs.lock().expect("installs"), 0, "{version}");
+            assert!(!helper_dir(home.path()).exists(), "{version}");
+            // Installed by an older ZLO: still unsupported, never "log in".
+            std::fs::create_dir_all(helper_dir(home.path())).expect("installed");
+            assert_eq!(state(), ComputerUseWaylandHelper::Unsupported, "{version}");
+        }
+
+        // X11 on a new GNOME, or an engine without a helper, needs none.
+        let home = tempfile::tempdir().expect("home");
+        let installs = Mutex::new(0);
+        let modern = shell("51.1", "", home.path(), &installs);
+        let x11 = env(&[("DISPLAY", ":0"), ("XDG_CURRENT_DESKTOP", "GNOME")]);
+        assert_eq!(
+            linux_desktop(x11, Some(home.path()), Some(engine.path()), &modern).wayland_helper,
+            ComputerUseWaylandHelper::NotNeeded
+        );
+        let plain = tempfile::tempdir().expect("plain engine");
+        assert_eq!(
+            install_helper(gnome_wayland(), home.path(), plain.path(), &modern),
             HelperInstall::NotNeeded
         );
     }

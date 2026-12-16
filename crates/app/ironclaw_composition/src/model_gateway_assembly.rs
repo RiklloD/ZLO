@@ -215,6 +215,9 @@ pub(crate) fn wrap_swappable_gateway(
     use ironclaw_loop_host::LlmProviderModelGateway;
 
     let swappable = Arc::new(SwappableLlmProvider::new(raw));
+    if let Some(routes) = &routes {
+        routes.bind_live_provider(Arc::clone(&swappable) as Arc<dyn LlmProvider>);
+    }
     let reload_handle = Arc::new(LlmReloadHandle::new(Arc::clone(&swappable), None));
     let swappable_provider: Arc<dyn LlmProvider> = match &routes {
         Some(routes) => Arc::new(ProviderRouter::new(swappable, Arc::clone(routes) as _)),
@@ -247,10 +250,14 @@ pub(crate) fn wrap_swappable_gateway(
 }
 
 #[derive(Debug)]
-struct PlaceholderLlmProvider;
+pub(crate) struct PlaceholderLlmProvider;
 
 #[async_trait::async_trait]
 impl ironclaw_llm::LlmProvider for PlaceholderLlmProvider {
+    fn provider_id(&self) -> String {
+        ironclaw_llm::UNCONFIGURED_PROVIDER_ID.to_string()
+    }
+
     fn model_name(&self) -> &str {
         "unconfigured"
     }

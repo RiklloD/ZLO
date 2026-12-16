@@ -43,6 +43,9 @@ const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(4);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
 /// The other side's revoke on forget waits no longer than this.
 const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// A live link this close to its expiry is pinged so the other side
+/// slides its grant ([`HttpPeerLinkService::renew_expiring`]).
+const PEER_LINK_RENEW_WITHIN_DAYS: i64 = 7;
 
 /// [`PeerLinkService`] over HTTP.
 pub struct HttpPeerLinkService {
@@ -200,6 +203,51 @@ impl HttpPeerLinkService {
         if let Err(error) = self.records.put(&renewed).await {
             tracing::debug!(%error, "renewed peer link expiry not recorded");
         }
+    }
+
+    /// Keep idle links alive: ping every live link within
+    /// [`PEER_LINK_RENEW_WITHIN_DAYS`] of its expiry with one authenticated
+    /// resources read, which the other side answers by sliding its grant
+    /// (renewing the record here through [`Self::renewed`]). Best effort:
+    /// an offline or older peer is left as it is and tried on the next
+    /// sweep. Returns how many links now expire later than before.
+    pub async fn renew_expiring(&self) -> usize {
+        let links = match self.records.list().await {
+            Ok(links) => links,
+            Err(error) => {
+                tracing::debug!(%error, "peer links not listed for renewal");
+                return 0;
+            }
+        };
+        let now = Utc::now();
+        let horizon = now + chrono::Duration::days(PEER_LINK_RENEW_WITHIN_DAYS);
+        let mut renewed = 0;
+        for link in links.into_iter().filter(|l| !l.revoked) {
+            if link.expires_at <= now {
+                self.mark_revoked(&link).await;
+                continue;
+            }
+            if link.expires_at > horizon {
+                continue;
+            }
+            if let Err(error) = self
+                .send(&link.environment_id, PEER_RESOURCES_PATH, None)
+                .await
+            {
+                tracing::debug!(%error, "expiring peer link not renewed");
+                continue;
+            }
+            match self.records.get(&link.environment_id).await {
+                Ok(Some(after)) if after.expires_at > link.expires_at => {
+                    renewed += 1;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "could not re-read peer link after renewal");
+                }
+            }
+        }
+        renewed
     }
 
     /// Ask the linked environment to revoke this link's grant there. Best

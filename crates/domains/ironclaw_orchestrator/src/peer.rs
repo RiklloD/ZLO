@@ -520,33 +520,11 @@ impl Engine {
         self.store.link_origin(thread).await
     }
 
-    /// The link `raw` names: an id, or a label (ignoring case).
+    /// The link `raw` names: an id, exact label, or unique normalized label
+    /// (see [`crate::peer_label::resolve_in_links`]).
     pub async fn resolve_link(&self, raw: &str) -> Result<PeerLinkSummary> {
         let links = self.peers()?.links().await.map_err(peer_error)?;
-        let lower = raw.to_ascii_lowercase();
-        links
-            .iter()
-            .find(|l| l.environment_id == raw)
-            .or_else(|| links.iter().find(|l| l.label.to_ascii_lowercase() == lower))
-            .cloned()
-            .ok_or_else(|| {
-                let names: Vec<&str> = links.iter().map(|l| l.label.as_str()).collect();
-                OrchestratorError::request(
-                    "not_linked",
-                    if names.is_empty() {
-                        format!(
-                            "No linked environment named {raw:?}. Ask the person to link it \
-                             (t3_environment_link)."
-                        )
-                    } else {
-                        format!(
-                            "No linked environment named {raw:?}. Linked: {}. Or ask the person \
-                             to link it (t3_environment_link).",
-                            names.join(", ")
-                        )
-                    },
-                )
-            })
+        crate::peer_label::resolve_in_links(&links, raw)
     }
 
     /// The calling agent's own access: "Full access" profiles may run

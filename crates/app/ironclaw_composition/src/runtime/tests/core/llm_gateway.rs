@@ -1116,3 +1116,79 @@ async fn swappable_gateway_records_llm_requests_into_operator_metrics() {
         "gateway request recorded by provider and model:\n{rendered}"
     );
 }
+
+/// Regression: `wrap_swappable_gateway` must bind the live swappable provider
+/// onto `RebornProviderRoutes` so `primary_authenticated()` reflects the
+/// placeholder (`false`) until a real provider is swapped in (`true`).
+#[tokio::test]
+async fn swappable_gateway_binds_live_provider_for_primary_authenticated() {
+    use ironclaw_product_contracts::operator_llm::NativeModelRoutes as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = RebornHome::resolve_from_env_parts(
+        Some(dir.path().as_os_str().to_os_string()),
+        None,
+        None,
+    )
+    .expect("valid reborn home");
+    let boot = RebornBootConfig::new(home, RebornProfile::Standalone);
+    let standalone_root = dir.path().join("standalone");
+    std::fs::create_dir_all(&standalone_root).expect("standalone root");
+    std::fs::write(
+        standalone_root.join(crate::factory::STANDALONE_SECRETS_MASTER_KEY_PATH),
+        format!(
+            "{}\n",
+            ironclaw_secrets::keychain::generate_master_key_hex()
+        ),
+    )
+    .expect("seed standalone secrets master key");
+    let secrets = crate::factory::open_standalone_secret_store(&standalone_root)
+        .await
+        .expect("secret store");
+    let keys =
+        ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(secrets));
+    let session =
+        ironclaw_llm::create_session_manager(ironclaw_llm::SessionConfig::default()).await;
+    let routes = Arc::new(ironclaw_operator::RebornProviderRoutes::new(
+        &boot,
+        keys,
+        Arc::clone(&session),
+    ));
+    let placeholder: Arc<dyn ironclaw_llm::LlmProvider> =
+        Arc::new(crate::model_gateway_assembly::PlaceholderLlmProvider);
+    let _placeholder_bundle = crate::runtime::wrap_swappable_gateway(
+        placeholder,
+        Arc::clone(&session),
+        None,
+        Some(Arc::clone(&routes)),
+        None,
+    )
+    .expect("placeholder gateway bundle");
+
+    assert!(
+        !routes.primary_authenticated().await,
+        "placeholder stand-in must report primary_authenticated == false"
+    );
+
+    let real_routes = Arc::new(ironclaw_operator::RebornProviderRoutes::new(
+        &boot,
+        ironclaw_operator::LlmKeyStore::new(crate::RuntimeOperatorSecretValueStore::shared(
+            crate::factory::open_standalone_secret_store(&standalone_root)
+                .await
+                .expect("secret store 2"),
+        )),
+        Arc::clone(&session),
+    ));
+    let _real_bundle = crate::runtime::wrap_swappable_gateway(
+        Arc::new(RecordingLlmProvider::new("real-model")),
+        session,
+        None,
+        Some(Arc::clone(&real_routes)),
+        None,
+    )
+    .expect("real gateway bundle");
+    assert!(
+        real_routes.primary_authenticated().await,
+        "real provider bound through wrap_swappable_gateway must report primary_authenticated == true"
+    );
+}
