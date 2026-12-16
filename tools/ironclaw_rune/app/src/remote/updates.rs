@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use futures::future::{BoxFuture, join_all};
@@ -53,6 +53,9 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 /// on before it counts as failed. Not a cap on the job: every read that
 /// shows our job still running starts the window again, so a cold release
 /// build that takes longer than this still ends with its real outcome.
+/// How old a computer's last update check may be when the "Update all"
+/// dialog opens before it is checked again ([`stale_keys`]).
+pub const FRESH_FOR: Duration = Duration::from_secs(15);
 const GIVE_UP_AFTER: Duration = Duration::from_secs(45 * 60);
 
 /// How often the rows are refreshed in the background. Each backend checks
@@ -205,6 +208,11 @@ pub struct UpdatesState {
     /// Linux: an install elsewhere replaced this window's binary; the
     /// notice that reopens it (`relaunch::offer`).
     pub reopen: crate::relaunch::ReopenNotice,
+    /// Computers being checked again for the "Update all" dialog
+    /// ([`check_stale`]); their rows say "Checking…" meanwhile.
+    pub refreshing: HashSet<String>,
+    /// When each computer last answered a check from here.
+    pub checked_at: HashMap<String, Instant>,
 }
 
 // ── decisions (pure) ─────────────────────────────────────────────────────
@@ -576,8 +584,8 @@ pub(crate) async fn run_one(
             Ok(status) => match after_poll(job, &since, &status) {
                 Poll::Continue(state) => {
                     if progressing(job, &since, &status) {
-                        deadline = (tokio::time::Instant::now() + timing.give_up_after)
-                            .min(hard_ceiling);
+                        deadline =
+                            (tokio::time::Instant::now() + timing.give_up_after).min(hard_ceiling);
                     }
                     say(state)
                 }
@@ -927,6 +935,8 @@ pub(crate) fn set_row(s: &mut State, key: String, row: RowState) {
 /// A computer was removed from this Mac: its row goes with it.
 pub fn forget(s: &mut State, key: &str) {
     s.remote.updates.rows.remove(key);
+    s.remote.updates.refreshing.remove(key);
+    s.remote.updates.checked_at.remove(key);
 }
 
 pub(crate) fn reporter(s: &State) -> Report {
@@ -957,10 +967,145 @@ pub fn check(s: &mut State) {
     let handle = s.rt.handle.clone();
     // Their CLIs' newest releases are looked up again with it.
     super::everything::read_all(s, true);
+    let keys: Vec<String> = all.iter().map(|m| m.key().to_string()).collect();
     net.spawn(async move {
         check_all(all, report).await;
-        handle.update(|s, _| s.remote.updates.checking = false);
+        handle.update(move |s, _| {
+            s.remote.updates.checking = false;
+            let now = Instant::now();
+            for key in keys {
+                s.remote.updates.checked_at.insert(key, now);
+            }
+        });
     });
+}
+
+// ── checking stale computers when "Update all" opens ─────────────────────
+
+/// The new build a row offers, if any.
+fn offered(row: Option<&RowState>) -> Option<&str> {
+    match row {
+        Some(RowState::Behind(p) | RowState::Downloaded(p)) => Some(p.to.as_str()),
+        _ => None,
+    }
+}
+
+/// Of `keys`, the computers worth checking again now (pure): one not
+/// checked from here within [`FRESH_FOR`], or one that does not offer a
+/// build another computer offers (it has not seen the new commit yet).
+/// Skips one already being checked, one mid-download or update, and one
+/// with updates turned off.
+pub fn stale_keys(updates: &UpdatesState, keys: &[String], now: Instant) -> Vec<String> {
+    let targets: HashSet<&str> = keys
+        .iter()
+        .filter_map(|k| offered(updates.rows.get(k)))
+        .collect();
+    keys.iter()
+        .filter(|key| {
+            if updates.refreshing.contains(*key) {
+                return false;
+            }
+            let row = updates.rows.get(*key);
+            if matches!(
+                row,
+                Some(
+                    RowState::Checking
+                        | RowState::Downloading(_)
+                        | RowState::Updating(_)
+                        | RowState::NotSetUp { .. }
+                )
+            ) {
+                return false;
+            }
+            let old = updates
+                .checked_at
+                .get(*key)
+                .is_none_or(|at| now.saturating_duration_since(*at) >= FRESH_FOR);
+            let mine = offered(row);
+            let lags = targets.iter().any(|t| Some(*t) != mine);
+            old || lags
+        })
+        .cloned()
+        .collect()
+}
+
+impl UpdatesState {
+    /// Mark the stale ones of `keys` as being checked and answer them; a
+    /// second call before they answer answers none of them again.
+    pub fn begin_refresh(&mut self, keys: &[String], now: Instant) -> Vec<String> {
+        let stale = stale_keys(self, keys, now);
+        self.refreshing.extend(stale.iter().cloned());
+        stale
+    }
+
+    /// `key`'s check for the dialog answered: the row it now shows, or
+    /// `None` to leave it (unreachable, unchanged, or a run took over).
+    pub fn refreshed(
+        &mut self,
+        key: &str,
+        result: Result<&UpdateStatus, &UpdateCallError>,
+        now: Instant,
+    ) -> Option<RowState> {
+        self.refreshing.remove(key);
+        if matches!(result, Ok(_) | Err(UpdateCallError::NotSetUp(_))) {
+            self.checked_at.insert(key.to_string(), now);
+        }
+        if self.busy() {
+            return None;
+        }
+        from_poll(self.rows.get(key), result)
+    }
+}
+
+pub(crate) type Checked = Arc<dyn Fn(String, Result<UpdateStatus, UpdateCallError>) + Send + Sync>;
+
+/// Check each of `machines` at once, handing each answer to `done`.
+pub(crate) async fn check_each(machines: Vec<Arc<dyn Machine>>, done: Checked) {
+    join_all(machines.into_iter().map(|m| {
+        let done = done.clone();
+        async move {
+            let result = m.check().await;
+            done(m.key().to_string(), result);
+        }
+    }))
+    .await;
+}
+
+/// "Update all" opened: check again, in the background, every computer
+/// whose answer is stale ([`stale_keys`]), so one that has not seen the
+/// new commit yet catches up before Update is pressed. Never waits, and
+/// never checks a computer twice at once.
+pub fn check_stale(s: &mut State) {
+    if s.fixture || s.remote.updates.busy() {
+        return;
+    }
+    let Some(net) = super::net() else {
+        return;
+    };
+    let keys: Vec<String> = super::everything::members(s)
+        .into_iter()
+        .map(|m| m.key)
+        .collect();
+    let stale = s.remote.updates.begin_refresh(&keys, Instant::now());
+    if stale.is_empty() {
+        return;
+    }
+    let Fleet { remotes, this_mac } = machines(s);
+    let picked: Vec<Arc<dyn Machine>> = remotes
+        .into_iter()
+        .chain(this_mac)
+        .filter(|m| stale.iter().any(|k| k == m.key()))
+        .collect();
+    let handle = s.rt.handle.clone();
+    let done: Checked = Arc::new(move |key: String, result| {
+        handle.update(move |s, _| {
+            let now = Instant::now();
+            if let Some(row) = s.remote.updates.refreshed(&key, result.as_ref(), now) {
+                set_row(s, key, row);
+            }
+        });
+    });
+    net.spawn(check_each(picked, done));
 }
 
 /// The background refresh: read every computer's update status (no fetch
