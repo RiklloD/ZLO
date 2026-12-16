@@ -44,22 +44,17 @@ fn linux_install_retires_the_serving_backend_on_every_path() {
             vec!["terminate 10".to_string(), "retire 11".to_string()]
         )
     );
-    // The window crashed (or its pid file is stale): the orphan is retired
-    // before the service restarts, so it frees the port.
+    // Service installed, no window: let systemd restart cleanly without
+    // pre-killing its MainPID (which would cause a double restart).
     assert_eq!(
         go(None, Some(11), true),
-        (
-            Restarted::Service,
-            vec!["retire 11".to_string(), "service".to_string()]
-        )
+        (Restarted::Service, vec!["service".to_string()])
     );
-    // No window, no service: still retired; the next window starts the new one.
+    // No window, no service: leave the sole serving backend alive so the
+    // remote updater can still read the outcome and the box doesn't go dark.
     assert_eq!(
         go(None, Some(11), false),
-        (
-            Restarted::OpenWindow,
-            vec!["retire 11".to_string(), "service".to_string()]
-        )
+        (Restarted::OpenWindow, vec!["service".to_string()])
     );
     // Nothing named the serving backend (an older backend started the job).
     assert_eq!(

@@ -1290,7 +1290,7 @@ impl UpdateHost for SystemUpdateHost {
                 restart_linux_app(
                     window,
                     backend_pid,
-                    &mut |pid| terminate(pid),
+                    &mut terminate,
                     &mut |pid| retire_backend(pid, Duration::ZERO),
                     &mut crate::commands::service::restart_if_installed,
                 )
@@ -1301,12 +1301,16 @@ impl UpdateHost for SystemUpdateHost {
 
 /// The Linux desktop install's restart. `window`: the backend the window
 /// supervises, when its pid file names a live one; `serving`: the backend
-/// that started this job. The window's backend is stopped and the window
-/// starts the new binary. Any other serving backend is retired whatever
-/// happens next: one that outlived a crashed window, or one a stale pid file
-/// no longer names, would otherwise keep serving the old build (and keep
-/// the port from the new one), and its update check would say "behind"
-/// forever, the loop `retire_backend` ends on macOS.
+/// that started this job.
+///
+/// - When the window supervises a backend, stop it so the window restarts
+///   on the new binary, and retire any different `serving` backend that
+///   would otherwise keep serving the old build.
+/// - Otherwise, let the user service restart if one is installed (without
+///   pre-killing its MainPID, which would double-restart).
+/// - When neither a window nor a service will replace the backend, leave
+///   `serving` alive so a remote updater can still read the outcome and the
+///   box does not go dark until someone opens ZLO locally.
 pub(crate) fn restart_linux_app(
     window: Option<u32>,
     serving: Option<u32>,
@@ -1318,11 +1322,9 @@ pub(crate) fn restart_linux_app(
         // The window supervises it and starts the (new) binary again once
         // it exits.
         terminate_window(pid)?;
-    }
-    if let Some(other) = serving.filter(|other| Some(*other) != window) {
-        retire(other);
-    }
-    if window.is_some() {
+        if let Some(other) = serving.filter(|other| *other != pid) {
+            retire(other);
+        }
         return Ok(Restarted::ByWindow);
     }
     if restart_service()? {

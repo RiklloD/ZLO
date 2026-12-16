@@ -707,3 +707,55 @@ fn retry_from_a_held_run_reruns_the_failed_ones_and_this_macs_install() {
     let keys: Vec<String> = retry_rows(&run, &[]).into_iter().map(|r| r.key).collect();
     assert_eq!(keys, ["box"]);
 }
+
+/// Clicking `×` on a held capsule closes it in one click (without leaving a
+/// Finished capsule behind), and Retry while `updates.busy()` never drops
+/// `Phase::Held` prematurely.
+#[test]
+fn held_run_dismiss_clears_in_one_click_and_busy_retry_preserves_held() {
+    let now = Instant::now();
+    let held_run = || {
+        let mut run = run_of(
+            &[
+                ("box", MachineStatus::Failed, 1),
+                (THIS_MAC, MachineStatus::Waiting, 1),
+            ],
+            now,
+        );
+        run.machines[0].plan.zlo = Some(ZloStep::Download(pending(2)));
+        run.machines[1].plan.zlo = Some(ZloStep::Download(pending(2)));
+        run.phase = Phase::Held {
+            task: Task {
+                job: UpdateJob::Install,
+                expect: UpdateCommit::new("c".repeat(40)).ok(),
+            },
+        };
+        run
+    };
+
+    fn no_init() -> State {
+        unreachable!("the state is built by the test")
+    }
+    let app = rune::App::new(rune::AppSpec::new(
+        "ZLO test",
+        (1280., 820.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    s.remote.everything.run = Some(held_run());
+    s.remote.updates.updating = true;
+    retry(&mut s);
+    assert!(
+        matches!(
+            s.remote.everything.run.as_ref().map(|r| &r.phase),
+            Some(Phase::Held { .. })
+        ),
+        "busy retry must keep Phase::Held so This Mac's install is not dropped"
+    );
+
+    s.remote.updates.updating = false;
+    dismiss(&mut s);
+    assert!(s.remote.everything.run.is_none());
+    assert!(!s.remote.updates.failed_run);
+}

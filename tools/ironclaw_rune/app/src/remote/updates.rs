@@ -564,15 +564,20 @@ pub(crate) async fn run_one(
     };
     // A stall deadline, not a wall clock: moved on by every read that
     // shows our job still running, so only silence (or a job that is not
-    // ours and never ends) runs it out.
-    let mut deadline = tokio::time::Instant::now() + timing.give_up_after;
+    // ours and never ends) runs it out. Bounded by a hard ceiling (6x the
+    // stall window, 4.5 hours in production) so a permanently hung live job
+    // cannot block the run forever.
+    let started_at = tokio::time::Instant::now();
+    let hard_ceiling = started_at + timing.give_up_after * 6;
+    let mut deadline = started_at + timing.give_up_after;
     loop {
         tokio::time::sleep(timing.poll_every).await;
         match m.status().await {
             Ok(status) => match after_poll(job, &since, &status) {
                 Poll::Continue(state) => {
                     if progressing(job, &since, &status) {
-                        deadline = tokio::time::Instant::now() + timing.give_up_after;
+                        deadline = (tokio::time::Instant::now() + timing.give_up_after)
+                            .min(hard_ceiling);
                     }
                     say(state)
                 }
@@ -592,11 +597,20 @@ pub(crate) async fn run_one(
                 "Restarting; waiting for it to answer".into(),
             )),
         }
-        if tokio::time::Instant::now() >= deadline {
-            say(RowState::Failed(format!(
-                "no answer or progress for {} minutes",
-                timing.give_up_after.as_secs() / 60
-            )));
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            let reason = if now >= hard_ceiling {
+                format!(
+                    "update did not finish after {} minutes",
+                    (timing.give_up_after * 6).as_secs() / 60
+                )
+            } else {
+                format!(
+                    "no answer or progress for {} minutes",
+                    timing.give_up_after.as_secs() / 60
+                )
+            };
+            say(RowState::Failed(reason));
             return false;
         }
     }

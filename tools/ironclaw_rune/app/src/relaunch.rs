@@ -33,6 +33,11 @@ pub const REOPEN_IN: Duration = Duration::from_secs(5);
 /// After "Later", how long before the notice comes back.
 pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30 * 60);
 
+/// How often `offer_throttled` re-checks `/proc/self/exe` outside the
+/// regular updates poll (for example when `Conn::Failed` / `UpdateApp`
+/// gates off the normal poll).
+pub const CHECK_EVERY: Duration = Duration::from_secs(5);
+
 /// The "reopening on the new build" notice, kept in `State`.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct ReopenNotice {
@@ -40,6 +45,8 @@ pub struct ReopenNotice {
     pub at: Option<Instant>,
     /// "Later" was pressed: no notice before this moment.
     pub later_until: Option<Instant>,
+    /// Last time `offer_throttled` checked the binary on disk.
+    pub last_checked: Option<Instant>,
     /// Bumped by each notice and each "Later": a timer from an older one
     /// does nothing.
     pub generation: u64,
@@ -112,16 +119,49 @@ pub fn waiter(pid: u32, exe: &Path, systemd: bool, unit: &str) -> (String, Vec<S
     ("systemd-run".into(), wrapped)
 }
 
+/// True when `installed` sits inside the desktop install directory
+/// (`$XDG_DATA_HOME/zlo/app` or `$HOME/.local/share/zlo/app`), so a dev
+/// `cargo build` window never self-quits when recompiled.
+#[cfg(target_os = "linux")]
+fn in_installed_app_dir(installed: &Path) -> bool {
+    let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let Some(app_dir) = data_dir.map(|d| d.join("zlo/app")) else {
+        return false;
+    };
+    installed.starts_with(&app_dir)
+}
+
 /// The installed binary that replaced this window's own, when one did.
 #[cfg(target_os = "linux")]
 fn replacement() -> Option<PathBuf> {
     let exe = std::fs::read_link("/proc/self/exe").ok()?;
-    replaced_by(&exe, Path::is_file)
+    let installed = replaced_by(&exe, Path::is_file)?;
+    in_installed_app_dir(&installed).then_some(installed)
 }
 
 #[cfg(not(target_os = "linux"))]
 fn replacement() -> Option<PathBuf> {
     None
+}
+
+/// Throttled check called from `polling::poll` ahead of the `Conn::Ready`
+/// gate, so a foreign install that bumps the protocol version (or happens
+/// while disconnected) still prompts the Linux window to reopen.
+pub fn offer_throttled(s: &mut State) {
+    let now = Instant::now();
+    if s.remote
+        .updates
+        .reopen
+        .last_checked
+        .is_some_and(|last| now.saturating_duration_since(last) < CHECK_EVERY)
+    {
+        return;
+    }
+    s.remote.updates.reopen.last_checked = Some(now);
+    offer(s);
 }
 
 /// Every updates poll: when an install replaced this window's binary
@@ -130,7 +170,8 @@ fn replacement() -> Option<PathBuf> {
 /// reopens the window itself (`updates::run_update`, `everything.rs`).
 pub fn offer(s: &mut State) {
     let now = Instant::now();
-    let own_run = s.remote.updates.updating || s.remote.updates.fleet_run;
+    let own_run =
+        s.remote.updates.updating || s.remote.updates.downloading || s.remote.updates.fleet_run;
     if s.fixture
         || !s
             .remote
@@ -167,6 +208,9 @@ pub fn reopen_now(s: &mut State, tx: &mut Tx) {
     if arm() {
         tracing::debug!("reopening ZLO on the new build");
         crate::workspace::keys::quit(s, tx);
+    } else {
+        // Don't loop the 5 s notice on every poll if spawning the waiter failed.
+        s.remote.updates.reopen.later(Instant::now());
     }
 }
 

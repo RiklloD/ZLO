@@ -1197,6 +1197,9 @@ fn watch_install(s: &State) {
 /// computer failed. Its failure is in the saved outcome the relaunched ZLO
 /// tells.
 pub fn restart_anyway(s: &mut State) {
+    if s.remote.updates.busy() {
+        return;
+    }
     let Some(run) = &mut s.remote.everything.run else {
         return;
     };
@@ -1263,12 +1266,6 @@ pub fn retry(s: &mut State) {
     }
     let now = plan_of(s);
     let rows = retry_rows(run, &now.rows);
-    if matches!(run.phase, Phase::Held { .. }) {
-        // `start` refuses while a run holds; this one ends here.
-        if let Some(run) = &mut s.remote.everything.run {
-            run.phase = Phase::Finished;
-        }
-    }
     if rows.is_empty() {
         // Nothing left to do there (it went through after all).
         s.remote.everything.run = None;
@@ -1353,6 +1350,11 @@ pub fn dismiss(s: &mut State) {
         .is_some_and(|r| matches!(r.phase, Phase::Held { .. }))
     {
         later(s);
+        // `later` calls `finish`, which keeps a failed run around for Retry;
+        // clicking `×` explicitly dismisses the capsule in one click (the
+        // outcome toast already reports the failure).
+        s.remote.everything.run = None;
+        s.remote.updates.failed_run = false;
         return;
     }
     if s.remote
