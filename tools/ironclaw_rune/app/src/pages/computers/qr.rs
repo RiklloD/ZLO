@@ -11,7 +11,7 @@
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 use rune::{Color, El, Pixels, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary, PeerLinkAccess};
+use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary};
 
 use crate::design::{Palette, motion};
 use crate::pages::common::controls::{muted, press_button, styled};
@@ -23,7 +23,7 @@ use crate::pages::flash;
 use crate::remote::pairing::{self, Issued, PairingScope};
 use crate::state::State;
 
-use super::mesh;
+use super::{mesh, roles};
 
 /// Standard QR quiet zone in modules (ISO/IEC 18004 specifies >= 4).
 const QUIET_MODULES: usize = 4;
@@ -413,9 +413,37 @@ fn code_only_strip(s: &State, k: &Kit, issued: &Issued) -> El {
         )
 }
 
+/// The computer whose paired devices the list shows, mid-sentence: the
+/// focused one ("this Mac" / "this computer" here, its name elsewhere).
+fn devices_target(s: &State) -> String {
+    if crate::remote::backend_is_remote(s) {
+        s.onboarding.computer.label()
+    } else {
+        zlo_client::os_words::THIS_COMPUTER.to_string()
+    }
+}
+
+/// First press on "Revoke agent" / "Revoke app": arms the confirmation,
+/// revokes nothing.
+pub(crate) fn arm_revoke(s: &mut State, device_id: &str) {
+    s.remote.page.confirm_revoke = Some(device_id.to_string());
+}
+
+pub(crate) fn cancel_revoke(s: &mut State) {
+    s.remote.page.confirm_revoke = None;
+}
+
+/// "Confirm revoke": revokes only the device that was armed.
+pub(crate) fn confirm_revoke(s: &mut State, device_id: &str) {
+    if s.remote.page.confirm_revoke.as_deref() == Some(device_id) {
+        pairing::revoke(s, device_id.to_string());
+    }
+}
+
 fn devices_block(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let page = &s.remote.page;
+    let target = devices_target(s);
     let mut col_el = col().key("paired-devices-block").w_full();
 
     match &page.devices {
@@ -445,10 +473,14 @@ fn devices_block(s: &State, k: &Kit) -> El {
                 .w_full()
                 .px(16.)
                 .pt(12.)
-                .pb(4.)
                 .gap(6.)
                 .center_y()
-                .child(label("Paired devices", XS, 600., p.text_muted))
+                .child(label(
+                    roles::devices_heading(&target),
+                    XS,
+                    600.,
+                    p.text_muted,
+                ))
                 .child(label(format!("{}", active.len()), XS, 500., p.text_faint))
                 .child(el().grow(1.));
             if !revoked.is_empty() {
@@ -468,7 +500,11 @@ fn devices_block(s: &State, k: &Kit) -> El {
                     |s| s.remote.page.show_revoked = !s.remote.page.show_revoked,
                 ));
             }
-            col_el = col_el.child(hdr);
+            col_el = col_el.child(hdr).child(
+                styled(roles::DEVICES_EXPLAINER, xs(), p.text_faint)
+                    .px(16.)
+                    .pb(4.),
+            );
 
             if active.is_empty() && (!page.show_revoked || revoked.is_empty()) {
                 col_el = col_el.child(
@@ -482,11 +518,25 @@ fn devices_block(s: &State, k: &Kit) -> El {
                 );
             } else {
                 for d in active {
-                    col_el = col_el.child(device_row(s, k, d));
+                    col_el = col_el.child(device_row(s, k, d, &target));
                 }
-                if page.show_revoked {
+                if page.show_revoked && !revoked.is_empty() {
+                    col_el = col_el.child(
+                        row()
+                            .key("revoked-devices-label")
+                            .w_full()
+                            .px(16.)
+                            .pt(10.)
+                            .pb(2.)
+                            .child(label(
+                                "Revoked — no longer allowed in",
+                                XS,
+                                500.,
+                                p.text_faint,
+                            )),
+                    );
                     for d in revoked {
-                        col_el = col_el.child(device_row(s, k, d));
+                        col_el = col_el.child(device_row(s, k, d, &target).opacity(0.55));
                     }
                 }
             }
@@ -495,87 +545,59 @@ fn devices_block(s: &State, k: &Kit) -> El {
     col_el
 }
 
-fn device_row(s: &State, k: &Kit, d: &DeviceSummary) -> El {
+fn device_row(s: &State, k: &Kit, d: &DeviceSummary, target: &str) -> El {
     let p = &s.palette;
     let page = &s.remote.page;
     let os_glyph = mesh::os_icon(&d.os, false);
-
-    let (scope_label, scope_tone) = if let Some(access) = d.peer_link {
-        let tone = if access == PeerLinkAccess::Full {
-            Tone::Warning
-        } else {
-            Tone::Secondary
-        };
-        (
-            format!(
-                "Linked agent · {}",
-                crate::remote::linked::access_label(access)
-            ),
-            tone,
-        )
-    } else if d.scopes == DeviceScope::all() {
-        ("Full control".into(), Tone::Secondary)
-    } else if d.scopes == vec![DeviceScope::OrchestrationRead] {
-        ("Read-only".into(), Tone::Secondary)
-    } else {
-        let names: Vec<&str> = d.scopes.iter().map(|sc| sc.as_str()).collect();
-        (names.join(", "), Tone::Secondary)
-    };
+    let role = roles::DeviceRole::of(d);
 
     let mut caption = match d.paired_by {
-        DevicePairedBy::OneTimeCode => "paired with a code".to_string(),
-        DevicePairedBy::TailnetIdentity => "paired by tailnet login".to_string(),
+        DevicePairedBy::OneTimeCode => "Paired with a code".to_string(),
+        DevicePairedBy::TailnetIdentity => "Paired by tailnet login".to_string(),
     };
+    if d.peer_link.is_none() && d.scopes == vec![DeviceScope::OrchestrationRead] {
+        caption = format!("Read-only · {caption}");
+    }
+    if let Some(os) = roles::os_badge(&d.os) {
+        caption = format!("{os} · {caption}");
+    }
     if let Some(seen) = d.last_seen_at {
         caption.push_str(&format!(" · seen {}", crate::jobs::ago(seen)));
     }
 
     let revoked = d.revoked_at.is_some();
     let id = d.device_id.clone();
-    let confirming = page.confirm_revoke.as_deref() == Some(id.as_str());
+    let confirming = !revoked && page.confirm_revoke.as_deref() == Some(id.as_str());
     let revoking = page.revoking.as_deref() == Some(id.as_str());
 
+    // While armed, "Cancel" takes the first button's place, so a double
+    // click lands on Cancel, never on the revoke itself.
     let actions = if revoked {
         row().child(tag(p, "Revoked", Tone::Secondary))
     } else if confirming {
-        let id_yes = id.clone();
-        row()
-            .gap(6.)
-            .center_y()
-            .child(press_button(
-                k,
-                &format!("revoke-yes-{id}"),
-                "Revoke",
-                Btn::Danger,
-                None,
-                revoking,
-                move |s| pairing::revoke(s, id_yes.clone()),
-            ))
-            .child(press_button(
-                k,
-                &format!("revoke-no-{id}"),
-                "Keep",
-                Btn::Ghost,
-                None,
-                false,
-                |s| s.remote.page.confirm_revoke = None,
-            ))
+        row().child(press_button(
+            k,
+            &format!("revoke-no-{id}"),
+            "Cancel",
+            Btn::Ghost,
+            None,
+            false,
+            cancel_revoke,
+        ))
     } else {
         let id_ask = id.clone();
         row().child(press_button(
             k,
             &format!("revoke-{id}"),
-            "Revoke",
+            role.revoke_label(),
             Btn::Ghost,
             None,
             revoking,
-            move |s| s.remote.page.confirm_revoke = Some(id_ask.clone()),
+            move |s| arm_revoke(s, &id_ask),
         ))
     };
 
-    row()
-        .key(format!("device-{}", d.device_id))
-        .transition(motion::reveal())
+    let main = row()
         .w_full()
         .min_h(52.)
         .px(16.)
@@ -608,11 +630,51 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary) -> El {
                                 .min_w(0.),
                         )
                         .children(d.current.then(|| tag(p, "This device", Tone::Success)))
-                        .child(tag(p, &scope_label, scope_tone)),
+                        .child(tag(p, &role.badge(), role.tone())),
+                )
+                .child(
+                    styled(role.subtitle(&d.label, target), xs(), p.text)
+                        .truncate()
+                        .min_w(0.),
                 )
                 .child(styled(caption, xs(), p.text_muted).truncate().min_w(0.)),
         )
-        .child(actions)
+        .child(actions);
+
+    let mut out = col()
+        .key(format!("device-{}", d.device_id))
+        .transition(motion::reveal())
+        .w_full()
+        .child(main);
+    if confirming {
+        let id_yes = id.clone();
+        out = out.child(
+            row()
+                .key(format!("revoke-confirm-{id}"))
+                .transition(motion::reveal())
+                .w_full()
+                .px(16.)
+                .pb(10.)
+                .gap(10.)
+                .center_y()
+                .child(
+                    styled(role.revoke_warning(&d.label, target), xs(), p.danger)
+                        .wrap()
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .child(press_button(
+                    k,
+                    &format!("revoke-yes-{id}"),
+                    "Confirm revoke",
+                    Btn::Danger,
+                    None,
+                    revoking,
+                    move |s| confirm_revoke(s, &id_yes),
+                )),
+        );
+    }
+    out
 }
 
 #[cfg(test)]

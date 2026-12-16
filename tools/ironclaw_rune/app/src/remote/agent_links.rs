@@ -378,7 +378,7 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
 }
 
 /// Whether the computer `key` runs Linux, as the tailnet scan saw it.
-fn target_is_linux(s: &State, key: &str) -> bool {
+pub(crate) fn target_is_linux(s: &State, key: &str) -> bool {
     s.remote.page.discovery.as_ref().is_some_and(|d| {
         d.found
             .iter()
@@ -417,6 +417,17 @@ fn direction(
             format!("{from} → {to} failed: {}", super::first_line(why))
         }
     }
+}
+
+/// Tests outside this module: what the last pass for `key` came to.
+#[cfg(test)]
+pub(crate) fn set_phase_for_test(s: &mut State, key: &str, phase: Phase) {
+    s.remote
+        .agent_links
+        .rows
+        .entry(key.to_string())
+        .or_default()
+        .phase = phase;
 }
 
 #[cfg(test)]
