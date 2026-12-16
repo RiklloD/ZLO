@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -38,6 +38,10 @@ pub struct RebornProviderRoutes {
     session: Arc<SessionManager>,
     clients: Cache<Arc<dyn LlmProvider>>,
     models: Cache<Vec<String>>,
+    /// The live (hot-swapped) default provider, bound once the gateway is
+    /// assembled: it says whether turns run on a real provider or on the
+    /// stand-in left when the configured default could not be built.
+    live: OnceLock<Arc<dyn LlmProvider>>,
 }
 
 impl RebornProviderRoutes {
@@ -49,7 +53,15 @@ impl RebornProviderRoutes {
             session,
             clients: Mutex::default(),
             models: Mutex::default(),
+            live: OnceLock::new(),
         }
+    }
+
+    /// Bind the live default provider (the swappable handle the gateway
+    /// drives). A second bind is ignored: the handle itself swaps.
+    pub fn bind_live_provider(&self, provider: Arc<dyn LlmProvider>) {
+        // silent-ok: the first bound handle is the one the gateway drives.
+        let _already_bound = self.live.set(provider);
     }
 
     fn registry(&self) -> Result<ProviderRegistry, String> {
@@ -186,6 +198,16 @@ fn display_name(def: &ProviderDefinition) -> String {
         .unwrap_or_else(|| def.description.clone())
 }
 
+/// The stand-in a boot without a working default runs on: it names itself
+/// [`ironclaw_llm::UNCONFIGURED_PROVIDER_ID`] and answers every call with
+/// "not configured".
+fn is_unconfigured_stand_in(provider: &dyn LlmProvider) -> bool {
+    provider.provider_id() == ironclaw_llm::UNCONFIGURED_PROVIDER_ID
+        || provider
+            .model_name()
+            .eq_ignore_ascii_case(ironclaw_llm::UNCONFIGURED_PROVIDER_ID)
+}
+
 #[async_trait]
 impl NativeModelRoutes for RebornProviderRoutes {
     async fn routes(&self) -> Vec<NativeModelRoute> {
@@ -219,6 +241,12 @@ impl NativeModelRoutes for RebornProviderRoutes {
         }
         routes.sort_by_key(|route| route.name.to_lowercase());
         routes
+    }
+
+    async fn primary_authenticated(&self) -> bool {
+        self.live
+            .get()
+            .is_none_or(|live| !is_unconfigured_stand_in(live.as_ref()))
     }
 
     async fn primary(&self) -> Option<NativeModelRoute> {
@@ -332,6 +360,52 @@ mod tests {
 
     /// The product side encodes the turn model, the LLM router decodes it;
     /// this crate sees both, so it pins that they agree.
+    /// Regression (Fedora, 2026-12-15): the default `openai_codex` failed to
+    /// sign in at boot and the stand-in stayed active, yet the picker said
+    /// the provider was signed in. Only a real live provider counts.
+    #[tokio::test]
+    async fn only_a_real_live_provider_counts_as_signed_in() {
+        #[derive(Debug)]
+        struct Live(&'static str);
+        #[async_trait]
+        impl LlmProvider for Live {
+            fn provider_id(&self) -> String {
+                self.0.to_string()
+            }
+            fn model_name(&self) -> &str {
+                if self.0 == ironclaw_llm::UNCONFIGURED_PROVIDER_ID {
+                    "unconfigured"
+                } else {
+                    "gpt-5"
+                }
+            }
+            fn cost_per_token(&self) -> (rust_decimal::Decimal, rust_decimal::Decimal) {
+                (rust_decimal::Decimal::ZERO, rust_decimal::Decimal::ZERO)
+            }
+            async fn complete(
+                &self,
+                _: ironclaw_llm::CompletionRequest,
+            ) -> Result<ironclaw_llm::CompletionResponse, LlmError> {
+                Err(route_error(self.0, "test"))
+            }
+            async fn complete_with_tools(
+                &self,
+                _: ironclaw_llm::ToolCompletionRequest,
+            ) -> Result<ironclaw_llm::ToolCompletionResponse, LlmError> {
+                Err(route_error(self.0, "test"))
+            }
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let routes = routes_over_empty_home(&dir);
+        let swappable = Arc::new(ironclaw_llm::SwappableLlmProvider::new(Arc::new(Live(
+            ironclaw_llm::UNCONFIGURED_PROVIDER_ID,
+        ))));
+        routes.bind_live_provider(Arc::clone(&swappable) as Arc<dyn LlmProvider>);
+        assert!(!routes.primary_authenticated().await, "stand-in active");
+        swappable.swap(Arc::new(Live("openai_codex")));
+        assert!(routes.primary_authenticated().await, "real provider active");
+    }
+
     #[test]
     fn the_product_encoding_is_what_the_router_decodes() {
         let encoded = NativeModelRoute::turn_model(Some("glm"), Some("glm-5.3"), None).unwrap();

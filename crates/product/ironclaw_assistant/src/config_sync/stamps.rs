@@ -178,6 +178,16 @@ impl Ledger {
         }
     }
 
+    /// Drop every record whose key matches `stale` (an item this domain no
+    /// longer carries), so no dated removal of it is ever sent.
+    pub fn forget_where(&mut self, stale: impl Fn(&str) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(|key, _| !stale(key));
+        if self.entries.len() != before {
+            self.dirty = true;
+        }
+    }
+
     /// Every item's stamp, removals included: what an export sends.
     pub fn stamps(&self) -> BTreeMap<String, i64> {
         self.entries

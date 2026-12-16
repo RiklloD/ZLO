@@ -12,10 +12,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use ironclaw_assistant::config_sync::ConfigSyncService;
 use ironclaw_assistant::config_sync::config::ConfigDomainHandler;
+use ironclaw_assistant::config_sync::notes::{SettingsNotes, SyncNotes};
 use ironclaw_assistant::config_sync::prompts::PromptsDomainHandler;
 use ironclaw_host_api::ids::{TenantId, UserId};
 use ironclaw_product_contracts::config_sync::{
-    ConfigSyncApplyRequest, ConfigSyncDomain, ConfigSyncExportRequest, DomainApplyStatus,
+    ConfigSyncApplyRequest, ConfigSyncDomain, ConfigSyncDomainPayload, ConfigSyncExportRequest,
+    DomainApplyStatus,
 };
 use ironclaw_product_contracts::environment_access::{
     DeviceGrant, DeviceId, DeviceList, EnvironmentAccessError, EnvironmentAccessService,
@@ -76,6 +78,7 @@ struct Host {
     _dir: tempfile::TempDir,
     config: PathBuf,
     prompt: PathBuf,
+    notes: Arc<dyn SyncNotes>,
     service: ConfigSyncService,
 }
 
@@ -86,13 +89,14 @@ fn host(environment_id: &'static str, config_toml: &str, system_md: &str) -> Hos
     let prompt = dir.path().join("system/prompts/default-system.md");
     std::fs::create_dir_all(prompt.parent().expect("parent")).expect("dirs");
     std::fs::write(&prompt, system_md).expect("prompt");
+    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(
+        ironclaw_filesystem::InMemoryBackend::new(),
+    )));
     let service = ConfigSyncService::new(
         Arc::new(Identity(environment_id)),
         dir.path().display().to_string(),
         dir.path().join("home").display().to_string(),
-        std::sync::Arc::new(ironclaw_assistant::config_sync::notes::SettingsNotes::new(
-            std::sync::Arc::new(ironclaw_filesystem::InMemoryBackend::new()),
-        )),
+        notes.clone(),
     )
     .with_handler(Arc::new(ConfigDomainHandler::new(config.clone())))
     .with_handler(Arc::new(PromptsDomainHandler::new(
@@ -103,6 +107,7 @@ fn host(environment_id: &'static str, config_toml: &str, system_md: &str) -> Hos
         _dir: dir,
         config,
         prompt,
+        notes,
         service,
     }
 }
@@ -227,6 +232,105 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
         );
     }
     assert!(again.restart_required.is_empty());
+}
+
+/// Each computer runs on the default model it is signed in to, and keeps
+/// its own `[runner]`: a Mac on `openai_codex` never moves the box off its
+/// working default, other `[llm]` slots still travel, and a stamp left from
+/// when `[runner]` still travelled is dropped instead of being sent as a
+/// dated removal (which an older peer would act on).
+#[tokio::test]
+async fn the_default_model_and_formerly_portable_sections_stay_on_each_computer() {
+    let boxed = host(
+        BOX,
+        "[llm.default]\nprovider_id = \"antigravity\"\n\n[runner]\npoll_interval_ms = 7\n",
+        "",
+    );
+    let mac = edited_host(
+        MAC,
+        "[llm.default]\nprovider_id = \"openai_codex\"\n\n[llm.mission]\nprovider_id = \"anthropic\"\n\n[budget]\nuser_daily_usd = 3.0\n",
+        "",
+    )
+    .await;
+    // The Mac's record from an older build, when `[runner]` still travelled.
+    mac.notes
+        .write(
+            &["stamps", "config"],
+            br#"{"runner":{"hash":"sha256:old","at":5,"agreed":true}}"#,
+        )
+        .await
+        .expect("legacy record");
+
+    let snapshot = mac
+        .service
+        .export(
+            caller(),
+            ConfigSyncExportRequest {
+                domains: vec![ConfigSyncDomain::Config],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("export");
+    let Some(ConfigSyncDomainPayload::Config(payload)) =
+        snapshot.domains.get(&ConfigSyncDomain::Config)
+    else {
+        panic!("config payload: {snapshot:?}");
+    };
+    assert!(
+        !payload.stamps.contains_key("runner"),
+        "no removal of a machine-local section is sent: {:?}",
+        payload.stamps
+    );
+    let llm = payload.sections.get("llm").expect("other slots travel");
+    assert!(llm.get("default").is_none(), "{llm}");
+    assert!(llm.get("mission").is_some(), "{llm}");
+    let record = mac
+        .notes
+        .read(&["stamps", "config"])
+        .await
+        .expect("record")
+        .expect("saved");
+    assert!(
+        !String::from_utf8_lossy(&record).contains("runner"),
+        "the stale record is pruned"
+    );
+
+    // Even a tombstone sent by a peer that still has one is ignored.
+    let mut snapshot = snapshot;
+    if let Some(ConfigSyncDomainPayload::Config(payload)) =
+        snapshot.domains.get_mut(&ConfigSyncDomain::Config)
+    {
+        payload.stamps.insert("runner".into(), i64::MAX / 2);
+    }
+    boxed
+        .service
+        .apply(
+            caller(),
+            ConfigSyncApplyRequest {
+                snapshot,
+                domains: Vec::new(),
+                merge_back: false,
+            },
+        )
+        .await
+        .expect("apply");
+    let text = read(&boxed.config);
+    assert!(text.contains("antigravity"), "own default kept: {text}");
+    assert!(!text.contains("openai_codex"), "{text}");
+    assert!(text.contains("anthropic"), "mission slot arrived: {text}");
+    assert!(text.contains("user_daily_usd = 3.0"), "{text}");
+    assert!(
+        text.contains("poll_interval_ms = 7"),
+        "own runner kept: {text}"
+    );
+    let record = boxed
+        .notes
+        .read(&["stamps", "config"])
+        .await
+        .expect("record")
+        .unwrap_or_default();
+    assert!(!String::from_utf8_lossy(&record).contains("runner"));
 }
 
 #[tokio::test]

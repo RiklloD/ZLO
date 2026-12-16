@@ -506,9 +506,9 @@ impl TurnRuntime for AgentLoopRuntime {
             .transpose()
             .map_err(|e| RuntimeError::Unavailable(format!("model catalog: {e}")))?
             .unwrap_or_else(UserModelCatalog::disabled);
-        let primary = match &self.routes {
-            Some(routes) => routes.primary().await,
-            None => None,
+        let (primary, authenticated) = match &self.routes {
+            Some(routes) => (routes.primary().await, routes.primary_authenticated().await),
+            None => (None, true),
         };
         // IronClaw's loop is a runtime, not a vendor: the picker names the
         // group after the provider it runs on (ChatGPT, Z.AI, ...).
@@ -539,7 +539,9 @@ impl TurnRuntime for AgentLoopRuntime {
         let mut providers = vec![CatalogProvider {
             provider: IRONCLAW_RUNTIME_ID.to_string(),
             name,
-            authenticated: true,
+            // The configured default names a provider, but turns run on a
+            // stand-in when it could not sign in: say so.
+            authenticated,
             current: true,
             models,
             efforts,
@@ -570,6 +572,88 @@ mod tests {
     use ironclaw_host_api::ids::ThreadId;
     use ironclaw_host_api::turn::{AcceptedMessageRef, EventCursor, TurnRunId, TurnStatus};
     use ironclaw_product_contracts::product_wire::RebornSubmitDelivery;
+
+    /// The surface answers the model-catalog view with nothing: no operator
+    /// model policy, so the active provider's own list is the choice.
+    struct NoPolicy;
+
+    #[async_trait]
+    impl ProductSurface for NoPolicy {
+        async fn invoke(
+            &self,
+            _: ProductSurfaceCaller,
+            _: ironclaw_product_contracts::surface::ProductSurfaceInvokeRequest,
+        ) -> Result<
+            ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
+            ProductSurfaceError,
+        > {
+            Err(ProductSurfaceError::not_found())
+        }
+        async fn query(
+            &self,
+            _: ProductSurfaceCaller,
+            _: ProductSurfaceQueryRequest,
+        ) -> Result<ironclaw_product_contracts::surface::ProductSurfaceQueryPage, ProductSurfaceError>
+        {
+            Ok(serde_json::from_value(serde_json::json!({"items": []})).unwrap())
+        }
+        async fn stream_events(
+            &self,
+            _: ProductSurfaceCaller,
+            _: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
+        ) -> Result<
+            ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
+            ProductSurfaceError,
+        > {
+            Err(ProductSurfaceError::not_found())
+        }
+    }
+
+    /// The configured default is `openai_codex`; whether turns really run
+    /// on it is the routes' call.
+    struct CodexDefault {
+        signed_in: bool,
+    }
+
+    #[async_trait]
+    impl NativeModelRoutes for CodexDefault {
+        async fn routes(&self) -> Vec<NativeModelRoute> {
+            Vec::new()
+        }
+        async fn primary(&self) -> Option<NativeModelRoute> {
+            Some(NativeModelRoute {
+                provider_id: "openai_codex".into(),
+                name: "ChatGPT".into(),
+                models: vec!["gpt-5".into()],
+                efforts: Vec::new(),
+                model_efforts: Default::default(),
+            })
+        }
+        async fn primary_authenticated(&self) -> bool {
+            self.signed_in
+        }
+    }
+
+    /// Regression (Fedora, 2026-12-15): `openai_codex` failed to sign in at
+    /// boot and the stand-in provider stayed active, yet `t3_capabilities`
+    /// said IronClaw on ChatGPT was signed in.
+    #[tokio::test]
+    async fn the_catalog_says_signed_in_only_when_the_default_really_is() {
+        let scope = native(None, IRONCLAW_RUNTIME_ID).scope;
+        for signed_in in [false, true] {
+            let runtime = AgentLoopRuntime::new(
+                Arc::new(NoPolicy),
+                None,
+                Some(Arc::new(CodexDefault { signed_in })),
+            )
+            .unwrap();
+            let catalog = runtime.catalog(&scope).await.unwrap();
+            let own = &catalog[0];
+            assert_eq!(own.provider, IRONCLAW_RUNTIME_ID);
+            assert_eq!(own.brand.as_deref(), Some("openai_codex"));
+            assert_eq!(own.authenticated, signed_in);
+        }
+    }
 
     fn native(provider: Option<&str>, runtime: &str) -> ThreadRecord {
         let mut thread = ThreadRecord::new(

@@ -1,7 +1,10 @@
 //! `config` domain handler: portable sections of `config.toml`.
 //!
 //! Machine-local sections (`[boot]`, `[identity]`, `[storage]`, `[webui]`,
-//! `[remote]`, `[update]`) are never exported and never overwritten on apply.
+//! `[remote]`, `[update]`, `[runner]`, `[drivers]`, `[harness]`) and the
+//! `[llm.default]` slot are never exported and never overwritten on apply.
+//! A section that became machine-local keeps no stamp here, so no dated
+//! removal of it reaches an older peer (which would drop its own copy).
 //! Each portable section is one item: a section edited on either computer
 //! moves to the other, the later edit wins, and a removed section is
 //! removed on the other side too (`stamps`).
@@ -13,7 +16,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ironclaw_config::{
     PortableConfigSections, RebornConfigFile, apply_portable_config_file,
-    extract_portable_sections, validate_portable_sections,
+    extract_portable_sections, is_machine_local_section, validate_portable_sections,
 };
 use ironclaw_product_contracts::config_sync::{
     ConfigDomainPayload, ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload,
@@ -86,6 +89,18 @@ impl ConfigDomainHandler {
         Ok(out)
     }
 
+    /// This domain's record, brought up to date with `held`. Records of a
+    /// machine-local section (left from when it still travelled) are
+    /// dropped instead of turning into a dated removal.
+    async fn ledger(
+        ctx: &ConfigSyncContext,
+        held: &BTreeMap<String, String>,
+    ) -> Result<Ledger, ConfigSyncError> {
+        let mut ledger = Ledger::observed(ctx, DOMAIN, held, &BTreeMap::new(), true).await?;
+        ledger.forget_where(is_machine_local_section);
+        Ok(ledger)
+    }
+
     fn sections_map_to_portable(
         sections: &BTreeMap<String, Value>,
         ctx: Option<&ConfigSyncContext>,
@@ -145,7 +160,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             })?;
         let hash = canonical_json_sha256(ConfigSyncDomain::Config, &value)?;
         let held = stamps::hashes(DOMAIN, &sections)?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), true).await?;
+        let mut ledger = Self::ledger(ctx, &held).await?;
         ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::Config(ConfigDomainPayload {
             hash,
@@ -180,14 +195,17 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
         let (portable, _) = self.read_portable_sections()?;
         let local = Self::portable_to_normalized_map(&portable, ctx)?;
         let held = stamps::hashes(DOMAIN, &local)?;
-        let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), true).await?;
+        let mut ledger = Self::ledger(ctx, &held).await?;
         let prior = ledger.clone();
-        let merge = stamps::merge(
-            &mut ledger,
-            &local,
-            &config_payload.sections,
-            &config_payload.stamps,
-        )?;
+        // An older peer still stamps sections that are machine-local here:
+        // its stamps (removals included) say nothing about this computer.
+        let their_stamps: BTreeMap<String, i64> = config_payload
+            .stamps
+            .iter()
+            .filter(|(section, _)| !is_machine_local_section(section))
+            .map(|(section, at)| (section.clone(), *at))
+            .collect();
+        let merge = stamps::merge(&mut ledger, &local, &config_payload.sections, &their_stamps)?;
         if merge.changes.is_empty() {
             ledger.save(ctx).await?;
             return Ok(DomainApplyResult::unchanged(

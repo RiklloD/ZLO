@@ -702,6 +702,13 @@ pub trait NativeModelRoutes: Send + Sync {
     async fn primary(&self) -> Option<NativeModelRoute> {
         None
     }
+
+    /// Whether the provider turns run on right now is a signed-in one, not
+    /// the stand-in that holds its place while the configured default
+    /// could not be built (its sign-in failed at boot, say).
+    async fn primary_authenticated(&self) -> bool {
+        true
+    }
 }
 
 /// Persistence port for tenant-scoped model policies.
