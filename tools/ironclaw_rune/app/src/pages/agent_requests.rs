@@ -416,6 +416,17 @@ static EMPTY_SECRET: std::sync::LazyLock<rune::TextEdit> =
     std::sync::LazyLock::new(|| rune::TextEdit::new("").secure());
 
 /// Settings → Computers → Linked environments.
+/// The caption on an agent link whose computer has its own card above.
+pub(crate) const ON_CARD_CAPTION: &str = "Access & status on its card above";
+
+/// Whether the agent link to `env` belongs to a saved computer, whose
+/// card's Agents rows already show its access and state.
+pub(crate) fn shown_on_computer_card(s: &State, env: &str) -> bool {
+    crate::remote::saved(s)
+        .iter()
+        .any(|e| e.environment_id == env)
+}
+
 pub fn linked_section(s: &State, k: &Kit) -> El {
     let p = &s.palette;
     let l = &s.remote.linked;
@@ -454,8 +465,13 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                     } else {
                         Tone::Secondary
                     };
+                // A saved computer's card already shows this link's access
+                // and whether it was revoked: say only where to look.
+                let on_card = shown_on_computer_card(s, &env);
                 let mut caption = format!("until {}", link.expires_at.format("%Y-%m-%d"));
-                if let Some(url) = link.urls.first() {
+                if on_card {
+                    caption = ON_CARD_CAPTION.to_string();
+                } else if let Some(url) = link.urls.first() {
                     caption.push_str(&format!(
                         " · {}",
                         url.strip_prefix("https://").unwrap_or(url)
@@ -514,12 +530,23 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                                                 .font(sm_medium())
                                                 .color(p.text),
                                         )
-                                        .child(tag(p, access_label(link.access), access_tone))
+                                        .children((!on_card).then(|| {
+                                            tag(p, access_label(link.access), access_tone)
+                                        }))
                                         .children(
-                                            link.revoked.then(|| tag(p, "Revoked", Tone::Danger)),
+                                            (link.revoked && !on_card)
+                                                .then(|| tag(p, "Revoked", Tone::Danger)),
                                         ),
                                 )
-                                .child(styled(caption, MONO_XS, p.text_muted).truncate().min_w(0.))
+                                .child(
+                                    styled(
+                                        caption,
+                                        if on_card { xs() } else { MONO_XS },
+                                        p.text_muted,
+                                    )
+                                    .truncate()
+                                    .min_w(0.),
+                                )
                                 .children(
                                     linked::expiry_note(link, chrono::Utc::now())
                                         .map(|note| styled(note, xs(), p.warning).wrap()),

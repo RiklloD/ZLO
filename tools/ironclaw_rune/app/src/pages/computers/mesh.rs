@@ -274,7 +274,7 @@ pub(super) fn os_icon(os: &str, ssh_only: bool) -> &'static rune::Icon {
         return &crate::icons::SQUARE_TERMINAL;
     }
     let lower = os.to_ascii_lowercase();
-    if lower.contains("ios") || lower.contains("android") || lower.contains("iphone") {
+    if super::roles::is_mobile(&lower) {
         &crate::icons::SMARTPHONE
     } else if lower.contains("mac") || lower.contains("darwin") {
         &crate::icons::LAPTOP
@@ -355,10 +355,7 @@ fn devices_chip_label(devices: &[DeviceSummary]) -> Option<String> {
     }
     let phones = active
         .iter()
-        .filter(|d| {
-            let os = d.os.to_ascii_lowercase();
-            os.contains("ios") || os.contains("android") || os.contains("iphone")
-        })
+        .filter(|d| super::roles::is_mobile(&d.os))
         .count();
     let others = active.len() - phones;
     Some(match (phones, others) {
