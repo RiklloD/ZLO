@@ -1031,6 +1031,27 @@ fn the_quit_walk_stops_at_the_updater_so_the_zlo_above_it_quits() {
     assert!(pids > 2, "without it the walk climbs on: {climbed}");
 }
 
+/// The ZLO an in-app install quits (window, backend) is an ancestor of the
+/// script; macOS `pgrep` leaves ancestors out, so nothing ever quit.
+#[test]
+fn the_quit_lookup_finds_processes_above_the_install_script() {
+    let running =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tools/ironclaw_rune/running.sh");
+    // The outer shell stands in for the ZLO: looked up by its own name.
+    let inner = format!(
+        ". '{}'; n=$(ps -o comm= -p $PPID); echo $PPID; zlo_named_pids \"${{n##*/}}\"",
+        running.display()
+    );
+    let out = Command::new("/bin/sh")
+        .args(["-c", "/bin/sh -c \"$0\"; true", &inner])
+        .output()
+        .expect("sh");
+    let out = String::from_utf8(out.stdout).expect("utf8");
+    let mut lines = out.lines().map(str::trim);
+    let parent = lines.next().expect("parent");
+    assert!(lines.any(|pid| pid == parent), "ancestor missing: {out}");
+}
+
 #[test]
 fn executables_are_replaced_atomically() {
     let dir = tempfile::tempdir().expect("dir");
