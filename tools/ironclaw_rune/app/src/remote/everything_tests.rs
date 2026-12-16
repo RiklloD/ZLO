@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use futures::future::BoxFuture;
 use zlo_client::cli_updates::{CliAgentStatus, CliInstall, CliUpdateRun, CliVersionState};
 use zlo_client::self_update::{
-    BuildInfo, StagedUpdate, UpdateMethod, UpdateRun, UpdateRunState, UpdateStatus,
+    AvailableUpdate, BuildInfo, StagedUpdate, UpdateMethod, UpdateRun, UpdateRunState, UpdateStatus,
 };
 use zlo_client::update_calls::UpdateCallError;
 
@@ -758,4 +758,160 @@ fn held_run_dismiss_clears_in_one_click_and_busy_retry_preserves_held() {
     dismiss(&mut s);
     assert!(s.remote.everything.run.is_none());
     assert!(!s.remote.updates.failed_run);
+}
+
+// ── "Update all" opening checks stale computers again ───────────────────
+
+/// The live case: This Mac had just seen 9 new changes while Fedora had
+/// not polled yet, so the dialog showed "fedora: —" and Update skipped
+/// Fedora's ZLO. Opening the dialog checks Fedora again, once, and its
+/// answer puts it in the plan.
+#[tokio::test]
+async fn opening_update_all_checks_a_computer_that_has_not_seen_the_new_commit() {
+    let keys: Vec<String> = vec![THIS_MAC.into(), "fedora".into()];
+    let now = Instant::now();
+    let mut u = UpdatesState::default();
+    u.rows.insert(THIS_MAC.into(), RowState::Behind(pending(9)));
+    u.rows.insert("fedora".into(), RowState::UpToDate);
+    u.checked_at.insert(THIS_MAC.into(), now);
+    u.checked_at.insert("fedora".into(), now);
+
+    // Both answered just now, but Fedora lags the commit This Mac offers.
+    assert_eq!(
+        updates::stale_keys(&u, &keys, now),
+        vec!["fedora".to_string()]
+    );
+    let started = u.begin_refresh(&keys, now);
+    assert_eq!(started, vec!["fedora".to_string()]);
+    assert!(u.refreshing.contains("fedora"));
+    // Opening it again while that check is on the way starts none.
+    assert!(u.begin_refresh(&keys, now).is_empty());
+
+    // The row says so while it is checked.
+    let members = vec![
+        Member {
+            key: "fedora".into(),
+            label: "fedora".into(),
+        },
+        Member {
+            key: THIS_MAC.into(),
+            label: "This Mac".into(),
+        },
+    ];
+    let before = plan(&members, &u, &HashMap::new(), &HashMap::new());
+    assert!(
+        before
+            .rows
+            .iter()
+            .all(|r| r.key != "fedora" || r.zlo.is_none())
+    );
+
+    // Fedora's backend now sees the commit: the check answers through the
+    // fake machine and the row joins the plan.
+    let log = Arc::new(Mutex::new(Vec::new()));
+    struct Sees(Scripted, Arc<Mutex<Vec<String>>>);
+    impl Machine for Sees {
+        fn key(&self) -> &str {
+            self.0.key()
+        }
+        fn start(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.start()
+        }
+        fn download(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.download()
+        }
+        fn install(
+            &self,
+            expect: Option<UpdateCommit>,
+        ) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.install(expect)
+        }
+        fn status(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.status()
+        }
+        fn check(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.1.lock().unwrap().push(format!("check:{}", self.0.key));
+            Box::pin(async {
+                let mut st = status(None);
+                st.available = Some(AvailableUpdate {
+                    commit: "b".repeat(40),
+                    behind: 9,
+                    subjects: vec![],
+                    checked_at: chrono::Utc::now(),
+                });
+                Ok(st)
+            })
+        }
+        fn enable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.enable()
+        }
+        fn disable(&self) -> BoxFuture<'_, Result<UpdateStatus, UpdateCallError>> {
+            self.0.disable()
+        }
+    }
+    let fedora: Arc<dyn Machine> = Arc::new(Sees(Scripted::new("fedora", &log), log.clone()));
+    let answers = Arc::new(Mutex::new(Vec::new()));
+    let sink = answers.clone();
+    updates::check_each(
+        vec![fedora],
+        Arc::new(move |key, result| sink.lock().unwrap().push((key, result))),
+    )
+    .await;
+    assert_eq!(*log.lock().unwrap(), vec!["check:fedora".to_string()]);
+    let (key, result) = answers.lock().unwrap().pop().unwrap();
+    let later = now + Duration::from_secs(1);
+    let row = u
+        .refreshed(&key, result.as_ref(), later)
+        .expect("a new row");
+    assert!(matches!(&row, RowState::Behind(p) if p.behind == 9));
+    u.rows.insert(key, row);
+    assert!(u.refreshing.is_empty());
+    assert_eq!(u.checked_at.get("fedora"), Some(&later));
+
+    let after = plan(&members, &u, &HashMap::new(), &HashMap::new());
+    let fedora_row = after.rows.iter().find(|r| r.key == "fedora").unwrap();
+    assert!(matches!(fedora_row.zlo, Some(ZloStep::Download(_))));
+    // Caught up and fresh: nothing is stale now.
+    assert!(updates::stale_keys(&u, &keys, later).is_empty());
+}
+
+#[test]
+fn a_stale_check_waits_for_age_and_leaves_busy_rows_alone() {
+    let keys: Vec<String> = vec![THIS_MAC.into(), "box".into(), "studio".into()];
+    let now = Instant::now();
+    let mut u = UpdatesState::default();
+    u.rows.insert(THIS_MAC.into(), RowState::UpToDate);
+    u.rows.insert("box".into(), RowState::UpToDate);
+    u.rows
+        .insert("studio".into(), RowState::Downloading("fetching".into()));
+    // Never checked from here: worth checking (a downloading one is not).
+    assert_eq!(
+        updates::stale_keys(&u, &keys, now),
+        vec![THIS_MAC.to_string(), "box".to_string()]
+    );
+    for key in &keys {
+        u.checked_at.insert(key.clone(), now);
+    }
+    // All agree and fresh: nothing to do.
+    assert!(updates::stale_keys(&u, &keys, now).is_empty());
+    // Older than FRESH_FOR: checked again.
+    let later = now + updates::FRESH_FOR;
+    assert_eq!(
+        updates::stale_keys(&u, &keys, later),
+        vec![THIS_MAC.to_string(), "box".to_string()]
+    );
+    // An unreachable answer leaves the row and its age, and frees the key.
+    u.refreshing.insert("box".into());
+    assert_eq!(
+        u.refreshed("box", Err(&UpdateCallError::Running), later),
+        None
+    );
+    assert!(!u.refreshing.contains("box"));
+    assert_eq!(u.checked_at.get("box"), Some(&now));
+    // A run that started meanwhile wins over the answer and does not stamp checked_at.
+    u.refreshing.insert("box".into());
+    u.fleet_run = true;
+    assert_eq!(u.refreshed("box", Ok(&status(None)), later), None);
+    assert!(!u.refreshing.contains("box"));
+    assert_eq!(u.checked_at.get("box"), Some(&now));
 }

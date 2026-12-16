@@ -214,17 +214,25 @@ fn surface_waiting_subagents(rows: &mut [InboxRow]) {
     }
 }
 
-/// A linked computer's hidden parent (`peer-link-<device>`) is no thread
-/// the person keeps: it has no row. Its children (what that computer
-/// delegated here, titled "From <computer>: …") stay, each a top-level
+/// Threads that are no chat the person keeps: a linked computer's hidden
+/// parent (`peer-link-<device>`) and an outside agent's MCP session thread
+/// (`outside-agent-<device>-<session>`, which has no conversation, so
+/// opening it was a 404).
+fn is_hidden_parent(thread_id: &str) -> bool {
+    ironclaw_orchestrator::peer::is_link_thread_id(thread_id)
+        || ironclaw_orchestrator::peer::is_outside_agent_thread_id(thread_id)
+}
+
+/// A hidden parent ([`is_hidden_parent`]) has no row. Its children (what
+/// that computer or outside agent delegated here) stay, each a top-level
 /// row of its own instead of folding under a parent nobody sees.
-fn hide_link_parents(drafts: &mut HashMap<String, Draft>) {
-    drafts.retain(|id, _| !ironclaw_orchestrator::peer::is_link_thread_id(id));
+fn hide_parent_only_threads(drafts: &mut HashMap<String, Draft>) {
+    drafts.retain(|id, _| !is_hidden_parent(id));
     for draft in drafts.values_mut() {
         if draft
             .parent_thread_id
             .as_deref()
-            .is_some_and(ironclaw_orchestrator::peer::is_link_thread_id)
+            .is_some_and(is_hidden_parent)
         {
             draft.parent_thread_id = None;
         }
@@ -323,7 +331,7 @@ pub(super) async fn list(
         f.failed |= run.status == RebornAutomationRecentRunStatus::Error;
     }
 
-    hide_link_parents(&mut drafts);
+    hide_parent_only_threads(&mut drafts);
     let worktree_branches = store.live_worktree_branches().await.map_err(internal)?;
     let moves = store.thread_moves(&owner).await.map_err(internal)?;
     let now = now_ms();

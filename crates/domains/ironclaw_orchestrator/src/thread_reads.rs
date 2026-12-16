@@ -85,9 +85,11 @@ impl Engine {
                t.updated_at, (SELECT k.parent_thread FROM orch_tasks k \
                  WHERE k.child_thread = t.thread_id ORDER BY k.created_at LIMIT 1) \
              FROM orch_threads t WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
-               AND t.thread_id NOT LIKE '{prefix}%' {under} \
+               AND t.thread_id NOT LIKE '{prefix}%' \
+               AND t.thread_id NOT LIKE '{outside}%' {under} \
              ORDER BY t.updated_at DESC LIMIT {limit}",
             prefix = crate::peer::LINK_THREAD_PREFIX,
+            outside = crate::peer::OUTSIDE_AGENT_THREAD_PREFIX,
         );
         let mut params = vec![s(scope.tenant_id.as_str()), s(scope.user_id.as_str())];
         if let Some(link) = fence {
@@ -104,8 +106,11 @@ impl Engine {
                 let model = c.otext()?;
                 let state = c.text()?;
                 let updated = c.int()?;
-                // A link child's parent is the link's hidden thread: none.
-                let parent = c.otext()?.filter(|p| !crate::peer::is_link_thread_id(p));
+                // A link or outside-agent child's parent is a hidden holder: none.
+                let parent = c.otext()?.filter(|p| {
+                    !crate::peer::is_link_thread_id(p)
+                        && !crate::peer::is_outside_agent_thread_id(p)
+                });
                 Ok(json!({
                     "threadId": id, "title": title, "runtime": runtime, "provider": provider,
                     "model": model, "state": state, "running": state == "running",
@@ -128,7 +133,9 @@ impl Engine {
         thread: &ThreadId,
         limit: Option<usize>,
     ) -> Result<Value> {
-        if crate::peer::is_link_thread_id(thread.as_str()) {
+        if crate::peer::is_link_thread_id(thread.as_str())
+            || crate::peer::is_outside_agent_thread_id(thread.as_str())
+        {
             return Err(OrchestratorError::not_found(
                 "thread_not_found",
                 format!("No thread {thread} for this user."),
@@ -185,4 +192,61 @@ pub(crate) fn limit_arg(input: &Value) -> Option<usize> {
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .filter(|n| *n > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn outside_agent_parent_is_hidden_refuses_turns_and_skips_child_delivery() {
+        let h = crate::tests::harness().await;
+        let parent_id = ThreadId::new("outside-agent-dev-session1").expect("tid");
+        let ctx = crate::tests::ctx(parent_id.as_str());
+        let delegated = h
+            .engine
+            .call_tool(
+                "t3_delegate",
+                &ctx,
+                &json!({ "task": "child work", "mode": "async" }),
+            )
+            .await;
+        let task_id = crate::model::TaskId::new(delegated["taskId"].as_str().expect("taskId"))
+            .expect("valid taskId");
+        let task = h.engine.store().task(&task_id).await.expect("task").expect("exists");
+        assert_eq!(
+            task.delivery,
+            crate::model::Delivery::Skipped,
+            "outside-agent child must skip parent delivery so no ghost turn runs"
+        );
+
+        let err = h
+            .engine
+            .refuse_link_parent(&parent_id)
+            .await
+            .expect_err("direct turn on outside-agent parent must be refused");
+        assert_eq!(err.code(), "outside_agent_parent");
+
+        let listed = h
+            .engine
+            .thread_list(&ctx.scope, None, None)
+            .await
+            .expect("list");
+        let ids: Vec<&str> = listed["threads"]
+            .as_array()
+            .expect("threads")
+            .iter()
+            .filter_map(|t| t["threadId"].as_str())
+            .collect();
+        assert!(
+            !ids.contains(&parent_id.as_str()),
+            "outside-agent parent must not appear in thread_list: {ids:?}"
+        );
+        let read_err = h
+            .engine
+            .thread_read(&ctx, &parent_id, None)
+            .await
+            .expect_err("thread_read on outside-agent parent must fail");
+        assert_eq!(read_err.code(), "thread_not_found");
+    }
 }

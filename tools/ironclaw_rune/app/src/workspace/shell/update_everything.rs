@@ -39,12 +39,15 @@ pub fn offer(s: &State) -> Option<Plan> {
     (plan.has_updates() && plan.is_more_than_this_mac()).then_some(plan)
 }
 
-/// Open the dialog, and look the newest CLI releases up again for it.
+/// Open the dialog, and look the newest CLI releases up again for it, and
+/// check again any computer whose ZLO answer is stale (its row says
+/// "Checking…" until it answers).
 pub fn open(s: &mut State) {
     s.workspace.update_preview.open = false;
     s.remote.everything.confirming = true;
     s.remote.everything.skipped_open = false;
     everything::read_all(s, true);
+    updates::check_stale(s);
 }
 
 fn hover_wash(p: &Palette) -> Color {
@@ -374,11 +377,15 @@ pub fn run_card(s: &State, k: &Kit, layer: &mut Vec<El>) -> bool {
     true
 }
 
-/// What a computer's ZLO gets, for the dialog's table.
-pub fn zlo_cell(step: Option<&ZloStep>) -> String {
+/// What a computer's ZLO gets, for the dialog's table; `checking` while
+/// it is being checked again.
+pub fn zlo_cell(step: Option<&ZloStep>, checking: bool) -> String {
     let Some(step) = step else {
-        return "—".into();
+        return if checking { "Checking…" } else { "—" }.into();
     };
+    if checking {
+        return format!("{} · checking…", zlo_cell(Some(step), false));
+    }
     let p = step.pending();
     let what = if p.behind > 0 {
         updates::changes(p.behind)
@@ -452,7 +459,8 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
     }
     let p = &s.palette;
     let plan = everything::plan_of(s);
-    let checking = s.remote.updates.checking;
+    let refreshing = &s.remote.updates.refreshing;
+    let checking = s.remote.updates.checking || !refreshing.is_empty();
     let (title, description) = match plan.summary(false) {
         Some(line) => (
             format!("{line}?"),
@@ -470,7 +478,13 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
     };
     let mut body = col().w_full().gap(12.).px(16.).pb(16.);
     let updating: Vec<&PlanRow> = plan.updating().collect();
-    if !updating.is_empty() {
+    // Computers being checked again that have nothing to update yet: a row
+    // each, so the wait for them shows.
+    let pending: Vec<everything::Member> = everything::members(s)
+        .into_iter()
+        .filter(|m| refreshing.contains(&m.key) && !updating.iter().any(|r| r.key == m.key))
+        .collect();
+    if !updating.is_empty() || !pending.is_empty() {
         let head = |s: &str, w: Option<f32>| {
             let cell = t(s.to_string(), XS, p.text_faint);
             match w {
@@ -509,8 +523,32 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
                     .gap(12.)
                     .items_start()
                     .child(name)
-                    .child(t(zlo_cell(r.zlo.as_ref()), XS, p.text).w(120.).wrap())
+                    .child(
+                        t(
+                            zlo_cell(r.zlo.as_ref(), refreshing.contains(&r.key)),
+                            XS,
+                            p.text,
+                        )
+                        .w(120.)
+                        .wrap(),
+                    )
                     .child(clis),
+            );
+        }
+        for m in &pending {
+            table = table.child(
+                row()
+                    .key(format!("update-all-{}", m.key))
+                    .w_full()
+                    .gap(12.)
+                    .items_start()
+                    .child(
+                        col()
+                            .w(110.)
+                            .child(tw(m.label.clone(), SM, MEDIUM, p.text).truncate()),
+                    )
+                    .child(t(zlo_cell(None, true), XS, p.text_muted).w(120.))
+                    .child(t("—", XS, p.text_muted).grow(1.).shrink().min_w(0.)),
             );
         }
         body = body.child(table);
@@ -573,14 +611,15 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .build(k),
     );
     if plan.has_updates() {
-        let busy = s.remote.updates.busy() || everything::running(s);
+        let busy = s.remote.updates.busy() || everything::running(s) || checking;
+        let label = if checking { "Checking…" } else { "Update" };
         let icon = if plan.restarts_this_mac() {
             &icons::REFRESH_CW
         } else {
             &icons::DOWNLOAD
         };
         buttons = buttons.child(
-            rune_kit::Button::new("Update")
+            rune_kit::Button::new(label)
                 .variant(rune_kit::ButtonVariant::Contrast)
                 .icon(icon)
                 .disabled(busy)
@@ -674,13 +713,25 @@ mod tests {
 
     #[test]
     fn the_table_says_what_each_computer_gets() {
-        assert_eq!(zlo_cell(None), "—");
-        assert_eq!(zlo_cell(Some(&ZloStep::Download(pending(3)))), "3 changes");
+        assert_eq!(zlo_cell(None, false), "—");
         assert_eq!(
-            zlo_cell(Some(&ZloStep::Install(pending(1)))),
+            zlo_cell(Some(&ZloStep::Download(pending(3))), false),
+            "3 changes"
+        );
+        assert_eq!(
+            zlo_cell(Some(&ZloStep::Install(pending(1))), false),
             "1 change, downloaded"
         );
-        assert_eq!(zlo_cell(Some(&ZloStep::OneGo(pending(0)))), "bbbbbbb");
+        assert_eq!(
+            zlo_cell(Some(&ZloStep::OneGo(pending(0))), false),
+            "bbbbbbb"
+        );
+        // Being checked again as the dialog opens.
+        assert_eq!(zlo_cell(None, true), "Checking…");
+        assert_eq!(
+            zlo_cell(Some(&ZloStep::Download(pending(3))), true),
+            "3 changes · checking…"
+        );
         assert_eq!(
             cli_cells(&row("studio", None, vec![cli("Codex")], 0)),
             vec!["Codex 0.1.0 → 0.2.0"]
