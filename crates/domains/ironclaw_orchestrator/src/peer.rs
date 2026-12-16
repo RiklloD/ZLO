@@ -450,6 +450,13 @@ impl Engine {
                  its tasks' threads to talk to that work.",
             ));
         }
+        if is_outside_agent_thread_id(thread.as_str()) {
+            return Err(OrchestratorError::request(
+                "outside_agent_parent",
+                "This thread holds an outside MCP agent's tasks and takes no messages. Open one \
+                 of its tasks' threads to talk to that work.",
+            ));
+        }
         Ok(())
     }
 

@@ -623,8 +623,11 @@ impl Engine {
         if let Err(error) = self.settle_earlier_attempts(&task).await {
             tracing::debug!(%error, "could not settle the earlier attempts of a retried task");
         }
-        if req.peer_origin.is_some() {
-            // The linking side reads the result over the link.
+        if req.peer_origin.is_some()
+            || crate::peer::is_outside_agent_thread_id(parent.thread_id.as_str())
+        {
+            // The linking side or outside MCP agent reads results via `t3_task`;
+            // neither parent thread takes turns of its own.
             self.store
                 .set_delivery(&task.id, Delivery::None, Delivery::Skipped, now_ms())
                 .await?;
