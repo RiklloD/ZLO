@@ -28,16 +28,28 @@ zlo_self_and_ancestors() {
   printf '%s ' "$out"
 }
 
+# PIDs (one per line) of every process whose name is one of $@, from the
+# whole process table (`comm` is a path on macOS, a name on Linux). Never
+# `pgrep`: on macOS it leaves out its caller's ancestors, and the ZLO an
+# in-app update must quit (the window, its backend) is exactly that.
+zlo_named_pids() {
+  ps -A -o pid= -o comm= 2>/dev/null | while read -r pid comm; do
+    for want in "$@"; do
+      [ "${comm##*/}" = "$want" ] && { printf '%s\n' "$pid"; break; }
+    done
+  done
+}
+
 # PIDs (one per line) whose executable is <$1>/Contents/MacOS/zlo or
 # …/zlo-backend, $1 being a .app; the window first. Excludes this shell and
 # its ancestors. The candidates come from the kernel's process names (`zlo`
-# also covers the `~/.zlo/bin/zlo` link), then each one's executable path
-# must match exactly.
+# also covers the `~/.zlo/bin/zlo` link, ancestors included), then each
+# one's executable path must match exactly.
 zlo_bundle_pids() {
   real=$(cd "$1" 2>/dev/null && pwd -P) || return 0
   skip=$(zlo_self_and_ancestors)
   for want in zlo zlo-backend; do
-    for pid in $( { pgrep -x zlo; pgrep -x zlo-backend; } 2>/dev/null | sort -un); do
+    for pid in $(zlo_named_pids zlo zlo-backend | sort -un); do
       case "$skip" in *" $pid "*) continue ;; esac
       [ "$(zlo_exe_of "$pid")" = "$real/Contents/MacOS/$want" ] && printf '%s\n' "$pid"
     done
