@@ -118,7 +118,7 @@ pub fn banner(s: &State, k: &Kit, page: Page) -> Option<El> {
             };
             let mut button = choice(&text, target.focused);
             if !target.focused && target.ready {
-                button = button.on_press(move |s: &mut State| peers::focus(s, &key));
+                button = button.on_press(move |s: &mut State| peers::focus_settings(s, &key));
             }
             picker = picker.child(pressable(button.build(k)).key(format!("target-{}", target.key)));
         }

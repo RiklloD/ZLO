@@ -744,6 +744,15 @@ pub(super) fn switched(
 ) {
     let old = s.onboarding.computer.key();
     let changed = old != computer.key() || mode == Mode::Switch;
+    // A switch made from a machine-scoped Settings page lands on that page
+    // (`peers::focus_settings`); any other landing ends the intent.
+    let settings_page = s
+        .remote
+        .keep_settings_on
+        .take()
+        .filter(|on| *on == computer.key())
+        .map(|_| s.page)
+        .filter(|page| crate::pages::target::machine_scoped(*page));
     // Prompts sent just before leaving a computer: it becomes a peer below,
     // and follows them until its backend lists their runs.
     let mut left_sent = None;
@@ -807,6 +816,10 @@ pub(super) fn switched(
         s.remote.last_thread.get(&key).cloned()
     };
     crate::workspace::connected(s, session, inbox, reopen, tx);
+    if let Some(page) = settings_page {
+        s.page = page;
+        crate::pages::opened(s, page);
+    }
     super::pairing::connected(s);
     super::linked::start_polling(s);
     super::peers::sync(s);
@@ -877,8 +890,9 @@ fn failed(s: &mut State, mode: Mode, problem: Problem) {
         super::failback::schedule(s);
         return;
     }
-    // The attempt a thread click rode on is over.
+    // The attempt a thread click (or a Settings switch) rode on is over.
     s.remote.pending_thread = None;
+    s.remote.keep_settings_on = None;
     // A tunnel the failed attempt opened has no adopter.
     super::retain_tunnels(s);
     if mode == Mode::Switch

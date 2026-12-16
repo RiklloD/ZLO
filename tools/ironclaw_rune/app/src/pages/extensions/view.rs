@@ -623,12 +623,23 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
     } else {
         sm_medium()
     });
-    let info = col().grow(1.).min_w(0.).child(title.color(p.text)).child(
+    let mut info = col().grow(1.).min_w(0.).child(title.color(p.text)).child(
         text(computer::summary(status))
             .font(xs())
             .color(p.text_muted)
             .wrap(),
     );
+    // What the desktop still needs (Linux: no session, or GNOME Shell's
+    // helper missing or not loaded yet).
+    if let Some(guidance) = computer::guidance(s) {
+        info = info.child(
+            text(guidance)
+                .font(xs())
+                .color(p.text)
+                .wrap()
+                .key("computer-use-guidance"),
+        );
+    }
     let mut head = row().w_full().gap(8.).center_y().child(info).child(
         outlined_tag(
             p,

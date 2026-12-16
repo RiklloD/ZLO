@@ -666,7 +666,13 @@ impl ProductSurface for ComputerUseProductSurface {
         } else if request.view_id == COMPUTER_USE_READINESS_VIEW.id {
             require_operator(&caller)?;
             let _: ComputerUseReadinessRequest = decode(request.input)?;
-            readiness_item(&self.readiness.readiness())?
+            // The probe runs programs (`gnome-extensions`, up to seconds):
+            // off the async workers.
+            let probe = Arc::clone(&self.readiness);
+            let readiness = tokio::task::spawn_blocking(move || probe.readiness())
+                .await
+                .map_err(ProductSurfaceError::internal_from)?;
+            readiness_item(&readiness)?
         } else if request.view_id == COMPUTER_USE_PLUGIN_VIEW.id {
             require_operator(&caller)?;
             let _: ComputerUsePluginRequest = decode(request.input)?;
