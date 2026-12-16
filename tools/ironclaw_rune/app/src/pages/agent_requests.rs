@@ -1,5 +1,6 @@
 //! Cards for requests agents raise (a secret, a machine to link) and the
-//! Computers page's "Linked environments" section. Behaviour lives in
+//! Computers page's "Cloud & agent-only links" section (agent links that
+//! reach no saved computer; a saved computer's link is on its own card). Behaviour lives in
 //! `remote::linked`; this file only draws.
 
 use rune::{El, col, row, text};
@@ -415,16 +416,27 @@ static EMPTY: std::sync::LazyLock<rune::TextEdit> =
 static EMPTY_SECRET: std::sync::LazyLock<rune::TextEdit> =
     std::sync::LazyLock::new(|| rune::TextEdit::new("").secure());
 
-/// Settings → Computers → Linked environments.
-/// The caption on an agent link whose computer has its own card above.
-pub(crate) const ON_CARD_CAPTION: &str = "Access & status on its card above";
+/// Settings → Computers: the heading over [`linked_section`].
+pub(crate) const LINKS_HEADING: &str = "Cloud & agent-only links";
 
 /// Whether the agent link to `env` belongs to a saved computer, whose
-/// card's Agents rows already show its access and state.
+/// card's Agents rows show its access, state and Balance: it is left out
+/// of this section.
 pub(crate) fn shown_on_computer_card(s: &State, env: &str) -> bool {
     crate::remote::saved(s)
         .iter()
         .any(|e| e.environment_id == env)
+}
+
+/// The links this section lists: every one that is no saved computer's.
+pub(crate) fn listed_links(s: &State) -> Vec<&zlo_client::peer::PeerLinkSummary> {
+    match &s.remote.linked.links {
+        Some(Ok(links)) => links
+            .iter()
+            .filter(|l| !shown_on_computer_card(s, &l.environment_id))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 pub fn linked_section(s: &State, k: &Kit) -> El {
@@ -449,14 +461,14 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
             ))
         }
         Some(Err(e)) => card = card.child(styled(e.clone(), xs(), p.danger).wrap()),
-        Some(Ok(links)) if links.is_empty() => {
+        Some(Ok(_)) if listed_links(s).is_empty() => {
             card = card.child(muted(
                 p,
-                "No agent links yet. Agents here can only work on this computer.",
+                "No cloud or agent-only links. A computer above is linked on its own card.",
             ));
         }
-        Some(Ok(links)) => {
-            for link in links {
+        Some(Ok(_)) => {
+            for link in listed_links(s) {
                 let env = link.environment_id.clone();
                 let pref = link.preference;
                 let access_tone =
@@ -465,13 +477,9 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                     } else {
                         Tone::Secondary
                     };
-                // A saved computer's card already shows this link's access
-                // and whether it was revoked: say only where to look.
-                let on_card = shown_on_computer_card(s, &env);
+                let cloud = crate::pages::computers::is_cloud_link(&link.urls);
                 let mut caption = format!("until {}", link.expires_at.format("%Y-%m-%d"));
-                if on_card {
-                    caption = ON_CARD_CAPTION.to_string();
-                } else if let Some(url) = link.urls.first() {
+                if let Some(url) = link.urls.first() {
                     caption.push_str(&format!(
                         " · {}",
                         url.strip_prefix("https://").unwrap_or(url)
@@ -514,7 +522,15 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                                 .center()
                                 .radius(8.)
                                 .fill(block_fill(p))
-                                .child(glyph(&crate::icons::BOT, 14., p.text_muted)),
+                                .child(glyph(
+                                    if cloud {
+                                        &crate::icons::CLOUD
+                                    } else {
+                                        &crate::icons::BOT
+                                    },
+                                    14.,
+                                    p.text_muted,
+                                )),
                         )
                         .child(
                             col()
@@ -530,23 +546,12 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                                                 .font(sm_medium())
                                                 .color(p.text),
                                         )
-                                        .children((!on_card).then(|| {
-                                            tag(p, access_label(link.access), access_tone)
-                                        }))
+                                        .child(tag(p, access_label(link.access), access_tone))
                                         .children(
-                                            (link.revoked && !on_card)
-                                                .then(|| tag(p, "Revoked", Tone::Danger)),
+                                            link.revoked.then(|| tag(p, "Revoked", Tone::Danger)),
                                         ),
                                 )
-                                .child(
-                                    styled(
-                                        caption,
-                                        if on_card { xs() } else { MONO_XS },
-                                        p.text_muted,
-                                    )
-                                    .truncate()
-                                    .min_w(0.),
-                                )
+                                .child(styled(caption, MONO_XS, p.text_muted).truncate().min_w(0.))
                                 .children(
                                     linked::expiry_note(link, chrono::Utc::now())
                                         .map(|note| styled(note, xs(), p.warning).wrap()),
@@ -567,7 +572,7 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
             }
         }
     }
-    // Disclosure row: Link another computer
+    // Disclosure row: Link another computer by code
     let form_open = s.remote.page.linked_form_open || l.link_code.is_some();
     let mut link_zone = col().key("link-computer-disclosure").w_full();
     link_zone = link_zone.child(
@@ -590,7 +595,12 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                 14.,
                 p.text_muted,
             ))
-            .child(label("Link another computer", XS, 500., p.text_muted)),
+            .child(label(
+                "Link another computer by code",
+                XS,
+                500.,
+                p.text_muted,
+            )),
     );
     if form_open {
         let mut form = col()

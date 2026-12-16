@@ -1,13 +1,16 @@
 //! Settings → Computers: the Mesh Map hero card.
 //!
-//! Shows at a glance how This Mac, Tailscale, your other computers and paired
-//! devices fit together, with a single status strip underneath that names the
-//! next missing Tailscale step (if any) and fixes it in one click.
+//! Shows at a glance how this computer, Tailscale, your other computers,
+//! clouds and phones fit together: this computer on the left, Tailscale in
+//! the middle, and on the right one chip per computer (with its agent-link
+//! mark), one per cloud or agent-only link, and one for phones. A single
+//! status strip underneath names the next missing Tailscale step (if any)
+//! and fixes it in one click.
 
 use rune::{Color, El, col, el, row};
 use rune_kit::Kit;
-use zlo_client::environment_access::DeviceSummary;
-use zlo_client::environments::{RouteKind, SavedEnvironment, THIS_MAC};
+use zlo_client::environments::{RouteKind, SavedEnvironment, THIS_MAC, host_of};
+use zlo_client::peer::PeerLinkSummary;
 use zlo_client::tailnet::TailscaleState;
 
 use crate::design::kit::loops;
@@ -21,6 +24,8 @@ use crate::pages::flash;
 use crate::remote::pairing;
 use crate::remote::{self, EnvState};
 use crate::state::State;
+
+use super::roles::LinkMark;
 
 pub(super) const TAILSCALE_DOWNLOAD_URL: &str = "https://tailscale.com/download";
 pub(super) const TAILSCALE_DNS_ADMIN_URL: &str = "https://login.tailscale.com/admin/dns";
@@ -285,6 +290,60 @@ pub(super) fn os_icon(os: &str, ssh_only: bool) -> &'static rune::Icon {
     }
 }
 
+/// A chip in the map's right column: `lead` (a status dot), an icon, the
+/// name with a quiet second word, and `trail` (the link mark) at the far
+/// edge.
+fn far_chip(
+    p: &Palette,
+    lead: Option<El>,
+    icon: &'static rune::Icon,
+    name: &str,
+    kind: Option<&str>,
+    trail: Option<El>,
+) -> El {
+    row()
+        .w_full()
+        .h(28.)
+        .px(8.)
+        .gap(6.)
+        .center_y()
+        .radius(CONTROL_RADIUS)
+        .continuous_corners()
+        .fill(block_fill(p))
+        .children(lead)
+        .child(glyph(icon, 14., p.text_muted))
+        .child(
+            label(name.to_string(), XS, 500., p.text)
+                .single_line()
+                .truncate()
+                .min_w(0.),
+        )
+        .children(kind.map(|kind| label(format!("· {kind}"), XS, 400., p.text_faint).single_line()))
+        .child(el().grow(1.))
+        .children(trail)
+}
+
+/// The agent-link mark at a computer chip's far edge: ⇄ both ways, → or ←
+/// one way, an amber or red dot when a direction is blocked or revoked.
+fn link_mark_el(p: &Palette, mark: LinkMark) -> El {
+    let el = match mark {
+        LinkMark::TwoWay => glyph(&crate::icons::ARROW_LEFT_RIGHT, 13., p.success),
+        LinkMark::Outbound => glyph(&crate::icons::ARROW_RIGHT, 13., p.text_muted),
+        LinkMark::Inbound => glyph(&crate::icons::ARROW_LEFT, 13., p.text_muted),
+        LinkMark::Blocked => dot(p, Tone::Warning, false),
+        LinkMark::Revoked => dot(p, Tone::Danger, false),
+    };
+    row().center().w(14.).h(14.).label(mark.words()).child(el)
+}
+
+/// The agent-link mark of saved computer `env`, once both directions
+/// were checked.
+pub(super) fn peer_link_mark(s: &State, env: &SavedEnvironment) -> Option<LinkMark> {
+    let model = super::sync::agent_model(s, &env.environment_id, &env.label)?;
+    let [(_, out), (_, back)] = model.rows?;
+    super::roles::link_mark(&out, &back)
+}
+
 fn peer_chip(s: &State, env: &SavedEnvironment, active: bool) -> El {
     let p = &s.palette;
     let st = remote::state_of(s, &env.environment_id);
@@ -295,45 +354,36 @@ fn peer_chip(s: &State, env: &SavedEnvironment, active: bool) -> El {
         EnvState::Blocked(_) => (Tone::Danger, false),
     };
     let ssh_only = !env.routes.is_empty() && env.routes.iter().all(|r| r.kind == RouteKind::Ssh);
-    let icon = os_icon(peer_os(s, env), ssh_only);
+    let os = peer_os(s, env);
     let rim = if active {
         p.border_strong
     } else {
         Color::TRANSPARENT
     };
     let id = env.environment_id.clone();
-    row()
-        .key(format!("mesh-peer-{id}"))
-        .w_full()
-        .h(28.)
-        .px(8.)
-        .gap(6.)
-        .center_y()
-        .radius(CONTROL_RADIUS)
-        .continuous_corners()
-        .fill(block_fill(p))
-        .border(1., rim)
-        .press_scale(motion::press_card())
-        .on_press(move |s: &mut State| {
-            if s.onboarding.computer.key() != id {
-                remote::peers::focus(s, &id);
-            }
-        })
-        .child(dot(p, tone, breathing))
-        .child(glyph(icon, 14., p.text_muted))
-        .child(
-            label(env.label.clone(), XS, 500., p.text)
-                .single_line()
-                .truncate()
-                .min_w(0.),
-        )
+    far_chip(
+        p,
+        Some(dot(p, tone, breathing)),
+        os_icon(os, ssh_only),
+        &env.label,
+        super::roles::os_badge(os),
+        peer_link_mark(s, env).map(|mark| link_mark_el(p, mark)),
+    )
+    .key(format!("mesh-peer-{id}"))
+    .border(1., rim)
+    .press_scale(motion::press_card())
+    .on_press(move |s: &mut State| {
+        if s.onboarding.computer.key() != id {
+            remote::peers::focus(s, &id);
+        }
+    })
 }
 
-fn peer_os<'a>(s: &'a State, env: &SavedEnvironment) -> &'a str {
+pub(super) fn peer_os<'a>(s: &'a State, env: &SavedEnvironment) -> &'a str {
     let host = env
         .routes
         .first()
-        .map(|r| zlo_client::environments::host_of(&r.url).to_ascii_lowercase())
+        .map(|r| host_of(&r.url).to_ascii_lowercase())
         .unwrap_or_default();
     s.remote
         .page
@@ -348,27 +398,62 @@ fn peer_os<'a>(s: &'a State, env: &SavedEnvironment) -> &'a str {
         .unwrap_or("")
 }
 
-fn devices_chip_label(devices: &[DeviceSummary]) -> Option<String> {
-    let active: Vec<&DeviceSummary> = devices.iter().filter(|d| d.revoked_at.is_none()).collect();
-    if active.is_empty() {
-        return None;
-    }
-    let phones = active
+/// What the map's right column holds, as plain words (the view draws it;
+/// tests read it).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FarModel {
+    /// One chip per saved computer: `(environment id, label)`.
+    pub computers: Vec<(String, String)>,
+    /// Live agent links that are no saved computer: `(label, is a cloud)`.
+    pub links: Vec<(String, bool)>,
+    /// "1 phone" / "3 phones": phones only, never apps on a computer or
+    /// agent links (those computers have their own chip).
+    pub phones: Option<String>,
+}
+
+pub(crate) fn far_model(s: &State) -> FarModel {
+    let computers = remote::saved(s)
         .iter()
-        .filter(|d| super::roles::is_mobile(&d.os))
-        .count();
-    let others = active.len() - phones;
-    Some(match (phones, others) {
-        (1, 0) => "1 phone".into(),
-        (p, 0) => format!("{p} phones"),
-        (0, 1) => "1 paired device".into(),
-        (0, o) => format!("{o} paired devices"),
-        (p, o) => format!(
-            "{p} {} · {o} {}",
-            if p == 1 { "phone" } else { "phones" },
-            if o == 1 { "computer" } else { "computers" }
-        ),
-    })
+        .map(|e| (e.environment_id.clone(), e.label.clone()))
+        .collect();
+    let links = agent_only_links(s)
+        .into_iter()
+        .filter(|l| !l.revoked)
+        .map(|l| (l.label.clone(), super::roles::is_cloud_link(&l.urls)))
+        .collect();
+    let phones = match &s.remote.page.devices {
+        Some(Ok(list)) => super::roles::phones_label(list),
+        _ => None,
+    };
+    FarModel {
+        computers,
+        links,
+        phones,
+    }
+}
+
+/// This computer's agent links that reach no saved computer (a cloud, a
+/// computer linked by code only): the ones the page lists under "Cloud &
+/// agent-only links". A saved computer's link lives on its own card.
+pub(crate) fn agent_only_links(s: &State) -> Vec<&PeerLinkSummary> {
+    let Some(Ok(links)) = &s.remote.linked.links else {
+        return Vec::new();
+    };
+    let saved = remote::saved(s);
+    links
+        .iter()
+        .filter(|l| !saved.iter().any(|e| e.environment_id == l.environment_id))
+        .collect()
+}
+
+/// `https://loriks-mac.tail1.ts.net:8443` → `loriks-mac`: the tailnet's
+/// own name is said once, under the Tailscale node.
+fn short_host(url: &str) -> String {
+    let host = host_of(url);
+    match host.split_once('.') {
+        Some((first, _)) if host.ends_with(".ts.net") => first.to_string(),
+        _ => host.to_string(),
+    }
 }
 
 /// The Mesh Map hero card at the top of Settings → Computers.
@@ -406,7 +491,7 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
         .as_ref()
         .and_then(|d| d.tailnet_url.as_ref())
     {
-        url.strip_prefix("https://").unwrap_or(url).to_string()
+        short_host(url)
     } else if matches!(step, NextStep::TurnOnAccess) {
         "Local only".to_string()
     } else {
@@ -483,9 +568,11 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
         ),
     };
 
-    // Far column (right): saved computers + paired devices summary
+    // Far column (right): computers, then clouds & agent-only links, then
+    // phones. Each thing is on the map once.
     let saved = remote::saved(s);
-    let mut far = col().w(196.).gap(6.);
+    let model = far_model(s);
+    let mut far = col().w(216.).gap(6.);
     let visible: Vec<&SavedEnvironment> = if matches!(step, NextStep::InstallTailscale) {
         saved
             .iter()
@@ -510,30 +597,30 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
                 .child(styled(format!("+{extra} more"), xs(), p.text_muted)),
         );
     }
-    if let Some(Ok(list)) = &s.remote.page.devices
-        && let Some(summary) = devices_chip_label(list)
-    {
+    for (ix, (name, cloud)) in model.links.iter().enumerate().take(2) {
         far = far.child(
-            row()
-                .key("mesh-devices-chip")
-                .w_full()
-                .h(28.)
-                .px(8.)
-                .gap(6.)
-                .center_y()
-                .radius(CONTROL_RADIUS)
-                .continuous_corners()
-                .fill(block_fill(p))
-                .child(dot(p, Tone::Success, false))
-                .child(glyph(&crate::icons::SMARTPHONE, 14., p.text_muted))
-                .child(
-                    label(summary, XS, 500., p.text)
-                        .single_line()
-                        .truncate()
-                        .min_w(0.),
-                ),
+            far_chip(
+                p,
+                None,
+                if *cloud {
+                    &crate::icons::CLOUD
+                } else {
+                    &crate::icons::BOT
+                },
+                name,
+                (!*cloud).then_some("Agents only"),
+                Some(link_mark_el(p, LinkMark::Outbound)),
+            )
+            .key(format!("mesh-link-{ix}")),
         );
-    } else if visible.is_empty() {
+    }
+    if let Some(phones) = &model.phones {
+        far = far.child(
+            far_chip(p, None, &crate::icons::SMARTPHONE, phones, None, None)
+                .key("mesh-devices-chip"),
+        );
+    }
+    if visible.is_empty() && model.links.is_empty() && model.phones.is_none() {
         far = far.child(
             row()
                 .key("mesh-empty-far")
@@ -557,7 +644,7 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
         .gap(0.)
         .child(map_node(
             p,
-            &crate::icons::LAPTOP,
+            os_icon(std::env::consts::OS, false),
             &crate::system::this_computer_label(),
             &hub_caption,
             hub_tone,
@@ -597,15 +684,6 @@ pub(super) fn hero(s: &State, k: &Kit) -> El {
 fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
     let p = &s.palette;
     let computer_count = remote::saved(s).len() + usize::from(!s.remote.app_only);
-    let active_device_count = s
-        .remote
-        .page
-        .devices
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .map(|list| list.iter().filter(|d| d.revoked_at.is_none()).count())
-        .unwrap_or(0);
-
     let (icon, ink, breathing, title, detail): (&'static rune::Icon, Color, bool, String, String) =
         match step {
             NextStep::InstallTailscale => (
@@ -676,18 +754,10 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
                         "computers"
                     }
                 ));
-                if active_device_count > 0 {
-                    parts.push(format!(
-                        "{active_device_count} {}",
-                        if active_device_count == 1 {
-                            "device"
-                        } else {
-                            "devices"
-                        }
-                    ));
-                }
                 if !version.is_empty() {
-                    parts.push(format!("Tailscale {version}"));
+                    // "1.104.7-tfb3b9b296-g0651cc45e" → "1.104.7".
+                    let short = version.split('-').next().unwrap_or(version);
+                    parts.push(format!("Tailscale {short}"));
                 }
                 (
                     &crate::icons::SHIELD_CHECK,
@@ -760,7 +830,10 @@ fn status_strip(s: &State, k: &Kit, step: &NextStep) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zlo_client::environment_access::{EnvironmentDescriptor, PairingMethod};
+    use zlo_client::environment_access::{
+        DevicePairedBy, DeviceScope, DeviceSummary, EnvironmentDescriptor, PairingMethod,
+        PeerLinkAccess,
+    };
     use zlo_client::tailnet::TailnetSelfInfo;
 
     fn running_info(dns: &str, suffix: &str, https_ready: bool) -> TailnetSelfInfo {
@@ -822,5 +895,95 @@ mod tests {
             peer_links: false,
         });
         assert!(matches!(next_step(&s), NextStep::Ready { .. }));
+    }
+
+    fn device(label: &str, os: &str, peer_link: Option<PeerLinkAccess>) -> DeviceSummary {
+        DeviceSummary {
+            device_id: format!("{label}-{os}-{}", peer_link.is_some()),
+            label: label.into(),
+            os: os.into(),
+            app_version: "1.0.0".into(),
+            paired_by: DevicePairedBy::OneTimeCode,
+            created_at: chrono::Utc::now(),
+            last_seen_at: None,
+            revoked_at: None,
+            current: false,
+            scopes: DeviceScope::all(),
+            peer_link,
+            expires_at: None,
+            environment_id: None,
+        }
+    }
+
+    /// The bug report: the chip said "1 phone · 2 computers" for one phone
+    /// plus fedora's app and fedora's agent link. Only phones are counted;
+    /// fedora is on the map once, as its own chip.
+    #[test]
+    fn far_column_counts_phones_only_and_each_thing_once() {
+        let mut s = crate::chat::fixtures::test_state();
+        s.fixture = true;
+        s.remote.registry.environments = vec![SavedEnvironment {
+            environment_id: "env-b".into(),
+            label: "fedora".into(),
+            routes: Vec::new(),
+            legacy_token: false,
+        }];
+        s.remote.page.devices = Some(Ok(vec![
+            device("Xiaomi", "Android", None),
+            device("fedora", "linux", None),
+            device("fedora", "linux", Some(PeerLinkAccess::Operate)),
+        ]));
+        let link = |env: &str, label: &str, url: &str, revoked| PeerLinkSummary {
+            environment_id: env.into(),
+            label: label.into(),
+            urls: vec![url.into()],
+            access: PeerLinkAccess::Operate,
+            linked_at: chrono::Utc::now(),
+            expires_at: chrono::Utc::now(),
+            preference: Default::default(),
+            revoked,
+        };
+        s.remote.linked.links = Some(Ok(vec![
+            link("cloud", "Verpin cloud", "https://x.convex.site/zlo", false),
+            link("env-b", "fedora", "https://fedora.tail1.ts.net", false),
+            link("vps", "vps", "https://vps.tail1.ts.net", false),
+            link("gone", "Old cloud", "https://old.example.com", true),
+        ]));
+
+        let far = far_model(&s);
+        assert_eq!(far.computers, [("env-b".to_string(), "fedora".to_string())]);
+        assert_eq!(
+            far.links,
+            [
+                ("Verpin cloud".to_string(), true),
+                ("vps".to_string(), false)
+            ]
+        );
+        assert_eq!(far.phones.as_deref(), Some("1 phone"));
+
+        // An agent link on a phone-like OS is still no phone; a revoked
+        // phone is gone; two phones say so.
+        let mut revoked = device("Old phone", "iOS", None);
+        revoked.revoked_at = Some(chrono::Utc::now());
+        s.remote.page.devices = Some(Ok(vec![
+            device("fedora", "linux", None),
+            device("tablet-agents", "Android", Some(PeerLinkAccess::Full)),
+            revoked,
+        ]));
+        assert_eq!(far_model(&s).phones, None);
+        s.remote.page.devices = Some(Ok(vec![
+            device("Pixel", "Android", None),
+            device("iPhone", "iOS", None),
+        ]));
+        assert_eq!(far_model(&s).phones.as_deref(), Some("2 phones"));
+    }
+
+    #[test]
+    fn hub_address_drops_the_tailnet_name() {
+        assert_eq!(
+            short_host("https://loriks-mac.tail1.ts.net:8443"),
+            "loriks-mac"
+        );
+        assert_eq!(short_host("http://192.168.1.4:3000"), "192.168.1.4");
     }
 }

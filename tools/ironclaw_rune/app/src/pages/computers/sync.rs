@@ -9,22 +9,25 @@ use rune_kit::Kit;
 use zlo_client::environment_access::PeerLinkAccess;
 use zlo_client::environments::THIS_MAC;
 use zlo_client::os_words::{THIS_COMPUTER, THIS_COMPUTER_UPPER};
+use zlo_client::peer::PeerLinkSummary;
 use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState};
 
 use super::roles::{self, AgentFix, DirStatus};
 use crate::pages::common::controls::{press_button, styled};
 use crate::pages::common::ts::{xs, xs_medium};
-use crate::pages::common::{Btn, switch, tag};
+use crate::pages::common::{Btn, block_fill, glyph, switch, tag};
 use crate::remote::agent_links::{self, Phase, Tone as LinkTone};
 use crate::remote::config_sync::{self, Tone as SyncTone};
+use crate::remote::linked::{self, access_label, preference_label};
 use crate::state::State;
 
-/// Width of a section's label column, so the three sections line up.
-const LABEL_W: f32 = 112.;
+/// Width of a section's label column, so the three sections line up
+/// ("This computer → fedora" fits on Linux).
+const LABEL_W: f32 = 136.;
 
 /// One labelled section of a computer card: `title` on the left (with an
 /// optional second line), `body` beside it.
-pub(super) fn section(s: &State, key: &str, title: &str, sub: Option<&str>, body: El) -> El {
+pub(super) fn section(s: &State, key: &str, title: &str, sub: Option<El>, body: El) -> El {
     let p = &s.palette;
     row()
         .w_full()
@@ -34,11 +37,33 @@ pub(super) fn section(s: &State, key: &str, title: &str, sub: Option<&str>, body
         .child(
             col()
                 .w(LABEL_W)
-                .gap(1.)
+                .gap(2.)
                 .child(styled(title, xs_medium(), p.text_muted))
-                .children(sub.map(|sub| styled(sub, xs(), p.text_faint))),
+                .children(sub),
         )
         .child(col().grow(1.).min_w(0.).gap(6.).child(body))
+}
+
+/// A section's second line: `from → to`, or `from ⇄ to` when `both`.
+pub(super) fn direction_sub(s: &State, from: &str, to: &str, both: bool) -> El {
+    let p = &s.palette;
+    let arrow = if both {
+        &crate::icons::ARROW_LEFT_RIGHT
+    } else {
+        &crate::icons::ARROW_RIGHT
+    };
+    row()
+        .w_full()
+        .gap(4.)
+        .center_y()
+        .label(if both {
+            format!("{from} and {to}, both ways")
+        } else {
+            format!("{from} to {to}")
+        })
+        .child(styled(from, xs(), p.text_faint).single_line())
+        .child(glyph(arrow, 11., p.text_faint))
+        .child(styled(to, xs(), p.text_faint).truncate().min_w(0.))
 }
 
 /// The settings-sync line: shown when carrying news (warn/bad/actionable)
@@ -123,7 +148,7 @@ pub(crate) fn agent_model(s: &State, key: &str, label: &str) -> Option<AgentMode
     );
     let back = roles::dir_status(
         &both.there_to_here,
-        inbound_record(s, key),
+        inbound_record(s, key, label),
         THIS_COMPUTER,
         label,
     );
@@ -170,52 +195,134 @@ pub(crate) fn operator_hints(
     hints
 }
 
-/// The link this computer holds to `key`: its access and whether it was
-/// revoked there. Only known while this computer's backend is the one
-/// the page reads.
-fn outbound_record(s: &State, key: &str) -> Option<(PeerLinkAccess, bool)> {
+/// The link this computer holds to `key` (a live one before a revoked
+/// one). Only known while this computer's backend is the one the page
+/// reads.
+pub(crate) fn outbound_link<'a>(s: &'a State, key: &str) -> Option<&'a PeerLinkSummary> {
     if crate::remote::backend_is_remote(s) {
         return None;
     }
     let links = s.remote.linked.links.as_ref()?.as_ref().ok()?;
-    let mine = links.iter().filter(|l| l.environment_id == key);
-    let mut best = None;
-    for l in mine {
-        if !l.revoked {
-            return Some((l.access, false));
-        }
-        best = Some((l.access, true));
+    let mut mine = links.iter().filter(|l| l.environment_id == key);
+    let first = mine.next()?;
+    if !first.revoked {
+        return Some(first);
     }
-    best
+    Some(mine.find(|l| !l.revoked).unwrap_or(first))
+}
+
+fn outbound_record(s: &State, key: &str) -> Option<(PeerLinkAccess, bool)> {
+    outbound_link(s, key).map(|l| (l.access, l.revoked))
 }
 
 /// The peer-link device `key` holds on this computer: its access and
 /// whether it was revoked here.
-fn inbound_record(s: &State, key: &str) -> Option<(PeerLinkAccess, bool)> {
+fn inbound_record(s: &State, key: &str, label: &str) -> Option<(PeerLinkAccess, bool)> {
     if crate::remote::backend_is_remote(s) || key == THIS_MAC {
         return None;
     }
     let devices = s.remote.page.devices.as_ref()?.as_ref().ok()?;
-    let mut best = None;
-    for d in devices
-        .iter()
-        .filter(|d| d.environment_id.as_deref() == Some(key))
-    {
-        let Some(access) = d.peer_link else { continue };
-        if d.revoked_at.is_none() {
-            return Some((access, false));
-        }
-        best = Some((access, true));
-    }
-    best
+    roles::inbound_link_record(devices, key, label)
 }
 
-/// The Agents section's body: one row per direction with its pill, and
-/// the one fix beside them.
-pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<El> {
+/// The access legend: each level and what it allows, in one quiet bar.
+fn access_legend(s: &State) -> El {
+    let p = &s.palette;
+    let mut bar = col()
+        .key("access-legend")
+        .w_full()
+        .px(10.)
+        .py(8.)
+        .gap(4.)
+        .radius(crate::design::CONTROL_RADIUS)
+        .continuous_corners()
+        .fill(block_fill(p));
+    for (access, allows) in roles::ACCESS_LEVELS {
+        bar = bar.child(
+            row()
+                .w_full()
+                .gap(10.)
+                .center_y()
+                .child(
+                    styled(access_label(access), xs_medium(), p.text_muted)
+                        .single_line()
+                        .w(84.),
+                )
+                .child(styled(allows, xs(), p.text_faint).truncate().min_w(0.)),
+        );
+    }
+    bar
+}
+
+/// Under the agent rows: how often agents here hand work to `label`
+/// (Balance), and forgetting the link — on the computer's own card, not
+/// in a second list further down.
+fn handoff_footer(s: &State, k: &Kit, link: &PeerLinkSummary, label: &str) -> El {
+    let p = &s.palette;
+    let env = link.environment_id.clone();
+    let pref = link.preference;
+    let confirming = s.remote.linked.confirm_forget.as_deref() == Some(env.as_str());
+    let (e1, e2, e3) = (env.clone(), env.clone(), env.clone());
+    let mut out = row()
+        .key(format!("handoff-{env}"))
+        .w_full()
+        .gap(6.)
+        .center_y()
+        .child(
+            styled(
+                if confirming {
+                    format!("Agents here stop handing work to {label}.")
+                } else {
+                    format!("How often agents here hand work to {label}")
+                },
+                xs(),
+                if confirming { p.danger } else { p.text_faint },
+            )
+            .truncate()
+            .min_w(0.)
+            .grow(1.),
+        );
+    if !link.revoked && !confirming {
+        out = out.child(press_button(
+            k,
+            &format!("pref-{env}"),
+            &format!("Balance: {}", preference_label(pref)),
+            Btn::Secondary,
+            None,
+            false,
+            move |s| linked::cycle_preference(s, e3.clone(), pref),
+        ));
+    }
+    out.child(if confirming {
+        press_button(
+            k,
+            &format!("forget-confirm-{env}"),
+            "Forget here",
+            Btn::Danger,
+            None,
+            false,
+            move |s| linked::forget(s, e1.clone()),
+        )
+    } else {
+        press_button(
+            k,
+            &format!("forget-{env}"),
+            "Forget link",
+            Btn::Quiet,
+            None,
+            false,
+            move |s| linked::ask_forget(s, e2.clone()),
+        )
+    })
+}
+
+/// The Agents section's body: one row per direction with its pill, the
+/// one fix beside them, then Balance for this computer's link. `legend`:
+/// this card is the one that explains the access levels.
+pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str, legend: bool) -> Option<El> {
     let p = &s.palette;
     let model = agent_model(s, key, label)?;
-    let mut lines = col().grow(1.).min_w(0.).gap(4.);
+    let mut lines = col().grow(1.).min_w(0.).gap(6.);
     if let Some(rows) = &model.rows {
         for (ix, (title, status)) in rows.iter().enumerate() {
             lines = lines.child(
@@ -251,11 +358,10 @@ pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<
     for hint in &model.hints {
         lines = lines.child(styled(hint.clone(), xs(), p.text_faint).wrap());
     }
-    if model.rows.is_some() {
-        lines = lines.child(styled(roles::ACCESS_LEGEND, xs(), p.text_faint).wrap());
-    }
     let mut actions = col().gap(6.);
+    let mut any_action = false;
     if let Some(fix) = model.fix {
+        any_action = true;
         let target = key.to_string();
         actions = actions.child(press_button(
             k,
@@ -272,6 +378,7 @@ pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<
         ));
     }
     if model.access_here {
+        any_action = true;
         let busy = s.remote.page.remote_access.busy;
         actions = actions.child(press_button(
             k,
@@ -283,12 +390,22 @@ pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<
             |s| crate::remote::pairing::set_remote_access(s, true),
         ));
     }
-    Some(
-        row()
-            .w_full()
-            .gap(10.)
-            .key(format!("agents-{key}"))
-            .child(lines)
-            .child(actions),
-    )
+    let mut top = row().w_full().gap(10.).child(lines);
+    if any_action {
+        top = top.child(actions);
+    }
+    let mut out = col()
+        .w_full()
+        .gap(8.)
+        .key(format!("agents-{key}"))
+        .child(top);
+    if let Some(link) = outbound_link(s, key) {
+        out = out
+            .child(handoff_footer(s, k, link, label))
+            .children(crate::pages::link_tasks::rows(s, k, key));
+    }
+    if legend && model.rows.is_some() {
+        out = out.child(access_legend(s));
+    }
+    Some(out)
 }

@@ -114,6 +114,11 @@ impl AgentLinks {
     pub fn running(&self, key: &str) -> bool {
         self.rows.get(key).is_some_and(|r| r.running.is_some())
     }
+
+    /// Scenes and tests: what the last pass for `key` came to.
+    pub fn set_fixture(&mut self, key: &str, phase: Phase) {
+        self.rows.entry(key.to_string()).or_default().phase = phase;
+    }
 }
 
 /// The person's "Link both ways": links may be made with this computer
@@ -422,12 +427,7 @@ fn direction(
 /// Tests outside this module: what the last pass for `key` came to.
 #[cfg(test)]
 pub(crate) fn set_phase_for_test(s: &mut State, key: &str, phase: Phase) {
-    s.remote
-        .agent_links
-        .rows
-        .entry(key.to_string())
-        .or_default()
-        .phase = phase;
+    s.remote.agent_links.set_fixture(key, phase);
 }
 
 #[cfg(test)]

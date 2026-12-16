@@ -7,6 +7,7 @@ use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState};
 
 use super::*;
 use crate::onboarding::gateway::Computer;
+use crate::pages::common::Tone;
 use crate::pages::computers::qr::{arm_revoke, cancel_revoke, confirm_revoke};
 use crate::pages::computers::sync::{agent_model, operator_hints};
 use crate::remote::agent_links::{Phase, set_phase_for_test};
@@ -288,10 +289,12 @@ fn local_computer_words_follow_the_os() {
 fn threads_and_os_badges() {
     use crate::remote::EnvState;
     let pill = |st: &EnvState| threads_row(st, false).pill;
+    assert_eq!(pill(&EnvState::Connected), "Connected");
     assert_eq!(
-        pill(&EnvState::Connected),
-        "Connected — open & start threads there"
+        threads_row(&EnvState::Connected, false).caption,
+        Some("Open & start threads there")
     );
+    assert_eq!(threads_row(&EnvState::Asleep, false).caption, None);
     assert_eq!(pill(&EnvState::Asleep), "Offline");
     assert_eq!(pill(&EnvState::Saved), "Offline");
     assert_eq!(
@@ -305,22 +308,19 @@ fn threads_and_os_badges() {
     assert_eq!(os_badge(""), None);
 }
 
-/// P1 #1: what each access level allows, in one line.
+/// P1 #1: the legend names every access level, in the pills' own words.
 #[test]
 fn access_legend_names_every_level() {
+    let named: Vec<_> = ACCESS_LEVELS.iter().map(|(a, _)| *a).collect();
     assert_eq!(
-        ACCESS_LEGEND,
-        "Read only: see tasks & threads · Supervised: start, message & stop its own threads \
-         · Full access: everything local agents can do"
+        named,
+        [
+            PeerLinkAccess::ReadOnly,
+            PeerLinkAccess::Operate,
+            PeerLinkAccess::Full
+        ]
     );
-    for level in [
-        PeerLinkAccess::ReadOnly,
-        PeerLinkAccess::Operate,
-        PeerLinkAccess::Full,
-    ] {
-        let name = crate::remote::linked::access_label(level);
-        assert!(ACCESS_LEGEND.contains(&format!("{name}:")), "{name}");
-    }
+    assert!(ACCESS_LEVELS.iter().all(|(_, allows)| !allows.is_empty()));
 }
 
 /// P1 #2: an agent link's sentence follows its access level.
@@ -385,7 +385,8 @@ fn threads_row_folds_reasons_in() {
     assert_eq!(blocked.note.as_deref(), Some("connection refused"));
 
     let legacy = threads_row(&EnvState::Connected, true);
-    assert_eq!(legacy.pill, "Connected — re-pair soon");
+    assert_eq!(legacy.pill, "Connected");
+    assert!(legacy.tone == Tone::Warning);
     assert_eq!(legacy.note.as_deref(), Some(LEGACY_TOKEN_NOTE));
 
     // Blocked wins: one note, never two.
@@ -396,14 +397,20 @@ fn threads_row_folds_reasons_in() {
     assert!(threads_row(&EnvState::Asleep, false).note.is_none());
 }
 
-/// P1 #5: an agent link to a saved computer is shown on that computer's
-/// card; the bottom list does not repeat its tags.
-#[test]
-fn saved_computer_links_are_not_repeated_below() {
-    let mut s = state();
-    assert!(!crate::pages::agent_requests::shown_on_computer_card(
-        &s, "env-b"
-    ));
+fn link(env: &str, label: &str, url: &str) -> PeerLinkSummary {
+    PeerLinkSummary {
+        environment_id: env.into(),
+        label: label.into(),
+        urls: vec![url.into()],
+        access: PeerLinkAccess::Operate,
+        linked_at: Utc::now(),
+        expires_at: Utc::now(),
+        preference: Default::default(),
+        revoked: false,
+    }
+}
+
+fn save_fedora(s: &mut State) {
     s.remote.registry.environments.push(SavedEnvironment {
         environment_id: "env-b".into(),
         label: "fedora".into(),
@@ -415,14 +422,163 @@ fn saved_computer_links_are_not_repeated_below() {
         }],
         legacy_token: false,
     });
-    assert!(crate::pages::agent_requests::shown_on_computer_card(
-        &s, "env-b"
-    ));
-    // A cloud-only link (no saved computer) keeps its full row.
-    assert!(!crate::pages::agent_requests::shown_on_computer_card(
-        &s,
-        "verpin-cloud"
-    ));
+}
+
+/// P1 #5: an agent link to a saved computer lives on that computer's card
+/// (with its Balance); "Cloud & agent-only links" leaves it out entirely.
+#[test]
+fn saved_computer_links_are_omitted_below() {
+    use crate::pages::agent_requests::{LINKS_HEADING, listed_links, shown_on_computer_card};
+    let mut s = state();
+    s.remote.linked.links = Some(Ok(vec![
+        link("verpin-cloud", "Verpin cloud", "https://x.convex.site/zlo"),
+        link("env-b", "fedora", "https://fedora.tail1.ts.net"),
+    ]));
+    // Not saved yet: a link made by code only is listed.
+    assert!(!shown_on_computer_card(&s, "env-b"));
+    assert_eq!(listed_links(&s).len(), 2);
+
+    save_fedora(&mut s);
+    assert!(shown_on_computer_card(&s, "env-b"));
+    let listed: Vec<_> = listed_links(&s).iter().map(|l| l.label.clone()).collect();
+    assert_eq!(listed, ["Verpin cloud"]);
+    assert_eq!(LINKS_HEADING, "Cloud & agent-only links");
+
+    // fedora's own card carries the link, so Balance is offered there.
+    let on_card = crate::pages::computers::sync::outbound_link(&s, "env-b").expect("link");
+    assert_eq!(on_card.label, "fedora");
+    assert!(crate::pages::computers::sync::outbound_link(&s, "verpin-cloud").is_some());
+
+    assert!(is_cloud_link(&["https://x.convex.site/zlo".into()]));
+    for own in [
+        "https://fedora.tail1.ts.net",
+        "http://100.101.2.3:3000",
+        "http://192.168.1.4:3000",
+        "http://studio.local:3000",
+        "http://localhost:3000",
+    ] {
+        assert!(!is_cloud_link(&[own.into()]), "{own}");
+    }
+    assert!(!is_cloud_link(&[]));
+}
+
+/// The bug report: "fedora → This Mac" said "✓ Linked" while the paired
+/// devices list knew it was Supervised. The inbound row reads fedora's
+/// agent-link device here, by environment id, or by name for a device
+/// paired before ids were recorded.
+#[test]
+fn inbound_direction_reads_access_from_paired_devices() {
+    let mut s = state();
+    checked(&mut s, LinkState::Kept, LinkState::Kept);
+    let mut old = device("d2", "Fedora", "linux", Some(PeerLinkAccess::Operate));
+    old.environment_id = None;
+    // The desktop app and a phone are never mistaken for the agent link.
+    s.remote.page.devices = Some(Ok(vec![
+        device("d1", "fedora", "linux", None),
+        device("d3", "Pixel", "Android", None),
+        old.clone(),
+    ]));
+    let back = |s: &State| {
+        agent_model(s, "env-b", "fedora")
+            .expect("agents")
+            .rows
+            .expect("rows")[1]
+            .1
+            .clone()
+    };
+    assert_eq!(back(&s).pill(), "✓ Supervised");
+
+    // Another computer's link never answers for fedora.
+    let mut other = old.clone();
+    other.label = "studio".into();
+    s.remote.page.devices = Some(Ok(vec![other.clone()]));
+    assert_eq!(back(&s).pill(), "✓ Linked");
+    other.label = "fedora".into();
+    other.environment_id = Some("env-other".into());
+    assert_eq!(inbound_link_record(&[other], "env-b", "fedora"), None);
+
+    // A live grant wins over a revoked one; an id match over a name match.
+    let mut revoked = device("d4", "fedora", "linux", Some(PeerLinkAccess::Full));
+    revoked.revoked_at = Some(Utc::now());
+    assert_eq!(
+        inbound_link_record(&[revoked.clone(), old.clone()], "env-b", "fedora"),
+        Some((PeerLinkAccess::Operate, false))
+    );
+    let by_id = device("d5", "renamed", "linux", Some(PeerLinkAccess::ReadOnly));
+    assert_eq!(
+        inbound_link_record(&[old, by_id], "env-b", "fedora"),
+        Some((PeerLinkAccess::ReadOnly, false))
+    );
+    assert_eq!(
+        inbound_link_record(&[revoked], "env-b", "fedora"),
+        Some((PeerLinkAccess::Full, true))
+    );
+}
+
+/// The mesh chip's link mark: ⇄ both ways, an arrow one way, a dot when
+/// a direction is blocked or revoked, nothing when no agents are linked.
+#[test]
+fn link_mark_follows_both_directions() {
+    let ok = DirStatus::Linked(Some(PeerLinkAccess::Operate));
+    let blocked = DirStatus::Blocked("x".into());
+    assert_eq!(link_mark(&ok, &ok), Some(LinkMark::TwoWay));
+    assert_eq!(
+        link_mark(&ok, &DirStatus::NotLinked),
+        Some(LinkMark::Outbound)
+    );
+    assert_eq!(
+        link_mark(&DirStatus::NotLinked, &ok),
+        Some(LinkMark::Inbound)
+    );
+    assert_eq!(link_mark(&ok, &blocked), Some(LinkMark::Blocked));
+    assert_eq!(
+        link_mark(&blocked, &DirStatus::Revoked),
+        Some(LinkMark::Revoked)
+    );
+    assert_eq!(
+        link_mark(&DirStatus::NotLinked, &DirStatus::NotLinked),
+        None
+    );
+    assert_eq!(LinkMark::TwoWay.words(), "agents linked both ways");
+}
+
+/// The pairing QR/code is folded once anything is paired, open on a fresh
+/// computer, and the person's own choice wins either way.
+#[test]
+fn qr_panel_folds_once_something_is_paired() {
+    use crate::pages::computers::qr::pair_toggle_label;
+    use crate::remote::pairing::{pair_panel_open, toggle_pair_panel};
+    let mut s = state();
+    // Still loading: folded, so the QR never flashes.
+    s.remote.page.devices = None;
+    assert!(!pair_panel_open(&s));
+
+    s.remote.page.devices = Some(Ok(vec![]));
+    assert!(pair_panel_open(&s), "a fresh computer shows the QR");
+    assert_eq!(pair_toggle_label(true), "Hide");
+    assert_eq!(pair_toggle_label(false), "Show QR / code");
+
+    // A revoked device is not a paired one.
+    let mut gone = device("d0", "old", "macOS", None);
+    gone.revoked_at = Some(Utc::now());
+    s.remote.page.devices = Some(Ok(vec![gone]));
+    assert!(pair_panel_open(&s));
+
+    s.remote.page.devices = Some(Ok(vec![device("d3", "Pixel", "Android", None)]));
+    assert!(!pair_panel_open(&s), "a paired phone folds it");
+
+    // A saved computer alone folds it too.
+    s.remote.page.devices = Some(Ok(vec![]));
+    save_fedora(&mut s);
+    assert!(!pair_panel_open(&s));
+
+    toggle_pair_panel(&mut s);
+    assert!(pair_panel_open(&s));
+    toggle_pair_panel(&mut s);
+    assert!(!pair_panel_open(&s));
+    // The choice holds even when everything is unpaired again.
+    s.remote.registry.environments.clear();
+    assert!(!pair_panel_open(&s));
 }
 
 /// P1 #7: Linux needs the Tailscale operator step on whichever side

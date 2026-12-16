@@ -1,6 +1,6 @@
 //! Fixture states for the Computers scenes (`--scene computers`,
 //! `computers-remote`, `computers-pairing`, `computers-light`,
-//! `computers-light-paired`).
+//! `computers-light-paired`, `computers-linked`).
 
 use chrono::{Duration, Utc};
 use zlo_client::environment_access::{
@@ -180,21 +180,90 @@ pub fn agent_links(s: &mut State) {
     }));
     // silent-ok: a fixture; a list that does not decode shows the link alone.
     if let Ok(list) = list {
-        s.remote.link_tasks.lists.insert(
-            "9b7c1f6e-1a2b-4c3d-8e9f-001122334455".into(),
-            Ok(list),
-        );
+        s.remote
+            .link_tasks
+            .lists
+            .insert("9b7c1f6e-1a2b-4c3d-8e9f-001122334455".into(), Ok(list));
     }
-    let limits: Result<zlo_client::peer::PeerLinkLimits, _> = serde_json::from_value(serde_json::json!({
-        "maxMachine": "xlarge", "maxMachineLabel": "8 vCPU / 16 GB", "capUSD": 10.0,
-        "spentUSD": 1.92, "machines": ["standard", "large", "xlarge", "max"]
-    }));
+    let limits: Result<zlo_client::peer::PeerLinkLimits, _> =
+        serde_json::from_value(serde_json::json!({
+            "maxMachine": "xlarge", "maxMachineLabel": "8 vCPU / 16 GB", "capUSD": 10.0,
+            "spentUSD": 1.92, "machines": ["standard", "large", "xlarge", "max"]
+        }));
     // silent-ok: a fixture; limits that do not decode show the link without them.
     if let Ok(limits) = limits {
         let env = "9b7c1f6e-1a2b-4c3d-8e9f-001122334455".to_string();
-        s.remote.link_tasks.cap_inputs.insert(env.clone(), rune::TextEdit::new("10.00"));
+        s.remote
+            .link_tasks
+            .cap_inputs
+            .insert(env.clone(), rune::TextEdit::new("10.00"));
         s.remote.link_tasks.limits.insert(env, limits);
     }
+}
+
+pub const FEDORA: &str = "5d0c2b3a-0000-4a51-9b7e-6b1c8f1f2a14";
+
+/// One Linux computer linked both ways, a phone, and a cloud: every kind
+/// of thing the page draws, each exactly once. fedora's agent link here
+/// is an old record (no environment id), found by its name.
+pub fn linked(s: &mut State) {
+    use crate::remote::agent_links::Phase;
+    use crate::remote::peers::{Peer as LivePeer, PeerConn};
+    use zlo_client::environment_access::PeerLinkAccess;
+    use zlo_client::peer_link_pair::{BothWays, LinkState};
+
+    computers(s);
+    agent_links(s);
+    let r = &mut s.remote;
+    r.registry.environments = vec![env(FEDORA, "fedora", "fedora.tailabc123.ts.net", false)];
+    r.problems.clear();
+    let mut fedora = peer("fedora.tailabc123.ts.net", true);
+    fedora.os = "linux".into();
+    r.page.discovery = Some(Discovery {
+        peers: vec![fedora],
+        found: Vec::new(),
+    });
+    let mut phone = device(
+        "00000000000000000000000000000001",
+        "Xiaomi 2602EPTC0G",
+        DevicePairedBy::OneTimeCode,
+        false,
+        false,
+    );
+    phone.os = "Android".into();
+    let mut app = device(
+        "00000000000000000000000000000002",
+        "fedora",
+        DevicePairedBy::OneTimeCode,
+        false,
+        false,
+    );
+    app.os = "linux".into();
+    let mut agent = app.clone();
+    agent.device_id = "00000000000000000000000000000003".into();
+    agent.peer_link = Some(PeerLinkAccess::Operate);
+    r.page.devices = Some(Ok(vec![phone, app, agent]));
+    r.page.issued = None;
+    if let Some(Ok(links)) = &mut r.linked.links
+        && let Some(cloud) = links.first().cloned()
+    {
+        let mut to_fedora = cloud;
+        to_fedora.environment_id = FEDORA.into();
+        to_fedora.label = "fedora".into();
+        to_fedora.urls = vec!["https://fedora.tailabc123.ts.net".into()];
+        links.push(to_fedora);
+    }
+    r.peers.insert_fixture(LivePeer::fixture(
+        Computer::remote(FEDORA, "fedora"),
+        PeerConn::Ready,
+    ));
+    r.agent_links.set_fixture(
+        FEDORA,
+        Phase::Done(BothWays {
+            here_to_there: LinkState::Kept,
+            there_to_here: LinkState::Kept,
+        }),
+    );
 }
 
 /// Working on Studio from a Mac that runs no backend of its own.

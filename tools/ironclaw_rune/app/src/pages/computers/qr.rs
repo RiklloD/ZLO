@@ -1,6 +1,7 @@
-//! Crisp, scannable QR code rasterization and the **Pair a phone or computer**
-//! card (auto QR plate, scope switcher, copyable link/code, Tailscale fallback,
-//! and the active computer's Paired devices list).
+//! Crisp, scannable QR code rasterization, the **Pair a phone or computer**
+//! disclosure (`pair_card`: one row with "Show QR / code", unfolding to the
+//! QR plate, scope switcher, copyable link/code and the Tailscale fallback),
+//! and the active computer's **Paired devices** card (`devices_card`).
 //!
 //! Encodes the canonical pairing link (`https://<tailnet>/pair#code=<CODE>`)
 //! with Error Correction Level M and a 4-module quiet zone on a pure white
@@ -78,12 +79,69 @@ pub(crate) fn render_rgba(payload: &str) -> Option<(u32, Vec<u8>)> {
     Some((side as u32, rgba))
 }
 
-/// Combined **Pair a phone or computer** + **Paired devices** `rows_card`.
-pub(super) fn pair_and_devices_card(s: &State, k: &Kit) -> El {
+/// What the pairing disclosure's button says.
+pub(crate) fn pair_toggle_label(open: bool) -> &'static str {
+    if open { "Hide" } else { "Show QR / code" }
+}
+
+/// **Pair a phone or computer**: one row, with the QR and code folded
+/// under it (`pairing::pair_panel_open`: open by itself only while
+/// nothing is paired).
+pub(super) fn pair_card(s: &State, k: &Kit) -> El {
     let p = &s.palette;
-    let mut rows = vec![pair_block(s, k)];
-    rows.push(devices_block(s, k));
-    rows_card(p, rows)
+    let open = pairing::pair_panel_open(s);
+    let head = row()
+        .key("pair-disclosure")
+        .w_full()
+        .min_h(56.)
+        .px(16.)
+        .py(10.)
+        .gap(12.)
+        .center_y()
+        .child(
+            row()
+                .w(28.)
+                .h(28.)
+                .center()
+                .radius(8.)
+                .fill(block_fill(p))
+                .child(glyph(&crate::icons::QR_CODE, 14., p.text_muted)),
+        )
+        .child(
+            col()
+                .grow(1.)
+                .min_w(0.)
+                .gap(2.)
+                .child(label("Pair a phone or computer", SM, 500., p.text))
+                .child(para(
+                    "Scan with the ZLO phone app, or open the link on the other device. Each code works once.",
+                    XS,
+                    p.text_muted,
+                )),
+        )
+        .child(press_button(
+            k,
+            "pair-toggle",
+            pair_toggle_label(open),
+            Btn::Secondary,
+            Some(if open {
+                &crate::icons::CHEVRON_UP
+            } else {
+                &crate::icons::QR_CODE
+            }),
+            false,
+            pairing::toggle_pair_panel,
+        ));
+    let mut rows = vec![head];
+    if open {
+        rows.push(pair_block(s, k));
+    }
+    rows_card(p, rows).key("pair-card")
+}
+
+/// **Paired devices on <computer>**, in its own card.
+pub(super) fn devices_card(s: &State, k: &Kit) -> El {
+    rows_card(&s.palette, [devices_block(s, k)]).key("paired-devices-card")
 }
 
 fn pair_block(s: &State, k: &Kit) -> El {
@@ -91,7 +149,12 @@ fn pair_block(s: &State, k: &Kit) -> El {
     let page = &s.remote.page;
     let tailnet_ready = pairing::tailnet_link_origin(s).is_some();
 
-    let mut out = col().key("pair-qr-block").w_full().padding(16.).gap(12.);
+    let mut out = col()
+        .key("pair-qr-block")
+        .transition(motion::reveal())
+        .w_full()
+        .padding(16.)
+        .gap(12.);
     if tailnet_ready {
         out = out.child(ready_qr_row(s, k));
     } else {
@@ -503,7 +566,7 @@ fn devices_block(s: &State, k: &Kit) -> El {
             col_el = col_el.child(hdr).child(
                 styled(roles::devices_explainer(&target), xs(), p.text_faint)
                     .px(16.)
-                    .pb(4.),
+                    .pb(2.),
             );
 
             if active.is_empty() && (!page.show_revoked || revoked.is_empty()) {
@@ -520,6 +583,7 @@ fn devices_block(s: &State, k: &Kit) -> El {
                 for d in active {
                     col_el = col_el.child(device_row(s, k, d, &target));
                 }
+                col_el = col_el.child(el().h(4.));
                 if page.show_revoked && !revoked.is_empty() {
                     col_el = col_el.child(
                         row()
@@ -551,15 +615,14 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary, target: &str) -> El {
     let os_glyph = mesh::os_icon(&d.os, false);
     let role = roles::DeviceRole::of(d);
 
-    let mut caption = match d.paired_by {
-        DevicePairedBy::OneTimeCode => "Paired with a code".to_string(),
-        DevicePairedBy::TailnetIdentity => "Paired by tailnet login".to_string(),
+    // Two lines: what it is, then what it is allowed. How it got in and
+    // when it was last seen sit quietly at the far edge.
+    let mut seen = match d.paired_by {
+        DevicePairedBy::OneTimeCode => "Code".to_string(),
+        DevicePairedBy::TailnetIdentity => "Tailnet login".to_string(),
     };
-    if let Some(os) = roles::os_badge(&d.os) {
-        caption = format!("{os} · {caption}");
-    }
-    if let Some(seen) = d.last_seen_at {
-        caption.push_str(&format!(" · seen {}", crate::jobs::ago(seen)));
+    if let Some(at) = d.last_seen_at {
+        seen.push_str(&format!(" · seen {}", crate::jobs::ago(at)));
     }
 
     let revoked = d.revoked_at.is_some();
@@ -596,9 +659,9 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary, target: &str) -> El {
 
     let main = row()
         .w_full()
-        .min_h(52.)
+        .min_h(44.)
         .px(16.)
-        .py(10.)
+        .py(6.)
         .gap(12.)
         .center_y()
         .child(
@@ -630,12 +693,12 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary, target: &str) -> El {
                         .child(tag(p, &role.badge(), role.tone())),
                 )
                 .child(
-                    styled(role.subtitle(&d.label, target), xs(), p.text)
+                    styled(role.subtitle(&d.label, target), xs(), p.text_muted)
                         .truncate()
                         .min_w(0.),
-                )
-                .child(styled(caption, xs(), p.text_muted).truncate().min_w(0.)),
+                ),
         )
+        .child(styled(seen, xs(), p.text_faint).single_line())
         .child(actions);
 
     let mut out = col()
