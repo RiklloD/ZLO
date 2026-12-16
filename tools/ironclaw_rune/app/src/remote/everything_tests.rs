@@ -908,9 +908,10 @@ fn a_stale_check_waits_for_age_and_leaves_busy_rows_alone() {
     );
     assert!(!u.refreshing.contains("box"));
     assert_eq!(u.checked_at.get("box"), Some(&now));
-    // A run that started meanwhile wins over the answer.
+    // A run that started meanwhile wins over the answer and does not stamp checked_at.
     u.refreshing.insert("box".into());
     u.fleet_run = true;
     assert_eq!(u.refreshed("box", Ok(&status(None)), later), None);
     assert!(!u.refreshing.contains("box"));
+    assert_eq!(u.checked_at.get("box"), Some(&now));
 }

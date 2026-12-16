@@ -611,14 +611,15 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
         .build(k),
     );
     if plan.has_updates() {
-        let busy = s.remote.updates.busy() || everything::running(s);
+        let busy = s.remote.updates.busy() || everything::running(s) || checking;
+        let label = if checking { "Checking…" } else { "Update" };
         let icon = if plan.restarts_this_mac() {
             &icons::REFRESH_CW
         } else {
             &icons::DOWNLOAD
         };
         buttons = buttons.child(
-            rune_kit::Button::new("Update")
+            rune_kit::Button::new(label)
                 .variant(rune_kit::ButtonVariant::Contrast)
                 .icon(icon)
                 .disabled(busy)

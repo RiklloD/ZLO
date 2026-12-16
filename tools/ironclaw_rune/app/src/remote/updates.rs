@@ -53,10 +53,13 @@ const POLL_EVERY: Duration = Duration::from_secs(3);
 /// on before it counts as failed. Not a cap on the job: every read that
 /// shows our job still running starts the window again, so a cold release
 /// build that takes longer than this still ends with its real outcome.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(45 * 60);
 /// How old a computer's last update check may be when the "Update all"
 /// dialog opens before it is checked again ([`stale_keys`]).
 pub const FRESH_FOR: Duration = Duration::from_secs(15);
-const GIVE_UP_AFTER: Duration = Duration::from_secs(45 * 60);
+/// Per-peer bound for the dialog's stale-peer check so a sleeping or
+/// unreachable computer frees the Update button quickly.
+const DIALOG_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How often the rows are refreshed in the background. Each backend checks
 /// its own source every couple of minutes; this only reads the answer.
@@ -1047,11 +1050,11 @@ impl UpdatesState {
         now: Instant,
     ) -> Option<RowState> {
         self.refreshing.remove(key);
-        if matches!(result, Ok(_) | Err(UpdateCallError::NotSetUp(_))) {
-            self.checked_at.insert(key.to_string(), now);
-        }
         if self.busy() {
             return None;
+        }
+        if matches!(result, Ok(_) | Err(UpdateCallError::NotSetUp(_))) {
+            self.checked_at.insert(key.to_string(), now);
         }
         from_poll(self.rows.get(key), result)
     }
@@ -1060,11 +1063,16 @@ impl UpdatesState {
 pub(crate) type Checked = Arc<dyn Fn(String, Result<UpdateStatus, UpdateCallError>) + Send + Sync>;
 
 /// Check each of `machines` at once, handing each answer to `done`.
+/// Bounded by [`DIALOG_CHECK_TIMEOUT`] per peer so a sleeping computer
+/// never stalls the Update button for minutes.
 pub(crate) async fn check_each(machines: Vec<Arc<dyn Machine>>, done: Checked) {
     join_all(machines.into_iter().map(|m| {
         let done = done.clone();
         async move {
-            let result = m.check().await;
+            let result = match tokio::time::timeout(DIALOG_CHECK_TIMEOUT, m.check()).await {
+                Ok(r) => r,
+                Err(_) => Err(UpdateCallError::Unreachable("check timed out".into())),
+            };
             done(m.key().to_string(), result);
         }
     }))
