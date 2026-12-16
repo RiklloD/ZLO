@@ -731,6 +731,8 @@ fn reading(
     disk_gb: (f64, f64),
 ) {
     const GIB: f64 = 1024. * 1024. * 1024.;
+    // A CPU warms with its load: 40 °C idle, 90 °C flat out.
+    let heat = |cpu: f32| 40. + 50. * cpu;
     let strip: Vec<f32> = (0..super::computer::STRIP)
         .map(|ix| {
             let t = ix as f32 / (super::computer::STRIP - 1) as f32;
@@ -752,8 +754,10 @@ fn reading(
             cpu_usage: Some(f64::from(cpu)),
             disk_total_bytes: (disk_gb.1 * 1e9) as u64,
             disk_available_bytes: ((disk_gb.1 - disk_gb.0) * 1e9) as u64,
+            cpu_temperature_c: Some(f64::from(heat(cpu))),
         },
         &strip,
+        &strip.iter().map(|c| heat(*c)).collect::<Vec<_>>(),
     );
 }
 

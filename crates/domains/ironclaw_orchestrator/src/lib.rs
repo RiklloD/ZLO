@@ -74,6 +74,7 @@ mod store_recoveries;
 #[cfg(test)]
 mod store_tests;
 pub mod telemetry;
+mod temperature;
 pub mod thread_moves;
 mod thread_ops;
 pub mod thread_plugins;

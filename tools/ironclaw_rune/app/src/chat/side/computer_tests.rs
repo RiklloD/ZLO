@@ -78,6 +78,36 @@ fn each_resource_is_pressed_on_its_own_terms() {
         ..roomy
     };
     assert_eq!(disk_pressure(&full), Pressure::Critical);
+    assert_eq!(temperature_pressure(70.), Pressure::Calm);
+    assert_eq!(temperature_pressure(88.), Pressure::High);
+    assert_eq!(temperature_pressure(97.), Pressure::Critical);
+}
+
+#[test]
+fn a_hot_cpu_is_named_and_a_computer_without_a_sensor_has_no_temp_row() {
+    let mut s = crate::chat::fixtures::test_state();
+    fixtures::computer_solo(&mut s);
+    let hot = EnvironmentResources {
+        cpu_usage: Some(0.2),
+        cpu_temperature_c: Some(96.),
+        ..reading()
+    };
+    land(&mut s, THIS_MAC, Ok(hot));
+    let load = &s.workspace.computer.loads[THIS_MAC];
+    assert_eq!(load.temp.back(), Some(&96.));
+    assert_eq!(
+        status(&s).1,
+        super::super::Tone::Bad,
+        "heat alone raises the alarm"
+    );
+    // An older backend, or a computer with no sensor: no row, no strip.
+    let mut s = crate::chat::fixtures::test_state();
+    fixtures::computer_solo(&mut s);
+    super::fixture(&mut s, THIS_MAC, reading(), &[0.5], &[]);
+    let rt = runtime(s);
+    assert!(rt.presented("computer-cpu-this-mac").is_some());
+    assert!(rt.presented("computer-temp-this-mac").is_none());
+    assert!(rt.presented("computer-temp-strip-this-mac").is_none());
 }
 
 #[test]
@@ -146,6 +176,8 @@ fn the_tab_draws_a_card_a_computer_and_meters_for_the_ones_that_answer() {
         "computer-memory-this-mac".to_string(),
         "computer-disk-this-mac".to_string(),
         "computer-strip-this-mac".to_string(),
+        "computer-temp-this-mac".to_string(),
+        "computer-temp-strip-this-mac".to_string(),
         "machine-fact-version-this-mac".to_string(),
         format!("computer-cpu-{STUDIO}"),
         format!("computer-step-{STUDIO}"),
@@ -189,7 +221,7 @@ fn a_computer_that_went_away_shows_no_load() {
     let mut s = crate::chat::fixtures::test_state();
     fixtures::computer(&mut s);
     // Mac mini is asleep; a reading from before it slept is still in hand.
-    super::fixture(&mut s, MINI, reading(), &[0.5]);
+    super::fixture(&mut s, MINI, reading(), &[0.5], &[50.]);
     let rt = runtime(s);
     assert!(rt.presented(&format!("computer-card-{MINI}")).is_some());
     assert!(rt.presented(&format!("computer-cpu-{MINI}")).is_none());
