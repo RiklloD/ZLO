@@ -245,7 +245,7 @@ pub fn found_unsaved(s: &State) -> Vec<&Found> {
 // ── pairing ──────────────────────────────────────────────────────────────
 
 /// What this Mac tells a computer about itself when pairing.
-fn me() -> PairClient {
+pub(crate) fn me() -> PairClient {
     let name =
         crate::system::computer_name().unwrap_or_else(|| crate::system::FALLBACK_NAME.to_string());
     PairClient {
@@ -440,8 +440,14 @@ where
     F: FnOnce(PairClient) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = Result<Paired, PairError>> + Send + 'static,
 {
-    // The other computer's app pairs back by this (`tailnet_offer`).
+    // The other computer's app pairs back by this (`tailnet_offer`). Not
+    // read yet (This Mac's backend answered no descriptor so far): asked of
+    // its connection below, so pairing back never depends on timing.
     let own_environment = super::tailnet_offer::this_mac_environment_id(s);
+    let this_mac = own_environment
+        .is_none()
+        .then(|| super::tailnet_offer::this_mac_client(s))
+        .flatten();
     let Some(net) = super::net() else {
         s.remote.page.error = Some("ZLO could not start its network runtime.".into());
         return;
@@ -464,6 +470,17 @@ where
                 app_version: env!("CARGO_PKG_VERSION").into(),
                 environment_id: None,
             });
+        let own_environment = match (own_environment, this_mac) {
+            (Some(id), _) => Some(id),
+            (None, Some(client)) => match client.descriptor().await {
+                Ok(d) => Some(d.environment_id),
+                Err(e) => {
+                    tracing::debug!(error = %e, "this computer's environment id not read for pairing");
+                    None
+                }
+            },
+            (None, None) => None,
+        };
         let me = PairClient {
             environment_id: own_environment,
             ..me
@@ -520,12 +537,29 @@ pub(crate) fn paired_with(s: &mut State, result: Result<Paired, PairError>, afte
     };
     let id = paired.environment.environment_id.clone();
     let label = paired.environment.label.clone();
-    s.remote.registry.upsert(paired.environment);
+    let was_active =
+        |s: &State, key: &str| s.remote.registry.active == Active::Environment(key.into());
+    // The same machine under a new environment id (IronClaw reinstalled
+    // there): it takes the old entry's place instead of sitting beside a
+    // dead duplicate.
+    let replaced_active = s
+        .remote
+        .registry
+        .same_host(&paired.environment)
+        .is_some_and(|old| was_active(s, &old.environment_id));
+    let replaced = s.remote.registry.upsert_replacing(paired.environment);
     if let Err(e) = super::save_registry(s) {
         s.remote.page.error = Some(e);
         return;
     }
-    if after != After::Switch {
+    if let Some(old) = replaced {
+        forget_replaced(s, old);
+    }
+    if after != After::Back {
+        // Connected by the person: a past dismissal or removal is undone.
+        super::tailnet_offer::undismiss(s, &id);
+    }
+    if after != After::Switch && !replaced_active {
         // The focus stays; the computer joins as a warm peer.
         s.remote.problems.remove(&id);
         super::tailnet_offer::succeeded(s, &id);
@@ -541,6 +575,28 @@ pub(crate) fn paired_with(s: &mut State, result: Result<Paired, PairError>, afte
     s.onboarding.connect.pairing_open = false;
     s.remote.problems.remove(&id);
     super::switch_to(s, Active::Environment(id));
+}
+
+/// A reinstalled computer's old entry was replaced: its token, problems
+/// and per-computer state go (its peer connection goes with the next sync).
+fn forget_replaced(s: &mut State, old: String) {
+    tracing::debug!(computer = %old, "replaced by the same machine's new environment");
+    s.remote.problems.remove(&old);
+    s.remote.last_thread.remove(&old);
+    super::updates::forget(s, &old);
+    if s.fixture {
+        return;
+    }
+    let tokens = s.remote.tokens.clone();
+    jobs::blocking(
+        s,
+        move || tokens.delete(&old),
+        |_, result, _| {
+            if let Err(e) = result {
+                tracing::debug!(error = %e, "replaced computer's token not removed");
+            }
+        },
+    );
 }
 
 /// Remove a saved computer from this Mac: its entry and its Keychain

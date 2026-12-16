@@ -29,6 +29,13 @@ use crate::environment_access::{DeviceId, EnvironmentId, PeerLinkAccess};
 pub const PEER_TOOL_PATH: &str = "/api/peer/v1/tools/{tool}";
 /// Receiving side: CPU and memory headroom, for load balancing.
 pub const PEER_RESOURCES_PATH: &str = "/api/peer/v1/resources";
+/// `DELETE`, peer-link grant only: the linking environment forgot this
+/// link, so its own grant here is revoked (answers `204`).
+pub const PEER_SELF_PATH: &str = "/api/peer/v1/link";
+/// Answer header on peer routes: the calling link's grant expiry after
+/// this use (RFC 3339), so the linking side keeps its record in step
+/// with the sliding renewal.
+pub const PEER_LINK_EXPIRES_HEADER: &str = "x-zlo-peer-link-expires-at";
 /// Linking side: the environments this one links to.
 pub const PEER_LINKS_PATH: &str = "/api/peer-links";
 /// Linking side: `/{environment_id}` forgets one.

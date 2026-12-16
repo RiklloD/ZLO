@@ -7,11 +7,16 @@
 //! Failures split in two, as T3's `connection/model.ts`: unreachable ones
 //! retry on a schedule (`workspace::connect_failed`), blocked ones (wrong
 //! machine, protocol, token, unreadable registry) wait for the person.
+//!
+//! One exception: a saved computer of the owner's own tailnet that turns
+//! its token down (`401`: revoked, or the grant was superseded) is paired
+//! again quietly by tailnet identity, once per launch, and connected with
+//! the new token before "Pair again" is ever shown.
 
 use std::sync::Arc;
 use zlo_client::os_words::THIS_COMPUTER;
 
-use zlo_client::environment_access::EnvironmentDescriptor;
+use zlo_client::environment_access::{EnvironmentDescriptor, PairingMethod};
 use zlo_client::environment_calls::fetch_descriptor;
 use zlo_client::environments::{
     Active, LegacyGateway, Route, RouteKind, SavedEnvironment, check_descriptor,
@@ -511,6 +516,7 @@ fn open(s: &mut State, generation: Generation, mode: Mode, r: Resolved) {
             Err(e) => tracing::warn!(error = %e, "moved computer not saved; kept gateway.json"),
         }
     }
+    let origin = r.conn.base_url.clone();
     let backend = match Client::new(r.conn).and_then(Backend::new) {
         Ok(b) => b,
         Err(e) => {
@@ -529,6 +535,7 @@ fn open(s: &mut State, generation: Generation, mode: Mode, r: Resolved) {
     let descriptor = r.descriptor;
     let tunnel = r.tunnel;
     let route_rank = r.route_rank;
+    let repair = repair_plan(s, &computer, descriptor.as_ref(), &origin);
     // The UI thread holds the handle until the answer: its runtime is
     // never dropped on one of its own threads.
     // Tagged with this attempt, so a stale answer cannot take a newer
@@ -537,6 +544,10 @@ fn open(s: &mut State, generation: Generation, mode: Mode, r: Resolved) {
     s.remote.page.pending_backend = Some((generation, backend.clone()));
     backend.spawn(move |_| async move {
         let result = crate::jobs::flatten(job.await);
+        let repaired = match (&result, repair) {
+            (Err(e), Some(plan)) if e.is_unauthorized() => Some(quiet_repair(plan).await),
+            _ => None,
+        };
         delivery.deliver(move |s, tx| {
             if s.fixture {
                 return false;
@@ -572,6 +583,20 @@ fn open(s: &mut State, generation: Generation, mode: Mode, r: Resolved) {
                 Err(e) => {
                     drop(tunnel);
                     super::retain_tunnels(s);
+                    if let Some((id, outcome)) = repaired {
+                        s.remote.offer.repaired.insert(id.clone());
+                        match outcome {
+                            // A new token is saved: connect with it.
+                            Ok(()) => {
+                                tracing::debug!(computer = %id, "re-paired after a turned-down token");
+                                start(s, mode);
+                                return true;
+                            }
+                            Err(why) => {
+                                tracing::debug!(computer = %id, error = %why, "quiet re-pair failed");
+                            }
+                        }
+                    }
                     // The launch screen giving way to the failure is the
                     // answer the person is waiting on: it crossfades (a
                     // reply lands at once otherwise). A retry that fails
@@ -586,6 +611,72 @@ fn open(s: &mut State, generation: Generation, mode: Mode, r: Resolved) {
             true
         });
     });
+}
+
+/// What a quiet re-pair needs, taken on the UI thread.
+pub(super) struct RepairPlan {
+    environment_id: String,
+    origin: String,
+    own_environment: Option<String>,
+    tokens: Arc<dyn TokenStore>,
+}
+
+/// A saved computer that takes one-click pairing (the owner's own tailnet)
+/// and was not re-paired yet this launch.
+pub(super) fn repair_plan(
+    s: &State,
+    computer: &Computer,
+    descriptor: Option<&EnvironmentDescriptor>,
+    origin: &str,
+) -> Option<RepairPlan> {
+    let Computer::Remote(r) = computer else {
+        return None;
+    };
+    let one_click = descriptor.is_some_and(|d| {
+        d.environment_id == r.environment_id && d.pairing.contains(&PairingMethod::TailnetIdentity)
+    });
+    if !one_click || s.remote.offer.repaired.contains(&r.environment_id) {
+        return None;
+    }
+    Some(RepairPlan {
+        environment_id: r.environment_id.clone(),
+        origin: origin.to_string(),
+        own_environment: super::tailnet_offer::this_mac_environment_id(s),
+        tokens: s.remote.tokens.clone(),
+    })
+}
+
+/// Pair again by tailnet identity and save the new token over the one that
+/// was turned down. The answer must come from the same computer.
+async fn quiet_repair(plan: RepairPlan) -> (String, Result<(), String>) {
+    let RepairPlan {
+        environment_id,
+        origin,
+        own_environment,
+        tokens,
+    } = plan;
+    let outcome = async {
+        let me = tokio::task::spawn_blocking(super::pairing::me)
+            .await
+            .map_err(|e| e.to_string())?;
+        let me = zlo_client::environment_access::PairClient {
+            environment_id: own_environment,
+            ..me
+        };
+        let paired = zlo_client::pairing::by_tailnet(&origin, me)
+            .await
+            .map_err(|e| e.to_string())?;
+        if paired.environment.environment_id != environment_id {
+            return Err("a different computer answered".to_string());
+        }
+        let id = environment_id.clone();
+        tokio::task::spawn_blocking(move || tokens.set(&id, &paired.token))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    (environment_id, outcome)
 }
 
 /// What a connect's answer finds in `pending_backend`.

@@ -6,6 +6,12 @@
 //!   caller must hold a peer-link grant; its access is narrowed by the
 //!   calling agent's own mode (`mode_limit`), never widened.
 //! - `GET /api/peer/v1/resources` — CPU/memory headroom, for load balancing.
+//! - `DELETE /api/peer/v1/link` — the linking environment forgot its link:
+//!   its own grant here is revoked.
+//!
+//! Peer-route answers carry the calling link's renewed expiry
+//! (`PEER_LINK_EXPIRES_HEADER`; the grant slides on each use) so the linking
+//! side keeps its record in step.
 //!
 //! Linking side (this machine's own clients, `access:manage`):
 //! - `GET|POST /api/peer-links`, `DELETE /api/peer-links/{environment_id}`,
@@ -29,13 +35,16 @@ use axum::{Json, Router};
 use ironclaw_host_api::action::NetworkMethod;
 use ironclaw_host_api::ingress::BodyLimitPolicy;
 use ironclaw_host_ingress::SplitRouteMount;
-use ironclaw_product_contracts::environment_access::DeviceScope;
+use ironclaw_product_contracts::environment_access::{
+    DeviceGrant, DeviceScope, EnvironmentAccessService,
+};
 use ironclaw_product_contracts::peer::{
     AGENT_REQUEST_PATH, AGENT_REQUESTS_PATH, AgentRequestAnswer, AgentRequestError,
-    AgentRequestService, LinkEnvironmentRequest, PEER_LINK_PATH, PEER_LINK_PREFERENCE_PATH,
-    PEER_LINK_LIMITS_PATH, PEER_LINK_TASKS_PATH, PEER_LINKS_PATH, PEER_RESOURCES_PATH, PEER_TOOL_PATH, PeerCaller,
-    PeerLinkError, PeerLinkList, PeerLinkPreferenceRequest, PeerLinkService, PeerLinkTaskEnd,
-    PeerLinkTaskList, PeerToolHandler, PeerToolRequest,
+    AgentRequestService, LinkEnvironmentRequest, PEER_LINK_EXPIRES_HEADER, PEER_LINK_LIMITS_PATH,
+    PEER_LINK_PATH, PEER_LINK_PREFERENCE_PATH, PEER_LINK_TASKS_PATH, PEER_LINKS_PATH,
+    PEER_RESOURCES_PATH, PEER_SELF_PATH, PEER_TOOL_PATH, PeerCaller, PeerLinkError, PeerLinkList,
+    PeerLinkPreferenceRequest, PeerLinkService, PeerLinkTaskEnd, PeerLinkTaskList, PeerToolHandler,
+    PeerToolRequest,
 };
 use serde::Serialize;
 
@@ -56,6 +65,9 @@ pub struct PeerRouteConfig {
     pub tools: Option<Arc<dyn PeerToolHandler>>,
     pub links: Option<Arc<dyn PeerLinkService>>,
     pub requests: Option<Arc<dyn AgentRequestService>>,
+    /// This machine's device grants: a linked environment that forgot its
+    /// link revokes its own grant here.
+    pub access: Option<Arc<dyn EnvironmentAccessService>>,
 }
 
 #[derive(Serialize)]
@@ -118,6 +130,7 @@ pub fn peer_route_mount(config: PeerRouteConfig) -> SplitRouteMount {
     let protected = Router::new()
         .route(PEER_TOOL_PATH, post(peer_tool))
         .route(PEER_RESOURCES_PATH, get(peer_resources))
+        .route(PEER_SELF_PATH, delete(peer_forgot_link))
         .route(PEER_LINKS_PATH, get(list_links).post(link))
         .route(PEER_LINK_PATH, delete(forget_link))
         .route(PEER_LINK_PREFERENCE_PATH, post(set_preference))
@@ -175,7 +188,51 @@ async fn peer_tool(
         // mark): fail closed.
         unattended: request.reads_unattended(),
     };
-    Json(tools.call_peer_tool(caller, &tool, request.input).await).into_response()
+    let answer = Json(tools.call_peer_tool(caller, &tool, request.input).await).into_response();
+    with_expiry(answer, &device)
+}
+
+/// A peer link's answer says when its grant expires after this use.
+fn with_expiry(mut response: Response, grant: &DeviceGrant) -> Response {
+    if grant.peer_link.is_none() {
+        return response;
+    }
+    if let Some(at) = grant.expires_at
+        && let Ok(value) = axum::http::HeaderValue::from_str(&at.to_rfc3339())
+    {
+        response
+            .headers_mut()
+            .insert(PEER_LINK_EXPIRES_HEADER, value);
+    }
+    response
+}
+
+/// The linking environment forgot this link: revoke its own grant.
+async fn peer_forgot_link(
+    State(state): State<Arc<PeerRouteConfig>>,
+    grant: Option<Extension<CallerGrant>>,
+) -> Response {
+    let Some(access) = state.access.as_ref() else {
+        return not_found();
+    };
+    let Some(device) = grant_of(grant).0.filter(|g| g.peer_link.is_some()) else {
+        return error(
+            StatusCode::FORBIDDEN,
+            "peer_link_required",
+            "Only a linked environment ends its own link.",
+        );
+    };
+    match access.revoke_device(&device.device_id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => {
+            tracing::debug!(error = %e, "peer link self-revoke failed");
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "unavailable",
+                "The link could not be ended here right now.",
+            )
+        }
+    }
 }
 
 async fn peer_resources(
@@ -190,7 +247,11 @@ async fn peer_resources(
     if !peer && !grant.allows(DeviceScope::OrchestrationRead) {
         return scope_forbidden(DeviceScope::OrchestrationRead);
     }
-    Json(tools.resources().await).into_response()
+    let answer = Json(tools.resources().await).into_response();
+    match grant.0.as_ref() {
+        Some(device) => with_expiry(answer, device),
+        None => answer,
+    }
 }
 
 async fn list_links(State(state): State<Arc<PeerRouteConfig>>) -> Response {
@@ -339,7 +400,12 @@ async fn read_link_limits(
     State(state): State<Arc<PeerRouteConfig>>,
     Path(environment_id): Path<String>,
 ) -> Response {
-    link_limits(&state, &environment_id, serde_json::json!({"action": "limits"})).await
+    link_limits(
+        &state,
+        &environment_id,
+        serde_json::json!({"action": "limits"}),
+    )
+    .await
 }
 
 async fn set_link_limits(
@@ -441,6 +507,12 @@ fn route_descriptors() -> Vec<ironclaw_host_api::ingress::IngressRouteDescriptor
             NetworkMethod::Get,
             PEER_RESOURCES_PATH,
             operator_policy(BodyLimitPolicy::NoBody, READ_MAX_REQUESTS),
+        ),
+        descriptor(
+            "webui.peer.self_forget",
+            NetworkMethod::Delete,
+            PEER_SELF_PATH,
+            operator_policy(BodyLimitPolicy::NoBody, MUTATION_MAX_REQUESTS),
         ),
         descriptor(
             "webui.peer.links_list",

@@ -17,6 +17,7 @@
 //! computer" ([`needs_computer`]). Plan:
 //! `docs/internal/plans/2026-11-08-zlo-remote-environments.md`.
 
+pub mod agent_links;
 pub mod config_sync;
 pub(crate) mod connect;
 pub mod everything;
@@ -98,6 +99,8 @@ pub struct RemoteState {
     pub inbox_streams: inbox_stream::InboxStreams,
     /// Configuration sync between this computer and the others (`config_sync`).
     pub config_sync: config_sync::ConfigSync,
+    /// Agents linked both ways with every connected computer (`agent_links`).
+    pub agent_links: agent_links::AgentLinks,
     /// Bumped by every explicit move of the focus (`peers::focus`,
     /// `peers::focus_thread`): a deferred handover runs only while it is
     /// still the latest one asked. Connect retries do not touch it.
@@ -174,6 +177,7 @@ impl Default for RemoteState {
             pending_thread: None,
             inbox_streams: Default::default(),
             config_sync: config_sync::ConfigSync::default(),
+            agent_links: agent_links::AgentLinks::default(),
             navigation: Default::default(),
             switching: None,
             page: Default::default(),

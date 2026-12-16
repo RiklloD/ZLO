@@ -175,6 +175,46 @@ impl Registry {
             .find(|e| e.environment_id == environment_id)
     }
 
+    /// Another saved computer reached at the same MagicDNS name as `env`:
+    /// the same machine under a new environment id (IronClaw reinstalled
+    /// there, so it made a new identity).
+    pub fn same_host(&self, env: &SavedEnvironment) -> Option<&SavedEnvironment> {
+        let host = tailnet_host(env)?;
+        self.environments.iter().find(|e| {
+            e.environment_id != env.environment_id && tailnet_host(e).as_deref() == Some(&host)
+        })
+    }
+
+    /// [`Registry::upsert`], replacing a saved computer at the same MagicDNS
+    /// name instead of keeping a dead duplicate next to the new one. The
+    /// focus follows. Returns the replaced computer's id (its token is the
+    /// caller's to delete).
+    pub fn upsert_replacing(&mut self, env: SavedEnvironment) -> Option<String> {
+        let replaced = if self.get(&env.environment_id).is_some() {
+            None
+        } else {
+            self.same_host(&env).map(|e| e.environment_id.clone())
+        };
+        if let Some(old) = &replaced {
+            let was_active = self.active == Active::Environment(old.clone());
+            match self
+                .environments
+                .iter_mut()
+                .find(|e| &e.environment_id == old)
+            {
+                // Keep its place in the list.
+                Some(slot) => *slot = env.clone(),
+                None => self.environments.push(env.clone()),
+            }
+            if was_active {
+                self.active = Active::Environment(env.environment_id.clone());
+            }
+            return replaced;
+        }
+        self.upsert(env);
+        None
+    }
+
     /// Add or replace by id (a re-pair refreshes label and routes).
     pub fn upsert(&mut self, env: SavedEnvironment) {
         match self
@@ -452,6 +492,16 @@ fn is_loopback(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The MagicDNS name a saved computer is reached by (a tailnet route the
+/// person saved, not a learned one), lowercase.
+pub fn tailnet_host(env: &SavedEnvironment) -> Option<String> {
+    env.routes
+        .iter()
+        .find(|r| r.kind == RouteKind::Tailnet && !r.learned)
+        .map(|r| host_of(&r.url).to_ascii_lowercase())
+        .filter(|h| !h.is_empty())
+}
+
 /// `https://studio.ts.net:8443/x` → `studio.ts.net`.
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -612,6 +662,57 @@ mod tests {
             addresses: Vec::new(),
             peer_links: false,
         }
+    }
+
+    fn saved(id: &str, url: &str) -> SavedEnvironment {
+        SavedEnvironment {
+            environment_id: id.into(),
+            label: "Fedora".into(),
+            routes: vec![Route::for_origin(url)],
+            legacy_token: false,
+        }
+    }
+
+    /// A reinstalled computer (same MagicDNS name, new environment id)
+    /// replaces its old entry in place, and the focus follows; a computer at
+    /// another name, or the same id, is added or refreshed as before.
+    #[test]
+    fn a_reinstalled_computer_replaces_its_old_entry() {
+        let mut r = Registry::default();
+        r.upsert(saved("env-old", "https://fedora.tail1.ts.net"));
+        r.upsert(saved("env-studio", "https://studio.tail1.ts.net"));
+        r.active = Active::Environment("env-old".into());
+
+        let fresh = saved("env-new", "https://FEDORA.tail1.ts.net:8443");
+        assert_eq!(
+            r.same_host(&fresh).map(|e| e.environment_id.as_str()),
+            Some("env-old")
+        );
+        assert_eq!(r.upsert_replacing(fresh), Some("env-old".into()));
+        let ids: Vec<&str> = r
+            .environments
+            .iter()
+            .map(|e| e.environment_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["env-new", "env-studio"], "in place, no duplicate");
+        assert_eq!(r.active, Active::Environment("env-new".into()));
+
+        // A re-pair of the same computer refreshes it.
+        assert_eq!(
+            r.upsert_replacing(saved("env-new", "https://fedora.tail1.ts.net")),
+            None
+        );
+        // Another computer is added.
+        assert_eq!(
+            r.upsert_replacing(saved("env-box", "https://box.tail1.ts.net")),
+            None
+        );
+        assert_eq!(r.environments.len(), 3);
+        // A computer known only by a learned or direct address is never
+        // matched by name.
+        let mut learned = saved("env-lan", "https://box.tail1.ts.net");
+        learned.routes[0].learned = true;
+        assert!(r.same_host(&learned).is_none());
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use chrono::Utc;
 use zlo_client::environment_access::{
     DevicePairedBy, DeviceScope, DeviceSummary, EnvironmentDescriptor, PairingMethod,
@@ -150,7 +152,7 @@ fn scans_once_at_launch_and_on_coming_back_after_a_gap() {
 }
 
 #[test]
-fn pairs_back_only_with_an_own_computer_that_paired_here_by_tailnet() {
+fn pairs_back_with_an_own_computer_whose_app_paired_here() {
     let mut s = state();
     on_tailnet(&mut s, vec![found("env-studio", "Studio", true, true)]);
     let by_tailnet = device(Some("env-studio"), DevicePairedBy::TailnetIdentity);
@@ -160,9 +162,14 @@ fn pairs_back_only_with_an_own_computer_that_paired_here_by_tailnet() {
         Some("env-studio")
     );
 
-    // A code (or link, or SSH) pairing never pairs back.
+    // An app that paired with a code (or link, or SSH) is paired back too.
     let by_code = device(Some("env-studio"), DevicePairedBy::OneTimeCode);
-    assert_eq!(pair_back_target(&s, &[by_code]), None);
+    assert_eq!(
+        pair_back_target(&s, &[by_code])
+            .map(|t| t.environment_id)
+            .as_deref(),
+        Some("env-studio")
+    );
     // A revoked device, a peer link, an expired grant, no environment named.
     let revoked = DeviceSummary {
         revoked_at: Some(Utc::now()),
@@ -193,7 +200,7 @@ fn pairs_back_only_with_an_own_computer_that_paired_here_by_tailnet() {
 }
 
 #[test]
-fn pairing_back_runs_once_quietly_and_keeps_the_focus() {
+fn pairing_back_runs_quietly_retries_later_and_keeps_the_focus() {
     let mut s = state();
     on_tailnet(&mut s, vec![found("env-studio", "Studio", true, true)]);
     let devices = [device(Some("env-studio"), DevicePairedBy::TailnetIdentity)];
@@ -203,7 +210,7 @@ fn pairing_back_runs_once_quietly_and_keeps_the_focus() {
     // Being paired back, it is not offered.
     assert_eq!(offered(&s), None);
 
-    // A failure goes to the log only, and is not retried this launch.
+    // A failure goes to the log, and waits before it is tried again.
     pairing::paired_with(
         &mut s,
         Err(PairError::Other("unreachable".into())),
@@ -212,8 +219,38 @@ fn pairing_back_runs_once_quietly_and_keeps_the_focus() {
     assert_eq!(s.remote.page.busy, None);
     assert_eq!(s.remote.page.error, None);
     assert_eq!(s.remote.offer.error, None);
+    let first = s.remote.offer.back_off["env-studio"];
+    assert_eq!(first.failures, 1);
     devices_read(&mut s, &devices);
-    assert_eq!(s.remote.page.busy, None, "tried once per launch");
+    assert_eq!(s.remote.page.busy, None, "not before its wait is over");
+    // Not paired back right now, so the person may connect it themselves.
+    assert_eq!(offered(&s).as_deref(), Some("env-studio"));
+
+    // The wait is over: the next scan tries again, and a second failure
+    // waits twice as long.
+    s.remote
+        .offer
+        .back_off
+        .get_mut("env-studio")
+        .unwrap()
+        .retry_at = Instant::now();
+    devices_read(&mut s, &devices);
+    assert_eq!(s.remote.page.busy.as_deref(), Some("Studio"));
+    pairing::paired_with(
+        &mut s,
+        Err(PairError::Other("unreachable".into())),
+        After::Back,
+    );
+    let second = s.remote.offer.back_off["env-studio"];
+    assert_eq!(second.failures, 2);
+    assert!(second.retry_at - Instant::now() > BACK_OFF_FIRST + Duration::from_secs(20));
+    s.remote
+        .offer
+        .back_off
+        .get_mut("env-studio")
+        .unwrap()
+        .retry_at = Instant::now();
+    devices_read(&mut s, &devices);
 
     // A success saves it and keeps This Mac in focus.
     pairing::paired_with(
@@ -226,6 +263,11 @@ fn pairing_back_runs_once_quietly_and_keeps_the_focus() {
     );
     assert!(s.remote.registry.get("env-studio").is_some());
     assert_eq!(s.remote.registry.active, Active::ThisMac);
+    assert!(
+        s.remote.offer.back_off.is_empty(),
+        "a success clears the wait"
+    );
+    assert_eq!(s.remote.offer.backing, None);
 }
 
 #[test]
@@ -337,10 +379,95 @@ fn the_tailnet_list_says_what_to_do_on_the_other_computer() {
 #[test]
 fn a_removed_computer_is_not_offered_or_paired_back() {
     let mut s = state();
-    s.remote.registry.environments.push(saved("env-b", "Studio"));
+    s.remote
+        .registry
+        .environments
+        .push(saved("env-b", "Studio"));
     on_tailnet(&mut s, vec![found("env-b", "Studio", true, true)]);
     pairing::remove(&mut s, "env-b".into());
     assert_eq!(offered(&s), None);
     let by_tailnet = device(Some("env-b"), DevicePairedBy::TailnetIdentity);
     assert_eq!(pair_back_target(&s, &[by_tailnet]), None);
+}
+
+/// Removing a computer is reversible: connecting it again by hand lifts the
+/// removal, so it is offered and paired back as before.
+#[test]
+fn connecting_a_removed_computer_again_undoes_the_removal() {
+    let mut s = state();
+    s.remote
+        .registry
+        .environments
+        .push(saved("env-b", "Studio"));
+    on_tailnet(&mut s, vec![found("env-b", "Studio", true, true)]);
+    pairing::remove(&mut s, "env-b".into());
+    assert!(
+        s.prefs
+            .tailnet_offer_dismissed
+            .contains(&"env-b".to_string())
+    );
+    pairing::paired_with(
+        &mut s,
+        Ok(Paired {
+            environment: saved("env-b", "Studio"),
+            token: "icd_x_y".into(),
+        }),
+        After::Switch,
+    );
+    assert!(s.prefs.tailnet_offer_dismissed.is_empty());
+    assert!(s.remote.registry.get("env-b").is_some());
+}
+
+/// Pairing with a reinstalled computer (same MagicDNS name, new id) takes
+/// its old entry's place: no dead duplicate is kept.
+#[test]
+fn pairing_a_reinstalled_computer_replaces_its_old_entry() {
+    let mut s = state();
+    s.remote
+        .registry
+        .environments
+        .push(saved("env-old", "Studio"));
+    s.remote.problems.insert("env-old".into(), "401".into());
+    pairing::paired_with(
+        &mut s,
+        Ok(Paired {
+            environment: saved("env-new", "Studio"),
+            token: "icd_x_y".into(),
+        }),
+        After::Stay,
+    );
+    let ids: Vec<&str> = s
+        .remote
+        .registry
+        .environments
+        .iter()
+        .map(|e| e.environment_id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["env-new"]);
+    assert!(!s.remote.problems.contains_key("env-old"));
+    assert_eq!(s.remote.registry.active, Active::ThisMac);
+}
+
+/// A computer that turns its token down is re-paired quietly only when it
+/// is the one it says it is and takes one-click pairing, once per launch.
+#[test]
+fn a_turned_down_token_is_re_paired_once_by_tailnet_identity() {
+    use crate::onboarding::gateway::Computer;
+    use crate::remote::connect::repair_plan;
+    let s = state();
+    let studio = Computer::remote("env-studio", "Studio");
+    let one_click = descriptor("env-studio", "Studio", true);
+    let origin = "https://studio.tail1.ts.net";
+    assert!(repair_plan(&s, &studio, Some(&one_click), origin).is_some());
+    // Code-only, another computer's answer, no descriptor, This Mac.
+    let code_only = descriptor("env-studio", "Studio", false);
+    assert!(repair_plan(&s, &studio, Some(&code_only), origin).is_none());
+    let other = descriptor("env-other", "Studio", true);
+    assert!(repair_plan(&s, &studio, Some(&other), origin).is_none());
+    assert!(repair_plan(&s, &studio, None, origin).is_none());
+    assert!(repair_plan(&s, &Computer::ThisMac, Some(&one_click), origin).is_none());
+    // Already tried this launch: "Pair again" is shown instead.
+    let mut s = s;
+    s.remote.offer.repaired.insert("env-studio".into());
+    assert!(repair_plan(&s, &studio, Some(&one_click), origin).is_none());
 }

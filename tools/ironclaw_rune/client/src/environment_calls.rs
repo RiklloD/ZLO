@@ -191,6 +191,12 @@ impl Client {
         .await
     }
 
+    /// `GET /.well-known/ironclaw/environment` on this connection: what the
+    /// computer says about itself (its id and tailnet address).
+    pub async fn descriptor(&self) -> Result<EnvironmentDescriptor, ClientError> {
+        self.get(ENVIRONMENT_DESCRIPTOR_PATH).await
+    }
+
     /// `POST /api/auth/pairing-codes` (operator): a code for a device with
     /// every scope.
     pub async fn issue_pairing_code(&self) -> Result<PairingCodeIssued, ClientError> {
