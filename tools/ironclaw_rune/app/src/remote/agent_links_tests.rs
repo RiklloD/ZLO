@@ -78,7 +78,14 @@ fn a_blocked_direction_says_why_and_offers_link_both_ways() {
         "{}",
         l.text
     );
-    assert!(l.text.contains("--operator=$USER"), "{}", l.text);
+    // The Linux-only Tailscale operator step is named only when the
+    // computer to reach (here: this one) runs Linux.
+    assert_eq!(
+        l.text.contains("--operator=$USER"),
+        cfg!(target_os = "linux"),
+        "{}",
+        l.text
+    );
 
     // The other way round names the other computer; an older side says
     // which one to update.
@@ -147,4 +154,68 @@ fn nothing_is_said_for_this_mac_a_light_install_or_a_computer_not_connected() {
     let pending = text(&s);
     assert!(pending.can_link);
     assert_eq!(pending.text, "Agents not linked with Fedora yet");
+}
+
+/// The operator hint follows the target's OS, never a Mac.
+#[test]
+fn the_operator_hint_is_only_for_a_linux_target() {
+    let blocked = LinkState::Blocked(Blocker::TargetUnreachableAddress);
+    let linux = direction(&blocked, "Mac", "Fedora", "Fedora", "Mac", true);
+    assert!(
+        linux.contains("sudo tailscale set --operator=$USER"),
+        "{linux}"
+    );
+    let mac = direction(&blocked, "Fedora", "Mac", "Mac", "Fedora", false);
+    assert!(!mac.contains("operator"), "{mac}");
+    assert!(mac.contains("turn on Tailscale access on Mac"), "{mac}");
+}
+
+/// Links are made on their own only with the owner's own computers, never
+/// after the person unlinked one, and always when they click "Link both
+/// ways".
+#[test]
+fn links_are_made_only_with_consent() {
+    assert_eq!(make_links(false, false), MakeLinks::IfOwnComputer);
+    assert_eq!(make_links(false, true), MakeLinks::No);
+    assert_eq!(make_links(true, true), MakeLinks::Yes);
+    assert_eq!(make_links(true, false), MakeLinks::Yes);
+}
+
+/// Forgetting the link (from This Mac) or removing the computer marks it
+/// declined; "Link both ways" clears that.
+#[test]
+fn an_unlink_is_remembered_until_link_both_ways() {
+    let mut s = state();
+    forgotten_link(&mut s, "env-b");
+    assert_eq!(s.prefs.agent_links_declined, vec!["env-b".to_string()]);
+    unlinked_by_user(&mut s, "env-b");
+    assert_eq!(s.prefs.agent_links_declined.len(), 1, "no duplicate");
+    unlinked_by_user(&mut s, THIS_MAC);
+    assert_eq!(s.prefs.agent_links_declined.len(), 1);
+
+    link_now(&mut s, "env-b");
+    assert!(s.prefs.agent_links_declined.is_empty());
+    assert!(s.remote.agent_links.rows["env-b"].manual);
+}
+
+/// A check that found no link (a computer not linked on its own) is not a
+/// failure: a quiet line with "Link both ways", and no retries.
+#[test]
+fn a_computer_only_checked_offers_link_both_ways_quietly() {
+    let mut s = state();
+    running(&mut s, 1);
+    finished(
+        &mut s,
+        "env-b",
+        1,
+        Ok(both(
+            LinkState::Blocked(Blocker::NotLinked),
+            LinkState::Blocked(Blocker::NotLinked),
+        )),
+    );
+    let l = text(&s);
+    assert_eq!(l.tone, Tone::Quiet);
+    assert!(l.can_link);
+    assert!(l.text.contains("not linked"), "{}", l.text);
+    assert_eq!(s.remote.agent_links.rows["env-b"].retry_at, None);
 }

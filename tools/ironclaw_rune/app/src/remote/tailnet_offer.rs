@@ -29,7 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use zlo_client::environment_access::{DeviceSummary, PairingMethod};
+use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary, PairingMethod};
 use zlo_client::environments::THIS_MAC;
 use zlo_client::tailnet::Found;
 
@@ -180,14 +180,20 @@ pub(crate) fn devices_read(s: &mut State, devices: &[DeviceSummary]) {
 }
 
 /// The computer to pair back with: one of the owner's, unsaved, one-click,
-/// that holds a live app device on This Mac's backend (however it paired),
-/// and whose last failed pair-back has waited long enough.
+/// that holds a live app device on This Mac's backend with the owner's
+/// authority, and whose last failed pair-back has waited long enough.
+///
+/// The environment id on a device record is what the pairing app claimed,
+/// so only a device the owner trusts fully vouches for it: one paired by
+/// tailnet identity, or by a code with every scope (`access:manage`
+/// included). A narrower code's device never triggers a pair-back.
 pub(crate) fn pair_back_target(s: &State, devices: &[DeviceSummary]) -> Option<Offer> {
     let now = chrono::Utc::now();
     let paired_here: HashSet<&str> = devices
         .iter()
         .filter(|d| d.peer_link.is_none() && d.revoked_at.is_none())
         .filter(|d| d.expires_at.is_none_or(|at| at > now))
+        .filter(|d| vouches_for_pair_back(d))
         .filter_map(|d| d.environment_id.as_deref())
         .collect();
     // A computer closed in the offer or removed here stays away until the
@@ -203,6 +209,17 @@ pub(crate) fn pair_back_target(s: &State, devices: &[DeviceSummary]) -> Option<O
                 .is_none_or(|b| b.retry_at <= at)
             && !dismissed.contains(&o.environment_id)
     })
+}
+
+/// Whether a device on This Mac's backend speaks for its computer with the
+/// owner's authority (see [`pair_back_target`]).
+fn vouches_for_pair_back(device: &DeviceSummary) -> bool {
+    match device.paired_by {
+        DevicePairedBy::TailnetIdentity => true,
+        DevicePairedBy::OneTimeCode => DeviceScope::ALL
+            .iter()
+            .all(|scope| device.scopes.contains(scope)),
+    }
 }
 
 // ── the offer ────────────────────────────────────────────────────────────

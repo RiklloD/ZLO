@@ -524,6 +524,131 @@ async fn pairing_again_from_one_computer_revokes_its_older_grant() {
     assert!(old.revoked_at.is_some(), "revoked, never deleted");
 }
 
+/// A lower-privileged pairing from the same computer never revokes a
+/// higher-privileged grant: a read-only code cannot take away a full grant,
+/// and a read-only peer link cannot take away a full one.
+#[tokio::test]
+async fn a_lower_privileged_pairing_does_not_revoke_a_higher_grant() {
+    let root = root();
+    let access = ready(&root).await;
+    let from = |label: &str| PairClient {
+        environment_id: Some("env-fedora".into()),
+        ..client(label)
+    };
+    let full = access
+        .pair_tailnet_owner("owner@example.com", from("Fedora"))
+        .await
+        .expect("full");
+    let read_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: Some(vec![DeviceScope::OrchestrationRead]),
+            peer_link: None,
+        })
+        .await
+        .expect("issue");
+    let read_only = access
+        .redeem_pairing_code(&read_code.code, from("Fedora"))
+        .await
+        .expect("read-only");
+
+    let full_link_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::Full),
+        })
+        .await
+        .expect("issue");
+    let full_link = access
+        .redeem_pairing_code(&full_link_code.code, from("Fedora"))
+        .await
+        .expect("full link");
+    let ro_link_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::ReadOnly),
+        })
+        .await
+        .expect("issue");
+    let ro_link = access
+        .redeem_pairing_code(&ro_link_code.code, from("Fedora"))
+        .await
+        .expect("read-only link");
+
+    for (name, token) in [
+        ("full grant", &full.token),
+        ("read-only grant", &read_only.token),
+        ("full link", &full_link.token),
+        ("read-only link", &ro_link.token),
+    ] {
+        assert!(
+            access
+                .authenticate_device(token)
+                .await
+                .expect("auth")
+                .is_some(),
+            "{name} stays live"
+        );
+    }
+}
+
+/// Two grants from one computer made at the same moment do not revoke each
+/// other: exactly the older (by time, then device id) is superseded.
+#[tokio::test]
+async fn grants_made_at_once_do_not_revoke_each_other() {
+    let root = root();
+    let access = ready(&root).await;
+    let at = Utc::now();
+    let device = |id: &str| StoredDevice {
+        device_id: DeviceId::new(id).expect("id"),
+        label: "Fedora".into(),
+        os: String::new(),
+        app_version: String::new(),
+        token_hash: String::new(),
+        created_at: at,
+        last_seen_at: None,
+        expires_at: None,
+        revoked_at: None,
+        paired_by: StoredPairedBy::OneTimeCode,
+        tailnet_login: None,
+        scopes: DeviceScope::all(),
+        peer_link: None,
+        environment_id: Some("env-fedora".into()),
+    };
+    let low = device(&"a".repeat(32));
+    let high = device(&"b".repeat(32));
+    for record in [&low, &high] {
+        access
+            .put_record(
+                &device_path(&record.device_id).expect("path"),
+                record,
+                CasExpectation::Absent,
+            )
+            .await
+            .expect("put");
+    }
+    assert!(supersedes(&high, &low) && !supersedes(&low, &high));
+    // Both race to supersede; only one survives.
+    access.supersede_older(&low).await;
+    access.supersede_older(&high).await;
+    let rows = access.list_devices(None).await.expect("list").devices;
+    let live: Vec<_> = rows
+        .iter()
+        .filter(|d| d.revoked_at.is_none())
+        .map(|d| d.device_id.clone())
+        .collect();
+    assert_eq!(live, vec![high.device_id.as_str().to_string()]);
+
+    // Different tailnet logins never cover each other.
+    let mut owner_a = device(&"c".repeat(32));
+    owner_a.paired_by = StoredPairedBy::TailnetIdentity;
+    owner_a.tailnet_login = Some("a@example.com".into());
+    let mut owner_b = device(&"d".repeat(32));
+    owner_b.paired_by = StoredPairedBy::TailnetIdentity;
+    owner_b.tailnet_login = Some("b@example.com".into());
+    owner_b.created_at = at + Duration::seconds(1);
+    assert!(!supersedes(&owner_b, &owner_a));
+}
+
 #[test]
 fn client_fields_are_trimmed_stripped_and_capped() {
     assert_eq!(bounded_client_field("  Air\u{0007} ", "x"), "Air");

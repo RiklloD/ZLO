@@ -11,7 +11,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use ironclaw_product_contracts::environment_access::{
-    EnvironmentDescriptor, PairingCodeRequest, PeerLinkAccess,
+    DevicePairedBy, EnvironmentDescriptor, PairingCodeRequest, PeerLinkAccess,
 };
 use ironclaw_product_contracts::peer::{LinkEnvironmentRequest, PeerLinkSummary};
 
@@ -51,6 +51,9 @@ pub enum Blocker {
     TargetUnreachableAddress,
     /// The link was tried and failed: the backend's own words.
     Failed(String),
+    /// No live link, and none was made: this pass only checked (the
+    /// computer is not the owner's own, or the person unlinked it).
+    NotLinked,
 }
 
 /// Both directions, seen from the app: `here` is This Mac's backend.
@@ -69,6 +72,33 @@ pub async fn link_both_ways(
     here: &Client,
     there: &Client,
     access: PeerLinkAccess,
+) -> Result<BothWays, ClientError> {
+    both_ways(here, there, Some(access)).await
+}
+
+/// What [`link_both_ways`] would find, making nothing: a direction without a
+/// live link is [`Blocker::NotLinked`].
+pub async fn check_both_ways(here: &Client, there: &Client) -> Result<BothWays, ClientError> {
+    both_ways(here, there, None).await
+}
+
+/// Whether the app's own session on `there` was paired by tailnet identity:
+/// `there` checked that this app runs as its owner's tailnet login. A code
+/// pairing (a friend's box, a VPS) or an unreadable device list is `false`.
+pub async fn owner_paired(there: &Client) -> bool {
+    match there.devices().await {
+        Ok(list) => list.devices.iter().any(|d| {
+            d.current && d.revoked_at.is_none() && d.paired_by == DevicePairedBy::TailnetIdentity
+        }),
+        Err(_) => false,
+    }
+}
+
+/// Both directions; `access` is `None` to only check.
+async fn both_ways(
+    here: &Client,
+    there: &Client,
+    access: Option<PeerLinkAccess>,
 ) -> Result<BothWays, ClientError> {
     let here_d = here.descriptor().await?;
     let there_d = there.descriptor().await?;
@@ -107,12 +137,13 @@ pub fn reachable_urls(d: &EnvironmentDescriptor) -> Vec<String> {
     urls
 }
 
-/// `holder` holds a live link to `target`, making one if it does not.
+/// `holder` holds a live link to `target`, making one (when `access` is
+/// given) if it does not.
 async fn ensure(
     holder: &Client,
     target: &Client,
     target_d: &EnvironmentDescriptor,
-    access: PeerLinkAccess,
+    access: Option<PeerLinkAccess>,
     now: DateTime<Utc>,
 ) -> LinkState {
     let links = match holder.peer_links().await {
@@ -126,6 +157,9 @@ async fn ensure(
     {
         return LinkState::Kept;
     }
+    let Some(access) = access else {
+        return LinkState::Blocked(Blocker::NotLinked);
+    };
     if !target_d.peer_links {
         return LinkState::Blocked(Blocker::TargetNeedsUpdate);
     }
@@ -345,6 +379,65 @@ mod tests {
             both.there_to_here,
             LinkState::Blocked(Blocker::TargetNeedsUpdate)
         );
+    }
+
+    /// A check makes nothing: a live link is kept, a missing one is
+    /// `NotLinked`, and no code is asked for on either side.
+    #[tokio::test]
+    async fn a_check_never_makes_a_link() {
+        let (mac, mac_seen) = serve_scripted(vec![
+            ("/.well-known/ironclaw/environment", vec![(200, MAC)]),
+            (
+                "/api/peer-links",
+                vec![(200, leak(link_to("env-fedora", "2099-01-01T00:00:00Z")))],
+            ),
+        ])
+        .await;
+        let (fedora, fedora_seen) = serve_scripted(vec![
+            ("/.well-known/ironclaw/environment", vec![(200, FEDORA)]),
+            ("/api/peer-links", vec![(200, NO_LINKS)]),
+        ])
+        .await;
+        let both = check_both_ways(&client(&mac), &client(&fedora))
+            .await
+            .unwrap();
+        assert_eq!(both.here_to_there, LinkState::Kept);
+        assert_eq!(both.there_to_here, LinkState::Blocked(Blocker::NotLinked));
+        for seen in [&mac_seen, &fedora_seen] {
+            assert!(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .all(|s| !s.line.starts_with("POST")),
+                "nothing was asked for or made"
+            );
+        }
+    }
+
+    /// Only a session the other computer paired by tailnet identity counts
+    /// as the owner's own computer.
+    #[tokio::test]
+    async fn owner_paired_reads_how_this_app_paired_there() {
+        let device = |by: &str, current: bool| {
+            leak(format!(
+                r#"{{"devices":[{{"device_id":"{}","label":"Mac","os":"macOS","app_version":"1","paired_by":"{by}","created_at":"2026-01-01T00:00:00Z","last_seen_at":null,"revoked_at":null,"current":{current}}}]}}"#,
+                "d".repeat(32)
+            ))
+        };
+        for (body, own) in [
+            (device("tailnet_identity", true), true),
+            (device("one_time_code", true), false),
+            (device("tailnet_identity", false), false),
+        ] {
+            let (there, _) = serve_scripted(vec![("/api/auth/devices", vec![(200, body)])]).await;
+            assert_eq!(owner_paired(&client(&there)).await, own, "{body}");
+        }
+        let (refused, _) = serve_scripted(vec![(
+            "/api/auth/devices",
+            vec![(403, r#"{"error":"forbidden"}"#)],
+        )])
+        .await;
+        assert!(!owner_paired(&client(&refused)).await);
     }
 
     #[test]

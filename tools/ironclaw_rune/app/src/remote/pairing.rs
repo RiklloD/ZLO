@@ -604,8 +604,10 @@ fn forget_replaced(s: &mut State, old: String) {
 /// its Paired devices).
 pub fn remove(s: &mut State, environment_id: String) {
     s.remote.page.confirm_remove = None;
-    // Removed on purpose: no offer for it and no pairing back with it.
+    // Removed on purpose: no offer for it, no pairing back with it, and no
+    // agent link made with it on its own.
     super::tailnet_offer::dismiss(s, &environment_id);
+    super::agent_links::unlinked_by_user(s, &environment_id);
     let removed = Active::Environment(environment_id.clone());
     let was_active = s.remote.registry.active == removed;
     // A switch to or from it ends here: its late answer must not install

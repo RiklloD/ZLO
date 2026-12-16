@@ -141,6 +141,10 @@ pub struct Prefs {
     /// Computers (`environment_id`) whose "on your tailnet" offer was
     /// dismissed; they are never offered again (`remote::tailnet_offer`).
     pub tailnet_offer_dismissed: Vec<String>,
+    /// Computers (`environment_id`) whose agent link the person removed
+    /// here (or that were removed): agent links are never made with them
+    /// again on their own, only by "Link both ways" (`remote::agent_links`).
+    pub agent_links_declined: Vec<String>,
     /// Profiles pinned in the new-thread pickers, in pin order (t3code's
     /// pinned projects), as `computer/profile_id`: they follow the current
     /// profile at the top.
@@ -197,6 +201,7 @@ impl Default for Prefs {
             default_computer: None,
             config_sync_off: Vec::new(),
             tailnet_offer_dismissed: Vec::new(),
+            agent_links_declined: Vec::new(),
             pinned_profiles: Vec::new(),
             output_pins: std::collections::HashMap::new(),
             profile_sections: Vec::new(),

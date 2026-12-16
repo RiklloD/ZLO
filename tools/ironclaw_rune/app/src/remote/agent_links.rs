@@ -9,6 +9,13 @@
 //! A direction that cannot be linked says why on the computer's card in
 //! Settings → Computers (`line`), with "Link both ways" to try again.
 //!
+//! Consent: links are made on their own only with the owner's own
+//! computers (the app's session there was paired by tailnet identity). A
+//! friend's box or a VPS paired by code is only checked; its card offers
+//! "Link both ways". A computer whose link the person removed here, or
+//! that was removed, is never linked again on its own
+//! (`Prefs::agent_links_declined`) until the person clicks "Link both ways".
+//!
 //! No timer (README rule 4): a computer is checked once per connection
 //! pair, again on "Link both ways", and, while a direction is blocked,
 //! when the window comes back after a wait that grows with each failure.
@@ -20,7 +27,9 @@ use zlo_client::ClientError;
 use zlo_client::environment_access::PeerLinkAccess;
 use zlo_client::environments::THIS_MAC;
 use zlo_client::os_words::THIS_COMPUTER;
-use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState, link_both_ways};
+use zlo_client::peer_link_pair::{
+    Blocker, BothWays, LinkState, check_both_ways, link_both_ways, owner_paired,
+};
 
 use crate::state::State;
 
@@ -45,9 +54,33 @@ impl Phase {
     fn blocked(&self) -> bool {
         match self {
             Self::Pending => false,
-            Self::Done(both) => !both.here_to_there.is_linked() || !both.there_to_here.is_linked(),
+            Self::Done(both) => blocked(&both.here_to_there) || blocked(&both.there_to_here),
             Self::Failed(_) => true,
         }
+    }
+}
+
+/// A direction that a retry could fix (a check that found no link is not).
+fn blocked(state: &LinkState) -> bool {
+    !state.is_linked() && *state != LinkState::Blocked(Blocker::NotLinked)
+}
+
+/// Whether a pass may make links, or only check them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MakeLinks {
+    /// The person clicked "Link both ways".
+    Yes,
+    /// Only when the other computer is the owner's own.
+    IfOwnComputer,
+    /// The person unlinked it: check only.
+    No,
+}
+
+pub(crate) fn make_links(manual: bool, declined: bool) -> MakeLinks {
+    match (manual, declined) {
+        (true, _) => MakeLinks::Yes,
+        (false, true) => MakeLinks::No,
+        (false, false) => MakeLinks::IfOwnComputer,
     }
 }
 
@@ -60,6 +93,8 @@ struct Row {
     /// and this computer's.
     on: Option<(u64, u64)>,
     due: bool,
+    /// The person asked ("Link both ways"): the next pass may make links.
+    manual: bool,
     failures: u32,
     retry_at: Option<Instant>,
 }
@@ -81,7 +116,8 @@ impl AgentLinks {
     }
 }
 
-/// The person's "Link both ways".
+/// The person's "Link both ways": links may be made with this computer
+/// again, from now on.
 pub fn link_now(s: &mut State, key: &str) {
     let row = s
         .remote
@@ -90,8 +126,38 @@ pub fn link_now(s: &mut State, key: &str) {
         .entry(key.to_string())
         .or_default();
     row.due = true;
+    row.manual = true;
     row.retry_at = None;
+    if s.prefs.agent_links_declined.iter().any(|d| d == key) {
+        let id = key.to_string();
+        s.update_prefs(move |p| p.agent_links_declined.retain(|d| d != &id));
+    }
     sync(s);
+}
+
+/// The person removed an agent link with `key` (or the computer itself):
+/// never linked again on its own.
+pub fn unlinked_by_user(s: &mut State, key: &str) {
+    if key == THIS_MAC || s.prefs.agent_links_declined.iter().any(|d| d == key) {
+        return;
+    }
+    let id = key.to_string();
+    s.update_prefs(move |p| p.agent_links_declined.push(id));
+}
+
+/// A link to `forgotten` was removed on the focused computer: the computer
+/// on the other side of This Mac's pair, if This Mac is one end.
+pub fn forgotten_link(s: &mut State, forgotten: &str) {
+    match &s.remote.registry.active {
+        zlo_client::environments::Active::ThisMac => unlinked_by_user(s, forgotten),
+        zlo_client::environments::Active::Environment(focused) => {
+            let this_mac = super::tailnet_offer::this_mac_environment_id(s);
+            if this_mac.as_deref() == Some(forgotten) {
+                let focused = focused.clone();
+                unlinked_by_user(s, &focused);
+            }
+        }
+    }
 }
 
 /// The window came to the front: a blocked computer whose wait is over is
@@ -137,6 +203,13 @@ pub fn sync(s: &mut State) {
         if row.running.is_some() || !(row.phase == Phase::Pending || row.due) {
             continue;
         }
+        let declined = s.prefs.agent_links_declined.iter().any(|d| d == key);
+        let state = &mut s.remote.agent_links;
+        let Some(row) = state.rows.get_mut(key) else {
+            continue;
+        };
+        let make = make_links(row.manual, declined);
+        row.manual = false;
         state.next_run += 1;
         let run = state.next_run;
         row.running = Some(run);
@@ -147,7 +220,16 @@ pub fn sync(s: &mut State) {
         let key = key.clone();
         // Only clients travel: no backend is dropped off the UI thread.
         target.spawn(move |there| async move {
-            let result = link_both_ways(&here, &there, NEW_LINK_ACCESS).await;
+            let make = match make {
+                MakeLinks::Yes => true,
+                MakeLinks::IfOwnComputer => owner_paired(&there).await,
+                MakeLinks::No => false,
+            };
+            let result = if make {
+                link_both_ways(&here, &there, NEW_LINK_ACCESS).await
+            } else {
+                check_both_ways(&here, &there).await
+            };
             delivery.deliver(move |s, _| finished(s, &key, run, result));
         });
     }
@@ -255,12 +337,35 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
             access_here: false,
         },
         Some(Phase::Done(both)) => {
-            let out = direction(&both.here_to_there, here, label, label, THIS_COMPUTER);
-            let back = direction(&both.there_to_here, label, here, THIS_COMPUTER, label);
+            let there_linux = target_is_linux(s, key);
+            let here_linux = cfg!(target_os = "linux");
+            let out = direction(
+                &both.here_to_there,
+                here,
+                label,
+                label,
+                THIS_COMPUTER,
+                there_linux,
+            );
+            let back = direction(
+                &both.there_to_here,
+                label,
+                here,
+                THIS_COMPUTER,
+                label,
+                here_linux,
+            );
             let ok = both.here_to_there.is_linked() && both.there_to_here.is_linked();
+            let warn = blocked(&both.here_to_there) || blocked(&both.there_to_here);
             Line {
                 text: format!("{out} · {back}"),
-                tone: if ok { Tone::Good } else { Tone::Warn },
+                tone: if ok {
+                    Tone::Good
+                } else if warn {
+                    Tone::Warn
+                } else {
+                    Tone::Quiet
+                },
                 can_link: !ok,
                 access_here: matches!(
                     both.there_to_here,
@@ -272,21 +377,36 @@ pub fn line(s: &State, key: &str, label: &str) -> Option<Line> {
     Some(line)
 }
 
+/// Whether the computer `key` runs Linux, as the tailnet scan saw it.
+fn target_is_linux(s: &State, key: &str) -> bool {
+    s.remote.page.discovery.as_ref().is_some_and(|d| {
+        d.found
+            .iter()
+            .any(|f| f.descriptor.environment_id == key && f.peer.os.eq_ignore_ascii_case("linux"))
+    })
+}
+
 /// One direction, `from → to ✓` or what blocks it. `target_place` and
-/// `holder_place` name the two computers inside a sentence.
+/// `holder_place` name the two computers inside a sentence; `target_linux`
+/// adds the Linux-only Tailscale operator step.
 fn direction(
     state: &LinkState,
     from: &str,
     to: &str,
     target_place: &str,
     holder_place: &str,
+    target_linux: bool,
 ) -> String {
     match state {
         LinkState::Kept | LinkState::Linked => format!("{from} → {to} ✓"),
-        LinkState::Blocked(Blocker::TargetUnreachableAddress) => format!(
+        LinkState::Blocked(Blocker::TargetUnreachableAddress) if target_linux => format!(
             "{from} can't reach {target_place} yet: turn on Tailscale access on {target_place} \
-             (on Linux, run `sudo tailscale set --operator=$USER` there first)"
+             (run `sudo tailscale set --operator=$USER` there first)"
         ),
+        LinkState::Blocked(Blocker::TargetUnreachableAddress) => format!(
+            "{from} can't reach {target_place} yet: turn on Tailscale access on {target_place}"
+        ),
+        LinkState::Blocked(Blocker::NotLinked) => format!("{from} → {to} not linked"),
         LinkState::Blocked(Blocker::HolderNeedsUpdate) => {
             format!("{from} → {to}: update IronClaw on {holder_place}")
         }
