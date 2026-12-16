@@ -177,17 +177,15 @@ impl Engine {
         Ok(())
     }
 
-    /// A message went to `remote` (a thread on `environment`): a task here
-    /// that already ended with that child is followed again for its reply.
+    /// A message went to `remote` (a thread on `environment`): arm the
+    /// follow-up window regardless of whether the local task has finalized
+    /// yet, so a send that races finalization never misses its reply.
     pub(crate) async fn mark_remote_followup(&self, environment: &str, remote: &str) -> Result<()> {
         let now = now_ms();
         for id in self.store.remote_tasks_for(environment, remote).await? {
-            let task = self.require_task(&id).await?;
-            if task.status.is_terminal() {
-                self.store
-                    .set_remote_followup(&id, Some(now + FOLLOWUP_MS), now + POLL_MS)
-                    .await?;
-            }
+            self.store
+                .set_remote_followup(&id, Some(now + FOLLOWUP_MS), now + POLL_MS)
+                .await?;
         }
         Ok(())
     }
@@ -217,18 +215,25 @@ impl Engine {
                 .set_remote_followup(&record.task_id, until, now + POLL_MS)
                 .await;
         }
+        // Record the hash first so a crash between writes never delivers the
+        // same reply twice, and re-read `task` so we never overwrite a
+        // delivery transition that happened during the poll.
+        self.store
+            .set_remote_summary(&record.task_id, &hash)
+            .await?;
+        let fresh = self.require_task(&task.id).await?;
         let reply = format!("{summary}\n\n(Ran on {}.)", record.environment_label);
         // Replies the parent has not read yet are kept, the new one appended.
-        let result = match (&task.delivery, &task.result) {
+        let result = match (&fresh.delivery, &fresh.result) {
             (Delivery::Pending, Some(earlier)) => format!("{earlier}\n\n---\n\n{reply}"),
             _ => reply,
         };
         self.store
             .move_task(
-                &task.id,
-                &[task.status],
+                &fresh.id,
+                &[fresh.status],
                 false,
-                task.status,
+                fresh.status,
                 TaskPatch {
                     result: Some(Some(clip(&result, 60_000))),
                     delivery: Some(Delivery::Pending),
@@ -236,7 +241,7 @@ impl Engine {
                 },
             )
             .await?;
-        self.store.set_remote_summary(&record.task_id, &hash).await
+        Ok(())
     }
 
     /// Where a task here runs on another computer: its environment, its

@@ -642,10 +642,15 @@ impl Engine {
             .map_err(peer_error)?;
         if name == "t3_thread" && input["action"] == "send" && value["ok"] != Value::Bool(false) {
             // A message to a child there whose task already ended here: its
-            // reply is followed back instead of being lost.
-            if let Some(thread) = input["thread"].as_str() {
-                self.mark_remote_followup(&link.environment_id, thread)
-                    .await?;
+            // reply is followed back instead of being lost. Log any local
+            // store failure rather than reporting the already-succeeded send
+            // as failed (which would cause the agent to resend).
+            if let Some(thread) = input["thread"].as_str()
+                && let Err(error) = self
+                    .mark_remote_followup(&link.environment_id, thread)
+                    .await
+            {
+                tracing::warn!(%error, thread, "could not arm remote follow-up polling after send");
             }
         }
         if let Some(map) = value.as_object_mut() {
@@ -915,7 +920,10 @@ impl Engine {
                     self.store
                         .set_remote_launch(&record.task_id, &next)
                         .await
-                        .map_err(|_| PeerLinkError::Unavailable)?;
+                        .map_err(|e| {
+                            tracing::warn!(error = %e, "could not persist workspace-stripped remote launch");
+                            PeerLinkError::Unavailable
+                        })?;
                     launch = next;
                 }
                 None => break answer,

@@ -171,12 +171,16 @@ impl Engine {
     /// Where a folder that came with a delegation lands here. `None` when
     /// nothing travelled (the other computer left it out). Refuses with
     /// `workspace_unsupported` when this computer cannot hold it.
+    ///
+    /// Below Full access, only the link parent's own folder is searched so
+    /// an Operate link cannot probe or open arbitrary repositories on this
+    /// computer by naming a commit id.
     pub(crate) async fn arriving_workspace(
         &self,
         parent: &ThreadRecord,
         runtime: &Arc<dyn TurnRuntime>,
         workspace: &Value,
-        from: &str,
+        origin: &crate::peer::LinkOrigin,
     ) -> Result<Option<Arrival>> {
         if !workspace.is_object() {
             return Err(OrchestratorError::invalid("workspace must be an object"));
@@ -188,17 +192,24 @@ impl Engine {
         let Some(base) = workspace["base_commit"].as_str().filter(|b| !b.is_empty()) else {
             return Ok(None);
         };
-        let base = CommitId::new(base)
-            .map_err(|_| OrchestratorError::invalid("workspace.base_commit is not a commit id"))?;
+        let base = CommitId::new(base).map_err(|e| {
+            OrchestratorError::invalid(format!("workspace.base_commit is not a commit id: {e}"))
+        })?;
         let patch = match workspace["patch"].as_str().filter(|p| !p.is_empty()) {
             Some(encoded) if encoded.len() > PATCH_MAX * 2 => {
                 return Err(OrchestratorError::invalid("workspace.patch is too large"));
             }
-            Some(encoded) => base64::engine::general_purpose::STANDARD
-                .decode(encoded)
-                .map_err(|e| {
-                    OrchestratorError::invalid(format!("workspace.patch is not base64: {e}"))
-                })?,
+            Some(encoded) => {
+                let decoded = base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map_err(|e| {
+                        OrchestratorError::invalid(format!("workspace.patch is not base64: {e}"))
+                    })?;
+                if decoded.len() > PATCH_MAX {
+                    return Err(OrchestratorError::invalid("workspace.patch is too large"));
+                }
+                decoded
+            }
             None => Vec::new(),
         };
         let Some(host) = self.worktree_host.get() else {
@@ -217,7 +228,9 @@ impl Engine {
         if let Some(dir) = self.thread_cwd(parent).await? {
             candidates.push(dir);
         }
-        candidates.extend(self.store.known_repo_roots().await?);
+        if origin.access == ironclaw_product_contracts::environment_access::PeerLinkAccess::Full {
+            candidates.extend(self.store.known_repo_roots().await?);
+        }
         let wanted = format!("{}^{{commit}}", base.as_str());
         for dir in candidates {
             if !dir.is_dir() {
@@ -231,16 +244,16 @@ impl Engine {
                     return Ok(Some(Arrival {
                         plan: WorktreePlan::at(root.clone(), root, base),
                         patch,
-                        from: from.to_string(),
+                        from: origin.label.clone(),
                     }));
                 }
                 Ok(_) => {}
                 Err(error) => tracing::debug!(%error, "peer arrival: git unavailable"),
             }
         }
-        let origin = workspace["origin"].as_str().unwrap_or("its repository");
+        let origin_repo = workspace["origin"].as_str().unwrap_or("its repository");
         Err(unsupported(format!(
-            "no checkout of {origin} with commit {} is on this computer.",
+            "no checkout of {origin_repo} with commit {} is on this computer.",
             base.short()
         )))
     }
@@ -259,16 +272,24 @@ impl Engine {
             .ok_or_else(|| unsupported("this computer has no git worktrees."))?;
         let git = Git::new(host.runner.as_ref());
         if patch_files(&arrival.patch) > 0 {
-            let file = std::env::temp_dir()
-                .join(format!("zlo-peer-arrive-{}.patch", uuid::Uuid::new_v4()));
-            std::fs::write(&file, &arrival.patch).map_err(|e| {
-                unsupported(format!("the folder's changes could not be written: {e}"))
-            })?;
+            let file = self
+                .peer_attachments_root()
+                .join(format!("patch-{}.patch", uuid::Uuid::new_v4()));
+            if let Some(parent_dir) = file.parent() {
+                create_private_dir(parent_dir).await.map_err(|e| {
+                    unsupported(format!("the folder's changes could not be written: {e}"))
+                })?;
+            }
+            write_private_file(&file, &arrival.patch)
+                .await
+                .map_err(|e| {
+                    unsupported(format!("the folder's changes could not be written: {e}"))
+                })?;
             let path = file.to_string_lossy().into_owned();
             let applied = git
                 .raw(dir, &["apply", "--binary", "--whitespace=nowarn", &path])
                 .await;
-            if let Err(error) = std::fs::remove_file(&file) {
+            if let Err(error) = tokio::fs::remove_file(&file).await {
                 tracing::debug!(%error, "peer arrival: patch file not removed");
             }
             let out = applied?;
@@ -353,9 +374,42 @@ impl Engine {
         }
     }
 
-    /// Stage the files that came with a delegation: each in a folder of
-    /// this task's own. Their paths, for the brief and the first turn.
-    pub(crate) fn stage_attachments(&self, task: &TaskId, raw: &Value) -> Result<Vec<PathBuf>> {
+    /// Private root folder for staged peer attachments and transient patches:
+    /// sits beside `worktrees` under ZLO's app-data home (or `$ZLO_HOME` /
+    /// `$HOME/.zlo`), never in the world-readable `/tmp`.
+    fn peer_attachments_root(&self) -> PathBuf {
+        if let Some(host) = self.worktree_host.get()
+            && let Some(home) = host.root.parent()
+        {
+            return home.join("peer-attachments");
+        }
+        if let Some(home) = std::env::var_os("ZLO_HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join("peer-attachments");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            return PathBuf::from(home).join(".zlo").join("peer-attachments");
+        }
+        std::env::temp_dir().join("zlo-peer-attachments")
+    }
+
+    /// Remove staged attachments for a peer task (e.g. when `start_child`
+    /// fails after staging or when the task finishes).
+    pub(crate) async fn cleanup_staged_attachments(&self, task: &TaskId) {
+        let dir = self.peer_attachments_root().join(task.as_str());
+        if let Err(error) = tokio::fs::remove_dir_all(&dir).await
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!(%error, path = %dir.display(), "peer attachments not cleaned up");
+        }
+    }
+
+    /// Stage the files that came with a delegation: each in a private 0700
+    /// folder of this task's own under ZLO's home, with `create_new` (0600).
+    pub(crate) async fn stage_attachments(
+        &self,
+        task: &TaskId,
+        raw: &Value,
+    ) -> Result<Vec<PathBuf>> {
         let items = match raw {
             Value::Null => return Ok(Vec::new()),
             Value::Array(items) => items,
@@ -402,24 +456,24 @@ impl Engine {
         if decoded.is_empty() {
             return Ok(Vec::new());
         }
-        let dir = std::env::temp_dir()
-            .join("zlo-peer-attachments")
-            .join(task.as_str());
-        std::fs::create_dir_all(&dir).map_err(|e| {
+        let dir = self.peer_attachments_root().join(task.as_str());
+        create_private_dir(&dir).await.map_err(|e| {
             OrchestratorError::request(
                 "attachments_unavailable",
                 format!("the attachments could not be saved here: {e}"),
             )
         })?;
         let mut paths = Vec::with_capacity(decoded.len());
+        let mut seen_lower = std::collections::HashSet::with_capacity(decoded.len());
         for (name, bytes) in decoded {
-            let mut path = dir.join(&name);
+            let mut candidate = name.clone();
             let mut n = 1;
-            while paths.contains(&path) {
+            while !seen_lower.insert(candidate.to_ascii_lowercase()) {
                 n += 1;
-                path = dir.join(format!("{n}-{name}"));
+                candidate = format!("{n}-{name}");
             }
-            std::fs::write(&path, bytes).map_err(|e| {
+            let path = dir.join(&candidate);
+            write_private_file(&path, &bytes).await.map_err(|e| {
                 OrchestratorError::request(
                     "attachments_unavailable",
                     format!("the attachments could not be saved here: {e}"),
@@ -429,6 +483,29 @@ impl Engine {
         }
         Ok(paths)
     }
+}
+
+async fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(dir).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    Ok(())
+}
+
+async fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await
 }
 
 /// The brief's note on what came with the task from another computer.
@@ -463,5 +540,30 @@ mod tests {
         assert_eq!(safe_name("C:\\x\\notes.txt", 0), "notes.txt");
         assert_eq!(safe_name("..", 2), "attachment-3");
         assert_eq!(safe_name(".env", 0), "env");
+    }
+
+    #[tokio::test]
+    async fn stage_attachments_dedups_case_insensitively_and_stays_private() {
+        use base64::Engine as _;
+        let h = crate::tests::harness().await;
+        let engine = &h.engine;
+        let task = TaskId::generate();
+        let data = base64::engine::general_purpose::STANDARD.encode(b"hello");
+        let raw = serde_json::json!([
+            { "name": "Notes.txt", "data": data },
+            { "name": "notes.txt", "data": data },
+        ]);
+        let paths = engine
+            .stage_attachments(&task, &raw)
+            .await
+            .expect("stage attachments");
+        assert_eq!(paths.len(), 2);
+        assert_ne!(
+            paths[0].file_name().and_then(|s| s.to_str()).map(str::to_ascii_lowercase),
+            paths[1].file_name().and_then(|s| s.to_str()).map(str::to_ascii_lowercase),
+            "case-insensitive collision must be disambiguated for macOS"
+        );
+        engine.cleanup_staged_attachments(&task).await;
+        assert!(!paths[0].exists(), "cleanup must remove staged files");
     }
 }

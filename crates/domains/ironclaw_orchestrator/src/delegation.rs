@@ -563,7 +563,7 @@ impl Engine {
         // refusal (`workspace_unsupported`) that starts nothing.
         let worktree = match (&req.peer_origin, &req.workspace) {
             (Some(origin), Some(workspace)) => match self
-                .arriving_workspace(&parent, &runtime, workspace, &origin.label)
+                .arriving_workspace(&parent, &runtime, workspace, origin)
                 .await?
             {
                 Some(arrival) => ChildFolder::Arrived(Box::new(arrival)),
@@ -616,7 +616,7 @@ impl Engine {
         // Files from another computer: staged before the task exists, so a
         // refusal starts nothing.
         let attachments = match (&req.peer_origin, &req.attachments) {
-            (Some(_), Some(raw)) => self.stage_attachments(&task.id, raw)?,
+            (Some(_), Some(raw)) => self.stage_attachments(&task.id, raw).await?,
             _ => Vec::new(),
         };
         self.store.insert_task(&task).await?;
@@ -648,6 +648,9 @@ impl Engine {
             .await
         {
             let message = error.to_string();
+            if !attachments.is_empty() {
+                self.cleanup_staged_attachments(&task.id).await;
+            }
             // A worktree made before the failure holds no work yet.
             if let Some(child) = &task.child_thread
                 && let Err(error) = self.settle_worktree(child).await
