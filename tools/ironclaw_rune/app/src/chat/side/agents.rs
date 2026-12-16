@@ -622,6 +622,12 @@ fn lane_menu(s: &State, key: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
         return;
     };
     let thread = m.thread.clone().filter(|t| open_id(s) != Some(t.as_str()));
+    // A subagent on a linked computer: its thread there.
+    let remote = m
+        .task
+        .filter(|_| m.thread.is_none())
+        .and_then(|t| t.remote_thread())
+        .map(|(env, label, thread)| (env.to_string(), label.to_string(), thread.to_string()));
     let result = m
         .task
         .and_then(|t| t.error.clone().or_else(|| t.summary.clone()))
@@ -635,6 +641,9 @@ fn lane_menu(s: &State, key: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     if thread.is_some() {
         menu = menu.item(PopupItem::new("open", "Open conversation"));
     }
+    if let Some((_, label, _)) = &remote {
+        menu = menu.item(PopupItem::new("open_remote", format!("Open on {label}")));
+    }
     if result.is_some() {
         menu = menu
             .item(PopupItem::new("copy", "Copy result"))
@@ -643,13 +652,21 @@ fn lane_menu(s: &State, key: &str, at: rune::PointerPress, tx: &mut rune::Tx) {
     if stop.is_some() {
         menu = menu.item(PopupItem::new("stop", "Stop"));
     }
-    if thread.is_none() && result.is_none() && stop.is_none() {
+    if thread.is_none() && remote.is_none() && result.is_none() && stop.is_none() {
         return;
     }
     tx.popup_menu(menu, at, move |s: &mut State, picked, tx| match picked {
         Some("open") => {
             if let Some(thread) = thread {
                 open_tracked(s, thread);
+            }
+        }
+        Some("open_remote") => {
+            if let Some((env, label, thread)) = remote.clone()
+                && let Err(hint) = crate::remote::peers::open_linked_thread(s, &env, &label, thread)
+                && let Some(open) = open_id(s).map(str::to_string)
+            {
+                crate::chat::report_error(s, &open, hint);
             }
         }
         Some("copy") => tx.copy(result.unwrap_or_default()),

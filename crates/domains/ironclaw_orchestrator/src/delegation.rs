@@ -34,6 +34,12 @@ pub struct DelegateRequest {
     pub isolation: Option<String>,
     /// Another environment to run on (`crate::peer`); handled before here.
     pub environment: Option<String>,
+    /// The caller's folder, from a linked computer (`crate::peer_arrive`):
+    /// its pushed base and a patch of what is only there.
+    pub workspace: Option<Value>,
+    /// Files that travel with the task from a linked computer: `{name,
+    /// data}` with base64 contents.
+    pub attachments: Option<Value>,
     /// Set by the receiving side of a peer link: the child is that link's
     /// work, its result is read over the link (never delivered as a turn).
     #[serde(skip)]
@@ -48,6 +54,8 @@ enum ChildFolder {
     Share(Box<crate::worktree::WorktreeBinding>),
     /// The parent's ordinary folder.
     Parent,
+    /// A new worktree holding a folder that came from another computer.
+    Arrived(Box<crate::peer_arrive::Arrival>),
 }
 
 /// What a child starts with besides its task.
@@ -117,6 +125,8 @@ struct ChildSetup<'a> {
     effort: Option<&'a str>,
     /// The delegating run was started with nobody present: so is the child.
     unattended: bool,
+    /// Files that came with the task, staged here.
+    attachments: &'a [std::path::PathBuf],
 }
 
 /// What a target says about the reasoning level.
@@ -447,14 +457,22 @@ impl Engine {
             ));
         }
         let active = self.store.tasks_for_parent(&parent.thread_id, true).await?;
-        if active.len() as u32 >= settings.max_running_per_parent {
-            return Err(OrchestratorError::request(
-                "too_many_tasks",
-                format!(
-                    "{} delegated tasks are already active for this thread.",
-                    active.len()
-                ),
-            ));
+        match &req.peer_origin {
+            // A link's hidden parent carries many calling threads.
+            Some(origin) => {
+                self.link_task_room(&active, origin, settings.max_running_per_parent)
+                    .await?
+            }
+            None if active.len() as u32 >= settings.max_running_per_parent => {
+                return Err(OrchestratorError::request(
+                    "too_many_tasks",
+                    format!(
+                        "{} delegated tasks are already active for this thread.",
+                        active.len()
+                    ),
+                ));
+            }
+            None => {}
         }
         let target = req.target.clone().unwrap_or_default();
         let profile = match trimmed(&target.profile) {
@@ -541,6 +559,18 @@ impl Engine {
             }
             crate::worktree::Isolation::Shared => ChildFolder::Parent,
         };
+        // A folder from another computer: its own worktree here, or a
+        // refusal (`workspace_unsupported`) that starts nothing.
+        let worktree = match (&req.peer_origin, &req.workspace) {
+            (Some(origin), Some(workspace)) => match self
+                .arriving_workspace(&parent, &runtime, workspace, &origin.label)
+                .await?
+            {
+                Some(arrival) => ChildFolder::Arrived(Box::new(arrival)),
+                None => worktree,
+            },
+            _ => worktree,
+        };
         let title = clip_title(
             req.title
                 .as_deref()
@@ -583,6 +613,12 @@ impl Engine {
             // A caller that does not name its run: the parent's running turn.
             parent_run_id: ctx.run_id.clone().or_else(|| parent.active_run_id.clone()),
         };
+        // Files from another computer: staged before the task exists, so a
+        // refusal starts nothing.
+        let attachments = match (&req.peer_origin, &req.attachments) {
+            (Some(_), Some(raw)) => self.stage_attachments(&task.id, raw)?,
+            _ => Vec::new(),
+        };
         self.store.insert_task(&task).await?;
         if let Err(error) = self.settle_earlier_attempts(&task).await {
             tracing::debug!(%error, "could not settle the earlier attempts of a retried task");
@@ -606,6 +642,7 @@ impl Engine {
                     worktree: &worktree,
                     effort: child_effort.as_deref(),
                     unattended: self.caller_unattended(ctx),
+                    attachments: &attachments,
                 },
             )
             .await
@@ -686,6 +723,7 @@ impl Engine {
             worktree,
             effort,
             unattended,
+            attachments,
         } = setup;
         let created = runtime
             .create_thread(CreateThread {
@@ -766,7 +804,29 @@ impl Engine {
                     .await?;
                 brief
             }
+            ChildFolder::Arrived(arrival) => {
+                let binding = self
+                    .create_worktree(
+                        &child.thread_id,
+                        &arrival.plan,
+                        &task.title,
+                        Some(parent.thread_id.clone()),
+                        Some(task.id.clone()),
+                    )
+                    .await?;
+                self.seed_arrival(&child.thread_id, &binding.path, arrival)
+                    .await?;
+                format!("{}\n\n{brief}", Self::worktree_brief_note(&binding))
+            }
             ChildFolder::Parent => brief,
+        };
+        let arrived = match worktree {
+            ChildFolder::Arrived(arrival) => Some(arrival.as_ref()),
+            _ => None,
+        };
+        let brief = match crate::peer_arrive::arrival_note(arrived, attachments) {
+            Some(note) => format!("{note}\n\n{brief}"),
+            None => brief,
         };
         {
             // Stop / cancel may have landed while the child was being created.
@@ -784,11 +844,12 @@ impl Engine {
         // A parent that reads host files may pass the ones its brief names;
         // the child's runtime attaches them, since host paths reach a
         // sandboxed model redacted.
-        let files = if self.runtime(&parent.runtime_id)?.capabilities().host_files {
+        let mut files = if self.runtime(&parent.runtime_id)?.capabilities().host_files {
             brief_paths(&brief)
         } else {
             Vec::new()
         };
+        files.extend(attachments.iter().cloned());
         // A subagent of a turn nobody started by hand runs unattended too,
         // marked before its brief reaches the runtime.
         let unattended = unattended
@@ -905,10 +966,17 @@ impl Engine {
             Some(child) => self.store.tasks_for_parent(child, true).await?.len(),
             None => 0,
         };
+        // The child waits on the person (an approval, a sign-in, a question).
+        let awaiting = match &t.child_thread {
+            Some(child) if !t.status.is_terminal() => self.store.awaiting_kind(child).await?,
+            _ => None,
+        };
         let work_state = if t.status.is_terminal() {
             "result_available"
         } else if t.status == TaskStatus::Waiting {
             "waiting_for_limit_reset"
+        } else if awaiting.is_some() {
+            "waiting_for_input"
         } else {
             "working"
         };
@@ -932,7 +1000,13 @@ impl Engine {
             "error": t.error, "delivery": t.delivery.as_str(), "limitResetAt": t.limit_reset_at,
             "cancelRequested": t.cancel_requested, "pendingChildren": pending_children,
             "parentRunId": t.parent_run_id,
+            "awaiting": awaiting,
         });
+        self.remote_task_fields(t, &mut view).await?;
+        // Work done in a folder another computer sent: it reads it back.
+        if let Some(work) = self.arrived_work(t).await {
+            view["work"] = work;
+        }
         if let Some(timed_out) = wait_timed_out {
             view["waitTimedOut"] = json!(timed_out);
         }
@@ -1074,7 +1148,7 @@ impl Engine {
     }
 
     /// Task visible from `thread`: its own child, or one in its subtree.
-    async fn visible_task(&self, id: &TaskId, thread: &ThreadId) -> Result<TaskRecord> {
+    pub(crate) async fn visible_task(&self, id: &TaskId, thread: &ThreadId) -> Result<TaskRecord> {
         match self.store.task(id).await? {
             Some(t) if &t.parent_thread == thread || &t.root_thread == thread => Ok(t),
             _ => Err(OrchestratorError::not_found(

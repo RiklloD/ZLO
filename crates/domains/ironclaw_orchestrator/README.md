@@ -144,7 +144,18 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   below full access every thread-targeting call is fenced to threads the
   link started, schedules are refused, linked calls never hop further, and
   `orch_link_origins` makes `Store::thread_profile` report "ask first" for
-  link work, so it never runs unasked.
+  link work, so it never runs unasked. The hidden parent takes no turns
+  (`link_parent`), has no inbox row, and gives each calling thread
+  (`caller_key`) its own share of the task cap (`peer_receiver`).
+  `peer_arrive`: a delegation's `workspace` becomes a worktree of a local
+  checkout holding its base commit (else `workspace_unsupported`, and the
+  caller resends without it, saying so), `attachments` are staged for the
+  child, and `t3_task action="changes"` / the status's `work` send the
+  child's edits back for `peer_land`. `peer_remote`: the caller keeps the
+  remote child's `awaiting` (task `waiting_for_input`, inbox `NeedsInput`),
+  exposes `environmentId`/`remoteThreadId`/`remoteTaskId` in task views, and
+  follows a follow-up's late reply back. `thread_reads`: `t3_thread
+  action="list"` / `"read"`, fenced like every other link call.
 - `agent_requests` — `t3_request_secret` / `t3_environment_link`
   (`orch_agent_requests`, never a value) and `AgentRequestService` for the
   clients that answer them. Secrets go to the host's `SecretVault`: a one-use

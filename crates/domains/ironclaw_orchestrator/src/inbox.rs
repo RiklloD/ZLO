@@ -83,6 +83,9 @@ pub struct InboxFacts {
     pub running: bool,
     /// The running turn waits on the person (an approval or a sign-in).
     pub awaiting_input: bool,
+    /// A child of this thread on a linked computer waits on the person
+    /// there (`crate::peer_remote`): the thread needs them too.
+    pub awaiting_elsewhere: bool,
     pub live_children: bool,
     pub limit_reset_at: Option<Millis>,
     pub interrupted: bool,
@@ -116,7 +119,7 @@ pub fn classify(
     let empty = InboxRecord::default();
     let rec = record.unwrap_or(&empty);
     let live = facts.running || facts.live_children;
-    let needs_input = facts.running && facts.awaiting_input;
+    let needs_input = (facts.running && facts.awaiting_input) || facts.awaiting_elsewhere;
     let seen = rec.visited_at.unwrap_or(epoch);
 
     // A snooze wakes early when a turn ends after it was set (a result or
@@ -278,6 +281,20 @@ impl Store {
         )
         .await?;
         Ok(())
+    }
+
+    /// What `thread`'s running turn waits on the person for, if anything:
+    /// `approval`, `auth` or `question` (a CLI's pending tool approval
+    /// reads as `approval`).
+    pub async fn awaiting_kind(&self, thread: &ThreadId) -> Result<Option<String>> {
+        self.row(
+            "SELECT kind FROM orch_awaiting WHERE thread_id = ?1 \
+             UNION ALL SELECT 'approval' FROM orch_cli_approvals \
+               WHERE thread_id = ?1 AND decision IS NULL LIMIT 1",
+            vec![s(thread.as_str())],
+            |r| Cols::new(r).text(),
+        )
+        .await
     }
 
     /// The turn resumed or ended: nothing waits on the person any more.
@@ -603,7 +620,10 @@ impl Store {
                   ORDER BY k.created_at LIMIT 1), \
                (SELECT COUNT(*) FROM orch_awaiting a WHERE a.thread_id = t.thread_id) \
                  + (SELECT COUNT(*) FROM orch_cli_approvals c WHERE c.thread_id = t.thread_id \
-                  AND c.decision IS NULL) \
+                  AND c.decision IS NULL), \
+               (SELECT COUNT(*) FROM orch_remote_tasks r JOIN orch_tasks k ON k.id = r.task_id \
+                  WHERE k.parent_thread = t.thread_id AND r.awaiting IS NOT NULL \
+                  AND k.{TASK_ACTIVE_SQL}) \
              FROM orch_threads t LEFT JOIN orch_telemetry tel ON tel.thread_id = t.thread_id \
              WHERE t.tenant_id = ?1 AND t.user_id = ?2"
         );
@@ -630,6 +650,7 @@ impl Store {
                 let live_children = c.int()? > 0;
                 let parent = c.otext()?.map(ThreadId::new).transpose()?;
                 let awaiting_input = c.int()? > 0;
+                let awaiting_elsewhere = c.int()? > 0;
                 let last_activity_at = [Some(created), ended, last_user]
                     .into_iter()
                     .flatten()
@@ -644,6 +665,7 @@ impl Store {
                     facts: InboxFacts {
                         running: turn_state == TurnState::Running,
                         awaiting_input,
+                        awaiting_elsewhere,
                         live_children,
                         limit_reset_at,
                         interrupted: restart_armed || hold == Some(HoldReason::Interrupted),
