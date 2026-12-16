@@ -445,12 +445,12 @@ pub(super) fn restage_for_remote(s: &mut State) {
 /// action that moves this draft there.
 pub(super) fn computer_use_note(s: &State, k: &Kit) -> Option<El> {
     let readiness = s.remote.focused_computer_readiness.as_ref()?;
-    if readiness.ready() || refused_helper(readiness) {
+    if refused_helper(readiness) {
         return None;
     }
+    let line = crate::chat::computer::remote::line(&crate::remote::computer_label(s), readiness)?;
     let (peer_key, peer_label) = crate::chat::computer::remote::capable_peer(s)?;
     let p = &s.palette;
-    let line = crate::chat::computer::remote::line(&crate::remote::computer_label(s), readiness);
     Some(
         row()
             .key("draft-cu-note")
