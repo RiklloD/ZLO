@@ -413,6 +413,17 @@ pub fn is_link_thread_id(thread_id: &str) -> bool {
     thread_id.starts_with(LINK_THREAD_PREFIX)
 }
 
+/// Prefix of an outside agent's MCP session thread
+/// (`outside-agent-<device>[-<session>]`), made by the outside-agent host.
+pub const OUTSIDE_AGENT_THREAD_PREFIX: &str = "outside-agent-";
+
+/// Whether `thread_id` names an outside agent's MCP session thread. It
+/// scopes that session's calls but holds no conversation, so like a link's
+/// hidden parent it has no inbox row.
+pub fn is_outside_agent_thread_id(thread_id: &str) -> bool {
+    thread_id.starts_with(OUTSIDE_AGENT_THREAD_PREFIX)
+}
+
 /// The receiving side's hidden parent thread of one link.
 pub(crate) fn link_thread_id(device_id: &str) -> Result<ThreadId> {
     Ok(ThreadId::new(format!("{LINK_THREAD_PREFIX}{device_id}"))?)

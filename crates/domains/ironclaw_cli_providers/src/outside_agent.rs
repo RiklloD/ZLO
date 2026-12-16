@@ -35,7 +35,7 @@ use crate::bridge_tools::{BridgeCallApproval, BridgeToolProvider};
 /// Retry keys of fenced calls are namespaced by this (unchanged since the
 /// route first served devices).
 const FENCED_CALLER_KEY: &str = "outside-agent";
-const THREAD_PREFIX: &str = "outside-agent-";
+const THREAD_PREFIX: &str = ironclaw_orchestrator::peer::OUTSIDE_AGENT_THREAD_PREFIX;
 
 /// [`OutsideAgentTools`] over the engine, the CLI bridge and the fenced
 /// peer path.
