@@ -28,9 +28,16 @@ pub(crate) fn devices_explainer(target: &str) -> String {
     format!("Apps and agent links allowed to reach {target}.")
 }
 
-/// What each agent-link access level allows, said once on the page.
-pub(crate) const ACCESS_LEGEND: &str = "Read only: see tasks & threads · Supervised: start, message & \
-     stop its own threads · Full access: everything local agents can do";
+/// What each agent-link access level allows, said once on the page (the
+/// legend bar under the first computer's Agents rows).
+pub(crate) const ACCESS_LEVELS: [(PeerLinkAccess, &str); 3] = [
+    (PeerLinkAccess::ReadOnly, "see tasks & threads"),
+    (
+        PeerLinkAccess::Operate,
+        "start, message & stop its own threads",
+    ),
+    (PeerLinkAccess::Full, "everything local agents can do"),
+];
 
 /// The heading over a computer's paired devices. `target` is the computer
 /// they reach, mid-sentence ("this Mac", "this computer", "fedora").
@@ -50,8 +57,13 @@ pub(crate) const LEGACY_TOKEN_NOTE: &str = "Using a legacy token — re-pair for
 pub(crate) struct ThreadsRow {
     pub pill: &'static str,
     pub tone: Tone,
+    /// What a live connection is for, beside the pill.
+    pub caption: Option<&'static str>,
     pub note: Option<String>,
 }
+
+/// What a connected computer's Threads row allows.
+pub(crate) const THREADS_CAPTION: &str = "Open & start threads there";
 
 /// Whether the app can open and start threads on a saved computer.
 pub(crate) fn threads_row(st: &EnvState, legacy_token: bool) -> ThreadsRow {
@@ -61,13 +73,19 @@ pub(crate) fn threads_row(st: &EnvState, legacy_token: bool) -> ThreadsRow {
         _ if legacy_token => Some(LEGACY_TOKEN_NOTE.to_string()),
         _ => None,
     };
-    ThreadsRow { pill, tone, note }
+    let caption = matches!(st, EnvState::Connected).then_some(THREADS_CAPTION);
+    ThreadsRow {
+        pill,
+        tone,
+        caption,
+        note,
+    }
 }
 
 fn threads_status(st: &EnvState, legacy_token: bool) -> (&'static str, Tone) {
     match st {
-        EnvState::Connected if legacy_token => ("Connected — re-pair soon", Tone::Warning),
-        EnvState::Connected => ("Connected — open & start threads there", Tone::Success),
+        EnvState::Connected if legacy_token => ("Connected", Tone::Warning),
+        EnvState::Connected => ("Connected", Tone::Success),
         EnvState::Connecting => ("Connecting…", Tone::Secondary),
         EnvState::Asleep | EnvState::Saved => ("Offline", Tone::Secondary),
         EnvState::Blocked(why) if needs_pairing(why) => ("Needs pairing", Tone::Danger),
@@ -187,6 +205,99 @@ pub(crate) fn dir_status(
     }
 }
 
+/// The peer-link device `key` holds on this computer (its access, and
+/// whether it was revoked here), read from this computer's paired
+/// devices. A link made before devices said which environment they run
+/// has no id: it is matched by the computer's name.
+pub(crate) fn inbound_link_record(
+    devices: &[DeviceSummary],
+    key: &str,
+    label: &str,
+) -> Option<(PeerLinkAccess, bool)> {
+    let mut best: Option<(u8, PeerLinkAccess, bool)> = None;
+    for d in devices {
+        let Some(access) = d.peer_link else { continue };
+        let by_id = match d.environment_id.as_deref() {
+            Some(id) if id == key => true,
+            Some(_) => continue,
+            None if d.label.trim().eq_ignore_ascii_case(label.trim()) => false,
+            None => continue,
+        };
+        let revoked = d.revoked_at.is_some();
+        // Live before revoked, then an id match before a name match.
+        let rank = u8::from(!revoked) * 2 + u8::from(by_id);
+        if best.is_none_or(|(r, ..)| rank > r) {
+            best = Some((rank, access, revoked));
+        }
+    }
+    best.map(|(_, access, revoked)| (access, revoked))
+}
+
+/// The compact agent-link mark on a computer's chip in the mesh map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkMark {
+    /// Agents work both ways.
+    TwoWay,
+    /// Only this computer's agents work there.
+    Outbound,
+    /// Only that computer's agents work here.
+    Inbound,
+    /// A direction is blocked: an amber dot.
+    Blocked,
+    /// A direction was revoked: a red dot.
+    Revoked,
+}
+
+impl LinkMark {
+    /// Said to screen readers and in tests; the chip draws an icon.
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::TwoWay => "agents linked both ways",
+            Self::Outbound => "agents linked one way, to it",
+            Self::Inbound => "agents linked one way, from it",
+            Self::Revoked => "an agent link was revoked",
+            Self::Blocked => "an agent link is blocked",
+        }
+    }
+}
+
+/// The mark for the two directions (`out`: here to there), `None` when no
+/// agents are linked either way.
+pub(crate) fn link_mark(out: &DirStatus, back: &DirStatus) -> Option<LinkMark> {
+    let all = [out, back];
+    if all.iter().any(|d| **d == DirStatus::Revoked) {
+        return Some(LinkMark::Revoked);
+    }
+    if all.iter().any(|d| matches!(d, DirStatus::Blocked(_))) {
+        return Some(LinkMark::Blocked);
+    }
+    match (
+        matches!(out, DirStatus::Linked(_)),
+        matches!(back, DirStatus::Linked(_)),
+    ) {
+        (true, true) => Some(LinkMark::TwoWay),
+        (true, false) => Some(LinkMark::Outbound),
+        (false, true) => Some(LinkMark::Inbound),
+        (false, false) => None,
+    }
+}
+
+/// Whether an agent link reaches a cloud rather than a computer of the
+/// person's own: every address is a public host (no tailnet name, LAN
+/// address or bare hostname).
+pub(crate) fn is_cloud_link(urls: &[String]) -> bool {
+    !urls.is_empty()
+        && urls.iter().all(|url| {
+            let host = zlo_client::environments::host_of(url).to_ascii_lowercase();
+            if let Ok(ip) = host.as_str().parse::<std::net::Ipv4Addr>() {
+                let cgnat = ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]);
+                return !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || cgnat);
+            }
+            // An IPv6 literal or a bare hostname has no dot.
+            host.contains('.') && !host.ends_with(".ts.net") && !host.ends_with(".local")
+        })
+}
+
 /// The one button beside a computer's agent rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentFix {
@@ -217,6 +328,24 @@ pub(crate) fn agent_fix(out: &DirStatus, back: &DirStatus) -> Option<AgentFix> {
 }
 
 // ── Paired devices ───────────────────────────────────────────────────────
+
+/// How many phones are paired: live mobile apps only. A desktop app or an
+/// agent link is another computer, which has its own chip and card.
+pub(crate) fn phone_count(devices: &[DeviceSummary]) -> usize {
+    devices
+        .iter()
+        .filter(|d| d.revoked_at.is_none() && DeviceRole::of(d) == DeviceRole::Mobile)
+        .count()
+}
+
+/// The mesh map's phones chip: `None` without a phone.
+pub(crate) fn phones_label(devices: &[DeviceSummary]) -> Option<String> {
+    match phone_count(devices) {
+        0 => None,
+        1 => Some("1 phone".into()),
+        n => Some(format!("{n} phones")),
+    }
+}
 
 /// What a paired device is, from its record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

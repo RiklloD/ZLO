@@ -148,6 +148,9 @@ pub struct PageState {
     pub manual_open: bool,
     /// Active tab inside "Other ways" (Link/code vs SSH).
     pub add_via: AddVia,
+    /// The person's own choice for the pairing QR/code panel; `None`
+    /// follows [`pair_panel_open`]'s default.
+    pub pair_open: Option<bool>,
     /// Show revoked devices under Paired devices (collapsed by default).
     pub show_revoked: bool,
     /// Device waiting for two-step Revoke confirmation.
@@ -832,7 +835,8 @@ pub fn tailnet_link_origin(s: &State) -> Option<String> {
 /// reachable over Tailscale and no fresh code for the selected scope is on
 /// screen yet.
 pub fn ensure_auto_pair_code(s: &mut State) {
-    if s.fixture || s.rt.backend.is_none() || s.remote.page.issuing {
+    // No code is made for a panel nobody is looking at.
+    if s.fixture || s.rt.backend.is_none() || s.remote.page.issuing || !pair_panel_open(s) {
         return;
     }
     let Some(origin) = tailnet_link_origin(s) else {
@@ -848,6 +852,30 @@ pub fn ensure_auto_pair_code(s: &mut State) {
         return;
     }
     issue_code_for_scope(s, scope);
+}
+
+/// Whether the pairing QR/code panel is unfolded: the person's choice,
+/// else open only on a computer with nothing paired yet (no saved
+/// computer, no live device). Folded while the devices are still loading,
+/// so the QR never flashes on a computer that has some.
+pub fn pair_panel_open(s: &State) -> bool {
+    if let Some(open) = s.remote.page.pair_open {
+        return open;
+    }
+    super::saved(s).is_empty()
+        && matches!(
+            &s.remote.page.devices,
+            Some(Ok(list)) if list.iter().all(|d| d.revoked_at.is_some())
+        )
+}
+
+/// "Show QR / code" / "Hide": unfolding makes the code it shows.
+pub fn toggle_pair_panel(s: &mut State) {
+    let open = !pair_panel_open(s);
+    s.remote.page.pair_open = Some(open);
+    if open {
+        ensure_auto_pair_code(s);
+    }
 }
 
 /// Switch the phone/device pairing scope (`Full` vs `ReadOnly`) and mint a
@@ -935,6 +963,10 @@ pub fn load_devices(s: &mut State) {
                     .map(|l| l.devices)
                     .map_err(|e| backend_feature_error(&e)),
             );
+            // Nothing paired: the panel opens by itself and needs its code.
+            if s.page == crate::state::Page::Computers {
+                ensure_auto_pair_code(s);
+            }
         },
     );
 }
