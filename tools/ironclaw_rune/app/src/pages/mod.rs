@@ -3,7 +3,6 @@
 //! Shared page helpers (headers, sections, rows) go in `pages/common.rs`.
 
 pub mod agent_requests;
-mod link_tasks;
 pub mod automations;
 pub mod common;
 pub mod computers;
@@ -12,6 +11,7 @@ pub mod files;
 pub mod flash;
 pub mod hooks;
 pub mod keys;
+mod link_tasks;
 pub mod memory;
 #[cfg(test)]
 pub(crate) mod motion_b_tests;
@@ -22,6 +22,7 @@ pub mod projects;
 pub mod providers;
 pub mod settings;
 pub mod skills;
+pub mod target;
 pub mod usage;
 
 use rune::{Cx, El};
@@ -75,6 +76,20 @@ pub fn opened(s: &mut State, page: Page) {
 }
 
 pub fn view(s: &State, page: Page, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
+    let body = page_view(s, page, cx, k, layer);
+    // A page that configures one computer says which, above its body.
+    match target::banner(s, k, page) {
+        Some(banner) => rune::col()
+            .w_full()
+            .h_full()
+            .min_h(0.)
+            .child(banner)
+            .child(rune::col().w_full().grow(1.).min_h(0.).child(body)),
+        None => body,
+    }
+}
+
+fn page_view(s: &State, page: Page, cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     match page {
         Page::Chat | Page::Draft => crate::chat::view(s, cx, k, layer),
         Page::Settings | Page::Threads | Page::Appearance | Page::Permissions | Page::Traces => {

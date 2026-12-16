@@ -1,4 +1,8 @@
 //! `orchestrator_settings` domain handler (`orch_settings`).
+//!
+//! Every setting travels except `model_picker.hiddenProviders`: which CLIs
+//! the person removed is about what is installed on each computer, so it is
+//! never sent, and a received document never overwrites this computer's.
 
 use std::sync::Arc;
 
@@ -20,6 +24,21 @@ use super::{
 
 const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::OrchestratorSettings;
 
+/// The setting of `model_picker` that stays on its computer
+/// (`ModelPickerPrefs::hidden_providers`, camelCase on the wire).
+const LOCAL_PICKER_FIELD: &str = "hiddenProviders";
+
+/// `snapshot` without its machine-local fields.
+fn portable(mut snapshot: serde_json::Value) -> serde_json::Value {
+    if let Some(picker) = snapshot
+        .get_mut("model_picker")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        picker.remove(LOCAL_PICKER_FIELD);
+    }
+    snapshot
+}
+
 pub struct OrchestratorSettingsDomainHandler {
     engine: Arc<Engine>,
 }
@@ -31,10 +50,12 @@ impl OrchestratorSettingsDomainHandler {
 
     /// The settings as their portable document.
     fn to_snapshot(settings: Settings) -> Result<serde_json::Value, ConfigSyncError> {
-        serde_json::to_value(settings).map_err(|source| ConfigSyncError::Serialization {
-            domain: ConfigSyncDomain::OrchestratorSettings,
-            source,
-        })
+        serde_json::to_value(settings)
+            .map(portable)
+            .map_err(|source| ConfigSyncError::Serialization {
+                domain: ConfigSyncDomain::OrchestratorSettings,
+                source,
+            })
     }
 
     /// A received document as settings: the orchestrator's own decoding and
@@ -162,11 +183,14 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                     domain: ConfigSyncDomain::OrchestratorSettings,
                     reason: error.to_string(),
                 })?;
+        let hidden_here = current.model_picker.hidden_providers.clone();
         let local = Self::items(&Self::to_snapshot(current)?);
         let held = stamps::hashes(DOMAIN, &local)?;
         let mut ledger =
             Ledger::observed(ctx, DOMAIN, &held, &Self::stock_hints(&local)?, false).await?;
-        let merge = stamps::merge(&mut ledger, &local, &Self::items(&p.settings), &p.stamps)?;
+        // An older peer may still send its own hidden list: dropped here.
+        let incoming = Self::items(&portable(p.settings.clone()));
+        let merge = stamps::merge(&mut ledger, &local, &incoming, &p.stamps)?;
         if merge.changes.is_empty() {
             ledger.save(ctx).await?;
             return Ok(DomainApplyResult::unchanged(1));
@@ -179,7 +203,8 @@ impl ConfigSyncDomainHandler for OrchestratorSettingsDomainHandler {
                 merged.insert(key, value);
             }
         }
-        let desired = Self::from_snapshot(&serde_json::Value::Object(merged))?;
+        let mut desired = Self::from_snapshot(&serde_json::Value::Object(merged))?;
+        desired.model_picker.hidden_providers = hidden_here;
 
         let patch =
             serde_json::to_value(&desired).map_err(|source| ConfigSyncError::Serialization {

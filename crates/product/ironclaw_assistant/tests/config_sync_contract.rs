@@ -190,11 +190,11 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
         report.restart_required
     );
 
-    // The portable sections arrived; the box's own listener and remote
-    // access are what they were.
+    // The portable sections arrived; the box's own listener, remote access
+    // and runner (how this machine runs turns) are what they were.
     let text = read(&boxed.config);
     assert!(text.contains("user_daily_usd = 25.0"), "{text}");
-    assert!(text.contains("worker_count = 4"), "{text}");
+    assert!(!text.contains("worker_count = 4"), "{text}");
     assert!(text.contains("listen_port = 9090"), "{text}");
     assert!(text.contains("box@example.com"), "{text}");
     assert!(!text.contains("listen_port = 3000"), "{text}");
@@ -375,9 +375,24 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
         .expect("mac profile");
     mac.engine
         .store()
-        .set_settings(&serde_json::json!({ "max_depth": 7 }))
+        .set_settings(&serde_json::json!({
+            "max_depth": 7,
+            "model_picker": {
+                "hiddenProviders": ["mac-removed-cli"],
+                "favorites": [{"provider": "claude", "model": "opus"}],
+            },
+        }))
         .await
         .expect("mac settings");
+    // Which CLIs the box removed is the box's own.
+    boxed
+        .engine
+        .store()
+        .set_settings(&serde_json::json!({
+            "model_picker": { "hiddenProviders": ["box-removed-cli"] },
+        }))
+        .await
+        .expect("box settings");
 
     let snapshot = mac
         .service
@@ -389,6 +404,10 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
     assert!(
         !wire.contains(&mac.home),
         "home paths are tokens on the wire"
+    );
+    assert!(
+        !wire.contains("mac-removed-cli"),
+        "the hidden-provider list is machine-local"
     );
 
     let report = boxed
@@ -418,15 +437,12 @@ async fn profiles_and_settings_take_the_later_edit_and_keep_what_only_one_side_h
     );
     // What only the box had is still there.
     assert!(profile_of(&boxed, "box-only").await.is_some());
+    let settings = boxed.engine.store().settings().await.expect("settings");
+    assert_eq!(settings.max_depth, 7);
+    assert_eq!(settings.model_picker.favorites.len(), 1);
     assert_eq!(
-        boxed
-            .engine
-            .store()
-            .settings()
-            .await
-            .expect("settings")
-            .max_depth,
-        7
+        settings.model_picker.hidden_providers,
+        ["box-removed-cli".to_string()]
     );
 
     // A second apply finds nothing to do.

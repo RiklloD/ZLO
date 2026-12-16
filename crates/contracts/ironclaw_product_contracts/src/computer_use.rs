@@ -285,10 +285,16 @@ pub struct ComputerUseReadiness {
     pub engine: ComputerUseEngineState,
     pub accessibility: ComputerUsePermissionState,
     pub screen_recording: ComputerUsePermissionState,
+    /// On Linux: the desktop session the engine would see. Absent elsewhere
+    /// (and from older backends, which never checked it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux: Option<ComputerUseLinuxDesktop>,
 }
 
 impl ComputerUseReadiness {
-    /// The engine is present and, on macOS, both permissions are granted.
+    /// The engine is present and, on macOS, both permissions are granted;
+    /// on Linux, there is a desktop session and any helper it needs is
+    /// loaded.
     pub fn ready(&self) -> bool {
         let permitted = |state| {
             matches!(
@@ -300,7 +306,73 @@ impl ComputerUseReadiness {
             && self.engine == ComputerUseEngineState::Present
             && permitted(self.accessibility)
             && permitted(self.screen_recording)
+            && self
+                .linux
+                .as_ref()
+                .is_none_or(ComputerUseLinuxDesktop::ready)
     }
+
+    /// What the person can do about a Linux desktop that is not ready, in
+    /// words for them; `None` when nothing on the desktop side is missing.
+    pub fn linux_guidance(&self) -> Option<&'static str> {
+        let linux = self.linux.as_ref()?;
+        if linux.display_server == ComputerUseDisplayServer::None {
+            return Some(
+                "no desktop session: start ZLO from a logged-in desktop (Wayland or X11) so the engine can see windows",
+            );
+        }
+        match linux.wayland_helper {
+            ComputerUseWaylandHelper::Missing => Some(
+                "install the GNOME Wayland helper (install the Computer Use plugin again), then log out and back in",
+            ),
+            ComputerUseWaylandHelper::NotLoaded => Some(
+                "the GNOME Wayland helper is installed but not loaded: log out and back in (or enable winrects@cua in Extensions)",
+            ),
+            ComputerUseWaylandHelper::NotNeeded | ComputerUseWaylandHelper::Active => None,
+        }
+    }
+}
+
+/// A Linux desktop session as computer use sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseLinuxDesktop {
+    pub display_server: ComputerUseDisplayServer,
+    /// The desktop is GNOME (`XDG_CURRENT_DESKTOP`).
+    pub gnome: bool,
+    /// GNOME Shell on Wayland hides window geometry from other programs;
+    /// the engine reads it through a Shell extension it ships.
+    pub wayland_helper: ComputerUseWaylandHelper,
+}
+
+impl ComputerUseLinuxDesktop {
+    pub fn ready(&self) -> bool {
+        self.display_server != ComputerUseDisplayServer::None
+            && matches!(
+                self.wayland_helper,
+                ComputerUseWaylandHelper::NotNeeded | ComputerUseWaylandHelper::Active
+            )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseDisplayServer {
+    Wayland,
+    X11,
+    /// No display in the backend's environment: a headless or SSH session.
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseWaylandHelper {
+    /// Not GNOME on Wayland, or the engine ships no helper.
+    NotNeeded,
+    /// Installed and loaded by GNOME Shell (or loaded state unknowable).
+    Active,
+    /// Installed, but GNOME Shell has not loaded it: log out and back in.
+    NotLoaded,
+    Missing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

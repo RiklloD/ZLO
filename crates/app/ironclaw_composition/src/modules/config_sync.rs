@@ -29,9 +29,7 @@ use ironclaw_extension_host::ExtensionLifecycleManager;
 use ironclaw_extension_manager::operator_tool_catalog::ActiveRegistryOperatorToolCatalog;
 use ironclaw_host_api::{ids::UserId, resource::ResourceScope};
 use ironclaw_product_contracts::error::ProductOperationFailure as Failure;
-use ironclaw_product_contracts::package_lifecycle::{
-    LifecyclePackageRef, LifecycleProductResponse as Response,
-};
+use ironclaw_product_contracts::package_lifecycle::LifecycleProductResponse as Response;
 use ironclaw_product_contracts::surface::ProductSurface;
 
 use super::{RuntimeModule, SurfaceDecorationContext};
@@ -39,8 +37,8 @@ use crate::RebornBuildError;
 
 pub(super) struct ConfigSyncModule;
 
-/// Sync's way into the extension lifecycle: list, register, install. The
-/// lifecycle manager owns each step; nothing here activates.
+/// Sync's way into the extension lifecycle: list and register. The
+/// lifecycle manager owns each step; nothing here installs or activates.
 struct LifecycleSync(Arc<ExtensionLifecycleManager>);
 
 #[async_trait::async_trait]
@@ -57,13 +55,6 @@ impl ExtensionSyncPort for LifecycleSync {
         scope: ResourceScope,
     ) -> Result<Response, Failure> {
         self.0.register_hosted_mcp(request, scope).await
-    }
-    async fn install(
-        &self,
-        package: LifecyclePackageRef,
-        caller: &UserId,
-    ) -> Result<Response, Failure> {
-        self.0.install(package, caller).await
     }
 }
 

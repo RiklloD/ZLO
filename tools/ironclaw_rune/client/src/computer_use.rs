@@ -10,16 +10,18 @@ use serde_json::{Value, json};
 use crate::api::{Client, V2, seg};
 use crate::error::ClientError;
 
+/// `GET /computer-use/readiness`: the backend machine's own answer (its
+/// `ready` field is [`ComputerUseReadiness::ready`]).
+pub use ironclaw_product_contracts::computer_use::{
+    ComputerUseDisplayServer, ComputerUseEngineState, ComputerUseLinuxDesktop,
+    ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
+    ComputerUseWaylandHelper,
+};
 /// `GET/POST /computer-use/plugin`: the Computer Use plugin on the backend's
 /// machine.
 pub use ironclaw_product_contracts::computer_use::{
     ComputerUseEngineOffer, ComputerUsePluginAction, ComputerUsePluginCommandRequest,
     ComputerUsePluginState, ComputerUsePluginStatus,
-};
-/// `GET /computer-use/readiness`: the backend machine's own answer (its
-/// `ready` field is [`ComputerUseReadiness::ready`]).
-pub use ironclaw_product_contracts::computer_use::{
-    ComputerUseEngineState, ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
 };
 
 /// The plugin answer: its status, and why an action failed.

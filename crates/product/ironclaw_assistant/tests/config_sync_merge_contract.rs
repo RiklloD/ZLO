@@ -1268,11 +1268,22 @@ async fn an_override_reset_on_either_computer_is_reset_on_the_other_and_a_later_
     set(mac, "demo.shared", off).await;
     set(mac, "demo.edited", off).await;
     set(boxed, "demo.box_only", off).await;
+    // Computer-use tools act on each computer's own screen: never carried.
+    set(mac, "computer_use.cua-driver.click", off).await;
     pass().await;
     // Each side's own reached the other.
     let all = ["demo.box_only", "demo.edited", "demo.shared"];
     assert_eq!(held(boxed).await, all);
-    assert_eq!(held(mac).await, all);
+    assert_eq!(
+        held(mac).await,
+        [
+            "computer_use.cua-driver.click",
+            "demo.box_only",
+            "demo.edited",
+            "demo.shared"
+        ]
+    );
+    set(mac, "computer_use.cua-driver.click", None).await;
 
     // Reset on the box: reset on the Mac too.
     tokio::time::sleep(Duration::from_millis(5)).await;

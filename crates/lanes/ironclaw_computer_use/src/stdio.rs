@@ -54,12 +54,19 @@ impl StdioServer {
                 command.env(name, value);
             }
         }
+        // Cua Driver drives a Wayland session only when told to.
+        let wayland = crate::desktop::wayland_env(
+            engine.id.as_str(),
+            &engine.env,
+            crate::desktop::Session::current(),
+        );
         command
             .envs(
                 engine
                     .env
                     .iter()
                     .chain(session_env)
+                    .chain(wayland.iter())
                     .map(|(k, v)| (k.as_str(), v.as_str())),
             )
             .stdin(Stdio::piped())

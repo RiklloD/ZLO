@@ -454,12 +454,14 @@ fn computer_use_run_on_moves_draft_and_existing_chat_only_explains() {
         engine: ComputerUseEngineState::Missing,
         accessibility: ComputerUsePermissionState::NotApplicable,
         screen_recording: ComputerUsePermissionState::NotApplicable,
+        linux: None,
     };
     let ready = ComputerUseReadiness {
         platform: ComputerUsePlatform::Macos,
         engine: ComputerUseEngineState::Present,
         accessibility: ComputerUsePermissionState::Granted,
         screen_recording: ComputerUsePermissionState::Granted,
+        linux: None,
     };
 
     s.remote.focused_computer_readiness = Some(unsupported);
@@ -1014,4 +1016,53 @@ fn control_hidden(s: &State) -> bool {
     let k = crate::design::kit(&s.palette);
     let mut layer = Vec::new();
     control(s, &k, &mut layer).is_none()
+}
+
+/// Settings that configure one computer say which, and switch computers
+/// right there instead of following the last thread opened.
+#[test]
+fn machine_settings_name_their_computer_and_switch_it_explicitly() {
+    let (mut s, _pump, _mac_gw, _studio_gw) = two_gateways(&[("default", "Default")], vec![]);
+    let linux = ComputerUseReadiness {
+        platform: ComputerUsePlatform::Linux,
+        engine: ComputerUseEngineState::Missing,
+        accessibility: ComputerUsePermissionState::NotApplicable,
+        screen_recording: ComputerUsePermissionState::NotApplicable,
+        linux: None,
+    };
+    peers::set_computer_readiness(&mut s, "studio", linux);
+    let targets = crate::pages::target::targets(&s);
+    assert_eq!(targets.len(), 2, "{targets:?}");
+    assert!(targets[0].focused);
+    let studio = targets.iter().find(|t| t.key == "studio").expect("studio");
+    assert_eq!(studio.os, Some("Linux"));
+    assert_eq!(
+        crate::pages::target::heading(&s),
+        format!("Settings for {}", s.onboarding.computer.label())
+    );
+
+    s.page = Page::Extensions;
+    let mut rt = Runtime::new(s, crate::view, (1280., 820.), Env::new(true, 1.));
+    rt.frame(0.);
+    let shown = |rt: &Runtime<State>, key: &str| {
+        rt.elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key))
+    };
+    assert!(
+        shown(&rt, "settings-target"),
+        "the banner names the computer"
+    );
+    assert!(shown(&rt, "target-studio"), "and offers the other one");
+    click_key(&mut rt, "target-studio");
+    assert_eq!(rt.state.onboarding.computer.key(), "studio");
+    assert_eq!(
+        crate::pages::target::heading(&rt.state),
+        "Settings for Studio"
+    );
+
+    // A page about this app itself carries no banner.
+    rt.state.page = Page::Appearance;
+    rt.frame(1.);
+    assert!(!shown(&rt, "settings-target"));
 }

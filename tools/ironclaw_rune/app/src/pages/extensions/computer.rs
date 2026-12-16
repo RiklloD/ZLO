@@ -344,6 +344,22 @@ fn poll_restarted(s: &mut State, deadline: Instant) {
     });
 }
 
+/// Which computer the card acts on: "Installs on Fedora", "Running on
+/// This Mac". The engine runs on the focused backend's computer, never
+/// necessarily the one the app is open on.
+pub fn target_line(status: &ComputerUsePluginStatus, computer: &str) -> String {
+    match status.state {
+        ComputerUsePluginState::Unsupported => format!("Not available on {computer}"),
+        ComputerUsePluginState::Installed | ComputerUsePluginState::BuiltIn if status.active => {
+            format!("Running on {computer}")
+        }
+        ComputerUsePluginState::Installed | ComputerUsePluginState::BuiltIn => {
+            format!("Installed on {computer}")
+        }
+        ComputerUsePluginState::NotInstalled => format!("Installs on {computer}"),
+    }
+}
+
 /// The card's one-line state, for the person.
 pub fn summary(status: &ComputerUsePluginStatus) -> String {
     let engine = status.engine_name.as_deref();
@@ -417,6 +433,19 @@ mod tests {
             version: None,
             update_available: false,
         }
+    }
+
+    /// The card says which computer it installs on or runs on: the
+    /// backend's, not necessarily the one the app is open on.
+    #[test]
+    fn the_card_names_the_computer_it_acts_on() {
+        let not = status(ComputerUsePluginState::NotInstalled, false);
+        assert_eq!(target_line(&not, "Fedora"), "Installs on Fedora");
+        let mut on = status(ComputerUsePluginState::Installed, false);
+        on.active = true;
+        assert_eq!(target_line(&on, "This Mac"), "Running on This Mac");
+        on.active = false;
+        assert_eq!(target_line(&on, "Fedora"), "Installed on Fedora");
     }
 
     #[test]

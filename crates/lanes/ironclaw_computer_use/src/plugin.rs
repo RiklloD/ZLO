@@ -846,6 +846,27 @@ impl Job {
                 None => say::REMOVED_ELSEWHERE,
             });
         }
+        // On GNOME Wayland, the engine's Shell helper (once per person;
+        // GNOME Shell loads it at the next login, which readiness reports).
+        if !platform.is_macos()
+            && let Some(engine) = host.attached()
+            && let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        {
+            let root = engine.root.clone();
+            let helper = tokio::task::spawn_blocking(move || {
+                crate::desktop::install_helper(
+                    crate::desktop::Session::current(),
+                    &home,
+                    &root,
+                    &crate::desktop::run_bounded,
+                )
+            })
+            .await;
+            match helper {
+                Ok(outcome) => tracing::debug!(?outcome, "computer-use Wayland helper"),
+                Err(error) => tracing::debug!(%error, "computer-use Wayland helper not run"),
+            }
+        }
         // Reclaim the replaced engine's folder now rather than on the next
         // install.
         let swept = Self::blocking(job, |job| {
