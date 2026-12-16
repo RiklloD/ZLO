@@ -1,17 +1,18 @@
 //! Settings → Computers (T3 Code's environments page, on Tailscale):
 //!
-//! 1. **Mesh map** (`mesh::hero`): at-a-glance topology of This Mac, Tailscale,
-//!    remote computers and paired devices, with one status strip for the next
-//!    missing Tailscale step.
-//! 2. **Computers**: one card per machine showing live state, exact route, and
-//!    active function pills, plus the "New threads start on" row.
-//! 3. **Pair a phone or computer** (`qr::pair_and_devices_card`): auto-generated
-//!    QR code for the ZLO phone app, scope switcher, copyable link/code, and
-//!    the active computer's paired devices list.
+//! 1. **Mesh map** (`mesh::hero`): this computer, Tailscale, and on the right
+//!    each other computer (with its agent-link mark), clouds and phones, with
+//!    one status strip for the next missing Tailscale step.
+//! 2. **Computers**: one card per machine. A saved computer's card is the one
+//!    place that says everything about it: Threads, Agents each way (with
+//!    Balance), Sync & updates. Then the "New threads start on" row.
+//! 3. **Phones & devices**: the pairing QR/code folded behind a disclosure
+//!    (`qr::pair_card`, open by itself only while nothing is paired) and the
+//!    active computer's paired devices (`qr::devices_card`).
 //! 4. **Add a computer**: Tailscale one-click discovery first, then "Other ways"
 //!    (link/code or SSH) folded underneath.
-//! 5. **Agent links** (`agent_requests::linked_section`): cross-machine agent
-//!    delegation.
+//! 5. **Cloud & agent-only links** (`agent_requests::linked_section`): agent
+//!    links that reach no saved computer.
 //!
 //! Behaviour lives in `remote::pairing`; this file and its submodules only draw.
 
@@ -41,6 +42,8 @@ mod mesh;
 pub(crate) mod qr;
 mod roles;
 mod sync;
+
+pub(crate) use roles::is_cloud_link;
 
 pub fn opened(s: &mut State) {
     // Never come back to a revoke still armed from the last visit.
@@ -82,28 +85,36 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
     // 1. Mesh map hero
     body = body.child(mesh::hero(s, k));
 
-    // 2. Computers (individual cards + default-computer row)
+    // 2. Computers (individual cards + default-computer row). The access
+    // legend is said once: on the first card that has agent rows.
+    let legend_on = remote::saved(s)
+        .iter()
+        .find(|e| {
+            sync::agent_model(s, &e.environment_id, &e.label).is_some_and(|m| m.rows.is_some())
+        })
+        .map(|e| e.environment_id.clone());
     let mut computer_cards = col().w_full().gap(8.);
     if !s.remote.app_only {
         computer_cards = computer_cards.child(this_mac_card(s, k));
     }
     for env in remote::saved(s) {
-        computer_cards = computer_cards.child(saved_computer_card(s, k, env));
+        let legend = legend_on.as_deref() == Some(env.environment_id.as_str());
+        computer_cards = computer_cards.child(saved_computer_card(s, k, env, legend));
     }
     body = body
         .child(group_header(p, "Computers", None))
         .child(computer_cards)
         .children(default_computer::row_card(s, k, layer));
 
-    // 3. Pair a phone or computer (auto QR + paired devices)
+    // 3. Phones & devices (folded pairing QR + paired devices)
     if s.rt.backend.is_some() || s.fixture {
-        body = body
-            .child(group_header(
-                p,
-                "Pair a phone or computer",
-                Some("Scan with the ZLO phone app, or open the link on the other device. Each code works once."),
-            ))
-            .child(qr::pair_and_devices_card(s, k));
+        body = body.child(group_header(p, "Phones & devices", None)).child(
+            col()
+                .w_full()
+                .gap(8.)
+                .child(qr::pair_card(s, k))
+                .child(qr::devices_card(s, k)),
+        );
     }
 
     // 4. Add a computer (Tailscale peers + folded Other ways)
@@ -115,15 +126,15 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El 
         ))
         .child(add_computer_card(s, k));
 
-    // 5. Agent links (power-user cross-machine delegation)
+    // 5. Cloud & agent-only links (a saved computer's link is on its card)
     if s.rt.backend.is_some() || s.fixture {
         let active_label = s.onboarding.computer.label();
         body = body
             .child(group_header(
                 p,
-                "Agent links",
+                super::agent_requests::LINKS_HEADING,
                 Some(&format!(
-                    "Let agents on {active_label} hand work to your other computers."
+                    "Clouds, and computers linked by code, that agents on {active_label} hand work to."
                 )),
             ))
             .child(super::agent_requests::linked_section(s, k));
@@ -247,16 +258,6 @@ fn card_switch_row(p: &Palette, key: &str, title: &str, description: &str, contr
         .child(control)
 }
 
-fn active_device_count(s: &State) -> usize {
-    s.remote
-        .page
-        .devices
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .map(|list| list.iter().filter(|d| d.revoked_at.is_none()).count())
-        .unwrap_or(0)
-}
-
 fn update_carries_news(state: &RowState) -> bool {
     matches!(
         state,
@@ -335,14 +336,9 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
         route_line(p, &crate::icons::MONITOR, "Local", &addr, 0)
     };
 
-    // Function pills (only what is on)
+    // Pills only for what nothing else on the card says (the two switches
+    // below already say "runs ZLO" and "on the tailnet").
     let mut pills = Vec::new();
-    if runs {
-        pills.push(fn_pill(p, &crate::icons::SERVER, "Runs ZLO", None));
-    }
-    if access_on {
-        pills.push(fn_pill(p, &crate::icons::GLOBE, "On tailnet", None));
-    }
     if default_computer::effective(s).is_some_and(|(k, _)| k == THIS_MAC) {
         pills.push(fn_pill(p, &crate::icons::STAR, "New threads", None));
     }
@@ -353,17 +349,6 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
             .is_some_and(|r| r.ready())
     {
         pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
-    }
-    if focused {
-        let count = active_device_count(s);
-        if count > 0 {
-            let text_label = if count == 1 {
-                "1 device".to_string()
-            } else {
-                format!("{count} devices")
-            };
-            pills.push(fn_pill(p, &crate::icons::SMARTPHONE, &text_label, None));
-        }
     }
 
     let head = row()
@@ -377,7 +362,11 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
                 .center()
                 .radius(8.)
                 .fill(block_fill(p))
-                .child(glyph(&crate::icons::LAPTOP, 16., p.text_muted)),
+                .child(glyph(
+                    mesh::os_icon(std::env::consts::OS, false),
+                    16.,
+                    p.text_muted,
+                )),
         )
         .child(
             col()
@@ -486,7 +475,7 @@ fn this_mac_card(s: &State, k: &Kit) -> El {
 
 // ── Saved remote computer card ───────────────────────────────────────────
 
-fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
+fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment, legend: bool) -> El {
     let p = &s.palette;
     let id = env.environment_id.clone();
     let st = remote::state_of(s, &id);
@@ -494,23 +483,7 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     let connected_focused = focused && matches!(st, EnvState::Connected);
 
     let ssh_only = !env.routes.is_empty() && env.routes.iter().all(|r| r.kind == RouteKind::Ssh);
-    let peer_os = s
-        .remote
-        .page
-        .discovery
-        .as_ref()
-        .and_then(|d| {
-            let host = env
-                .routes
-                .first()
-                .map(|r| host_of(&r.url).to_ascii_lowercase())
-                .unwrap_or_default();
-            d.peers
-                .iter()
-                .find(|peer| peer.dns_name.eq_ignore_ascii_case(&host))
-        })
-        .map(|peer| peer.os.as_str())
-        .unwrap_or("");
+    let peer_os = mesh::peer_os(s, env);
     let icon = mesh::os_icon(peer_os, ssh_only);
 
     let update_state = s.remote.updates.rows.get(&id);
@@ -529,35 +502,17 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
         None => route_line(p, &crate::icons::GLOBE, "Address", "No address", 0),
     };
 
-    // Function pills
+    // Pills only for what the route line and the rows below do not say.
     let mut pills = Vec::new();
-    if env.routes.iter().any(|r| r.kind == RouteKind::Tailnet) {
-        pills.push(fn_pill(p, &crate::icons::GLOBE, "On tailnet", None));
-    }
     if default_computer::effective(s).is_some_and(|(k, _)| k == id) {
         pills.push(fn_pill(p, &crate::icons::STAR, "New threads", None));
     }
-    if focused {
-        if s.remote
-            .focused_computer_readiness
-            .as_ref()
-            .is_some_and(|r| r.ready())
-        {
-            pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
-        }
-        let count = active_device_count(s);
-        if count > 0 {
-            let text_label = if count == 1 {
-                "1 device".to_string()
-            } else {
-                format!("{count} devices")
-            };
-            pills.push(fn_pill(p, &crate::icons::SMARTPHONE, &text_label, None));
-        }
-    } else if remote::peers::get(s, &id)
-        .and_then(|peer| peer.computer_readiness.as_ref())
-        .is_some_and(|r| r.ready())
-    {
+    let computer_use = if focused {
+        s.remote.focused_computer_readiness.as_ref()
+    } else {
+        remote::peers::get(s, &id).and_then(|peer| peer.computer_readiness.as_ref())
+    };
+    if computer_use.is_some_and(|r| r.ready()) {
         pills.push(fn_pill(p, &crate::icons::TARGET, "Computer use", None));
     }
 
@@ -668,28 +623,40 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
         Tone::Warning => p.warning,
         _ => p.text_muted,
     };
-    let threads_dir = roles::direction_title(THIS_COMPUTER_UPPER, &env.label);
+    let mut threads_line = row()
+        .gap(8.)
+        .center_y()
+        .child(tag(p, threads.pill, threads.tone));
+    if let Some(caption) = threads.caption {
+        threads_line = threads_line.child(styled(caption, xs(), p.text_muted).single_line());
+    }
     c = c.child(card_hairline(p)).child(sync::section(
         s,
         &format!("threads-{id}"),
         "Threads",
-        Some(&threads_dir),
-        col()
-            .w_full()
-            .gap(4.)
-            .child(row().child(tag(p, threads.pill, threads.tone)))
-            .children(
-                threads
-                    .note
-                    .map(|note| styled(note, xs(), threads_ink).wrap()),
-            ),
+        Some(sync::direction_sub(
+            s,
+            THIS_COMPUTER_UPPER,
+            &env.label,
+            false,
+        )),
+        col().w_full().gap(4.).child(threads_line).children(
+            threads
+                .note
+                .map(|note| styled(note, xs(), threads_ink).wrap()),
+        ),
     ));
-    if let Some(agents_el) = sync::agents_body(s, k, &id, &env.label) {
-        c = c.child(sync::section(
+    if let Some(agents_el) = sync::agents_body(s, k, &id, &env.label, legend) {
+        c = c.child(card_hairline(p)).child(sync::section(
             s,
             &format!("agents-section-{id}"),
             "Agents",
-            Some("Two-way"),
+            Some(sync::direction_sub(
+                s,
+                THIS_COMPUTER_UPPER,
+                &env.label,
+                true,
+            )),
             agents_el,
         ));
     }
@@ -698,7 +665,7 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
         .and_then(|_| update_line_in_card(s, k, &id));
     let sync_el = sync::line(s, k, &id, &env.label);
     if update_el.is_some() || sync_el.is_some() {
-        c = c.child(sync::section(
+        c = c.child(card_hairline(p)).child(sync::section(
             s,
             &format!("sync-section-{id}"),
             "Sync & updates",

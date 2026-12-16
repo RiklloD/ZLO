@@ -128,6 +128,25 @@ pub const SCENES: &[Scene] = &[
             crate::pages::computers::fixtures::agent_links,
         )
     }),
+    ("computers-linked", |s| {
+        page_with(
+            s,
+            Page::Computers,
+            crate::pages::computers::fixtures::linked,
+        )
+    }),
+    ("computers-linked-pairing", |s| {
+        page_with(s, Page::Computers, |s| {
+            crate::pages::computers::fixtures::linked(s);
+            s.remote.page.pair_open = Some(true);
+            s.remote.page.issued = Some(crate::remote::pairing::Issued::new(
+                "7KQ2-M9XD-4TRA".into(),
+                chrono::Utc::now() + chrono::Duration::minutes(5),
+                "https://loriks-macbook-pro.tailabc123.ts.net/pair#code=7KQ2-M9XD-4TRA".into(),
+                crate::remote::pairing::PairingScope::Full,
+            ));
+        })
+    }),
     ("computers-remote", |s| {
         page_with(
             s,
