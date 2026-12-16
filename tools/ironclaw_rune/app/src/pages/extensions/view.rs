@@ -629,7 +629,14 @@ fn render_computer(s: &State, k: &Kit) -> Option<El> {
             .color(p.text_muted)
             .wrap(),
     );
-    let mut head = row().w_full().gap(8.).center_y().child(info);
+    let mut head = row().w_full().gap(8.).center_y().child(info).child(
+        outlined_tag(
+            p,
+            Tone::Secondary,
+            computer::target_line(status, &crate::remote::computer_label(s)),
+        )
+        .key("computer-use-target"),
+    );
     match status.state {
         ComputerUsePluginState::NotInstalled if !status.engines.is_empty() => {
             head = head.child(outlined_tag(p, Tone::Secondary, "plugin"));

@@ -3,14 +3,12 @@
 //!
 //! Both go through the extension lifecycle authority ([`ExtensionSyncPort`],
 //! wired by composition over the host's lifecycle manager) and stop at its
-//! two first steps: sync registers a server and installs an extension. It
-//! never calls activation, never binds a credential and never connects a
-//! channel. No token, OAuth grant or bearer secret is read or carried, so
-//! an extension that needs a sign-in arrives signed out and the status says
-//! to sign in to it on that computer (Settings → Extensions). The host
-//! records an install as wanted-on, so an extension that needs no sign-in
-//! is usable there at once: tools only, which run when an agent calls them
-//! and never by themselves.
+//! first step: sync registers a server. It never installs, never calls
+//! activation, never binds a credential and never connects a channel.
+//! Installed extensions are each computer's own (what runs there, with
+//! that computer's sign-ins): one installed on the other computer is only
+//! named in the status as available to install here (Settings →
+//! Extensions). No token, OAuth grant or bearer secret is read or carried.
 //!
 //! - `mcp_servers`: one item per registered server, keyed by its id, with
 //!   its name, address and how it signs in. A server registered on one
@@ -22,10 +20,9 @@
 //!   surface (a channel answers from the computer it is connected on, so
 //!   each computer connects its own and nothing answers twice), from the
 //!   catalog or a registered server; an imported package (its bundle and
-//!   consent are that computer's) is never listed. Installed on the other
-//!   computer (a registered server's extension once `mcp_servers`, applied
-//!   first, has registered it there). Removing an extension does not
-//!   travel.
+//!   consent are that computer's) is never listed. Never installed on the
+//!   other computer: one it lacks is named there as available to install.
+//!   Removing an extension does not travel.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,8 +46,8 @@ use super::stamps;
 use super::{ConfigSyncContext, ConfigSyncDomainHandler, ConfigSyncError, DomainApplyResult};
 
 /// What configuration sync may do with extensions on this computer: read
-/// what is registered and installed, register a server, install an
-/// extension. Nothing here calls activation, binds or signs in.
+/// what is registered and installed, register a server. Nothing here
+/// installs, calls activation, binds or signs in.
 #[async_trait]
 pub trait ExtensionSyncPort: Send + Sync {
     /// The caller's installed extensions (the lifecycle's `extension_list`).
@@ -67,12 +64,6 @@ pub trait ExtensionSyncPort: Send + Sync {
         &self,
         request: RegisterHostedMcpRequest,
         scope: ResourceScope,
-    ) -> Result<LifecycleProductResponse, ProductOperationFailure>;
-    /// Install an extension for `caller` (the host's install step alone).
-    async fn install(
-        &self,
-        package_ref: LifecyclePackageRef,
-        caller: &UserId,
     ) -> Result<LifecycleProductResponse, ProductOperationFailure>;
 }
 
@@ -350,40 +341,21 @@ impl ConfigSyncDomainHandler for ExtensionsDomainHandler {
     ) -> Result<DomainApplyResult, ConfigSyncError> {
         let p = payload_of(self.domain(), payload)?;
         let local = self.read(ctx).await?;
-        let mut applied = 0;
-        let mut warnings = Vec::new();
-        for (key, value) in &p.items {
-            if local.contains_key(key) {
-                continue;
-            }
-            let name = value.get("name").and_then(Value::as_str).unwrap_or(key);
-            let package_ref = LifecyclePackageRef::new(LifecyclePackageKind::Extension, key)
-                .map_err(|e| ConfigSyncError::validation("extensions.items", e.to_string()))?;
-            match self.port.install(package_ref, &ctx.caller.user_id).await {
-                Ok(_) => {
-                    applied += 1;
-                    let sign_in = value
-                        .get("sign_in")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    warnings.push(if sign_in {
-                        format!(
-                            "{name} was installed on {}: sign in to it there (Settings → Extensions)",
-                            ctx.here
-                        )
-                    } else {
-                        format!("{name} was installed on {}", ctx.here)
-                    });
-                }
-                Err(error) => {
-                    tracing::debug!(key, %error, "config sync: extension not installed");
-                    warnings.push(format!(
-                        "{name} could not be installed on {}: {error}",
-                        ctx.here
-                    ));
-                }
-            }
-        }
+        // Nothing is installed here: an extension the other computer has
+        // and this one lacks is only named.
+        let warnings = p
+            .items
+            .iter()
+            .filter(|(key, _)| !local.contains_key(*key))
+            .map(|(key, value)| {
+                let name = value.get("name").and_then(Value::as_str).unwrap_or(key);
+                format!(
+                    "{name} is installed on the other computer: install it on {} in Settings → Extensions to use it here",
+                    ctx.here
+                )
+            })
+            .collect();
+        let applied = 0;
         Ok(outcome(applied, p.items.len() as u64, warnings))
     }
 }
@@ -453,18 +425,6 @@ mod tests {
             ));
             Ok(response(None))
         }
-        async fn install(
-            &self,
-            package_ref: LifecyclePackageRef,
-            caller: &UserId,
-        ) -> Result<LifecycleProductResponse, ProductOperationFailure> {
-            self.calls.lock().expect("calls").push(format!(
-                "install {} as {}",
-                package_ref.id.as_str(),
-                caller.as_str()
-            ));
-            Ok(response(None))
-        }
     }
 
     fn summary(
@@ -525,8 +485,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_installed_tools_from_the_catalog_or_a_registered_server_travel_and_arrive_by_install_alone()
-     {
+    async fn installed_tools_are_listed_but_never_installed_on_the_other_computer() {
         use CapabilitySurfaceKind::{Auth, Channel, Tool};
         use LifecycleExtensionSource::{HostBundled, Installed, Registry};
         let mac = Arc::new(Recorded {
@@ -557,13 +516,15 @@ mod tests {
         );
         to.validate(&payload).expect("valid");
         let result = to.apply(&ctx(), &payload).await.expect("apply");
-        assert_eq!(result.outcome.applied_count, 2);
-        // The install step alone, for what is missing, as the caller.
-        assert_eq!(
-            *other.calls.lock().expect("calls"),
-            ["install github as alice", "install mcp-docs as alice"]
-        );
+        // Extensions are each computer's own: nothing is installed, and
+        // what is missing here is named as available.
+        assert_eq!(result.outcome.applied_count, 0);
+        assert!(other.calls.lock().expect("calls").is_empty());
         assert!(mac.calls.lock().expect("calls").is_empty());
+        let warnings = &result.outcome.warnings;
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("GITHUB") && warnings[0].contains("studio"));
+        assert!(warnings[1].contains("MCP-DOCS"));
     }
 
     #[tokio::test]

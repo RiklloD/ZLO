@@ -18,9 +18,12 @@ use crate::config_reload::{ConfigChangeSet, diff_config_files};
 use crate::config_restore::read_config_text;
 
 /// Top-level `config.toml` keys that belong to one machine and never travel:
-/// its boot profile, identity, storage, listeners, remote access and update
-/// method. Every other section is portable, so a section added to
-/// [`RebornConfigFile`] later syncs unless it is listed here.
+/// its boot profile, identity, storage, listeners, remote access, update
+/// method, and how this machine runs turns (`runner` worker counts,
+/// `drivers`, `harness`: sized and installed per machine). Every other
+/// section is portable ([`PORTABLE_SECTIONS`]); a test pins that every
+/// field of [`RebornConfigFile`] is in exactly one of the two lists, so a
+/// new section has to be placed on purpose.
 pub(crate) const MACHINE_LOCAL_SECTIONS: &[&str] = &[
     "api_version",
     "boot",
@@ -29,6 +32,22 @@ pub(crate) const MACHINE_LOCAL_SECTIONS: &[&str] = &[
     "webui",
     "remote",
     "update",
+    "runner",
+    "drivers",
+    "harness",
+];
+
+/// Top-level `config.toml` keys that travel between the person's computers.
+#[cfg(test)]
+pub(crate) const PORTABLE_SECTIONS: &[&str] = &[
+    "policy",
+    "skills",
+    "llm",
+    "google",
+    "budget",
+    "trigger_poller",
+    "memory",
+    "embeddings",
 ];
 
 /// The section whose `base_url` may name a server on the source machine.
@@ -374,8 +393,9 @@ worker_count = 4
                 .restart_required
                 .contains(&"budget".to_string())
         );
+        // How this machine runs turns stays its own.
         assert!(
-            first
+            !first
                 .changes
                 .restart_required
                 .contains(&"runner".to_string())
@@ -410,7 +430,7 @@ worker_count = 4
             after.budget.as_ref().and_then(|b| b.user_daily_usd),
             Some(25.0)
         );
-        assert_eq!(after.runner.as_ref().and_then(|r| r.worker_count), Some(4));
+        assert!(after.runner.is_none(), "runner is machine-local");
 
         // Second apply is a no-op.
         let second = apply_portable_config_file(&path, &portable).expect("second apply");
@@ -480,6 +500,41 @@ worker_count = 4
         assert_eq!(url_userinfo("mailto:someone@example.com"), None);
         assert_eq!(url_userinfo("note: write to a@b.c"), None);
         assert_eq!(url_userinfo("plain text with @ sign"), None);
+    }
+
+    /// The sync-boundary table for `config.toml`: every top-level field of
+    /// [`RebornConfigFile`] is either machine-local or portable, never both,
+    /// never neither, so a new section cannot leak across machines (or stay
+    /// home) by accident. The field list is read from the struct's source.
+    #[test]
+    fn every_config_section_is_placed_as_portable_or_machine_local() {
+        let source = include_str!("config_file.rs");
+        let start = source
+            .find("pub struct RebornConfigFile {")
+            .expect("struct present");
+        let body = &source[start..];
+        let body = &body[..body.find("\n}").expect("struct end")];
+        let fields: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|rest| rest.split_once(':').map(|(name, _)| name.trim()))
+            .filter(|name| *name != "retired_sections")
+            .collect();
+        assert!(fields.len() > 10, "{fields:?}");
+        for field in &fields {
+            let local = MACHINE_LOCAL_SECTIONS.contains(field);
+            let portable = PORTABLE_SECTIONS.contains(field);
+            assert!(
+                local != portable,
+                "[{field}] must be in exactly one of MACHINE_LOCAL_SECTIONS / PORTABLE_SECTIONS"
+            );
+        }
+        for listed in MACHINE_LOCAL_SECTIONS.iter().chain(PORTABLE_SECTIONS) {
+            assert!(fields.contains(listed), "{listed} is not a config section");
+        }
+        for local in ["runner", "drivers", "harness", "webui", "storage"] {
+            assert!(is_machine_local(local), "{local}");
+        }
     }
 
     #[test]

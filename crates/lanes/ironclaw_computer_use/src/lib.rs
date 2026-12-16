@@ -32,7 +32,8 @@
 //! | `cursor` | The viewer's cursor: coordinate targets and the engine's cursor observation file |
 //! | `private_dir` | Private capture and cursor directories under `ZLO_HOME`: ancestry validation, a held descriptor, fd-relative read/stat/delete |
 //! | `leftovers` | Screenshot and cursor files: bounded delete retries, then a sweep on the next capture/session and at startup |
-//! | `readiness` | Engine present, and on macOS Accessibility / Screen Recording preflight for this host (never prompts) |
+//! | `readiness` | Engine present, on macOS Accessibility / Screen Recording preflight for this host (never prompts), on Linux the desktop session and Wayland helper |
+//! | `desktop` | The Linux desktop session (Wayland/X11, GNOME), the Wayland switch added to Cua Driver's launch, and the GNOME Shell helper an engine ships, installed with it |
 //! | `trace` | One JSON line per call (tool, ok, code, seconds) |
 //! | `args` | Arguments repaired against the tool's schema (numeric and boolean strings, "null" optionals) |
 //! | `client` | The `ironclaw_mcp::McpClient` and `ComputerUseSessions` port implementations |
@@ -44,6 +45,7 @@ mod client;
 mod config;
 mod cursor;
 mod descriptor;
+mod desktop;
 mod effect;
 mod engine;
 mod error;
@@ -77,5 +79,7 @@ pub use error::ComputerUseError;
 pub use frame::Frame;
 pub use outcome::{ComputerUseOutcome, RefusalCode, StopSource};
 pub use plugin::{EngineDownloader, HostComputerUsePlugin, MAX_ENGINE_DOWNLOAD_BYTES};
-pub use readiness::{HostComputerUseReadiness, HostPermissionPreflight, PermissionPreflight};
+pub use readiness::{
+    HostComputerUseReadiness, HostPermissionPreflight, LinuxDesktopSource, PermissionPreflight,
+};
 pub use session::{ComputerUse, SessionState, SessionStatus};

@@ -1,5 +1,6 @@
 //! Computer use when the backend runs on another computer: its engine and
-//! macOS permissions are that computer's, so ZLO reads them from the
+//! its permissions (macOS) or desktop session (Linux) are that computer's,
+//! so ZLO reads them from the
 //! backend's readiness view and never checks or prompts this Mac's. The line
 //! sits where the local permission card is.
 
@@ -27,11 +28,15 @@ pub(super) struct Remote {
 /// The short line for `computer`'s readiness.
 pub fn line(computer: &str, r: &ComputerUseReadiness) -> String {
     if r.platform == ComputerUsePlatform::Unsupported {
-        return format!("Computer use isn't available on {computer} (it needs macOS)");
+        return format!(
+            "Computer use isn't available on {computer}: no engine runs on its operating system"
+        );
     }
     match r.engine {
         ComputerUseEngineState::Missing => {
-            return format!("Computer use on {computer}: no engine installed");
+            return format!(
+                "Computer use on {computer}: no engine installed — install one in Settings → Plugins"
+            );
         }
         ComputerUseEngineState::Disabled => {
             return format!("Computer use on {computer}: turned off");
@@ -46,6 +51,9 @@ pub fn line(computer: &str, r: &ComputerUseReadiness) -> String {
     .filter(|(state, _)| *state == ComputerUsePermissionState::Missing)
     .map(|(_, name)| name)
     .collect();
+    if let Some(guidance) = r.linux_guidance() {
+        return format!("Computer use on {computer}: {guidance}");
+    }
     if !missing.is_empty() {
         return format!(
             "Computer use on {computer}: needs {} — grant it on {computer}",
@@ -155,6 +163,7 @@ mod tests {
             engine: ComputerUseEngineState::Present,
             accessibility,
             screen_recording,
+            linux: None,
         }
     }
 
@@ -182,18 +191,46 @@ mod tests {
         };
         assert_eq!(
             line("Studio", &no_engine),
-            "Computer use on Studio: no engine installed"
+            "Computer use on Studio: no engine installed — install one in Settings → Plugins"
         );
-        let linux = ComputerUseReadiness {
+        let unsupported = ComputerUseReadiness {
             platform: ComputerUsePlatform::Unsupported,
             accessibility: ComputerUsePermissionState::NotApplicable,
             screen_recording: ComputerUsePermissionState::NotApplicable,
             ..readiness(Granted, Granted)
         };
+        let said = line("Box", &unsupported);
         assert_eq!(
-            line("Box", &linux),
-            "Computer use isn't available on Box (it needs macOS)"
+            said,
+            "Computer use isn't available on Box: no engine runs on its operating system"
         );
+        assert!(!said.contains("macOS"), "{said}");
+
+        // Linux is supported: what it lacks is its desktop, said as such.
+        use zlo_client::computer_use::{
+            ComputerUseDisplayServer, ComputerUseLinuxDesktop, ComputerUseWaylandHelper,
+        };
+        let fedora = |helper| ComputerUseReadiness {
+            platform: ComputerUsePlatform::Linux,
+            accessibility: ComputerUsePermissionState::NotApplicable,
+            screen_recording: ComputerUsePermissionState::NotApplicable,
+            linux: Some(ComputerUseLinuxDesktop {
+                display_server: ComputerUseDisplayServer::Wayland,
+                gnome: true,
+                wayland_helper: helper,
+            }),
+            ..readiness(Granted, Granted)
+        };
+        assert_eq!(
+            line("Fedora", &fedora(ComputerUseWaylandHelper::Active)),
+            "Computer use on Fedora: ready"
+        );
+        let missing = line("Fedora", &fedora(ComputerUseWaylandHelper::Missing));
+        assert!(
+            missing.starts_with("Computer use on Fedora: install the GNOME Wayland helper"),
+            "{missing}"
+        );
+        assert!(!missing.contains("macOS") && !missing.contains("Screen Recording"));
     }
 
     #[test]
