@@ -76,8 +76,8 @@ pub use home_migration::{
 pub use path_rewrite::{HomePathRewrite, USER_HOME_TOKEN, ZLO_HOME_TOKEN};
 pub use portable::{
     PortableConfigApplyResult, PortableConfigSections, apply_portable_config_file,
-    extract_portable_sections, is_loopback_base_url, merge_portable_sections,
-    validate_portable_sections,
+    extract_portable_sections, is_loopback_base_url, is_machine_local_section,
+    merge_portable_sections, validate_portable_sections,
 };
 pub use profile::{
     LEGACY_REBORN_PROFILE_ENV, REBORN_PROFILE_ENV, RebornProfile, profile_env_value,
