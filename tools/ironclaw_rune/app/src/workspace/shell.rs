@@ -147,6 +147,7 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>) -> El {
     update_button::preview_card(s, &k, &mut layer);
     update_button::confirm(s, &k, &mut layer);
     update_button::downloaded_toast(s, &k, &mut layer);
+    update_button::reopen_toast(s, &k, &mut layer);
     update_everything::confirm(s, &k, &mut layer);
     update_everything::outcome_toast(s, &k, &mut layer);
     tailnet_offer::toast(s, &k, &mut layer);

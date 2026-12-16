@@ -17,7 +17,10 @@
 //! 3. once every other computer is done, counts down five seconds ("Later"
 //!    keeps the download for the button's "Update ready") and installs This
 //!    Mac's build last: ZLO quits and reopens on it, and says how the run
-//!    ended once it is back.
+//!    ended once it is back. When another computer failed, nothing counts
+//!    down: the run holds This Mac's install ([`Phase::Held`]) and offers
+//!    "Retry" (the failed computers, then This Mac) and "Restart anyway",
+//!    so a restart never takes the failure and its Retry with it.
 //!
 //! While it runs, the sidebar's update button is the run's capsule ("2 of 3
 //! updated", the slowest computer after three minutes, "Retry" for the ones
@@ -434,6 +437,9 @@ pub enum Phase {
     Running,
     /// Every other computer is done: This Mac restarts at `at`.
     Countdown { at: Instant },
+    /// Every other computer settled but one failed: This Mac's install
+    /// (`task`) waits for "Retry" or "Restart anyway", never a countdown.
+    Held { task: Task },
     /// This Mac's install is under way: ZLO quits and reopens.
     Installing,
     /// Over; the rows say how.
@@ -460,6 +466,13 @@ impl Run {
             .iter()
             .filter(|m| m.key != THIS_MAC)
             .all(|m| m.status.settled())
+    }
+
+    /// Another computer than This Mac failed.
+    pub fn others_failed(&self) -> bool {
+        self.machines
+            .iter()
+            .any(|m| m.key != THIS_MAC && m.status == MachineStatus::Failed)
     }
 
     pub fn done(&self) -> usize {
@@ -504,6 +517,8 @@ pub enum CapsuleAction {
     /// Keep This Mac's download for later.
     Later,
     Retry,
+    /// Install This Mac's held build although another computer failed.
+    RestartAnyway,
     Dismiss,
 }
 
@@ -535,6 +550,19 @@ pub fn capsule(run: &Run, now: Instant) -> Capsule {
                 label: "Restarting…".into(),
                 slow: None,
                 action: None,
+            };
+        }
+        Phase::Held { .. } => {
+            let failed = run.failed();
+            let label = match failed.as_slice() {
+                [one] => format!("{} failed", one.label),
+                many => format!("{} failed", many.len()),
+            };
+            return Capsule {
+                tone: Tone::Failed,
+                label,
+                slow: None,
+                action: Some(CapsuleAction::Retry),
             };
         }
         Phase::Running | Phase::Finished => {}
@@ -955,7 +983,7 @@ pub fn running(s: &State) -> bool {
         .everything
         .run
         .as_ref()
-        .is_some_and(|run| run.phase != Phase::Finished)
+        .is_some_and(|run| !matches!(run.phase, Phase::Finished | Phase::Held { .. }))
 }
 
 /// The confirm dialog's "Update": run `rows` (the plan the dialog showed).
@@ -1026,8 +1054,15 @@ fn after_parts(s: &mut State, this_mac: Option<Task>) {
         s.remote.updates.fleet_run = false;
         return;
     };
-    match this_mac {
-        Some(task) if run.others_settled() => {
+    match next_step(run, this_mac) {
+        NextStep::Hold(task) => {
+            // Nothing runs while it waits: the person decides.
+            run.generation += 1;
+            run.phase = Phase::Held { task };
+            s.remote.updates.fleet_run = false;
+            s.remote.updates.failed_run = true;
+        }
+        NextStep::Countdown(task) => {
             run.generation += 1;
             run.phase = Phase::Countdown {
                 at: Instant::now() + RESTART_COUNTDOWN,
@@ -1040,7 +1075,25 @@ fn after_parts(s: &mut State, this_mac: Option<Task>) {
             // The countdown's seconds.
             tick(s, generation);
         }
-        _ => finish(s),
+        NextStep::Finish => finish(s),
+    }
+}
+
+/// What follows the parts of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum NextStep {
+    /// Every other computer went through: count down to This Mac's install.
+    Countdown(Task),
+    /// Another computer failed: hold This Mac's install for the person.
+    Hold(Task),
+    Finish,
+}
+
+pub(crate) fn next_step(run: &Run, this_mac: Option<Task>) -> NextStep {
+    match this_mac {
+        Some(task) if run.others_settled() && run.others_failed() => NextStep::Hold(task),
+        Some(task) if run.others_settled() => NextStep::Countdown(task),
+        _ => NextStep::Finish,
     }
 }
 
@@ -1082,6 +1135,14 @@ fn restart_this_mac(s: &mut State, generation: u64, task: Task) {
     if run.generation != generation || !matches!(run.phase, Phase::Countdown { .. }) {
         return;
     }
+    install_this_mac(s, task);
+}
+
+/// Install This Mac's build now (ZLO restarts), saving the outcome so far.
+fn install_this_mac(s: &mut State, task: Task) {
+    let Some(run) = &mut s.remote.everything.run else {
+        return;
+    };
     run.phase = Phase::Installing;
     if let Some(m) = run.machine(THIS_MAC) {
         m.status = MachineStatus::Installing;
@@ -1132,12 +1193,28 @@ fn watch_install(s: &State) {
     });
 }
 
+/// "Restart anyway": install This Mac's held build although another
+/// computer failed. Its failure is in the saved outcome the relaunched ZLO
+/// tells.
+pub fn restart_anyway(s: &mut State) {
+    let Some(run) = &mut s.remote.everything.run else {
+        return;
+    };
+    let Phase::Held { task } = &run.phase else {
+        return;
+    };
+    let task = task.clone();
+    run.generation += 1;
+    s.remote.updates.fleet_run = true;
+    install_this_mac(s, task);
+}
+
 /// "Later": keep This Mac's download; the button offers it again.
 pub fn later(s: &mut State) {
     let Some(run) = &mut s.remote.everything.run else {
         return;
     };
-    if !matches!(run.phase, Phase::Countdown { .. }) {
+    if !matches!(run.phase, Phase::Countdown { .. } | Phase::Held { .. }) {
         return;
     }
     run.generation += 1;
@@ -1174,20 +1251,24 @@ fn finish(s: &mut State) {
     refresh(s);
 }
 
-/// Retry the computers that failed, from what they say now.
+/// Retry the computers that failed, from what they say now. A run that
+/// holds This Mac's install retries the failed computers with This Mac's
+/// install last, so it counts down once they went through.
 pub fn retry(s: &mut State) {
     let Some(run) = &s.remote.everything.run else {
         return;
     };
-    if run.phase != Phase::Finished {
+    if !matches!(run.phase, Phase::Finished | Phase::Held { .. }) {
         return;
     }
     let now = plan_of(s);
-    let rows: Vec<PlanRow> = run
-        .failed()
-        .into_iter()
-        .filter_map(|m| retry_row(m, now.rows.iter().find(|r| r.key == m.key)))
-        .collect();
+    let rows = retry_rows(run, &now.rows);
+    if matches!(run.phase, Phase::Held { .. }) {
+        // `start` refuses while a run holds; this one ends here.
+        if let Some(run) = &mut s.remote.everything.run {
+            run.phase = Phase::Finished;
+        }
+    }
     if rows.is_empty() {
         // Nothing left to do there (it went through after all).
         s.remote.everything.run = None;
@@ -1195,6 +1276,53 @@ pub fn retry(s: &mut State) {
         return;
     }
     start(s, rows);
+}
+
+/// Retry's rows: each failed computer's, and when the run holds This Mac's
+/// install, This Mac's with that install (its CLIs as it says now).
+pub fn retry_rows(run: &Run, now: &[PlanRow]) -> Vec<PlanRow> {
+    let mut rows: Vec<PlanRow> = run
+        .failed()
+        .into_iter()
+        .filter_map(|m| retry_row(m, now.iter().find(|r| r.key == m.key)))
+        .collect();
+    if let Phase::Held { task } = &run.phase
+        && let Some(mac) = run.machines.iter().find(|m| m.key == THIS_MAC)
+        && !rows.iter().any(|r| r.key == THIS_MAC)
+    {
+        let mut row = now
+            .iter()
+            .find(|r| r.key == THIS_MAC)
+            .cloned()
+            .unwrap_or_else(|| PlanRow {
+                key: mac.key.clone(),
+                label: mac.label.clone(),
+                zlo: None,
+                clis: Vec::new(),
+                skipped: Vec::new(),
+                running: 0,
+            });
+        if row.zlo.is_none() {
+            row.zlo = held_step(mac, task);
+        }
+        if row.updates_anything() {
+            rows.push(row);
+        }
+    }
+    rows
+}
+
+/// This Mac's ZLO step for the install a run held.
+fn held_step(mac: &RunMachine, task: &Task) -> Option<ZloStep> {
+    let mut pending = mac.plan.zlo.as_ref()?.pending().clone();
+    Some(match (&task.job, &task.expect) {
+        (UpdateJob::Install, Some(commit)) => {
+            pending.to = commit.as_str().to_string();
+            ZloStep::Install(pending)
+        }
+        (UpdateJob::Install, None) => ZloStep::Install(pending),
+        _ => ZloStep::OneGo(pending),
+    })
 }
 
 /// What a failed computer gets on Retry: its ZLO step when ZLO did not go
@@ -1215,8 +1343,18 @@ pub fn retry_row(m: &RunMachine, now: Option<&PlanRow>) -> Option<PlanRow> {
     row.updates_anything().then_some(row)
 }
 
-/// Close a finished run's capsule.
+/// Close a finished run's capsule (a held one keeps This Mac's download
+/// for later, as "Later" does).
 pub fn dismiss(s: &mut State) {
+    if s.remote
+        .everything
+        .run
+        .as_ref()
+        .is_some_and(|r| matches!(r.phase, Phase::Held { .. }))
+    {
+        later(s);
+        return;
+    }
     if s.remote
         .everything
         .run
