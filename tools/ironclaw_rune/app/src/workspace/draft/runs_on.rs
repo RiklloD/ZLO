@@ -445,7 +445,7 @@ pub(super) fn restage_for_remote(s: &mut State) {
 /// action that moves this draft there.
 pub(super) fn computer_use_note(s: &State, k: &Kit) -> Option<El> {
     let readiness = s.remote.focused_computer_readiness.as_ref()?;
-    if readiness.ready() {
+    if readiness.ready() || refused_helper(readiness) {
         return None;
     }
     let (peer_key, peer_label) = crate::chat::computer::remote::capable_peer(s)?;
@@ -454,6 +454,10 @@ pub(super) fn computer_use_note(s: &State, k: &Kit) -> Option<El> {
     Some(
         row()
             .key("draft-cu-note")
+            // The draft body centres its children at their own width, and
+            // a wrapping line has none of its own: without `w_full` the
+            // note collapses and the line wraps one word per row.
+            .w_full()
             .max_w(super::HERO_WIDTH)
             .gap(8.)
             .px(10.)
@@ -477,6 +481,15 @@ pub(super) fn computer_use_note(s: &State, k: &Kit) -> Option<El> {
                 move |s| pick(s, peer_key.clone()),
             )),
     )
+}
+
+/// GNOME 50+ refuses the installed engine's Wayland helper: the backend
+/// replaces that engine with Open Computer Use by itself, so the draft does
+/// not tell the person to.
+fn refused_helper(readiness: &zlo_client::computer_use::ComputerUseReadiness) -> bool {
+    readiness.linux.as_ref().is_some_and(|linux| {
+        linux.wayland_helper == zlo_client::computer_use::ComputerUseWaylandHelper::Unsupported
+    })
 }
 
 #[cfg(test)]

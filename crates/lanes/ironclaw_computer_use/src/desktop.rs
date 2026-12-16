@@ -254,6 +254,31 @@ fn helper_refused(run: &Runner<'_>) -> bool {
     gnome_shell_major(run).is_some_and(|major| major >= HELPER_REFUSED_FROM_GNOME)
 }
 
+/// The engine at `engine_root` cannot drive this session: GNOME on Wayland
+/// needs its helper and this GNOME Shell (50 or newer) refuses the helper.
+/// No login or reinstall changes that; another engine does.
+pub(crate) fn engine_helper_refused(
+    session: Session,
+    engine_root: &Path,
+    run: &Runner<'_>,
+) -> bool {
+    session.gnome_wayland() && ships_helper(engine_root) && helper_refused(run)
+}
+
+/// `/etc/os-release` (its text) names Fedora: `ID=fedora`, quoted or not.
+pub(crate) fn os_release_is_fedora(os_release: &str) -> bool {
+    os_release.lines().any(|line| {
+        line.trim()
+            .strip_prefix("ID=")
+            .is_some_and(|id| id.trim().trim_matches(['"', '\'']) == "fedora")
+    })
+}
+
+/// This computer runs Fedora.
+pub(crate) fn host_is_fedora() -> bool {
+    std::fs::read_to_string("/etc/os-release").is_ok_and(|text| os_release_is_fedora(&text))
+}
+
 /// The desktop as readiness reports it, for an engine at `engine_root`
 /// (none attached: the helper is judged by whether it is installed).
 pub(crate) fn linux_desktop(
@@ -565,7 +590,17 @@ mod tests {
             // Installed by an older ZLO: still unsupported, never "log in".
             std::fs::create_dir_all(helper_dir(home.path())).expect("installed");
             assert_eq!(state(), ComputerUseWaylandHelper::Unsupported, "{version}");
+            // Refused for good: the plugin replaces this engine.
+            assert!(
+                engine_helper_refused(gnome_wayland(), engine.path(), &modern),
+                "{version}"
+            );
         }
+        assert!(!engine_helper_refused(
+            gnome_wayland(),
+            engine.path(),
+            &gnome49
+        ));
 
         // X11 on a new GNOME, or an engine without a helper, needs none.
         let home = tempfile::tempdir().expect("home");
@@ -581,6 +616,20 @@ mod tests {
             install_helper(gnome_wayland(), home.path(), plain.path(), &modern),
             HelperInstall::NotNeeded
         );
+        assert!(!engine_helper_refused(x11, engine.path(), &modern));
+        assert!(!engine_helper_refused(
+            gnome_wayland(),
+            plain.path(),
+            &modern
+        ));
+    }
+
+    #[test]
+    fn fedora_is_read_from_os_release() {
+        assert!(os_release_is_fedora("NAME=\"Fedora Linux\"\nID=fedora\n"));
+        assert!(os_release_is_fedora("ID=\"fedora\"\n"));
+        assert!(!os_release_is_fedora("ID=ubuntu\nID_LIKE=debian\n"));
+        assert!(!os_release_is_fedora("ID_LIKE=fedora\nID=nobara\n"));
     }
 
     /// The installer is a package's script: it gets a cleared environment

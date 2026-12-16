@@ -483,6 +483,20 @@ fn computer_use_run_on_moves_draft_and_existing_chat_only_explains() {
         .into_iter()
         .any(|e| !e.exiting && e.key.as_deref() == Some("draft-cu-run-on"));
     assert!(has_run_on, "draft shows Run on Studio action");
+    // The note spans the composer's width: it must not shrink to its
+    // button and wrap its line one word per row.
+    let width_of = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect[2])
+    };
+    let note_w = width_of("draft-cu-note").expect("the note is drawn");
+    let stack_w = width_of("draft-composer-stack").expect("the composer stack is drawn");
+    assert!(
+        (note_w - stack_w).abs() < 1.,
+        "note is {note_w}px wide, composer {stack_w}px"
+    );
 
     click_key(&mut rt, "draft-cu-run-on");
 
@@ -495,6 +509,45 @@ fn computer_use_run_on_moves_draft_and_existing_chat_only_explains() {
             .map(|d| d.input.text.as_str()),
         Some("Click the button")
     );
+}
+
+/// GNOME 50+ refuses Cua Driver's Wayland helper; the backend swaps in
+/// Open Computer Use itself, so the draft shows no note about it.
+#[test]
+fn computer_use_note_is_hidden_when_gnome_refuses_the_helper() {
+    use zlo_client::computer_use::{
+        ComputerUseDisplayServer, ComputerUseLinuxDesktop, ComputerUseWaylandHelper,
+    };
+    let (mut s, _pump, _mac_gw, _studio_gw) = two_gateways(&[("default", "Default")], vec![]);
+    let fedora = ComputerUseReadiness {
+        platform: ComputerUsePlatform::Linux,
+        engine: ComputerUseEngineState::Present,
+        accessibility: ComputerUsePermissionState::NotApplicable,
+        screen_recording: ComputerUsePermissionState::NotApplicable,
+        linux: Some(ComputerUseLinuxDesktop {
+            display_server: ComputerUseDisplayServer::Wayland,
+            gnome: true,
+            wayland_helper: ComputerUseWaylandHelper::Unsupported,
+        }),
+    };
+    let ready = ComputerUseReadiness {
+        platform: ComputerUsePlatform::Macos,
+        engine: ComputerUseEngineState::Present,
+        accessibility: ComputerUsePermissionState::Granted,
+        screen_recording: ComputerUsePermissionState::Granted,
+        linux: None,
+    };
+    s.remote.focused_computer_readiness = Some(fedora);
+    peers::set_computer_readiness(&mut s, "studio", ready);
+    crate::workspace::draft::open(&mut s);
+
+    let mut rt = Runtime::new(s, crate::view, (1280., 820.), Env::new(true, 1.));
+    rt.frame(0.);
+    let has_note = rt
+        .elements()
+        .into_iter()
+        .any(|e| !e.exiting && e.key.as_deref() == Some("draft-cu-note"));
+    assert!(!has_note, "no GNOME 50+ helper note on the draft");
 }
 
 #[test]

@@ -29,6 +29,7 @@
 
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -500,6 +501,8 @@ pub struct HostComputerUsePlugin {
     /// The engines shipped with this ZLO (`engines/*.json`).
     offers: Vec<EngineDescriptor>,
     releases: Arc<Mutex<Releases>>,
+    /// [`Self::replace_refused_engine`] has looked once in this process.
+    replace_checked: AtomicBool,
 }
 
 impl HostComputerUsePlugin {
@@ -538,6 +541,55 @@ impl HostComputerUsePlugin {
             host,
             offers,
             releases: Arc::new(Mutex::new(Releases::default())),
+            replace_checked: AtomicBool::new(false),
+        }
+    }
+
+    /// On Fedora, an installed engine this desktop refuses (Cua Driver on
+    /// GNOME 50+ Wayland, whose Shell helper disables itself there) is
+    /// replaced with the default engine, Open Computer Use, which needs no
+    /// helper: no login or reinstall would make the old one work. Looks
+    /// once per process; a failed switch is left to the Plugins page.
+    pub async fn replace_refused_engine(&self) {
+        if self.replace_checked.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(platform) = self.job.platform else {
+            return;
+        };
+        if platform.is_macos() || self.host.built_in() || self.host.turned_off() {
+            return;
+        }
+        let Some(engine) = self.host.attached() else {
+            return;
+        };
+        let Some(target) = self.default_offer() else {
+            return;
+        };
+        if engine.id() == &target.engine || target.asset(Some(platform)).is_none() {
+            return;
+        }
+        let root = engine.root.clone();
+        let refused = tokio::task::spawn_blocking(move || {
+            crate::desktop::host_is_fedora()
+                && crate::desktop::engine_helper_refused(
+                    crate::desktop::Session::current(),
+                    &root,
+                    &crate::desktop::run_bounded,
+                )
+        })
+        .await;
+        match refused {
+            Ok(true) => {
+                tracing::debug!(
+                    from = %engine.id(),
+                    to = %target.engine,
+                    "computer-use engine refused by this GNOME Shell; switching"
+                );
+                self.start(ComputerUsePluginAction::Install, Some(target));
+            }
+            Ok(false) => {}
+            Err(error) => tracing::debug!(%error, "computer-use engine check not run"),
         }
     }
 
@@ -1127,6 +1179,7 @@ impl ComputerUsePluginHost for HostComputerUsePlugin {
     }
 
     async fn check_for_updates(&self) {
+        self.replace_refused_engine().await;
         self.check_releases().await;
     }
 

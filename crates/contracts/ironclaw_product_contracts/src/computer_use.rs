@@ -329,7 +329,7 @@ impl ComputerUseReadiness {
                 "the GNOME Wayland helper is installed but not loaded: log out and back in (or enable winrects@cua in Extensions)",
             ),
             ComputerUseWaylandHelper::Unsupported => Some(
-                "this GNOME Shell (50 or newer) cannot run the Wayland helper: winrects@cua refuses GNOME 50+ for session safety, so logging out and back in will not enable it — switch to the Open Computer Use engine in Settings → Plugins, or wait for the helper to support GNOME 50+",
+                "Cua Driver needs a GNOME Wayland helper that refuses GNOME 50+ for session safety, so logging out and back in will not enable it — switch to the Open Computer Use engine in Settings → Plugins",
             ),
             ComputerUseWaylandHelper::NotNeeded | ComputerUseWaylandHelper::Active => None,
         }

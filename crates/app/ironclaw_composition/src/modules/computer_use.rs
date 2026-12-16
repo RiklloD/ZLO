@@ -57,13 +57,23 @@ impl RuntimeModule for ComputerUseModule {
         let readiness = HostComputerUseReadiness::for_host(Arc::clone(&runtime.computer_use));
         let home = runtime.webui_boot_config().map(|b| b.home().path().into());
         let downloader = Arc::new(EgressEngineDownloader::for_host());
-        let plugin =
-            HostComputerUsePlugin::for_host(home, Arc::clone(&runtime.computer_use), downloader);
+        let plugin = Arc::new(HostComputerUsePlugin::for_host(
+            home,
+            Arc::clone(&runtime.computer_use),
+            downloader,
+        ));
+        // An engine this desktop refuses (Cua Driver on GNOME 50+ Fedora) is
+        // swapped for one that works, at startup rather than on the next
+        // visit to the Plugins page.
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let plugin = Arc::clone(&plugin);
+            handle.spawn(async move { plugin.replace_refused_engine().await });
+        }
         Ok(ironclaw_assistant::computer_use::wrap_surface(
             surface,
             Some(Arc::clone(&runtime.computer_use)),
             Arc::new(readiness),
-            Arc::new(plugin),
+            plugin,
         ))
     }
 }
