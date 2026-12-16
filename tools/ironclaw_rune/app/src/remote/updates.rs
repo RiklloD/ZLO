@@ -1156,14 +1156,26 @@ fn run_update(s: &mut State, job_for: impl Fn(&str) -> Option<Task>) {
     let handle = s.rt.handle.clone();
     net.spawn(async move {
         update_all(remotes, this_mac, report, Timing::default()).await;
-        handle.update(move |s, _| {
+        handle.update(move |s, tx| {
             let u = &mut s.remote.updates;
             u.updating = false;
             u.failed_run = keys
                 .iter()
                 .any(|k| matches!(u.rows.get(k), Some(RowState::Failed(_))));
+            // Linux: the install replaced this window's binary too, and
+            // nothing else reopens it (`relaunch.rs`).
+            if installed_here(&keys, u) && crate::relaunch::arm() {
+                tracing::info!("updated; reopening ZLO on the new build");
+                crate::workspace::keys::quit(s, tx);
+            }
         });
     });
+}
+
+/// This computer was part of the run and its install went through.
+pub fn installed_here(keys: &[String], updates: &UpdatesState) -> bool {
+    keys.iter().any(|k| k == THIS_MAC)
+        && matches!(updates.rows.get(THIS_MAC), Some(RowState::Updated(_)))
 }
 
 #[cfg(test)]
@@ -1917,6 +1929,23 @@ mod tests {
             after_poll(UpdateJob::Download, &since, &theirs),
             Poll::Done(_)
         ));
+    }
+
+    #[test]
+    fn the_window_reopens_only_after_this_computers_own_install_went_through() {
+        let mut u = UpdatesState::default();
+        u.rows
+            .insert(THIS_MAC.into(), RowState::Updated("Updated to b".into()));
+        u.rows
+            .insert("studio".into(), RowState::Updated("Updated to b".into()));
+        let mine = vec![THIS_MAC.to_string()];
+        assert!(installed_here(&mine, &u));
+        // Only another computer was installed: this window stays.
+        assert!(!installed_here(&["studio".to_string()], &u));
+        // This computer's install failed: it stays and shows why.
+        u.rows
+            .insert(THIS_MAC.into(), RowState::Failed("dirty".into()));
+        assert!(!installed_here(&mine, &u));
     }
 
     #[test]

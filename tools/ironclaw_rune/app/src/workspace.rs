@@ -31,7 +31,7 @@ mod draft;
 pub mod fixtures;
 pub(crate) mod inbox;
 pub mod intro;
-mod keys;
+pub(crate) mod keys;
 mod message_search;
 #[cfg(test)]
 mod motion_tests;

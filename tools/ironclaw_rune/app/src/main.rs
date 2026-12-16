@@ -37,6 +37,7 @@ mod pages;
 mod permissions;
 mod persist;
 mod plugins;
+mod relaunch;
 mod remote;
 mod run_clock;
 mod scenes;
