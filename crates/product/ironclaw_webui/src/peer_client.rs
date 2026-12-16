@@ -8,6 +8,12 @@
 //! address whose public descriptor reports the linked environment's id — a LAN address that now answers as
 //! another machine never receives it. Each call walks the link's addresses
 //! in order and uses the first that answers as that environment.
+//!
+//! A link in use stays alive: the other side slides its grant on each use
+//! and says the new expiry in `PEER_LINK_EXPIRES_HEADER`, which renews the
+//! record here. Forgetting a link first asks the other side to revoke its
+//! grant (best effort, bounded by `REVOKE_TIMEOUT`), so no stale grant
+//! lingers there. `link` and `forget` run one at a time per environment.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -15,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use ironclaw_host_api::ids::SecretHandle;
 use ironclaw_product_contracts::environment_access::{
     ENVIRONMENT_DESCRIPTOR_PATH, ENVIRONMENT_PROTOCOL_VERSION, EnvironmentAccessService,
@@ -24,9 +30,9 @@ use ironclaw_product_contracts::environment_access::{
 };
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
-    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PEER_RESOURCES_PATH,
-    PeerLinkError, PeerLinkRecords, PeerLinkService, PeerLinkSummary, PeerToolRequest,
-    peer_link_token_handle, peer_tool_path,
+    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PEER_LINK_EXPIRES_HEADER,
+    PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords, PeerLinkService,
+    PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -35,6 +41,8 @@ use serde_json::Value;
 const VERIFIED_FOR: Duration = Duration::from_secs(120);
 const DESCRIPTOR_TIMEOUT: Duration = Duration::from_secs(4);
 const CALL_TIMEOUT: Duration = Duration::from_secs(90);
+/// The other side's revoke on forget waits no longer than this.
+const REVOKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// [`PeerLinkService`] over HTTP.
 pub struct HttpPeerLinkService {
@@ -45,6 +53,9 @@ pub struct HttpPeerLinkService {
     app_version: String,
     /// `(url, environment_id) -> when it last answered as that environment`.
     verified: Mutex<HashMap<(String, String), Instant>>,
+    /// One `link`/`forget` at a time per linked environment, so two links to
+    /// one computer never interleave their token and record writes.
+    link_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl HttpPeerLinkService {
@@ -69,6 +80,7 @@ impl HttpPeerLinkService {
             client,
             app_version: app_version.into(),
             verified: Mutex::new(HashMap::new()),
+            link_locks: Mutex::new(HashMap::new()),
         })
     }
 
@@ -136,6 +148,15 @@ impl HttpPeerLinkService {
         ok
     }
 
+    /// The lock that serializes `link`/`forget` for `environment_id`.
+    fn link_lock(&self, environment_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        match self.link_locks.lock() {
+            Ok(mut map) => Arc::clone(map.entry(environment_id.to_string()).or_default()),
+            // A poisoned map only loses serialization, never a link.
+            Err(_) => Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
     async fn mark_revoked(&self, link: &PeerLinkSummary) {
         if link.revoked {
             return;
@@ -145,6 +166,100 @@ impl HttpPeerLinkService {
         if let Err(error) = self.records.put(&link).await {
             tracing::debug!(%error, "could not record a revoked peer link");
         }
+    }
+
+    /// The other side renewed the link's grant on this use: renew the
+    /// record here too (only ever forward, never past one full period).
+    /// The record is read again first, so a slow call never brings back a
+    /// link forgotten (or replaced) while it ran.
+    pub(crate) async fn renewed(
+        &self,
+        link: &PeerLinkSummary,
+        headers: &reqwest::header::HeaderMap,
+    ) {
+        let Some(at) = headers
+            .get(PEER_LINK_EXPIRES_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| DateTime::parse_from_rfc3339(v).ok())
+            .map(|at| at.with_timezone(&Utc))
+        else {
+            return;
+        };
+        let ceiling = Utc::now() + chrono::Duration::days(PEER_LINK_TTL_DAYS);
+        let at = at.min(ceiling);
+        if at <= link.expires_at {
+            return;
+        }
+        let Ok(Some(mut renewed)) = self.records.get(&link.environment_id).await else {
+            return; // forgotten meanwhile: nothing to renew
+        };
+        if renewed.revoked || renewed.linked_at != link.linked_at || at <= renewed.expires_at {
+            return; // revoked or relinked meanwhile, or already renewed
+        }
+        renewed.expires_at = at;
+        if let Err(error) = self.records.put(&renewed).await {
+            tracing::debug!(%error, "renewed peer link expiry not recorded");
+        }
+    }
+
+    /// Ask the linked environment to revoke this link's grant there. Best
+    /// effort: an unreachable or older peer keeps the grant until it
+    /// expires or is revoked from its own Paired devices.
+    async fn revoke_remote(&self, link: &PeerLinkSummary, token: &SecretString) {
+        for base in &link.urls {
+            if !transport_allowed(base) || !self.answers_as(base, &link.environment_id).await {
+                continue;
+            }
+            match self
+                .client
+                .delete(format!("{base}{PEER_SELF_PATH}"))
+                .bearer_auth(token.expose_secret())
+                .timeout(REVOKE_TIMEOUT)
+                .send()
+                .await
+            {
+                Ok(response) => {
+                    tracing::debug!(status = %response.status(), "peer link revoked on the other side");
+                    return;
+                }
+                Err(error) => tracing::debug!(%error, "peer link revoke not delivered"),
+            }
+        }
+    }
+
+    /// A new link failed its proof: revoke only this attempt's grant there
+    /// (with this attempt's own token), and put back what it replaced here.
+    async fn undo_attempt(
+        &self,
+        link: &PeerLinkSummary,
+        token: &SecretString,
+        previous: Option<PeerLinkSummary>,
+        previous_token: Option<SecretString>,
+    ) -> Result<(), PeerLinkError> {
+        if tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_remote(link, token))
+            .await
+            .is_err()
+        {
+            tracing::debug!("failed link attempt's grant not revoked in time");
+        }
+        let handle = Self::handle(&link.environment_id)?;
+        match (previous, previous_token) {
+            (Some(record), Some(old_token)) => {
+                self.tokens
+                    .put(&handle, old_token)
+                    .await
+                    .map_err(|_| PeerLinkError::Unavailable)?;
+                self.records.put(&record).await?;
+            }
+            _ => {
+                self.records.remove(&link.environment_id).await?;
+                self.tokens
+                    .delete(&handle)
+                    .await
+                    .map_err(|_| PeerLinkError::Unavailable)?;
+            }
+        }
+        Ok(())
     }
 
     /// One authenticated request over the first address that answers as
@@ -188,6 +303,7 @@ impl HttpPeerLinkService {
             };
             let status = response.status();
             if status.is_success() {
+                self.renewed(&link, response.headers()).await;
                 return response.json::<Value>().await.map_err(|_| {
                     PeerLinkError::Refused(format!("{} sent an unreadable answer", link.label))
                 });
@@ -284,6 +400,9 @@ impl PeerLinkService for HttpPeerLinkService {
                 "That address is this machine.".into(),
             ));
         }
+        // Pair, store and prove one attempt at a time per computer.
+        let lock = self.link_lock(&descriptor.environment_id);
+        let _serialized = lock.lock().await;
         let response = self
             .client
             .post(format!("{base}{PAIR_PATH}"))
@@ -294,7 +413,8 @@ impl PeerLinkService for HttpPeerLinkService {
                     label: local_label,
                     os: format!("zlo peer link ({})", std::env::consts::OS),
                     app_version: self.app_version.clone(),
-                    environment_id: None,
+                    // Named, so the other side supersedes an older link of ours.
+                    environment_id: Some(local_id.as_str().to_string()),
                 },
             })
             .send()
@@ -317,11 +437,17 @@ impl PeerLinkService for HttpPeerLinkService {
             ));
         }
         let environment_id = descriptor.environment_id.clone();
+        // What this attempt replaces, to put back if its grant fails proof.
+        let previous_token = self
+            .tokens
+            .read(&Self::handle(&environment_id)?)
+            .await
+            .ok()
+            .flatten();
+        let previous = self.records.get(&environment_id).await?;
+        let token = SecretString::from(paired.token);
         self.tokens
-            .put(
-                &Self::handle(&environment_id)?,
-                SecretString::from(paired.token),
-            )
+            .put(&Self::handle(&environment_id)?, token.clone())
             .await
             .map_err(|_| PeerLinkError::Unavailable)?;
         let mut urls = vec![base.clone()];
@@ -335,7 +461,6 @@ impl PeerLinkService for HttpPeerLinkService {
                 urls.push(extra);
             }
         }
-        let previous = self.records.get(&environment_id).await?;
         let now = Utc::now();
         let link = PeerLinkSummary {
             environment_id: environment_id.clone(),
@@ -344,7 +469,7 @@ impl PeerLinkService for HttpPeerLinkService {
             access: request.access,
             linked_at: now,
             expires_at: now + chrono::Duration::days(PEER_LINK_TTL_DAYS),
-            preference: previous.map(|p| p.preference).unwrap_or_default(),
+            preference: previous.as_ref().map(|p| p.preference).unwrap_or_default(),
             revoked: false,
         };
         self.records.put(&link).await?;
@@ -352,13 +477,15 @@ impl PeerLinkService for HttpPeerLinkService {
         match self.send(&environment_id, PEER_RESOURCES_PATH, None).await {
             Ok(_) => Ok(link),
             Err(PeerLinkError::Refused(message)) => {
-                self.forget(&environment_id).await?;
+                self.undo_attempt(&link, &token, previous, previous_token)
+                    .await?;
                 Err(PeerLinkError::Invalid(format!(
                     "{message}. Make the code with “Link code” (peer link), not a device code."
                 )))
             }
             Err(PeerLinkError::Revoked(_)) => {
-                self.forget(&environment_id).await?;
+                self.undo_attempt(&link, &token, previous, previous_token)
+                    .await?;
                 Err(PeerLinkError::Invalid(
                     "The other machine refused the new link. Make a peer-link code there.".into(),
                 ))
@@ -368,6 +495,19 @@ impl PeerLinkService for HttpPeerLinkService {
     }
 
     async fn forget(&self, environment_id: &str) -> Result<bool, PeerLinkError> {
+        let lock = self.link_lock(environment_id);
+        let _serialized = lock.lock().await;
+        if let Some(link) = self.records.get(environment_id).await?
+            && let Ok(token) = self.token(environment_id).await
+        {
+            // Bounded as a whole: an offline peer never stalls a forget.
+            if tokio::time::timeout(REVOKE_TIMEOUT, self.revoke_remote(&link, &token))
+                .await
+                .is_err()
+            {
+                tracing::debug!("peer link revoke timed out; the grant there lapses on its own");
+            }
+        }
         let removed = self.records.remove(environment_id).await?;
         if let Ok(handle) = Self::handle(environment_id) {
             self.tokens

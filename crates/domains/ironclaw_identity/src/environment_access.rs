@@ -19,6 +19,13 @@
 //! shared bounded [`cas_update`] helper, so two concurrent redemptions of one
 //! code cannot both observe it unused. Revoked devices are kept with
 //! `revoked_at` set; nothing here deletes a record.
+//!
+//! A peer link's grant slides: each authenticated use renews it for
+//! [`PEER_LINK_TTL_DAYS`] (written at most once per
+//! [`PEER_LINK_RENEW_AFTER_HOURS`]), so a link in use never lapses. A
+//! computer that pairs again (its app, or its backend's peer link, named by
+//! [`PairClient::environment_id`]) supersedes its own older live grant of
+//! the same kind: dead devices do not pile up.
 
 use std::sync::Arc;
 
@@ -36,9 +43,9 @@ use ironclaw_host_api::{
 use ironclaw_product_contracts::environment_access::{
     DEVICE_TOKEN_PREFIX, DeviceGrant, DeviceId, DeviceList, DevicePairedBy, DeviceScope,
     DeviceSummary, EnvironmentAccessError, EnvironmentAccessService, EnvironmentId,
-    EnvironmentIdentity, PAIRING_CODE_ALPHABET, PAIRING_CODE_LEN, PEER_LINK_TTL_DAYS, PairClient,
-    PairedDevice, PairingCodeIssued, PairingCodeRequest, PeerLinkAccess, display_pairing_code,
-    normalize_pairing_code,
+    EnvironmentIdentity, PAIRING_CODE_ALPHABET, PAIRING_CODE_LEN, PEER_LINK_RENEW_AFTER_HOURS,
+    PEER_LINK_TTL_DAYS, PairClient, PairedDevice, PairingCodeIssued, PairingCodeRequest,
+    PeerLinkAccess, display_pairing_code, normalize_pairing_code,
 };
 use rand::RngExt as _;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -280,11 +287,68 @@ where
         self.put_record(&path, &record, CasExpectation::Absent)
             .await
             .map_err(|error| unavailable("write device record", error))?;
+        if record.environment_id.is_some() {
+            self.supersede_older(&record).await;
+        }
         Ok(PairedDevice {
             environment_id: environment.environment_id.into_inner(),
             device_id: device_id.into_inner(),
             token,
         })
+    }
+
+    /// Revoke the other live grants the new grant's computer holds of the
+    /// same kind (app device or peer link). Only an older grant the new one
+    /// covers is revoked: a lower-privileged pairing never revokes a higher
+    /// one, and two grants made at once never revoke each other. Best
+    /// effort: the new grant already works, so a failure is logged, never
+    /// returned.
+    async fn supersede_older(&self, new: &StoredDevice) {
+        let listed = match self.list_devices(None).await {
+            Ok(list) => list.devices,
+            Err(error) => {
+                tracing::debug!(
+                    target: "ironclaw::reborn::environment_access",
+                    %error,
+                    "older devices not read for superseding"
+                );
+                return;
+            }
+        };
+        let now = Utc::now();
+        for device in listed {
+            if device.revoked_at.is_some() {
+                continue;
+            }
+            let Ok(old) = DeviceId::new(device.device_id.clone()) else {
+                continue; // listed ids were parsed from file names already
+            };
+            let Ok(path) = device_path(&old) else {
+                continue;
+            };
+            let stored = match self.read_record::<StoredDevice>(&path).await {
+                Ok(Some(stored)) => stored,
+                Ok(None) | Err(_) => continue,
+            };
+            if !supersedes(new, &stored) {
+                continue;
+            }
+            if let Err(error) = self
+                .mutate_device(&old, move |record| {
+                    if record.revoked_at.is_none() {
+                        record.revoked_at = Some(now);
+                    }
+                })
+                .await
+            {
+                tracing::debug!(
+                    target: "ironclaw::reborn::environment_access",
+                    device_id = %old,
+                    %error,
+                    "superseded device not revoked"
+                );
+            }
+        }
     }
 
     async fn mutate_device<M>(
@@ -471,10 +535,17 @@ where
         let stale = device
             .last_seen_at
             .is_none_or(|seen| now - seen >= LAST_SEEN_RESOLUTION);
-        if stale {
-            // `last_seen_at` is audit metadata: a failed refresh must not
-            // turn a valid token into a 401, so it is logged and dropped.
-            if let Err(error) = self
+        let renewed = now + Duration::days(PEER_LINK_TTL_DAYS);
+        let renew = device.peer_link.is_some()
+            && device
+                .expires_at
+                .is_some_and(|at| at <= renewed - Duration::hours(PEER_LINK_RENEW_AFTER_HOURS));
+        let mut expires_at = device.expires_at;
+        if stale || renew {
+            // `last_seen_at` and the renewal are bookkeeping: a failed write
+            // must not turn a valid token into a 401, so it is logged and
+            // the grant answers with the expiry it had.
+            match self
                 .mutate_device(&device_id, move |record| {
                     if record
                         .last_seen_at
@@ -482,15 +553,26 @@ where
                     {
                         record.last_seen_at = Some(now);
                     }
+                    if renew
+                        && record.revoked_at.is_none()
+                        && record.expires_at.is_some_and(|at| at > now && at < renewed)
+                    {
+                        record.expires_at = Some(renewed);
+                    }
                 })
                 .await
             {
-                tracing::debug!(
+                Ok(updated) if updated.revoked_at.is_some() => {
+                    // Revoked between the read and the write: no grant.
+                    return Ok(None);
+                }
+                Ok(updated) => expires_at = updated.expires_at,
+                Err(error) => tracing::debug!(
                     target: "ironclaw::reborn::environment_access",
                     device_id = %device_id,
                     %error,
-                    "device last_seen_at refresh failed"
-                );
+                    "device last_seen_at / renewal write failed"
+                ),
             }
         }
         Ok(Some(DeviceGrant {
@@ -498,6 +580,7 @@ where
             label: device.label,
             scopes: device.scopes,
             peer_link: device.peer_link,
+            expires_at,
         }))
     }
 
@@ -559,6 +642,38 @@ where
         .await
         .map(|_| ())
     }
+}
+
+/// Whether the just-made grant `new` may revoke the older grant `old`:
+/// same computer and kind, strictly older (equal times broken by device id),
+/// and `new` holds at least `old`'s authority. A tailnet-owner grant is only
+/// covered by another tailnet-owner grant of the same login, or by a grant
+/// with every scope it holds.
+fn supersedes(new: &StoredDevice, old: &StoredDevice) -> bool {
+    if old.device_id == new.device_id
+        || new.environment_id.is_none()
+        || old.environment_id != new.environment_id
+        || old.peer_link.is_some() != new.peer_link.is_some()
+    {
+        return false;
+    }
+    let older = old.created_at < new.created_at
+        || (old.created_at == new.created_at && old.device_id.as_str() < new.device_id.as_str());
+    if !older {
+        return false;
+    }
+    if old.paired_by == StoredPairedBy::TailnetIdentity
+        && new.paired_by == StoredPairedBy::TailnetIdentity
+        && old.tailnet_login != new.tailnet_login
+    {
+        return false;
+    }
+    let scopes_cover = old.scopes.iter().all(|scope| new.scopes.contains(scope));
+    let access_covers = match (old.peer_link, new.peer_link) {
+        (Some(old_access), Some(new_access)) => new_access >= old_access,
+        _ => true,
+    };
+    scopes_cover && access_covers
 }
 
 fn identity_of(record: StoredEnvironment) -> EnvironmentIdentity {

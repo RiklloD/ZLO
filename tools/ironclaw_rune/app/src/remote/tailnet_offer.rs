@@ -9,11 +9,15 @@
 //!   (`Prefs::tailnet_offer_dismissed`).
 //! - **Pairing back.** A pairing app names its own environment (the
 //!   backend it runs) in `PairClient::environment_id`, and the backend keeps
-//!   it on the device record. So when computer A paired with this one by
-//!   tailnet identity, this app sees A among its own backend's devices and,
-//!   on its next scan, pairs back with A through A's normal tailnet-identity
-//!   route. Never for code, link, SSH or peer-link devices, and never for a
-//!   computer that is not the owner's own.
+//!   it on the device record. So when computer A's app paired with this one
+//!   (one click, a code, a link or SSH), this app sees A among its own
+//!   backend's devices and, on its next scan, pairs back with A through A's
+//!   tailnet-identity route. Never for a peer-link device (a backend, not an
+//!   app), and never for a computer that is not the owner's own. A failed
+//!   pair-back is tried again on a later scan, waiting longer each time
+//!   ([`BACK_OFF_FIRST`] doubling up to [`BACK_OFF_MAX`]).
+//! - **Agents both ways.** Once a computer is saved and This Mac's backend
+//!   runs, `agent_links` links their agents in both directions.
 //! - **Tailscale access.** [`access_offer`] says when This Mac could accept
 //!   Tailscale connections in one click (setup's Connect step offers it).
 //!
@@ -22,10 +26,10 @@
 //! when Settings → Computers opens (`pairing::opened`). Every scan lands in
 //! [`discovered`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use zlo_client::environment_access::{DevicePairedBy, DeviceSummary, PairingMethod};
+use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary, PairingMethod};
 use zlo_client::environments::THIS_MAC;
 use zlo_client::tailnet::Found;
 
@@ -34,6 +38,29 @@ use crate::state::{Conn, Page, State};
 
 /// The window coming back scans again after this long.
 pub const ACTIVATION_GAP: Duration = Duration::from_secs(60);
+/// A failed pair-back waits this long before the next scan tries again,
+/// doubling with each failure up to [`BACK_OFF_MAX`].
+pub const BACK_OFF_FIRST: Duration = Duration::from_secs(30);
+pub const BACK_OFF_MAX: Duration = Duration::from_secs(30 * 60);
+
+/// One computer's failed pair-backs.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BackOff {
+    pub(crate) failures: u32,
+    pub(crate) retry_at: Instant,
+}
+
+impl BackOff {
+    fn after(failures: u32, now: Instant) -> Self {
+        let wait = BACK_OFF_FIRST
+            .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+            .min(BACK_OFF_MAX);
+        Self {
+            failures,
+            retry_at: now + wait,
+        }
+    }
+}
 
 /// `State::remote.offer`.
 #[derive(Default)]
@@ -45,12 +72,17 @@ pub struct TailnetOffer {
     /// This Mac's own devices are being read: the offer waits, so a
     /// computer about to be paired back never flashes up as an offer.
     pub(crate) checking: bool,
-    /// Computers this launch already tried to pair back with.
-    tried: HashSet<String>,
+    /// The computer being paired back with now.
+    pub(crate) backing: Option<String>,
+    /// Computers whose pair-back failed, and when to try again.
+    pub(crate) back_off: HashMap<String, BackOff>,
     /// The computer the offer's Connect is pairing with.
     pub connecting: Option<String>,
     /// The offer's last failure: (environment id, what went wrong).
     pub error: Option<(String, String)>,
+    /// Computers whose turned-down token was quietly re-paired by tailnet
+    /// identity this launch (`connect`): once each, then "Pair again".
+    pub(crate) repaired: HashSet<String>,
 }
 
 /// One computer the main window offers.
@@ -143,29 +175,51 @@ pub(crate) fn devices_read(s: &mut State, devices: &[DeviceSummary]) {
         return;
     };
     tracing::debug!(computer = %target.environment_id, "pairing back with a computer that paired here");
-    s.remote.offer.tried.insert(target.environment_id.clone());
+    s.remote.offer.backing = Some(target.environment_id.clone());
     pairing::one_click_with(s, target.origin, target.label, After::Back);
 }
 
 /// The computer to pair back with: one of the owner's, unsaved, one-click,
-/// that holds a live tailnet-identity device on This Mac's backend.
+/// that holds a live app device on This Mac's backend with the owner's
+/// authority, and whose last failed pair-back has waited long enough.
+///
+/// The environment id on a device record is what the pairing app claimed,
+/// so only a device the owner trusts fully vouches for it: one paired by
+/// tailnet identity, or by a code with every scope (`access:manage`
+/// included). A narrower code's device never triggers a pair-back.
 pub(crate) fn pair_back_target(s: &State, devices: &[DeviceSummary]) -> Option<Offer> {
     let now = chrono::Utc::now();
     let paired_here: HashSet<&str> = devices
         .iter()
-        .filter(|d| d.paired_by == DevicePairedBy::TailnetIdentity)
         .filter(|d| d.peer_link.is_none() && d.revoked_at.is_none())
         .filter(|d| d.expires_at.is_none_or(|at| at > now))
+        .filter(|d| vouches_for_pair_back(d))
         .filter_map(|d| d.environment_id.as_deref())
         .collect();
     // A computer closed in the offer or removed here stays away until the
     // person connects it again from Settings → Computers.
     let dismissed = &s.prefs.tailnet_offer_dismissed;
+    let at = Instant::now();
     candidates(s).into_iter().find(|o| {
         paired_here.contains(o.environment_id.as_str())
-            && !s.remote.offer.tried.contains(&o.environment_id)
+            && s.remote
+                .offer
+                .back_off
+                .get(&o.environment_id)
+                .is_none_or(|b| b.retry_at <= at)
             && !dismissed.contains(&o.environment_id)
     })
+}
+
+/// Whether a device on This Mac's backend speaks for its computer with the
+/// owner's authority (see [`pair_back_target`]).
+fn vouches_for_pair_back(device: &DeviceSummary) -> bool {
+    match device.paired_by {
+        DevicePairedBy::TailnetIdentity => true,
+        DevicePairedBy::OneTimeCode => DeviceScope::ALL
+            .iter()
+            .all(|scope| device.scopes.contains(scope)),
+    }
 }
 
 // ── the offer ────────────────────────────────────────────────────────────
@@ -202,8 +256,7 @@ pub fn offer(s: &State) -> Option<Offer> {
     let dismissed = &s.prefs.tailnet_offer_dismissed;
     candidates(s).into_iter().find(|o| {
         !dismissed.contains(&o.environment_id)
-            && (!s.remote.offer.tried.contains(&o.environment_id)
-                || s.remote.offer.connecting.as_deref() == Some(o.environment_id.as_str()))
+            && s.remote.offer.backing.as_deref() != Some(o.environment_id.as_str())
     })
 }
 
@@ -246,7 +299,16 @@ pub(crate) fn failed(s: &mut State, message: String, after: After) {
                 s.remote.offer.error = Some((id, message));
             }
         }
-        After::Back => tracing::debug!(error = %message, "pairing back failed"),
+        After::Back => {
+            tracing::debug!(error = %message, "pairing back failed");
+            let offer = &mut s.remote.offer;
+            if let Some(id) = offer.backing.take() {
+                let failures = offer.back_off.get(&id).map_or(0, |b| b.failures) + 1;
+                offer
+                    .back_off
+                    .insert(id, BackOff::after(failures, Instant::now()));
+            }
+        }
         After::Switch => {}
     }
 }
@@ -257,7 +319,26 @@ pub(crate) fn succeeded(s: &mut State, environment_id: &str) {
     if offer.connecting.as_deref() == Some(environment_id) {
         offer.connecting = None;
     }
+    if offer.backing.as_deref() == Some(environment_id) {
+        offer.backing = None;
+    }
+    offer.back_off.remove(environment_id);
     offer.error = None;
+}
+
+/// A computer was paired again by hand: a past dismissal or removal no
+/// longer keeps it away (removing a computer is reversible).
+pub(crate) fn undismiss(s: &mut State, environment_id: &str) {
+    if !s
+        .prefs
+        .tailnet_offer_dismissed
+        .iter()
+        .any(|id| id == environment_id)
+    {
+        return;
+    }
+    let id = environment_id.to_string();
+    s.update_prefs(move |p| p.tailnet_offer_dismissed.retain(|d| d != &id));
 }
 
 /// This Mac's own environment id (its backend's descriptor), sent when
@@ -273,6 +354,15 @@ pub fn this_mac_environment_id(s: &State) -> Option<String> {
     super::peers::get(s, THIS_MAC)
         .and_then(|p| p.descriptor())
         .map(|d| d.environment_id.clone())
+}
+
+/// A client for This Mac's own backend, when one is connected (focused or
+/// as a peer).
+pub(crate) fn this_mac_client(s: &State) -> Option<zlo_client::Client> {
+    super::config_sync::connections(s)
+        .into_iter()
+        .find(|(key, _, _)| key == THIS_MAC)
+        .map(|(_, _, backend)| backend.client().clone())
 }
 
 // ── Tailscale access in one click ────────────────────────────────────────

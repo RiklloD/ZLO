@@ -602,3 +602,23 @@ fn focus_thread_hands_over_and_opens_target_thread_immediately() {
     assert_eq!(fx.remote.peers.len(), 1);
     assert_eq!(get(&fx, "env-x").expect("x").conn, PeerConn::Asleep);
 }
+
+/// A subagent's thread on a linked computer opens only on a computer this
+/// app has added; otherwise the person gets a hint instead of nothing.
+#[test]
+fn a_linked_subagent_thread_opens_only_on_an_added_computer() {
+    let mut s = state();
+    let refused = open_linked_thread(&mut s, "env-fedora", "fedora", "child-1".into());
+    let hint = refused.expect_err("not added in this app");
+    assert!(
+        hint.contains("fedora") && hint.contains("Computers"),
+        "{hint}"
+    );
+    s.remote
+        .registry
+        .upsert(saved_env("env-fedora", "fedora", "http://127.0.0.1:1"));
+    assert_eq!(
+        open_linked_thread(&mut s, "env-fedora", "fedora", "child-1".into()),
+        Ok(())
+    );
+}

@@ -80,7 +80,7 @@ When nothing is waiting, the same button checks for updates. Settings → Comput
 - **Check for updates** asks every saved computer to fetch right now, instead of waiting for its next check. Each row shows **up to date**, **N commits behind**, or **Updates are off**.
 - The main button there follows the update, the same two steps as the sidebar's button: **Download update**, then **Restart to install** (which opens the confirm dialog). The install runs the other computers in parallel, then This Mac last, because its update reinstalls and reopens ZLO. Each row shows the current step, then **Updated** or **Update failed:** with the reason.
 
-While a machine rebuilds, its backend restarts and drops off for a while. ZLO keeps checking every few seconds, finds it again, and reads the result (it waits up to 45 minutes for a slow build). The progress survives closing the window, but not quitting ZLO.
+While a machine rebuilds, its backend restarts and drops off for a while. ZLO keeps checking every few seconds, finds it again, and reads the result. It gives up only after 45 minutes with no answer and no sign of the job still running: a slow cold build that keeps reporting progress is followed to its end, and a computer whose protocol changed with the install is still found. On Linux, an install this window did not start (another computer's **Update all**, or `zlo update` in a terminal) shows **ZLO was updated · reopening in 5s** with **Reopen now** and **Later**, then reopens the window on the new build. The progress survives closing the window, but not quitting ZLO.
 
 A computer reached only over SSH can be updated only while it's the computer in use, because its tunnel belongs to that connection.
 
@@ -92,7 +92,7 @@ A run, after t3code's update-everything:
 
 1. On every computer at once, its CLIs update while ZLO's new build downloads there. A CLI is replaced only after the threads running on it finish: new turns on it wait in their queue, and the run shows **Waiting for N running threads**.
 2. Each other computer installs its build as soon as its own CLIs and download are done (its backend restarts).
-3. Once every other computer is done, the capsule counts down **Restart in 5s**. **Later** keeps This Mac's download for the button's **Update ready**. Otherwise ZLO quits and reopens on the new build, and once it's back a toast says how the run went.
+3. Once every other computer is done, the capsule counts down **Restart in 5s**. When one of them failed, nothing counts down: the capsule shows the failure with **Retry** (the failed computers, then This Mac) and **Restart** (This Mac anyway). **Later** keeps This Mac's download for the button's **Update ready**. Otherwise ZLO quits and reopens on the new build, and once it's back a toast says how the run went.
 
 While it runs, the button is the run's capsule: **2 of 3 updated**, the slow computer's step after three minutes, **Studio failed** with **Retry** (which retries only the failed computers: the ZLO step that did not go through, and the CLIs they still offer) and **×** to put it away. A run with no failures closes by itself. Resting on the capsule lists every computer's step.
 

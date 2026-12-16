@@ -38,6 +38,7 @@ fn grant(id: &str, scope: DeviceScope) -> DeviceGrant {
         label: id.to_string(),
         scopes: vec![scope],
         peer_link: None,
+        expires_at: None,
     }
 }
 

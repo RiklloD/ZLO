@@ -56,6 +56,10 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     // Standing polls parked while the window rested go on now it is in
     // use again (focus, or input after an idle spell).
     jobs::wake_parked(s);
+    // Check for a replaced Linux binary even before `Conn::Ready`, so a
+    // foreign install that bumped the protocol (putting us in UpdateApp)
+    // still offers to reopen on the new build.
+    crate::relaunch::offer_throttled(s);
     if !matches!(s.conn, Conn::Ready) {
         return false;
     }

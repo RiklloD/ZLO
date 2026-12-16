@@ -760,8 +760,8 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
     assert_eq!(*host.builds.borrow(), vec![linux]);
     assert_eq!(host.installs.borrow().len(), 1, "installed once");
     assert!(
-        record.message.expect("message").contains("reopen ZLO"),
-        "the window runs its new binary once reopened"
+        record.message.expect("message").contains("window reopens"),
+        "the window reopens on its new binary by itself"
     );
 }
 

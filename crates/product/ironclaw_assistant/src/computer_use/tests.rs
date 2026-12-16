@@ -346,7 +346,54 @@ fn fixed_readiness(screen_recording: bool) -> Arc<dyn ComputerUseReadinessProbe>
         } else {
             ComputerUsePermissionState::Missing
         },
+        linux: None,
     }))
+}
+
+/// A probe that notes which thread answered.
+struct ThreadNotingReadiness(std::sync::Mutex<Option<std::thread::ThreadId>>);
+
+impl ComputerUseReadinessProbe for ThreadNotingReadiness {
+    fn readiness(&self) -> ComputerUseReadiness {
+        *self.0.lock().unwrap() = Some(std::thread::current().id());
+        let fixed = fixed_readiness(true);
+        fixed.readiness()
+    }
+}
+
+/// The probe runs programs (`gnome-extensions`, up to seconds), so the
+/// readiness view asks it off the async worker: on a current-thread runtime
+/// it answers on another thread.
+#[tokio::test]
+async fn readiness_is_probed_off_the_async_worker() {
+    let probe = Arc::new(ThreadNotingReadiness(std::sync::Mutex::new(None)));
+    let surface = wrap_surface::<FakeSessions>(
+        Arc::new(NotFoundSurface),
+        None,
+        probe.clone(),
+        FakePlugin::new(),
+    );
+    let operator = ProductSurfaceCaller::new(
+        TenantId::new("t1").unwrap(),
+        UserId::new("alice").unwrap(),
+        None,
+        None,
+    )
+    .with_operator_config(true);
+    surface
+        .query(
+            operator,
+            ProductSurfaceQueryRequest {
+                view_id: "computer_use.readiness".to_string(),
+                input: json!({}),
+                cursor: None,
+                limit: None,
+            },
+        )
+        .await
+        .unwrap();
+    let answered = probe.0.lock().unwrap().expect("probe ran");
+    assert_ne!(answered, std::thread::current().id());
 }
 
 /// The backend's readiness is an operator read: its shape is the probe's
@@ -376,7 +423,7 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
     assert_eq!(refused.status_code, 403, "{refused:?}");
 
     let page = off
-        .query(user.with_operator_config(true), request())
+        .query(user.clone().with_operator_config(true), request())
         .await
         .unwrap();
     assert_eq!(
@@ -388,6 +435,44 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
             "screen_recording": "missing",
             "ready": false,
         })
+    );
+
+    // A Linux engine that cannot see GNOME Wayland's windows is not ready,
+    // and the item says what to do.
+    use ironclaw_product_contracts::computer_use::{
+        ComputerUseDisplayServer, ComputerUseEngineState, ComputerUseLinuxDesktop,
+        ComputerUsePermissionState, ComputerUsePlatform, ComputerUseWaylandHelper,
+    };
+    let linux = wrap_surface::<FakeSessions>(
+        Arc::new(NotFoundSurface),
+        None,
+        Arc::new(FixedReadiness(ComputerUseReadiness {
+            platform: ComputerUsePlatform::Linux,
+            engine: ComputerUseEngineState::Present,
+            accessibility: ComputerUsePermissionState::NotApplicable,
+            screen_recording: ComputerUsePermissionState::NotApplicable,
+            linux: Some(ComputerUseLinuxDesktop {
+                display_server: ComputerUseDisplayServer::Wayland,
+                gnome: true,
+                wayland_helper: ComputerUseWaylandHelper::NotLoaded,
+            }),
+        })),
+        FakePlugin::new(),
+    );
+    // safety: two read-only view queries on test surfaces, no DB writes.
+    let page = linux
+        .query(user.with_operator_config(true), request())
+        .await
+        .unwrap();
+    let item = &page.items[0];
+    assert_eq!(item["ready"], false);
+    assert_eq!(item["linux"]["display_server"], "wayland");
+    assert_eq!(item["linux"]["wayland_helper"], "not_loaded");
+    assert!(
+        item["guidance"]
+            .as_str()
+            .is_some_and(|g| g.contains("log out and back in")),
+        "{item}"
     );
 }
 

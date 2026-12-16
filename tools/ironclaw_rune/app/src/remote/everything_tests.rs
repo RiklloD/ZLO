@@ -617,3 +617,145 @@ fn retry_keeps_the_zlo_step_that_did_not_go_through() {
     // ZLO went through; only a CLI failed and none is offered any more.
     assert_eq!(retry_row(&failed(true), None), None);
 }
+
+/// Another computer failing never counts This Mac down to a restart (that
+/// would lose the failure and its Retry): the run holds This Mac's install.
+#[test]
+fn a_failed_computer_holds_this_macs_restart_instead_of_counting_down() {
+    let now = Instant::now();
+    let install = Task {
+        job: UpdateJob::Install,
+        expect: UpdateCommit::new("c".repeat(40)).ok(),
+    };
+    let ok = run_of(
+        &[
+            ("box", MachineStatus::Done, 1),
+            (THIS_MAC, MachineStatus::Waiting, 1),
+        ],
+        now,
+    );
+    assert_eq!(
+        next_step(&ok, Some(install.clone())),
+        NextStep::Countdown(install.clone())
+    );
+    let failed = run_of(
+        &[
+            ("box", MachineStatus::Failed, 1),
+            ("studio", MachineStatus::Done, 1),
+            (THIS_MAC, MachineStatus::Waiting, 1),
+        ],
+        now,
+    );
+    assert_eq!(
+        next_step(&failed, Some(install.clone())),
+        NextStep::Hold(install.clone())
+    );
+    // Others still going, or nothing to install here: no countdown either.
+    let going = run_of(
+        &[
+            ("box", MachineStatus::Installing, 1),
+            (THIS_MAC, MachineStatus::Waiting, 1),
+        ],
+        now,
+    );
+    assert_eq!(next_step(&going, Some(install.clone())), NextStep::Finish);
+    assert_eq!(next_step(&failed, None), NextStep::Finish);
+
+    // Held: the capsule shows the failure with Retry, and the run no
+    // longer counts as running (nothing does while it waits).
+    let mut held = failed;
+    held.phase = Phase::Held {
+        task: install.clone(),
+    };
+    let c = capsule(&held, now);
+    assert_eq!((c.tone, c.label.as_str()), (Tone::Failed, "BOX failed"));
+    assert_eq!(c.action, Some(CapsuleAction::Retry));
+}
+
+/// Retry from a held run re-runs only the failed computers, plus This
+/// Mac's held install (so it counts down once they went through); the
+/// computers that went through are left alone.
+#[test]
+fn retry_from_a_held_run_reruns_the_failed_ones_and_this_macs_install() {
+    let now = Instant::now();
+    let mut run = run_of(
+        &[
+            ("box", MachineStatus::Failed, 1),
+            ("studio", MachineStatus::Done, 1),
+            (THIS_MAC, MachineStatus::Waiting, 1),
+        ],
+        now,
+    );
+    run.machines[0].plan.zlo = Some(ZloStep::Download(pending(2)));
+    run.machines[2].plan.zlo = Some(ZloStep::Download(pending(2)));
+    run.phase = Phase::Held {
+        task: Task {
+            job: UpdateJob::Install,
+            expect: UpdateCommit::new("c".repeat(40)).ok(),
+        },
+    };
+    let rows = retry_rows(&run, &[]);
+    let keys: Vec<&str> = rows.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(keys, ["box", THIS_MAC]);
+    assert_eq!(rows[0].zlo, Some(ZloStep::Download(pending(2))));
+    match &rows[1].zlo {
+        Some(ZloStep::Install(p)) => assert_eq!(p.to, "c".repeat(40)),
+        other => panic!("This Mac installs its held build, got {other:?}"),
+    }
+    // A finished run retries only the failed ones.
+    run.phase = Phase::Finished;
+    let keys: Vec<String> = retry_rows(&run, &[]).into_iter().map(|r| r.key).collect();
+    assert_eq!(keys, ["box"]);
+}
+
+/// Clicking `×` on a held capsule closes it in one click (without leaving a
+/// Finished capsule behind), and Retry while `updates.busy()` never drops
+/// `Phase::Held` prematurely.
+#[test]
+fn held_run_dismiss_clears_in_one_click_and_busy_retry_preserves_held() {
+    let now = Instant::now();
+    let held_run = || {
+        let mut run = run_of(
+            &[
+                ("box", MachineStatus::Failed, 1),
+                (THIS_MAC, MachineStatus::Waiting, 1),
+            ],
+            now,
+        );
+        run.machines[0].plan.zlo = Some(ZloStep::Download(pending(2)));
+        run.machines[1].plan.zlo = Some(ZloStep::Download(pending(2)));
+        run.phase = Phase::Held {
+            task: Task {
+                job: UpdateJob::Install,
+                expect: UpdateCommit::new("c".repeat(40)).ok(),
+            },
+        };
+        run
+    };
+
+    fn no_init() -> State {
+        unreachable!("the state is built by the test")
+    }
+    let app = rune::App::new(rune::AppSpec::new(
+        "ZLO test",
+        (1280., 820.),
+        no_init,
+        crate::view,
+    ));
+    let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+    s.remote.everything.run = Some(held_run());
+    s.remote.updates.updating = true;
+    retry(&mut s);
+    assert!(
+        matches!(
+            s.remote.everything.run.as_ref().map(|r| &r.phase),
+            Some(Phase::Held { .. })
+        ),
+        "busy retry must keep Phase::Held so This Mac's install is not dropped"
+    );
+
+    s.remote.updates.updating = false;
+    dismiss(&mut s);
+    assert!(s.remote.everything.run.is_none());
+    assert!(!s.remote.updates.failed_run);
+}

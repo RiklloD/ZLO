@@ -27,13 +27,125 @@ computer use tools (the `computer_use_*` MCP tools; search your tools for `compu
 they are not loaded), never a computer use engine run from the shell or a skill. Those tools apply this thread's approvals and read-only \
 setting, and show the person what you do. Use them instead.";
 
-/// True when `command` runs one of the engines' programs: a word, after
-/// splitting on whitespace and shell punctuation, whose file name is one.
+/// The one engine program that may be run from a shell to read, never act.
+const READ_ONLY_PROGRAM: &str = "cua-driver";
+
+/// What `cua-driver` may be run for from a shell: reading its version or
+/// health, which touches no window. Anything else drives the screen.
+const READ_ONLY_INVOCATIONS: &[&str] = &["--version", "doctor", "status"];
+
+/// True when `command` runs one of the engines' programs to act: a word
+/// whose file name is one, unless that invocation is exactly `cua-driver`
+/// plus one read-only subcommand (`--version`, `doctor`, `status`).
+/// Redirections (`2>&1`, `>/dev/null`, `</dev/null`, `&>log`) are removed
+/// with their targets wherever they sit, so they neither hide the program
+/// nor smuggle arguments past the check; an engine argument that expands
+/// (`$`, `${IFS}`) is refused, since what it becomes is unknown.
 pub(crate) fn shell_runs_engine(command: &str) -> bool {
-    command
-        .split(|c: char| c.is_whitespace() || ";&|()$`'\"{}<>=".contains(c))
-        .filter_map(|word| word.rsplit('/').next())
-        .any(|name| ENGINE_PROGRAMS.contains(&name))
+    shell_segments(command).iter().any(|words| {
+        words.iter().enumerate().any(|(at, word)| {
+            let name = word.rsplit('/').next().unwrap_or(word);
+            ENGINE_PROGRAMS.contains(&name) && !reads_only(name, &words[at + 1..])
+        })
+    })
+}
+
+/// A read: the program is `cua-driver` and its only argument is one
+/// read-only subcommand.
+fn reads_only(program: &str, rest: &[String]) -> bool {
+    program == READ_ONLY_PROGRAM
+        && matches!(rest, [only] if READ_ONLY_INVOCATIONS.contains(&only.as_str()))
+}
+
+/// The command's simple commands, each as its words with every redirection
+/// (operator, file descriptor and target) removed. Splits on `;`, `|`, `&`,
+/// `(`, `)`, backticks and newlines, even quoted (a refusal errs toward
+/// splitting); quotes, braces and `=` only separate words, and inside quotes
+/// `<` and `>` are text. A `$` stays inside its word.
+fn shell_segments(command: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = command.chars().collect();
+    let mut segments = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    // The next word names a redirection's target and is dropped.
+    let mut target_pending = false;
+    // Inside quotes `<` and `>` are argument text, not redirections.
+    let mut quote: Option<char> = None;
+    let mut at = 0;
+
+    while at < chars.len() {
+        let c = chars[at];
+        if c == '\'' || c == '"' {
+            match quote {
+                Some(open) if open == c => quote = None,
+                None => quote = Some(c),
+                Some(_) => {}
+            }
+        }
+        let redirect_start = quote.is_none()
+            && (c == '>' || c == '<' || (c == '&' && chars.get(at + 1) == Some(&'>')));
+        if redirect_start {
+            // A word of digits right before the operator is its file
+            // descriptor (`2>`), not an argument.
+            if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) && !target_pending {
+                word.clear();
+            } else {
+                finish_word(&mut word, &mut words, &mut target_pending);
+            }
+            if c == '&' {
+                at += 1;
+            }
+            // The operator: `>`, `>>`, `>|`, `<`, `<<`, `<<<`, `<>`.
+            while at < chars.len() && matches!(chars[at], '>' | '<' | '|') {
+                at += 1;
+            }
+            // `>&N`, `<&N`, `>&-`: the target is this file descriptor.
+            if chars.get(at) == Some(&'&') {
+                at += 1;
+                while at < chars.len() && (chars[at].is_ascii_digit() || chars[at] == '-') {
+                    at += 1;
+                }
+                // `>&file` (a word, not a descriptor) still names a target.
+                target_pending = chars
+                    .get(at)
+                    .is_some_and(|c| !c.is_whitespace() && !";&|()`\n".contains(*c));
+            } else {
+                target_pending = true;
+            }
+            continue;
+        }
+        if ";&|()`\n".contains(c) {
+            finish_word(&mut word, &mut words, &mut target_pending);
+            target_pending = false;
+            if !words.is_empty() {
+                segments.push(std::mem::take(&mut words));
+            }
+        } else if c.is_whitespace() || "'\"{}=".contains(c) {
+            finish_word(&mut word, &mut words, &mut target_pending);
+        } else {
+            word.push(c);
+        }
+        at += 1;
+    }
+    finish_word(&mut word, &mut words, &mut target_pending);
+    if !words.is_empty() {
+        segments.push(words);
+    }
+    segments
+}
+
+/// Ends the word being read: kept as an argument, or dropped when it names
+/// a redirection's target.
+fn finish_word(word: &mut String, words: &mut Vec<String>, target_pending: &mut bool) {
+    if word.is_empty() {
+        return;
+    }
+    if *target_pending {
+        *target_pending = false;
+        word.clear();
+    } else {
+        words.push(std::mem::take(word));
+    }
 }
 
 /// The skills named after the engines' programs: never listed to a CLI
@@ -74,9 +186,48 @@ mod tests {
             "/Users/x/.local/bin/cua-driver click '{}'",
             "~/.zlo/plugins/computer-use/engines/e/cua-driver-mcp",
             "open-computer-use call click",
-            "echo `cua-driver status`",
+            "cua-driver status click",
+            "cua-driver doctor --fix",
+            "cua-driver",
+            // A redirection first, or between the arguments, hides nothing.
+            ">/dev/null cua-driver click '{\"x\":1}'",
+            "2>/dev/null cua-driver call click",
+            "</dev/null cua-driver type_text hi",
+            "&>/dev/null cua-driver click '{}'",
+            "cua-driver doctor >/dev/null --fix",
+            "cua-driver doctor 2>&1 --fix",
+            "cua-driver doctor>/dev/null --fix",
+            "cua-driver doctor \">\" --fix",
+            // An argument that expands is not known to only read.
+            "cua-driver doctor${IFS}--fix",
+            "cua-driver $CMD",
+            "cua-driver status$X",
+            // Only `cua-driver` may read from a shell.
+            "open-computer-use --version",
+            "cua-driver-mcp status",
+            "open-computer-use-mcp doctor",
         ] {
             assert!(shell_runs_engine(command), "{command}");
+        }
+    }
+
+    /// Reading the engine's version or health touches no window: allowed,
+    /// alone or redirected, as long as no acting call rides along.
+    #[test]
+    fn a_read_only_engine_invocation_is_not_a_side_door() {
+        for command in [
+            "cua-driver --version",
+            "cua-driver doctor",
+            "cua-driver status",
+            "cua-driver doctor 2>&1",
+            "~/.local/bin/cua-driver status >/dev/null",
+            "echo `cua-driver status`",
+            "cua-driver --version && cua-driver doctor",
+            "cua-driver doctor >> ~/cua-driver.log 2>&1",
+            "</dev/null cua-driver status",
+            "cua-driver status &>/dev/null",
+        ] {
+            assert!(!shell_runs_engine(command), "{command}");
         }
     }
 

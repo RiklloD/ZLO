@@ -347,6 +347,7 @@ pub fn open_thread(s: &mut State, thread_id: String) {
     // A newer navigation: a thread click still waiting on a switch no
     // longer decides what opens when that switch lands.
     s.remote.pending_thread = None;
+    s.remote.keep_settings_on = None;
     // A docked composer is in the tree (shown, or kept under a settings page).
     let docked = s.chat.is_some() && s.page != Page::Draft;
     s.page = Page::Chat;
@@ -583,6 +584,7 @@ pub fn window_focus(s: &mut State, focused: bool, tx: &mut Tx) {
         crate::remote::peers::wake_asleep(s);
         crate::remote::peers::refresh(s);
         crate::remote::config_sync::window_active(s);
+        crate::remote::agent_links::window_active(s);
         crate::chat::computer::on_focus(s);
     }
     if !matches!(s.conn, Conn::Ready) {

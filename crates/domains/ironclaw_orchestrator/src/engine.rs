@@ -714,6 +714,7 @@ impl Engine {
         let Some(thread) = self.store.thread(thread_id).await? else {
             return Ok(false);
         };
+        self.refuse_link_parent(thread_id).await?;
         if thread.is_running() || self.goal_check_running(thread_id) {
             return Ok(false);
         }

@@ -35,7 +35,7 @@ mod handover;
 #[path = "peers_io.rs"]
 mod io;
 
-pub use handover::{focus, focus_thread};
+pub use handover::{focus, focus_settings, focus_thread, open_linked_thread};
 
 /// Working-row poll period (matches `workspace::inbox::POLL`).
 const POLL: Duration = Duration::from_secs(5);

@@ -214,6 +214,23 @@ fn surface_waiting_subagents(rows: &mut [InboxRow]) {
     }
 }
 
+/// A linked computer's hidden parent (`peer-link-<device>`) is no thread
+/// the person keeps: it has no row. Its children (what that computer
+/// delegated here, titled "From <computer>: …") stay, each a top-level
+/// row of its own instead of folding under a parent nobody sees.
+fn hide_link_parents(drafts: &mut HashMap<String, Draft>) {
+    drafts.retain(|id, _| !ironclaw_orchestrator::peer::is_link_thread_id(id));
+    for draft in drafts.values_mut() {
+        if draft
+            .parent_thread_id
+            .as_deref()
+            .is_some_and(ironclaw_orchestrator::peer::is_link_thread_id)
+        {
+            draft.parent_thread_id = None;
+        }
+    }
+}
+
 pub(super) async fn list(
     engine: &Engine,
     home: Option<&ProfileHome>,
@@ -306,6 +323,7 @@ pub(super) async fn list(
         f.failed |= run.status == RebornAutomationRecentRunStatus::Error;
     }
 
+    hide_link_parents(&mut drafts);
     let worktree_branches = store.live_worktree_branches().await.map_err(internal)?;
     let moves = store.thread_moves(&owner).await.map_err(internal)?;
     let now = now_ms();

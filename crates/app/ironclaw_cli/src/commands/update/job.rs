@@ -558,9 +558,10 @@ fn install(
             format!("Updated to {short}. Restart `zlo serve` on this machine to run it.")
         }
         Restarted::ByWindow => {
-            format!(
-                "Updated to {short}; IronClaw restarted. Quit and reopen ZLO for its new window."
-            )
+            // Neutral: the line also shows on another computer's row. The
+            // window there reopens on its new binary by itself (Rune's
+            // `relaunch.rs`).
+            format!("Updated to {short}; IronClaw restarted. ZLO's window reopens on it.")
         }
         Restarted::OpenWindow => format!("Updated to {short}. Open ZLO to run it."),
     })
@@ -1284,29 +1285,59 @@ impl UpdateHost for SystemUpdateHost {
             }
             InstallKind::LinuxApp { dir } => {
                 let backend = canonical_backend(dir);
-                if let Some(pid) =
-                    window_backend_pid(&paths.desktop_backend_pid_file(), &backend, process_exe)
-                {
-                    // The window supervises it and starts the (new) binary
-                    // again once it exits.
-                    terminate(pid)?;
-                    // Another backend that held on (not the window's own
-                    // child) would keep the port from the new one.
-                    if let Some(other) = backend_pid.filter(|other| *other != pid) {
-                        retire_backend(other, Duration::ZERO);
-                    }
-                    return Ok(Restarted::ByWindow);
-                }
-                if crate::commands::service::restart_if_installed()? {
-                    Ok(Restarted::Service)
-                } else {
-                    Ok(Restarted::OpenWindow)
-                }
+                let window =
+                    window_backend_pid(&paths.desktop_backend_pid_file(), &backend, process_exe);
+                restart_linux_app(
+                    window,
+                    backend_pid,
+                    &mut terminate,
+                    &mut |pid| retire_backend(pid, Duration::ZERO),
+                    &mut crate::commands::service::restart_if_installed,
+                )
             }
         }
+    }
+}
+
+/// The Linux desktop install's restart. `window`: the backend the window
+/// supervises, when its pid file names a live one; `serving`: the backend
+/// that started this job.
+///
+/// - When the window supervises a backend, stop it so the window restarts
+///   on the new binary, and retire any different `serving` backend that
+///   would otherwise keep serving the old build.
+/// - Otherwise, let the user service restart if one is installed (without
+///   pre-killing its MainPID, which would double-restart).
+/// - When neither a window nor a service will replace the backend, leave
+///   `serving` alive so a remote updater can still read the outcome and the
+///   box does not go dark until someone opens ZLO locally.
+pub(crate) fn restart_linux_app(
+    window: Option<u32>,
+    serving: Option<u32>,
+    terminate_window: &mut dyn FnMut(u32) -> anyhow::Result<()>,
+    retire: &mut dyn FnMut(u32) -> bool,
+    restart_service: &mut dyn FnMut() -> anyhow::Result<bool>,
+) -> anyhow::Result<Restarted> {
+    if let Some(pid) = window {
+        // The window supervises it and starts the (new) binary again once
+        // it exits.
+        terminate_window(pid)?;
+        if let Some(other) = serving.filter(|other| *other != pid) {
+            retire(other);
+        }
+        return Ok(Restarted::ByWindow);
+    }
+    if restart_service()? {
+        Ok(Restarted::Service)
+    } else {
+        Ok(Restarted::OpenWindow)
     }
 }
 
 #[cfg(test)]
 #[path = "job_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "job_linux_tests.rs"]
+mod linux_tests;

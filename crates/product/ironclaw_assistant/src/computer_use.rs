@@ -25,8 +25,9 @@
 //!   server its turn-ended notification;
 //! - the `computer_use.session` view and `computer_use.control` command
 //!   (Stop, take over, hand back) behind the WebUI routes;
-//! - the operator-only `computer_use.readiness` view: this host's engine and
-//!   macOS permissions, from the [`ComputerUseReadinessProbe`] port, so a
+//! - the operator-only `computer_use.readiness` view: this host's engine,
+//!   macOS permissions or Linux desktop session (with `guidance` when the
+//!   Linux desktop is what is missing), from the [`ComputerUseReadinessProbe`] port, so a
 //!   client on another computer never checks its own;
 //! - the operator-only `computer_use.plugin` view and command: the Computer
 //!   Use plugin's one-click install and removal on this host, through the
@@ -526,6 +527,9 @@ fn readiness_item(readiness: &ComputerUseReadiness) -> Result<Value, ProductSurf
     let mut item = serde_json::to_value(readiness).map_err(ProductSurfaceError::internal_from)?;
     if let Some(fields) = item.as_object_mut() {
         fields.insert("ready".to_string(), Value::Bool(readiness.ready()));
+        if let Some(guidance) = readiness.linux_guidance() {
+            fields.insert("guidance".to_string(), Value::String(guidance.to_string()));
+        }
     }
     Ok(item)
 }
@@ -662,7 +666,13 @@ impl ProductSurface for ComputerUseProductSurface {
         } else if request.view_id == COMPUTER_USE_READINESS_VIEW.id {
             require_operator(&caller)?;
             let _: ComputerUseReadinessRequest = decode(request.input)?;
-            readiness_item(&self.readiness.readiness())?
+            // The probe runs programs (`gnome-extensions`, up to seconds):
+            // off the async workers.
+            let probe = Arc::clone(&self.readiness);
+            let readiness = tokio::task::spawn_blocking(move || probe.readiness())
+                .await
+                .map_err(ProductSurfaceError::internal_from)?;
+            readiness_item(&readiness)?
         } else if request.view_id == COMPUTER_USE_PLUGIN_VIEW.id {
             require_operator(&caller)?;
             let _: ComputerUsePluginRequest = decode(request.input)?;

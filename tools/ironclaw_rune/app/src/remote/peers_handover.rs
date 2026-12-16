@@ -16,6 +16,24 @@ use crate::state::{Conn, State};
 /// When leaving a Failed/Connecting screen, the handover is deferred through
 /// `Rt::deliver` so `workspace::connected`'s crossfade runs on a live `Tx`.
 pub fn focus(s: &mut State, key: &str) {
+    s.remote.keep_settings_on = None;
+    move_focus(s, key);
+}
+
+/// [`focus`] from a machine-scoped Settings page: the page stays in view and
+/// shows the other computer's settings once focus lands there, whether by
+/// handover now or by a connect that ends later. A failed connect, or any
+/// newer navigation, drops the intent.
+pub fn focus_settings(s: &mut State, key: &str) {
+    s.remote.keep_settings_on = Some(key.to_string());
+    move_focus(s, key);
+    if is_ready_focused(s, key) {
+        // Landed (or already there): nothing is left to carry the intent.
+        s.remote.keep_settings_on = None;
+    }
+}
+
+fn move_focus(s: &mut State, key: &str) {
     s.remote.navigation.bump();
     s.remote.pending_thread = None;
     if is_ready_focused(s, key) {
@@ -45,11 +63,38 @@ pub fn focus(s: &mut State, key: &str) {
     });
 }
 
+/// Open `thread_id` on the linked computer `environment_id` (a subagent
+/// running there). `Err` with a hint for the person when that computer is
+/// not added in this app: the link between the backends does not make it
+/// one the app can open.
+pub fn open_linked_thread(
+    s: &mut State,
+    environment_id: &str,
+    label: &str,
+    thread_id: String,
+) -> Result<(), String> {
+    let known = s
+        .remote
+        .registry
+        .environments
+        .iter()
+        .any(|e| e.environment_id == environment_id);
+    if !known {
+        return Err(format!(
+            "This subagent runs on {label}, which is not added in this app. Add it under \
+             Settings → Computers to open its thread."
+        ));
+    }
+    focus_thread(s, environment_id, thread_id);
+    Ok(())
+}
+
 /// Focus `key`, then open `thread_id` once the focus has landed (in the
 /// same step on a handover or when `key` is already focused). The intent is
 /// bound to the connect attempt it starts: a failure or a newer attempt
 /// drops it (`PendingThread::live`).
 pub fn focus_thread(s: &mut State, key: &str, thread_id: String) {
+    s.remote.keep_settings_on = None;
     s.remote.navigation.bump();
     s.remote.pending_thread = None;
     if is_ready_focused(s, key) {

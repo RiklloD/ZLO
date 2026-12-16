@@ -61,10 +61,15 @@ CREATE TABLE IF NOT EXISTS orch_link_origins (
   access TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS orch_peer_workspaces (
+  thread_id TEXT PRIMARY KEY,
+  start_tree TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 "#;
 
 /// How often a followed remote task is read while all is well.
-const POLL_MS: i64 = 5_000;
+pub(crate) const POLL_MS: i64 = 5_000;
 /// Longest back-off for an unreachable machine.
 const MAX_BACKOFF_MS: i64 = 5 * 60_000;
 /// Consecutive defects (answers that make no sense) before a task fails.
@@ -93,6 +98,14 @@ pub struct RemoteTaskRecord {
     /// every call carrying it there says so, a later launch from the tick
     /// (after a restart too) included.
     pub unattended: bool,
+    /// What the child there waits on the person for (`approval`, `auth`,
+    /// `question`), as its last status said.
+    pub awaiting: Option<String>,
+    /// A follow-up was sent to the finished child there: its reply is
+    /// awaited until then (`crate::peer_remote`).
+    pub followup_until: Option<Millis>,
+    /// The remote summary the task here was last finalized with.
+    pub summary_hash: Option<String>,
 }
 
 /// Where linked work here came from (receiving side).
@@ -101,6 +114,9 @@ pub struct LinkOrigin {
     pub device_id: String,
     pub label: String,
     pub access: PeerLinkAccess,
+    /// Which calling thread there started it (`caller_key`): one link
+    /// carries many threads, each with its own task cap.
+    pub caller_key: Option<String>,
 }
 
 fn remote_row(r: &libsql::Row) -> Result<RemoteTaskRecord> {
@@ -119,12 +135,15 @@ fn remote_row(r: &libsql::Row) -> Result<RemoteTaskRecord> {
         cancel_reason: c.otext()?,
         last_error: c.otext()?,
         unattended: c.int()? != 0,
+        awaiting: c.otext()?,
+        followup_until: c.oint()?,
+        summary_hash: c.otext()?,
     })
 }
 
 const REMOTE_COLS: &str = "task_id, environment_id, environment_label, request_key, launch, \
     remote_task_id, remote_thread_id, next_poll_at, failures, cancel_pending, cancel_reason, last_error, \
-    unattended";
+    unattended, awaiting, followup_until, summary_hash";
 
 impl Store {
     pub(crate) async fn insert_remote_task(&self, r: &RemoteTaskRecord) -> Result<()> {
@@ -172,7 +191,17 @@ impl Store {
             "cancel_attended",
             "INTEGER NOT NULL DEFAULT 0",
         )
-        .await
+        .await?;
+        for (column, kind) in [
+            ("awaiting", "TEXT"),
+            ("followup_until", "INTEGER"),
+            ("summary_hash", "TEXT"),
+        ] {
+            self.add_column_once("orch_remote_tasks", column, kind)
+                .await?;
+        }
+        self.add_column_once("orch_link_origins", "caller_key", "TEXT")
+            .await
     }
 
     /// Who asked the cancel pending on `task`: `(unattended, attended)`,
@@ -234,10 +263,12 @@ impl Store {
         self.rows(
             "SELECT r.task_id, r.environment_id, r.environment_label, r.request_key, r.launch, \
              r.remote_task_id, r.remote_thread_id, r.next_poll_at, r.failures, r.cancel_pending, \
-             r.cancel_reason, r.last_error, r.unattended FROM orch_remote_tasks r \
+             r.cancel_reason, r.last_error, r.unattended, r.awaiting, r.followup_until, \
+             r.summary_hash FROM orch_remote_tasks r \
              JOIN orch_tasks t ON t.id = r.task_id \
-             WHERE r.next_poll_at <= ?1 AND (r.cancel_pending = 1 OR t.status NOT IN \
-             ('completed', 'failed', 'cancelled', 'interrupted')) ORDER BY r.next_poll_at LIMIT 64",
+             WHERE r.next_poll_at <= ?1 AND (r.cancel_pending = 1 OR r.followup_until > ?1 \
+             OR t.status NOT IN ('completed', 'failed', 'cancelled', 'interrupted')) \
+             ORDER BY r.next_poll_at LIMIT 64",
             vec![Sql::Integer(now)],
             remote_row,
         )
@@ -334,15 +365,17 @@ impl Store {
         origin: &LinkOrigin,
     ) -> Result<()> {
         self.exec(
-            "INSERT INTO orch_link_origins (thread_id, device_id, label, access, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(thread_id) DO UPDATE SET label = excluded.label, \
-             access = excluded.access",
+            "INSERT INTO orch_link_origins (thread_id, device_id, label, access, created_at, \
+             caller_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(thread_id) DO UPDATE SET \
+             label = excluded.label, access = excluded.access, \
+             caller_key = COALESCE(excluded.caller_key, caller_key)",
             vec![
                 s(thread.as_str()),
                 s(&origin.device_id),
                 s(&origin.label),
                 s(origin.access.as_str()),
                 Sql::Integer(now_ms()),
+                origin.caller_key.as_deref().map_or(Sql::Null, s),
             ],
         )
         .await?;
@@ -351,18 +384,20 @@ impl Store {
 
     pub(crate) async fn link_origin(&self, thread: &ThreadId) -> Result<Option<LinkOrigin>> {
         self.row(
-            "SELECT device_id, label, access FROM orch_link_origins WHERE thread_id = ?1",
+            "SELECT device_id, label, access, caller_key FROM orch_link_origins WHERE thread_id = ?1",
             vec![s(thread.as_str())],
             |r| {
                 let mut c = Cols::new(r);
                 let device_id = c.text()?;
                 let label = c.text()?;
                 let access = c.text()?;
+                let caller_key = c.otext()?;
                 Ok(LinkOrigin {
                     device_id,
                     label,
                     // An unreadable access is fenced, never full.
                     access: PeerLinkAccess::parse(&access).unwrap_or(PeerLinkAccess::ReadOnly),
+                    caller_key,
                 })
             },
         )
@@ -370,7 +405,13 @@ impl Store {
     }
 }
 
-const LINK_THREAD_PREFIX: &str = "peer-link-";
+pub(crate) const LINK_THREAD_PREFIX: &str = "peer-link-";
+
+/// Whether `thread_id` names a link's hidden parent (the receiving side's
+/// `peer-link-<device>`), which takes no turns and has no inbox row.
+pub fn is_link_thread_id(thread_id: &str) -> bool {
+    thread_id.starts_with(LINK_THREAD_PREFIX)
+}
 
 /// The receiving side's hidden parent thread of one link.
 pub(crate) fn link_thread_id(device_id: &str) -> Result<ThreadId> {
@@ -386,6 +427,19 @@ impl Engine {
             Some(origin) => link_thread_id(&origin.device_id)? == *thread,
             None => false,
         })
+    }
+
+    /// A link's hidden parent stands for another computer's work: it takes
+    /// no turns, a person's included.
+    pub(crate) async fn refuse_link_parent(&self, thread: &ThreadId) -> Result<()> {
+        if is_link_thread_id(thread.as_str()) && self.is_link_parent(thread).await? {
+            return Err(OrchestratorError::request(
+                "link_parent",
+                "This thread holds a linked computer's tasks and takes no messages. Open one of \
+                 its tasks' threads to talk to that work.",
+            ));
+        }
+        Ok(())
     }
 
     /// Boot repair: a late reply once re-armed a link's result as a turn on
@@ -586,6 +640,19 @@ impl Engine {
             .call_tool(&link.environment_id, name, request)
             .await
             .map_err(peer_error)?;
+        if name == "t3_thread" && input["action"] == "send" && value["ok"] != Value::Bool(false) {
+            // A message to a child there whose task already ended here: its
+            // reply is followed back instead of being lost. Log any local
+            // store failure rather than reporting the already-succeeded send
+            // as failed (which would cause the agent to resend).
+            if let Some(thread) = input["thread"].as_str()
+                && let Err(error) = self
+                    .mark_remote_followup(&link.environment_id, thread)
+                    .await
+            {
+                tracing::warn!(%error, thread, "could not arm remote follow-up polling after send");
+            }
+        }
         if let Some(map) = value.as_object_mut() {
             map.insert("environment".into(), json!(link.label));
             map.insert("environmentId".into(), json!(link.environment_id));
@@ -785,6 +852,9 @@ impl Engine {
                 cancel_reason: None,
                 last_error: None,
                 unattended: self.caller_unattended(ctx),
+                awaiting: None,
+                followup_until: None,
+                summary_hash: None,
             })
             .await?;
         let record = self
@@ -830,16 +900,35 @@ impl Engine {
             .await
             .map(|(_, label)| label)
             .unwrap_or_else(|_| "another machine".into());
-        let request = PeerToolRequest {
-            input: record.launch.clone(),
-            mode_limit: self.caller_mode(&caller).await,
-            caller_key: caller_key(&caller),
-            origin_label,
-            unattended: Some(self.remote_unattended(record).await),
+        let mut launch = record.launch.clone();
+        let answer = loop {
+            let request = PeerToolRequest {
+                input: launch.clone(),
+                mode_limit: self.caller_mode(&caller).await,
+                caller_key: caller_key(&caller),
+                origin_label: origin_label.clone(),
+                unattended: Some(self.remote_unattended(record).await),
+            };
+            let answer = peers
+                .call_tool(&record.environment_id, "t3_delegate", request)
+                .await?;
+            // The other computer has no checkout to put this folder in: the
+            // task goes without it, and says so in its result (never dropped
+            // silently).
+            match crate::peer_remote::without_workspace(&launch, &answer) {
+                Some(next) => {
+                    self.store
+                        .set_remote_launch(&record.task_id, &next)
+                        .await
+                        .map_err(|e| {
+                            tracing::warn!(error = %e, "could not persist workspace-stripped remote launch");
+                            PeerLinkError::Unavailable
+                        })?;
+                    launch = next;
+                }
+                None => break answer,
+            }
         };
-        let answer = peers
-            .call_tool(&record.environment_id, "t3_delegate", request)
-            .await?;
         if answer.get("ok") == Some(&Value::Bool(false)) {
             return Err(PeerLinkError::Refused(
                 answer["message"]
@@ -1188,6 +1277,11 @@ impl Engine {
                 )
                 .await;
         };
+        if task.status.is_terminal() {
+            // Finished here already: only a follow-up's reply is awaited.
+            return self.follow_up_remote(record, &task, &view).await;
+        }
+        self.record_remote_awaiting(record, &view).await?;
         if let Some(progress) = view.get("progress").filter(|p| !p.is_null()) {
             let mut progress = progress.clone();
             progress["environment"] = json!(record.environment_label);
@@ -1201,6 +1295,7 @@ impl Engine {
                 TaskStatus::Completed => self.land_remote_work(peers, record, &task, &view).await,
                 _ => None,
             };
+            let landing = crate::peer_remote::with_dropped_folder(record, landing);
             let result = view["summary"].as_str().map(|r| match &landing {
                 Some(note) => format!("{r}\n\n{note}\n\n(Ran on {}.)", record.environment_label),
                 None => format!("{r}\n\n(Ran on {}.)", record.environment_label),
@@ -1211,6 +1306,9 @@ impl Engine {
                 other => other,
             };
             self.finalize(&task, status, result, error).await?;
+            self.store
+                .set_remote_summary(&record.task_id, &crate::peer_remote::summary_hash(&view))
+                .await?;
             return Ok(());
         }
         self.store
@@ -1299,120 +1397,13 @@ impl Engine {
 /// Runs linked environments' tool calls on this machine, as `scope` (the
 /// installation's operator).
 pub struct PeerReceiver {
-    engine: Arc<Engine>,
-    scope: ThreadScope,
+    pub(crate) engine: Arc<Engine>,
+    pub(crate) scope: ThreadScope,
 }
 
 impl PeerReceiver {
     pub fn new(engine: Arc<Engine>, scope: ThreadScope) -> Self {
         Self { engine, scope }
-    }
-
-    async fn run(&self, caller: &PeerCaller, tool: &str, input: Value) -> Result<Value> {
-        let engine = &self.engine;
-        let link_thread = link_thread_id(caller.device_id.as_str())?;
-        let origin = LinkOrigin {
-            device_id: caller.device_id.as_str().to_string(),
-            label: caller.label.clone(),
-            access: caller.access,
-        };
-        let mut parent = ThreadRecord::new(
-            link_thread.clone(),
-            self.scope.clone(),
-            engine.default_runtime.clone(),
-        );
-        parent.title = Some(format!("Linked from {}", caller.label));
-        engine.store.ensure_thread(&parent).await?;
-        engine.store.put_link_origin(&link_thread, &origin).await?;
-        let ctx = CallContext {
-            thread_id: link_thread.clone(),
-            scope: self.scope.clone(),
-            provider: None,
-            run_id: None,
-            // A call an unattended run made on the other side (a schedule
-            // or automation there, or what one started) runs unattended
-            // here too: what it delegates, sends or queues is marked.
-            unattended: caller.unattended,
-            model: None,
-        };
-        let operate = caller.access >= PeerLinkAccess::Operate;
-        let full = caller.access == PeerLinkAccess::Full;
-        let refuse = |what: &str| {
-            Err(OrchestratorError::request(
-                "peer_refused",
-                format!(
-                    "The link from {} has {} access here, which does not allow {what}.",
-                    caller.label,
-                    caller.access.as_str()
-                ),
-            ))
-        };
-        let action = input["action"].as_str().unwrap_or_default().to_string();
-        match tool {
-            "t3_capabilities" => engine.capabilities(&ctx).await,
-            "t3_task" => {
-                if action == "cancel" && !operate {
-                    return refuse("stopping tasks");
-                }
-                engine.call_tool_checked(tool, &ctx, &input).await
-            }
-            "t3_delegate" => {
-                if !operate {
-                    return refuse("starting tasks");
-                }
-                let mut req: DelegateRequest = serde_json::from_value(input.clone())
-                    .map_err(|e| OrchestratorError::invalid(format!("invalid arguments: {e}")))?;
-                // The sender's conversation rides in the brief (`handoff_context`).
-                if let Some(context) = input["handoff_context"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|c| !c.is_empty())
-                {
-                    req.task = format!("{context}\n\nTask:\n{}", req.task);
-                }
-                req.context = Some("brief".into());
-                req.peer_origin = Some(origin.clone());
-                engine.delegate(&ctx, req).await
-            }
-            "t3_thread" | "t3_queue" => {
-                let reading = match tool {
-                    "t3_thread" => {
-                        matches!(action.as_str(), "runs" | "lineage" | "worktree_status")
-                    }
-                    _ => action == "list",
-                };
-                if !reading && !operate {
-                    return refuse("changing threads");
-                }
-                let Some(thread) = input["thread"].as_str().filter(|t| !t.trim().is_empty()) else {
-                    return Err(OrchestratorError::invalid(
-                        "Name the thread: a linked environment has no thread of its own here.",
-                    ));
-                };
-                let thread = ThreadId::new(thread)?;
-                if !full && !self.started_by_link(&thread, &link_thread).await? {
-                    return refuse("threads it did not start");
-                }
-                engine.call_tool_checked(tool, &ctx, &input).await
-            }
-            "t3_schedule" => {
-                if !full {
-                    return refuse("schedules");
-                }
-                engine.call_tool_checked(tool, &ctx, &input).await
-            }
-            other => Err(OrchestratorError::invalid(format!(
-                "{other} cannot run through a link."
-            ))),
-        }
-    }
-
-    /// Whether `thread` is a link child (or a descendant of one).
-    async fn started_by_link(&self, thread: &ThreadId, link_thread: &ThreadId) -> Result<bool> {
-        let Some(task) = self.engine.store.task_for_child(thread).await? else {
-            return Ok(false);
-        };
-        Ok(&task.root_thread == link_thread || &task.parent_thread == link_thread)
     }
 }
 

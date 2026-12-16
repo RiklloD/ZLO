@@ -565,6 +565,29 @@ pub fn downloaded_toast(s: &State, k: &Kit, layer: &mut Vec<El>) {
     layer.push(ToastRegion::new().toast(toast).build(k));
 }
 
+/// Linux: "ZLO was updated · reopening in 5s" while an install this window
+/// did not run has replaced its binary (`relaunch::offer`).
+pub fn reopen_toast(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let Some(at) = s.remote.updates.reopen.at else {
+        return;
+    };
+    let seconds = at
+        .saturating_duration_since(std::time::Instant::now())
+        .as_secs_f32()
+        .ceil() as u64;
+    let toast = Toast::new("reopen-updated", "ZLO was updated")
+        .description(format!("Reopening on the new version in {seconds}s."))
+        .icon(k, &icons::REFRESH_CW)
+        .action(k, "Reopen now", true, |s: &mut State, tx: &mut Tx| {
+            crate::relaunch::reopen_now(s, tx)
+        })
+        .action(k, "Later", false, |s: &mut State, _: &mut Tx| {
+            crate::relaunch::later(s)
+        })
+        .build(k);
+    layer.push(ToastRegion::new().toast(toast).build(k));
+}
+
 /// The computers the dialog lists, in the order an install runs them.
 /// `keys`: the dialog's computers, already in that order.
 fn listed(s: &State, keys: &[String]) -> Vec<(String, String, Pending)> {

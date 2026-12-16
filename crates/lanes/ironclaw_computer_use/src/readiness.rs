@@ -8,13 +8,16 @@
 //! checks are the preflight calls (`AXIsProcessTrusted`,
 //! `CGPreflightScreenCaptureAccess`): status reads that never prompt and
 //! never add the process to a System Settings list. Linux and Windows have
-//! no such grants.
+//! no such grants; on Linux the engine instead needs a desktop session to
+//! see, and on GNOME Wayland the Shell helper the engine ships
+//! (`desktop`), so readiness reports both rather than "ready" on the
+//! engine alone.
 
 use std::sync::Arc;
 
 use ironclaw_product_contracts::computer_use::{
-    ComputerUseEngineState, ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
-    ComputerUseReadinessProbe,
+    ComputerUseEngineState, ComputerUseLinuxDesktop, ComputerUsePermissionState,
+    ComputerUsePlatform, ComputerUseReadiness, ComputerUseReadinessProbe,
 };
 
 use crate::engine::EnginePlatform;
@@ -45,17 +48,24 @@ impl PermissionPreflight for HostPermissionPreflight {
 /// an engine can be installed or removed while the backend runs.
 type EngineStateSource = Box<dyn Fn() -> ComputerUseEngineState + Send + Sync>;
 
+/// Where the Linux desktop state comes from, read on every probe (the
+/// person may install the helper or log in again while the backend runs).
+/// Only asked on Linux.
+pub type LinuxDesktopSource = Box<dyn Fn() -> ComputerUseLinuxDesktop + Send + Sync>;
+
 /// [`ComputerUseReadinessProbe`] for the machine the backend runs on.
 pub struct HostComputerUseReadiness {
     platform: ComputerUsePlatform,
     engine: EngineStateSource,
     preflight: Arc<dyn PermissionPreflight>,
+    linux: LinuxDesktopSource,
 }
 
 impl HostComputerUseReadiness {
     /// For `host`: its platform, and its engine as it is at each probe.
     pub fn for_host(host: Arc<ComputerUse>) -> Self {
         let platform = contract_platform(host.platform());
+        let desktop_host = Arc::clone(&host);
         Self::new(
             platform,
             Box::new(move || {
@@ -68,6 +78,16 @@ impl HostComputerUseReadiness {
                 }
             }),
             Arc::new(HostPermissionPreflight),
+            Box::new(move || {
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                let engine = desktop_host.attached();
+                crate::desktop::linux_desktop(
+                    crate::desktop::Session::current(),
+                    home.as_deref(),
+                    engine.as_ref().map(|engine| engine.root.as_path()),
+                    &crate::desktop::run_bounded,
+                )
+            }),
         )
     }
 
@@ -75,11 +95,13 @@ impl HostComputerUseReadiness {
         platform: ComputerUsePlatform,
         engine: EngineStateSource,
         preflight: Arc<dyn PermissionPreflight>,
+        linux: LinuxDesktopSource,
     ) -> Self {
         Self {
             platform,
             engine,
             preflight,
+            linux,
         }
     }
 }
@@ -93,6 +115,7 @@ impl ComputerUseReadinessProbe for HostComputerUseReadiness {
                 engine,
                 accessibility: ComputerUsePermissionState::NotApplicable,
                 screen_recording: ComputerUsePermissionState::NotApplicable,
+                linux: (self.platform == ComputerUsePlatform::Linux).then(|| (self.linux)()),
             };
         }
         let state = |granted: Option<bool>| match granted {
@@ -105,6 +128,7 @@ impl ComputerUseReadinessProbe for HostComputerUseReadiness {
             engine,
             accessibility: state(self.preflight.accessibility()),
             screen_recording: state(self.preflight.screen_recording()),
+            linux: None,
         }
     }
 }
@@ -173,6 +197,30 @@ mod tests {
         }
     }
 
+    use ironclaw_product_contracts::computer_use::{
+        ComputerUseDisplayServer, ComputerUseWaylandHelper,
+    };
+
+    fn desktop(
+        display_server: ComputerUseDisplayServer,
+        wayland_helper: ComputerUseWaylandHelper,
+    ) -> ComputerUseLinuxDesktop {
+        ComputerUseLinuxDesktop {
+            display_server,
+            gnome: true,
+            wayland_helper,
+        }
+    }
+
+    fn x11() -> LinuxDesktopSource {
+        Box::new(|| {
+            desktop(
+                ComputerUseDisplayServer::X11,
+                ComputerUseWaylandHelper::NotNeeded,
+            )
+        })
+    }
+
     fn probe(
         platform: ComputerUsePlatform,
         engine: ComputerUseEngineState,
@@ -183,6 +231,7 @@ mod tests {
             platform,
             Box::new(move || engine),
             Arc::new(Fixed(ax, screen)),
+            Box::new(|| panic!("desktop read off Linux")),
         )
         .readiness()
     }
@@ -241,6 +290,7 @@ mod tests {
                 platform,
                 Box::new(|| ComputerUseEngineState::Present),
                 Arc::new(Panics),
+                x11(),
             )
             .readiness();
             assert_eq!(
@@ -252,6 +302,7 @@ mod tests {
                 platform,
                 Box::new(|| ComputerUseEngineState::Missing),
                 Arc::new(Panics),
+                x11(),
             )
             .readiness();
             assert!(!without.ready());
@@ -260,9 +311,54 @@ mod tests {
             ComputerUsePlatform::Unsupported,
             Box::new(|| ComputerUseEngineState::Missing),
             Arc::new(Panics),
+            Box::new(|| panic!("desktop read off Linux")),
         )
         .readiness();
         assert!(!unsupported.ready());
+        assert_eq!(unsupported.linux, None);
+    }
+
+    /// An engine on disk is not enough on Linux: with no desktop session it
+    /// sees no windows, and on GNOME Wayland it needs its Shell helper
+    /// installed and loaded. Each case says what to do.
+    #[test]
+    fn linux_is_not_ready_without_a_desktop_or_its_wayland_helper() {
+        use ComputerUseDisplayServer::{None as Headless, Wayland, X11};
+        use ComputerUseWaylandHelper::{Active, Missing, NotLoaded, NotNeeded};
+        let linux = |display, helper| {
+            HostComputerUseReadiness::new(
+                ComputerUsePlatform::Linux,
+                Box::new(|| ComputerUseEngineState::Present),
+                Arc::new(Fixed(None, None)),
+                Box::new(move || desktop(display, helper)),
+            )
+            .readiness()
+        };
+        for (display, helper, ready, says) in [
+            (X11, NotNeeded, true, None),
+            (Wayland, Active, true, None),
+            (
+                Wayland,
+                Missing,
+                false,
+                Some("install the GNOME Wayland helper"),
+            ),
+            (Wayland, NotLoaded, false, Some("log out and back in")),
+            (Headless, NotNeeded, false, Some("no desktop session")),
+        ] {
+            let readiness = linux(display, helper);
+            assert_eq!(readiness.ready(), ready, "{display:?} {helper:?}");
+            match says {
+                Some(words) => assert!(
+                    readiness
+                        .linux_guidance()
+                        .is_some_and(|g| g.contains(words)),
+                    "{display:?} {helper:?}: {:?}",
+                    readiness.linux_guidance()
+                ),
+                None => assert_eq!(readiness.linux_guidance(), None),
+            }
+        }
     }
 
     #[test]

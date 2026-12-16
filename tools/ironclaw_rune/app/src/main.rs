@@ -92,6 +92,8 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     workspace::profile_icons::sync(s);
     // Configuration sync starts the passes that are due (no timer).
     remote::config_sync::sync(s);
+    // Agents on every connected computer are linked both ways (no timer).
+    remote::agent_links::sync(s);
     // The quick composer's voice controls live in its own window.
     changed |= polled(C::PollQuick, workspace::quick::poll(s));
     // The chat counts its own sources (pacer, clock, copy check, computer).

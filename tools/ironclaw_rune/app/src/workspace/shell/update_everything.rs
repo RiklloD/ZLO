@@ -203,6 +203,11 @@ pub fn capsule_button(s: &State, p: &Palette) -> Option<El> {
         .child(body);
     if let Some(action) = c.action {
         capsule = capsule.child(action_chip(p, action));
+        // A run holding This Mac's install over another computer's
+        // failure can also restart it anyway.
+        if matches!(run.phase, Phase::Held { .. }) {
+            capsule = capsule.child(action_chip(p, CapsuleAction::RestartAnyway));
+        }
         // A failed run can also be put away without retrying.
         if action == CapsuleAction::Retry {
             capsule = capsule.child(action_chip(p, CapsuleAction::Dismiss));
@@ -218,10 +223,15 @@ fn action_chip(p: &Palette, action: CapsuleAction) -> El {
     let (word, glyph): (&str, Option<&'static rune::Icon>) = match action {
         CapsuleAction::Later => ("Later", None),
         CapsuleAction::Retry => ("Retry", None),
+        CapsuleAction::RestartAnyway => ("Restart", None),
         CapsuleAction::Dismiss => ("", Some(&icons::CLOSE)),
     };
     let label = match action {
         CapsuleAction::Dismiss => "Dismiss".to_string(),
+        CapsuleAction::RestartAnyway => {
+            zlo_client::mac_or!("Restart this Mac anyway", "Restart this computer anyway")
+                .to_string()
+        }
         _ => word.to_string(),
     };
     let mut chip = row()
@@ -243,6 +253,7 @@ fn action_chip(p: &Palette, action: CapsuleAction) -> El {
             match action {
                 CapsuleAction::Later => everything::later(s),
                 CapsuleAction::Retry => everything::retry(s),
+                CapsuleAction::RestartAnyway => everything::restart_anyway(s),
                 CapsuleAction::Dismiss => everything::dismiss(s),
             }
         });
@@ -272,6 +283,10 @@ pub fn run_card(s: &State, k: &Kit, layer: &mut Vec<El>) -> bool {
         Phase::Installing => zlo_client::mac_or!(
             "Installing on This Mac. ZLO quits and reopens.",
             "Installing on this computer. ZLO quits and reopens."
+        ),
+        Phase::Held { .. } => zlo_client::mac_or!(
+            "Another computer did not update. Retry it, or restart This Mac on its new version anyway.",
+            "Another computer did not update. Retry it, or restart this computer on its new version anyway."
         ),
         Phase::Finished if run.failed().is_empty() => "Everything updated.",
         Phase::Finished => "Some updates did not go through.",

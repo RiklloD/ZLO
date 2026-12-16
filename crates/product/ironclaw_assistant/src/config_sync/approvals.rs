@@ -7,6 +7,10 @@
 //! either computer moves to the other, the later one wins, and an override
 //! reset to the default on one computer is reset on the other too
 //! (`stamps`). A locked tool is never changed by sync.
+//!
+//! Computer-use tools (`computer_use.*`) are left out both ways: they act on
+//! one computer's own screen, so whether they ask, run or are off is that
+//! computer's choice.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -25,6 +29,7 @@ use ironclaw_host_api::capability::{EffectKind, PermissionMode};
 use ironclaw_host_api::ids::CapabilityId;
 use ironclaw_host_api::resource::ResourceScope;
 use ironclaw_host_api::scope::Principal;
+use ironclaw_product_contracts::computer_use::COMPUTER_USE_CAPABILITY_PREFIX;
 use ironclaw_product_contracts::config_sync::{
     ApprovalsDomainPayload, ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload,
     DomainApplyOutcome, DomainApplyStatus, ToolApprovalOverrideEntry, ToolApprovalSyncState,
@@ -66,13 +71,21 @@ fn as_items(
     tool_overrides: &[ToolApprovalOverrideEntry],
 ) -> BTreeMap<String, Value> {
     let mut items = BTreeMap::from([(AUTO_APPROVE.to_string(), Value::Bool(global_auto_approve))]);
-    for entry in tool_overrides {
+    for entry in tool_overrides
+        .iter()
+        .filter(|entry| travels(&entry.capability_id))
+    {
         items.insert(
             format!("{TOOL}{}", entry.capability_id),
             Value::String(entry.state.as_str().to_string()),
         );
     }
     items
+}
+
+/// Whether a tool's approval setting syncs: not a computer-use tool.
+fn travels(capability_id: &str) -> bool {
+    !capability_id.starts_with(COMPUTER_USE_CAPABILITY_PREFIX)
 }
 
 fn parse_state(value: &Value) -> Option<ToolApprovalSyncState> {
@@ -255,6 +268,7 @@ impl ApprovalsDomainHandler {
 
         let tool_overrides = map
             .into_iter()
+            .filter(|(capability_id, _)| travels(capability_id))
             .map(|(capability_id, state)| ToolApprovalOverrideEntry {
                 capability_id,
                 state,

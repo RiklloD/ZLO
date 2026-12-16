@@ -84,12 +84,12 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_task",
-        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse). land: apply a completed task's changes from another machine to this folder, when its result says they are waiting.",
+        description: "T3 orchestrator: delegated tasks of this thread. status: one task (workState, provider/model, usage, summary = result or error); do not call it on a running task, its completion wakes you; reading a finished result marks it delivered. list: this thread's tasks. cancel: asks the child and the tasks it delegated to stop, e.g. a task you replace; cancelRequested on a live task means not stopped yet (another machine can refuse). land: apply a completed task's changes from another machine to this folder, when its result says they are waiting. A task whose child waits on the person there reads workState=waiting_for_input with awaiting (approval, auth, question).",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["status", "list", "cancel", "land"]},
+                    "action": {"type": "string", "enum": ["status", "list", "cancel", "land", "changes"]},
                     "task_id": {"type": "string"},
                     "reason": {"type": "string"}
                 },
@@ -99,12 +99,13 @@ pub const TOOLS: [ToolSpec; 8] = [
     },
     ToolSpec {
         name: "t3_thread",
-        description: "T3 orchestrator thread operations. action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. Omit thread to act on this thread.",
+        description: "T3 orchestrator thread operations. action=list returns the newest threads you may see (on another environment: those its link started, unless it has full access), each with threadId, title, state and parentThreadId; limit (default 20, max 50). action=read returns a thread's latest messages, tool calls and tool results included, oldest first; limit (default 20, max 100). Use list then read to find and follow threads on another environment, then send to drive one. action=runs lists a thread's runs (turns) with status and token usage. action=fork branches a thread from a run (default: latest) into a new thread that receives a portable context handoff; target may pick a different provider/model. action=merge_back brings a fork's work since the fork point back into its source thread (or target_thread). action=lineage shows forks and merges. action=send messages another thread: mode auto (start idle / steer active), queue (durable follow-up), steer (inject into the active turn) or restart (redirect the active turn). action=worktree_status shows a thread's git worktree (branch, path, ahead/behind this checkout, dirty files). action=merge_worktree brings a finished child's worktree branch into the checkout it was made from (strategy merge|squash|cherry_pick). It refuses a worktree with uncommitted changes (nothing is committed for anyone) or whose HEAD left its branch with work on it, and a checkout with uncommitted tracked changes or a merge/rebase in progress; a merge that does not finish is rolled back (conflicts too, unless on_conflict='leave') and comes back as an error listing the files. action=remove_worktree removes the folder: refused while it has uncommitted changes; a branch with unmerged commits is kept and archived. Omit thread to act on this thread.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree"]},
+                    "action": {"type": "string", "enum": ["list", "read", "runs", "fork", "merge_back", "lineage", "send", "worktree_status", "merge_worktree", "remove_worktree"]},
+                    "limit": {"type": "integer", "description": "list/read: how many threads or messages."},
                     "thread": {"type": "string", "description": "Thread id; defaults to this thread."},
                     "run": {"type": "integer", "description": "Run ordinal (1-based) for fork/merge_back; default latest."},
                     "title": {"type": "string"},
@@ -232,6 +233,7 @@ struct ThreadArgs {
     mode: Option<String>,
     strategy: Option<String>,
     on_conflict: Option<String>,
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -332,15 +334,23 @@ impl Engine {
                         self.owned_thread(&task.parent_thread, &ctx.scope).await?;
                         self.land_task(&task).await
                     }
+                    "changes" => {
+                        let id = TaskId::new(required(&a.task_id, "task_id")?)?;
+                        let task = self.visible_task(&id, &ctx.thread_id).await?;
+                        self.task_changes(&task).await
+                    }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be status, list, cancel or land",
+                        "action must be status, list, cancel, land or changes",
                     )),
                 }
             }
             "t3_thread" => {
                 let a: ThreadArgs = args(input)?;
                 let thread_id = thread_arg(a.thread.as_deref(), ctx)?;
+                let limit = a.limit.filter(|n| *n > 0);
                 match a.action.as_str() {
+                    "list" => self.thread_list_for(ctx, limit).await,
+                    "read" => self.thread_read(ctx, &thread_id, limit).await,
                     "runs" => {
                         self.runs(&self.owned_thread(&thread_id, &ctx.scope).await?)
                             .await
@@ -397,7 +407,7 @@ impl Engine {
                         self.remove_worktree(&thread).await
                     }
                     _ => Err(OrchestratorError::invalid(
-                        "action must be runs, fork, merge_back, lineage, send, worktree_status, merge_worktree or remove_worktree",
+                        "action must be list, read, runs, fork, merge_back, lineage, send, worktree_status, merge_worktree or remove_worktree",
                     )),
                 }
             }

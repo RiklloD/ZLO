@@ -101,6 +101,27 @@ pub struct TaskView {
     /// What a live child is doing, read from its transcript.
     #[serde(default)]
     pub progress: Option<TaskProgress>,
+    /// `working`, `waiting_for_input`, `waiting_for_limit_reset` or
+    /// `result_available`.
+    #[serde(default)]
+    pub work_state: Option<String>,
+    /// What a live child waits on the person for (`approval`, `auth`,
+    /// `question`), here or on the computer it runs on.
+    #[serde(default)]
+    pub awaiting: Option<String>,
+    /// That wait in words ("waiting for approval on vps").
+    #[serde(default)]
+    pub awaiting_message: Option<String>,
+    /// The linked computer the child runs on, when it is not this one.
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub environment_id: Option<String>,
+    /// The child's thread and task there.
+    #[serde(default)]
+    pub remote_thread_id: Option<String>,
+    #[serde(default)]
+    pub remote_task_id: Option<String>,
 }
 
 /// A live child's progress (`progress` on a task view). Only what the
@@ -117,6 +138,16 @@ pub struct TaskProgress {
 }
 
 impl TaskView {
+    /// Where the child runs when that is another computer: its environment
+    /// id, label and the child's thread there.
+    pub fn remote_thread(&self) -> Option<(&str, &str, &str)> {
+        Some((
+            self.environment_id.as_deref()?,
+            self.environment.as_deref().unwrap_or("the other computer"),
+            self.remote_thread_id.as_deref()?,
+        ))
+    }
+
     /// "model" or "provider · model", whichever the engine knows.
     pub fn engine_label(&self) -> String {
         match (self.provider.as_deref(), self.model.as_deref()) {
@@ -953,6 +984,24 @@ mod tests {
         assert!(task.status.is_live());
         assert_eq!(task.engine_label(), "glm-5");
         assert_eq!(task.pending_children, 2);
+        assert_eq!(task.remote_thread(), None, "a child here");
+
+        // A child on a linked computer, waiting on the person there.
+        let tasks: ThreadTasks = decode(json!({"threadId": "t", "tasks": [{
+            "taskId": "r", "title": "Build", "status": "running", "runtime": "peer",
+            "parentThreadId": "t", "childThreadId": null, "createdAt": 5,
+            "workState": "waiting_for_input", "awaiting": "approval",
+            "awaitingMessage": "waiting for approval on vps", "environment": "vps",
+            "environmentId": "env-1", "remoteThreadId": "child-9", "remoteTaskId": "task-9"
+        }]}))
+        .unwrap();
+        let task = &tasks.tasks[0];
+        assert_eq!(task.remote_thread(), Some(("env-1", "vps", "child-9")));
+        assert_eq!(task.awaiting.as_deref(), Some("approval"));
+        assert_eq!(
+            task.awaiting_message.as_deref(),
+            Some("waiting for approval on vps")
+        );
 
         let reorder = QueueAction::Reorder {
             item_id: "q2".into(),

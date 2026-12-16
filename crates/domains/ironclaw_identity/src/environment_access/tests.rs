@@ -375,6 +375,280 @@ async fn tailnet_owner_pairing_records_how_the_device_paired() {
     assert_eq!(phone.environment_id, None);
 }
 
+/// A used peer link slides its expiry forward (at most once a renewal
+/// period), and the grant says the new expiry; an unused one keeps its own.
+#[tokio::test]
+async fn a_used_peer_link_renews_its_expiry() {
+    let root = root();
+    let access = ready(&root).await;
+    let code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::Operate),
+        })
+        .await
+        .expect("issue");
+    let link = access
+        .redeem_pairing_code(&code.code, client("Fedora"))
+        .await
+        .expect("redeem");
+    let device_id = DeviceId::new(link.device_id.clone()).expect("id");
+    // Ten days of the link's life have gone by since it was last renewed.
+    let aged = Utc::now() + Duration::days(PEER_LINK_TTL_DAYS - 10);
+    access
+        .mutate_device(&device_id, move |d| d.expires_at = Some(aged))
+        .await
+        .expect("age");
+
+    let grant = access
+        .authenticate_device(&link.token)
+        .await
+        .expect("auth")
+        .expect("live link");
+    let renewed = grant.expires_at.expect("a link expires");
+    assert!(
+        renewed > Utc::now() + Duration::days(PEER_LINK_TTL_DAYS) - Duration::minutes(1),
+        "the use renewed the link for a whole period: {renewed}"
+    );
+    let stored = access.list_devices(None).await.expect("list").devices;
+    assert_eq!(
+        stored[0].expires_at,
+        Some(renewed),
+        "the renewal is durable"
+    );
+
+    // A use right after does not write again.
+    let again = access
+        .authenticate_device(&link.token)
+        .await
+        .expect("auth")
+        .expect("live");
+    assert_eq!(again.expires_at, Some(renewed));
+
+    // A device paired by an app never expires, used or not.
+    let app_code = access
+        .issue_pairing_code(Default::default())
+        .await
+        .expect("issue");
+    let app = access
+        .redeem_pairing_code(&app_code.code, client("Air"))
+        .await
+        .expect("redeem");
+    let app_grant = access
+        .authenticate_device(&app.token)
+        .await
+        .expect("auth")
+        .expect("live");
+    assert_eq!(app_grant.expires_at, None);
+
+    // An expired link is not brought back by a use.
+    let past = Utc::now() - Duration::minutes(1);
+    access
+        .mutate_device(&device_id, move |d| d.expires_at = Some(past))
+        .await
+        .expect("expire");
+    assert_eq!(
+        access.authenticate_device(&link.token).await.expect("auth"),
+        None
+    );
+}
+
+/// Pairing again from the same computer (its app, or its backend's peer
+/// link) supersedes that computer's older live grant of the same kind; a
+/// grant of the other kind, or another computer's, is untouched.
+#[tokio::test]
+async fn pairing_again_from_one_computer_revokes_its_older_grant() {
+    let root = root();
+    let access = ready(&root).await;
+    let from = |env: &str, label: &str| PairClient {
+        environment_id: Some(env.into()),
+        ..client(label)
+    };
+    let first = access
+        .pair_tailnet_owner("owner@example.com", from("env-fedora", "Fedora"))
+        .await
+        .expect("first");
+    let other = access
+        .pair_tailnet_owner("owner@example.com", from("env-studio", "Studio"))
+        .await
+        .expect("other");
+    let link_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::Operate),
+        })
+        .await
+        .expect("issue");
+    let link = access
+        .redeem_pairing_code(&link_code.code, from("env-fedora", "Fedora"))
+        .await
+        .expect("peer link");
+    // A phone names no environment: never superseded.
+    let phone = access
+        .pair_tailnet_owner("owner@example.com", client("Phone"))
+        .await
+        .expect("phone");
+
+    let code = access
+        .issue_pairing_code(Default::default())
+        .await
+        .expect("issue");
+    let second = access
+        .redeem_pairing_code(&code.code, from("env-fedora", "Fedora"))
+        .await
+        .expect("second");
+
+    let live = |token: String| {
+        let access = &access;
+        async move {
+            access
+                .authenticate_device(&token)
+                .await
+                .expect("auth")
+                .is_some()
+        }
+    };
+    assert!(
+        !live(first.token.clone()).await,
+        "the older app grant is revoked"
+    );
+    assert!(live(second.token).await);
+    assert!(live(other.token).await, "another computer's grant stays");
+    assert!(live(link.token).await, "the peer link is another kind");
+    assert!(live(phone.token).await);
+    let rows = access.list_devices(None).await.expect("list").devices;
+    let old = rows
+        .iter()
+        .find(|d| d.device_id == first.device_id)
+        .expect("kept");
+    assert!(old.revoked_at.is_some(), "revoked, never deleted");
+}
+
+/// A lower-privileged pairing from the same computer never revokes a
+/// higher-privileged grant: a read-only code cannot take away a full grant,
+/// and a read-only peer link cannot take away a full one.
+#[tokio::test]
+async fn a_lower_privileged_pairing_does_not_revoke_a_higher_grant() {
+    let root = root();
+    let access = ready(&root).await;
+    let from = |label: &str| PairClient {
+        environment_id: Some("env-fedora".into()),
+        ..client(label)
+    };
+    let full = access
+        .pair_tailnet_owner("owner@example.com", from("Fedora"))
+        .await
+        .expect("full");
+    let read_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: Some(vec![DeviceScope::OrchestrationRead]),
+            peer_link: None,
+        })
+        .await
+        .expect("issue");
+    let read_only = access
+        .redeem_pairing_code(&read_code.code, from("Fedora"))
+        .await
+        .expect("read-only");
+
+    let full_link_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::Full),
+        })
+        .await
+        .expect("issue");
+    let full_link = access
+        .redeem_pairing_code(&full_link_code.code, from("Fedora"))
+        .await
+        .expect("full link");
+    let ro_link_code = access
+        .issue_pairing_code(PairingCodeRequest {
+            scopes: None,
+            peer_link: Some(PeerLinkAccess::ReadOnly),
+        })
+        .await
+        .expect("issue");
+    let ro_link = access
+        .redeem_pairing_code(&ro_link_code.code, from("Fedora"))
+        .await
+        .expect("read-only link");
+
+    for (name, token) in [
+        ("full grant", &full.token),
+        ("read-only grant", &read_only.token),
+        ("full link", &full_link.token),
+        ("read-only link", &ro_link.token),
+    ] {
+        assert!(
+            access
+                .authenticate_device(token)
+                .await
+                .expect("auth")
+                .is_some(),
+            "{name} stays live"
+        );
+    }
+}
+
+/// Two grants from one computer made at the same moment do not revoke each
+/// other: exactly the older (by time, then device id) is superseded.
+#[tokio::test]
+async fn grants_made_at_once_do_not_revoke_each_other() {
+    let root = root();
+    let access = ready(&root).await;
+    let at = Utc::now();
+    let device = |id: &str| StoredDevice {
+        device_id: DeviceId::new(id).expect("id"),
+        label: "Fedora".into(),
+        os: String::new(),
+        app_version: String::new(),
+        token_hash: String::new(),
+        created_at: at,
+        last_seen_at: None,
+        expires_at: None,
+        revoked_at: None,
+        paired_by: StoredPairedBy::OneTimeCode,
+        tailnet_login: None,
+        scopes: DeviceScope::all(),
+        peer_link: None,
+        environment_id: Some("env-fedora".into()),
+    };
+    let low = device(&"a".repeat(32));
+    let high = device(&"b".repeat(32));
+    for record in [&low, &high] {
+        access
+            .put_record(
+                &device_path(&record.device_id).expect("path"),
+                record,
+                CasExpectation::Absent,
+            )
+            .await
+            .expect("put");
+    }
+    assert!(supersedes(&high, &low) && !supersedes(&low, &high));
+    // Both race to supersede; only one survives.
+    access.supersede_older(&low).await;
+    access.supersede_older(&high).await;
+    let rows = access.list_devices(None).await.expect("list").devices;
+    let live: Vec<_> = rows
+        .iter()
+        .filter(|d| d.revoked_at.is_none())
+        .map(|d| d.device_id.clone())
+        .collect();
+    assert_eq!(live, vec![high.device_id.as_str().to_string()]);
+
+    // Different tailnet logins never cover each other.
+    let mut owner_a = device(&"c".repeat(32));
+    owner_a.paired_by = StoredPairedBy::TailnetIdentity;
+    owner_a.tailnet_login = Some("a@example.com".into());
+    let mut owner_b = device(&"d".repeat(32));
+    owner_b.paired_by = StoredPairedBy::TailnetIdentity;
+    owner_b.tailnet_login = Some("b@example.com".into());
+    owner_b.created_at = at + Duration::seconds(1);
+    assert!(!supersedes(&owner_b, &owner_a));
+}
+
 #[test]
 fn client_fields_are_trimmed_stripped_and_capped() {
     assert_eq!(bounded_client_field("  Air\u{0007} ", "x"), "Air");
