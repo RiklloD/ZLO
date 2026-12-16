@@ -630,6 +630,10 @@ mod tests {
             "the helper is missing: the card says so"
         );
         assert!(
+            page(ComputerUseWaylandHelper::Unsupported),
+            "GNOME 50+: the card says the helper cannot run there"
+        );
+        assert!(
             !page(ComputerUseWaylandHelper::Active),
             "a ready desktop needs no guidance"
         );
