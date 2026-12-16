@@ -625,8 +625,10 @@ async fn a_delegated_child_keeps_the_title_its_parent_gave_it() {
     assert_eq!(child.title.as_deref(), Some("↳ Blason ID"));
 }
 
-/// A linked computer's hidden parent has no inbox row, and what it
-/// delegated here shows as top-level rows, not folded under it.
+/// A linked computer's hidden parent and an outside agent's MCP session
+/// thread have no inbox row (neither is a chat; opening one was a 404),
+/// and what they delegated here shows as top-level rows, not folded
+/// under them.
 #[tokio::test]
 async fn a_linked_computers_hidden_parent_has_no_row() {
     let dir = tempfile::tempdir().unwrap();
@@ -644,7 +646,8 @@ async fn a_linked_computers_hidden_parent_has_no_row() {
         agent_id: None,
         project_id: None,
     };
-    for id in ["peer-link-dev1", "linked-child"] {
+    let outside = "outside-agent-00000000000000000000000000000000-s1";
+    for id in ["peer-link-dev1", "linked-child", outside, "outside-child"] {
         engine
             .ensure_thread(&ThreadId::new(id).unwrap(), &scope, None)
             .await
@@ -660,10 +663,24 @@ async fn a_linked_computers_hidden_parent_has_no_row() {
     )
     .await
     .unwrap();
+    conn.execute(
+        &format!(
+            "INSERT INTO orch_tasks (id, parent_thread, child_thread, root_thread, depth, \
+             title, role, runtime_id, provider, prompt, status, created_at) \
+             VALUES ('task_o', '{outside}', 'outside-child', '{outside}', 1, \
+             'Fix it', 'general', 'ironclaw', 'p', 'x', 'running', 1)"
+        ),
+        (),
+    )
+    .await
+    .unwrap();
     let surface = OrchestratedProductSurface::new(Arc::new(Inner), Arc::clone(&engine), None);
     let list = list_of(&surface, "u1").await;
     assert!(
-        !list.rows.iter().any(|r| r.thread_id == "peer-link-dev1"),
+        !list
+            .rows
+            .iter()
+            .any(|r| r.thread_id == "peer-link-dev1" || r.thread_id == outside),
         "{:?}",
         list.rows.iter().map(|r| &r.thread_id).collect::<Vec<_>>()
     );
@@ -671,6 +688,12 @@ async fn a_linked_computers_hidden_parent_has_no_row() {
         .rows
         .iter()
         .find(|r| r.thread_id == "linked-child")
+        .unwrap();
+    assert_eq!(child.parent_thread_id, None);
+    let child = list
+        .rows
+        .iter()
+        .find(|r| r.thread_id == "outside-child")
         .unwrap();
     assert_eq!(child.parent_thread_id, None);
 }
