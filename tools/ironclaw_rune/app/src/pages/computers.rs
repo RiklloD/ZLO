@@ -17,9 +17,8 @@
 
 use rune::{Color, Cx, El, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::environment_access::{PairingMethod, PeerLinkAccess};
+use zlo_client::environment_access::PairingMethod;
 use zlo_client::environments::{Route, RouteKind, SavedEnvironment, THIS_MAC, host_of};
-use zlo_client::peer::PeerLinkSummary;
 
 use super::common::controls::{input, muted, press_button, styled};
 use super::common::ts::{MONO_XS, sm_medium, xs};
@@ -40,6 +39,7 @@ pub(crate) mod default_computer;
 pub mod fixtures;
 mod mesh;
 pub(crate) mod qr;
+mod roles;
 mod sync;
 
 pub fn opened(s: &mut State) {
@@ -253,18 +253,6 @@ fn active_device_count(s: &State) -> usize {
         .and_then(|r| r.as_ref().ok())
         .map(|list| list.iter().filter(|d| d.revoked_at.is_none()).count())
         .unwrap_or(0)
-}
-
-fn linked_peer_for<'a>(s: &'a State, env_id: &str) -> Option<&'a PeerLinkSummary> {
-    s.remote
-        .linked
-        .links
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .and_then(|list| {
-            list.iter()
-                .find(|l| !l.revoked && l.environment_id == env_id)
-        })
 }
 
 fn update_carries_news(state: &RowState) -> bool {
@@ -553,40 +541,6 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     if default_computer::effective(s).is_some_and(|(k, _)| k == id) {
         pills.push(fn_pill(p, &crate::icons::STAR, "New threads", None));
     }
-    if let Some(info) = &sync_info
-        && info.on
-    {
-        match info.tone {
-            SyncTone::Good => {
-                pills.push(fn_pill(
-                    p,
-                    &crate::icons::REFRESH_CW,
-                    "Synced",
-                    Some(p.success),
-                ));
-            }
-            SyncTone::Warn => {
-                pills.push(fn_pill(
-                    p,
-                    &crate::icons::REFRESH_CW,
-                    "Restart to apply",
-                    Some(p.warning),
-                ));
-            }
-            SyncTone::Quiet if info.text.to_ascii_lowercase().contains("sync") => {
-                pills.push(fn_pill(p, &crate::icons::REFRESH_CW, "Syncing…", None));
-            }
-            _ => {}
-        }
-    }
-    if let Some(link) = linked_peer_for(s, &id) {
-        let ink = (link.access == PeerLinkAccess::Full).then_some(p.warning);
-        let text_label = format!(
-            "Agents · {}",
-            crate::remote::linked::access_label(link.access)
-        );
-        pills.push(fn_pill(p, &crate::icons::BOT, &text_label, ink));
-    }
     if focused {
         if s.remote
             .focused_computer_readiness
@@ -717,17 +671,43 @@ fn saved_computer_card(s: &State, k: &Kit, env: &SavedEnvironment) -> El {
     if let EnvState::Blocked(why) = &st {
         c = c.child(styled(why.clone(), xs(), p.danger).wrap());
     }
-    if let Some(u) = update_state
-        && update_carries_news(u)
-        && let Some(line) = update_line_in_card(s, k, &id)
-    {
-        c = c.child(card_hairline(p)).child(line);
+
+    // Three separate things, each on its own labelled row: threads (the
+    // app), agents (each way), sync & updates.
+    let (threads_text, threads_tone) = roles::threads_status(&st, env.legacy_token);
+    c = c.child(card_hairline(p)).child(sync::section(
+        s,
+        &format!("threads-{id}"),
+        "Threads",
+        Some("ZLO app"),
+        row()
+            .gap(6.)
+            .center_y()
+            .flex_wrap()
+            .child(tag(p, threads_text, threads_tone))
+            .children(roles::os_badge(peer_os).map(|os| tag(p, os, Tone::Secondary))),
+    ));
+    if let Some(agents_el) = sync::agents_body(s, k, &id, &env.label) {
+        c = c.child(sync::section(
+            s,
+            &format!("agents-section-{id}"),
+            "Agents",
+            Some("Two-way"),
+            agents_el,
+        ));
     }
-    if let Some(sync_el) = sync::line(s, k, &id, &env.label) {
-        c = c.child(card_hairline(p)).child(sync_el);
-    }
-    if let Some(agents_el) = sync::agents_line(s, k, &id, &env.label) {
-        c = c.child(card_hairline(p)).child(agents_el);
+    let update_el = update_state
+        .filter(|u| update_carries_news(u))
+        .and_then(|_| update_line_in_card(s, k, &id));
+    let sync_el = sync::line(s, k, &id, &env.label);
+    if update_el.is_some() || sync_el.is_some() {
+        c = c.child(sync::section(
+            s,
+            &format!("sync-section-{id}"),
+            "Sync & updates",
+            None,
+            col().w_full().gap(4.).children(sync_el).children(update_el),
+        ));
     }
     if s.remote.page.confirm_remove.as_deref() == Some(id.as_str()) {
         c = c.child(muted(
