@@ -331,6 +331,35 @@ async fn the_default_model_and_formerly_portable_sections_stay_on_each_computer(
         .expect("record")
         .unwrap_or_default();
     assert!(!String::from_utf8_lossy(&record).contains("runner"));
+
+    // Upgrading a default-only `[llm.default]` node with a legacy `llm` stamp
+    // must forget that stamp rather than emitting a dated removal tombstone.
+    let default_only = host(
+        MAC,
+        "[llm.default]\nprovider_id = \"openai_codex\"\nmodel = \"gpt-6.1-sol\"\n",
+        "Mac prompt\n",
+    );
+    default_only
+        .notes
+        .write(
+            &["stamps", "config"],
+            br#"{"llm":{"hash":"sha256:old","at":5,"agreed":true}}"#,
+        )
+        .await
+        .expect("seed legacy llm stamp");
+    let snap = default_only
+        .service
+        .export(caller(), ConfigSyncExportRequest::default())
+        .await
+        .expect("export default-only");
+    let ConfigSyncDomainPayload::Config(cfg) = &snap.domains[&ConfigSyncDomain::Config] else {
+        panic!("expected config payload");
+    };
+    assert!(
+        !cfg.stamps.contains_key("llm"),
+        "default-only [llm.default] must not emit an llm removal tombstone: {:?}",
+        cfg.stamps
+    );
 }
 
 #[tokio::test]

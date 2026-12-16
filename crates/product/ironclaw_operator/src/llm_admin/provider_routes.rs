@@ -358,8 +358,6 @@ mod tests {
         assert!(!ironclaw_llm::retry::is_retryable(&error));
     }
 
-    /// The product side encodes the turn model, the LLM router decodes it;
-    /// this crate sees both, so it pins that they agree.
     /// Regression (Fedora, 2026-12-15): the default `openai_codex` failed to
     /// sign in at boot and the stand-in stayed active, yet the picker said
     /// the provider was signed in. Only a real live provider counts.
@@ -406,6 +404,8 @@ mod tests {
         assert!(routes.primary_authenticated().await, "real provider active");
     }
 
+    /// The product side encodes the turn model, the LLM router decodes it;
+    /// this crate sees both, so it pins that they agree.
     #[test]
     fn the_product_encoding_is_what_the_router_decodes() {
         let encoded = NativeModelRoute::turn_model(Some("glm"), Some("glm-5.3"), None).unwrap();

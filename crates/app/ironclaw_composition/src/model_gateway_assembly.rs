@@ -250,7 +250,7 @@ pub(crate) fn wrap_swappable_gateway(
 }
 
 #[derive(Debug)]
-struct PlaceholderLlmProvider;
+pub(crate) struct PlaceholderLlmProvider;
 
 #[async_trait::async_trait]
 impl ironclaw_llm::LlmProvider for PlaceholderLlmProvider {

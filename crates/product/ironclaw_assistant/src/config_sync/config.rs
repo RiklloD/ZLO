@@ -89,15 +89,30 @@ impl ConfigDomainHandler {
         Ok(out)
     }
 
+    /// True when the raw `config.toml` still has an `[llm]` table (for
+    /// example `[llm.default]` alone). Used so upgrading a default-only node
+    /// drops its legacy `llm` stamp instead of turning it into a removal
+    /// tombstone that would wipe another computer's `[llm]` section.
+    fn has_local_llm_table(&self) -> bool {
+        let Ok(raw) = std::fs::read_to_string(&self.config_path) else {
+            return false;
+        };
+        toml::from_str::<toml::Table>(&raw)
+            .ok()
+            .is_some_and(|table| table.contains_key("llm"))
+    }
+
     /// This domain's record, brought up to date with `held`. Records of a
     /// machine-local section (left from when it still travelled) are
     /// dropped instead of turning into a dated removal.
     async fn ledger(
+        &self,
         ctx: &ConfigSyncContext,
         held: &BTreeMap<String, String>,
     ) -> Result<Ledger, ConfigSyncError> {
         let mut ledger = Ledger::observed(ctx, DOMAIN, held, &BTreeMap::new(), true).await?;
-        ledger.forget_where(is_machine_local_section);
+        let drop_llm = !held.contains_key("llm") && self.has_local_llm_table();
+        ledger.forget_where(|k| is_machine_local_section(k) || (drop_llm && k == "llm"));
         Ok(ledger)
     }
 
@@ -160,7 +175,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             })?;
         let hash = canonical_json_sha256(ConfigSyncDomain::Config, &value)?;
         let held = stamps::hashes(DOMAIN, &sections)?;
-        let mut ledger = Self::ledger(ctx, &held).await?;
+        let mut ledger = self.ledger(ctx, &held).await?;
         ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::Config(ConfigDomainPayload {
             hash,
@@ -195,7 +210,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
         let (portable, _) = self.read_portable_sections()?;
         let local = Self::portable_to_normalized_map(&portable, ctx)?;
         let held = stamps::hashes(DOMAIN, &local)?;
-        let mut ledger = Self::ledger(ctx, &held).await?;
+        let mut ledger = self.ledger(ctx, &held).await?;
         let prior = ledger.clone();
         // An older peer still stamps sections that are machine-local here:
         // its stamps (removals included) say nothing about this computer.
