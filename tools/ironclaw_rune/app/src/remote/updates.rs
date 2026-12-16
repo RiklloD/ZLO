@@ -35,7 +35,8 @@ use zlo_client::cli_update_calls::CliCallError;
 use zlo_client::cli_updates::{CliAgentId, CliUpdatesView};
 use zlo_client::environment_calls::fetch_descriptor;
 use zlo_client::environments::{
-    RouteKind, SavedEnvironment, THIS_MAC, check_descriptor, check_transport, preferred_routes,
+    DescriptorProblem, RouteKind, SavedEnvironment, THIS_MAC, check_descriptor, check_transport,
+    preferred_routes,
 };
 use zlo_client::keychain::TokenStore;
 use zlo_client::self_update::{
@@ -48,7 +49,10 @@ use zlo_client::{Client, Connection, Token};
 use crate::state::State;
 
 const POLL_EVERY: Duration = Duration::from_secs(3);
-/// A release build of IronClaw (or ZLO's bundle) can take a while.
+/// How long a job may go with no answer and no sign of its own run going
+/// on before it counts as failed. Not a cap on the job: every read that
+/// shows our job still running starts the window again, so a cold release
+/// build that takes longer than this still ends with its real outcome.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(45 * 60);
 
 /// How often the rows are refreshed in the background. Each backend checks
@@ -198,6 +202,9 @@ pub struct UpdatesState {
     pub failed_run: bool,
     /// An "update everything" run is going (`everything.rs`).
     pub fleet_run: bool,
+    /// Linux: an install elsewhere replaced this window's binary; the
+    /// notice that reopens it (`relaunch::offer`).
+    pub reopen: crate::relaunch::ReopenNotice,
 }
 
 // ── decisions (pure) ─────────────────────────────────────────────────────
@@ -323,11 +330,7 @@ pub fn after_poll(job: UpdateJob, since: &Since, status: &UpdateStatus) -> Poll 
             "another update job started there; check for updates again".into(),
         ));
     }
-    let ours = match (since.at, run.started_at) {
-        (Some(since), Some(started)) => started >= since,
-        (None, _) => true,
-        (Some(_), None) => false,
-    };
+    let ours = is_ours(since, status);
     let message = run.message.clone().unwrap_or_default();
     let busy = |step: String| match job {
         UpdateJob::Download => RowState::Downloading(step),
@@ -354,6 +357,29 @@ pub fn after_poll(job: UpdateJob, since: &Since, status: &UpdateStatus) -> Poll 
         UpdateRunState::Running => Poll::Continue(busy(message)),
         UpdateRunState::Idle => Poll::Continue(busy("Starting".into())),
     }
+}
+
+/// The record `status` carries is the run of the job we started (or
+/// found running), not an earlier one.
+fn is_ours(since: &Since, status: &UpdateStatus) -> bool {
+    let run = &status.last_run;
+    if let (Some(mine), Some(theirs)) = (&since.id, &run.id)
+        && mine != theirs
+    {
+        return false;
+    }
+    match (since.at, run.started_at) {
+        (Some(since), Some(started)) => started >= since,
+        (None, _) => true,
+        (Some(_), None) => false,
+    }
+}
+
+/// The read shows our job still at work: the stall window starts again.
+pub fn progressing(job: UpdateJob, since: &Since, status: &UpdateStatus) -> bool {
+    status.last_run.state == UpdateRunState::Running
+        && status.last_run.job == job
+        && is_ours(since, status)
 }
 
 // ── machines ─────────────────────────────────────────────────────────────
@@ -536,12 +562,20 @@ pub(crate) async fn run_one(
             return false;
         }
     };
-    let deadline = tokio::time::Instant::now() + timing.give_up_after;
+    // A stall deadline, not a wall clock: moved on by every read that
+    // shows our job still running, so only silence (or a job that is not
+    // ours and never ends) runs it out.
+    let mut deadline = tokio::time::Instant::now() + timing.give_up_after;
     loop {
         tokio::time::sleep(timing.poll_every).await;
         match m.status().await {
             Ok(status) => match after_poll(job, &since, &status) {
-                Poll::Continue(state) => say(state),
+                Poll::Continue(state) => {
+                    if progressing(job, &since, &status) {
+                        deadline = tokio::time::Instant::now() + timing.give_up_after;
+                    }
+                    say(state)
+                }
                 Poll::Done(state) => {
                     say(state);
                     return false;
@@ -560,7 +594,7 @@ pub(crate) async fn run_one(
         }
         if tokio::time::Instant::now() >= deadline {
             say(RowState::Failed(format!(
-                "no outcome after {} minutes",
+                "no answer or progress for {} minutes",
                 timing.give_up_after.as_secs() / 60
             )));
             return false;
@@ -694,8 +728,11 @@ async fn resolve_saved(
         };
         match fetch_descriptor(&origin, super::DESCRIPTOR_TIMEOUT).await {
             Ok(d) => {
-                check_descriptor(&d, Some((&id, &label)))
-                    .map_err(|e| UpdateCallError::Other(e.to_string()))?;
+                if let Err(e) = same_computer(&d, &id, &label) {
+                    // Another machine answers here now: try the next route.
+                    last = UpdateCallError::Other(e.to_string());
+                    continue;
+                }
                 return Client::new(Connection {
                     base_url: origin,
                     token,
@@ -707,6 +744,25 @@ async fn resolve_saved(
         }
     }
     Err(last)
+}
+
+/// The update routes' own check of a descriptor: only that it is the
+/// saved computer. A protocol mismatch is no reason to stop: the install
+/// that is being watched is what moves the protocol (the backend comes
+/// back newer than this ZLO), and the update routes outlast it, so
+/// refusing it here would lose the computer mid-update.
+fn same_computer(
+    descriptor: &zlo_client::environment_access::EnvironmentDescriptor,
+    id: &str,
+    label: &str,
+) -> Result<(), DescriptorProblem> {
+    match check_descriptor(descriptor, Some((id, label))) {
+        Err(problem @ DescriptorProblem::DifferentMachine { .. }) => Err(problem),
+        Ok(())
+        | Err(DescriptorProblem::UpdateApp { .. } | DescriptorProblem::UpdateBackend { .. }) => {
+            Ok(())
+        }
+    }
 }
 
 impl Machine for LiveMachine {
@@ -897,6 +953,9 @@ pub fn check(s: &mut State) {
 /// on this side; each backend keeps its own answer fresh) and change only
 /// the rows that have something new to say.
 pub fn poll(s: &mut State) {
+    // An install this window did not run (another computer's "Update
+    // all", `zlo update`) may have replaced its binary: reopen on it.
+    crate::relaunch::offer(s);
     if s.fixture || s.remote.updates.busy() {
         return;
     }
@@ -2013,8 +2072,90 @@ mod tests {
         .await;
         assert!(matches!(
             last(&seen.lock().unwrap(), "studio"),
-            RowState::Failed(why) if why.contains("no outcome")
+            RowState::Failed(why) if why.contains("no answer or progress")
         ));
+    }
+
+    /// A cold build that runs past the stall window still ends with its
+    /// real outcome: each read showing our job running moves the deadline.
+    #[tokio::test]
+    async fn a_long_build_that_keeps_running_outlives_the_stall_window() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let running = || Ok(status(UpdateRunState::Running, Some(1), "Building"));
+        let mut statuses: Vec<_> = (0..40).map(|_| running()).collect();
+        statuses.push(Ok(status(UpdateRunState::Succeeded, Some(1), "Updated")));
+        let slow = Fake::machine("fedora", &log, running(), statuses);
+        let (report, seen) = recorder();
+        update_all(
+            vec![(slow, UpdateJob::Update.into())],
+            None,
+            report,
+            Timing {
+                poll_every: Duration::from_millis(2),
+                // 40 reads × 2 ms is well past this.
+                give_up_after: Duration::from_millis(30),
+            },
+        )
+        .await;
+        assert_eq!(
+            last(&seen.lock().unwrap(), "fedora"),
+            RowState::Updated("Updated".into())
+        );
+    }
+
+    /// A computer that comes back from its install on a newer protocol is
+    /// still the one being updated; another machine on its address is not.
+    #[test]
+    fn update_routes_match_the_computer_not_its_protocol() {
+        use zlo_client::environment_access::{
+            ENVIRONMENT_PROTOCOL_VERSION, EnvironmentDescriptor, PairingMethod,
+        };
+        let d = |id: &str, protocol: u32| EnvironmentDescriptor {
+            environment_id: id.into(),
+            label: "Fedora".into(),
+            server_version: "0.41.0".into(),
+            protocol_version: protocol,
+            pairing: vec![PairingMethod::OneTimeCode],
+            tailnet_url: None,
+            build_commit: None,
+            self_update: true,
+            addresses: Vec::new(),
+            peer_links: false,
+        };
+        let v = ENVIRONMENT_PROTOCOL_VERSION;
+        assert!(same_computer(&d("env-fedora", v), "env-fedora", "Fedora").is_ok());
+        assert!(same_computer(&d("env-fedora", v + 1), "env-fedora", "Fedora").is_ok());
+        assert!(
+            same_computer(
+                &d("env-fedora", v.saturating_sub(1)),
+                "env-fedora",
+                "Fedora"
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            same_computer(&d("env-other", v), "env-fedora", "Fedora"),
+            Err(DescriptorProblem::DifferentMachine { .. })
+        ));
+    }
+
+    #[test]
+    fn only_our_running_job_counts_as_progress() {
+        let since = Since::at(at(5));
+        let running = status(UpdateRunState::Running, Some(5), "Building");
+        assert!(progressing(UpdateJob::Update, &since, &running));
+        // The previous job's record, a finished run, another kind of job.
+        assert!(!progressing(
+            UpdateJob::Update,
+            &since,
+            &status(UpdateRunState::Running, Some(4), "Building")
+        ));
+        assert!(!progressing(
+            UpdateJob::Update,
+            &since,
+            &status(UpdateRunState::Succeeded, Some(5), "x")
+        ));
+        assert!(!progressing(UpdateJob::Download, &since, &running));
     }
 
     #[tokio::test]

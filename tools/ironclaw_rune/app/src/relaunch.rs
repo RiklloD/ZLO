@@ -12,8 +12,67 @@
 //! this process has exited, and the window quits the way ⌘Q does (the
 //! single-instance lock would hand a second window straight back to this
 //! one while it still runs).
+//!
+//! An install this window did not ask for (another computer's "Update
+//! all", `zlo update` in a terminal, `install-linux.sh`) replaces the same
+//! files and restarts the backend, and this window would run its deleted
+//! binary forever. So every updates poll also asks whether this window's
+//! file was replaced ([`offer`]): if so a notice says "ZLO was updated ·
+//! reopening in 5 s" with "Later", and the window then reopens the same
+//! way.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rune::Tx;
+
+use crate::state::State;
+
+/// How long the notice waits before the window reopens.
+pub const REOPEN_IN: Duration = Duration::from_secs(5);
+/// After "Later", how long before the notice comes back.
+pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30 * 60);
+
+/// The "reopening on the new build" notice, kept in `State`.
+#[derive(Default, Debug, Clone, PartialEq, Eq)]
+pub struct ReopenNotice {
+    /// The notice shows; the window reopens at this moment.
+    pub at: Option<Instant>,
+    /// "Later" was pressed: no notice before this moment.
+    pub later_until: Option<Instant>,
+    /// Bumped by each notice and each "Later": a timer from an older one
+    /// does nothing.
+    pub generation: u64,
+}
+
+impl ReopenNotice {
+    /// Whether a notice should start now: this window's file was replaced,
+    /// none shows, no update run of this window's own is going (it reopens
+    /// the window itself), and "Later" has run out.
+    pub fn due(&self, replaced: bool, own_run: bool, now: Instant) -> bool {
+        replaced && !own_run && self.at.is_none() && self.later_until.is_none_or(|t| now >= t)
+    }
+
+    /// Show the notice: reopen at `now + REOPEN_IN`. Answers its generation.
+    pub fn start(&mut self, now: Instant) -> u64 {
+        self.generation += 1;
+        self.at = Some(now + REOPEN_IN);
+        self.later_until = None;
+        self.generation
+    }
+
+    /// "Later": hide it, and ask again after [`ASK_AGAIN_AFTER`].
+    pub fn later(&mut self, now: Instant) {
+        self.generation += 1;
+        self.at = None;
+        self.later_until = Some(now + ASK_AGAIN_AFTER);
+    }
+
+    /// The timer of notice `generation` ran out and it still shows.
+    pub fn fires(&self, generation: u64) -> bool {
+        self.at.is_some() && self.generation == generation
+    }
+}
 
 /// What `/proc/self/exe` names, for a process whose file was replaced
 /// (renamed over) since it started: the path with ` (deleted)`.
@@ -53,15 +112,75 @@ pub fn waiter(pid: u32, exe: &Path, systemd: bool, unit: &str) -> (String, Vec<S
     ("systemd-run".into(), wrapped)
 }
 
+/// The installed binary that replaced this window's own, when one did.
+#[cfg(target_os = "linux")]
+fn replacement() -> Option<PathBuf> {
+    let exe = std::fs::read_link("/proc/self/exe").ok()?;
+    replaced_by(&exe, Path::is_file)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn replacement() -> Option<PathBuf> {
+    None
+}
+
+/// Every updates poll: when an install replaced this window's binary
+/// behind its back, show the notice and reopen on the new build once it
+/// runs out. Never during an update run of this window's own: that one
+/// reopens the window itself (`updates::run_update`, `everything.rs`).
+pub fn offer(s: &mut State) {
+    let now = Instant::now();
+    let own_run = s.remote.updates.updating || s.remote.updates.fleet_run;
+    if s.fixture
+        || !s
+            .remote
+            .updates
+            .reopen
+            .due(replacement().is_some(), own_run, now)
+    {
+        return;
+    }
+    tracing::debug!("this window's binary was replaced; offering to reopen");
+    let generation = s.remote.updates.reopen.start(now);
+    crate::jobs::after(s, REOPEN_IN, move |s, tx| {
+        if s.remote.updates.reopen.fires(generation) {
+            reopen_now(s, tx);
+        }
+    });
+    tick(s, generation);
+}
+
+/// Redraw the notice's seconds while it shows.
+fn tick(s: &State, generation: u64) {
+    crate::jobs::after_if(s, Duration::from_secs(1), move |s, _| {
+        let showing = s.remote.updates.reopen.fires(generation);
+        if showing {
+            tick(s, generation);
+        }
+        showing
+    });
+}
+
+/// "Reopen now", or the notice ran out: quit into the new build.
+pub fn reopen_now(s: &mut State, tx: &mut Tx) {
+    s.remote.updates.reopen.at = None;
+    if arm() {
+        tracing::debug!("reopening ZLO on the new build");
+        crate::workspace::keys::quit(s, tx);
+    }
+}
+
+/// "Later" on the notice.
+pub fn later(s: &mut State) {
+    s.remote.updates.reopen.later(Instant::now());
+}
+
 /// Start the waiter for the binary that replaced this one. `false` when
 /// nothing replaced it (or not on Linux): the window keeps running.
 #[cfg(target_os = "linux")]
 pub fn arm() -> bool {
     use std::process::{Command, Stdio};
-    let Ok(exe) = std::fs::read_link("/proc/self/exe") else {
-        return false;
-    };
-    let Some(installed) = replaced_by(&exe, Path::is_file) else {
+    let Some(installed) = replacement() else {
         return false;
     };
     let systemd =
@@ -122,6 +241,31 @@ mod tests {
             ),
             None
         );
+    }
+
+    /// A replaced window offers to reopen once per notice, never during
+    /// its own update run (that one reopens itself), and "Later" holds it
+    /// off for a while, then it asks again.
+    #[test]
+    fn the_reopen_notice_shows_once_and_later_holds_it_off() {
+        let now = Instant::now();
+        let mut n = ReopenNotice::default();
+        assert!(!n.due(false, false, now), "nothing replaced");
+        assert!(
+            !n.due(true, true, now),
+            "this window's own run reopens itself"
+        );
+        assert!(n.due(true, false, now));
+        let first = n.start(now);
+        assert_eq!(n.at, Some(now + REOPEN_IN));
+        assert!(!n.due(true, false, now), "one notice at a time");
+        assert!(n.fires(first));
+        n.later(now);
+        assert!(!n.fires(first), "Later stops its timer");
+        assert!(!n.due(true, false, now + Duration::from_secs(60)));
+        assert!(n.due(true, false, now + ASK_AGAIN_AFTER));
+        let second = n.start(now + ASK_AGAIN_AFTER);
+        assert!(!n.fires(first) && n.fires(second));
     }
 
     #[test]
