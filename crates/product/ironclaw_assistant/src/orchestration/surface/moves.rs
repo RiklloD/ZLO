@@ -14,7 +14,8 @@
 //!   rows when the last part lands.
 //! - **done** (source): the thread is marked moved and settled; its rows stay.
 
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Component, Path, PathBuf};
 
 use base64::Engine as _;
 use ironclaw_config::HomePathRewrite;
@@ -31,29 +32,71 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_product_contracts::thread_move::*;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
 use super::{OrchestratedProductSurface, answer, decode, to_json};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
 
 /// Bytes of rows one export part carries (well under the import body limit).
 const PART_BYTES: usize = 1536 * 1024;
-/// Largest attachment carried (its base64 stays under the per-file cap).
-const FILE_MAX: u64 = 2 * 1024 * 1024;
-/// Attachments one thread carries, and their bytes together.
-const FILES_MAX: usize = 32;
-const FILES_TOTAL_MAX: u64 = 16 * 1024 * 1024;
+/// Raw bytes carried per file chunk (2 MiB raw -> ~2.67 MiB base64, safely
+/// under `THREAD_MOVE_MAX_FILE_BASE64` and the 4 MiB route body limit).
+const CHUNK_RAW_BYTES: usize = 2 * 1024 * 1024;
+/// Largest single file carried (chunked in [`CHUNK_RAW_BYTES`] parts).
+const FILE_MAX: u64 = 25 * 1024 * 1024;
+/// Files one thread carries, and their bytes together.
+const FILES_MAX: usize = 256;
+const FILES_TOTAL_MAX: u64 = 100 * 1024 * 1024;
+/// Deepest subdirectory walk when carrying a session or attached folder.
+const FOLDER_WALK_MAX_DEPTH: usize = 6;
 const TIMELINE_PAGES_MAX: usize = 200;
 const LABEL_MAX: usize = 200;
 const HANDOFF_MAX: usize = 256 * 1024;
 const SAVED_AT: &str = " is saved at: ";
 
+/// Home-relative prefixes whose session files land at the matching path
+/// under the target computer's home directory.
+const HOME_MIRROR_PREFIXES: &[&str] = &[
+    ".ironclaw/profiles/",
+    ".zlo/profiles/",
+    ".ironclaw/workspace/",
+    ".zlo/workspace/",
+];
+
+/// Directory names never walked when carrying a session or attached folder.
+const SKIP_DIR_NAMES: &[&str] = &[
+    ".git",
+    "node_modules",
+    "target",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    "dist",
+    "build",
+    ".cache",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+];
+
 fn invalid(reason: impl Into<String>) -> OrchestratorError {
     OrchestratorError::invalid(reason)
 }
 
-/// `[Attached image "a.png" is saved at: /path]` references in `text`:
-/// (name, path). Folders are the person's own and never carried.
+/// `[Attached image/file "a.png" is saved at: /path]` references in `text`:
+/// (name, path). Folders are returned by [`saved_folders`].
 fn saved_files(text: &str) -> Vec<(String, String)> {
+    saved_entries(text, false)
+}
+
+/// `[Attached folder "src" is saved at: /path]` references in `text`:
+/// (name, path).
+fn saved_folders(text: &str) -> Vec<(String, String)> {
+    saved_entries(text, true)
+}
+
+fn saved_entries(text: &str, want_folders: bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (start, _) in text.match_indices("[Attached ") {
         let Some((reference, _)) = text
@@ -62,7 +105,8 @@ fn saved_files(text: &str) -> Vec<(String, String)> {
         else {
             continue;
         };
-        if reference.starts_with("folder ") {
+        let is_folder = reference.starts_with("folder ");
+        if is_folder != want_folders {
             continue;
         }
         let Some((named, path)) = reference.rsplit_once(SAVED_AT) else {
@@ -72,7 +116,13 @@ fn saved_files(text: &str) -> Vec<(String, String)> {
             .split_once(' ')
             .map(|(_, quoted)| quoted)
             .and_then(|quoted| serde_json::from_str::<String>(quoted).ok())
-            .unwrap_or_else(|| "attachment".to_string());
+            .unwrap_or_else(|| {
+                if want_folders {
+                    "folder".to_string()
+                } else {
+                    "attachment".to_string()
+                }
+            });
         out.push((name, path.to_string()));
     }
     out
@@ -142,14 +192,47 @@ enum Origin {
     },
 }
 
-/// One attachment that travels: its name, the text the rows name it by
-/// (its path, or [`UPLOAD_REF`] plus its ids for an upload), and where
-/// its bytes are.
+/// One attachment or session file that travels: its name, the text the rows
+/// name it by (its source path, or [`UPLOAD_REF`] plus its ids for an upload),
+/// optional target relative path, total byte size, and where its bytes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CarriedFile {
     name: String,
     named_by: String,
+    target_rel_path: Option<String>,
+    size: u64,
     origin: Origin,
+}
+
+impl CarriedFile {
+    fn chunk_count(&self) -> usize {
+        usize::try_from(self.size.div_ceil(CHUNK_RAW_BYTES as u64).max(1)).unwrap_or(1)
+    }
+}
+
+/// One chunked file part mapped from an export `part` index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileChunk {
+    file_index: usize,
+    offset: u64,
+    more: bool,
+}
+
+fn file_chunks(files: &[CarriedFile]) -> Vec<FileChunk> {
+    let mut out = Vec::new();
+    for (file_index, file) in files.iter().enumerate() {
+        let count = file.chunk_count();
+        for chunk in 0..count {
+            let offset = (chunk as u64).saturating_mul(CHUNK_RAW_BYTES as u64);
+            let more = chunk + 1 < count;
+            out.push(FileChunk {
+                file_index,
+                offset,
+                more,
+            });
+        }
+    }
+    out
 }
 
 struct Carried {
@@ -216,6 +299,8 @@ fn uploads_as_references(row: &mut Value, thread: &str, plan: &mut Carried, budg
         plan.files.push(CarriedFile {
             name,
             named_by,
+            target_rel_path: None,
+            size: size.unwrap_or(0),
             origin: Origin::Upload {
                 thread: thread.clone(),
                 message: message.clone(),
@@ -251,35 +336,283 @@ impl Budget {
     }
 }
 
-/// The attachments the rows name, split into what travels and what stays;
-/// uploads in `rows` are turned into references on the way
+/// Files that must never leave a machine (credentials, keys, databases,
+/// backend state).
+fn is_sensitive_or_excluded_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return true;
+    };
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "webui-token"
+            | "providers.json"
+            | "providers.json.lock"
+            | "config.toml"
+            | "config.toml.lock"
+            | ".env"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "authorized_keys"
+            | "known_hosts"
+    ) || lower.starts_with(".env.")
+        || lower.ends_with(".db")
+        || lower.ends_with(".db-wal")
+        || lower.ends_with(".db-shm")
+        || lower.ends_with(".sqlite")
+        || lower.ends_with(".sqlite3")
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || lower.ends_with(".p12")
+        || lower.contains("secrets-master-key")
+    {
+        return true;
+    }
+    for component in path.components() {
+        if let Component::Normal(seg) = component
+            && let Some(s) = seg.to_str()
+            && SKIP_DIR_NAMES.contains(&s)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// If `path` is under one of [`HOME_MIRROR_PREFIXES`] inside `user_home`,
+/// return that normalized forward-slash relative path (e.g.
+/// `.ironclaw/profiles/default/zurich-flats/SHORTLIST.md`).
+fn home_mirror_rel(path: &Path, user_home: &Path) -> Option<String> {
+    let rel = path.strip_prefix(user_home).ok()?;
+    let rel_str = rel_to_forward_slash(rel)?;
+    if HOME_MIRROR_PREFIXES
+        .iter()
+        .any(|prefix| rel_str.starts_with(prefix))
+    {
+        Some(rel_str)
+    } else {
+        None
+    }
+}
+
+/// If `path` is inside a profile or workspace subdirectory (e.g.
+/// `<home>/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md`), return
+/// that session subdirectory (`<home>/.ironclaw/profiles/default/zurich-flats`)
+/// so sibling session documents travel together.
+fn profile_session_subdir(path: &Path, user_home: &Path) -> Option<PathBuf> {
+    let rel = path.strip_prefix(user_home).ok()?;
+    let parts: Vec<&str> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
+        .collect();
+    match parts.as_slice() {
+        // `.ironclaw/profiles/<profile>/<subdir>[/...]`
+        [
+            root @ (".ironclaw" | ".zlo"),
+            "profiles",
+            profile,
+            subdir,
+            ..,
+        ] => {
+            let candidate = user_home
+                .join(root)
+                .join("profiles")
+                .join(profile)
+                .join(subdir);
+            Some(candidate)
+        }
+        // `.ironclaw/workspace/<subdir>[/...]`
+        [root @ (".ironclaw" | ".zlo"), "workspace", subdir, ..] => {
+            let candidate = user_home.join(root).join("workspace").join(subdir);
+            Some(candidate)
+        }
+        _ => None,
+    }
+}
+
+/// Whether an explicitly referenced file path in the conversation is in a
+/// safe user/session location to carry across computers.
+fn is_carriable_session_path(path: &Path, user_home: &Path) -> bool {
+    if is_sensitive_or_excluded_file(path) {
+        return false;
+    }
+    if home_mirror_rel(path, user_home).is_some() {
+        return true;
+    }
+    if let Ok(rel) = path.strip_prefix(user_home) {
+        let Some(rel_str) = rel_to_forward_slash(rel) else {
+            return false;
+        };
+        return rel_str.starts_with(".ironclaw/attachments/")
+            || rel_str.starts_with(".zlo/attachments/")
+            || rel_str.starts_with("Desktop/")
+            || rel_str.starts_with("Documents/")
+            || rel_str.starts_with("Downloads/");
+    }
+    path.starts_with("/tmp/")
+}
+
+fn rel_to_forward_slash(rel: &Path) -> Option<String> {
+    let mut segs = Vec::new();
+    for c in rel.components() {
+        match c {
+            Component::Normal(s) => segs.push(s.to_str()?.to_string()),
+            _ => return None,
+        }
+    }
+    if segs.is_empty() {
+        return None;
+    }
+    Some(segs.join("/"))
+}
+
+/// Extract candidate absolute and `~/` filesystem paths mentioned in `text`.
+fn extract_mentioned_paths(text: &str, user_home: &Path) -> Vec<PathBuf> {
+    let home_str = user_home.display().to_string();
+    let mut found = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_abs = bytes[i] == b'/'
+            && (i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b'[' | b':' | b'='
+                ));
+        let is_tilde = bytes[i] == b'~'
+            && bytes.get(i + 1) == Some(&b'/')
+            && (i == 0
+                || matches!(
+                    bytes[i - 1],
+                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b'[' | b':' | b'='
+                ));
+        if !is_abs && !is_tilde {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        let mut end = i;
+        while end < bytes.len() {
+            let b = bytes[end];
+            if matches!(
+                b,
+                b'\n'
+                    | b'\r'
+                    | b'\t'
+                    | b'"'
+                    | b'\''
+                    | b'`'
+                    | b')'
+                    | b']'
+                    | b'>'
+                    | b';'
+                    | b','
+                    | b' '
+            ) {
+                break;
+            }
+            end += 1;
+        }
+        let raw = text[start..end].trim_end_matches(['.', ':', '*']);
+        if raw.len() > 2 && !raw.starts_with("//") {
+            let candidate = if let Some(rest) = raw.strip_prefix("~/") {
+                format!("{home_str}/{rest}")
+            } else {
+                raw.to_string()
+            };
+            // Only keep paths under the user's home or /tmp (not URL paths like `/api/v1`).
+            if candidate.starts_with(&home_str) || candidate.starts_with("/tmp/") {
+                found.push(PathBuf::from(candidate));
+            }
+        }
+        i = end.max(i + 1);
+    }
+    found
+}
+
+/// Walk a directory deterministically (sorted, bounded depth, no symlinks,
+/// skipping excluded dirs and sensitive files) and return regular files with
+/// their sizes.
+async fn walk_dir_files(root: &Path, max_depth: usize) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        let mut children = Vec::new();
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            children.push(entry.path());
+        }
+        children.sort();
+        for path in children {
+            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if depth < max_depth
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|name| !SKIP_DIR_NAMES.contains(&name))
+                {
+                    stack.push((path, depth + 1));
+                }
+            } else if meta.is_file() && !is_sensitive_or_excluded_file(&path) {
+                out.push((path, meta.len()));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The attachments and session files the rows name, split into what travels
+/// and what stays; uploads in `rows` are turned into references on the way
 /// ([`uploads_as_references`]).
-async fn carried_files(rows: &mut [Value], thread: &str) -> Carried {
+async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Carried {
     let mut plan = Carried {
         files: Vec::new(),
         left_behind: Vec::new(),
     };
     let mut budget = Budget::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+
+    // 1. User uploads, explicitly attached files, and explicitly attached folders.
+    let mut attached_folders: Vec<(String, PathBuf)> = Vec::new();
     for row in rows.iter_mut().filter(|r| r["kind"] == "user") {
         uploads_as_references(row, thread, &mut plan, &mut budget);
-        let named = saved_files(row["content"].as_str().unwrap_or_default());
+        let content = row["content"].as_str().unwrap_or_default().to_string();
+        for (name, path) in saved_folders(&content) {
+            attached_folders.push((name, PathBuf::from(path)));
+        }
+        let named = saved_files(&content);
         for (i, (name, path)) in named.iter().enumerate() {
-            // A path named twice in one row is one file (its every
-            // reference is rewritten below).
             if plan.files.iter().any(|f| &f.named_by == path)
                 || named.iter().take(i).any(|(_, seen)| seen == path)
             {
                 continue;
             }
-            let size = match tokio::fs::metadata(path).await {
-                Ok(meta) if meta.is_file() => Some(meta.len()),
+            let size = match tokio::fs::symlink_metadata(path).await {
+                Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => Some(meta.len()),
                 // silent-ok: a file gone from the source is reported as left behind
                 _ => None,
             };
-            if size.is_some_and(|n| budget.take(n)) {
+            if let Some(size) = size.filter(|&n| budget.take(n)) {
+                let target_rel_path = home_mirror_rel(Path::new(path), user_home);
+                seen_paths.insert(path.clone());
                 plan.files.push(CarriedFile {
                     name: name.clone(),
                     named_by: path.clone(),
+                    target_rel_path,
+                    size,
                     origin: Origin::Path,
                 });
             } else {
@@ -292,6 +625,137 @@ async fn carried_files(rows: &mut [Value], thread: &str) -> Carried {
             }
         }
     }
+
+    // 2. Files inside explicitly attached folders (`[Attached folder ... is saved at: /path]`).
+    for (folder_name, folder_path) in attached_folders {
+        let Ok(meta) = tokio::fs::symlink_metadata(&folder_path).await else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let safe_folder = super::super::cli_attachments::safe_segment(&folder_name);
+        for (file_path, size) in walk_dir_files(&folder_path, FOLDER_WALK_MAX_DEPTH).await {
+            let path_str = file_path.display().to_string();
+            if seen_paths.contains(&path_str) {
+                continue;
+            }
+            let Some(rel) = file_path
+                .strip_prefix(&folder_path)
+                .ok()
+                .and_then(rel_to_forward_slash)
+            else {
+                continue;
+            };
+            let name = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            if budget.take(size) {
+                seen_paths.insert(path_str.clone());
+                let target_rel_path = home_mirror_rel(&file_path, user_home)
+                    .or_else(|| Some(format!("folders/{safe_folder}/{rel}")));
+                plan.files.push(CarriedFile {
+                    name,
+                    named_by: path_str,
+                    target_rel_path,
+                    size,
+                    origin: Origin::Path,
+                });
+            } else {
+                plan.left_behind.push(format!("{folder_name}/{rel}"));
+            }
+        }
+    }
+
+    // 3. Session documents & profile/workspace directories referenced anywhere
+    //    in the conversation timeline (user, assistant, tool rows).
+    let mut mentioned_files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut session_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    for row in rows.iter() {
+        let Some(text) = row["content"].as_str() else {
+            continue;
+        };
+        for path in extract_mentioned_paths(text, user_home) {
+            if let Some(subdir) = profile_session_subdir(&path, user_home) {
+                session_dirs.insert(subdir);
+            }
+            if is_carriable_session_path(&path, user_home) {
+                mentioned_files.insert(path);
+            }
+        }
+    }
+
+    // Walk discovered profile/workspace session directories first so all sibling
+    // files (e.g. geocache.json, backups, HTML, CSVs) come across together.
+    for dir in session_dirs {
+        let Ok(meta) = tokio::fs::symlink_metadata(&dir).await else {
+            continue;
+        };
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            continue;
+        }
+        for (file_path, size) in walk_dir_files(&dir, FOLDER_WALK_MAX_DEPTH).await {
+            let path_str = file_path.display().to_string();
+            if seen_paths.contains(&path_str) {
+                continue;
+            }
+            let name = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            if budget.take(size) {
+                seen_paths.insert(path_str.clone());
+                let target_rel_path = home_mirror_rel(&file_path, user_home);
+                plan.files.push(CarriedFile {
+                    name,
+                    named_by: path_str,
+                    target_rel_path,
+                    size,
+                    origin: Origin::Path,
+                });
+            } else {
+                plan.left_behind.push(name);
+            }
+        }
+    }
+
+    // Any remaining explicitly mentioned regular files (e.g. ~/Documents/foo.pdf,
+    // /tmp/report.csv, or a file directly in ~/.ironclaw/profiles/default/).
+    for file_path in mentioned_files {
+        let path_str = file_path.display().to_string();
+        if seen_paths.contains(&path_str) {
+            continue;
+        }
+        let Ok(meta) = tokio::fs::symlink_metadata(&file_path).await else {
+            continue;
+        };
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            continue;
+        }
+        let size = meta.len();
+        let name = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_string();
+        if budget.take(size) {
+            seen_paths.insert(path_str.clone());
+            let target_rel_path = home_mirror_rel(&file_path, user_home);
+            plan.files.push(CarriedFile {
+                name,
+                named_by: path_str,
+                target_rel_path,
+                size,
+                origin: Origin::Path,
+            });
+        } else {
+            plan.left_behind.push(name);
+        }
+    }
+
     plan
 }
 
@@ -383,12 +847,14 @@ impl OrchestratedProductSurface {
         } else {
             None
         };
+        let home = self.home()?;
+        let user_home = home.user_home();
         let mut rows = self.all_rows(caller, &thread.thread_id, scope).await?;
-        let carried = carried_files(&mut rows, thread.thread_id.as_str()).await;
-        let home = self.home()?.user_home().display().to_string();
+        let carried = carried_files(&mut rows, thread.thread_id.as_str(), user_home).await;
+        let home_str = user_home.display().to_string();
         let header = header.map(|mut header| {
             header.folder = header.folder.map(|folder| {
-                HomePathRewrite::to_tokens("", &home)
+                HomePathRewrite::to_tokens("", &home_str)
                     .rewrite(&folder)
                     .unwrap_or(folder)
             });
@@ -398,7 +864,8 @@ impl OrchestratedProductSurface {
             header
         });
         let ranges = parts(&rows);
-        let total = ranges.len() + carried.files.len();
+        let chunks = file_chunks(&carried.files);
+        let total = ranges.len() + chunks.len();
         let part = req.part as usize;
         let next_part = (part + 1 < total).then(|| req.part + 1);
         if let Some(range) = ranges.get(part) {
@@ -410,13 +877,17 @@ impl OrchestratedProductSurface {
                 next_part,
             });
         }
-        let file = carried
-            .files
+        let chunk = chunks
             .get(part - ranges.len())
             .cloned()
             .ok_or_else(|| invalid(format!("this thread has {total} parts")))?;
+        let file = carried
+            .files
+            .get(chunk.file_index)
+            .cloned()
+            .ok_or_else(|| invalid(format!("this thread has {total} parts")))?;
         let bytes = self
-            .file_bytes(caller, &file.origin, &file.named_by)
+            .file_chunk_bytes(caller, &file.origin, &file.named_by, chunk.offset)
             .await?;
         Ok(ThreadMoveExportPage {
             header,
@@ -426,18 +897,22 @@ impl OrchestratedProductSurface {
                 name: file.name,
                 path: file.named_by,
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                target_rel_path: file.target_rel_path,
+                offset: chunk.offset,
+                more: chunk.more,
             }),
             next_part,
         })
     }
 
-    /// A carried file's bytes: off disk, or an upload read back through the
-    /// attachment surface as the person's own client reads it.
-    async fn file_bytes(
+    /// One chunk of a carried file's bytes: off disk, or an upload read back
+    /// through the attachment surface as the person's own client reads it.
+    async fn file_chunk_bytes(
         &self,
         caller: &ProductSurfaceCaller,
         origin: &Origin,
         path: &str,
+        offset: u64,
     ) -> Result<Vec<u8>, OrchestratorError> {
         let Origin::Upload {
             thread,
@@ -445,9 +920,19 @@ impl OrchestratedProductSurface {
             attachment,
         } = origin
         else {
-            return tokio::fs::read(path)
+            let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment read: {e}"));
+            let mut file = tokio::fs::File::open(path).await.map_err(io)?;
+            if offset > 0 {
+                file.seek(std::io::SeekFrom::Start(offset))
+                    .await
+                    .map_err(io)?;
+            }
+            let mut buf = Vec::with_capacity(CHUNK_RAW_BYTES.min(64 * 1024));
+            file.take(CHUNK_RAW_BYTES as u64)
+                .read_to_end(&mut buf)
                 .await
-                .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")));
+                .map_err(io)?;
+            return Ok(buf);
         };
         let request = ProductSurfaceInvokeRequest {
             operation_id: ATTACHMENT_READ_COMMAND
@@ -468,7 +953,11 @@ impl OrchestratedProductSurface {
             .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?;
         let read: RebornAttachmentBytes = serde_json::from_value(response.output)
             .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?;
-        Ok(read.bytes)
+        let start = usize::try_from(offset)
+            .unwrap_or(read.bytes.len())
+            .min(read.bytes.len());
+        let end = start.saturating_add(CHUNK_RAW_BYTES).min(read.bytes.len());
+        Ok(read.bytes[start..end].to_vec())
     }
 
     async fn move_import(
@@ -548,10 +1037,25 @@ impl OrchestratedProductSurface {
             .put_carried_rows(&thread, req.first_row, &rows)
             .await?;
         if let Some(file) = req.file {
-            let landed = land_file(&home.attachments(), &thread, &file).await?;
-            store
-                .repoint_carried_rows(&thread, &file.path, &landed.display().to_string())
-                .await?;
+            let landed =
+                land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
+            if !file.more {
+                let landed_str = landed.display().to_string();
+                store
+                    .repoint_carried_rows(&thread, &file.path, &landed_str)
+                    .await?;
+                store
+                    .repoint_arrival_handoff(&thread, &file.path, &landed_str)
+                    .await?;
+                if let Some((from_dir, to_dir)) = mirror_dir_repoint(&file, &landed) {
+                    store
+                        .repoint_carried_rows(&thread, &from_dir, &to_dir)
+                        .await?;
+                    store
+                        .repoint_arrival_handoff(&thread, &from_dir, &to_dir)
+                        .await?;
+                }
+            }
         }
         if req.done {
             // Where it came from and what stayed, after every carried row.
@@ -633,23 +1137,119 @@ pub(super) fn refusal(error: OrchestratorError) -> ProductSurfaceError {
     }
 }
 
-/// Write a carried file under this computer's attachments for `thread`.
-async fn land_file(
-    root: &Path,
+/// Deterministic 64-bit FNV-1a hex digest so chunk 0, 1, 2… of the same
+/// carried file always land at the exact same path on the target.
+fn stable_file_key(source_path: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in source_path.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Validate a relative landing path: only normal path components, no `..`,
+/// root, or empty segments.
+fn validated_rel_path(raw: &str) -> Result<PathBuf, OrchestratorError> {
+    let mut out = PathBuf::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains('\\') || seg.contains('\0') {
+            return Err(invalid("invalid carried file path"));
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err(invalid("invalid carried file path"));
+    }
+    Ok(out)
+}
+
+/// Resolve where a carried file lands on the target computer.
+fn landing_path(
+    user_home: &Path,
+    attachments_root: &Path,
     thread: &ThreadId,
     file: &ThreadMoveFile,
 ) -> Result<PathBuf, OrchestratorError> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&file.data)
-        .map_err(|e| invalid(format!("attachment data: {e}")))?;
-    let dir = root.join(super::super::cli_attachments::safe_segment(thread.as_str()));
+    if let Some(rel) = file.target_rel_path.as_deref() {
+        let safe_rel = validated_rel_path(rel)?;
+        if HOME_MIRROR_PREFIXES
+            .iter()
+            .any(|prefix| rel.starts_with(prefix))
+        {
+            return Ok(user_home.join(safe_rel));
+        }
+        let dir =
+            attachments_root.join(super::super::cli_attachments::safe_segment(thread.as_str()));
+        return Ok(dir.join(safe_rel));
+    }
+    let dir = attachments_root.join(super::super::cli_attachments::safe_segment(thread.as_str()));
     // `safe_name` keeps the extension, so the chip opens it and CLI
     // engines read it.
     let name = super::super::cli_attachments::safe_name(&file.name);
-    let path = dir.join(format!("moved-{}-{name}", uuid::Uuid::new_v4().simple()));
+    Ok(dir.join(format!("moved-{}-{name}", stable_file_key(&file.path))))
+}
+
+/// When a mirrored profile/workspace file lands (e.g.
+/// `/Users/lorik/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md` ->
+/// `/home/rikllo/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md`),
+/// compute the `(source_dir, target_dir)` pair so bare folder references in
+/// rows and handoff are repointed too.
+fn mirror_dir_repoint(file: &ThreadMoveFile, landed: &Path) -> Option<(String, String)> {
+    let rel = file.target_rel_path.as_deref()?;
+    if !HOME_MIRROR_PREFIXES
+        .iter()
+        .any(|prefix| rel.starts_with(prefix))
+    {
+        return None;
+    }
+    let from_dir = Path::new(&file.path).parent()?.display().to_string();
+    let to_dir = landed.parent()?.display().to_string();
+    if from_dir.is_empty() || from_dir == to_dir {
+        return None;
+    }
+    Some((from_dir, to_dir))
+}
+
+/// Write one chunk of a carried file under the target computer's home or
+/// thread attachments folder.
+async fn land_file_chunk(
+    user_home: &Path,
+    attachments_root: &Path,
+    thread: &ThreadId,
+    file: &ThreadMoveFile,
+) -> Result<PathBuf, OrchestratorError> {
+    if file.offset > FILE_MAX {
+        return Err(invalid("carried file exceeds size limit"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&file.data)
+        .map_err(|e| invalid(format!("attachment data: {e}")))?;
+    if file.offset.saturating_add(bytes.len() as u64) > FILE_MAX {
+        return Err(invalid("carried file exceeds size limit"));
+    }
+    let path = landing_path(user_home, attachments_root, thread, file)?;
     let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment write: {e}"));
-    tokio::fs::create_dir_all(&dir).await.map_err(io)?;
-    tokio::fs::write(&path, bytes).await.map_err(io)?;
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(io)?;
+    }
+    if file.offset == 0 {
+        tokio::fs::write(&path, bytes).await.map_err(io)?;
+    } else {
+        let mut handle = tokio::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .await
+            .map_err(io)?;
+        handle
+            .seek(std::io::SeekFrom::Start(file.offset))
+            .await
+            .map_err(io)?;
+        handle.write_all(&bytes).await.map_err(io)?;
+        handle.flush().await.map_err(io)?;
+    }
     Ok(path)
 }
 
@@ -691,7 +1291,7 @@ mod tests {
             "kind": "user",
             "content": format!("{reference} and again {reference}"),
         })];
-        let plan = carried_files(&mut rows, "t").await;
+        let plan = carried_files(&mut rows, "t", Path::new("/tmp")).await;
         let text = rows[0]["content"].as_str().unwrap_or_default();
         assert!(!text.contains(gone), "{text}");
         assert_eq!(
@@ -701,5 +1301,118 @@ mod tests {
         );
         assert_eq!(plan.left_behind, vec!["shot.png".to_string()]);
         assert!(plan.files.is_empty());
+    }
+
+    #[tokio::test]
+    async fn session_profile_folder_files_and_attached_folders_are_carried_and_secrets_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let session_dir = home.join(".ironclaw/profiles/default/zurich-flats");
+        tokio::fs::create_dir_all(session_dir.join("node_modules"))
+            .await
+            .unwrap();
+        let shortlist = session_dir.join("SHORTLIST.md");
+        let sibling = session_dir.join("geocache.json");
+        let secret = session_dir.join(".env");
+        let ignored = session_dir.join("node_modules/pkg.js");
+        tokio::fs::write(&shortlist, "# Shortlist").await.unwrap();
+        tokio::fs::write(&sibling, "{}").await.unwrap();
+        tokio::fs::write(&secret, "SECRET=1").await.unwrap();
+        tokio::fs::write(&ignored, "module.exports = {}")
+            .await
+            .unwrap();
+
+        let attached_dir = home.join("Desktop/docs");
+        tokio::fs::create_dir_all(&attached_dir).await.unwrap();
+        let note = attached_dir.join("notes.txt");
+        tokio::fs::write(&note, "hello").await.unwrap();
+
+        let mut rows = vec![
+            json!({
+                "kind": "user",
+                "content": format!("[Attached folder \"docs\"{SAVED_AT}{}]", attached_dir.display()),
+            }),
+            json!({
+                "kind": "assistant",
+                "content": format!("Saved results to {}", shortlist.display()),
+            }),
+        ];
+        let plan = carried_files(&mut rows, "t1", home).await;
+        let rels: Vec<Option<&str>> = plan
+            .files
+            .iter()
+            .map(|f| f.target_rel_path.as_deref())
+            .collect();
+        assert!(
+            rels.contains(&Some(
+                ".ironclaw/profiles/default/zurich-flats/SHORTLIST.md"
+            )),
+            "expected SHORTLIST.md, got {rels:?}"
+        );
+        assert!(
+            rels.contains(&Some(
+                ".ironclaw/profiles/default/zurich-flats/geocache.json"
+            )),
+            "expected sibling geocache.json, got {rels:?}"
+        );
+        assert!(
+            rels.contains(&Some("folders/docs/notes.txt")),
+            "expected attached folder file, got {rels:?}"
+        );
+        assert!(
+            !plan
+                .files
+                .iter()
+                .any(|f| f.name == ".env" || f.name == "pkg.js"),
+            "secrets and node_modules must never be carried: {:?}",
+            plan.files
+        );
+    }
+
+    #[tokio::test]
+    async fn chunked_file_lands_whole_and_rejects_path_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let attachments = home.join(".ironclaw/attachments");
+        let thread = ThreadId::new("t-chunk").unwrap();
+        let part0 = ThreadMoveFile {
+            name: "big.bin".into(),
+            path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"hello "),
+            target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
+            offset: 0,
+            more: true,
+        };
+        let part1 = ThreadMoveFile {
+            name: "big.bin".into(),
+            path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"world!"),
+            target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
+            offset: 6,
+            more: false,
+        };
+        let p0 = land_file_chunk(&home, &attachments, &thread, &part0)
+            .await
+            .unwrap();
+        let p1 = land_file_chunk(&home, &attachments, &thread, &part1)
+            .await
+            .unwrap();
+        assert_eq!(p0, p1);
+        assert_eq!(p0, home.join(".ironclaw/profiles/default/proj/big.bin"));
+        assert_eq!(tokio::fs::read(&p0).await.unwrap(), b"hello world!");
+
+        let bad = ThreadMoveFile {
+            name: "x".into(),
+            path: "/x".into(),
+            data: String::new(),
+            target_rel_path: Some("../escape.txt".into()),
+            offset: 0,
+            more: false,
+        };
+        assert!(
+            land_file_chunk(&home, &attachments, &thread, &bad)
+                .await
+                .is_err()
+        );
     }
 }

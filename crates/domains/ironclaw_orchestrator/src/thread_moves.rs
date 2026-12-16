@@ -280,6 +280,46 @@ impl Store {
         self.tx(statements).await
     }
 
+    /// Repoint a carried file or directory path inside this thread's pending
+    /// arrival handoff so the first turn on the target computer sees local
+    /// paths rather than the source computer's paths.
+    pub async fn repoint_arrival_handoff(
+        &self,
+        thread: &ThreadId,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        if from.is_empty() || from == to {
+            return Ok(());
+        }
+        let rows = self
+            .rows(
+                "SELECT id, handoff FROM orch_transfers \
+                 WHERE target_thread = ?1 AND kind = 'arrival' AND status = 'pending' \
+                 AND handoff IS NOT NULL AND instr(handoff, ?2) > 0",
+                vec![s(thread.as_str()), s(from)],
+                |r| {
+                    let mut c = Cols::new(r);
+                    Ok((c.text()?, c.text()?))
+                },
+            )
+            .await?;
+        let mut statements = Vec::new();
+        for (id, handoff) in rows {
+            if handoff.contains(from) {
+                let updated = handoff.replace(from, to);
+                statements.push((
+                    "UPDATE orch_transfers SET handoff = ?2 WHERE id = ?1".to_string(),
+                    vec![s(&id), s(&updated)],
+                ));
+            }
+        }
+        if statements.is_empty() {
+            return Ok(());
+        }
+        self.tx(statements).await
+    }
+
     /// How many carried rows `thread` holds (the next ordinal: parts land
     /// in order from 0).
     pub async fn carried_count(&self, thread: &ThreadId) -> Result<u64> {
@@ -566,7 +606,10 @@ impl Engine {
             }
         }
         let choices = self.landing_choices(scope, header, landing.notes).await?;
-        let handoff = with_notes(&header.handoff, &arrival_notes(from_label, &choices.notes));
+        let handoff = with_notes(
+            &header.handoff,
+            &arrival_notes(from_label, !header.files.is_empty(), &choices.notes),
+        );
         if let Some(existing) = existing {
             if restart {
                 let thread = existing.thread_id.as_str();
@@ -682,11 +725,19 @@ struct LandingChoices {
 }
 
 /// What the first turn here is told before the conversation.
-fn arrival_notes(from_label: &str, notes: &[String]) -> Vec<String> {
-    let mut out = vec![format!(
-        "This thread was moved to this computer from \"{from_label}\"; files on that computer \
-         are not here unless the person put them here."
-    )];
+fn arrival_notes(from_label: &str, has_files: bool, notes: &[String]) -> Vec<String> {
+    let mut out = vec![if has_files {
+        format!(
+            "This thread was moved to this computer from \"{from_label}\". Session files and \
+             attachments from that computer were transferred here and their paths have been \
+             updated below."
+        )
+    } else {
+        format!(
+            "This thread was moved to this computer from \"{from_label}\"; files on that computer \
+             are not here unless the person put them here."
+        )
+    }];
     out.extend(notes.iter().cloned());
     out
 }
@@ -769,6 +820,70 @@ mod tests {
         assert_eq!(
             crate::handoff::strip_context(&format!("{text}\n\n---\n\nhi")),
             Some("hi")
+        );
+    }
+
+    #[tokio::test]
+    async fn arrival_handoff_repoints_carried_paths_and_notes_transferred_files() {
+        use crate::tests::{harness, scope};
+        use ironclaw_product_contracts::thread_move::ThreadMoveHeader;
+
+        let h = harness().await;
+        let header = ThreadMoveHeader {
+            source_thread_id: "src-1".into(),
+            title: Some("Flats".into()),
+            profile_id: Some("default".into()),
+            profile_name: Some("Default".into()),
+            runtime_id: "fake".into(),
+            provider: None,
+            model: None,
+            effort: None,
+            folder: None,
+            handoff: "Context handoff (continued on another computer).\nSaved /Users/mac/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md\n[End of context handoff]".into(),
+            rows: 1,
+            files: vec!["SHORTLIST.md".into()],
+            left_behind: Vec::new(),
+        };
+        let arrived = h
+            .engine
+            .arrive(
+                &scope(),
+                "env-mac",
+                "Mac",
+                &header,
+                super::Landing::default(),
+                true,
+            )
+            .await
+            .unwrap();
+        h.engine
+            .store()
+            .repoint_arrival_handoff(
+                &arrived.thread_id,
+                "/Users/mac/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md",
+                "/home/fedora/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md",
+            )
+            .await
+            .unwrap();
+        let transfers = h
+            .engine
+            .store()
+            .pending_next_message(&arrived.thread_id)
+            .await
+            .unwrap();
+        let handoff = transfers[0].handoff.as_deref().unwrap();
+        assert!(
+            handoff.contains("/home/fedora/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md"),
+            "{handoff}"
+        );
+        assert!(
+            !handoff.contains("/Users/mac/"),
+            "old source path should be repointed: {handoff}"
+        );
+        assert!(
+            handoff
+                .contains("Session files and attachments from that computer were transferred here"),
+            "{handoff}"
         );
     }
 }

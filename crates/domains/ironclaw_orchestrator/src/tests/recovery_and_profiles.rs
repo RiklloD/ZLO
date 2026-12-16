@@ -449,6 +449,129 @@ async fn profiles_own_threads_for_life_and_steer_delegation() {
 }
 
 #[tokio::test]
+async fn peer_operate_subagent_inherits_default_profile_full_access() {
+    use crate::peer::LinkOrigin;
+    use crate::profiles::ProfileOwner;
+    use ironclaw_product_contracts::environment_access::PeerLinkAccess;
+    use ironclaw_product_contracts::profiles::{ApprovalMode, ProfileSettings};
+
+    let h = harness().await;
+    let store = h.engine.store();
+    let owner = ProfileOwner::from(&scope());
+    let default = ProfileId::new("default").unwrap();
+    store.ensure_default_profile(&owner).await.unwrap();
+    store
+        .update_profile(
+            &owner,
+            &default,
+            &ProfileSettings {
+                display_name: "Default".into(),
+                approval_mode: Some(ApprovalMode::FullAccess),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // Operate-linked child thread honors Default profile's FullAccess directly.
+    let op_thread = tid("peer-op-child");
+    h.engine
+        .ensure_thread(&op_thread, &scope(), None)
+        .await
+        .unwrap();
+    store
+        .put_link_origin(
+            &op_thread,
+            &LinkOrigin {
+                device_id: "dev-fedora".into(),
+                label: "fedora".into(),
+                access: PeerLinkAccess::Operate,
+                caller_key: Some("caller-1".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(store.thread_full_access(&op_thread).await);
+    assert_eq!(
+        store
+            .thread_profile(&op_thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .settings
+            .approval_mode,
+        Some(ApprovalMode::FullAccess)
+    );
+
+    // Read-only peer link still clamps to AskFirst.
+    let ro_thread = tid("peer-ro-child");
+    h.engine
+        .ensure_thread(&ro_thread, &scope(), None)
+        .await
+        .unwrap();
+    store
+        .put_link_origin(
+            &ro_thread,
+            &LinkOrigin {
+                device_id: "dev-guest".into(),
+                label: "guest".into(),
+                access: PeerLinkAccess::ReadOnly,
+                caller_key: Some("caller-2".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!store.thread_full_access(&ro_thread).await);
+    assert_eq!(
+        store
+            .thread_profile(&ro_thread)
+            .await
+            .unwrap()
+            .unwrap()
+            .settings
+            .approval_mode,
+        Some(ApprovalMode::AskFirst)
+    );
+
+    // Explicit AskFirst profile is still respected on Operate links.
+    let guarded = ProfileId::new("guarded").unwrap();
+    store
+        .create_profile(
+            &owner,
+            &guarded,
+            &ProfileSettings {
+                display_name: "Guarded".into(),
+                approval_mode: Some(ApprovalMode::AskFirst),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let guarded_thread = tid("peer-guarded-child");
+    h.engine
+        .ensure_thread(&guarded_thread, &scope(), None)
+        .await
+        .unwrap();
+    store
+        .set_thread_profile(&guarded_thread, &guarded)
+        .await
+        .unwrap();
+    store
+        .put_link_origin(
+            &guarded_thread,
+            &LinkOrigin {
+                device_id: "dev-fedora".into(),
+                label: "fedora".into(),
+                access: PeerLinkAccess::Operate,
+                caller_key: Some("caller-3".into()),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!store.thread_full_access(&guarded_thread).await);
+}
+
+#[tokio::test]
 async fn a_message_brings_a_settled_or_snoozed_thread_back() {
     use crate::inbox::classify;
     use crate::profiles::ProfileOwner;

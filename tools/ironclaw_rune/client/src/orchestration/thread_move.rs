@@ -14,8 +14,8 @@ use super::decode;
 use crate::api::{Client, V2, seg};
 use crate::error::ClientError;
 
-/// Most parts one thread is read in (rows pages plus attachments).
-const MAX_PARTS: u32 = 512;
+/// Most parts one thread is read in (rows pages plus chunked attachments/files).
+const MAX_PARTS: u32 = 2048;
 
 /// One computer as the carrier names it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -58,7 +58,17 @@ pub struct ThreadMoveHeader {
     pub left_behind: Vec<String>,
 }
 
-/// One attachment, named in the rows by its source path.
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+/// One attachment or session file, named in the rows by its source path.
+/// Large files travel in chunks (`offset` / `more`); older peers omit those
+/// fields and send the whole file in one part.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ThreadMoveFile {
@@ -66,8 +76,20 @@ pub struct ThreadMoveFile {
     /// The text the rows name it by on the source: its path, or for an
     /// upload the source's loop kept, a `zlo-upload:` reference.
     pub path: String,
-    /// Its bytes, base64.
+    /// Its bytes, base64 (or one chunk when `offset` / `more` are set).
     pub data: String,
+    /// Relative landing path for session/profile documents and carried
+    /// folders (e.g. `.ironclaw/profiles/default/proj/notes.md` or
+    /// `folders/src/main.rs`). `None` lands under the thread's attachments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_rel_path: Option<String>,
+    /// Byte offset of this chunk within the file (`0` for the first chunk or
+    /// a whole-file transfer).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offset: u64,
+    /// `true` when more chunks of this same file follow in subsequent parts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

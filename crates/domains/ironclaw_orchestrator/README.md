@@ -143,8 +143,9 @@ agent loop is the first (`ironclaw_assistant::orchestration`).
   thread per link (`peer-link-<device>`), so a link's tasks are its children;
   below full access every thread-targeting call is fenced to threads the
   link started, schedules are refused, linked calls never hop further, and
-  `orch_link_origins` makes `Store::thread_profile` report "ask first" for
-  link work, so it never runs unasked. The hidden parent takes no turns
+  `orch_link_origins` clamps read-only link work to "ask first" while
+  `Operate` and `Full` links honor the thread's profile approval mode
+  directly (so a profile running on Full access runs without prompting). The hidden parent takes no turns
   (`link_parent`), has no inbox row, and gives each calling thread
   (`caller_key`) its own share of the task cap (`peer_receiver`).
   `peer_arrive`: a delegation's `workspace` becomes a worktree of a local

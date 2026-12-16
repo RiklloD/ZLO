@@ -426,10 +426,11 @@ impl Store {
         let Some(record) = self.thread(thread).await? else {
             return Ok(false);
         };
-        // `thread_profile` turns work from a below-full link into "Ask
-        // first"; a thread without a profile row yet still gets that here.
+        // Read-only peer links never run unasked; `Operate` and `Full` links
+        // follow the thread's profile rules directly (e.g. Default = Full access).
         if let Some(origin) = self.link_origin(thread).await?
-            && origin.access < ironclaw_product_contracts::environment_access::PeerLinkAccess::Full
+            && origin.access
+                < ironclaw_product_contracts::environment_access::PeerLinkAccess::Operate
         {
             return Ok(false);
         }
@@ -467,9 +468,11 @@ impl Store {
             None => default_profile_id()?,
         };
         let mut profile = self.profile(&owner, &id, true).await?;
-        // Work a peer link started below full access never runs unasked.
+        // Read-only peer links never run unasked; `Operate` and `Full` links
+        // honor the profile's own approval_mode directly.
         if let Some(origin) = self.link_origin(thread).await?
-            && origin.access < ironclaw_product_contracts::environment_access::PeerLinkAccess::Full
+            && origin.access
+                < ironclaw_product_contracts::environment_access::PeerLinkAccess::Operate
             && let Some(p) = profile.as_mut()
         {
             p.settings.approval_mode =
