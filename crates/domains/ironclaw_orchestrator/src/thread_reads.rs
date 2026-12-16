@@ -113,7 +113,11 @@ impl Engine {
                 }))
             })
             .await?;
-        Ok(json!({"threads": threads, "fenced": fence.is_some()}))
+        let mut list = json!({"threads": threads, "fenced": fence.is_some()});
+        if fence.is_some() {
+            list["note"] = json!(FENCED_LIST_NOTE);
+        }
+        Ok(list)
     }
 
     /// `t3_thread action="read"`: the latest `limit` messages of `thread`
@@ -170,6 +174,10 @@ impl Engine {
         self.thread_list(&ctx.scope, fence.as_ref(), limit).await
     }
 }
+
+/// Why a fenced list is short: below full access a link sees only its own work.
+const FENCED_LIST_NOTE: &str = "Below full access (Operate or Read only), this lists only threads \
+     started by this link; other threads on that computer stay private.";
 
 /// `limit` from a tool input, when it is a positive count.
 pub(crate) fn limit_arg(input: &Value) -> Option<usize> {

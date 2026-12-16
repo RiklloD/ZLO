@@ -399,6 +399,25 @@ async fn a_used_link_renews_its_record_here() {
     assert!(!link.revoked);
 }
 
+/// An idle link near its expiry is pinged and renewed before it lapses;
+/// one with time left is not touched.
+#[tokio::test]
+async fn an_idle_link_near_expiry_is_renewed_before_it_lapses() {
+    let (service, _, _, records) = linked_with(chrono::Duration::days(3)).await;
+    assert_eq!(service.renew_expiring().await, 1);
+    let link = records.get(ENV).await.unwrap().unwrap();
+    assert!(
+        link.expires_at > Utc::now() + chrono::Duration::days(29),
+        "renewed to the receiver's expiry: {}",
+        link.expires_at
+    );
+
+    let (service, _, _, records) = linked_with(chrono::Duration::days(20)).await;
+    assert_eq!(service.renew_expiring().await, 0);
+    let link = records.get(ENV).await.unwrap().unwrap();
+    assert!(link.expires_at < Utc::now() + chrono::Duration::days(21));
+}
+
 /// Forgetting a link asks the other side to revoke its grant there, then
 /// drops the record and token here.
 #[tokio::test]

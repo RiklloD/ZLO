@@ -71,6 +71,31 @@ pub struct LinkCode {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// A live link this close to its expiry gets a note: the backend pings it
+/// to renew it (`renew_expiring`), so one still this close was not renewed
+/// (the other computer was offline, or runs an older build).
+const EXPIRY_NOTE_WITHIN_DAYS: i64 = 7;
+
+/// The Computers page's note for a live link about to lapse, if any.
+pub fn expiry_note(link: &PeerLinkSummary, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+    if link.revoked || link.expires_at <= now {
+        return None;
+    }
+    let left = link.expires_at - now;
+    if left > chrono::Duration::days(EXPIRY_NOTE_WITHIN_DAYS) {
+        return None;
+    }
+    let when = match left.num_days() {
+        0 => "today".to_string(),
+        1 => "in 1 day".to_string(),
+        n => format!("in {n} days"),
+    };
+    Some(format!(
+        "Expires {when}: renews once {} answers (keep it online and up to date).",
+        link.label
+    ))
+}
+
 pub fn access_label(access: PeerLinkAccess) -> &'static str {
     match access {
         PeerLinkAccess::ReadOnly => "Read only",
@@ -568,6 +593,27 @@ pub fn answer_with_new_link(s: &mut State, id: String) {
 mod tests {
     use super::*;
     use zlo_client::peer::{AgentRequestStatus, SecretDelivery, SecretField};
+
+    #[test]
+    fn a_link_about_to_lapse_says_so() {
+        let now = chrono::Utc::now();
+        let link = |days: i64, revoked: bool| PeerLinkSummary {
+            environment_id: "env_cloud".into(),
+            label: "Verpin cloud".into(),
+            urls: Vec::new(),
+            access: PeerLinkAccess::Operate,
+            linked_at: now - chrono::Duration::days(27),
+            expires_at: now + chrono::Duration::days(days) + chrono::Duration::hours(1),
+            preference: BalancePreference::default(),
+            revoked,
+        };
+        let note = expiry_note(&link(3, false), now).unwrap_or_default();
+        assert!(note.starts_with("Expires in 3 days"), "{note}");
+        assert!(note.contains("Verpin cloud"), "{note}");
+        assert_eq!(expiry_note(&link(20, false), now), None);
+        assert_eq!(expiry_note(&link(3, true), now), None);
+        assert_eq!(expiry_note(&link(-2, false), now), None);
+    }
 
     fn with_fields(fields: Vec<SecretField>) -> LinkedState {
         LinkedState {

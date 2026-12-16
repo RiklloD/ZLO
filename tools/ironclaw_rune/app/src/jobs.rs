@@ -252,7 +252,11 @@ pub fn run_rerouted<F, Fut, T>(
     backend.spawn(move |_| async move {
         let result = flatten(job.await);
         if let Err(e) = &result {
-            tracing::warn!(view = label, error = %e, "gateway request failed");
+            if expected_failure(label, e) {
+                tracing::debug!(view = label, error = %e, "gateway request refused as expected");
+            } else {
+                tracing::warn!(view = label, error = %e, "gateway request failed");
+            }
         }
         delivery.deliver(move |s, tx| {
             crate::energy::hit(crate::energy::C::UpdateJob);
@@ -270,6 +274,22 @@ pub fn run_rerouted<F, Fut, T>(
             }
         });
     });
+}
+
+/// A refusal a view expects and handles quietly, logged at debug rather
+/// than warn: a computer without link limits (a plain ZLO, or an older
+/// backend) answers "link limits" with 409, 404 or 501.
+fn expected_failure(label: &str, e: &ClientError) -> bool {
+    matches!(
+        (label, e),
+        (
+            "link limits",
+            ClientError::Api {
+                status: 404 | 409 | 501,
+                ..
+            }
+        )
+    )
 }
 
 /// Run blocking work (disk, decoding) on the shared blocking thread pool, then land it.
@@ -677,6 +697,20 @@ pub fn when(at: DateTime<Utc>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{Generation, Instance};
+
+    #[test]
+    fn a_computer_without_link_limits_is_not_a_warning() {
+        let api = |status| zlo_client::ClientError::Api {
+            status,
+            message: "no limits".into(),
+            body: Box::default(),
+        };
+        assert!(super::expected_failure("link limits", &api(409)));
+        assert!(super::expected_failure("link limits", &api(404)));
+        assert!(!super::expected_failure("link limits", &api(500)));
+        assert!(!super::expected_failure("set link limits", &api(409)));
+        assert!(!super::expected_failure("links", &api(409)));
+    }
 
     #[test]
     fn every_instance_is_distinct() {

@@ -581,6 +581,13 @@ async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
         .collect();
     assert_eq!(ids, vec![child.as_str()], "{list}");
     assert_eq!(list["environment"], "vps");
+    assert_eq!(list["fenced"], true, "{list}");
+    assert!(
+        list["note"]
+            .as_str()
+            .is_some_and(|n| n.contains("only threads started by this link")),
+        "{list}"
+    );
 
     let read = here
         .engine
