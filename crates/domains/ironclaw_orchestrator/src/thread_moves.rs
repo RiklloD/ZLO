@@ -505,9 +505,12 @@ impl Engine {
         let folder = match self.thread_work_dir(&thread.thread_id).await {
             Ok(Some(dir)) => Some(dir.display().to_string()),
             // A removed shared worktree only means no folder travels.
-            Ok(None) | Err(_) => profile
-                .as_ref()
-                .and_then(|p| p.settings.working_folder.clone()),
+            Ok(None) | Err(_) => match self.store.arrival_folder(&thread.thread_id).await? {
+                Some(dir) => Some(dir),
+                None => profile
+                    .as_ref()
+                    .and_then(|p| p.settings.working_folder.clone()),
+            },
         };
         Ok(ThreadMoveHeader {
             source_thread_id: thread.thread_id.as_str().to_string(),

@@ -471,34 +471,41 @@ fn rel_to_forward_slash(rel: &Path) -> Option<String> {
 }
 
 /// Extract candidate absolute and `~/` filesystem paths mentioned in `text`.
+/// Quoted paths (`"..."`, `'...'`, `` `...` ``) may contain spaces (e.g.
+/// `Pasted image.png`, `My Report.pdf`); unquoted prose paths stop at spaces.
 fn extract_mentioned_paths(text: &str, user_home: &Path) -> Vec<PathBuf> {
     let home_str = user_home.display().to_string();
     let mut found = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let is_abs = bytes[i] == b'/'
-            && (i == 0
-                || matches!(
-                    bytes[i - 1],
+        let prev = if i > 0 { Some(bytes[i - 1]) } else { None };
+        let is_delim = prev.is_none()
+            || matches!(
+                prev,
+                Some(
                     b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b'[' | b':' | b'='
-                ));
-        let is_tilde = bytes[i] == b'~'
-            && bytes.get(i + 1) == Some(&b'/')
-            && (i == 0
-                || matches!(
-                    bytes[i - 1],
-                    b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b'[' | b':' | b'='
-                ));
+                )
+            );
+        let is_abs = bytes[i] == b'/' && is_delim;
+        let is_tilde = bytes[i] == b'~' && bytes.get(i + 1) == Some(&b'/') && is_delim;
         if !is_abs && !is_tilde {
             i += 1;
             continue;
         }
+        let quote = match prev {
+            Some(q @ (b'"' | b'\'' | b'`')) => Some(q),
+            _ => None,
+        };
         let start = i;
         let mut end = i;
         while end < bytes.len() {
             let b = bytes[end];
-            if matches!(
+            if let Some(q) = quote {
+                if b == q || matches!(b, b'\n' | b'\r' | b'\t') {
+                    break;
+                }
+            } else if matches!(
                 b,
                 b'\n'
                     | b'\r'
@@ -1003,6 +1010,10 @@ impl OrchestratedProductSurface {
             };
             if tokio::fs::metadata(&here).await.is_ok_and(|m| m.is_dir()) {
                 landing.folder = Some(here);
+            } else if home_mirror_rel(Path::new(&here), home.user_home()).is_some()
+                && tokio::fs::create_dir_all(&here).await.is_ok()
+            {
+                landing.folder = Some(here);
             } else {
                 landing.notes.push(format!(
                     "The folder {folder} is not on this computer, so this thread starts in its \
@@ -1047,7 +1058,7 @@ impl OrchestratedProductSurface {
                 store
                     .repoint_arrival_handoff(&thread, &file.path, &landed_str)
                     .await?;
-                if let Some((from_dir, to_dir)) = mirror_dir_repoint(&file, &landed) {
+                for (from_dir, to_dir) in dir_repoints(&file, &landed, home.user_home()) {
                     store
                         .repoint_carried_rows(&thread, &from_dir, &to_dir)
                         .await?;
@@ -1190,25 +1201,58 @@ fn landing_path(
     Ok(dir.join(format!("moved-{}-{name}", stable_file_key(&file.path))))
 }
 
-/// When a mirrored profile/workspace file lands (e.g.
-/// `/Users/lorik/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md` ->
-/// `/home/rikllo/.ironclaw/profiles/default/zurich-flats/SHORTLIST.md`),
-/// compute the `(source_dir, target_dir)` pair so bare folder references in
-/// rows and handoff are repointed too.
-fn mirror_dir_repoint(file: &ThreadMoveFile, landed: &Path) -> Option<(String, String)> {
-    let rel = file.target_rel_path.as_deref()?;
-    if !HOME_MIRROR_PREFIXES
+/// Compute `(source_dir, target_dir)` pairs to repoint when a mirrored
+/// profile/workspace file or an attached-folder file lands, so bare folder
+/// references (both immediate parent and session/attached folder root) are
+/// updated in carried rows and the arrival handoff.
+fn dir_repoints(
+    file: &ThreadMoveFile,
+    landed: &Path,
+    target_user_home: &Path,
+) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let Some(rel) = file.target_rel_path.as_deref() else {
+        return pairs;
+    };
+    let mut push = |from: String, to: String| {
+        if !from.is_empty() && from != to && !pairs.iter().any(|(f, _)| f == &from) {
+            pairs.push((from, to));
+        }
+    };
+    if HOME_MIRROR_PREFIXES
         .iter()
         .any(|prefix| rel.starts_with(prefix))
     {
-        return None;
+        if let (Some(from_dir), Some(to_dir)) = (Path::new(&file.path).parent(), landed.parent()) {
+            push(from_dir.display().to_string(), to_dir.display().to_string());
+        }
+        // Also repoint the top-level profile/workspace session directory
+        // (e.g. `/Users/mac/.ironclaw/profiles/default/zurich-flats` ->
+        // `/home/fedora/.ironclaw/profiles/default/zurich-flats`).
+        if let Some(target_session_root) = profile_session_subdir(landed, target_user_home)
+            && let Ok(session_rel) = target_session_root.strip_prefix(target_user_home)
+            && let Some(session_rel_str) = rel_to_forward_slash(session_rel)
+            && let Some(src_home) = file.path.strip_suffix(rel)
+        {
+            let from_root = format!("{}/{session_rel_str}", src_home.trim_end_matches('/'));
+            push(from_root, target_session_root.display().to_string());
+        }
+    } else if let Some(after_folders) = rel.strip_prefix("folders/")
+        && let Some((_safe_folder, inner_rel)) = after_folders.split_once('/')
+    {
+        // Attached folder: strip `/<inner_rel>` from both source and landed
+        // paths so `[Attached folder "docs" is saved at: /src/docs]` repoints
+        // to `<attachments>/<thread>/folders/docs`.
+        let suffix = format!("/{inner_rel}");
+        let landed_str = landed.display().to_string();
+        if let (Some(from_folder), Some(to_folder)) = (
+            file.path.strip_suffix(&suffix),
+            landed_str.strip_suffix(&suffix),
+        ) {
+            push(from_folder.to_string(), to_folder.to_string());
+        }
     }
-    let from_dir = Path::new(&file.path).parent()?.display().to_string();
-    let to_dir = landed.parent()?.display().to_string();
-    if from_dir.is_empty() || from_dir == to_dir {
-        return None;
-    }
-    Some((from_dir, to_dir))
+    pairs
 }
 
 /// Write one chunk of a carried file under the target computer's home or
@@ -1413,6 +1457,58 @@ mod tests {
             land_file_chunk(&home, &attachments, &thread, &bad)
                 .await
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
+        let home = Path::new("/Users/lorik");
+        let text = r#"{"input_summary":"/Users/lorik/Documents/My Report 2026.pdf"} and `/Users/lorik/Desktop/Screenshot 1.png`"#;
+        let paths = extract_mentioned_paths(text, home);
+        assert!(
+            paths.contains(&PathBuf::from("/Users/lorik/Documents/My Report 2026.pdf")),
+            "expected spaced PDF path, got {paths:?}"
+        );
+        assert!(
+            paths.contains(&PathBuf::from("/Users/lorik/Desktop/Screenshot 1.png")),
+            "expected spaced PNG path, got {paths:?}"
+        );
+
+        let nested = ThreadMoveFile {
+            name: "data.csv".into(),
+            path: "/Users/lorik/.ironclaw/profiles/default/zurich-flats/sub/data.csv".into(),
+            data: String::new(),
+            target_rel_path: Some(".ironclaw/profiles/default/zurich-flats/sub/data.csv".into()),
+            offset: 0,
+            more: false,
+        };
+        let landed = Path::new("/home/rikllo/.ironclaw/profiles/default/zurich-flats/sub/data.csv");
+        let repoints = dir_repoints(&nested, landed, Path::new("/home/rikllo"));
+        assert!(
+            repoints.contains(&(
+                "/Users/lorik/.ironclaw/profiles/default/zurich-flats".into(),
+                "/home/rikllo/.ironclaw/profiles/default/zurich-flats".into(),
+            )),
+            "expected root session dir repoint, got {repoints:?}"
+        );
+
+        let folder_file = ThreadMoveFile {
+            name: "notes.txt".into(),
+            path: "/Users/lorik/Desktop/my docs/sub/notes.txt".into(),
+            data: String::new(),
+            target_rel_path: Some("folders/my_docs/sub/notes.txt".into()),
+            offset: 0,
+            more: false,
+        };
+        let folder_landed =
+            Path::new("/home/rikllo/.ironclaw/attachments/t1/folders/my_docs/sub/notes.txt");
+        let folder_repoints = dir_repoints(&folder_file, folder_landed, Path::new("/home/rikllo"));
+        assert_eq!(
+            folder_repoints,
+            vec![(
+                "/Users/lorik/Desktop/my docs".into(),
+                "/home/rikllo/.ironclaw/attachments/t1/folders/my_docs".into(),
+            )]
         );
     }
 }
