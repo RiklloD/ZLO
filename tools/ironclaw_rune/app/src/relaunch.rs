@@ -77,7 +77,7 @@ pub fn watch(handle: rune::AppHandle<State>) {
                 std::thread::sleep(watch_interval(seen));
                 seen = replacement().is_some();
                 if seen {
-                    handle.update(|s, _| offer(s));
+                    handle.update_if(|s, _| offer(s));
                 }
             }
         });
@@ -222,7 +222,9 @@ pub fn offer_throttled(s: &mut State) {
 /// behind its back, show the notice and reopen on the new build once it
 /// runs out. Never during an update run of this window's own: that one
 /// reopens the window itself (`updates::run_update`, `everything.rs`).
-pub fn offer(s: &mut State) {
+/// Returns `true` when a new notice was started (so callers using
+/// `update_if` avoid redundant redraws while "Later" holds).
+pub fn offer(s: &mut State) -> bool {
     let now = Instant::now();
     let own_run =
         s.remote.updates.updating || s.remote.updates.downloading || s.remote.updates.fleet_run;
@@ -233,7 +235,7 @@ pub fn offer(s: &mut State) {
             .reopen
             .due(replacement().is_some(), own_run, now)
     {
-        return;
+        return false;
     }
     tracing::debug!("this window's binary was replaced; offering to reopen");
     let generation = s.remote.updates.reopen.start(now);
@@ -243,6 +245,7 @@ pub fn offer(s: &mut State) {
         }
     });
     tick(s, generation);
+    true
 }
 
 /// Redraw the notice's seconds while it shows.

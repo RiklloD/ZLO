@@ -197,4 +197,22 @@ fn the_updaters_waiter_outlives_the_job_and_takes_no_shell_input() {
     let (program, args) = relaunch_waiter(42, exe, false, "u");
     assert_eq!(program, "/bin/sh");
     assert_eq!(args[0], "-c");
+    assert!(args[1].contains("kill -KILL"));
+}
+
+#[test]
+fn parse_gui_env_requires_a_display_and_drops_secrets() {
+    let raw = b"HOME=/home/me\0WAYLAND_DISPLAY=wayland-0\0XDG_RUNTIME_DIR=/run/user/1000\0OPENAI_API_KEY=sk-secret\0";
+    let env = stale_windows::parse_gui_env(raw).expect("has WAYLAND_DISPLAY");
+    assert_eq!(
+        env,
+        vec![
+            ("WAYLAND_DISPLAY".into(), "wayland-0".into()),
+            ("XDG_RUNTIME_DIR".into(), "/run/user/1000".into()),
+        ]
+    );
+    assert!(
+        stale_windows::parse_gui_env(b"HOME=/home/me\0XDG_RUNTIME_DIR=/run/user/1000\0").is_none(),
+        "no display variable must refuse to stop the window"
+    );
 }
