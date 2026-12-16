@@ -20,8 +20,16 @@
 //! file was replaced ([`offer`]): if so a notice says "ZLO was updated ·
 //! reopening in 5 s" with "Later", and the window then reopens the same
 //! way.
+//!
+//! The updates poll ticks only while frames are pumped: a resting,
+//! unfocused Linux window (battery saver on, a live inbox stream open) can
+//! go minutes without one. So a background watcher ([`watch`]) also checks
+//! every [`CHECK_EVERY`] and wakes the window the moment its file is
+//! replaced.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use rune::Tx;
@@ -37,6 +45,49 @@ pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(30 * 60);
 /// regular updates poll (for example when `Conn::Failed` / `UpdateApp`
 /// gates off the normal poll).
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// After the watcher saw the replacement (the notice is up, or "Later"
+/// was pressed), how often it wakes the window again: the notice itself
+/// decides whether to show, so this only needs to outlast "Later" rarely.
+#[cfg(any(target_os = "linux", test))]
+pub const WATCH_BACKOFF: Duration = Duration::from_secs(30);
+
+/// How long the background watcher sleeps before its next look: every
+/// [`CHECK_EVERY`] until it has seen this window's file replaced, then
+/// [`WATCH_BACKOFF`].
+#[cfg(any(target_os = "linux", test))]
+pub fn watch_interval(seen_replaced: bool) -> Duration {
+    if seen_replaced {
+        WATCH_BACKOFF
+    } else {
+        CHECK_EVERY
+    }
+}
+
+/// Linux: watch this window's binary off the UI thread, and the moment an
+/// install replaced it, wake the window to offer the reopen ([`offer`]).
+/// Never in fixtures or headless runs (the caller checks).
+#[cfg(target_os = "linux")]
+pub fn watch(handle: rune::AppHandle<State>) {
+    let spawned = std::thread::Builder::new()
+        .name("zlo-relaunch-watch".into())
+        .spawn(move || {
+            let mut seen = false;
+            loop {
+                std::thread::sleep(watch_interval(seen));
+                seen = replacement().is_some();
+                if seen {
+                    handle.update_if(|s, _| offer(s));
+                }
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::debug!(%error, "could not start the binary-replacement watcher");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn watch(_handle: rune::AppHandle<State>) {}
 
 /// The "reopening on the new build" notice, kept in `State`.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -83,11 +134,13 @@ impl ReopenNotice {
 
 /// What `/proc/self/exe` names, for a process whose file was replaced
 /// (renamed over) since it started: the path with ` (deleted)`.
+#[cfg(any(target_os = "linux", test))]
 const DELETED: &str = " (deleted)";
 
 /// The installed binary to open instead of this one, when this process's
 /// file (`exe`, as `/proc/self/exe` names it) was replaced and a binary
 /// is in its place again; `None` when it still runs what is installed.
+#[cfg(any(target_os = "linux", test))]
 pub fn replaced_by(exe: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let installed = PathBuf::from(exe.to_str()?.strip_suffix(DELETED)?);
     is_file(&installed).then_some(installed)
@@ -96,6 +149,7 @@ pub fn replaced_by(exe: &Path, is_file: impl Fn(&Path) -> bool) -> Option<PathBu
 /// The command that waits for process `pid` to exit, then opens `exe`:
 /// under `systemd-run --user` when the session has systemd (so it is no
 /// part of this window's scope, which ends with it), else plain `sh`.
+#[cfg(any(target_os = "linux", test))]
 pub fn waiter(pid: u32, exe: &Path, systemd: bool, unit: &str) -> (String, Vec<String>) {
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2""#;
     let mut args = vec![
@@ -168,7 +222,9 @@ pub fn offer_throttled(s: &mut State) {
 /// behind its back, show the notice and reopen on the new build once it
 /// runs out. Never during an update run of this window's own: that one
 /// reopens the window itself (`updates::run_update`, `everything.rs`).
-pub fn offer(s: &mut State) {
+/// Returns `true` when a new notice was started (so callers using
+/// `update_if` avoid redundant redraws while "Later" holds).
+pub fn offer(s: &mut State) -> bool {
     let now = Instant::now();
     let own_run =
         s.remote.updates.updating || s.remote.updates.downloading || s.remote.updates.fleet_run;
@@ -179,7 +235,7 @@ pub fn offer(s: &mut State) {
             .reopen
             .due(replacement().is_some(), own_run, now)
     {
-        return;
+        return false;
     }
     tracing::debug!("this window's binary was replaced; offering to reopen");
     let generation = s.remote.updates.reopen.start(now);
@@ -189,6 +245,7 @@ pub fn offer(s: &mut State) {
         }
     });
     tick(s, generation);
+    true
 }
 
 /// Redraw the notice's seconds while it shows.
@@ -310,6 +367,24 @@ mod tests {
         assert!(n.due(true, false, now + ASK_AGAIN_AFTER));
         let second = n.start(now + ASK_AGAIN_AFTER);
         assert!(!n.fires(first) && n.fires(second));
+    }
+
+    /// The watcher looks every 5 s until it sees the replacement, then
+    /// only every 30 s (the notice, or "Later", is in charge by then).
+    #[test]
+    fn the_watcher_checks_often_until_it_sees_the_replacement() {
+        assert_eq!(watch_interval(false), CHECK_EVERY);
+        assert_eq!(watch_interval(true), WATCH_BACKOFF);
+        assert!(WATCH_BACKOFF > CHECK_EVERY);
+        // Its wake-up is idempotent: a notice already showing is not
+        // restarted, and "Later" still holds it off.
+        let now = Instant::now();
+        let mut n = ReopenNotice::default();
+        assert!(n.due(true, false, now));
+        n.start(now);
+        assert!(!n.due(true, false, now + WATCH_BACKOFF));
+        n.later(now);
+        assert!(!n.due(true, false, now + WATCH_BACKOFF));
     }
 
     #[test]

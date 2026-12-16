@@ -20,6 +20,8 @@ struct RecordingHost {
     restarted: Option<Restarted>,
     /// The backend each restart was told to make sure is replaced.
     restarts: RefCell<Vec<Option<u32>>>,
+    /// Each job that asked for stale windows to be reopened.
+    stale_checks: RefCell<Vec<InstallKind>>,
 }
 
 impl UpdateHost for RecordingHost {
@@ -64,6 +66,10 @@ impl UpdateHost for RecordingHost {
     ) -> anyhow::Result<Restarted> {
         self.restarts.borrow_mut().push(backend_pid);
         Ok(self.restarted.unwrap_or(Restarted::No))
+    }
+
+    fn reopen_stale_windows(&self, kind: &InstallKind) {
+        self.stale_checks.borrow_mut().push(kind.clone());
     }
 }
 
@@ -757,11 +763,16 @@ fn commits_that_change_nothing_here_are_pulled_but_not_built() {
     };
     let record = run(linux.clone(), &host);
     assert_eq!(record.state, UpdateRunState::Succeeded);
-    assert_eq!(*host.builds.borrow(), vec![linux]);
+    assert_eq!(*host.builds.borrow(), vec![linux.clone()]);
     assert_eq!(host.installs.borrow().len(), 1, "installed once");
     assert!(
         record.message.expect("message").contains("window reopens"),
         "the window reopens on its new binary by itself"
+    );
+    assert_eq!(
+        *host.stale_checks.borrow(),
+        vec![linux],
+        "after the outcome, a window still on the old binary is looked for"
     );
 }
 
@@ -816,6 +827,10 @@ fn refusals_and_build_failures_are_recorded_as_failed() {
         .expect("not locked");
     assert_eq!(failed.state, UpdateRunState::Failed);
     assert!(failed.message.expect("message").contains("See the log"));
+    assert!(
+        failing.stale_checks.borrow().is_empty(),
+        "a failed job installed nothing: no window is stopped"
+    );
     assert!(
         records::log_tail(&paths)
             .expect("tail")
@@ -1251,52 +1266,6 @@ fn builds_use_the_committed_lockfile() {
     );
     assert!(WINDOW_BUILD_ARGS.contains(&"--locked"));
     assert!(WINDOW_BUILD_ARGS.ends_with(&["-p", "ironclaw_rune"]));
-}
-
-#[test]
-fn only_the_windows_own_backend_is_stopped_for_a_restart() {
-    let home = tempfile::tempdir().expect("home");
-    let paths = UpdatePaths::new(home.path());
-    let pid_file = paths.desktop_backend_pid_file();
-    assert_eq!(
-        pid_file,
-        home.path().join(ironclaw_config::DESKTOP_BACKEND_PID_FILE)
-    );
-    let backend = Path::new("/home/me/.local/share/zlo/app/zlo-backend");
-    let runs = |exe: &'static str| move |pid: u32| (pid == 4242).then(|| PathBuf::from(exe));
-
-    // No window ran a backend here.
-    assert_eq!(window_backend_pid(&pid_file, backend, runs("/x")), None);
-
-    std::fs::write(&pid_file, "4242\n").expect("pid");
-    assert_eq!(
-        window_backend_pid(&pid_file, backend, runs(backend.to_str().expect("utf8"))),
-        Some(4242)
-    );
-    // Replaced by the install a moment ago: still that process.
-    assert_eq!(
-        window_backend_pid(
-            &pid_file,
-            backend,
-            runs("/home/me/.local/share/zlo/app/zlo-backend (deleted)")
-        ),
-        Some(4242)
-    );
-    // A stale pid now taken by another program, or a gone process.
-    assert_eq!(
-        window_backend_pid(&pid_file, backend, runs("/usr/bin/vim")),
-        None
-    );
-    assert_eq!(window_backend_pid(&pid_file, backend, |_| None), None);
-    // Garbage, and pids that never name one backend.
-    for text in ["", "abc", "0", "1"] {
-        std::fs::write(&pid_file, text).expect("pid");
-        assert_eq!(
-            window_backend_pid(&pid_file, backend, |_| Some(backend.to_path_buf())),
-            None,
-            "{text:?}"
-        );
-    }
 }
 
 /// The MacBook case: an install replaced the app, but the backend that was

@@ -222,6 +222,12 @@ pub(crate) trait UpdateHost {
         paths: &UpdatePaths,
         backend_pid: Option<u32>,
     ) -> anyhow::Result<Restarted>;
+
+    /// After a job that succeeded: a Linux window still running the
+    /// window binary the install replaced gets [`STALE_WINDOW_GRACE`] to
+    /// reopen itself; one that does not (it predates `relaunch.rs`, or
+    /// hangs) is reopened from here. Nothing to do elsewhere.
+    fn reopen_stale_windows(&self, _kind: &InstallKind) {}
 }
 
 /// Everything one job needs, all from local config and the process itself.
@@ -292,17 +298,26 @@ pub(crate) fn run_locked(
     };
     step(&mut record, first, &mut log)?;
     let outcome = steps(&input, host, &mut record, &mut log, &mut step);
-    let finished = match outcome {
-        Ok(message) => record.finish(UpdateRunState::Succeeded, message),
+    let (finished, installed) = match outcome {
+        Ok((message, installed)) => (record.finish(UpdateRunState::Succeeded, message), installed),
         Err(error) => {
             if let Err(error) = writeln!(log, "!! {error:#}") {
                 tracing::debug!(%error, "update: could not append to the run log");
             }
-            record.finish(UpdateRunState::Failed, format!("{error}"))
+            (
+                record.finish(UpdateRunState::Failed, format!("{error}")),
+                false,
+            )
         }
     };
     records::write_run(input.paths, &finished)?;
     progress(finished.message.as_deref().unwrap_or_default());
+    // After the outcome is written: a window of this install's own run
+    // reopens once it reads it, so its grace starts here. Never run after a
+    // Download or an Already-up-to-date no-op.
+    if installed && finished.state == UpdateRunState::Succeeded {
+        host.reopen_stale_windows(&input.install);
+    }
     Ok(finished)
 }
 
@@ -314,9 +329,9 @@ fn steps(
     record: &mut RunRecord,
     log: &mut std::fs::File,
     step: &mut Step<'_>,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, bool)> {
     match input.job {
-        UpdateJob::Install => return install(input, host, record, log, step),
+        UpdateJob::Install => return install(input, host, record, log, step).map(|m| (m, true)),
         UpdateJob::Update | UpdateJob::Download => {}
     }
     let head = match fetch(input)? {
@@ -324,7 +339,7 @@ fn steps(
             // The running build is as new as the source: a staged build
             // has nothing left to give.
             records::clear_staged(input.paths)?;
-            return Ok(message);
+            return Ok((message, false));
         }
         // Installed already, by an install the serving backend outlived:
         // nothing to build or swap, only that backend to replace.
@@ -344,11 +359,12 @@ fn steps(
                         installed: true,
                     },
                 )?;
-                return Ok(format!(
-                    "{short} is already installed here. Restart to run it."
+                return Ok((
+                    format!("{short} is already installed here. Restart to run it."),
+                    false,
                 ));
             }
-            return restart_into(input, host, record, log, step, short);
+            return restart_into(input, host, record, log, step, short).map(|m| (m, true));
         }
         Fetched::Build(head) => head,
     };
@@ -358,7 +374,10 @@ fn steps(
             .and_then(|staged| staged.offer(input.running_commit))
             .is_some_and(|staged| staged.commit == head)
     {
-        return Ok(format!("{short} is downloaded. Restart to install it."));
+        return Ok((
+            format!("{short} is downloaded. Restart to install it."),
+            false,
+        ));
     }
     step(
         record,
@@ -368,9 +387,12 @@ fn steps(
     stage(input, host, &head, log)
         .map_err(|e| anyhow::anyhow!("The build failed: {e:#}. See the log."))?;
     if input.job == UpdateJob::Download {
-        return Ok(format!("Downloaded {short}. Restart to install it."));
+        return Ok((
+            format!("Downloaded {short}. Restart to install it."),
+            false,
+        ));
     }
-    install(input, host, record, log, step)
+    install(input, host, record, log, step).map(|m| (m, true))
 }
 
 /// What the fetch found.
@@ -1297,6 +1319,28 @@ impl UpdateHost for SystemUpdateHost {
             }
         }
     }
+
+    fn reopen_stale_windows(&self, kind: &InstallKind) {
+        let InstallKind::LinuxApp { dir } = kind else {
+            return;
+        };
+        let window = std::fs::canonicalize(dir)
+            .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: an unresolvable folder is compared as written
+            .join(LINUX_WINDOW);
+        let reopened = reopen_stale_windows_with(
+            STALE_WINDOW_GRACE,
+            STALE_WINDOW_POLL,
+            &mut || replaced_windows(&window),
+            &mut std::thread::sleep,
+            &mut |pid| reopen_window(pid, &window),
+        );
+        if !reopened.is_empty() {
+            tracing::debug!(
+                ?reopened,
+                "update: reopened windows still on the replaced binary"
+            );
+        }
+    }
 }
 
 /// The Linux desktop install's restart. `window`: the backend the window
@@ -1333,6 +1377,13 @@ pub(crate) fn restart_linux_app(
         Ok(Restarted::OpenWindow)
     }
 }
+
+#[path = "job_stale_windows.rs"]
+mod stale_windows;
+use stale_windows::{
+    STALE_WINDOW_GRACE, STALE_WINDOW_POLL, reopen_stale_windows_with, reopen_window,
+    replaced_windows,
+};
 
 #[cfg(test)]
 #[path = "job_tests.rs"]

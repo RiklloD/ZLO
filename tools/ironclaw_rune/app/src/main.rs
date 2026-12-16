@@ -275,6 +275,9 @@ fn main() {
         workspace::profile_icons::start(&mut s);
         chat::thumbs::start(&s);
         workspace::start(&mut s);
+        if !rune::is_headless() && !s.fixture {
+            relaunch::watch(s.rt.handle.clone());
+        }
         s
     });
     app.run();
