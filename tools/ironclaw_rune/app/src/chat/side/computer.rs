@@ -1,7 +1,7 @@
 //! Computer: how loaded each computer ZLO works on is right now. One card
-//! a computer: CPU, memory and disk as label · bar · value rows (t3code's
-//! machine load section of its thread details), the CPU over the last two
-//! minutes, then what the computer is (its address, version, settings and
+//! a computer: CPU, memory, disk and CPU temperature as label · bar ·
+//! value rows (t3code's machine load section of its thread details), the
+//! CPU and its temperature over the last two minutes, then what the computer is (its address, version, settings and
 //! computer use). What runs on each computer is the Agents tab's
 //! "Everywhere" view; a card links there.
 //!
@@ -61,6 +61,9 @@ struct Load {
     at: Option<Instant>,
     /// CPU in use (0..=1) at each reading, oldest first.
     cpu: VecDeque<f32>,
+    /// The CPU's temperature (°C) at each reading that had one, oldest
+    /// first.
+    temp: VecDeque<f32>,
     /// When the read in flight was asked for.
     asked: Option<Instant>,
     /// The last read failed.
@@ -179,6 +182,23 @@ pub(super) fn amount(bytes: u64, unit: f64) -> String {
     }
 }
 
+/// The temperature a CPU is hot at, and the one it throttles near: Intel
+/// and AMD parts stop at about 100 °C, Apple silicon at about 105 °C.
+const HOT_C: f64 = 85.;
+const CRITICAL_C: f64 = 95.;
+
+pub(super) fn temperature_pressure(celsius: f64) -> Pressure {
+    match celsius {
+        c if c >= CRITICAL_C => Pressure::Critical,
+        c if c >= HOT_C => Pressure::High,
+        _ => Pressure::Calm,
+    }
+}
+
+fn degrees(celsius: f64) -> String {
+    format!("{celsius:.0} °C")
+}
+
 fn percent(share: f64) -> String {
     format!("{:.0}%", share * 100.)
 }
@@ -281,10 +301,21 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
             // were not: the strip starts over.
             if load.at.is_none_or(|at| at.elapsed() > 3 * POLL) {
                 load.cpu.clear();
+                load.temp.clear();
             }
             load.cpu.push_back(cpu_share(&r) as f32);
             while load.cpu.len() > STRIP {
                 load.cpu.pop_front();
+            }
+            match r.cpu_temperature_c {
+                Some(celsius) => {
+                    load.temp.push_back(celsius as f32);
+                    while load.temp.len() > STRIP {
+                        load.temp.pop_front();
+                    }
+                }
+                // The sensor stopped answering: its old bars are not now.
+                None => load.temp.clear(),
             }
             load.latest = Some(r);
             load.at = Some(Instant::now());
@@ -294,15 +325,22 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
     }
 }
 
-/// A computer's readings for a scene or a test: `cpu` is the strip,
-/// oldest first.
-pub(super) fn fixture(s: &mut State, key: &str, r: EnvironmentResources, cpu: &[f32]) {
+/// A computer's readings for a scene or a test: `cpu` and `temp` are the
+/// strips, oldest first.
+pub(super) fn fixture(
+    s: &mut State,
+    key: &str,
+    r: EnvironmentResources,
+    cpu: &[f32],
+    temp: &[f32],
+) {
     s.workspace.computer.loads.insert(
         key.to_string(),
         Load {
             latest: Some(r),
             at: Some(Instant::now()),
             cpu: cpu.iter().copied().collect(),
+            temp: temp.iter().copied().collect(),
             asked: None,
             failed: false,
         },
@@ -324,12 +362,16 @@ fn cpu_now(load: &Load, r: &EnvironmentResources) -> (f64, Pressure) {
     (share, cpu_pressure(smooth))
 }
 
-/// The worst of a computer's three pressures.
+/// The worst of a computer's pressures.
 fn worst(load: &Load, r: &EnvironmentResources) -> Pressure {
     cpu_now(load, r)
         .1
         .max(memory_share(r).map_or(Pressure::Calm, memory_pressure))
         .max(disk_pressure(r))
+        .max(
+            r.cpu_temperature_c
+                .map_or(Pressure::Calm, temperature_pressure),
+        )
 }
 
 /// The dock header's words: the computer in use and its CPU.
@@ -417,21 +459,66 @@ fn meter(s: &State, key: String, name: &str, share: f64, pressure: Pressure, val
         .child(ui::line(value, xs_med(), pressure.ink(p, p.text)))
 }
 
-/// The CPU over the readings in hand: a bar a reading, the newest at the
+/// What a strip draws: its readings, how tall each bar is (0..=1) and how
+/// pressed, and the words for its peak.
+struct Series<'a> {
+    /// The strip's element key.
+    id: String,
+    title: &'static str,
+    readings: &'a VecDeque<f32>,
+    height: fn(f32) -> f32,
+    pressure: fn(f64) -> Pressure,
+    peak: fn(f64) -> String,
+}
+
+/// The CPU's share over the readings in hand.
+fn cpu_series<'a>(key: &'a str, load: &'a Load) -> Series<'a> {
+    Series {
+        id: format!("computer-strip-{key}"),
+        title: "CPU OVER TIME",
+        readings: &load.cpu,
+        height: |share| share,
+        pressure: cpu_pressure,
+        peak: percent,
+    }
+}
+
+/// The CPU's temperature: bars from 30 °C (a cool idle) to 100 °C, so a
+/// climb shows.
+fn temp_series<'a>(key: &'a str, load: &'a Load) -> Series<'a> {
+    Series {
+        id: format!("computer-temp-strip-{key}"),
+        title: "TEMPERATURE OVER TIME",
+        readings: &load.temp,
+        height: |celsius| (celsius - 30.) / 70.,
+        pressure: temperature_pressure,
+        peak: degrees,
+    }
+}
+
+/// A series over the readings in hand: a bar a reading, the newest at the
 /// right; readings not taken yet are flat.
-fn strip(s: &State, key: &str, load: &Load) -> El {
+fn strip(s: &State, series: Series<'_>) -> El {
     let p = &s.palette;
+    let Series {
+        id,
+        title,
+        readings,
+        height,
+        pressure,
+        peak,
+    } = series;
     let mut bars = row().w_full().h(STRIP_H).gap(1.).items_end().a11y_hidden();
-    let blank = STRIP - load.cpu.len().min(STRIP);
+    let blank = STRIP - readings.len().min(STRIP);
     for ix in 0..STRIP {
-        let reading = ix.checked_sub(blank).and_then(|at| load.cpu.get(at));
+        let reading = ix.checked_sub(blank).and_then(|at| readings.get(at));
         let newest = ix == STRIP - 1;
         bars = bars.child(match reading {
-            Some(share) => el()
+            Some(value) => el()
                 .grow(1.)
-                .h((2. + (STRIP_H - 2.) * share.clamp(0., 1.)).round())
+                .h((2. + (STRIP_H - 2.) * height(*value).clamp(0., 1.)).round())
                 .radius(1.)
-                .fill(match cpu_pressure(f64::from(*share)) {
+                .fill(match pressure(f64::from(*value)) {
                     Pressure::Calm if newest => p.text_muted,
                     Pressure::Calm => p.text_faint,
                     hot => hot.ink(p, p.text_faint),
@@ -439,13 +526,13 @@ fn strip(s: &State, key: &str, load: &Load) -> El {
             None => el().grow(1.).h(2.).radius(1.).fill(p.border_strong),
         });
     }
-    let peak = load.cpu.iter().copied().fold(0_f32, f32::max);
-    let span = match load.cpu.len() * POLL.as_secs() as usize {
+    let top = readings.iter().copied().fold(0_f32, f32::max);
+    let span = match readings.len() * POLL.as_secs() as usize {
         secs if secs < 60 => format!("{secs} s ago"),
         secs => format!("{} min ago", secs / 60),
     };
     col()
-        .key(format!("computer-strip-{key}"))
+        .key(id)
         .w_full()
         .px(PAD)
         .gap(5.)
@@ -453,10 +540,10 @@ fn strip(s: &State, key: &str, load: &Load) -> El {
             row()
                 .w_full()
                 .items_center()
-                .child(ui::line("CPU OVER TIME", micro_semi(), p.text_faint))
+                .child(ui::line(title, micro_semi(), p.text_faint))
                 .child(ui::grow())
                 .child(ui::line(
-                    format!("peak {}", percent(f64::from(peak))),
+                    format!("peak {}", peak(f64::from(top))),
                     tiny(),
                     p.text_faint,
                 )),
@@ -496,6 +583,11 @@ fn standing(s: &State, m: &Machine<'_>, load: Option<&Load>) -> (String, Color) 
     }
     if disk_pressure(r) > Pressure::Calm {
         pressed.push("disk is nearly full");
+    }
+    if r.cpu_temperature_c
+        .is_some_and(|c| temperature_pressure(c) > Pressure::Calm)
+    {
+        pressed.push("CPU is hot");
     }
     if pressed.is_empty() {
         let cores = match r.cpu_count {
@@ -661,10 +753,35 @@ fn card(s: &State, k: &Kit, m: &Machine<'_>) -> El {
                     .help(format!("{} free", amount(r.disk_available_bytes, GB))),
                 );
             }
+            if let Some(celsius) = r.cpu_temperature_c {
+                let pressure = temperature_pressure(celsius);
+                meters = meters.child(
+                    meter(
+                        s,
+                        format!("computer-temp-{}", m.key),
+                        "Temp",
+                        celsius / 100.,
+                        pressure,
+                        degrees(celsius),
+                    )
+                    .help(format!(
+                        "CPU temperature: {} at its hottest core. Hot from {}, throttling near {}.",
+                        degrees(celsius),
+                        degrees(HOT_C),
+                        degrees(CRITICAL_C),
+                    )),
+                );
+            }
             out = out
                 .child(meters)
                 .child(el().h(2.))
-                .child(strip(s, &m.key, load))
+                .child(strip(s, cpu_series(&m.key, load)));
+            if !load.temp.is_empty() {
+                out = out
+                    .child(el().h(2.))
+                    .child(strip(s, temp_series(&m.key, load)));
+            }
+            out = out
                 .child(el().h(2.))
                 .child(rule(s))
                 .child(agents_row(s, m, r));

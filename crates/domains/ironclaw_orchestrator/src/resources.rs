@@ -1,4 +1,4 @@
-//! This machine's CPU, memory and disk headroom: for load balancing new
+//! This machine's CPU, memory and disk headroom (and how hot its CPU runs): for load balancing new
 //! work across linked environments, and for the app's Computer tab. Best
 //! effort: a reading that fails reports zeros (or no CPU share), which
 //! [`EnvironmentResources::pressure`] treats as idle.
@@ -14,6 +14,7 @@ pub async fn probe() -> EnvironmentResources {
         let mut resources = read();
         resources.cpu_usage = cpu_usage();
         (resources.disk_total_bytes, resources.disk_available_bytes) = disk();
+        resources.cpu_temperature_c = crate::temperature::cpu_celsius();
         resources
     })
     .await
@@ -290,6 +291,11 @@ mod tests {
             assert!((0.0..=1.0).contains(&cpu), "{cpu}");
             assert!(r.disk_total_bytes > 0);
             assert!(r.disk_available_bytes <= r.disk_total_bytes);
+            // Virtual machines and CI runners have no sensors; a reading
+            // that is there is a believable one.
+            if let Some(t) = r.cpu_temperature_c {
+                assert!((1.0..150.0).contains(&t), "{t}");
+            }
         }
     }
 

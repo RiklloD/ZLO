@@ -234,6 +234,10 @@ pub struct EnvironmentResources {
     pub disk_total_bytes: u64,
     #[serde(default)]
     pub disk_available_bytes: u64,
+    /// The hottest CPU die sensor, in °C. `None` where the platform
+    /// reports none, and from a backend that predates the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_temperature_c: Option<f64>,
 }
 
 impl EnvironmentResources {
@@ -781,6 +785,7 @@ mod tests {
         let r: EnvironmentResources = serde_json::from_str(old).expect("older shape");
         assert_eq!(r.cpu_usage, None);
         assert_eq!((r.disk_total_bytes, r.disk_available_bytes), (0, 0));
+        assert_eq!(r.cpu_temperature_c, None);
     }
 
     #[test]
