@@ -9,7 +9,7 @@ use rune_kit::Kit;
 use zlo_client::environment_access::PeerLinkAccess;
 use zlo_client::environments::THIS_MAC;
 use zlo_client::os_words::{THIS_COMPUTER, THIS_COMPUTER_UPPER};
-use zlo_client::peer_link_pair::{Blocker, LinkState};
+use zlo_client::peer_link_pair::{Blocker, BothWays, LinkState};
 
 use super::roles::{self, AgentFix, DirStatus};
 use crate::pages::common::controls::{press_button, styled};
@@ -92,8 +92,9 @@ pub(crate) struct AgentModel {
     pub fix: Option<AgentFix>,
     /// "Turn on Tailscale access" here fixes the inbound direction.
     pub access_here: bool,
-    /// The Linux-only Tailscale operator step on the other computer.
-    pub hint: Option<String>,
+    /// The Linux-only Tailscale operator step, on the other computer
+    /// and/or this one.
+    pub hints: Vec<String>,
 }
 
 /// The Agents section's content for computer `key`, or `None` when there
@@ -111,7 +112,7 @@ pub(crate) fn agent_model(s: &State, key: &str, label: &str) -> Option<AgentMode
             summary: Some((line.text, line.tone)),
             fix: line.can_link.then_some(AgentFix::LinkBoth),
             access_here: line.access_here,
-            hint: None,
+            hints: Vec::new(),
         });
     };
     let out = roles::dir_status(
@@ -127,9 +128,12 @@ pub(crate) fn agent_model(s: &State, key: &str, label: &str) -> Option<AgentMode
         label,
     );
     let fix = roles::agent_fix(&out, &back);
-    let hint = (both.here_to_there == LinkState::Blocked(Blocker::TargetUnreachableAddress)
-        && agent_links::target_is_linux(s, key))
-    .then(|| format!("On {label}, run `sudo tailscale set --operator=$USER` first."));
+    let hints = operator_hints(
+        both,
+        label,
+        agent_links::target_is_linux(s, key),
+        cfg!(target_os = "linux"),
+    );
     Some(AgentModel {
         rows: Some([
             (roles::direction_title(THIS_COMPUTER_UPPER, label), out),
@@ -138,8 +142,32 @@ pub(crate) fn agent_model(s: &State, key: &str, label: &str) -> Option<AgentMode
         summary: None,
         fix,
         access_here: line.access_here,
-        hint,
+        hints,
     })
+}
+
+/// On Linux, Tailscale access needs `sudo tailscale set --operator=$USER`
+/// once: said for `label` when the outbound direction cannot reach it,
+/// and for this computer when the inbound one cannot reach here.
+pub(crate) fn operator_hints(
+    both: &BothWays,
+    label: &str,
+    there_is_linux: bool,
+    here_is_linux: bool,
+) -> Vec<String> {
+    let unreachable = LinkState::Blocked(Blocker::TargetUnreachableAddress);
+    let mut hints = Vec::new();
+    if both.here_to_there == unreachable && there_is_linux {
+        hints.push(format!(
+            "On {label}, run `sudo tailscale set --operator=$USER` first."
+        ));
+    }
+    if both.there_to_here == unreachable && here_is_linux {
+        hints.push(format!(
+            "On {THIS_COMPUTER}, run `sudo tailscale set --operator=$USER` first."
+        ));
+    }
+    hints
 }
 
 /// The link this computer holds to `key`: its access and whether it was
@@ -203,6 +231,13 @@ pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<
                     )
                     .child(tag(p, &status.pill(), status.tone())),
             );
+            if let Some(why) = status.reason() {
+                lines = lines.child(
+                    styled(why.to_string(), xs(), p.danger)
+                        .wrap()
+                        .key(format!("agents-why-{ix}-{key}")),
+                );
+            }
         }
     }
     if let Some((text, tone)) = &model.summary {
@@ -213,8 +248,11 @@ pub(super) fn agents_body(s: &State, k: &Kit, key: &str, label: &str) -> Option<
         };
         lines = lines.child(styled(text.clone(), xs(), ink).wrap());
     }
-    if let Some(hint) = &model.hint {
+    for hint in &model.hints {
         lines = lines.child(styled(hint.clone(), xs(), p.text_faint).wrap());
+    }
+    if model.rows.is_some() {
+        lines = lines.child(styled(roles::ACCESS_LEGEND, xs(), p.text_faint).wrap());
     }
     let mut actions = col().gap(6.);
     if let Some(fix) = model.fix {

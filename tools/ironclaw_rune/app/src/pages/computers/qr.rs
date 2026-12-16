@@ -11,7 +11,7 @@
 use qrcode::{Color as QrColor, EcLevel, QrCode};
 use rune::{Color, El, Pixels, SurfaceFit, TextStyle, col, el, row, text};
 use rune_kit::Kit;
-use zlo_client::environment_access::{DevicePairedBy, DeviceScope, DeviceSummary};
+use zlo_client::environment_access::{DevicePairedBy, DeviceSummary};
 
 use crate::design::{Palette, motion};
 use crate::pages::common::controls::{muted, press_button, styled};
@@ -501,7 +501,7 @@ fn devices_block(s: &State, k: &Kit) -> El {
                 ));
             }
             col_el = col_el.child(hdr).child(
-                styled(roles::DEVICES_EXPLAINER, xs(), p.text_faint)
+                styled(roles::devices_explainer(&target), xs(), p.text_faint)
                     .px(16.)
                     .pb(4.),
             );
@@ -555,9 +555,6 @@ fn device_row(s: &State, k: &Kit, d: &DeviceSummary, target: &str) -> El {
         DevicePairedBy::OneTimeCode => "Paired with a code".to_string(),
         DevicePairedBy::TailnetIdentity => "Paired by tailnet login".to_string(),
     };
-    if d.peer_link.is_none() && d.scopes == vec![DeviceScope::OrchestrationRead] {
-        caption = format!("Read-only · {caption}");
-    }
     if let Some(os) = roles::os_badge(&d.os) {
         caption = format!("{os} · {caption}");
     }
