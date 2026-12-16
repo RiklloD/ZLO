@@ -46,6 +46,8 @@ pub(crate) struct FakeRuntime {
     pub(crate) memories: Mutex<Vec<Option<RecalledMemory>>>,
     /// Runs turns in a worktree (`supports_work_dir`).
     pub(crate) work_dir: bool,
+    /// The folder its agents work in by default (`default_work_dir`).
+    pub(crate) home: Option<std::path::PathBuf>,
     /// Threads this runtime no longer knows: starting a turn on one fails.
     pub(crate) unknown: Mutex<Vec<ThreadId>>,
     /// Turn starts refused because the thread was unknown.
@@ -106,6 +108,9 @@ impl TurnRuntime for FakeRuntime {
     }
     fn supports_work_dir(&self) -> bool {
         self.work_dir
+    }
+    fn default_work_dir(&self) -> Option<std::path::PathBuf> {
+        self.home.clone()
     }
     async fn catalog(&self, _scope: &ThreadScope) -> Result<Vec<CatalogProvider>, RuntimeError> {
         Ok(self

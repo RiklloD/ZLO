@@ -681,6 +681,7 @@ async fn make_link_parent(h: &Harness, device: &str) -> ThreadId {
         device_id: device.into(),
         label: "laptop".into(),
         access: ironclaw_product_contracts::environment_access::PeerLinkAccess::Full,
+        caller_key: None,
     };
     h.engine
         .store()

@@ -28,6 +28,18 @@ pub(crate) struct WorktreePlan {
     base: CommitId,
 }
 
+impl WorktreePlan {
+    /// A worktree of `repo_root` at `base` (a folder that came from another
+    /// computer, `crate::peer_arrive`), not at a thread folder's HEAD.
+    pub(crate) fn at(source_dir: PathBuf, repo_root: PathBuf, base: CommitId) -> Self {
+        Self {
+            source_dir,
+            repo_root,
+            base,
+        }
+    }
+}
+
 /// Dirty files listed in a view.
 const DIRTY_LIST_MAX: usize = 50;
 

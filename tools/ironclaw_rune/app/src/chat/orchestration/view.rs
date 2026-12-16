@@ -422,6 +422,10 @@ fn strip(s: &State, chat: &ChatState, k: &Kit) -> Option<El> {
     })
 }
 
+/// What pressing a subagent row does: open its thread, here or on the
+/// computer it runs on.
+type OpenRow = Box<dyn Fn(&mut State)>;
+
 /// A delegated task inline where its turn launched it (t3code's subagent
 /// row): the engine's logo with a status dot, the title, one line of what
 /// it said or found, its status and time, and a chevron to its thread.
@@ -497,14 +501,33 @@ pub fn subagent_row(
         .child(subagent_avatar(s, task))
         .child(middle)
         .child(right);
-    if let Some(child) = task.child_thread_id.clone() {
+    let open: Option<OpenRow> =
+        match (task.child_thread_id.clone(), task.remote_thread()) {
+            (Some(child), _) => Some(Box::new(move |s: &mut State| {
+                crate::workspace::open_thread(s, child.clone())
+            })),
+            // A child on a linked computer: its thread there.
+            (None, Some((env, label, thread))) => {
+                let (env, label, thread) = (env.to_string(), label.to_string(), thread.to_string());
+                let here = chat.thread_id.clone();
+                Some(Box::new(move |s: &mut State| {
+                    if let Err(hint) =
+                        crate::remote::peers::open_linked_thread(s, &env, &label, thread.clone())
+                    {
+                        crate::chat::report_error(s, &here, hint);
+                    }
+                }))
+            }
+            (None, None) => None,
+        };
+    if let Some(open) = open {
         line = line
             .child(ico(&icons::CHEVRON_RIGHT, ICON_XS, p.text_faint).group_color(p.text_muted))
             .hover(p.hover)
             .hover_motion(motion::hover(), motion::hover())
             .cursor(rune::Cursor::Pointer)
             .role("button")
-            .on_press(move |s: &mut State| crate::workspace::open_thread(s, child.clone()))
+            .on_press(move |s: &mut State| open(s))
             .press_scale(motion::press_card());
     }
     line
@@ -565,7 +588,11 @@ pub(crate) fn subagent_version(task: &TaskView, preview: Option<&str>) -> u64 {
         task.status.label(),
         preview,
         task.cancel_requested,
-        &task.child_thread_id,
+        (
+            &task.child_thread_id,
+            &task.remote_thread_id,
+            &task.awaiting_message,
+        ),
         (&task.provider, &task.runtime, &task.model),
         (task.created_at, task.started_at, task.finished_at),
         (task.limit_reset_at, task.pending_children),
@@ -580,6 +607,16 @@ pub(crate) fn subagent_version(task: &TaskView, preview: Option<&str>) -> u64 {
 
 /// The row's status word: why a waiting task waits, else its state.
 pub(crate) fn subagent_status(task: &TaskView, now: i64) -> String {
+    // Waiting on the person (here or on the computer it runs on).
+    if task.status.is_live()
+        && let Some(message) = task.awaiting_message.as_deref()
+    {
+        let mut chars = message.chars();
+        return match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => String::new(),
+        };
+    }
     match (task.status, task.limit_reset_at) {
         (TaskStatus::Waiting, Some(at)) => format!("Usage limit, resumes {}", countdown(at, now)),
         (TaskStatus::WaitingChildren, _) if task.pending_children > 0 => {

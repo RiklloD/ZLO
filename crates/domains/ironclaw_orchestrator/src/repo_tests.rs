@@ -23,7 +23,7 @@ use crate::worktree::{
 
 /// `sh -c` in its own process group, like the host process port: streamed
 /// output, kill ends the group.
-struct ShellRunner;
+pub(crate) struct ShellRunner;
 
 struct ShellProcess {
     child: tokio::process::Child,
@@ -145,7 +145,7 @@ impl HostCommandRunner for ShellRunner {
     }
 }
 
-struct NoApprover;
+pub(crate) struct NoApprover;
 
 #[async_trait]
 impl HookApprover for NoApprover {

@@ -625,6 +625,56 @@ async fn a_delegated_child_keeps_the_title_its_parent_gave_it() {
     assert_eq!(child.title.as_deref(), Some("↳ Blason ID"));
 }
 
+/// A linked computer's hidden parent has no inbox row, and what it
+/// delegated here shows as top-level rows, not folded under it.
+#[tokio::test]
+async fn a_linked_computers_hidden_parent_has_no_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(Arc::clone(&db)).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    let scope = ThreadScope {
+        tenant_id: TenantId::new("t1").unwrap(),
+        user_id: UserId::new("u1").unwrap(),
+        agent_id: None,
+        project_id: None,
+    };
+    for id in ["peer-link-dev1", "linked-child"] {
+        engine
+            .ensure_thread(&ThreadId::new(id).unwrap(), &scope, None)
+            .await
+            .unwrap();
+    }
+    let conn = db.connect().unwrap();
+    conn.execute(
+        "INSERT INTO orch_tasks (id, parent_thread, child_thread, root_thread, depth, \
+             title, role, runtime_id, provider, prompt, status, created_at) \
+             VALUES ('task_l', 'peer-link-dev1', 'linked-child', 'peer-link-dev1', 1, \
+             'From laptop: look', 'general', 'ironclaw', 'p', 'x', 'running', 1)",
+        (),
+    )
+    .await
+    .unwrap();
+    let surface = OrchestratedProductSurface::new(Arc::new(Inner), Arc::clone(&engine), None);
+    let list = list_of(&surface, "u1").await;
+    assert!(
+        !list.rows.iter().any(|r| r.thread_id == "peer-link-dev1"),
+        "{:?}",
+        list.rows.iter().map(|r| &r.thread_id).collect::<Vec<_>>()
+    );
+    let child = list
+        .rows
+        .iter()
+        .find(|r| r.thread_id == "linked-child")
+        .unwrap();
+    assert_eq!(child.parent_thread_id, None);
+}
+
 #[tokio::test]
 async fn inbox_profiles_carry_their_working_folder() {
     let dir = tempfile::tempdir().unwrap();

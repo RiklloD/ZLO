@@ -1,0 +1,180 @@
+//! `t3_thread action="list"` and `action="read"`: an agent finds the
+//! threads it may see and reads their latest messages, here or on a linked
+//! computer (`environment`). Linked work below full access sees only the
+//! threads its link started (the same fence as every other thread call,
+//! `crate::peer`), and a link's hidden parent is never listed.
+
+use ironclaw_host_api::ids::ThreadId;
+use ironclaw_product_contracts::environment_access::PeerLinkAccess;
+use serde_json::{Value, json};
+
+use crate::engine::{CallContext, Engine, Result};
+use crate::error::OrchestratorError;
+use crate::model::*;
+use crate::runtime::HistoryRole;
+use crate::store::{Cols, s};
+
+/// Threads one list returns at most (and by default).
+const LIST_MAX: usize = 50;
+const LIST_DEFAULT: usize = 20;
+/// Messages one read returns at most (and by default).
+const READ_MAX: usize = 100;
+const READ_DEFAULT: usize = 20;
+/// Characters of one message a read keeps.
+const MESSAGE_CHARS: usize = 4_000;
+
+fn role(role: HistoryRole) -> &'static str {
+    match role {
+        HistoryRole::User => "user",
+        HistoryRole::Assistant => "assistant",
+        HistoryRole::Tool => "tool",
+        HistoryRole::System => "system",
+    }
+}
+
+impl Engine {
+    /// The link a caller's reads are fenced to: linked work below full
+    /// access sees only its link's threads. `None`: the caller's scope.
+    pub(crate) async fn read_fence(&self, ctx: &CallContext) -> Result<Option<ThreadId>> {
+        let origin = match self.store.link_origin(&ctx.thread_id).await? {
+            Some(origin) => origin,
+            None => match self.store.task_for_child(&ctx.thread_id).await? {
+                // A link child's subagent: fenced like the child.
+                Some(task) => match self.store.link_origin(&task.root_thread).await? {
+                    Some(origin) => origin,
+                    None => return Ok(None),
+                },
+                None => return Ok(None),
+            },
+        };
+        if origin.access == PeerLinkAccess::Full {
+            return Ok(None);
+        }
+        Ok(Some(crate::peer::link_thread_id(&origin.device_id)?))
+    }
+
+    /// Whether `thread` lies under `link` (a link child or its descendant).
+    pub(crate) async fn under_link(&self, thread: &ThreadId, link: &ThreadId) -> Result<bool> {
+        let Some(task) = self.store.task_for_child(thread).await? else {
+            return Ok(false);
+        };
+        Ok(&task.root_thread == link || &task.parent_thread == link)
+    }
+
+    /// `t3_thread action="list"`: the newest threads of `scope`, only those
+    /// under `fence` when one applies.
+    pub(crate) async fn thread_list(
+        &self,
+        scope: &ThreadScope,
+        fence: Option<&ThreadId>,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        let limit = limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
+        let under = match fence {
+            Some(_) => {
+                "AND t.thread_id IN (WITH RECURSIVE tree(id) AS ( \
+                   SELECT child_thread FROM orch_tasks WHERE parent_thread = ?3 \
+                     AND child_thread IS NOT NULL \
+                   UNION SELECT k.child_thread FROM orch_tasks k JOIN tree ON k.parent_thread = tree.id \
+                     WHERE k.child_thread IS NOT NULL) SELECT id FROM tree)"
+            }
+            None => "",
+        };
+        let sql = format!(
+            "SELECT t.thread_id, t.title, t.runtime_id, t.provider, t.model, t.turn_state, \
+               t.updated_at, (SELECT k.parent_thread FROM orch_tasks k \
+                 WHERE k.child_thread = t.thread_id ORDER BY k.created_at LIMIT 1) \
+             FROM orch_threads t WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
+               AND t.thread_id NOT LIKE '{prefix}%' {under} \
+             ORDER BY t.updated_at DESC LIMIT {limit}",
+            prefix = crate::peer::LINK_THREAD_PREFIX,
+        );
+        let mut params = vec![s(scope.tenant_id.as_str()), s(scope.user_id.as_str())];
+        if let Some(link) = fence {
+            params.push(s(link.as_str()));
+        }
+        let threads = self
+            .store
+            .rows(&sql, params, |r| {
+                let mut c = Cols::new(r);
+                let id = c.text()?;
+                let title = c.otext()?;
+                let runtime = c.text()?;
+                let provider = c.otext()?;
+                let model = c.otext()?;
+                let state = c.text()?;
+                let updated = c.int()?;
+                // A link child's parent is the link's hidden thread: none.
+                let parent = c.otext()?.filter(|p| !crate::peer::is_link_thread_id(p));
+                Ok(json!({
+                    "threadId": id, "title": title, "runtime": runtime, "provider": provider,
+                    "model": model, "state": state, "running": state == "running",
+                    "updatedAt": updated, "parentThreadId": parent,
+                }))
+            })
+            .await?;
+        Ok(json!({"threads": threads, "fenced": fence.is_some()}))
+    }
+
+    /// `t3_thread action="read"`: the latest `limit` messages of `thread`
+    /// (tool calls and results included), oldest first.
+    pub(crate) async fn thread_read(
+        &self,
+        ctx: &CallContext,
+        thread: &ThreadId,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        if crate::peer::is_link_thread_id(thread.as_str()) {
+            return Err(OrchestratorError::not_found(
+                "thread_not_found",
+                format!("No thread {thread} for this user."),
+            ));
+        }
+        if let Some(link) = self.read_fence(ctx).await?
+            && !self.under_link(thread, &link).await?
+        {
+            return Err(OrchestratorError::request(
+                "peer_refused",
+                "This link may only read threads it started.",
+            ));
+        }
+        let record = self.owned_thread(thread, &ctx.scope).await?;
+        let limit = limit.unwrap_or(READ_DEFAULT).clamp(1, READ_MAX);
+        let messages = self.history(&record).await?;
+        let visible: Vec<_> = messages.iter().filter(|m| !m.hidden).collect();
+        let total = visible.len();
+        let latest: Vec<Value> = visible
+            .into_iter()
+            .skip(total.saturating_sub(limit))
+            .map(|m| {
+                json!({
+                    "role": role(m.role), "text": clip(&m.text, MESSAGE_CHARS),
+                    "toolCalls": m.tool_calls, "runId": m.run_id, "at": m.at,
+                })
+            })
+            .collect();
+        Ok(json!({
+            "threadId": thread.as_str(), "title": record.title,
+            "state": record.turn_state.as_str(), "running": record.is_running(),
+            "messages": latest, "total": total, "truncated": total > limit,
+        }))
+    }
+
+    /// `t3_thread action="list"` for `ctx`, fenced like its reads.
+    pub(crate) async fn thread_list_for(
+        &self,
+        ctx: &CallContext,
+        limit: Option<usize>,
+    ) -> Result<Value> {
+        let fence = self.read_fence(ctx).await?;
+        self.thread_list(&ctx.scope, fence.as_ref(), limit).await
+    }
+}
+
+/// `limit` from a tool input, when it is a positive count.
+pub(crate) fn limit_arg(input: &Value) -> Option<usize> {
+    input["limit"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| *n > 0)
+}

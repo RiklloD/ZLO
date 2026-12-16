@@ -107,8 +107,11 @@ impl PeerLinkService for Loopback {
 
 /// Two computers: `here` linked to `there` (full access).
 async fn linked() -> (Harness, Harness, Arc<Loopback>) {
-    let here = harness().await;
-    let there = harness().await;
+    link_pair(harness().await, harness().await)
+}
+
+/// `here` linked to `there`.
+fn link_pair(here: Harness, there: Harness) -> (Harness, Harness, Arc<Loopback>) {
     let link = Arc::new(Loopback {
         receiver: PeerReceiver::new(Arc::clone(&there.engine), scope()),
         sent: Mutex::new(Vec::new()),
@@ -446,5 +449,464 @@ async fn a_persons_remote_cancel_survives_an_unattended_cancel_refused() {
             remote.cancel_requested || remote.status.is_terminal(),
             "person_first={person_first}: the person's cancel reached there: {remote:?}"
         );
+    }
+}
+
+/// Every followed remote task is due now.
+async fn due_now(here: &Harness) {
+    here.db
+        .connect()
+        .unwrap()
+        // safety: one test-only statement, nothing to keep atomic
+        .execute("UPDATE orch_remote_tasks SET next_poll_at = 0", ())
+        .await
+        .unwrap();
+}
+
+fn task_id(view: &Value) -> crate::model::TaskId {
+    crate::model::TaskId::new(view["taskId"].as_str().unwrap()).unwrap()
+}
+
+/// A child on the other computer that waits on the person there (an
+/// approval) shows here: the task reads `waiting_for_input` with what it
+/// waits for and where, and the parent's inbox row needs the person
+/// instead of sitting in Background. The task view names the thread there
+/// (`remoteThreadId`, `remoteTaskId`, `environmentId`) so the app can open
+/// it. Answered there, the wait clears here.
+#[tokio::test]
+async fn a_remote_childs_wait_for_approval_surfaces_on_the_caller() {
+    let (here, there, _link) = linked().await;
+    let view = delegate_there(&here, &ctx("peer-wait")).await;
+    let id = task_id(&view);
+    let child = last_started(&there);
+    there
+        .engine
+        .store()
+        .set_awaiting(
+            &child,
+            None,
+            crate::inbox::AwaitingKind::Approval,
+            crate::model::now_ms(),
+        )
+        .await
+        .unwrap();
+    due_now(&here).await;
+    here.engine.tick().await;
+
+    let status = here
+        .engine
+        .task_status(&ctx("peer-wait"), &id)
+        .await
+        .unwrap();
+    assert_eq!(status["workState"], "waiting_for_input", "{status}");
+    assert_eq!(status["awaiting"], "approval", "{status}");
+    assert!(
+        status["awaitingMessage"]
+            .as_str()
+            .unwrap()
+            .contains("approval on vps"),
+        "{status}"
+    );
+    assert_eq!(status["remoteThreadId"], child.as_str(), "{status}");
+    assert_eq!(status["environmentId"], ENV, "{status}");
+    assert!(status["remoteTaskId"].is_string(), "{status}");
+
+    let owner = crate::profiles::ProfileOwner::from(&scope());
+    let parent = |threads: Vec<crate::inbox::InboxThread>| {
+        threads
+            .into_iter()
+            .find(|t| t.thread_id.as_str() == "peer-wait")
+            .unwrap()
+    };
+    let row = parent(here.engine.store().inbox_threads(&owner).await.unwrap());
+    assert!(row.facts.awaiting_elsewhere, "{row:?}");
+    let (_, badge) = crate::inbox::classify(&row.facts, None, 0, crate::model::now_ms());
+    assert_eq!(
+        badge,
+        Some(ironclaw_product_contracts::inbox::InboxStatus::NeedsInput)
+    );
+
+    there.engine.store().clear_awaiting(&child).await.unwrap();
+    due_now(&here).await;
+    here.engine.tick().await;
+    let status = here
+        .engine
+        .task_status(&ctx("peer-wait"), &id)
+        .await
+        .unwrap();
+    assert_eq!(status["workState"], "working", "{status}");
+    let row = parent(here.engine.store().inbox_threads(&owner).await.unwrap());
+    assert!(!row.facts.awaiting_elsewhere, "{row:?}");
+}
+
+/// An agent here finds the threads its link started on the other computer
+/// (`t3_thread list`) and reads one (`t3_thread read`), tool calls
+/// included. The link's hidden parent and threads the link did not start
+/// stay out of sight below full access.
+#[tokio::test]
+async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
+    let (here, there, _link) = linked().await;
+    let caller = ctx("peer-read");
+    delegate_there(&here, &caller).await;
+    let child = last_started(&there);
+    let mut said = crate::tests::msg(crate::runtime::HistoryRole::Assistant, "Mail is fine");
+    said.tool_calls = vec!["bash(ls)".into()];
+    there.rt.history.lock().unwrap().insert(
+        child.clone(),
+        vec![
+            crate::tests::msg(crate::runtime::HistoryRole::User, "look at Mail"),
+            said,
+        ],
+    );
+    let private = ThreadId::new("private-there").unwrap();
+    there
+        .engine
+        .ensure_thread(&private, &scope(), None)
+        .await
+        .unwrap();
+
+    let list = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "list", "environment": "vps"}),
+        )
+        .await;
+    let ids: Vec<&str> = list["threads"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .map(|t| t["threadId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![child.as_str()], "{list}");
+    assert_eq!(list["environment"], "vps");
+
+    let read = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "read", "thread": child.as_str(), "environment": "vps"}),
+        )
+        .await;
+    let messages = read["messages"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{read}"));
+    assert_eq!(messages.len(), 2, "{read}");
+    assert_eq!(messages[1]["text"], "Mail is fine");
+    assert_eq!(messages[1]["toolCalls"][0], "bash(ls)");
+
+    let refused = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "read", "thread": "private-there", "environment": "vps"}),
+        )
+        .await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert_eq!(refused["error"], "peer_refused", "{refused}");
+}
+
+/// A follow-up sent to the child there after its task ended here: the
+/// reply there comes back as a fresh result instead of being dropped on
+/// the link's hidden parent.
+#[tokio::test]
+async fn a_late_reply_from_a_remote_child_reaches_the_caller() {
+    let (here, there, _link) = linked().await;
+    let caller = ctx("peer-late");
+    let view = delegate_there(&here, &caller).await;
+    let id = task_id(&view);
+    let child = last_started(&there);
+    crate::tests::finish(
+        &there.engine,
+        &child,
+        crate::runtime::TurnOutcome::completed(Some("first answer".into())),
+    )
+    .await;
+    due_now(&here).await;
+    here.engine.tick().await;
+    let task = here.engine.store().task(&id).await.unwrap().unwrap();
+    assert_eq!(task.status, crate::model::TaskStatus::Completed, "{task:?}");
+    assert!(task.result.as_deref().unwrap().contains("first answer"));
+
+    let sent = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &caller,
+            &json!({"action": "send", "thread": child.as_str(), "message": "and the rest?",
+                    "environment": "vps"}),
+        )
+        .await;
+    assert_ne!(sent["ok"], false, "{sent}");
+    crate::tests::finish(
+        &there.engine,
+        &child,
+        crate::runtime::TurnOutcome::completed(Some("second answer".into())),
+    )
+    .await;
+    due_now(&here).await;
+    here.engine.tick().await;
+    let task = here.engine.store().task(&id).await.unwrap().unwrap();
+    let result = task.result.clone().unwrap_or_default();
+    assert!(result.contains("second answer"), "{task:?}");
+    let record = here.engine.store().remote_task(&id).await.unwrap().unwrap();
+    assert_eq!(record.followup_until, None, "answered: no longer followed");
+}
+
+/// Several threads here share one link (one hidden parent there): each
+/// gets its own share of the task cap, so a busy thread never starves
+/// another.
+#[tokio::test]
+async fn one_busy_thread_never_starves_another_on_the_same_link() {
+    let (here, there, _link) = linked().await;
+    let cap = there
+        .engine
+        .store()
+        .settings()
+        .await
+        .unwrap()
+        .max_running_per_parent;
+    for _ in 0..cap {
+        let view = delegate_there(&here, &ctx("peer-busy")).await;
+        let record = here
+            .engine
+            .store()
+            .remote_task(&task_id(&view))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(record.remote_task_id.is_some(), "{record:?}");
+    }
+    let view = delegate_there(&here, &ctx("peer-other")).await;
+    let record = here
+        .engine
+        .store()
+        .remote_task(&task_id(&view))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        record.remote_task_id.is_some(),
+        "the other thread's task started there: {record:?}"
+    );
+}
+
+/// The link's hidden parent takes no turns, a person's included.
+#[tokio::test]
+async fn a_link_parent_refuses_a_direct_turn() {
+    let (here, there, _link) = linked().await;
+    delegate_there(&here, &ctx("peer-direct")).await;
+    let link = crate::peer::link_thread_id(DEVICE).unwrap();
+    let error = there
+        .engine
+        .deliver(
+            &link,
+            "hello".into(),
+            crate::runtime::TurnOrigin::UserPrompt,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "link_parent", "{error}");
+}
+
+mod workspace {
+    use std::path::Path;
+
+    use base64::Engine as _;
+
+    use super::*;
+    use crate::tests::{FakeRuntime, harness_with};
+
+    fn sh(dir: &Path, line: &str) -> String {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(line)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{line}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    const GIT: &str = "git -c user.name=t -c user.email=t@example.com";
+
+    /// A computer whose agents work in `home`, with git worktrees.
+    async fn computer(home: &Path, worktrees: &Path) -> Harness {
+        let h = harness_with(FakeRuntime {
+            work_dir: true,
+            home: Some(home.to_path_buf()),
+            ..FakeRuntime::default()
+        })
+        .await;
+        h.engine.set_worktree_host(crate::worktree::WorktreeHost {
+            runner: Arc::new(crate::repo_tests::ShellRunner),
+            root: worktrees.to_path_buf(),
+            approver: Arc::new(crate::repo_tests::NoApprover),
+        });
+        h
+    }
+
+    /// An upstream repository, a clone here with uncommitted work, and
+    /// `there_home` on the other computer.
+    fn repos(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let origin = dir.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        sh(&origin, "git init -q -b main");
+        std::fs::write(origin.join("a.txt"), "one\n").unwrap();
+        sh(&origin, &format!("git add -A && {GIT} commit -q -m first"));
+        sh(dir, "git clone -q origin here && git clone -q origin there");
+        let here = std::fs::canonicalize(dir.join("here")).unwrap();
+        let there = std::fs::canonicalize(dir.join("there")).unwrap();
+        // Only here: an edit and a new file.
+        std::fs::write(here.join("a.txt"), "one\nlocal\n").unwrap();
+        std::fs::write(here.join("u.txt"), "untracked\n").unwrap();
+        (here, there)
+    }
+
+    /// A delegation carries this thread's folder and the composer's files.
+    /// The other computer sets the folder up in a worktree of its own
+    /// checkout (the uncommitted work included) and hands the files to the
+    /// child. What the child changes comes back (`t3_task changes`, the
+    /// status's `work`) and lands in the folder here as uncommitted
+    /// changes.
+    #[tokio::test]
+    async fn the_folder_and_files_travel_and_the_childs_changes_come_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here_repo, there_repo) = repos(dir.path());
+        let here = computer(&here_repo, &dir.path().join("wt-here")).await;
+        let there = computer(&there_repo, &dir.path().join("wt-there")).await;
+        let (here, there, link) = link_pair(here, there);
+        let caller = ctx("peer-ws");
+        here.engine
+            .ensure_thread(&caller.thread_id, &scope(), None)
+            .await
+            .unwrap();
+        let note = base64::engine::general_purpose::STANDARD.encode("hello there");
+        let input = json!({"task": "add c.txt", "environment": "vps",
+            "attachments": [{"name": "../notes.txt", "data": note}]});
+        let view = here
+            .engine
+            .forward_tool("t3_delegate", &caller, &input)
+            .await
+            .unwrap()
+            .unwrap();
+        let id = task_id(&view);
+        let launch = link.sent.lock().unwrap()[0].1.input.clone();
+        assert!(launch["workspace"]["patch"].is_string(), "{launch}");
+
+        let child = last_started(&there);
+        let binding = there
+            .engine
+            .store()
+            .worktree(&child)
+            .await
+            .unwrap()
+            .unwrap();
+        let tree = binding.path.clone();
+        assert_eq!(
+            std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+            "one\nlocal\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tree.join("u.txt")).unwrap(),
+            "untracked\n"
+        );
+        let brief = there.rt.starts_on(&child).join("\n");
+        assert!(brief.contains("notes.txt"), "{brief}");
+        let staged = brief
+            .lines()
+            .find_map(|l| l.strip_prefix("- ").filter(|p| p.ends_with("notes.txt")))
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(staged).unwrap(), "hello there");
+
+        // The child works there.
+        std::fs::write(tree.join("c.txt"), "child work\n").unwrap();
+        std::fs::write(tree.join("a.txt"), "one\nlocal\nchild\n").unwrap();
+        crate::tests::finish(
+            &there.engine,
+            &child,
+            crate::runtime::TurnOutcome::completed(Some("added c.txt".into())),
+        )
+        .await;
+        due_now(&here).await;
+        here.engine.tick().await;
+
+        let task = here.engine.store().task(&id).await.unwrap().unwrap();
+        assert_eq!(task.status, crate::model::TaskStatus::Completed, "{task:?}");
+        let result = task.result.clone().unwrap_or_default();
+        assert!(result.contains("uncommitted changes"), "{result}");
+        assert_eq!(
+            std::fs::read_to_string(here_repo.join("c.txt")).unwrap(),
+            "child work\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(here_repo.join("a.txt")).unwrap(),
+            "one\nlocal\nchild\n"
+        );
+        let changes: Vec<_> = link
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, r)| r.input["action"] == "changes")
+            .map(|(_, r)| r.input.clone())
+            .collect();
+        assert_eq!(changes.len(), 1, "{changes:?}");
+    }
+
+    /// The other computer has no checkout with this folder's commit: it
+    /// refuses the folder (`workspace_unsupported`, never a silent drop),
+    /// the task goes again without it, and its result says the changes did
+    /// not come back.
+    #[tokio::test]
+    async fn a_computer_without_the_repository_refuses_the_folder_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (here_repo, _) = repos(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        sh(&elsewhere, "git init -q -b main");
+        std::fs::write(elsewhere.join("x.txt"), "x\n").unwrap();
+        sh(
+            &elsewhere,
+            &format!("git add -A && {GIT} commit -q -m other"),
+        );
+        let here = computer(&here_repo, &dir.path().join("wt-here")).await;
+        let there = computer(&elsewhere, &dir.path().join("wt-there")).await;
+        let (here, there, link) = link_pair(here, there);
+        let caller = ctx("peer-nows");
+        let view = delegate_there(&here, &caller).await;
+        let id = task_id(&view);
+        let launches: Vec<Value> = link
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(tool, _)| tool == "t3_delegate")
+            .map(|(_, r)| r.input.clone())
+            .collect();
+        assert_eq!(launches.len(), 2, "{launches:?}");
+        assert!(launches[0]["workspace"].is_object());
+        assert!(launches[1].get("workspace").is_none());
+        let child = last_started(&there);
+        crate::tests::finish(
+            &there.engine,
+            &child,
+            crate::runtime::TurnOutcome::completed(Some("done".into())),
+        )
+        .await;
+        due_now(&here).await;
+        here.engine.tick().await;
+        let task = here.engine.store().task(&id).await.unwrap().unwrap();
+        let result = task.result.clone().unwrap_or_default();
+        assert!(result.contains("did not travel"), "{result}");
+        assert!(result.contains("no checkout"), "{result}");
     }
 }

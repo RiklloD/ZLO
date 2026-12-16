@@ -46,9 +46,10 @@ impl Engine {
             ));
         }
         if files.iter().map(|f| f.data.len()).sum::<usize>() > OFFLOAD_FILES_MAX {
-            return Err(OrchestratorError::invalid(
-                "The attached files are too large to send along (10 MB together at most).",
-            ));
+            return Err(OrchestratorError::invalid(format!(
+                "The attached files are too large to send along ({} MB together at most).",
+                OFFLOAD_FILES_MAX / (1024 * 1024)
+            )));
         }
         let link = self.resolve_link(environment).await?;
         let typed = task.map(str::trim).filter(|t| !t.is_empty());
@@ -150,5 +151,24 @@ impl Engine {
                 link.label
             ),
         })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn the_size_refusal_names_the_real_limit() {
+        let h = crate::tests::harness().await;
+        let ctx = crate::tests::ctx("offload-big");
+        let file = super::OffloadFile {
+            name: "big.bin".into(),
+            data: "A".repeat(super::OFFLOAD_FILES_MAX + 1),
+        };
+        let error = h
+            .engine
+            .offload(&ctx, "vps", None, &[file])
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("14 MB"), "{error}");
     }
 }
