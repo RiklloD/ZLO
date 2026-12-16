@@ -474,6 +474,30 @@ async fn readiness_is_the_probes_answer_for_operators_only() {
             .is_some_and(|g| g.contains("log out and back in")),
         "{item}"
     );
+
+    // GNOME 50+: the helper is unsupported on the wire, and the guidance
+    // points at another engine instead of a login.
+    let unsupported = ComputerUseReadiness {
+        platform: ComputerUsePlatform::Linux,
+        engine: ComputerUseEngineState::Present,
+        accessibility: ComputerUsePermissionState::NotApplicable,
+        screen_recording: ComputerUsePermissionState::NotApplicable,
+        linux: Some(ComputerUseLinuxDesktop {
+            display_server: ComputerUseDisplayServer::Wayland,
+            gnome: true,
+            wayland_helper: ComputerUseWaylandHelper::Unsupported,
+        }),
+    };
+    let item = readiness_item(&unsupported).unwrap();
+    assert_eq!(item["ready"], false);
+    assert_eq!(item["linux"]["wayland_helper"], "unsupported");
+    let guidance = item["guidance"].as_str().unwrap_or_default();
+    assert!(
+        guidance.contains("Open Computer Use") && !guidance.contains("log out and back in"),
+        "{item}"
+    );
+    let back: ComputerUseReadiness = serde_json::from_value(item).unwrap();
+    assert_eq!(back, unsupported);
 }
 
 /// Records install/remove; the second install fails like a lost download.

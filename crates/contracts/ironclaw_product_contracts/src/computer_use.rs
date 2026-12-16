@@ -328,6 +328,9 @@ impl ComputerUseReadiness {
             ComputerUseWaylandHelper::NotLoaded => Some(
                 "the GNOME Wayland helper is installed but not loaded: log out and back in (or enable winrects@cua in Extensions)",
             ),
+            ComputerUseWaylandHelper::Unsupported => Some(
+                "this GNOME Shell (50 or newer) cannot run the Wayland helper: winrects@cua refuses GNOME 50+ for session safety, so logging out and back in will not enable it — switch to the Open Computer Use engine in Settings → Plugins, or wait for the helper to support GNOME 50+",
+            ),
             ComputerUseWaylandHelper::NotNeeded | ComputerUseWaylandHelper::Active => None,
         }
     }
@@ -373,6 +376,9 @@ pub enum ComputerUseWaylandHelper {
     /// Installed, but GNOME Shell has not loaded it: log out and back in.
     NotLoaded,
     Missing,
+    /// GNOME Shell 50 or newer, which the helper refuses to run on for
+    /// session safety: no install or login makes it load.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
