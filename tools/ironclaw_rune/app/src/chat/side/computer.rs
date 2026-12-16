@@ -307,11 +307,15 @@ fn land(s: &mut State, key: &str, result: Result<EnvironmentResources, ClientErr
             while load.cpu.len() > STRIP {
                 load.cpu.pop_front();
             }
-            if let Some(celsius) = r.cpu_temperature_c {
-                load.temp.push_back(celsius as f32);
-                while load.temp.len() > STRIP {
-                    load.temp.pop_front();
+            match r.cpu_temperature_c {
+                Some(celsius) => {
+                    load.temp.push_back(celsius as f32);
+                    while load.temp.len() > STRIP {
+                        load.temp.pop_front();
+                    }
                 }
+                // The sensor stopped answering: its old bars are not now.
+                None => load.temp.clear(),
             }
             load.latest = Some(r);
             load.at = Some(Instant::now());

@@ -100,6 +100,9 @@ fn a_hot_cpu_is_named_and_a_computer_without_a_sensor_has_no_temp_row() {
         super::super::Tone::Bad,
         "heat alone raises the alarm"
     );
+    // The sensor stops answering: the strip goes, not freezes.
+    land(&mut s, THIS_MAC, Ok(reading()));
+    assert!(s.workspace.computer.loads[THIS_MAC].temp.is_empty());
     // An older backend, or a computer with no sensor: no row, no strip.
     let mut s = crate::chat::fixtures::test_state();
     fixtures::computer_solo(&mut s);

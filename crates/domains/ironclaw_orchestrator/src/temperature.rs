@@ -43,33 +43,26 @@ const CPU_CHIPS: &[&str] = &[
 ];
 
 /// The CPU temperature the chips report: from a CPU driver, its package
-/// or control sensor where it labels one (Intel `Package id N`, AMD
-/// `Tctl` / `Tdie`), else the hottest of its sensors.
+/// or die sensor where it labels one (Intel `Package id N`, AMD `Tdie`),
+/// then AMD's `Tctl` (on some Ryzen and Threadripper parts it runs 10 to
+/// 27 °C above the die, for the fans), else the hottest of its sensors.
 #[cfg(any(target_os = "linux", test))]
 fn from_chips(chips: &[Chip]) -> Option<f64> {
-    let celsius = |milli: i64| milli as f64 / 1000.0;
-    let package = |label: &Option<String>| {
-        label
-            .as_deref()
-            .is_some_and(|l| l.starts_with("Package id") || l == "Tctl" || l == "Tdie")
-    };
-    let cpu: Vec<&Chip> = chips
+    let cpu: Vec<&(Option<String>, i64)> = chips
         .iter()
         .filter(|c| CPU_CHIPS.contains(&c.name.as_str()))
+        .flat_map(|c| c.sensors.iter())
         .collect();
-    hottest(
-        cpu.iter()
-            .flat_map(|c| c.sensors.iter())
-            .filter(|(label, _)| package(label))
-            .map(|(_, milli)| celsius(*milli)),
-    )
-    .or_else(|| {
+    let labelled = |wanted: fn(&str) -> bool| {
         hottest(
             cpu.iter()
-                .flat_map(|c| c.sensors.iter())
-                .map(|(_, milli)| celsius(*milli)),
+                .filter(|(label, _)| label.as_deref().is_some_and(wanted))
+                .map(|(_, milli)| *milli as f64 / 1000.0),
         )
-    })
+    };
+    labelled(|l| l.starts_with("Package id") || l == "Tdie")
+        .or_else(|| labelled(|l| l == "Tctl"))
+        .or_else(|| hottest(cpu.iter().map(|(_, milli)| *milli as f64 / 1000.0)))
 }
 
 /// Thermal zones that are the CPU, by their `type`.
@@ -163,7 +156,7 @@ mod iohid {
         _private: [u8; 0],
     }
 
-    const NUMBER_SINT32: c_int = 3; // kCFNumberSInt32Type
+    const NUMBER_SINT32: isize = 3; // kCFNumberSInt32Type (a CFIndex)
     const UTF8: u32 = 0x0800_0100; // kCFStringEncodingUTF8
     const EVENT_TEMPERATURE: i64 = 15; // kIOHIDEventTypeTemperature
     const FIELD_TEMPERATURE: i32 = 15 << 16;
@@ -173,7 +166,7 @@ mod iohid {
         static kCFTypeDictionaryKeyCallBacks: Opaque;
         static kCFTypeDictionaryValueCallBacks: Opaque;
         fn CFRelease(cf: CfRef);
-        fn CFNumberCreate(alloc: CfRef, kind: c_int, value: *const c_void) -> CfRef;
+        fn CFNumberCreate(alloc: CfRef, kind: isize, value: *const c_void) -> CfRef;
         fn CFStringCreateWithCString(alloc: CfRef, s: *const c_char, encoding: u32) -> CfRef;
         fn CFStringGetCString(s: CfRef, buf: *mut c_char, len: isize, encoding: u32) -> u8;
         fn CFGetTypeID(cf: CfRef) -> usize;
@@ -368,6 +361,12 @@ mod tests {
             &[(Some("Tctl"), 52_500), (Some("Tccd1"), 58_000)],
         )];
         assert_eq!(from_chips(&amd), Some(52.5));
+        // An offset part: Tctl reads high for the fans, Tdie is the die.
+        let offset = [chip(
+            "k10temp",
+            &[(Some("Tctl"), 77_000), (Some("Tdie"), 50_000)],
+        )];
+        assert_eq!(from_chips(&offset), Some(50.0));
         let pi = [chip("cpu_thermal", &[(None, 48_000), (None, 51_000)])];
         assert_eq!(from_chips(&pi), Some(51.0));
         assert_eq!(from_chips(&[chip("acpitz", &[(None, 27_800)])]), None);
