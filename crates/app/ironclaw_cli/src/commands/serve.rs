@@ -1430,6 +1430,23 @@ fn dev_secret_seeds_from_env(
     Ok(seeds)
 }
 
+/// How often idle peer links near expiry are pinged to renew them.
+const PEER_LINK_RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Renew idle peer links near their expiry, at start and then every
+/// [`PEER_LINK_RENEW_EVERY`]. Ends with the runtime.
+async fn renew_peer_links(client: Arc<ironclaw_webui::HttpPeerLinkService>) {
+    let mut every = tokio::time::interval(PEER_LINK_RENEW_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let renewed = client.renew_expiring().await;
+        if renewed > 0 {
+            tracing::debug!(renewed, "renewed idle peer links near expiry");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2285,20 +2302,3 @@ slack_user_id = "U123"
     }
 }
 // arch-exempt: large_file, serve composition remains centralized during assembly cleanup, plan #6175
-
-/// How often idle peer links near expiry are pinged to renew them.
-const PEER_LINK_RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
-
-/// Renew idle peer links near their expiry, at start and then every
-/// [`PEER_LINK_RENEW_EVERY`]. Ends with the runtime.
-async fn renew_peer_links(client: Arc<ironclaw_webui::HttpPeerLinkService>) {
-    let mut every = tokio::time::interval(PEER_LINK_RENEW_EVERY);
-    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        every.tick().await;
-        let renewed = client.renew_expiring().await;
-        if renewed > 0 {
-            tracing::debug!(renewed, "renewed idle peer links near expiry");
-        }
-    }
-}

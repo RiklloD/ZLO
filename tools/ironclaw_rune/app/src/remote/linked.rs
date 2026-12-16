@@ -72,14 +72,17 @@ pub struct LinkCode {
 }
 
 /// A live link this close to its expiry gets a note: the backend pings it
-/// to renew it (`renew_expiring`), so one still this close was not renewed
-/// (the other computer was offline, or runs an older build).
-const EXPIRY_NOTE_WITHIN_DAYS: i64 = 7;
+/// to renew it at 7 days (`renew_expiring`), so 6 days leaves a full-day
+/// margin for the 6-hour sweep before showing a warning.
+const EXPIRY_NOTE_WITHIN_DAYS: i64 = 6;
 
-/// The Computers page's note for a live link about to lapse, if any.
+/// The Computers page's note for a live link that expired or is about to lapse.
 pub fn expiry_note(link: &PeerLinkSummary, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
-    if link.revoked || link.expires_at <= now {
+    if link.revoked {
         return None;
+    }
+    if link.expires_at <= now {
+        return Some(format!("Expired: link {} again.", link.label));
     }
     let left = link.expires_at - now;
     if left > chrono::Duration::days(EXPIRY_NOTE_WITHIN_DAYS) {
@@ -612,7 +615,9 @@ mod tests {
         assert!(note.contains("Verpin cloud"), "{note}");
         assert_eq!(expiry_note(&link(20, false), now), None);
         assert_eq!(expiry_note(&link(3, true), now), None);
-        assert_eq!(expiry_note(&link(-2, false), now), None);
+        let expired = expiry_note(&link(-2, false), now).unwrap_or_default();
+        assert!(expired.starts_with("Expired:"), "{expired}");
+        assert!(expired.contains("Verpin cloud"), "{expired}");
     }
 
     fn with_fields(fields: Vec<SecretField>) -> LinkedState {

@@ -1,6 +1,12 @@
 //! How an environment label is matched when an agent names a linked
 //! computer by label.
 
+use ironclaw_product_contracts::peer::PeerLinkSummary;
+
+use crate::error::OrchestratorError;
+
+type Result<T> = std::result::Result<T, OrchestratorError>;
+
 /// A label as matched: lowercase, whitespace trimmed and collapsed, and
 /// typographic quotes and dashes folded to ASCII, so `Lorik's MacBook Pro`
 /// names the computer labelled `Lorik’s MacBook Pro`.
@@ -19,6 +25,57 @@ pub(crate) fn label_key(label: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// Find the link named by `raw`: id first, then exact label, then unique
+/// normalized label. Refuses ambiguous normalized matches.
+pub(crate) fn resolve_in_links(links: &[PeerLinkSummary], raw: &str) -> Result<PeerLinkSummary> {
+    if let Some(exact) = links
+        .iter()
+        .find(|l| l.environment_id == raw)
+        .or_else(|| links.iter().find(|l| l.label == raw))
+    {
+        return Ok(exact.clone());
+    }
+    let wanted = label_key(raw);
+    let matches: Vec<&PeerLinkSummary> = links
+        .iter()
+        .filter(|l| label_key(&l.label) == wanted)
+        .collect();
+    match matches.as_slice() {
+        [one] => Ok((*one).clone()),
+        many if many.len() > 1 => {
+            let choices: Vec<String> = many
+                .iter()
+                .map(|l| format!("{} ({})", l.label, l.environment_id))
+                .collect();
+            Err(OrchestratorError::request(
+                "ambiguous_environment",
+                format!(
+                    "Multiple linked environments match {raw:?}: {}. Pass the environment id.",
+                    choices.join(", ")
+                ),
+            ))
+        }
+        _ => {
+            let names: Vec<&str> = links.iter().map(|l| l.label.as_str()).collect();
+            Err(OrchestratorError::request(
+                "not_linked",
+                if names.is_empty() {
+                    format!(
+                        "No linked environment named {raw:?}. Ask the person to link it \
+                         (t3_environment_link)."
+                    )
+                } else {
+                    format!(
+                        "No linked environment named {raw:?}. Linked: {}. Or ask the person \
+                         to link it (t3_environment_link).",
+                        names.join(", ")
+                    )
+                },
+            ))
+        }
+    }
 }
 
 #[cfg(test)]

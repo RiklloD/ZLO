@@ -212,16 +212,24 @@ impl HttpPeerLinkService {
     /// an offline or older peer is left as it is and tried on the next
     /// sweep. Returns how many links now expire later than before.
     pub async fn renew_expiring(&self) -> usize {
-        let Ok(links) = self.records.list().await else {
-            return 0;
+        let links = match self.records.list().await {
+            Ok(links) => links,
+            Err(error) => {
+                tracing::debug!(%error, "peer links not listed for renewal");
+                return 0;
+            }
         };
         let now = Utc::now();
         let horizon = now + chrono::Duration::days(PEER_LINK_RENEW_WITHIN_DAYS);
         let mut renewed = 0;
-        for link in links
-            .into_iter()
-            .filter(|l| !l.revoked && l.expires_at > now && l.expires_at <= horizon)
-        {
+        for link in links.into_iter().filter(|l| !l.revoked) {
+            if link.expires_at <= now {
+                self.mark_revoked(&link).await;
+                continue;
+            }
+            if link.expires_at > horizon {
+                continue;
+            }
             if let Err(error) = self
                 .send(&link.environment_id, PEER_RESOURCES_PATH, None)
                 .await
@@ -229,10 +237,14 @@ impl HttpPeerLinkService {
                 tracing::debug!(%error, "expiring peer link not renewed");
                 continue;
             }
-            if let Ok(Some(after)) = self.records.get(&link.environment_id).await
-                && after.expires_at > link.expires_at
-            {
-                renewed += 1;
+            match self.records.get(&link.environment_id).await {
+                Ok(Some(after)) if after.expires_at > link.expires_at => {
+                    renewed += 1;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, "could not re-read peer link after renewal");
+                }
             }
         }
         renewed
