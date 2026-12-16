@@ -162,7 +162,8 @@ fn pairs_back_with_an_own_computer_whose_app_paired_here() {
         Some("env-studio")
     );
 
-    // An app that paired with a code (or link, or SSH) is paired back too.
+    // An app that paired with a full-scope code (or link, or SSH) is paired
+    // back too.
     let by_code = device(Some("env-studio"), DevicePairedBy::OneTimeCode);
     assert_eq!(
         pair_back_target(&s, &[by_code])
@@ -184,7 +185,23 @@ fn pairs_back_with_an_own_computer_whose_app_paired_here() {
         ..by_tailnet.clone()
     };
     let anonymous = device(None, DevicePairedBy::TailnetIdentity);
-    for d in [revoked, link, expired, anonymous] {
+    // A code with fewer than every scope claims its environment id without
+    // the owner's authority: it never triggers a pair-back.
+    let low_scope = DeviceSummary {
+        scopes: vec![
+            DeviceScope::OrchestrationRead,
+            DeviceScope::OrchestrationOperate,
+        ],
+        ..device(Some("env-studio"), DevicePairedBy::OneTimeCode)
+    };
+    let no_manage = DeviceSummary {
+        scopes: DeviceScope::all()
+            .into_iter()
+            .filter(|s| *s != DeviceScope::AccessManage)
+            .collect(),
+        ..device(Some("env-studio"), DevicePairedBy::OneTimeCode)
+    };
+    for d in [revoked, link, expired, anonymous, low_scope, no_manage] {
         assert_eq!(pair_back_target(&s, &[d]), None);
     }
     // Another owner's node, even one that paired here.

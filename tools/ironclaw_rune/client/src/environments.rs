@@ -55,7 +55,8 @@ pub struct Route {
 impl Route {
     /// A route for an origin that already passed [`check_transport`].
     pub fn for_origin(origin: &str) -> Self {
-        let kind = if host_of(origin).to_ascii_lowercase().ends_with(".ts.net") {
+        let host = host_of(origin).trim_end_matches('.').to_ascii_lowercase();
+        let kind = if host.ends_with(".ts.net") {
             RouteKind::Tailnet
         } else {
             RouteKind::Direct
@@ -175,13 +176,16 @@ impl Registry {
             .find(|e| e.environment_id == environment_id)
     }
 
-    /// Another saved computer reached at the same MagicDNS name as `env`:
-    /// the same machine under a new environment id (IronClaw reinstalled
-    /// there, so it made a new identity).
+    /// Another saved computer reached at the same MagicDNS origin (name
+    /// and port) as `env`: the same backend under a new environment id
+    /// (IronClaw reinstalled there, so it made a new identity). Two backends
+    /// on one machine (`:443` and `:8443`, dev and installed) are different
+    /// computers and never match.
     pub fn same_host(&self, env: &SavedEnvironment) -> Option<&SavedEnvironment> {
-        let host = tailnet_host(env)?;
+        let origin = tailnet_origin(env)?;
         self.environments.iter().find(|e| {
-            e.environment_id != env.environment_id && tailnet_host(e).as_deref() == Some(&host)
+            e.environment_id != env.environment_id
+                && tailnet_origin(e).as_deref() == Some(origin.as_str())
         })
     }
 
@@ -492,14 +496,38 @@ fn is_loopback(host: &str) -> bool {
         .is_ok_and(|ip| ip.is_loopback())
 }
 
-/// The MagicDNS name a saved computer is reached by (a tailnet route the
-/// person saved, not a learned one), lowercase.
-pub fn tailnet_host(env: &SavedEnvironment) -> Option<String> {
-    env.routes
+/// The MagicDNS origin a saved computer is reached by (a tailnet route the
+/// person saved, not a learned one) as `host:port`: lowercase, without a
+/// trailing `.`, the scheme's default port written out.
+pub fn tailnet_origin(env: &SavedEnvironment) -> Option<String> {
+    let route = env
+        .routes
         .iter()
-        .find(|r| r.kind == RouteKind::Tailnet && !r.learned)
-        .map(|r| host_of(&r.url).to_ascii_lowercase())
-        .filter(|h| !h.is_empty())
+        .find(|r| r.kind == RouteKind::Tailnet && !r.learned)?;
+    let host = host_of(&route.url)
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let port = port_of(&route.url).unwrap_or_else(|| {
+        match route.url.split_once("://").map(|(scheme, _)| scheme) {
+            Some(scheme) if scheme.eq_ignore_ascii_case("http") => 80,
+            _ => 443,
+        }
+    });
+    Some(format!("{host}:{port}"))
+}
+
+/// `https://studio.ts.net:8443/x` → `Some(8443)`; no port → `None`.
+fn port_of(url: &str) -> Option<u16> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let after_host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').map_or("", |(_, tail)| tail),
+        None => authority.split_once(':').map_or("", |(_, port)| port),
+    };
+    after_host.trim_start_matches(':').parse().ok()
 }
 
 /// `https://studio.ts.net:8443/x` → `studio.ts.net`.
@@ -673,9 +701,9 @@ mod tests {
         }
     }
 
-    /// A reinstalled computer (same MagicDNS name, new environment id)
+    /// A reinstalled computer (same MagicDNS origin, new environment id)
     /// replaces its old entry in place, and the focus follows; a computer at
-    /// another name, or the same id, is added or refreshed as before.
+    /// another name or port, or the same id, is added or refreshed as before.
     #[test]
     fn a_reinstalled_computer_replaces_its_old_entry() {
         let mut r = Registry::default();
@@ -683,7 +711,17 @@ mod tests {
         r.upsert(saved("env-studio", "https://studio.tail1.ts.net"));
         r.active = Active::Environment("env-old".into());
 
-        let fresh = saved("env-new", "https://FEDORA.tail1.ts.net:8443");
+        // Another backend on the same machine (another port) is another
+        // computer: both stay, and the live one's token is never dropped.
+        let other_port = saved("env-dev", "https://fedora.tail1.ts.net:8443");
+        assert!(r.same_host(&other_port).is_none());
+        let mut both = r.clone();
+        assert_eq!(both.upsert_replacing(other_port), None);
+        assert_eq!(both.environments.len(), 3);
+
+        // Same name and port (default `:443` written out, trailing dot,
+        // other case) is the same backend reinstalled.
+        let fresh = saved("env-new", "https://FEDORA.tail1.ts.net.:443");
         assert_eq!(
             r.same_host(&fresh).map(|e| e.environment_id.as_str()),
             Some("env-old")

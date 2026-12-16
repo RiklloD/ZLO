@@ -227,6 +227,8 @@ pub fn ask_forget(s: &mut State, environment_id: String) {
 
 pub fn forget(s: &mut State, environment_id: String) {
     s.remote.linked.confirm_forget = None;
+    // Removed on purpose: agent links never put it back on their own.
+    super::agent_links::forgotten_link(s, &environment_id);
     jobs::run(
         s,
         "forget link",

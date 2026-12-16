@@ -284,16 +284,11 @@ where
                 .filter(|id| !id.is_empty()),
         };
         let path = device_path(&device_id)?;
-        let superseding = record
-            .environment_id
-            .clone()
-            .map(|id| (id, record.peer_link.is_some()));
         self.put_record(&path, &record, CasExpectation::Absent)
             .await
             .map_err(|error| unavailable("write device record", error))?;
-        if let Some((environment_id, peer_link)) = superseding {
-            self.supersede_older(&device_id, &environment_id, peer_link)
-                .await;
+        if record.environment_id.is_some() {
+            self.supersede_older(&record).await;
         }
         Ok(PairedDevice {
             environment_id: environment.environment_id.into_inner(),
@@ -302,10 +297,13 @@ where
         })
     }
 
-    /// Revoke the other live grants `environment_id` holds of the same kind
-    /// (app device or peer link) as the one just made. Best effort: the new
-    /// grant already works, so a failure is logged, never returned.
-    async fn supersede_older(&self, keep: &DeviceId, environment_id: &str, peer_link: bool) {
+    /// Revoke the other live grants the new grant's computer holds of the
+    /// same kind (app device or peer link). Only an older grant the new one
+    /// covers is revoked: a lower-privileged pairing never revokes a higher
+    /// one, and two grants made at once never revoke each other. Best
+    /// effort: the new grant already works, so a failure is logged, never
+    /// returned.
+    async fn supersede_older(&self, new: &StoredDevice) {
         let listed = match self.list_devices(None).await {
             Ok(list) => list.devices,
             Err(error) => {
@@ -319,16 +317,22 @@ where
         };
         let now = Utc::now();
         for device in listed {
-            let same_computer = device.environment_id.as_deref() == Some(environment_id)
-                && device.peer_link.is_some() == peer_link
-                && device.revoked_at.is_none()
-                && device.device_id != keep.as_str();
-            if !same_computer {
+            if device.revoked_at.is_some() {
                 continue;
             }
             let Ok(old) = DeviceId::new(device.device_id.clone()) else {
                 continue; // listed ids were parsed from file names already
             };
+            let Ok(path) = device_path(&old) else {
+                continue;
+            };
+            let stored = match self.read_record::<StoredDevice>(&path).await {
+                Ok(Some(stored)) => stored,
+                Ok(None) | Err(_) => continue,
+            };
+            if !supersedes(new, &stored) {
+                continue;
+            }
             if let Err(error) = self
                 .mutate_device(&old, move |record| {
                     if record.revoked_at.is_none() {
@@ -558,6 +562,10 @@ where
                 })
                 .await
             {
+                Ok(updated) if updated.revoked_at.is_some() => {
+                    // Revoked between the read and the write: no grant.
+                    return Ok(None);
+                }
                 Ok(updated) => expires_at = updated.expires_at,
                 Err(error) => tracing::debug!(
                     target: "ironclaw::reborn::environment_access",
@@ -634,6 +642,38 @@ where
         .await
         .map(|_| ())
     }
+}
+
+/// Whether the just-made grant `new` may revoke the older grant `old`:
+/// same computer and kind, strictly older (equal times broken by device id),
+/// and `new` holds at least `old`'s authority. A tailnet-owner grant is only
+/// covered by another tailnet-owner grant of the same login, or by a grant
+/// with every scope it holds.
+fn supersedes(new: &StoredDevice, old: &StoredDevice) -> bool {
+    if old.device_id == new.device_id
+        || new.environment_id.is_none()
+        || old.environment_id != new.environment_id
+        || old.peer_link.is_some() != new.peer_link.is_some()
+    {
+        return false;
+    }
+    let older = old.created_at < new.created_at
+        || (old.created_at == new.created_at && old.device_id.as_str() < new.device_id.as_str());
+    if !older {
+        return false;
+    }
+    if old.paired_by == StoredPairedBy::TailnetIdentity
+        && new.paired_by == StoredPairedBy::TailnetIdentity
+        && old.tailnet_login != new.tailnet_login
+    {
+        return false;
+    }
+    let scopes_cover = old.scopes.iter().all(|scope| new.scopes.contains(scope));
+    let access_covers = match (old.peer_link, new.peer_link) {
+        (Some(old_access), Some(new_access)) => new_access >= old_access,
+        _ => true,
+    };
+    scopes_cover && access_covers
 }
 
 fn identity_of(record: StoredEnvironment) -> EnvironmentIdentity {
