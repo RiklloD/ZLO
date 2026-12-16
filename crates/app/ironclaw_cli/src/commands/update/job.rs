@@ -222,6 +222,12 @@ pub(crate) trait UpdateHost {
         paths: &UpdatePaths,
         backend_pid: Option<u32>,
     ) -> anyhow::Result<Restarted>;
+
+    /// After a job that succeeded: a Linux window still running the
+    /// window binary the install replaced gets [`STALE_WINDOW_GRACE`] to
+    /// reopen itself; one that does not (it predates `relaunch.rs`, or
+    /// hangs) is reopened from here. Nothing to do elsewhere.
+    fn reopen_stale_windows(&self, _kind: &InstallKind) {}
 }
 
 /// Everything one job needs, all from local config and the process itself.
@@ -303,6 +309,11 @@ pub(crate) fn run_locked(
     };
     records::write_run(input.paths, &finished)?;
     progress(finished.message.as_deref().unwrap_or_default());
+    // After the outcome is written: a window of this install's own run
+    // reopens once it reads it, so its grace starts here.
+    if finished.state == UpdateRunState::Succeeded {
+        host.reopen_stale_windows(&input.install);
+    }
     Ok(finished)
 }
 
@@ -1297,6 +1308,28 @@ impl UpdateHost for SystemUpdateHost {
             }
         }
     }
+
+    fn reopen_stale_windows(&self, kind: &InstallKind) {
+        let InstallKind::LinuxApp { dir } = kind else {
+            return;
+        };
+        let window = std::fs::canonicalize(dir)
+            .unwrap_or_else(|_| dir.to_path_buf()) // silent-ok: an unresolvable folder is compared as written
+            .join(LINUX_WINDOW);
+        let reopened = reopen_stale_windows_with(
+            STALE_WINDOW_GRACE,
+            STALE_WINDOW_POLL,
+            &mut || replaced_windows(&window),
+            &mut std::thread::sleep,
+            &mut |pid| reopen_window(pid, &window),
+        );
+        if !reopened.is_empty() {
+            tracing::debug!(
+                ?reopened,
+                "update: reopened windows still on the replaced binary"
+            );
+        }
+    }
 }
 
 /// The Linux desktop install's restart. `window`: the backend the window
@@ -1333,6 +1366,13 @@ pub(crate) fn restart_linux_app(
         Ok(Restarted::OpenWindow)
     }
 }
+
+#[path = "job_stale_windows.rs"]
+mod stale_windows;
+use stale_windows::{
+    STALE_WINDOW_GRACE, STALE_WINDOW_POLL, reopen_stale_windows_with, reopen_window,
+    replaced_windows,
+};
 
 #[cfg(test)]
 #[path = "job_tests.rs"]

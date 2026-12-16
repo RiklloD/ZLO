@@ -311,12 +311,7 @@ pub fn stop_on_terminate() {
         if center.is_null() || name.is_null() {
             return;
         }
-        let block = RcBlock::new(|_note: *mut AnyObject| {
-            crate::persist::global().flush(Duration::from_secs(3));
-            crate::cli_install::stop_all();
-            stop();
-            crate::remote::tunnel::close();
-        });
+        let block = RcBlock::new(|_note: *mut AnyObject| shut_down(Duration::ZERO));
         let nil: *mut AnyObject = std::ptr::null_mut();
         let _observer: *mut AnyObject = msg_send![
             center,
@@ -328,8 +323,79 @@ pub fn stop_on_terminate() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Linux: a window that gets SIGTERM (the updater stopping an old window,
+/// logout, `systemctl --user stop`, `kill`) died on the spot and left its
+/// backend running; the window opened next then spent 6 s stopping that
+/// leftover (`stop_stale`). Catch SIGTERM instead and leave the way Quit
+/// does: flush saves, stop the backend (and wait for it), close tunnels,
+/// exit. Call once at launch.
+#[cfg(target_os = "linux")]
+pub fn stop_on_terminate() {
+    let installed = on_sigterm(|| {
+        tracing::debug!("SIGTERM: stopping the backend and quitting");
+        shut_down(STOP_GRACE);
+        std::process::exit(0);
+    });
+    if let Err(error) = installed {
+        tracing::warn!(%error, "could not catch SIGTERM; the backend may outlive the window");
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn stop_on_terminate() {}
+
+/// Every way out of the app that skips `main`'s own stop: flush queued
+/// saves, stop installers and the backend, close tunnels. Then wait up to
+/// `wait` for the backend to have exited, so a window reopened right after
+/// does not find it still holding the port.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn shut_down(wait: Duration) {
+    crate::persist::global().flush(Duration::from_secs(3));
+    crate::cli_install::stop_all();
+    stop();
+    crate::remote::tunnel::close();
+    wait_backend_gone(wait);
+}
+
+/// Wait up to `wait` for the supervised backend to have exited (its
+/// supervisor clears the pid once `wait` on the child returns). `true`
+/// when none runs any more.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn wait_backend_gone(wait: Duration) -> bool {
+    let deadline = Instant::now() + wait;
+    loop {
+        if backend_pid().is_none() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Run `then` on a thread of its own when this process gets SIGTERM. The
+/// handler is registered before this returns, so a SIGTERM right after
+/// is never the default (instant) death.
+#[cfg(all(unix, any(target_os = "linux", test)))]
+fn on_sigterm(then: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?;
+    let mut term = {
+        let _entered = runtime.enter();
+        signal(SignalKind::terminate())?
+    };
+    std::thread::Builder::new()
+        .name("zlo-sigterm".into())
+        .spawn(move || {
+            if runtime.block_on(term.recv()).is_some() {
+                then();
+            }
+        })?;
+    Ok(())
+}
 
 /// Stop the backend this app started (never another one). Quit, and
 /// turning "Run IronClaw on this Mac" off. Returns `true` when this app was
@@ -785,6 +851,34 @@ mod tests {
         start();
         assert!(!is_running(), "a backend was spawned while not allowed");
         assert!(!restart(), "a restart while not allowed");
+    }
+
+    /// SIGTERM runs the clean shutdown instead of killing the process
+    /// (Linux wires it to `shut_down`; the catching is the same on macOS).
+    #[cfg(unix)]
+    #[test]
+    fn sigterm_runs_the_shutdown_instead_of_killing_the_window() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        on_sigterm(move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        terminate(std::process::id());
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("the SIGTERM handler ran, and this test process lives on");
+    }
+
+    #[test]
+    fn waiting_for_the_backend_returns_once_none_runs() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(backend_pid(), None);
+        assert!(wait_backend_gone(Duration::ZERO));
+        supervisor().pid.store(424_242, Ordering::SeqCst);
+        let started = Instant::now();
+        assert!(!wait_backend_gone(Duration::from_millis(120)));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+        supervisor().pid.store(0, Ordering::SeqCst);
+        assert!(wait_backend_gone(Duration::from_secs(5)));
     }
 
     #[test]
