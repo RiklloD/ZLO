@@ -154,6 +154,7 @@ pub(super) fn open(s: &mut State) {
 fn open_on(s: &mut State, default_computer: bool) {
     // A newer navigation than a thread click still waiting on a switch.
     s.remote.pending_thread = None;
+    s.remote.keep_settings_on = None;
     s.page = Page::Draft;
     if s.workspace.draft.is_none() {
         let computer_note = if default_computer {

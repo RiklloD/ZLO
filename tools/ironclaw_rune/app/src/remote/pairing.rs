@@ -620,6 +620,7 @@ pub fn remove(s: &mut State, environment_id: String) {
         s.remote.page.pending_backend = None;
         s.remote.switching = None;
         s.remote.pending_thread = None;
+        s.remote.keep_settings_on = None;
         s.workspace.carried_draft = None;
     }
     let removed_routes = s

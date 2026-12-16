@@ -1057,6 +1057,11 @@ fn machine_settings_name_their_computer_and_switch_it_explicitly() {
     click_key(&mut rt, "target-studio");
     assert_eq!(rt.state.onboarding.computer.key(), "studio");
     assert_eq!(
+        rt.state.page,
+        Page::Extensions,
+        "switching from Plugins lands on the other computer's Plugins"
+    );
+    assert_eq!(
         crate::pages::target::heading(&rt.state),
         "Settings for Studio"
     );

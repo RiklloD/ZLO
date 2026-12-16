@@ -67,6 +67,14 @@ pub fn line(computer: &str, r: &ComputerUseReadiness) -> String {
     }
 }
 
+/// Whether the app reads computer-use readiness from the backend: always for
+/// one on another computer, and for this computer's own backend when this
+/// is not a Mac (the Linux desktop session, GNOME Shell helper and engine
+/// are only known to the backend; macOS permissions are checked here).
+pub(crate) fn reads_backend_readiness(remote: bool) -> bool {
+    remote || !cfg!(target_os = "macos")
+}
+
 /// Whether to ask the backend (again): never asked, or not ready and the
 /// last answer is old.
 pub(super) fn due(remote: Option<&Remote>, now: Instant) -> bool {
@@ -231,6 +239,14 @@ mod tests {
             "{missing}"
         );
         assert!(!missing.contains("macOS") && !missing.contains("Screen Recording"));
+    }
+
+    /// A backend elsewhere is always asked; this computer's own backend is
+    /// asked off macOS, where only the backend knows the desktop session.
+    #[test]
+    fn readiness_is_read_from_the_backend_off_macos_even_when_local() {
+        assert!(reads_backend_readiness(true));
+        assert_eq!(reads_backend_readiness(false), !cfg!(target_os = "macos"));
     }
 
     #[test]

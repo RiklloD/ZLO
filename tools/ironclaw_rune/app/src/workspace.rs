@@ -347,6 +347,7 @@ pub fn open_thread(s: &mut State, thread_id: String) {
     // A newer navigation: a thread click still waiting on a switch no
     // longer decides what opens when that switch lands.
     s.remote.pending_thread = None;
+    s.remote.keep_settings_on = None;
     // A docked composer is in the tree (shown, or kept under a settings page).
     let docked = s.chat.is_some() && s.page != Page::Draft;
     s.page = Page::Chat;

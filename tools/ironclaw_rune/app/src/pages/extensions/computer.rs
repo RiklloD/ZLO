@@ -101,6 +101,7 @@ fn st(s: &mut State) -> &mut ComputerPlugin {
 
 /// Read the plugin's state with the rest of the page.
 pub fn refresh(s: &mut State) {
+    refresh_readiness(s);
     jobs::run(
         s,
         "computer-plugin",
@@ -126,6 +127,36 @@ pub fn refresh(s: &mut State) {
             }
         },
     );
+}
+
+/// The focused backend's readiness, for the guidance under the card (what a
+/// Linux desktop still needs). Read where the app cannot check itself: a
+/// backend on another computer, or this computer's when it is not a Mac.
+fn refresh_readiness(s: &mut State) {
+    let remote = crate::remote::backend_is_remote(s);
+    if !crate::chat::computer::remote::reads_backend_readiness(remote) {
+        return;
+    }
+    jobs::run(
+        s,
+        "computer use readiness",
+        |c| async move { c.computer_readiness().await },
+        |s, result, _| match result {
+            Ok(readiness) => s.remote.focused_computer_readiness = Some(readiness),
+            // silent-ok: an older backend has no readiness route, or this
+            // device is not an operator there; the card shows no guidance.
+            Err(e) => tracing::debug!(error = %e, "computer-use readiness unavailable"),
+        },
+    );
+}
+
+/// What the focused computer's desktop still needs before computer use can
+/// see and drive it, when the backend said so (Linux only).
+pub fn guidance(s: &State) -> Option<&'static str> {
+    s.remote
+        .focused_computer_readiness
+        .as_ref()
+        .and_then(|r| r.linux_guidance())
 }
 
 /// Install `engine` (switching to it when another one is in use), or the
@@ -549,5 +580,58 @@ mod tests {
         assert_eq!(new.status.engine.as_deref(), Some("cua-driver"));
         assert_eq!(new.status.busy_engine.as_deref(), Some("open-computer-use"));
         assert!(new.status.engines[0].installed);
+    }
+
+    /// The Computer Use card says what a Linux desktop still needs, from
+    /// the focused backend's readiness, and nothing once it is ready.
+    #[test]
+    fn the_card_shows_the_linux_desktop_guidance() {
+        use rune::{App, AppSpec, Runtime};
+        use zlo_client::computer_use::{
+            ComputerUseDisplayServer, ComputerUseEngineState, ComputerUseLinuxDesktop,
+            ComputerUsePermissionState, ComputerUsePlatform, ComputerUseReadiness,
+            ComputerUseWaylandHelper,
+        };
+        fn no_init() -> State {
+            unreachable!("the test builds its own state")
+        }
+        let app = App::new(AppSpec::new(
+            "ZLO test",
+            (1280., 820.),
+            no_init,
+            crate::view,
+        ));
+        let fedora = |helper| ComputerUseReadiness {
+            platform: ComputerUsePlatform::Linux,
+            engine: ComputerUseEngineState::Present,
+            accessibility: ComputerUsePermissionState::NotApplicable,
+            screen_recording: ComputerUsePermissionState::NotApplicable,
+            linux: Some(ComputerUseLinuxDesktop {
+                display_server: ComputerUseDisplayServer::Wayland,
+                gnome: true,
+                wayland_helper: helper,
+            }),
+        };
+        let page = |helper| {
+            let mut s = State::new(crate::jobs::Rt::new(app.handle()));
+            fixture(&mut s, status(ComputerUsePluginState::Installed, false));
+            s.remote.focused_computer_readiness = Some(fedora(helper));
+            s.fixture = true;
+            s.conn = crate::state::Conn::Ready;
+            s.page = crate::state::Page::Extensions;
+            let mut rt = Runtime::new(s, crate::view, (1280., 820.), rune::Env::new(true, 1.));
+            rt.frame(0.);
+            rt.elements()
+                .into_iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("computer-use-guidance"))
+        };
+        assert!(
+            page(ComputerUseWaylandHelper::Missing),
+            "the helper is missing: the card says so"
+        );
+        assert!(
+            !page(ComputerUseWaylandHelper::Active),
+            "a ready desktop needs no guidance"
+        );
     }
 }

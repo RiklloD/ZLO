@@ -104,12 +104,41 @@ pub(crate) fn ships_helper(engine_root: &Path) -> bool {
 /// `None` when it could not run, failed or took too long.
 pub(crate) type Runner<'a> = dyn Fn(&mut Command, Duration) -> Option<String> + 'a;
 
-/// The host's runner.
+/// How long the output readers get after the command ends: a grandchild
+/// still holding a pipe open never stalls the caller.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+/// The most of a failed command's error output kept for the log.
+const STDERR_LOG_CHARS: usize = 2_000;
+
+/// Reads a child's pipe to its end on its own thread, so a command that
+/// writes more than a pipe holds never blocks while we wait for it.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::sync::mpsc::Receiver<String> {
+    let (send, receive) = std::sync::mpsc::channel();
+    if let Some(mut pipe) = pipe {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Err(error) = pipe.read_to_end(&mut bytes) {
+                tracing::debug!(%error, "desktop command output unreadable");
+            }
+            if send
+                .send(String::from_utf8_lossy(&bytes).into_owned())
+                .is_err()
+            {
+                // The caller stopped listening (the command timed out).
+                tracing::debug!("desktop command output read after the wait ended");
+            }
+        });
+    }
+    receive
+}
+
+/// The host's runner. Standard output and error are read while the
+/// command runs; a failure logs the start of its error output.
 pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Option<String> {
     let spawned = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
@@ -118,19 +147,17 @@ pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Option<Stri
             return None;
         }
     };
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let mut out = String::new();
-                if let Some(mut stdout) = child.stdout.take() {
-                    use std::io::Read;
-                    if let Err(error) = stdout.read_to_string(&mut out) {
-                        tracing::debug!(%error, "desktop command output unreadable");
-                    }
-                }
+                let out = stdout.recv_timeout(DRAIN_TIMEOUT).unwrap_or_default(); // silent-ok: no output read in time counts as none
                 if !status.success() {
-                    tracing::debug!(%status, "desktop command failed");
+                    let err = stderr.recv_timeout(DRAIN_TIMEOUT).unwrap_or_default(); // silent-ok: error output is only for the log
+                    let err: String = err.trim().chars().take(STDERR_LOG_CHARS).collect();
+                    tracing::debug!(%status, stderr = %err, "desktop command failed");
                     return None;
                 }
                 return Some(out);
@@ -154,6 +181,52 @@ pub(crate) fn run_bounded(command: &mut Command, limit: Duration) -> Option<Stri
             }
         }
     }
+}
+
+/// The variables the helper installer inherits: enough to find its tools,
+/// reach the session bus and GNOME Shell, and pick a language. Nothing
+/// else from the backend's environment (provider keys, tokens) reaches it.
+const INSTALLER_ENV: &[&str] = &[
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "XDG_RUNTIME_DIR",
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_CONFIG_HOME",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "XDG_SESSION_DESKTOP",
+    "WAYLAND_DISPLAY",
+    "DISPLAY",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
+/// The command that runs an engine's helper installer, with a cleared
+/// environment plus [`INSTALLER_ENV`] read through `var`.
+fn installer_command(
+    engine_root: &Path,
+    home: &Path,
+    var: &dyn Fn(&str) -> Option<String>,
+) -> Command {
+    let mut command = Command::new("sh");
+    command
+        .arg(engine_root.join(HELPER_INSTALLER))
+        .current_dir(engine_root)
+        .env_clear()
+        .env("HOME", home);
+    for name in INSTALLER_ENV {
+        if let Some(value) = var(name) {
+            command.env(name, value);
+        }
+    }
+    command
 }
 
 /// The desktop as readiness reports it, for an engine at `engine_root`
@@ -217,11 +290,7 @@ pub(crate) fn install_helper(
     if helper_dir(home).is_dir() {
         return HelperInstall::AlreadyInstalled;
     }
-    let mut command = Command::new("sh");
-    command
-        .arg(engine_root.join(HELPER_INSTALLER))
-        .current_dir(engine_root)
-        .env("HOME", home);
+    let mut command = installer_command(engine_root, home, &|name| std::env::var(name).ok());
     match run(&mut command, INSTALL_TIMEOUT) {
         Some(_) if helper_dir(home).is_dir() => HelperInstall::InstalledLoginNeeded,
         Some(_) => {
@@ -369,5 +438,67 @@ mod tests {
             install_helper(x11, fresh.path(), engine.path(), &|_, _| None),
             HelperInstall::NotNeeded
         );
+    }
+
+    /// The installer is a package's script: it gets a cleared environment
+    /// with only the session's basics, never the backend's keys.
+    #[test]
+    fn the_helper_installer_never_inherits_the_backends_keys() {
+        let parent: HashMap<&str, &str> = [
+            ("PATH", "/usr/bin"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("ANTHROPIC_API_KEY", "sk-ant-secret"),
+            ("OPENAI_API_KEY", "sk-secret"),
+            ("IRONCLAW_WEBUI_TOKEN", "token"),
+        ]
+        .into_iter()
+        .collect();
+        let command = installer_command(Path::new("/engine"), Path::new("/home/me"), &|name| {
+            parent.get(name).map(|v| (*v).to_string())
+        });
+        let envs: HashMap<String, Option<String>> = command
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(envs.get("HOME"), Some(&Some("/home/me".to_string())));
+        assert_eq!(envs.get("PATH"), Some(&Some("/usr/bin".to_string())));
+        assert!(envs.contains_key("DBUS_SESSION_BUS_ADDRESS"));
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+            "IRONCLAW_WEBUI_TOKEN",
+        ] {
+            assert!(!envs.contains_key(key), "{key} leaked");
+        }
+        for key in envs.keys() {
+            assert!(
+                key == "HOME" || INSTALLER_ENV.contains(&key.as_str()),
+                "{key}"
+            );
+        }
+    }
+
+    /// A command that writes more than a pipe holds, to both streams,
+    /// finishes instead of deadlocking, and its output comes back.
+    #[cfg(unix)]
+    #[test]
+    fn a_chatty_command_does_not_stall_the_runner() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "i=0; while [ $i -lt 4000 ]; do echo 0123456789012345678901234567890123456789; \
+             echo 0123456789012345678901234567890123456789 >&2; i=$((i+1)); done",
+        ]);
+        let out = run_bounded(&mut command, Duration::from_secs(20)).expect("finished");
+        assert_eq!(out.lines().count(), 4000);
+        let mut failing = Command::new("sh");
+        failing.args(["-c", "echo oops >&2; exit 3"]);
+        assert_eq!(run_bounded(&mut failing, Duration::from_secs(5)), None);
     }
 }

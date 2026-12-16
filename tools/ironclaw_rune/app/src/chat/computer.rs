@@ -294,10 +294,12 @@ fn apply(
     } else {
         Vec::new()
     };
-    if !remote {
+    let reads_backend = remote::reads_backend_readiness(remote);
+    if !reads_backend {
         cu.remote = None;
     }
-    let ask_backend = remote && state.enabled && remote::due(cu.remote.as_ref(), Instant::now());
+    let ask_backend =
+        reads_backend && state.enabled && remote::due(cu.remote.as_ref(), Instant::now());
     if state.now > 0 {
         cu.skew_ms = now_ms() - state.now;
     }

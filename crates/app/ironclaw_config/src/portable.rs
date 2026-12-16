@@ -53,6 +53,11 @@ pub(crate) const PORTABLE_SECTIONS: &[&str] = &[
 /// The section whose `base_url` may name a server on the source machine.
 const EMBEDDINGS_SECTION: &str = "embeddings";
 
+/// Sections that were portable before they became machine-local: a peer on
+/// an older build still sends them. They are dropped with a warning rather
+/// than refused, so one old peer does not stop the whole `config` domain.
+const FORMERLY_PORTABLE_SECTIONS: &[&str] = &["runner", "drivers", "harness"];
+
 fn is_machine_local(section: &str) -> bool {
     MACHINE_LOCAL_SECTIONS.contains(&section)
 }
@@ -108,6 +113,10 @@ pub fn extract_portable_sections(
 /// portable sections are replaced as a set, so one removed at the source
 /// goes back to its compiled default here.
 ///
+/// A section that used to travel and is now machine-local
+/// ([`FORMERLY_PORTABLE_SECTIONS`]) is dropped and reported in the warnings;
+/// any other machine-local section is refused.
+///
 /// A loopback `[embeddings]` `base_url` (`127.0.0.1`, `localhost`, `::1`)
 /// names a server on the source machine: that section is skipped (the
 /// target keeps its own) and reported in the warnings.
@@ -123,6 +132,12 @@ pub fn merge_portable_sections(
     merged.retain(|section, _| is_machine_local(section));
     let mut warnings = Vec::new();
     for (section, value) in &incoming.0 {
+        if FORMERLY_PORTABLE_SECTIONS.contains(&section.as_str()) {
+            warnings.push(format!(
+                "skipped [{section}]: machine-local on this computer (sent by an older peer)"
+            ));
+            continue;
+        }
         if is_machine_local(section) {
             return Err(invalid(
                 section,
@@ -534,6 +549,40 @@ worker_count = 4
         }
         for local in ["runner", "drivers", "harness", "webui", "storage"] {
             assert!(is_machine_local(local), "{local}");
+        }
+    }
+
+    /// An older peer still sends `[runner]`, `[drivers]` and `[harness]`:
+    /// they are dropped with a warning, this computer keeps its own, and
+    /// the portable sections beside them still apply.
+    #[test]
+    fn formerly_portable_sections_from_an_older_peer_are_dropped_not_refused() {
+        let target = RebornConfigFile::parse_text(
+            "[runner]\npoll_interval_ms = 7\n",
+            Path::new("config.toml"),
+        )
+        .expect("target");
+        let incoming: PortableConfigSections = toml::from_str(
+            "[runner]\npoll_interval_ms = 99\n\n[drivers]\ndefault = \"planned\"\n\n\
+             [harness]\nid = \"h\"\n\n[budget]\nuser_daily_usd = 2.0\n",
+        )
+        .expect("legacy payload");
+        validate_portable_sections(&incoming).expect("legacy payload validates");
+        let (merged, warnings) =
+            merge_portable_sections(Some(&target), &incoming).expect("legacy payload merges");
+        let runner = merged.runner.as_ref().expect("own runner kept");
+        assert_eq!(
+            runner.poll_interval_ms,
+            Some(7),
+            "runner is not taken from a peer"
+        );
+        assert!(merged.drivers.is_none() && merged.harness.is_none());
+        assert!(merged.budget.is_some(), "portable sections still apply");
+        for section in ["runner", "drivers", "harness"] {
+            assert!(
+                warnings.iter().any(|w| w.contains(&format!("[{section}]"))),
+                "{section}: {warnings:?}"
+            );
         }
     }
 

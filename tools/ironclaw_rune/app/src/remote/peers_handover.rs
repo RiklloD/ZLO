@@ -16,6 +16,24 @@ use crate::state::{Conn, State};
 /// When leaving a Failed/Connecting screen, the handover is deferred through
 /// `Rt::deliver` so `workspace::connected`'s crossfade runs on a live `Tx`.
 pub fn focus(s: &mut State, key: &str) {
+    s.remote.keep_settings_on = None;
+    move_focus(s, key);
+}
+
+/// [`focus`] from a machine-scoped Settings page: the page stays in view and
+/// shows the other computer's settings once focus lands there, whether by
+/// handover now or by a connect that ends later. A failed connect, or any
+/// newer navigation, drops the intent.
+pub fn focus_settings(s: &mut State, key: &str) {
+    s.remote.keep_settings_on = Some(key.to_string());
+    move_focus(s, key);
+    if is_ready_focused(s, key) {
+        // Landed (or already there): nothing is left to carry the intent.
+        s.remote.keep_settings_on = None;
+    }
+}
+
+fn move_focus(s: &mut State, key: &str) {
     s.remote.navigation.bump();
     s.remote.pending_thread = None;
     if is_ready_focused(s, key) {
@@ -76,6 +94,7 @@ pub fn open_linked_thread(
 /// bound to the connect attempt it starts: a failure or a newer attempt
 /// drops it (`PendingThread::live`).
 pub fn focus_thread(s: &mut State, key: &str, thread_id: String) {
+    s.remote.keep_settings_on = None;
     s.remote.navigation.bump();
     s.remote.pending_thread = None;
     if is_ready_focused(s, key) {

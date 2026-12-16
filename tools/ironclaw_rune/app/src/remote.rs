@@ -95,6 +95,10 @@ pub struct RemoteState {
     /// focus lands there (`peers::focus_thread`). Takes precedence over the
     /// draft default computer and `last_thread`, even when absent from inbox.
     pub pending_thread: Option<PendingThread>,
+    /// The computer whose landing keeps the Settings page in view
+    /// (`peers::focus_settings`): switching from a machine-scoped page shows
+    /// the same page for the other computer instead of its last thread.
+    pub keep_settings_on: Option<String>,
     /// The inbox push streams open now (`inbox_stream`).
     pub inbox_streams: inbox_stream::InboxStreams,
     /// Configuration sync between this computer and the others (`config_sync`).
@@ -175,6 +179,7 @@ impl Default for RemoteState {
             problems: HashMap::new(),
             last_thread: HashMap::new(),
             pending_thread: None,
+            keep_settings_on: None,
             inbox_streams: Default::default(),
             config_sync: config_sync::ConfigSync::default(),
             agent_links: agent_links::AgentLinks::default(),
@@ -395,6 +400,7 @@ pub fn use_this_mac(s: &mut State) {
     // An explicit pick: a handover still queued for an earlier one is over.
     s.remote.navigation.bump();
     s.remote.pending_thread = None;
+    s.remote.keep_settings_on = None;
     if s.remote.registry_error.take().is_some()
         && let Some(path) = registry_path()
     {
