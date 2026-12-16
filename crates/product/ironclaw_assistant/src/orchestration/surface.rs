@@ -637,8 +637,16 @@ impl OrchestratedProductSurface {
                 let id = ironclaw_orchestrator::profiles::parse_profile_slug(&profile_id)?;
                 self.engine.ensure_thread(&thread, scope, None).await?;
                 self.engine.store().set_thread_profile(&thread, &id).await?;
-                // A profile on a CLI provider runs its threads there.
-                self.engine.bind_thread_profile_route(&thread).await?;
+                // A profile on a CLI provider runs its threads there. If the
+                // profile's default provider is not authenticated on this
+                // computer (e.g. a synced profile whose new thread is about to
+                // be routed to an explicitly picked model), keep the thread
+                // created and attached so `/route` can bind the picked engine
+                // instead of failing creation and stranding an orphan thread.
+                soft(
+                    "bind default route",
+                    profiles::bind_default_route(&self.engine, &thread).await,
+                );
                 to_json(ProfileThreadCreateResponse {
                     thread_id: thread.to_string(),
                     profile_id,

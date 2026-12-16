@@ -1269,6 +1269,131 @@ async fn a_plain_new_thread_starts_on_the_default_profiles_route() {
     assert_eq!(kept.model.as_deref(), Some("claude-sonnet-5-5"));
 }
 
+/// An unauthenticated runtime (like `ironclaw` on a computer whose ChatGPT /
+/// OpenAI Codex account is not signed in).
+struct SignedOutIronclaw;
+
+#[async_trait]
+impl TurnRuntime for SignedOutIronclaw {
+    fn id(&self) -> RuntimeId {
+        RuntimeId::new("ironclaw").unwrap()
+    }
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+    async fn create_thread(&self, _: CreateThread) -> Result<CreatedThread, RuntimeError> {
+        Err(RuntimeError::Unsupported("create"))
+    }
+    async fn start_turn(
+        &self,
+        _: &ThreadRecord,
+        _: TurnInput,
+    ) -> Result<TurnAdmission, RuntimeError> {
+        Err(RuntimeError::Unsupported("turns"))
+    }
+    async fn steer(
+        &self,
+        _: &ThreadRecord,
+        _: &str,
+        _: SteerHow,
+    ) -> Result<SteerOutcome, RuntimeError> {
+        Err(RuntimeError::Unsupported("steer"))
+    }
+    async fn cancel(&self, _: &ThreadRecord, _: &str) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+    async fn history(
+        &self,
+        _: &ThreadRecord,
+        _: usize,
+    ) -> Result<Vec<HistoryMessage>, RuntimeError> {
+        Ok(Vec::new())
+    }
+    async fn catalog(
+        &self,
+        _: &ironclaw_orchestrator::model::ThreadScope,
+    ) -> Result<Vec<ironclaw_orchestrator::runtime::CatalogProvider>, RuntimeError> {
+        Ok(vec![ironclaw_orchestrator::runtime::CatalogProvider {
+            provider: "ironclaw".into(),
+            name: "ChatGPT".into(),
+            authenticated: false,
+            current: false,
+            models: vec!["gpt-6.1-sol".into()],
+            efforts: Vec::new(),
+            model_efforts: Default::default(),
+            brand: None,
+            launch: None,
+        }])
+    }
+}
+
+/// Regression (live, 2026-12-16): starting a new thread in a synced profile
+/// whose default provider is not authenticated on this computer (e.g.
+/// `avallon-case` defaulting to `ironclaw` on Fedora) failed at
+/// `profiles.thread_create` before the client could apply its picked model
+/// (`claude-cli` / `claude-opus-5-5`), blocking the profile and stranding an
+/// orphan thread. Thread creation must succeed so `/route` can immediately
+/// bind the picked provider.
+#[tokio::test]
+async fn profile_thread_create_succeeds_when_default_provider_is_unauthenticated() {
+    use ironclaw_orchestrator::profiles::{ProfileOwner, parse_profile_slug};
+    use ironclaw_product_contracts::profiles::{PROFILE_THREAD_CREATE_COMMAND_ID, ProfileSettings};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(
+        libsql::Builder::new_local(dir.path().join("o.db"))
+            .build()
+            .await
+            .unwrap(),
+    );
+    let runtime = Arc::new(ironclaw_libsql_runtime::LibSqlRuntime::new(db).unwrap());
+    let engine = Engine::open_libsql(runtime, "ironclaw").await.unwrap();
+    engine.register_runtime(Arc::new(SignedOutIronclaw));
+    engine.register_runtime(Arc::new(SignedInCli));
+    let owner = ProductSurfaceCaller::new(
+        TenantId::new("t").unwrap(),
+        UserId::new("owner").unwrap(),
+        Some(AgentId::new("agent").unwrap()),
+        None,
+    );
+    let profile_owner = ProfileOwner::from(&scope_of(&owner));
+    let slug = parse_profile_slug("avallon-case").unwrap();
+    let mut settings = ProfileSettings::default();
+    settings.display_name = "Avallon Case".into();
+    settings.default_provider = Some("ironclaw".into());
+    settings.default_model = Some("gpt-6.1-sol".into());
+    engine
+        .store()
+        .create_profile(&profile_owner, &slug, &settings)
+        .await
+        .unwrap();
+    let surface = OrchestratedProductSurface::new(Arc::new(CreatesThreads), engine.clone(), None);
+
+    let out = surface
+        .invoke(
+            owner,
+            ProductSurfaceInvokeRequest {
+                operation_id: CapabilityId::new(PROFILE_THREAD_CREATE_COMMAND_ID).unwrap(),
+                input: json!({"profile_id": "avallon-case"}),
+                activity_id: ActivityId::new(),
+            },
+        )
+        .await
+        .unwrap()
+        .output;
+
+    assert_eq!(out["thread_id"], "plain-new-thread", "{out}");
+    assert_eq!(out["profile_id"], "avallon-case", "{out}");
+    let thread_id = ThreadId::new("plain-new-thread").unwrap();
+    let profile = engine
+        .store()
+        .thread_profile(&thread_id)
+        .await
+        .unwrap()
+        .expect("thread stays attached to its profile");
+    assert_eq!(profile.profile_id.as_str(), "avallon-case");
+}
+
 /// IronClaw's own surface as it is for a thread born on a CLI: no
 /// conversation under that id until one is created with it, so the
 /// timeline (and a submit) answers 404 before then.
