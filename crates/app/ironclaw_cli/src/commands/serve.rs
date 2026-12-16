@@ -588,7 +588,7 @@ impl ServeCommand {
             // Several machines: peer links out (the HTTP client keeps each
             // link's token in the operator secret store), linked calls in,
             // and agent requests (secrets, machines to link).
-            let peer_links: Arc<dyn ironclaw_product_contracts::peer::PeerLinkService> = Arc::new(
+            let peer_client = Arc::new(
                 ironclaw_webui::HttpPeerLinkService::new(
                     runtime.peer_link_records(),
                     runtime.operator_secret_values(),
@@ -597,6 +597,10 @@ impl ServeCommand {
                 )
                 .map_err(|error| anyhow!("failed to build the peer-link client: {error}"))?,
             );
+            // Idle links near expiry are pinged so they never silently lapse.
+            let peer_link_renewals = tokio::spawn(renew_peer_links(Arc::clone(&peer_client)));
+            let peer_links: Arc<dyn ironclaw_product_contracts::peer::PeerLinkService> =
+                peer_client;
             let multi_machine =
                 runtime.install_multi_machine(Arc::clone(&peer_links), secret_files_dir.clone());
             let advertised = crate::commands::serve_remote::AdvertisedAddresses::default();
@@ -945,6 +949,7 @@ impl ServeCommand {
                 refresh.abort();
             }
             update_checks.abort();
+            peer_link_renewals.abort();
             if let Some(config_reload) = config_reload {
                 config_reload.abort();
             }
@@ -2280,3 +2285,20 @@ slack_user_id = "U123"
     }
 }
 // arch-exempt: large_file, serve composition remains centralized during assembly cleanup, plan #6175
+
+/// How often idle peer links near expiry are pinged to renew them.
+const PEER_LINK_RENEW_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Renew idle peer links near their expiry, at start and then every
+/// [`PEER_LINK_RENEW_EVERY`]. Ends with the runtime.
+async fn renew_peer_links(client: Arc<ironclaw_webui::HttpPeerLinkService>) {
+    let mut every = tokio::time::interval(PEER_LINK_RENEW_EVERY);
+    every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        let renewed = client.renew_expiring().await;
+        if renewed > 0 {
+            tracing::debug!(renewed, "renewed idle peer links near expiry");
+        }
+    }
+}

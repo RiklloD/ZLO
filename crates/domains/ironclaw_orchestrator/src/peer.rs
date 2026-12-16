@@ -520,14 +520,18 @@ impl Engine {
         self.store.link_origin(thread).await
     }
 
-    /// The link `raw` names: an id, or a label (ignoring case).
+    /// The link `raw` names: an id, or a label (see [`crate::peer_label::label_key`]).
     pub async fn resolve_link(&self, raw: &str) -> Result<PeerLinkSummary> {
         let links = self.peers()?.links().await.map_err(peer_error)?;
-        let lower = raw.to_ascii_lowercase();
+        let wanted = crate::peer_label::label_key(raw);
         links
             .iter()
             .find(|l| l.environment_id == raw)
-            .or_else(|| links.iter().find(|l| l.label.to_ascii_lowercase() == lower))
+            .or_else(|| {
+                links
+                    .iter()
+                    .find(|l| crate::peer_label::label_key(&l.label) == wanted)
+            })
             .cloned()
             .ok_or_else(|| {
                 let names: Vec<&str> = links.iter().map(|l| l.label.as_str()).collect();

@@ -43,6 +43,7 @@ pub mod model;
 pub mod operator_vault;
 pub mod peer;
 mod peer_arrive;
+mod peer_label;
 mod peer_land;
 pub mod peer_offload;
 mod peer_receiver;

@@ -519,7 +519,11 @@ pub fn linked_section(s: &State, k: &Kit) -> El {
                                             link.revoked.then(|| tag(p, "Revoked", Tone::Danger)),
                                         ),
                                 )
-                                .child(styled(caption, MONO_XS, p.text_muted).truncate().min_w(0.)),
+                                .child(styled(caption, MONO_XS, p.text_muted).truncate().min_w(0.))
+                                .children(
+                                    linked::expiry_note(link, chrono::Utc::now())
+                                        .map(|note| styled(note, xs(), p.warning).wrap()),
+                                ),
                         )
                         .child(press_button(
                             k,
