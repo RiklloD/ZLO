@@ -137,6 +137,7 @@ pub(crate) struct ServeCommand {
 impl ServeCommand {
     pub(crate) fn execute(self, context: RebornCliContext) -> anyhow::Result<()> {
         crate::runtime::init_tracing();
+        let _sleep_inhibitor = crate::commands::sleep_inhibitor::inhibit_system_sleep();
         // Folders the desktop app was given one at a time: opened in this
         // process before anything reads files (`folder_grants.rs`).
         if self.folder_grants_stdin {

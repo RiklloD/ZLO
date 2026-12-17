@@ -24,6 +24,7 @@ pub(crate) mod serve_remote;
 pub(crate) mod serve_sso;
 pub(crate) mod service;
 pub(crate) mod skills;
+pub(crate) mod sleep_inhibitor;
 pub(crate) mod status;
 pub(crate) mod traces;
 pub(crate) mod transfer;
