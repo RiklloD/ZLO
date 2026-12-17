@@ -266,13 +266,18 @@ async fn carry(
 }
 
 fn has_newer_fields(req: &ThreadMoveImportRequest) -> bool {
-    req.header.workspace.is_some() || req.file.as_ref().is_some_and(|f| f.sha256.is_some())
+    req.header.workspace.is_some()
+        || req
+            .file
+            .as_ref()
+            .is_some_and(|f| f.sha256.is_some() || f.walked)
 }
 
 fn strip_newer_fields(req: &mut ThreadMoveImportRequest) {
     req.header.workspace = None;
     if let Some(file) = req.file.as_mut() {
         file.sha256 = None;
+        file.walked = false;
     }
 }
 
