@@ -166,6 +166,14 @@ impl PeerReceiver {
                 }
                 crate::peer_files::serve(&input).await
             }
+            // Moving a thread away from this computer is not fenced to the
+            // link's own threads: only a full link may ask it.
+            "t3_thread" if action == "move" => {
+                if !full {
+                    return refuse("moving threads from another computer (that needs full access)");
+                }
+                engine.call_tool_checked(tool, &ctx, &input).await
+            }
             "t3_thread" | "t3_queue" => {
                 let reading = match tool {
                     "t3_thread" => thread_read(&action),

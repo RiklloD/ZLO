@@ -80,6 +80,7 @@ mod store_tests;
 pub mod telemetry;
 mod temperature;
 pub mod thread_moves;
+mod thread_carry;
 mod thread_ops;
 pub mod thread_plugins;
 mod thread_reads;
