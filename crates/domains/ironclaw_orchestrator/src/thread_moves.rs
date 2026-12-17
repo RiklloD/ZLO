@@ -16,8 +16,17 @@
 //! (`Engine::post_schedule`, which leaves the reason on the schedule's
 //! `last_error`). A subagent result still waiting for a moved parent stays
 //! on its task row, undelivered (`Store::pending_deliveries` skips it).
+//!
+//! **A thread on its way is held.** From the header until the send is done,
+//! aborted, or idle for [`MOVE_HOLD_TTL`], the same gate refuses new turns
+//! with code `thread_moving` ([`Engine::hold_move`]), so the plan the source
+//! froze on part 0 is the thread the target receives. The hold is
+//! process memory only: a restart lets the thread go on here, and the send
+//! (whose frozen plan went with it) is refused and sent again.
 
 use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_product_contracts::inbox::InboxMovedTo;
@@ -61,6 +70,21 @@ CREATE TABLE IF NOT EXISTS orch_carried_rows (
 
 /// Most carried rows one thread keeps (the export is cut to this).
 pub const MAX_CARRIED_ROWS: u64 = 20_000;
+
+/// How long a send may sit between two parts before its hold lapses.
+pub const MOVE_HOLD_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Threads on their way to another computer, by id, with when their send
+/// last moved (a process-local hold; see the module docs).
+static MOVING: LazyLock<Mutex<HashMap<String, Instant>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn moving() -> std::sync::MutexGuard<'static, HashMap<String, Instant>> {
+    // A poisoned map still holds valid instants.
+    MOVING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A thread that came from another computer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +243,26 @@ impl Store {
             })
             .collect();
         self.tx(statements).await
+    }
+
+    /// Carried rows `start..end` of `thread`, oldest first.
+    pub async fn carried_rows_page(
+        &self,
+        thread: &ThreadId,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<String>> {
+        self.rows(
+            "SELECT row FROM orch_carried_rows WHERE thread_id = ?1 ORDER BY ordinal \
+             LIMIT ?2 OFFSET ?3",
+            vec![
+                s(thread.as_str()),
+                int(end.saturating_sub(start)),
+                int(start),
+            ],
+            |r| Cols::new(r).text(),
+        )
+        .await
     }
 
     /// Carried rows of `thread`, oldest first.
@@ -397,29 +441,68 @@ fn with_notes(handoff: &str, notes: &[String]) -> String {
     }
 }
 
+/// A carried tool row as a handoff's `name(hint)` line: the capability it
+/// ran and what it ran on, never its output.
+fn carried_tool_call(row: &serde_json::Value) -> Option<String> {
+    let kind = row["kind"].as_str()?;
+    if kind != "capability_display_preview" && kind != "capability_activity" {
+        return None;
+    }
+    let content: serde_json::Value = serde_json::from_str(row["content"].as_str()?).ok()?;
+    let name = content["title"]
+        .as_str()
+        .or_else(|| content["capability_id"].as_str())?;
+    let name = name.strip_prefix("cli.").unwrap_or(name);
+    let hint = content["input_summary"].as_str().unwrap_or_default().trim();
+    Some(format!("{name}({})", clip(hint, 120)))
+}
+
 /// The carried rows a model should know about, as history: what the person
-/// and the assistant said on the computers this thread came from.
+/// and the assistant said on the computers this thread came from, and the
+/// tools the assistant ran there (folded onto its turn as `name(hint)`
+/// lines, so a handoff on another engine still knows what was done).
 pub(crate) fn carried_messages(rows: &[String]) -> Vec<HistoryMessage> {
-    rows.iter()
+    let mut out: Vec<HistoryMessage> = Vec::new();
+    for row in rows
+        .iter()
         .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
-        .filter_map(|row| {
-            let role = match row["kind"].as_str()? {
-                "user" => HistoryRole::User,
-                "assistant" => HistoryRole::Assistant,
-                _ => return None,
-            };
-            let text = row["content"].as_str().filter(|t| !t.is_empty())?;
-            Some(HistoryMessage {
-                role,
-                text: text.to_string(),
-                tool_calls: Vec::new(),
-                run_id: None,
-                hidden: false,
-                at: None,
-                steer_id: None,
-            })
-        })
-        .collect()
+    {
+        if let Some(call) = carried_tool_call(&row) {
+            match out.last_mut() {
+                Some(last) if last.role == HistoryRole::Assistant && last.text.is_empty() => {
+                    last.tool_calls.push(call);
+                }
+                _ => out.push(HistoryMessage {
+                    role: HistoryRole::Assistant,
+                    text: String::new(),
+                    tool_calls: vec![call],
+                    run_id: None,
+                    hidden: false,
+                    at: None,
+                    steer_id: None,
+                }),
+            }
+            continue;
+        }
+        let role = match row["kind"].as_str() {
+            Some("user") => HistoryRole::User,
+            Some("assistant") => HistoryRole::Assistant,
+            _ => continue,
+        };
+        let Some(text) = row["content"].as_str().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        out.push(HistoryMessage {
+            role,
+            text: text.to_string(),
+            tool_calls: Vec::new(),
+            run_id: None,
+            hidden: false,
+            at: None,
+            steer_id: None,
+        });
+    }
+    out
 }
 
 /// Why a moved thread takes nothing more here.
@@ -434,20 +517,45 @@ pub fn moved_error(to: &InboxMovedTo) -> OrchestratorError {
 }
 
 impl Engine {
-    /// A moved thread is closed (see the module docs): refused, naming
-    /// the computer it continues on.
+    /// A moved thread is closed and one on its way is held (see the module
+    /// docs): refused, naming the computer it continues on.
     pub async fn refuse_moved(&self, thread: &ThreadId) -> Result<()> {
-        match self.store.moved_to(thread).await? {
-            Some(to) => Err(moved_error(&to)),
-            None => Ok(()),
+        if let Some(to) = self.store.moved_to(thread).await? {
+            return Err(moved_error(&to));
+        }
+        let held = moving()
+            .get(thread.as_str())
+            .is_some_and(|at| at.elapsed() < MOVE_HOLD_TTL);
+        if held {
+            return Err(OrchestratorError::request(
+                "thread_moving",
+                "This thread is on its way to another computer. Wait for it to land there, \
+                 or send again here once the send stops.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Hold `thread` while its send runs (`true`), or let it go (`false`:
+    /// the send is done or aborted). Each part of a send renews the hold.
+    pub fn hold_move(&self, thread: &ThreadId, held: bool) {
+        let mut map = moving();
+        map.retain(|_, at| at.elapsed() < MOVE_HOLD_TTL);
+        if held {
+            map.insert(thread.as_str().to_string(), Instant::now());
+        } else {
+            map.remove(thread.as_str());
         }
     }
 
     /// The thread as it travels: route, profile, folder and the conversation
     /// so far as a bounded portable handoff. Refused while a turn runs.
     pub async fn move_header(&self, thread: &ThreadRecord) -> Result<ThreadMoveHeader> {
-        // Sent once: the live copy is where it went.
-        self.refuse_moved(&thread.thread_id).await?;
+        // Sent once: the live copy is where it went. (A send of its own
+        // that is still held starts over: no `refuse_moved` here.)
+        if let Some(to) = self.store.moved_to(&thread.thread_id).await? {
+            return Err(moved_error(&to));
+        }
         if thread.is_running() {
             return Err(OrchestratorError::request(
                 "thread_running",
@@ -512,6 +620,8 @@ impl Engine {
                     .and_then(|p| p.settings.working_folder.clone()),
             },
         };
+        // Its git state, as a remote delegation carries it (best effort).
+        let workspace = self.peer_workspace(thread).await;
         Ok(ThreadMoveHeader {
             source_thread_id: thread.thread_id.as_str().to_string(),
             title: thread.title.clone(),
@@ -526,7 +636,72 @@ impl Engine {
             rows: 0,
             files: Vec::new(),
             left_behind: Vec::new(),
+            workspace,
         })
+    }
+
+    /// Set up the git state a moved thread carried (`workspace`, its patch
+    /// back in `patch`) as the arrived thread's own worktree: the same
+    /// commit with the same changes, from a checkout here that holds it.
+    /// Fail-open: the note says where it is, or why it stayed behind.
+    pub async fn arrive_workspace(
+        &self,
+        thread: &ThreadId,
+        workspace: &serde_json::Value,
+        from_label: &str,
+    ) -> String {
+        let repo = workspace["origin"]
+            .as_str()
+            .or_else(|| workspace["path"].as_str())
+            .unwrap_or("its repository")
+            .to_string();
+        let result = async {
+            let record = self.store.thread(thread).await?.ok_or_else(|| {
+                OrchestratorError::not_found("thread_not_found", "the arrived thread is gone")
+            })?;
+            let runtime = self.runtime(&record.runtime_id)?;
+            // The owner moved it between their own computers: any checkout
+            // of theirs here may hold the commit.
+            let origin = crate::peer::LinkOrigin {
+                device_id: String::new(),
+                label: from_label.to_string(),
+                access: ironclaw_product_contracts::environment_access::PeerLinkAccess::Full,
+                caller_key: None,
+            };
+            let Some(arrival) = self
+                .arriving_workspace(&record, &runtime, workspace, &origin)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let title = record.title.clone().unwrap_or_else(|| "moved".into());
+            let binding = self
+                .create_worktree(thread, &arrival.plan, &title, None, None)
+                .await?;
+            self.seed_arrival(thread, &binding.path, &arrival).await?;
+            Ok::<_, OrchestratorError>(Some(binding))
+        }
+        .await;
+        match result {
+            Ok(Some(binding)) => format!(
+                "Its git work from {from_label} ({repo}, branch {} here, with the changes that \
+                 were only there) is in a worktree on this computer: {}.",
+                binding.branch,
+                binding.path.display()
+            ),
+            Ok(None) => format!(
+                "Its git work in {repo} did not come across (nothing of it was pushed, or its \
+                 changes were too large); push it on {from_label} and pull it here."
+            ),
+            Err(error) => {
+                tracing::debug!(%error, "thread move: workspace not set up");
+                format!(
+                    "Its git work in {repo} is not set up here ({}). Code moves with git: push it \
+                     on {from_label} and pull it here.",
+                    error.to_string().trim_end_matches('.')
+                )
+            }
+        }
     }
 
     /// What this computer runs the thread on: its engine (this computer's
@@ -750,6 +925,102 @@ mod tests {
     use super::{carried_messages, with_notes};
     use crate::runtime::HistoryRole;
 
+    /// A tool the assistant ran on the source reaches the next handoff as
+    /// `name(hint)` on its turn (its output never); a run of calls folds onto
+    /// one text-less assistant turn.
+    #[test]
+    fn carried_tool_calls_are_summarized_for_the_next_trip() {
+        let tool = |title: &str, hint: &str| {
+            serde_json::json!({
+                "kind": "capability_display_preview",
+                "content": serde_json::json!({"title": title, "input_summary": hint}).to_string(),
+            })
+            .to_string()
+        };
+        let rows = [
+            r#"{"kind":"user","content":"fix the build"}"#.to_string(),
+            tool("cli.Bash", "cargo check"),
+            tool("cli.Edit", "src/lib.rs"),
+            r#"{"kind":"tool_result","content":"raw output"}"#.to_string(),
+            r#"{"kind":"assistant","content":"Fixed."}"#.to_string(),
+        ];
+        let got = carried_messages(&rows);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[1].role, HistoryRole::Assistant);
+        assert!(got[1].text.is_empty());
+        assert_eq!(
+            got[1].tool_calls,
+            vec!["Bash(cargo check)", "Edit(src/lib.rs)"]
+        );
+        let handoff = crate::handoff::portable_context(&got, "t", "s", "r", "x", 10_000);
+        assert!(handoff.contains("Bash(cargo check)"), "{handoff}");
+        assert!(!handoff.contains("raw output"), "{handoff}");
+    }
+
+    /// A thread on its way takes no turn (`thread_moving`) until its send is
+    /// done or aborted; its own send may start over meanwhile.
+    #[tokio::test]
+    async fn a_thread_on_its_way_is_held_until_the_send_ends() {
+        use crate::tests::{harness, scope, tid};
+        let h = harness().await;
+        let t = tid("move-held-7b3");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        h.engine.hold_move(&t, true);
+        let err = h.engine.refuse_moved(&t).await.unwrap_err();
+        assert_eq!(err.code(), "thread_moving");
+        let record = h.engine.store().thread(&t).await.unwrap().unwrap();
+        assert!(
+            h.engine.move_header(&record).await.is_ok(),
+            "a send starts over"
+        );
+        h.engine.hold_move(&t, false);
+        assert!(h.engine.refuse_moved(&t).await.is_ok());
+    }
+
+    /// The timeline reads carried rows by page, not all of them.
+    #[tokio::test]
+    async fn carried_rows_are_read_by_page() {
+        use crate::tests::{harness, tid};
+        let h = harness().await;
+        let t = tid("move-paged");
+        let rows: Vec<String> = (0..5).map(|i| format!("{{\"n\":{i}}}")).collect();
+        h.engine
+            .store()
+            .put_carried_rows(&t, 0, &rows)
+            .await
+            .unwrap();
+        let page = h.engine.store().carried_rows_page(&t, 1, 3).await.unwrap();
+        assert_eq!(page, rows[1..3].to_vec());
+        assert!(
+            h.engine
+                .store()
+                .carried_rows_page(&t, 5, 9)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// Git state that cannot be set up here leaves a note, never a failed
+    /// arrival: nothing pushed, or no worktrees on this computer.
+    #[tokio::test]
+    async fn carried_git_state_fails_open_with_a_note() {
+        use crate::tests::{harness, scope, tid};
+        let h = harness().await;
+        let t = tid("move-ws");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        let omitted = serde_json::json!({"origin": "git@x:r.git", "omitted": "no_pushed_base"});
+        let note = h.engine.arrive_workspace(&t, &omitted, "Mac").await;
+        assert!(note.contains("did not come across"), "{note}");
+        let pushed = serde_json::json!({
+            "origin": "git@x:r.git", "omitted": null,
+            "base_commit": "0123456789abcdef0123456789abcdef01234567",
+        });
+        let note = h.engine.arrive_workspace(&t, &pushed, "Mac").await;
+        assert!(note.contains("is not set up here"), "{note}");
+        assert!(note.contains("push it on Mac"), "{note}");
+    }
+
     #[test]
     fn carried_rows_are_history_for_the_next_trip() {
         let rows = [
@@ -846,6 +1117,7 @@ mod tests {
             rows: 1,
             files: vec!["SHORTLIST.md".into()],
             left_behind: Vec::new(),
+            workspace: None,
         };
         let arrived = h
             .engine

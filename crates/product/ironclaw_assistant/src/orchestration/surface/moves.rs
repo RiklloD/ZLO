@@ -6,24 +6,33 @@
 //!   part of its own — a file a prompt names by path, or an upload the
 //!   loop kept, which the rows then name by reference. The rows are the
 //!   timeline this backend serves, so a thread that arrived from elsewhere
-//!   travels on with its own carried rows.
+//!   travels on with its own carried rows. Part 0 freezes the plan (rows,
+//!   files, their parts) in a [`MoveSession`] and holds the thread
+//!   (`Engine::hold_move`); later parts are served from it, files by
+//!   offset, each with its SHA-256. [`THREAD_MOVE_ABORT_PART`] drops it.
+//!   A repository folder's git state rides in the header and its binary
+//!   patch as one more carried file.
 //! - **import** (target): every part lands on the one thread the engine
 //!   keeps per (source computer, source thread); a thread already here whole
 //!   is answered as such and nothing is written. Paths are repointed in the
-//!   rows' parsed text; the notes ("Continued here from …") go after the
-//!   rows when the last part lands.
+//!   rows' parsed text once the landed file matches its SHA-256; the notes
+//!   ("Continued here from …", where its git work is) go after the rows
+//!   when the last part lands.
 //! - **done** (source): the thread is marked moved and settled; its rows stay.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
 
 use base64::Engine as _;
 use ironclaw_config::HomePathRewrite;
 use ironclaw_host_api::ids::{ActivityId, ThreadId};
 use ironclaw_orchestrator::error::OrchestratorError;
+use ironclaw_orchestrator::model::ThreadRecord;
 use ironclaw_orchestrator::model::{ThreadScope, now_ms};
 use ironclaw_orchestrator::profiles::ProfileOwner;
-use ironclaw_orchestrator::thread_moves::{self, Landing, MAX_CARRIED_ROWS};
+use ironclaw_orchestrator::thread_moves::{self, Landing, MAX_CARRIED_ROWS, MOVE_HOLD_TTL};
 use ironclaw_product_contracts::inbox::{InboxAction, InboxMovedTo};
 use ironclaw_product_contracts::product_wire::{RebornAttachmentBytes, RebornAttachmentRequest};
 use ironclaw_product_contracts::surface::{
@@ -32,7 +41,8 @@ use ironclaw_product_contracts::surface::{
 };
 use ironclaw_product_contracts::thread_move::*;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncSeekExt as _, AsyncWriteExt as _};
 
 use super::{OrchestratedProductSurface, answer, decode, to_json};
 use crate::reborn_services::{ATTACHMENT_READ_COMMAND, TIMELINE_VIEW};
@@ -53,6 +63,10 @@ const TIMELINE_PAGES_MAX: usize = 200;
 const LABEL_MAX: usize = 200;
 const HANDOFF_MAX: usize = 256 * 1024;
 const SAVED_AT: &str = " is saved at: ";
+/// The workspace patch's `named_by` (no row names it).
+const WORKSPACE_PATCH_REF: &str = "zlo-workspace-patch:";
+/// Sends one backend serves at once (each holds its frozen plan).
+const SESSIONS_MAX: usize = 4;
 
 /// Home-relative prefixes whose session files land at the matching path
 /// under the target computer's home directory.
@@ -190,6 +204,8 @@ enum Origin {
         message: String,
         attachment: String,
     },
+    /// Bytes the plan already holds (the folder's git patch).
+    Bytes(Arc<Vec<u8>>),
 }
 
 /// One attachment or session file that travels: its name, the text the rows
@@ -848,57 +864,200 @@ impl OrchestratedProductSurface {
         scope: &ThreadScope,
     ) -> Result<ThreadMoveExportPage, OrchestratorError> {
         let thread = self.owned(&req.thread_id, scope).await?;
-        // Part 0 decides whether the thread may go; later parts follow it.
+        let key = thread.thread_id.as_str().to_string();
+        if req.part == THREAD_MOVE_ABORT_PART {
+            sessions().remove(&key);
+            self.engine.hold_move(&thread.thread_id, false);
+            return Ok(ThreadMoveExportPage {
+                header: None,
+                first_row: 0,
+                rows: Vec::new(),
+                file: None,
+                next_part: None,
+            });
+        }
         let header = if req.part == 0 {
-            Some(self.engine.move_header(&thread).await?)
+            // Part 0 decides whether the thread may go, and freezes what goes.
+            let mut header = self.engine.move_header(&thread).await?;
+            self.engine.hold_move(&thread.thread_id, true);
+            match self.plan_move(caller, &thread, scope, &mut header).await {
+                Ok(session) => {
+                    let mut map = sessions();
+                    map.retain(|_, s| s.touched.elapsed() < MOVE_HOLD_TTL);
+                    if map.len() >= SESSIONS_MAX
+                        && let Some(oldest) = map
+                            .iter()
+                            .min_by_key(|(_, s)| s.touched)
+                            .map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest);
+                    }
+                    map.insert(key.clone(), session);
+                }
+                Err(error) => {
+                    self.engine.hold_move(&thread.thread_id, false);
+                    return Err(error);
+                }
+            }
+            Some(header)
         } else {
+            self.engine.hold_move(&thread.thread_id, true);
             None
         };
+        self.export_part(caller, &key, req.part, header).await
+    }
+
+    /// What part 0 freezes: every row, the files they name (and the
+    /// folder's git patch), and the parts they make.
+    async fn plan_move(
+        &self,
+        caller: &ProductSurfaceCaller,
+        thread: &ThreadRecord,
+        scope: &ThreadScope,
+        header: &mut ThreadMoveHeader,
+    ) -> Result<MoveSession, OrchestratorError> {
         let home = self.home()?;
         let user_home = home.user_home();
         let mut rows = self.all_rows(caller, &thread.thread_id, scope).await?;
-        let carried = carried_files(&mut rows, thread.thread_id.as_str(), user_home).await;
+        let mut carried = carried_files(&mut rows, thread.thread_id.as_str(), user_home).await;
         let home_str = user_home.display().to_string();
-        let header = header.map(|mut header| {
-            header.folder = header.folder.map(|folder| {
-                HomePathRewrite::to_tokens("", &home_str)
-                    .rewrite(&folder)
-                    .unwrap_or(folder)
-            });
-            header.rows = rows.len() as u64;
-            header.files = carried.files.iter().map(|f| f.name.clone()).collect();
-            header.left_behind = carried.left_behind.clone();
-            header
+        header.folder = header.folder.take().map(|folder| {
+            HomePathRewrite::to_tokens("", &home_str)
+                .rewrite(&folder)
+                .unwrap_or(folder)
         });
+        header.rows = rows.len() as u64;
+        header.files = carried.files.iter().map(|f| f.name.clone()).collect();
+        header.left_behind = carried.left_behind.clone();
+        if let Some(workspace) = header.workspace.as_mut() {
+            let patch = workspace["patch"].take();
+            if let Some(encoded) = patch.as_str().filter(|p| !p.is_empty()) {
+                match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                    Ok(bytes) => {
+                        let named_by = format!("{WORKSPACE_PATCH_REF}{}", thread.thread_id);
+                        workspace["patch_file"] = json!(named_by);
+                        carried.files.push(CarriedFile {
+                            name: "workspace.patch".into(),
+                            named_by,
+                            target_rel_path: None,
+                            size: bytes.len() as u64,
+                            origin: Origin::Bytes(Arc::new(bytes)),
+                        });
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "thread move: workspace patch unreadable");
+                        workspace["omitted"] = json!("unreadable");
+                    }
+                }
+            }
+        }
         let ranges = parts(&rows);
         let chunks = file_chunks(&carried.files);
-        let total = ranges.len() + chunks.len();
-        let part = req.part as usize;
-        let next_part = (part + 1 < total).then(|| req.part + 1);
-        if let Some(range) = ranges.get(part) {
-            return Ok(ThreadMoveExportPage {
-                header,
-                first_row: range.start as u64,
-                rows: rows[range.clone()].to_vec(),
-                file: None,
-                next_part,
-            });
+        Ok(MoveSession {
+            hashes: vec![None; carried.files.len()],
+            rows: Arc::new(rows),
+            ranges,
+            files: carried.files,
+            chunks,
+            upload: None,
+            touched: Instant::now(),
+        })
+    }
+
+    /// Part `part` of the send frozen under `key`.
+    async fn export_part(
+        &self,
+        caller: &ProductSurfaceCaller,
+        key: &str,
+        part: u32,
+        header: Option<ThreadMoveHeader>,
+    ) -> Result<ThreadMoveExportPage, OrchestratorError> {
+        let expired = || {
+            OrchestratorError::request(
+                "move_expired",
+                "This send stopped on this computer (it waited too long, or the computer \
+                 restarted). Send the thread again.",
+            )
+        };
+        let index = part as usize;
+        let (rows, file, chunk, hash, cached, total) = {
+            let mut map = sessions();
+            let session = map.get_mut(key).ok_or_else(expired)?;
+            session.touched = Instant::now();
+            let total = session.ranges.len() + session.chunks.len();
+            let next_part = (index + 1 < total).then(|| part + 1);
+            if let Some(range) = session.ranges.get(index) {
+                return Ok(ThreadMoveExportPage {
+                    header,
+                    first_row: range.start as u64,
+                    rows: session.rows[range.clone()].to_vec(),
+                    file: None,
+                    next_part,
+                });
+            }
+            let chunk = index
+                .checked_sub(session.ranges.len())
+                .and_then(|i| session.chunks.get(i))
+                .cloned()
+                .ok_or_else(|| invalid(format!("this thread has {total} parts")))?;
+            let file = session.files[chunk.file_index].clone();
+            let cached = session
+                .upload
+                .as_ref()
+                .filter(|(i, _)| *i == chunk.file_index)
+                .map(|(_, bytes)| bytes.clone());
+            (
+                session.rows.len() as u64,
+                file,
+                chunk.clone(),
+                session.hashes[chunk.file_index].clone(),
+                cached,
+                total,
+            )
+        };
+        let next_part = (index + 1 < total).then(|| part + 1);
+        // Whole bytes for an upload (read once, kept for its later chunks)
+        // or the patch; a file on disk is read at its offset.
+        let whole = match (&file.origin, cached) {
+            (_, Some(bytes)) => Some(bytes),
+            (Origin::Bytes(bytes), None) => Some(bytes.clone()),
+            (
+                Origin::Upload {
+                    thread,
+                    message,
+                    attachment,
+                },
+                None,
+            ) => Some(Arc::new(
+                self.upload_bytes(caller, thread, message, attachment)
+                    .await?,
+            )),
+            (Origin::Path, None) => None,
+        };
+        let hash = match (hash, &whole) {
+            (Some(hash), _) => hash,
+            (None, Some(bytes)) => sha256_hex(Sha256::digest(bytes.as_slice()).as_slice()),
+            (None, None) => file_sha256(Path::new(&file.named_by)).await?,
+        };
+        let bytes = match &whole {
+            Some(bytes) => {
+                let start = usize::try_from(chunk.offset)
+                    .unwrap_or(bytes.len())
+                    .min(bytes.len());
+                let end = start.saturating_add(CHUNK_RAW_BYTES).min(bytes.len());
+                bytes[start..end].to_vec()
+            }
+            None => read_chunk(Path::new(&file.named_by), chunk.offset).await?,
+        };
+        if let Some(session) = sessions().get_mut(key) {
+            session.hashes[chunk.file_index] = Some(hash.clone());
+            if matches!(file.origin, Origin::Upload { .. }) {
+                session.upload = whole.map(|bytes| (chunk.file_index, bytes));
+            }
         }
-        let chunk = chunks
-            .get(part - ranges.len())
-            .cloned()
-            .ok_or_else(|| invalid(format!("this thread has {total} parts")))?;
-        let file = carried
-            .files
-            .get(chunk.file_index)
-            .cloned()
-            .ok_or_else(|| invalid(format!("this thread has {total} parts")))?;
-        let bytes = self
-            .file_chunk_bytes(caller, &file.origin, &file.named_by, chunk.offset)
-            .await?;
         Ok(ThreadMoveExportPage {
             header,
-            first_row: rows.len() as u64,
+            first_row: rows,
             rows: Vec::new(),
             file: Some(ThreadMoveFile {
                 name: file.name,
@@ -907,64 +1066,42 @@ impl OrchestratedProductSurface {
                 target_rel_path: file.target_rel_path,
                 offset: chunk.offset,
                 more: chunk.more,
+                sha256: Some(hash),
             }),
             next_part,
         })
     }
 
-    /// One chunk of a carried file's bytes: off disk, or an upload read back
-    /// through the attachment surface as the person's own client reads it.
-    async fn file_chunk_bytes(
+    /// An upload's bytes, read back through the attachment surface as the
+    /// person's own client reads it.
+    async fn upload_bytes(
         &self,
         caller: &ProductSurfaceCaller,
-        origin: &Origin,
-        path: &str,
-        offset: u64,
+        thread: &str,
+        message: &str,
+        attachment: &str,
     ) -> Result<Vec<u8>, OrchestratorError> {
-        let Origin::Upload {
-            thread,
-            message,
-            attachment,
-        } = origin
-        else {
-            let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment read: {e}"));
-            let mut file = tokio::fs::File::open(path).await.map_err(io)?;
-            if offset > 0 {
-                file.seek(std::io::SeekFrom::Start(offset))
-                    .await
-                    .map_err(io)?;
-            }
-            let mut buf = Vec::with_capacity(CHUNK_RAW_BYTES.min(64 * 1024));
-            file.take(CHUNK_RAW_BYTES as u64)
-                .read_to_end(&mut buf)
-                .await
-                .map_err(io)?;
-            return Ok(buf);
-        };
+        let err = |e: String| OrchestratorError::Store(format!("attachment read: {e}"));
         let request = ProductSurfaceInvokeRequest {
             operation_id: ATTACHMENT_READ_COMMAND
                 .capability_id()
-                .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?,
+                .map_err(|e| err(e.to_string()))?,
             input: serde_json::to_value(RebornAttachmentRequest {
-                thread_id: thread.clone(),
-                message_id: message.clone(),
-                attachment_id: attachment.clone(),
+                thread_id: thread.to_string(),
+                message_id: message.to_string(),
+                attachment_id: attachment.to_string(),
             })
-            .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?,
+            .map_err(|e| err(e.to_string()))?,
             activity_id: ActivityId::new(),
         };
         let response = self
             .inner
             .invoke(caller.clone(), request)
             .await
-            .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?;
-        let read: RebornAttachmentBytes = serde_json::from_value(response.output)
-            .map_err(|e| OrchestratorError::Store(format!("attachment read: {e}")))?;
-        let start = usize::try_from(offset)
-            .unwrap_or(read.bytes.len())
-            .min(read.bytes.len());
-        let end = start.saturating_add(CHUNK_RAW_BYTES).min(read.bytes.len());
-        Ok(read.bytes[start..end].to_vec())
+            .map_err(|e| err(e.to_string()))?;
+        let read: RebornAttachmentBytes =
+            serde_json::from_value(response.output).map_err(|e| err(e.to_string()))?;
+        Ok(read.bytes)
     }
 
     async fn move_import(
@@ -1008,11 +1145,16 @@ impl OrchestratedProductSurface {
                 Some(rest) => home.user_home().join(rest).display().to_string(),
                 None => here,
             };
-            if tokio::fs::metadata(&here).await.is_ok_and(|m| m.is_dir()) {
-                landing.folder = Some(here);
-            } else if home_mirror_rel(Path::new(&here), home.user_home()).is_some()
-                && tokio::fs::create_dir_all(&here).await.is_ok()
-            {
+            let found = tokio::fs::metadata(&here).await.is_ok_and(|m| m.is_dir())
+                || (home_mirror_rel(Path::new(&here), home.user_home()).is_some()
+                    && tokio::fs::create_dir_all(&here).await.is_ok());
+            if found {
+                // A resumed native session still names the source's paths.
+                if here != folder {
+                    landing.notes.push(format!(
+                        "Its workspace moved from {folder} on {label} to {here} on this computer."
+                    ));
+                }
                 landing.folder = Some(here);
             } else {
                 landing.notes.push(format!(
@@ -1051,6 +1193,9 @@ impl OrchestratedProductSurface {
             let landed =
                 land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
             if !file.more {
+                verify_landed(&landed, &file).await?;
+            }
+            if !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
                 let landed_str = landed.display().to_string();
                 store
                     .repoint_carried_rows(&thread, &file.path, &landed_str)
@@ -1073,6 +1218,16 @@ impl OrchestratedProductSurface {
             let at = chrono::Utc::now().to_rfc3339();
             let mut lines = vec![format!("Continued here from {label}.")];
             lines.extend(arrived.notes.iter().cloned());
+            if let Some(workspace) = &req.header.workspace {
+                let workspace =
+                    with_landed_patch(workspace, home.user_home(), &home.attachments(), &thread)
+                        .await;
+                lines.push(
+                    self.engine
+                        .arrive_workspace(&thread, &workspace, label)
+                        .await,
+                );
+            }
             if !req.header.left_behind.is_empty() {
                 lines.push(format!(
                     "Left on {label} (too large to carry, or no longer there): {}.",
@@ -1113,6 +1268,8 @@ impl OrchestratedProductSurface {
         };
         let store = self.engine.store();
         store.mark_moved(&thread.thread_id, &moved).await?;
+        sessions().remove(thread.thread_id.as_str());
+        self.engine.hold_move(&thread.thread_id, false);
         // Its background work here (a CLI thread's idle compaction) ends.
         if let Some(external) = self.external(&thread.thread_id, scope).await {
             super::soft("move cleanup", self.engine.forget_external(&external).await);
@@ -1130,15 +1287,17 @@ impl OrchestratedProductSurface {
     }
 }
 
-/// The person's send to a moved thread, refused: 409 with `field`
-/// `thread_moved` (the client names the computer from the thread's
-/// `moved_to`); any other failure stays a sanitized 5xx.
+/// The person's send to a moved thread, or one on its way, refused: 409
+/// with `field` `thread_moved` (the client names the computer from the
+/// thread's `moved_to`) or `thread_moving`; any other failure stays a
+/// sanitized 5xx.
 pub(super) fn refusal(error: OrchestratorError) -> ProductSurfaceError {
-    if error.code() != "thread_moved" {
+    let code = error.code();
+    if code != "thread_moved" && code != "thread_moving" {
         return ProductSurfaceError::internal_from(error);
     }
     ProductSurfaceError {
-        field: Some("thread_moved".to_string()),
+        field: Some(code.to_string()),
         ..ProductSurfaceError::from_status_kind(
             ProductSurfaceErrorCode::Conflict,
             ProductSurfaceErrorKind::Conflict,
@@ -1297,218 +1456,12 @@ async fn land_file_chunk(
     Ok(path)
 }
 
+#[path = "move_session.rs"]
+mod session;
+use session::{
+    MoveSession, file_sha256, read_chunk, sessions, sha256_hex, verify_landed, with_landed_patch,
+};
+
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn saved_file_references_are_found_and_folders_skipped() {
-        let text = "see [Attached image \"a b.png\" is saved at: /x/a.png] and \
-                    [Attached folder \"src\" is saved at: /x/src] [Attached file \"n.txt\"]";
-        assert_eq!(
-            saved_files(text),
-            vec![("a b.png".to_string(), "/x/a.png".to_string())]
-        );
-    }
-
-    #[test]
-    fn parts_are_bounded_and_never_empty() {
-        assert_eq!(parts(&[]), vec![0..0]);
-        let big = json!({"content": "x".repeat(PART_BYTES / 3)});
-        let rows = vec![big.clone(), big.clone(), big];
-        assert_eq!(parts(&rows).len(), 2);
-    }
-
-    #[test]
-    fn an_overlong_row_is_cut_on_a_char_boundary() {
-        let row = bounded_row(json!({"content": "é".repeat(THREAD_MOVE_MAX_ROW_BYTES)}));
-        assert!(row.to_string().len() <= THREAD_MOVE_MAX_ROW_BYTES);
-    }
-
-    /// A file that stays behind loses its path wherever the row names it:
-    /// a path named twice is stripped twice and left behind once.
-    #[tokio::test]
-    async fn a_path_named_twice_is_stripped_everywhere() {
-        let gone = "/no/such/dir/shot.png";
-        let reference = format!("[Attached image \"shot.png\"{SAVED_AT}{gone}]");
-        let mut rows = vec![json!({
-            "kind": "user",
-            "content": format!("{reference} and again {reference}"),
-        })];
-        let plan = carried_files(&mut rows, "t", Path::new("/tmp")).await;
-        let text = rows[0]["content"].as_str().unwrap_or_default();
-        assert!(!text.contains(gone), "{text}");
-        assert_eq!(
-            text.matches("[Attached image \"shot.png\"]").count(),
-            2,
-            "{text}"
-        );
-        assert_eq!(plan.left_behind, vec!["shot.png".to_string()]);
-        assert!(plan.files.is_empty());
-    }
-
-    #[tokio::test]
-    async fn session_profile_folder_files_and_attached_folders_are_carried_and_secrets_skipped() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let session_dir = home.join(".ironclaw/profiles/default/zurich-flats");
-        tokio::fs::create_dir_all(session_dir.join("node_modules"))
-            .await
-            .unwrap();
-        let shortlist = session_dir.join("SHORTLIST.md");
-        let sibling = session_dir.join("geocache.json");
-        let secret = session_dir.join(".env");
-        let ignored = session_dir.join("node_modules/pkg.js");
-        tokio::fs::write(&shortlist, "# Shortlist").await.unwrap();
-        tokio::fs::write(&sibling, "{}").await.unwrap();
-        tokio::fs::write(&secret, "SECRET=1").await.unwrap();
-        tokio::fs::write(&ignored, "module.exports = {}")
-            .await
-            .unwrap();
-
-        let attached_dir = home.join("Desktop/docs");
-        tokio::fs::create_dir_all(&attached_dir).await.unwrap();
-        let note = attached_dir.join("notes.txt");
-        tokio::fs::write(&note, "hello").await.unwrap();
-
-        let mut rows = vec![
-            json!({
-                "kind": "user",
-                "content": format!("[Attached folder \"docs\"{SAVED_AT}{}]", attached_dir.display()),
-            }),
-            json!({
-                "kind": "assistant",
-                "content": format!("Saved results to {}", shortlist.display()),
-            }),
-        ];
-        let plan = carried_files(&mut rows, "t1", home).await;
-        let rels: Vec<Option<&str>> = plan
-            .files
-            .iter()
-            .map(|f| f.target_rel_path.as_deref())
-            .collect();
-        assert!(
-            rels.contains(&Some(
-                ".ironclaw/profiles/default/zurich-flats/SHORTLIST.md"
-            )),
-            "expected SHORTLIST.md, got {rels:?}"
-        );
-        assert!(
-            rels.contains(&Some(
-                ".ironclaw/profiles/default/zurich-flats/geocache.json"
-            )),
-            "expected sibling geocache.json, got {rels:?}"
-        );
-        assert!(
-            rels.contains(&Some("folders/docs/notes.txt")),
-            "expected attached folder file, got {rels:?}"
-        );
-        assert!(
-            !plan
-                .files
-                .iter()
-                .any(|f| f.name == ".env" || f.name == "pkg.js"),
-            "secrets and node_modules must never be carried: {:?}",
-            plan.files
-        );
-    }
-
-    #[tokio::test]
-    async fn chunked_file_lands_whole_and_rejects_path_traversal() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let attachments = home.join(".ironclaw/attachments");
-        let thread = ThreadId::new("t-chunk").unwrap();
-        let part0 = ThreadMoveFile {
-            name: "big.bin".into(),
-            path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(b"hello "),
-            target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
-            offset: 0,
-            more: true,
-        };
-        let part1 = ThreadMoveFile {
-            name: "big.bin".into(),
-            path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
-            data: base64::engine::general_purpose::STANDARD.encode(b"world!"),
-            target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
-            offset: 6,
-            more: false,
-        };
-        let p0 = land_file_chunk(&home, &attachments, &thread, &part0)
-            .await
-            .unwrap();
-        let p1 = land_file_chunk(&home, &attachments, &thread, &part1)
-            .await
-            .unwrap();
-        assert_eq!(p0, p1);
-        assert_eq!(p0, home.join(".ironclaw/profiles/default/proj/big.bin"));
-        assert_eq!(tokio::fs::read(&p0).await.unwrap(), b"hello world!");
-
-        let bad = ThreadMoveFile {
-            name: "x".into(),
-            path: "/x".into(),
-            data: String::new(),
-            target_rel_path: Some("../escape.txt".into()),
-            offset: 0,
-            more: false,
-        };
-        assert!(
-            land_file_chunk(&home, &attachments, &thread, &bad)
-                .await
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
-        let home = Path::new("/Users/lorik");
-        let text = r#"{"input_summary":"/Users/lorik/Documents/My Report 2026.pdf"} and `/Users/lorik/Desktop/Screenshot 1.png`"#;
-        let paths = extract_mentioned_paths(text, home);
-        assert!(
-            paths.contains(&PathBuf::from("/Users/lorik/Documents/My Report 2026.pdf")),
-            "expected spaced PDF path, got {paths:?}"
-        );
-        assert!(
-            paths.contains(&PathBuf::from("/Users/lorik/Desktop/Screenshot 1.png")),
-            "expected spaced PNG path, got {paths:?}"
-        );
-
-        let nested = ThreadMoveFile {
-            name: "data.csv".into(),
-            path: "/Users/lorik/.ironclaw/profiles/default/zurich-flats/sub/data.csv".into(),
-            data: String::new(),
-            target_rel_path: Some(".ironclaw/profiles/default/zurich-flats/sub/data.csv".into()),
-            offset: 0,
-            more: false,
-        };
-        let landed = Path::new("/home/rikllo/.ironclaw/profiles/default/zurich-flats/sub/data.csv");
-        let repoints = dir_repoints(&nested, landed, Path::new("/home/rikllo"));
-        assert!(
-            repoints.contains(&(
-                "/Users/lorik/.ironclaw/profiles/default/zurich-flats".into(),
-                "/home/rikllo/.ironclaw/profiles/default/zurich-flats".into(),
-            )),
-            "expected root session dir repoint, got {repoints:?}"
-        );
-
-        let folder_file = ThreadMoveFile {
-            name: "notes.txt".into(),
-            path: "/Users/lorik/Desktop/my docs/sub/notes.txt".into(),
-            data: String::new(),
-            target_rel_path: Some("folders/my_docs/sub/notes.txt".into()),
-            offset: 0,
-            more: false,
-        };
-        let folder_landed =
-            Path::new("/home/rikllo/.ironclaw/attachments/t1/folders/my_docs/sub/notes.txt");
-        let folder_repoints = dir_repoints(&folder_file, folder_landed, Path::new("/home/rikllo"));
-        assert_eq!(
-            folder_repoints,
-            vec![(
-                "/Users/lorik/Desktop/my docs".into(),
-                "/home/rikllo/.ironclaw/attachments/t1/folders/my_docs".into(),
-            )]
-        );
-    }
-}
+#[path = "moves_tests.rs"]
+mod tests;

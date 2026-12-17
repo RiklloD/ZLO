@@ -1,0 +1,263 @@
+//! Tests of `surface::moves`.
+
+use super::*;
+
+#[test]
+fn saved_file_references_are_found_and_folders_skipped() {
+    let text = "see [Attached image \"a b.png\" is saved at: /x/a.png] and \
+                [Attached folder \"src\" is saved at: /x/src] [Attached file \"n.txt\"]";
+    assert_eq!(
+        saved_files(text),
+        vec![("a b.png".to_string(), "/x/a.png".to_string())]
+    );
+}
+
+#[test]
+fn parts_are_bounded_and_never_empty() {
+    assert_eq!(parts(&[]), vec![0..0]);
+    let big = json!({"content": "x".repeat(PART_BYTES / 3)});
+    let rows = vec![big.clone(), big.clone(), big];
+    assert_eq!(parts(&rows).len(), 2);
+}
+
+#[test]
+fn an_overlong_row_is_cut_on_a_char_boundary() {
+    let row = bounded_row(json!({"content": "é".repeat(THREAD_MOVE_MAX_ROW_BYTES)}));
+    assert!(row.to_string().len() <= THREAD_MOVE_MAX_ROW_BYTES);
+}
+
+/// A file that stays behind loses its path wherever the row names it:
+/// a path named twice is stripped twice and left behind once.
+#[tokio::test]
+async fn a_path_named_twice_is_stripped_everywhere() {
+    let gone = "/no/such/dir/shot.png";
+    let reference = format!("[Attached image \"shot.png\"{SAVED_AT}{gone}]");
+    let mut rows = vec![json!({
+        "kind": "user",
+        "content": format!("{reference} and again {reference}"),
+    })];
+    let plan = carried_files(&mut rows, "t", Path::new("/tmp")).await;
+    let text = rows[0]["content"].as_str().unwrap_or_default();
+    assert!(!text.contains(gone), "{text}");
+    assert_eq!(
+        text.matches("[Attached image \"shot.png\"]").count(),
+        2,
+        "{text}"
+    );
+    assert_eq!(plan.left_behind, vec!["shot.png".to_string()]);
+    assert!(plan.files.is_empty());
+}
+
+#[tokio::test]
+async fn session_profile_folder_files_and_attached_folders_are_carried_and_secrets_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let session_dir = home.join(".ironclaw/profiles/default/zurich-flats");
+    tokio::fs::create_dir_all(session_dir.join("node_modules"))
+        .await
+        .unwrap();
+    let shortlist = session_dir.join("SHORTLIST.md");
+    let sibling = session_dir.join("geocache.json");
+    let secret = session_dir.join(".env");
+    let ignored = session_dir.join("node_modules/pkg.js");
+    tokio::fs::write(&shortlist, "# Shortlist").await.unwrap();
+    tokio::fs::write(&sibling, "{}").await.unwrap();
+    tokio::fs::write(&secret, "SECRET=1").await.unwrap();
+    tokio::fs::write(&ignored, "module.exports = {}")
+        .await
+        .unwrap();
+
+    let attached_dir = home.join("Desktop/docs");
+    tokio::fs::create_dir_all(&attached_dir).await.unwrap();
+    let note = attached_dir.join("notes.txt");
+    tokio::fs::write(&note, "hello").await.unwrap();
+
+    let mut rows = vec![
+        json!({
+            "kind": "user",
+            "content": format!("[Attached folder \"docs\"{SAVED_AT}{}]", attached_dir.display()),
+        }),
+        json!({
+            "kind": "assistant",
+            "content": format!("Saved results to {}", shortlist.display()),
+        }),
+    ];
+    let plan = carried_files(&mut rows, "t1", home).await;
+    let rels: Vec<Option<&str>> = plan
+        .files
+        .iter()
+        .map(|f| f.target_rel_path.as_deref())
+        .collect();
+    assert!(
+        rels.contains(&Some(
+            ".ironclaw/profiles/default/zurich-flats/SHORTLIST.md"
+        )),
+        "expected SHORTLIST.md, got {rels:?}"
+    );
+    assert!(
+        rels.contains(&Some(
+            ".ironclaw/profiles/default/zurich-flats/geocache.json"
+        )),
+        "expected sibling geocache.json, got {rels:?}"
+    );
+    assert!(
+        rels.contains(&Some("folders/docs/notes.txt")),
+        "expected attached folder file, got {rels:?}"
+    );
+    assert!(
+        !plan
+            .files
+            .iter()
+            .any(|f| f.name == ".env" || f.name == "pkg.js"),
+        "secrets and node_modules must never be carried: {:?}",
+        plan.files
+    );
+}
+
+#[tokio::test]
+async fn chunked_file_lands_whole_and_rejects_path_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let attachments = home.join(".ironclaw/attachments");
+    let thread = ThreadId::new("t-chunk").unwrap();
+    let part0 = ThreadMoveFile {
+        name: "big.bin".into(),
+        path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(b"hello "),
+        target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
+        offset: 0,
+        more: true,
+        sha256: None,
+    };
+    let part1 = ThreadMoveFile {
+        name: "big.bin".into(),
+        path: "/Users/mac/.ironclaw/profiles/default/proj/big.bin".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(b"world!"),
+        target_rel_path: Some(".ironclaw/profiles/default/proj/big.bin".into()),
+        offset: 6,
+        more: false,
+        sha256: None,
+    };
+    let p0 = land_file_chunk(&home, &attachments, &thread, &part0)
+        .await
+        .unwrap();
+    let p1 = land_file_chunk(&home, &attachments, &thread, &part1)
+        .await
+        .unwrap();
+    assert_eq!(p0, p1);
+    assert_eq!(p0, home.join(".ironclaw/profiles/default/proj/big.bin"));
+    assert_eq!(tokio::fs::read(&p0).await.unwrap(), b"hello world!");
+
+    let bad = ThreadMoveFile {
+        name: "x".into(),
+        path: "/x".into(),
+        data: String::new(),
+        target_rel_path: Some("../escape.txt".into()),
+        offset: 0,
+        more: false,
+        sha256: None,
+    };
+    assert!(
+        land_file_chunk(&home, &attachments, &thread, &bad)
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
+    let home = Path::new("/Users/lorik");
+    let text = r#"{"input_summary":"/Users/lorik/Documents/My Report 2026.pdf"} and `/Users/lorik/Desktop/Screenshot 1.png`"#;
+    let paths = extract_mentioned_paths(text, home);
+    assert!(
+        paths.contains(&PathBuf::from("/Users/lorik/Documents/My Report 2026.pdf")),
+        "expected spaced PDF path, got {paths:?}"
+    );
+    assert!(
+        paths.contains(&PathBuf::from("/Users/lorik/Desktop/Screenshot 1.png")),
+        "expected spaced PNG path, got {paths:?}"
+    );
+
+    let nested = ThreadMoveFile {
+        name: "data.csv".into(),
+        path: "/Users/lorik/.ironclaw/profiles/default/zurich-flats/sub/data.csv".into(),
+        data: String::new(),
+        target_rel_path: Some(".ironclaw/profiles/default/zurich-flats/sub/data.csv".into()),
+        offset: 0,
+        more: false,
+        sha256: None,
+    };
+    let landed = Path::new("/home/rikllo/.ironclaw/profiles/default/zurich-flats/sub/data.csv");
+    let repoints = dir_repoints(&nested, landed, Path::new("/home/rikllo"));
+    assert!(
+        repoints.contains(&(
+            "/Users/lorik/.ironclaw/profiles/default/zurich-flats".into(),
+            "/home/rikllo/.ironclaw/profiles/default/zurich-flats".into(),
+        )),
+        "expected root session dir repoint, got {repoints:?}"
+    );
+
+    let folder_file = ThreadMoveFile {
+        name: "notes.txt".into(),
+        path: "/Users/lorik/Desktop/my docs/sub/notes.txt".into(),
+        data: String::new(),
+        target_rel_path: Some("folders/my_docs/sub/notes.txt".into()),
+        offset: 0,
+        more: false,
+        sha256: None,
+    };
+    let folder_landed =
+        Path::new("/home/rikllo/.ironclaw/attachments/t1/folders/my_docs/sub/notes.txt");
+    let folder_repoints = dir_repoints(&folder_file, folder_landed, Path::new("/home/rikllo"));
+    assert_eq!(
+        folder_repoints,
+        vec![(
+            "/Users/lorik/Desktop/my docs".into(),
+            "/home/rikllo/.ironclaw/attachments/t1/folders/my_docs".into(),
+        )]
+    );
+}
+
+/// A chunked file lands whole only when it matches the SHA-256 its source
+/// sent: a mismatch is refused and the landed bytes go; a part from an
+/// older source (no hash) is taken as before.
+#[tokio::test]
+async fn a_landed_file_is_checked_against_its_source_hash() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let attachments = home.join(".ironclaw/attachments");
+    let thread = ThreadId::new("t-hash").unwrap();
+    let body = b"hello world!";
+    let whole = sha256_hex(Sha256::digest(body).as_slice());
+    let mut file = ThreadMoveFile {
+        name: "n.txt".into(),
+        path: "/Users/mac/Desktop/n.txt".into(),
+        data: base64::engine::general_purpose::STANDARD.encode(&body[..6]),
+        target_rel_path: None,
+        offset: 0,
+        more: true,
+        sha256: Some(whole.clone()),
+    };
+    land_file_chunk(&home, &attachments, &thread, &file)
+        .await
+        .unwrap();
+    file.data = base64::engine::general_purpose::STANDARD.encode(&body[6..]);
+    file.offset = 6;
+    file.more = false;
+    let landed = land_file_chunk(&home, &attachments, &thread, &file)
+        .await
+        .unwrap();
+    assert!(verify_landed(&landed, &file).await.is_ok());
+    assert_eq!(read_chunk(&landed, 6).await.unwrap(), b"world!");
+
+    file.sha256 = Some("0".repeat(64));
+    let err = verify_landed(&landed, &file).await.unwrap_err();
+    assert_eq!(err.code(), "move_file_damaged");
+    assert!(!landed.exists(), "a damaged file does not stay");
+
+    file.sha256 = None;
+    land_file_chunk(&home, &attachments, &thread, &file)
+        .await
+        .unwrap();
+    assert!(verify_landed(&landed, &file).await.is_ok());
+}

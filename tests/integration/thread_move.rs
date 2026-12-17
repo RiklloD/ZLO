@@ -35,9 +35,9 @@ use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurfaceCaller, ProductSurfaceQueryRequest,
 };
 use ironclaw_product_contracts::thread_move::{
-    THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND, THREAD_MOVE_IMPORT_COMMAND,
-    ThreadMoveDoneRequest, ThreadMoveExportPage, ThreadMoveExportRequest, ThreadMoveImportRequest,
-    ThreadMoveImportResponse,
+    THREAD_MOVE_ABORT_PART, THREAD_MOVE_DONE_COMMAND, THREAD_MOVE_EXPORT_COMMAND,
+    THREAD_MOVE_IMPORT_COMMAND, ThreadMoveDoneRequest, ThreadMoveExportPage,
+    ThreadMoveExportRequest, ThreadMoveImportRequest, ThreadMoveImportResponse,
 };
 use ironclaw_turns::{GetRunStateRequest, TurnCoordinator};
 use reborn_support::reply::RebornScriptedReply;
@@ -558,6 +558,16 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
     );
     assert!(pages[0].header.is_some());
     assert!(pages[1..].iter().all(|p| p.header.is_none()));
+    // Every file part names its whole file's SHA-256, which the laptop
+    // checked before any row named the landed file.
+    let files: Vec<_> = pages.iter().filter_map(|p| p.file.as_ref()).collect();
+    assert!(!files.is_empty());
+    assert!(
+        files
+            .iter()
+            .all(|f| f.sha256.as_ref().is_some_and(|h| h.len() == 64)),
+        "{files:?}"
+    );
     let users: Vec<&Value> = rows.iter().filter(|r| r["kind"] == "user").collect();
     assert_eq!(users.len(), 2, "{rows:?}");
     for row in &users {
@@ -599,10 +609,12 @@ async fn a_moved_thread_brings_its_files() -> HarnessResult<()> {
     Ok(())
 }
 
-/// A send that stopped half way and is sent again after a new turn on the
-/// source ends exactly as a clean first send of the thread as it is now:
-/// the same rows in the same order, and the first message on the target is
-/// given the whole conversation, the new turn included.
+/// A send that stopped half way holds the thread on the source (a send to
+/// it is refused with `thread_moving`) until the carrier says it stopped;
+/// sent again after a new turn on the source, it ends exactly as a clean
+/// first send of the thread as it is now: the same rows in the same order,
+/// and the first message on the target is given the whole conversation,
+/// the new turn included.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult<()> {
     const LATER: &str = "and-a-gate-too-3f8";
@@ -616,6 +628,28 @@ async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult
     let source = studio.new_thread().await?;
     studio.chat(&source, ASKED).await?;
     carry_parts(&studio, &laptop, &source, true, &mut Vec::new()).await?;
+    let held = SUBMIT_TURN_COMMAND
+        .invoke_on(
+            &studio.surface()?,
+            ProductSubmitTurnRequest {
+                client_action_id: Some(uuid::Uuid::new_v4().to_string()),
+                thread_id: Some(source.clone()),
+                content: Some(LATER.to_string()),
+                ..ProductSubmitTurnRequest::default()
+            },
+            ActivityId::new(),
+        )
+        .await;
+    THREAD_MOVE_EXPORT_COMMAND
+        .invoke_on(
+            &studio.surface()?,
+            ThreadMoveExportRequest {
+                thread_id: source.clone(),
+                part: THREAD_MOVE_ABORT_PART,
+            },
+            ActivityId::new(),
+        )
+        .await?;
     studio.chat(&source, LATER).await?;
 
     let retried = carry(&studio, &laptop, &source).await?;
@@ -629,6 +663,10 @@ async fn a_send_cut_short_and_sent_again_ends_as_a_clean_send() -> HarnessResult
         computer.runtime.shutdown().await?;
     }
 
+    match held {
+        Err(error) => assert_eq!(error.field.as_deref(), Some("thread_moving"), "{error:?}"),
+        Ok(answer) => panic!("a send to a thread on its way was taken: {answer:?}"),
+    }
     assert!(!retried.already_here);
     assert_eq!(on_laptop, on_desk);
     assert!(on_laptop.iter().any(|t| t.contains(LATER)), "{on_laptop:?}");

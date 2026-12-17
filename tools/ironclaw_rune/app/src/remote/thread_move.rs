@@ -11,8 +11,12 @@
 //! live copy however many trips it took, `live_copy`). A moved thread is
 //! not offered "Continue on" again. A failed send is a toast (`workspace::shell::thread_move`). What moves and what does not is the backend's
 //! (`ironclaw_orchestrator::thread_moves`): the conversation, title,
-//! profile, model and small attachments travel; folders, worktrees, running
-//! work and sign-ins stay.
+//! profile, model, attachments and session files travel, and a repository
+//! folder's git state (branch, commit, unpushed changes) is set up there in
+//! a worktree when that computer has a checkout of it; running work and
+//! sign-ins stay. The carrier (`move_thread`) checks the target's sign-ins
+//! first and notes a provider signed out there, and tells the source when a
+//! send stops part way so the thread is free there again.
 //!
 //! The action is offered for connected computers only and is off while the
 //! thread works. After the send the thread opens on the target (a warm

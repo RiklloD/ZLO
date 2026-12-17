@@ -21,10 +21,16 @@ pub const THREAD_MOVE_MAX_ROW_BYTES: usize = 256 * 1024;
 /// Most bytes of the base64 data of one carried file.
 pub const THREAD_MOVE_MAX_FILE_BASE64: usize = 3 * 1024 * 1024;
 
+/// Asked for as an export `part`: the send stopped (the target refused a
+/// part, the carrier gave up), so the source drops the frozen plan and lets
+/// the thread take turns again. An older source answers it as a part it
+/// does not have.
+pub const THREAD_MOVE_ABORT_PART: u32 = u32::MAX;
+
 /// What a thread is, apart from its rows: everything the target needs to
-/// recreate it.
+/// recreate it. Unknown fields are ignored, so a newer source's additions
+/// reach an older target as absent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ThreadMoveHeader {
     pub source_thread_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -56,6 +62,12 @@ pub struct ThreadMoveHeader {
     /// Attachments too large to carry or no longer on the source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_behind: Vec<String>,
+    /// The folder's git state when it is a repository (the shape the
+    /// orchestrator's peer workspace builds: origin, branch, base commit),
+    /// so the target can set up the same branch and changes in a worktree.
+    /// Its binary patch travels as a carried file named by `patch_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<serde_json::Value>,
 }
 
 fn is_zero(v: &u64) -> bool {
@@ -68,9 +80,8 @@ fn is_false(v: &bool) -> bool {
 
 /// One attachment or session file, named in the rows by its source path.
 /// Large files travel in chunks (`offset` / `more`); older peers omit those
-/// fields and send the whole file in one part.
+/// fields and send the whole file in one part. Unknown fields are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ThreadMoveFile {
     pub name: String,
     /// The text the rows name it by on the source: its path, or for an
@@ -90,6 +101,10 @@ pub struct ThreadMoveFile {
     /// `true` when more chunks of this same file follow in subsequent parts.
     #[serde(default, skip_serializing_if = "is_false")]
     pub more: bool,
+    /// SHA-256 (lowercase hex) of the whole file, on every chunk: the
+    /// target checks the landed file against it before any row names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
