@@ -278,10 +278,16 @@ impl ConfigSyncService {
         let environment_id = self.environment_id().await?;
         let ctx = self.context(caller);
         let mut domains = BTreeMap::new();
-        for (domain, handler) in &self.handlers {
+        // Every domain at once: each reads its own store.
+        let digests = futures::future::join_all(self.handlers.iter().map(|(domain, handler)| {
+            let ctx = &ctx;
+            async move { (domain, handler.manifest(ctx).await) }
+        }))
+        .await;
+        for (domain, digest) in digests {
             // A domain that cannot be read here is left out, so the others
             // still sync; the carrier only moves domains both sides list.
-            let digest = match handler.manifest(&ctx).await {
+            let digest = match digest {
                 Ok(digest) => digest,
                 Err(error) => {
                     tracing::debug!(domain = domain.as_str(), %error, "config sync: domain left out of the manifest");

@@ -8,7 +8,8 @@
 //! the build and are never carried.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ironclaw_host_api::resource::ResourceScope;
@@ -25,10 +26,18 @@ use crate::skills_product_service::caller_skill_scope;
 
 const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Skills;
 
+/// Skill names to bundle digests, and the skills held back.
+type Index = (BTreeMap<String, String>, Vec<String>);
+
 pub struct SkillsDomainHandler {
     skills: Arc<ScopedSkillManagementPort>,
     /// Where a skill's bundle is copied before a pass replaces it.
     notes: Arc<dyn super::notes::SyncNotes>,
+    index_ttl: Duration,
+    /// The last index per caller (tenant, user), while it is fresh: a
+    /// manifest check answers from it instead of reading every bundle.
+    /// Export and apply always read afresh (and refresh it).
+    cached: Mutex<Option<(Instant, String, Index)>>,
 }
 
 impl SkillsDomainHandler {
@@ -36,7 +45,51 @@ impl SkillsDomainHandler {
         skills: Arc<ScopedSkillManagementPort>,
         notes: Arc<dyn super::notes::SyncNotes>,
     ) -> Self {
-        Self { skills, notes }
+        Self {
+            skills,
+            notes,
+            index_ttl: super::memory::INDEX_TTL,
+            cached: Mutex::new(None),
+        }
+    }
+
+    /// Tests: read bundles on every manifest.
+    pub fn with_index_ttl(mut self, ttl: Duration) -> Self {
+        self.index_ttl = ttl;
+        self
+    }
+
+    fn who(ctx: &ConfigSyncContext) -> String {
+        format!(
+            "{}/{}",
+            ctx.caller.tenant_id.as_str(),
+            ctx.caller.user_id.as_str()
+        )
+    }
+
+    /// [`Self::index`] for `ctx`'s caller; `fresh: false` answers from a
+    /// recent read.
+    async fn index_for(
+        &self,
+        ctx: &ConfigSyncContext,
+        fresh: bool,
+    ) -> Result<Index, ConfigSyncError> {
+        let who = Self::who(ctx);
+        if !fresh
+            && let Some((at, whose, index)) = self
+                .cached
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_ref()
+            && *whose == who
+            && at.elapsed() < self.index_ttl
+        {
+            return Ok(index.clone());
+        }
+        let index = self.index(&caller_skill_scope(ctx.caller.clone())).await?;
+        *self.cached.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some((Instant::now(), who, index.clone()));
+        Ok(index)
     }
 
     /// The person's skills here: name to bundle digest, and the skills
@@ -148,7 +201,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let (index, held_back) = self.index(&caller_skill_scope(ctx.caller.clone())).await?;
+        let (index, held_back) = self.index_for(ctx, false).await?;
         Ok(ConfigSyncDomainDigest {
             hash: items::domain_hash_with_notes(&index, &held_back),
             updated_at: None,
@@ -161,7 +214,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainPayload, ConfigSyncError> {
         let scope = caller_skill_scope(ctx.caller.clone());
-        let (index, held_back) = self.index(&scope).await?;
+        let (index, held_back) = self.index_for(ctx, ctx.page.after.is_none()).await?;
         let mut page = items::page(&index, &ctx.page, |name| {
             let skills = Arc::clone(&self.skills);
             let scope = scope.clone();
@@ -209,7 +262,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             ));
         };
         let scope = caller_skill_scope(ctx.caller.clone());
-        let (held, kept_here) = self.index(&scope).await?;
+        let (held, kept_here) = self.index_for(ctx, true).await?;
         let mut ledger = Ledger::observed(ctx, DOMAIN, &held, &BTreeMap::new(), false).await?;
         let (mut applied, mut skipped) = (0u64, 0u64);
         let mut warnings: Vec<String> = page
@@ -274,6 +327,9 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
             }
         }
         ledger.save(ctx).await?;
+        if applied > 0 {
+            *self.cached.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        }
         let mut result = if applied == 0 {
             DomainApplyResult::unchanged(skipped)
         } else {

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ironclaw_orchestrator::engine::Engine;
+use ironclaw_orchestrator::model::ThreadScope;
 use ironclaw_orchestrator::profiles::{
     ProfileOwner, ProfileSyncRecord, parse_profile_slug, validate_settings,
 };
@@ -50,6 +51,15 @@ impl ProfilesDomainHandler {
         ProfileOwner {
             tenant_id: ctx.caller.tenant_id.clone(),
             user_id: ctx.caller.user_id.clone(),
+        }
+    }
+
+    fn scope(ctx: &ConfigSyncContext) -> ThreadScope {
+        ThreadScope {
+            tenant_id: ctx.caller.tenant_id.clone(),
+            user_id: ctx.caller.user_id.clone(),
+            agent_id: ctx.caller.agent_id.clone(),
+            project_id: ctx.caller.project_id.clone(),
         }
     }
 
@@ -332,13 +342,25 @@ impl ConfigSyncDomainHandler for ProfilesDomainHandler {
             prepare_folder(path, remote).await;
         }
         if counts.applied == 0 {
-            Ok(DomainApplyResult::unchanged(counts.skipped_unchanged))
-        } else {
-            Ok(DomainApplyResult::applied(
-                counts.applied,
-                counts.skipped_unchanged,
-            ))
+            return Ok(DomainApplyResult::unchanged(counts.skipped_unchanged));
         }
+        let mut result = DomainApplyResult::applied(counts.applied, counts.skipped_unchanged);
+        // The default model that arrived is used here only once its
+        // provider is signed in; until then threads take this computer's.
+        if let Some(default) = records
+            .iter()
+            .find(|record| record.profile_id.as_str() == DEFAULT_PROFILE_ID)
+            && let Some(provider) = self
+                .engine
+                .signed_out_provider(&default.settings, &Self::scope(ctx))
+                .await
+        {
+            result.outcome.warnings.push(format!(
+                "the default model runs on {provider}, which is not signed in on {}: sign in there to use it (until then threads there keep their own default)",
+                ctx.here
+            ));
+        }
+        Ok(result)
     }
 }
 
