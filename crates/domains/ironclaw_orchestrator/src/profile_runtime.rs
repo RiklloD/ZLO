@@ -48,8 +48,30 @@ pub enum UserTurn {
 }
 
 impl Engine {
+    /// The provider `settings` default to when a runtime here advertises it
+    /// but it is not signed in on this computer (a profile synced from a
+    /// computer that is). `None` when it is ready, or no runtime knows it.
+    pub async fn signed_out_provider(
+        &self,
+        settings: &ProfileSettings,
+        scope: &ThreadScope,
+    ) -> Option<String> {
+        let provider = settings
+            .default_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())?;
+        self.catalog(scope)
+            .await
+            .into_iter()
+            .any(|(_, p)| p.provider == provider && !p.authenticated)
+            .then(|| provider.to_string())
+    }
+
     /// `(runtime, provider, model)` for a profile's defaults. `None` when the
-    /// profile names no provider, or one no runtime advertises.
+    /// profile names no provider, one no runtime advertises, or one not
+    /// signed in on this computer: its threads (scheduled runs too) then
+    /// take this computer's own default instead of failing.
     pub async fn profile_route(
         &self,
         profile: &ProfileRecord,
@@ -69,13 +91,12 @@ impl Engine {
             return Ok(None);
         };
         if !p.authenticated {
-            return Err(OrchestratorError::request(
-                "provider_unavailable",
-                format!(
-                    "Profile '{}' runs on '{provider}', which is not authenticated.",
-                    profile.profile_id
-                ),
-            ));
+            tracing::debug!(
+                profile = %profile.profile_id,
+                %provider,
+                "profile provider not signed in here: using this computer's default"
+            );
+            return Ok(None);
         }
         let wanted = settings
             .default_model

@@ -291,8 +291,12 @@ fn finished(
         Ok(SyncOutcome::Unsupported(side)) => Phase::NeedsUpdate(side),
         Err(e) => {
             // What an interrupted pass left behind is unknown: nothing is
-            // taken for settled until a whole pass says so.
-            row.memo.clear();
+            // taken for settled until a whole pass says so. A pass cut off
+            // by a busy or briefly unreachable side keeps what earlier
+            // passes settled, so the retry picks up where it stood.
+            if !e.is_retryable() {
+                row.memo.clear();
+            }
             tracing::debug!(computer = %key, error = %e, "configuration sync failed");
             Phase::Failed(super::first_line(&e.to_string()))
         }

@@ -58,6 +58,8 @@ pub(crate) struct FakeRuntime {
     pub(crate) strangers: Mutex<Vec<ThreadId>>,
     /// Every thread [`TurnRuntime::adopt_thread`] was called for.
     pub(crate) adopted: Mutex<Vec<ThreadId>>,
+    /// Its provider is not signed in on this computer.
+    pub(crate) signed_out: bool,
 }
 
 impl FakeRuntime {
@@ -118,7 +120,7 @@ impl TurnRuntime for FakeRuntime {
             .map(|name| CatalogProvider {
                 provider: name.into(),
                 name: name.into(),
-                authenticated: true,
+                authenticated: !self.signed_out,
                 current: false,
                 models: vec!["m1".into(), "m2".into()],
                 efforts: vec!["low".into(), "high".into()],

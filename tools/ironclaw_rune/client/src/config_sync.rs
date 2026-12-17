@@ -8,12 +8,15 @@
 //! domain settles a difference the same way on both sides (the later
 //! change wins), so a pass is idempotent and two carriers do not fight.
 //!
-//! One pass ([`sync_once`]): both manifests, then only the domains whose
-//! content hashes differ, in two legs: `source` to `target`, then back.
-//! Small domains travel together in one snapshot. An itemized domain
-//! (skills, memory, rules files) travels alone in pages: the receiver's
-//! index first, then the sender's pages with content only for what the
-//! receiver lacks. Unchanged domains cost two small reads and nothing else.
+//! One pass ([`sync_once`]): both manifests (read at once), then only the
+//! domains whose content hashes differ, in two legs: `source` to `target`,
+//! then back. Small domains travel together in one snapshot. An itemized
+//! domain (skills, memory, rules files) travels alone in pages: the
+//! receiver's index first, then the sender's pages with content only for
+//! what the receiver lacks; each later leg names the receiver by what its
+//! pages listed on the leg before, so an index is fetched once per domain.
+//! Itemized domains are carried side by side, a few at a time. Unchanged
+//! domains cost two small reads and nothing else.
 //!
 //! The backend decides what a domain holds and how it merges
 //! (`ironclaw_assistant::config_sync`). Snapshots pass through here as
@@ -26,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use futures::{StreamExt, TryStreamExt};
 pub use ironclaw_product_contracts::config_sync::ConfigSyncDomain;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -70,6 +74,9 @@ impl SyncReport {
         self.applied.is_empty() && self.skipped.is_empty() && self.warnings.is_empty()
     }
 }
+
+/// Itemized domains carried at the same time.
+const PARALLEL_DOMAINS: usize = 3;
 
 /// Item keys and hashes named in one page request, in bytes: well under the
 /// export route's body limit however long the keys are.
@@ -235,6 +242,29 @@ struct Tally {
 }
 
 impl Tally {
+    /// Another domain's tally folded into this one.
+    fn merge(&mut self, other: Tally) {
+        self.wrote.extend(other.wrote);
+        self.unfinished.extend(other.unfinished);
+        let theirs = other.report;
+        for said in theirs.skipped {
+            if !self.report.skipped.contains(&said) {
+                self.report.skipped.push(said);
+            }
+        }
+        for (ours, theirs) in [
+            (&mut self.report.warnings, theirs.warnings),
+            (&mut self.report.restart_required, theirs.restart_required),
+            (&mut self.report.restart_source, theirs.restart_source),
+        ] {
+            for line in theirs {
+                if !ours.contains(&line) {
+                    ours.push(line);
+                }
+            }
+        }
+    }
+
     /// `to_target`: the forward leg (restart notes are the target's);
     /// otherwise the second leg, which wrote the source.
     fn add(&mut self, raw: RawReport, to_target: bool) {
@@ -349,19 +379,13 @@ enum Leg {
     Confirm,
 }
 
-/// One itemized domain from `from` to `to`: the receiver's whole index
-/// (in pages), then the sender's pages until there is no next one, each
-/// told what the receiver holds in the range it covers.
-async fn carry_items(
-    (from, to): (&Client, &End<'_>),
+/// The receiver's whole index of one itemized domain, in pages.
+async fn index_of(
+    to: &Client,
     domain: ConfigSyncDomain,
-    merge_back: bool,
-    leg: Leg,
     stop: &AtomicBool,
-    tally: &mut Tally,
-) -> Result<(), ClientError> {
-    let (to, to_id) = (to.client, to.id);
-    let mut have: BTreeMap<String, String> = BTreeMap::new();
+) -> Result<BTreeMap<String, String>, ClientError> {
+    let mut have = BTreeMap::new();
     let mut after: Option<String> = None;
     loop {
         live(stop)?;
@@ -373,9 +397,31 @@ async fn carry_items(
         have.extend(listed(&index, domain));
         match advanced(next_of(&index, domain)?, &after)? {
             Some(next) => after = Some(next),
-            None => break,
+            None => return Ok(have),
         }
     }
+}
+
+/// One itemized domain from `from` to `to`: the sender's pages until there
+/// is no next one, each told what the receiver holds (`have`, fetched when
+/// not known) in the range it covers. Returns what the sender's pages
+/// listed: the sender's index, which names it as the next leg's receiver
+/// (that leg writes the other side, not this one). An item a page left
+/// out is only sent again, never lost: each apply decides by its stamps.
+async fn carry_items(
+    (from, to): (&Client, &End<'_>),
+    domain: ConfigSyncDomain,
+    (merge_back, leg): (bool, Leg),
+    have: Option<BTreeMap<String, String>>,
+    stop: &AtomicBool,
+    tally: &mut Tally,
+) -> Result<BTreeMap<String, String>, ClientError> {
+    let (to, to_id) = (to.client, to.id);
+    let have = match have {
+        Some(have) => have,
+        None => index_of(to, domain, stop).await?,
+    };
+    let mut sender = BTreeMap::new();
     let mut after: Option<String> = None;
     loop {
         live(stop)?;
@@ -396,6 +442,7 @@ async fn carry_items(
         // Checked before the page is applied: a page whose cursor cannot
         // be followed is not half of a pass.
         let next = advanced(next_of(&snapshot, domain)?, &after)?;
+        sender.extend(listed(&snapshot, domain));
         live(stop)?;
         tally.add(
             to.config_sync_apply(&snapshot, &[domain], merge_back)
@@ -404,9 +451,62 @@ async fn carry_items(
         );
         match next {
             Some(next) => after = Some(next),
-            None => return Ok(()),
+            None => return Ok(sender),
         }
     }
+}
+
+/// One itemized domain both ways, and (for a domain that keeps a base,
+/// when something moved) the confirming round.
+async fn carry_domain(
+    (here, other): (&End<'_>, &End<'_>),
+    domain: ConfigSyncDomain,
+    stop: &AtomicBool,
+) -> Result<Tally, ClientError> {
+    let mut tally = Tally::default();
+    let tally_ref = &mut tally;
+    let (source, target) = (here.client, other.client);
+    let ours = carry_items(
+        (source, other),
+        domain,
+        (false, Leg::Content),
+        None,
+        stop,
+        tally_ref,
+    )
+    .await?;
+    let theirs = carry_items(
+        (target, here),
+        domain,
+        (true, Leg::Content),
+        Some(ours),
+        stop,
+        tally_ref,
+    )
+    .await?;
+    // Something moved: one more round, of keys and hashes only, lets each
+    // side record what both now hold.
+    if domain.keeps_peer_base() && tally_ref.wrote.contains(&domain) {
+        let ours = carry_items(
+            (source, other),
+            domain,
+            (false, Leg::Confirm),
+            Some(theirs),
+            stop,
+            tally_ref,
+        )
+        .await?;
+        carry_items(
+            (target, here),
+            domain,
+            (true, Leg::Confirm),
+            Some(ours),
+            stop,
+            tally_ref,
+        )
+        .await?;
+    }
+    Ok(tally)
 }
 
 /// The cursor to continue from, `None` at the end. A cursor that is there
@@ -431,12 +531,13 @@ pub async fn sync_once(
     stop: &AtomicBool,
 ) -> Result<(SyncOutcome, SyncMemo), ClientError> {
     live(stop)?;
-    let ours = match source.config_sync_manifest().await {
+    let (ours, theirs) = tokio::join!(source.config_sync_manifest(), target.config_sync_manifest());
+    let ours = match ours {
         Ok(manifest) => manifest,
         Err(e) if e.is_not_found() => return Ok((SyncOutcome::Unsupported(Side::Source), memo)),
         Err(e) => return Err(e),
     };
-    let theirs = match target.config_sync_manifest().await {
+    let theirs = match theirs {
         Ok(manifest) => manifest,
         Err(e) if e.is_not_found() => return Ok((SyncOutcome::Unsupported(Side::Target), memo)),
         Err(e) => return Err(e),
@@ -450,9 +551,20 @@ pub async fn sync_once(
     if domains.is_empty() {
         return Ok((SyncOutcome::UpToDate, memo));
     }
-    let mut tally = Tally::default();
     let (paged, plain): (Vec<_>, Vec<_>) = domains.iter().copied().partition(|d| d.itemized());
-    if !plain.is_empty() {
+    let here = End {
+        client: source,
+        id: &ours.environment_id,
+    };
+    let other = End {
+        client: target,
+        id: &theirs.environment_id,
+    };
+    let small = async {
+        let mut tally = Tally::default();
+        if plain.is_empty() {
+            return Ok(tally);
+        }
         live(stop)?;
         let snapshot = source
             .config_sync_export(&json!({ "domains": plain }))
@@ -470,27 +582,17 @@ pub async fn sync_once(
             .await?;
         live(stop)?;
         tally.add(source.config_sync_apply(&back, &plain, true).await?, false);
-    }
-    let here = End {
-        client: source,
-        id: &ours.environment_id,
+        Ok::<_, ClientError>(tally)
     };
-    let other = End {
-        client: target,
-        id: &theirs.environment_id,
-    };
-    for domain in paged {
-        let tally = &mut tally;
-        carry_items((source, &other), domain, false, Leg::Content, stop, tally).await?;
-        carry_items((target, &here), domain, true, Leg::Content, stop, tally).await?;
-        if domain.keeps_peer_base() {
-            // Something moved: one more round, of keys and hashes only,
-            // lets each side record what both now hold.
-            if tally.wrote.contains(&domain) {
-                carry_items((source, &other), domain, false, Leg::Confirm, stop, tally).await?;
-                carry_items((target, &here), domain, true, Leg::Confirm, stop, tally).await?;
-            }
-        }
+    // Each itemized domain is its own store on both sides: carried side by
+    // side, a few at a time, reported in order.
+    let itemized = futures::stream::iter(paged)
+        .map(|domain| carry_domain((&here, &other), domain, stop))
+        .buffered(PARALLEL_DOMAINS)
+        .try_collect::<Vec<_>>();
+    let (mut tally, itemized) = tokio::try_join!(small, itemized)?;
+    for other in itemized {
+        tally.merge(other);
     }
     for domain in &domains {
         // Settled only when a pass ran clean and still wrote nothing: the
@@ -613,9 +715,13 @@ mod tests {
             "restart_required": ["providers"]
         }))
         .expect("report");
+        // Each itemized domain is tallied on its own and folded in: the
+        // same as one tally that saw every report.
         let mut tally = Tally::default();
         tally.add(forward, true);
-        tally.add(back, false);
+        let mut other = Tally::default();
+        other.add(back, false);
+        tally.merge(other);
         assert_eq!(
             tally.wrote,
             BTreeSet::from([ConfigSyncDomain::Config, ConfigSyncDomain::Memory])

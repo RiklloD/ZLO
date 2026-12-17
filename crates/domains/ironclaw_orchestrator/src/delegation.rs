@@ -514,12 +514,22 @@ impl Engine {
                 let route = self
                     .resolve_target(&target, ctx, &parent.runtime_id)
                     .await?;
-                // On IronClaw's loop the profile's model is a per-turn hint.
-                let hint = profile.as_ref().and_then(|p| {
-                    (trimmed(&target.model).is_none() && route.runtime == self.default_runtime)
-                        .then(|| p.settings.default_model.clone())
-                        .flatten()
-                });
+                // On IronClaw's loop the profile's model is a per-turn hint,
+                // unless it is a model of a provider not signed in here (the
+                // child then runs on this computer's default).
+                let hint = match profile.as_ref() {
+                    Some(p)
+                        if trimmed(&target.model).is_none()
+                            && route.runtime == self.default_runtime
+                            && self
+                                .signed_out_provider(&p.settings, &parent.scope)
+                                .await
+                                .is_none() =>
+                    {
+                        p.settings.default_model.clone()
+                    }
+                    _ => None,
+                };
                 (
                     route.runtime,
                     route.provider,
