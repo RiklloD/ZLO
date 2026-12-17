@@ -135,12 +135,27 @@ impl HttpPeerLinkService {
         {
             return true;
         }
-        let ok = matches!(
-            self.descriptor(base).await,
-            Ok(d)
-                if d.environment_id == environment_id
-                    && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION
-        );
+        let descriptor = self.descriptor(base).await.ok();
+        let ok = descriptor.as_ref().is_some_and(|d| {
+            d.environment_id == environment_id
+                && d.protocol_version == ENVIRONMENT_PROTOCOL_VERSION
+        });
+        if ok && let Some(d) = descriptor.as_ref()
+            && d.device.os.is_some()
+        {
+            // Backfill `os`/`arch`/`hostname` on existing links paired before
+            // `DeviceFacts` existed (non-blocking against `link`/`forget`).
+            let lock = self.link_lock(environment_id);
+            if let Ok(_guard) = lock.try_lock()
+                && let Ok(Some(mut current)) = self.records.get(environment_id).await
+                && current.device != d.device
+            {
+                current.device = d.device.clone();
+                if let Err(error) = self.records.put(&current).await {
+                    tracing::debug!(%error, "peer device facts backfill failed");
+                }
+            }
+        }
         if let Ok(mut map) = self.verified.lock() {
             if ok {
                 map.insert(key, Instant::now());
