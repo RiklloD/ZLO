@@ -218,6 +218,9 @@ struct CarriedFile {
     target_rel_path: Option<String>,
     size: u64,
     origin: Origin,
+    /// Only a session folder's walk found it (no row names it): if it
+    /// changes or goes mid-send it stays behind, not the whole move.
+    walked: bool,
 }
 
 impl CarriedFile {
@@ -322,6 +325,7 @@ fn uploads_as_references(row: &mut Value, thread: &str, plan: &mut Carried, budg
                 message: message.clone(),
                 attachment: id,
             },
+            walked: false,
         });
     }
     row["content"] = json!(text.trim());
@@ -637,6 +641,7 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
                     target_rel_path,
                     size,
                     origin: Origin::Path,
+                    walked: false,
                 });
             } else {
                 // Its path names nothing on the target: named without one,
@@ -685,6 +690,7 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
                     target_rel_path,
                     size,
                     origin: Origin::Path,
+                    walked: false,
                 });
             } else {
                 plan.left_behind.push(format!("{folder_name}/{rel}"));
@@ -738,6 +744,7 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
                     target_rel_path,
                     size,
                     origin: Origin::Path,
+                    walked: !mentioned_files.contains(&file_path),
                 });
             } else {
                 plan.left_behind.push(name);
@@ -773,6 +780,7 @@ async fn carried_files(rows: &mut [Value], thread: &str, user_home: &Path) -> Ca
                 target_rel_path,
                 size,
                 origin: Origin::Path,
+                walked: false,
             });
         } else {
             plan.left_behind.push(name);
@@ -942,6 +950,7 @@ impl OrchestratedProductSurface {
                             target_rel_path: None,
                             size: bytes.len() as u64,
                             origin: Origin::Bytes(Arc::new(bytes)),
+                            walked: false,
                         });
                     }
                     Err(error) => {
@@ -1038,20 +1047,36 @@ impl OrchestratedProductSurface {
             )),
             (Origin::Path, None) => None,
         };
-        let hash = match (hash, &whole) {
-            (Some(hash), _) => hash,
-            (None, Some(bytes)) => sha256_hex(Sha256::digest(bytes.as_slice()).as_slice()),
-            (None, None) => file_sha256(Path::new(&file.named_by)).await?,
-        };
-        let bytes = match &whole {
+        if hash.as_deref() == Some(GONE) {
+            // A walked file left behind: its later chunks carry nothing.
+            return Ok(ThreadMoveExportPage {
+                header,
+                first_row: rows,
+                rows: Vec::new(),
+                file: None,
+                next_part,
+            });
+        }
+        let read = match &whole {
             Some(bytes) => {
                 let start = usize::try_from(chunk.offset)
                     .unwrap_or(bytes.len())
                     .min(bytes.len());
                 let end = start.saturating_add(CHUNK_RAW_BYTES).min(bytes.len());
-                bytes[start..end].to_vec()
+                let hash =
+                    hash.unwrap_or_else(|| sha256_hex(Sha256::digest(bytes.as_slice()).as_slice()));
+                Ok((hash, bytes[start..end].to_vec()))
             }
-            None => read_chunk(Path::new(&file.named_by), chunk.offset).await?,
+            None => path_chunk(Path::new(&file.named_by), hash, chunk.offset).await,
+        };
+        let (hash, bytes) = match read {
+            Ok(read) => read,
+            // Gone mid-send: the target drops what of it landed.
+            Err(error) if file.walked => {
+                tracing::debug!(%error, "thread move: walked file gone mid-send");
+                (GONE.to_string(), Vec::new())
+            }
+            Err(error) => return Err(error),
         };
         if let Some(session) = sessions().get_mut(key) {
             session.hashes[chunk.file_index] = Some(hash.clone());
@@ -1069,8 +1094,9 @@ impl OrchestratedProductSurface {
                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
                 target_rel_path: file.target_rel_path,
                 offset: chunk.offset,
-                more: chunk.more,
+                more: chunk.more && hash != GONE,
                 sha256: Some(hash),
+                walked: file.walked,
             }),
             next_part,
         })
@@ -1196,10 +1222,8 @@ impl OrchestratedProductSurface {
         if let Some(file) = req.file {
             let landed =
                 land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
-            if !file.more {
-                verify_landed(&landed, &file).await?;
-            }
-            if !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
+            let kept = file.more || landed_or_left(store, &thread, &landed, &file, label).await?;
+            if kept && !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
                 let landed_str = landed.display().to_string();
                 store
                     .repoint_carried_rows(&thread, &file.path, &landed_str)
@@ -1463,7 +1487,7 @@ async fn land_file_chunk(
 #[path = "move_session.rs"]
 mod session;
 use session::{
-    MoveSession, file_sha256, read_chunk, sessions, sha256_hex, verify_landed, with_landed_patch,
+    GONE, MoveSession, landed_or_left, path_chunk, sessions, sha256_hex, with_landed_patch,
 };
 
 #[cfg(test)]

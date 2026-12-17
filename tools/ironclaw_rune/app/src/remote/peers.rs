@@ -306,8 +306,9 @@ pub fn refresh_one(s: &mut State, key: &str) {
     io::refresh_peer(s, key);
 }
 
-/// Re-evaluate every `Asleep` peer now (window activation, Computers page
-/// refresh) without waiting for a fresh tailnet discovery. If a peer is still
+/// Re-evaluate every `Asleep` peer, and retry every peer waiting out backoff,
+/// now (window activation, Computers page refresh) without waiting for a fresh
+/// tailnet discovery. If a peer is still
 /// unreachable and discovery still marks it offline, `peer_failed` returns it
 /// to `Asleep` with no retry loop.
 pub fn wake_asleep(s: &mut State) {
@@ -316,7 +317,10 @@ pub fn wake_asleep(s: &mut State) {
     }
     let mut to_connect: Vec<String> = Vec::new();
     for peer in &mut s.remote.peers.entries {
-        if peer.conn == PeerConn::Asleep {
+        // A peer waiting out retry backoff (after a reboot or network drop)
+        // retries now instead of up to a minute later.
+        let backing_off = peer.conn == PeerConn::Connecting && peer.retry_at.is_some();
+        if peer.conn == PeerConn::Asleep || backing_off {
             peer.conn = PeerConn::Connecting;
             peer.retry_attempt = 0;
             peer.retry_at = None;

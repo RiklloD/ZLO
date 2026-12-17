@@ -105,6 +105,11 @@ pub struct ThreadMoveFile {
     /// target checks the landed file against it before any row names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// `true` for a file only picked up by walking a session folder (no row
+    /// names it): one that changed or went while it was sent is left behind
+    /// instead of refusing the move. Older peers omit it (strict).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub walked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
