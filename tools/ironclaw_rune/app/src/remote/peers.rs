@@ -8,7 +8,8 @@
 //!
 //! Energy rule (`README.md` rule 4): no standing timers. A peer's inbox and
 //! notifications are read when it connects, on [`refresh`] events, and on a
-//! 5 s poll only while one of its rows is working and the window is in front.
+//! 5 s poll only while one of its rows is working and the window is in front
+//! (60 s while its inbox push stream is open).
 //! Retries stop while the battery saver holds or the window is hidden and
 //! resume on focus.
 
@@ -39,6 +40,9 @@ pub use handover::{focus, focus_settings, focus_thread, open_linked_thread};
 
 /// Working-row poll period (matches `workspace::inbox::POLL`).
 const POLL: Duration = Duration::from_secs(5);
+/// The same poll while the peer's inbox push stream is open: only a
+/// fallback for a hint the stream missed.
+const STREAMED_POLL: Duration = Duration::from_secs(60);
 /// Small pad added to requested wakes so the poll lands at or after its
 /// deadline instead of waking slightly early and finding nothing due.
 const WAKE_PAD: Duration = Duration::from_millis(20);
@@ -373,6 +377,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut to_refresh: Vec<String> = Vec::new();
     let mut next_wake: Option<Instant> = None;
 
+    let streams = &s.remote.inbox_streams;
     for peer in &mut s.remote.peers.entries {
         peer.sent.retain(|_, sent| sent.live());
 
@@ -397,7 +402,7 @@ pub fn poll(s: &mut State, tx: &mut Tx) -> bool {
             if !needs {
                 peer.poll_at = None;
             } else {
-                let period = peer_poll_period(peer);
+                let period = streamed_poll_period(peer, streams.has_peer(&peer.key()));
                 match peer.poll_at {
                     None => {
                         let at = now + period;
@@ -683,6 +688,15 @@ fn peer_poll_period(peer: &Peer) -> Duration {
         SENT_POLL
     } else {
         POLL
+    }
+}
+
+/// [`peer_poll_period`], stretched to [`STREAMED_POLL`] while the peer's
+/// inbox push stream is open.
+fn streamed_poll_period(peer: &Peer, streamed: bool) -> Duration {
+    match peer_poll_period(peer) {
+        p if streamed && p == POLL => STREAMED_POLL,
+        p => p,
     }
 }
 

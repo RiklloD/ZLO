@@ -622,3 +622,20 @@ fn a_linked_subagent_thread_opens_only_on_an_added_computer() {
         Ok(())
     );
 }
+
+/// An open inbox stream stretches a peer's fallback poll to a minute; a
+/// pending send keeps its quick confirmation poll either way.
+#[test]
+fn an_open_inbox_stream_stretches_the_fallback_poll() {
+    let mut peer = Peer::new(Computer::remote("e", "Mini"), PeerConn::Ready);
+    assert_eq!(streamed_poll_period(&peer, false), POLL);
+    assert_eq!(streamed_poll_period(&peer, true), STREAMED_POLL);
+    peer.sent.insert(
+        "t".into(),
+        Sent {
+            at: Instant::now(),
+            before: None,
+        },
+    );
+    assert_eq!(streamed_poll_period(&peer, true), SENT_POLL);
+}
