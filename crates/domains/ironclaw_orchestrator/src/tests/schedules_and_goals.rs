@@ -1000,6 +1000,12 @@ async fn a_profile_on_a_signed_out_provider_falls_back_to_this_computers_default
     assert_eq!(kept.runtime_id.as_str(), "fake");
     assert_eq!(kept.provider, None);
     assert_eq!(kept.model, None);
+    // The person sees why: the route says so.
+    let route = h.engine.route_view(&kept).await.unwrap();
+    assert_eq!(
+        route["note"], "Using this computer's default; cli is not signed in on this computer.",
+        "{route}"
+    );
 
     let p = tid("p");
     h.engine.ensure_thread(&p, &scope(), None).await.unwrap();

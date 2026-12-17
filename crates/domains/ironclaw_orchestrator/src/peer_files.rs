@@ -1,9 +1,12 @@
-//! `t3_files`: read-only file access on a linked computer. The computer
-//! that holds the file answers `list`, `read` and `fetch` through its peer
-//! receiver (`crate::peer_receiver`), never a route of its own; `fetch`
-//! then lands the bytes at a new path on the calling computer. Paths are
-//! canonicalized before anything is read, credential stores and ZLO's own
-//! data are refused, and every answer is bounded.
+//! `t3_files`: file access on a linked computer. The computer that holds
+//! the file answers `list`, `read` and `fetch` through its peer receiver
+//! (`crate::peer_receiver`), never a route of its own; `fetch` then lands
+//! the bytes at a new path on the calling computer, and `send` (operate
+//! access and up) lands a file from here at a new path there. Paths are
+//! canonicalized before anything is read or written, credential stores and
+//! ZLO's own data are refused on both ends, a file is only ever created
+//! (never overwritten, never through a symlink), and every answer is
+//! bounded.
 
 use std::path::{Path, PathBuf};
 
@@ -142,9 +145,9 @@ async fn file_bytes(path: &Path, raw: &str) -> Result<Vec<u8>> {
             ),
         ));
     }
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|e| OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind())))?;
+    let bytes = tokio::fs::read(path).await.map_err(|e| {
+        OrchestratorError::request("file_unreadable", format!("{raw}: {}", e.kind()))
+    })?;
     if bytes.starts_with(SQLITE_MAGIC) {
         return Err(refused(raw));
     }
@@ -160,6 +163,9 @@ fn count_arg(input: &Value, key: &str) -> Option<usize> {
 
 /// Answer one `t3_files` call on the computer that holds the files.
 pub(crate) async fn serve(input: &Value) -> Result<Value> {
+    if input["action"] == "send" {
+        return receive(input).await;
+    }
     let raw = input["path"]
         .as_str()
         .filter(|p| !p.trim().is_empty())
@@ -186,7 +192,7 @@ pub(crate) async fn serve(input: &Value) -> Result<Value> {
             }))
         }
         _ => Err(OrchestratorError::invalid(
-            "action must be list, read or fetch",
+            "action must be list, read, fetch or send",
         )),
     }
 }
@@ -270,31 +276,15 @@ impl Engine {
             .ok_or_else(|| {
                 OrchestratorError::invalid("fetch needs dest_path: where to put it here")
             })?;
-        let dest = absolute(raw_dest)?;
-        let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
-            return Err(OrchestratorError::invalid("dest_path must name a file"));
-        };
-        let parent = tokio::fs::canonicalize(parent).await.map_err(|e| {
-            OrchestratorError::invalid(format!(
-                "{raw_dest}: its folder does not exist ({})",
-                e.kind()
-            ))
-        })?;
-        let dest = parent.join(name);
-        if is_private(&dest) {
-            return Err(refused(raw_dest));
-        }
+        let dest = new_file_path(raw_dest).await?;
         let mut remote = input.clone();
         if let Some(map) = remote.as_object_mut() {
             map.remove("environment");
             map.remove("dest_path");
         }
-        let request = self.peer_request(ctx, remote).await?;
         let value = self
-            .peers()?
-            .call_tool(&link.environment_id, "t3_files", request)
-            .await
-            .map_err(crate::peer::peer_error)?;
+            .call_peer(ctx, &link.environment_id, "t3_files", remote)
+            .await?;
         if value["ok"] == Value::Bool(false) {
             return Ok(value);
         }
@@ -308,33 +298,113 @@ impl Engine {
                     format!("{} sent no readable file.", link.label),
                 )
             })?;
-        write_new(&dest, &bytes).await.map_err(|e| {
-            OrchestratorError::request("write_failed", format!("{raw_dest}: {}", e.kind()))
-        })?;
-        let written = tokio::fs::metadata(&dest)
-            .await
-            .map(|m| m.len())
-            .map_err(|e| {
-                OrchestratorError::request("write_failed", format!("{raw_dest}: {}", e.kind()))
-            })?;
+        let written = write_new(&dest, &bytes, raw_dest).await?;
         Ok(json!({
             "ok": true, "path": dest.to_string_lossy(), "bytes": written,
             "from": value["path"], "environment": link.label,
             "environmentId": link.environment_id,
         }))
     }
+
+    /// `t3_files action="send"`: the file at `path` here, written to a new
+    /// `dest_path` on `link`.
+    pub(crate) async fn send_file(
+        &self,
+        ctx: &CallContext,
+        link: &PeerLinkSummary,
+        input: &Value,
+    ) -> Result<Value> {
+        let raw = input["path"]
+            .as_str()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or_else(|| OrchestratorError::invalid("path is required"))?;
+        let raw_dest = input["dest_path"]
+            .as_str()
+            .filter(|p| !p.trim().is_empty())
+            .ok_or_else(|| {
+                OrchestratorError::invalid("send needs dest_path: where to put it there")
+            })?;
+        let source = resolve(raw).await?;
+        let bytes = file_bytes(&source, raw).await?;
+        let remote = json!({
+            "action": "send", "path": raw_dest,
+            "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+        });
+        let value = self
+            .call_peer(ctx, &link.environment_id, "t3_files", remote)
+            .await?;
+        if value["ok"] == Value::Bool(false) {
+            return Ok(value);
+        }
+        Ok(json!({
+            "ok": true, "path": value["path"], "bytes": value["bytes"],
+            "from": source.to_string_lossy(), "environment": link.label,
+            "environmentId": link.environment_id,
+        }))
+    }
 }
 
-/// Write `bytes` to a file that must not exist yet.
-async fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// The receiving end of `send`: the bytes at a new `path` here.
+async fn receive(input: &Value) -> Result<Value> {
+    let raw = input["path"]
+        .as_str()
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| OrchestratorError::invalid("path is required"))?;
+    let dest = new_file_path(raw).await?;
+    let bytes = input["base64"]
+        .as_str()
+        .filter(|b| b.len() as u64 <= FILE_MAX.div_ceil(3) * 4)
+        .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+        .filter(|b| b.len() as u64 <= FILE_MAX)
+        .ok_or_else(|| {
+            OrchestratorError::request(
+                "file_too_large",
+                format!("send carries a file of at most {FILE_MAX} bytes, as base64"),
+            )
+        })?;
+    if bytes.starts_with(SQLITE_MAGIC) {
+        return Err(refused(raw));
+    }
+    let written = write_new(&dest, &bytes, raw).await?;
+    Ok(json!({"ok": true, "path": dest.to_string_lossy(), "bytes": written}))
+}
+
+/// A new file's path from `raw`: its folder must exist (canonicalized),
+/// and neither the lexical nor the canonical path may be private.
+async fn new_file_path(raw: &str) -> Result<PathBuf> {
+    let dest = absolute(raw)?;
+    if is_private(&dest) {
+        return Err(refused(raw));
+    }
+    let (Some(parent), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Err(OrchestratorError::invalid("dest_path must name a file"));
+    };
+    let parent = tokio::fs::canonicalize(parent).await.map_err(|e| {
+        OrchestratorError::invalid(format!("{raw}: its folder does not exist ({})", e.kind()))
+    })?;
+    let dest = parent.join(name);
+    if is_private(&dest) {
+        return Err(refused(raw));
+    }
+    Ok(dest)
+}
+
+/// Write `bytes` to a file that must not exist yet (`create_new` also
+/// refuses a symlink in its place); the size written, read back.
+async fn write_new(path: &Path, bytes: &[u8], raw: &str) -> Result<u64> {
     use tokio::io::AsyncWriteExt;
+    let failed = |e: std::io::Error| {
+        OrchestratorError::request("write_failed", format!("{raw}: {}", e.kind()))
+    };
     let mut file = tokio::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .await?;
-    file.write_all(bytes).await?;
-    file.flush().await
+        .await
+        .map_err(failed)?;
+    file.write_all(bytes).await.map_err(failed)?;
+    file.flush().await.map_err(failed)?;
+    Ok(tokio::fs::metadata(path).await.map_err(failed)?.len())
 }
 
 #[cfg(test)]

@@ -539,10 +539,11 @@ async fn a_remote_childs_wait_for_approval_surfaces_on_the_caller() {
     assert!(!row.facts.awaiting_elsewhere, "{row:?}");
 }
 
-/// An agent here finds the threads its link started on the other computer
-/// (`t3_thread list`) and reads one (`t3_thread read`), tool calls
-/// included. The link's hidden parent and threads the link did not start
-/// stay out of sight below full access.
+/// An agent here finds threads on the other computer (`t3_thread list`)
+/// and reads one (`t3_thread read`), tool calls included. Reads reach as
+/// far as the link (full here), whatever the caller's own mode; the link's
+/// hidden parent stays out of sight. The fence below full access is
+/// `peer_tools_tests::search_everywhere_says_why_a_computer_is_fenced`.
 #[tokio::test]
 async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
     let (here, there, _link) = linked().await;
@@ -579,15 +580,9 @@ async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
         .iter()
         .map(|t| t["threadId"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, vec![child.as_str()], "{list}");
+    assert_eq!(ids, vec!["private-there", child.as_str()], "{list}");
     assert_eq!(list["environment"], "vps");
-    assert_eq!(list["fenced"], true, "{list}");
-    assert!(
-        list["note"]
-            .as_str()
-            .is_some_and(|n| n.contains("only threads started by this link")),
-        "{list}"
-    );
+    assert_eq!(list["fenced"], false, "{list}");
 
     let read = here
         .engine
@@ -604,7 +599,7 @@ async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
     assert_eq!(messages[1]["text"], "Mail is fine");
     assert_eq!(messages[1]["toolCalls"][0], "bash(ls)");
 
-    let refused = here
+    let other = here
         .engine
         .call_tool(
             "t3_thread",
@@ -612,8 +607,7 @@ async fn an_agent_lists_and_reads_threads_on_the_linked_computer() {
             &json!({"action": "read", "thread": "private-there", "environment": "vps"}),
         )
         .await;
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert_eq!(refused["error"], "peer_refused", "{refused}");
+    assert_eq!(other["threadId"], "private-there", "{other}");
 }
 
 /// A follow-up sent to the child there after its task ended here: the

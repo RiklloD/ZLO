@@ -163,16 +163,16 @@ pub const TOOLS: [ToolSpec; 9] = [
     },
     ToolSpec {
         name: "t3_files",
-        description: "Read files on a linked computer (environment is required): action=list a folder's entries; read a text file's lines (offset 1-based, limit up to 2000; at most 256 KiB of text); fetch copies a file (up to 8 MiB) to a new dest_path on this computer. Read-only, at any link access. Paths are absolute or start with ~/ (that computer's home). Keys, tokens, .env files, credentials, databases and ZLO's own data are refused. To change files there, t3_delegate.",
+        description: "Files on a linked computer (environment is required): action=list a folder's entries; read a text file's lines (offset 1-based, limit up to 2000; at most 256 KiB of text); fetch copies a file there (up to 8 MiB) to a new dest_path here; send copies a file here (path, up to 8 MiB) to a new dest_path there. list/read/fetch work at any link access, send needs operate or full. Paths are absolute or start with ~/ (that computer's home). Files are only created, never overwritten. Keys, tokens, .env files, credentials, databases and ZLO's own data are refused on both ends. To change files there, t3_delegate.",
         schema: || {
             with_environment(json!({
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "read", "fetch"]},
-                    "path": {"type": "string", "description": "Absolute path on that computer, or ~/..."},
+                    "action": {"type": "string", "enum": ["list", "read", "fetch", "send"]},
+                    "path": {"type": "string", "description": "Absolute path on that computer, or ~/... (send: the file on this computer)."},
                     "offset": {"type": "integer", "description": "read: first line (1-based, default 1)."},
                     "limit": {"type": "integer", "description": "read: how many lines (default 400, max 2000)."},
-                    "dest_path": {"type": "string", "description": "fetch: absolute path on this computer for the copy; must not exist yet."}
+                    "dest_path": {"type": "string", "description": "fetch: path on this computer for the copy; send: path on that computer. Must not exist yet."}
                 },
                 "required": ["action", "path", "environment"]
             }))

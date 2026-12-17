@@ -79,8 +79,13 @@ impl PeerLinkService for Links {
         };
         Ok(receiver.call_peer_tool(caller, tool, request.input).await)
     }
-    async fn resources(&self, _: &str) -> Result<EnvironmentResources, PeerLinkError> {
-        Err(PeerLinkError::Unavailable)
+    async fn resources(&self, environment_id: &str) -> Result<EnvironmentResources, PeerLinkError> {
+        // Every answering computer is idle; one without a receiver is silent.
+        if self.receiver.is_some() && environment_id == VPS {
+            Ok(EnvironmentResources::default())
+        } else {
+            Err(PeerLinkError::Unavailable)
+        }
     }
 }
 
@@ -320,4 +325,203 @@ async fn schedules_are_listed_at_read_only_but_not_changed() {
     )
     .await;
     assert_eq!(created["error"], "peer_refused", "{created}");
+}
+
+#[tokio::test]
+async fn an_ordinary_thread_reads_a_full_link_unfenced_but_changes_stay_capped() {
+    let (here, there) = linked(PeerLinkAccess::Full).await;
+    titled(&there, "there-gamma", "gamma on fedora").await;
+    // No "Full access" here: the caller's own mode is operate.
+    let reader = ctx("plain-reader");
+    let call = |tool: &'static str, input: Value| {
+        let (here, reader) = (&here, &reader);
+        async move { here.engine.call_tool(tool, reader, &input).await }
+    };
+
+    let found = call(
+        "t3_thread",
+        json!({"action": "search", "query": "gamma", "environment": "vps"}),
+    )
+    .await;
+    assert_eq!(
+        found["fenced"], false,
+        "reads reach as far as the link: {found}"
+    );
+    assert_eq!(found["threads"][0]["threadId"], "there-gamma", "{found}");
+    let read = call(
+        "t3_thread",
+        json!({"action": "read", "thread": "there-gamma", "environment": "vps"}),
+    )
+    .await;
+    assert_eq!(read["threadId"], "there-gamma", "{read}");
+
+    let everywhere = call(
+        "t3_thread",
+        json!({"action": "search", "query": "gamma", "environment": "all"}),
+    )
+    .await;
+    assert!(everywhere.get("fenced").is_none(), "{everywhere}");
+
+    let created = call(
+        "t3_schedule",
+        json!({"action": "create", "prompt": "hi", "environment": "vps",
+               "schedule": {"type": "interval", "everyMs": 60000}}),
+    )
+    .await;
+    assert_eq!(
+        created["ok"], false,
+        "changes stay capped by the caller: {created}"
+    );
+    let sent = call(
+        "t3_thread",
+        json!({"action": "send", "thread": "there-gamma", "message": "hi", "environment": "vps"}),
+    )
+    .await;
+    assert_eq!(sent["ok"], false, "{sent}");
+}
+
+#[tokio::test]
+async fn search_everywhere_says_why_a_computer_is_fenced() {
+    let (here, there) = linked(PeerLinkAccess::ReadOnly).await;
+    titled(&there, "there-delta", "delta").await;
+    let found = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &ctx("fenced-searcher"),
+            &json!({"action": "search", "query": "delta", "environment": "all"}),
+        )
+        .await;
+    assert_eq!(found["fenced"][0]["environment"], "vps", "{found}");
+    assert!(found["fenced"][0]["note"].as_str().is_some(), "{found}");
+    let refused = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &ctx("fenced-searcher"),
+            &json!({"action": "read", "thread": "there-delta", "environment": "vps"}),
+        )
+        .await;
+    assert_eq!(
+        refused["error"], "peer_refused",
+        "below full access: {refused}"
+    );
+}
+
+#[tokio::test]
+async fn files_are_sent_at_operate_never_over_existing_files_or_secrets() {
+    let (here, _there) = linked(PeerLinkAccess::Operate).await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("plan.md");
+    std::fs::write(&source, "ship it\n").unwrap();
+    std::fs::write(dir.path().join(".env"), "TOKEN=x").unwrap();
+    let from = ctx("files-sender");
+    let send = |path: std::path::PathBuf, dest: std::path::PathBuf| {
+        let (here, from) = (&here, &from);
+        async move {
+            here.engine
+                .call_tool(
+                    "t3_files",
+                    from,
+                    &json!({"action": "send", "path": path, "dest_path": dest, "environment": "vps"}),
+                )
+                .await
+        }
+    };
+
+    let dest = dir.path().join("there").join("plan.md");
+    std::fs::create_dir(dir.path().join("there")).unwrap();
+    let sent = send(source.clone(), dest.clone()).await;
+    assert_eq!(sent["ok"], true, "{sent}");
+    assert_eq!(sent["bytes"], 8);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "ship it\n");
+
+    let again = send(source.clone(), dest.clone()).await;
+    assert_eq!(again["error"], "write_failed", "never overwritten: {again}");
+    let secret = send(dir.path().join(".env"), dir.path().join("there/env.txt")).await;
+    assert_eq!(secret["error"], "file_refused", "{secret}");
+    let into_secret = send(source.clone(), dir.path().join("there/.env")).await;
+    assert_eq!(into_secret["error"], "file_refused", "{into_secret}");
+    // A symlink in the destination's place is not followed.
+    let target = dir.path().join("elsewhere.txt");
+    let alias = dir.path().join("there/alias.md");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    let via_link = send(source.clone(), alias).await;
+    assert_eq!(via_link["error"], "write_failed", "{via_link}");
+    assert!(!target.exists());
+
+    // The receiving end refuses a database, whatever its name.
+    let (_, there) = linked(PeerLinkAccess::Operate).await;
+    let mut sqlite = b"SQLite format 3\0".to_vec();
+    sqlite.extend_from_slice(b"rows");
+    use base64::Engine as _;
+    let db = call_there(
+        &there,
+        PeerLinkAccess::Operate,
+        "t3_files",
+        json!({"action": "send", "path": dir.path().join("there/notes.txt"),
+               "base64": base64::engine::general_purpose::STANDARD.encode(&sqlite)}),
+    )
+    .await;
+    assert_eq!(db["error"], "file_refused", "{db}");
+
+    let (read_only, _ro_there) = linked(PeerLinkAccess::ReadOnly).await;
+    let refused = read_only
+        .engine
+        .call_tool(
+            "t3_files",
+            &from,
+            &json!({"action": "send", "path": source, "dest_path": dir.path().join("there/ro.md"),
+                    "environment": "vps"}),
+        )
+        .await;
+    assert_eq!(refused["error"], "peer_refused", "{refused}");
+    assert!(!dir.path().join("there/ro.md").exists());
+}
+
+#[tokio::test]
+async fn silent_computers_show_offline_and_auto_skips_them() {
+    let here = harness().await;
+    let there = harness().await;
+    let mut silent = link("silent", "full", false, "2099-01-01T00:00:00Z");
+    silent.preference = BalancePreference::Prefer;
+    here.engine.set_peer_links(Arc::new(Links {
+        links: vec![silent, link("vps", "full", false, "2099-01-01T00:00:00Z")],
+        receiver: Some(PeerReceiver::new(Arc::clone(&there.engine), scope())),
+        access: PeerLinkAccess::Full,
+    }));
+    let from = ctx("liveness-caller");
+    let note = here.engine.linked_machines_note().await.unwrap();
+    assert!(
+        note.contains("host fedora): full access\n") && note.ends_with("host fedora): full access"),
+        "unknown yet: {note}"
+    );
+
+    let answered = here
+        .engine
+        .call_tool("t3_capabilities", &from, &json!({"environment": "vps"}))
+        .await;
+    assert_eq!(answered["environment"], "vps", "{answered}");
+    let silence = here
+        .engine
+        .call_tool("t3_capabilities", &from, &json!({"environment": "silent"}))
+        .await;
+    assert_eq!(silence["ok"], false, "{silence}");
+
+    let note = here.engine.linked_machines_note().await.unwrap();
+    assert!(
+        note.contains("vps (linux, x86_64, host fedora): full access, online"),
+        "{note}"
+    );
+    assert!(
+        note.contains("silent (linux, x86_64, host fedora): full access, offline"),
+        "{note}"
+    );
+
+    let picked = here.engine.pick_environment(&from).await.unwrap();
+    assert_eq!(
+        picked.map(|l| l.label),
+        Some("vps".to_string()),
+        "the preferred but silent computer is skipped"
+    );
 }

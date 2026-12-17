@@ -142,6 +142,8 @@ pub struct Engine {
     pub(crate) consoles: crate::console::Consoles,
     /// Linked environments (`crate::peer`), plugged in by the host.
     pub(crate) peer_links: OnceLock<Arc<dyn ironclaw_product_contracts::peer::PeerLinkService>>,
+    /// Which linked environments answered lately (`crate::linked_machines`).
+    pub(crate) peer_liveness: crate::linked_machines::Liveness,
     /// Where answered secrets go (`crate::agent_requests`), plugged in by the host.
     pub(crate) secret_vault: OnceLock<Arc<dyn crate::agent_requests::SecretVault>>,
     /// Tool calls waiting on an agent request, woken when it is answered.
@@ -243,6 +245,7 @@ impl Engine {
             git_checkpoints: StdMutex::new(HashMap::new()),
             consoles: Default::default(),
             peer_links: OnceLock::new(),
+            peer_liveness: Default::default(),
             secret_vault: OnceLock::new(),
             runtime_discovery: OnceLock::new(),
             cli_maintenance: OnceLock::new(),

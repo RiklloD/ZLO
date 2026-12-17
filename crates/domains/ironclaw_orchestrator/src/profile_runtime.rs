@@ -288,7 +288,36 @@ impl Engine {
         view["model"] = json!(thread.model);
         view["effort"] = json!(self.store.thread_effort(&thread.thread_id).await?);
         view["fresh"] = json!(is_fresh(thread));
+        if let Some(note) = self.signed_out_note(thread).await? {
+            view["note"] = json!(note);
+        }
         Ok(view)
+    }
+
+    /// What the person sees when the thread's profile wants a provider not
+    /// signed in on this computer, so the thread runs on another route:
+    /// `Using <route>; <provider> is not signed in on this computer.`
+    pub async fn signed_out_note(&self, thread: &ThreadRecord) -> Result<Option<String>> {
+        let Some(profile) = self.store.thread_profile(&thread.thread_id).await? else {
+            return Ok(None);
+        };
+        let Some(wanted) = self
+            .signed_out_provider(&profile.settings, &thread.scope)
+            .await
+        else {
+            return Ok(None);
+        };
+        if thread.provider.as_deref() == Some(wanted.as_str()) {
+            return Ok(None);
+        }
+        let using = thread
+            .model
+            .as_deref()
+            .or(thread.provider.as_deref())
+            .unwrap_or("this computer's default");
+        Ok(Some(format!(
+            "Using {using}; {wanted} is not signed in on this computer."
+        )))
     }
 
     /// Every provider a thread of this scope can run on, and the user's

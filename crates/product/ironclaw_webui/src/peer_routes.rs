@@ -51,8 +51,9 @@ use serde::Serialize;
 use crate::device_scopes::{CallerGrant, scope_forbidden};
 use crate::environment_access::{descriptor, operator_policy};
 
+/// A `t3_files send` carries up to 8 MiB as base64 (about 10.7 MiB).
 const TOOL_BODY_LIMIT: std::num::NonZeroU64 =
-    std::num::NonZeroU64::new(512 * 1024).expect("512 KiB != 0"); // safety: const-evaluated, literal non-zero
+    std::num::NonZeroU64::new(12 * 1024 * 1024).expect("12 MiB != 0"); // safety: const-evaluated, literal non-zero
 const SMALL_BODY_LIMIT: std::num::NonZeroU64 =
     std::num::NonZeroU64::new(80 * 1024).expect("80 KiB != 0"); // safety: const-evaluated, literal non-zero
 const PEER_MAX_REQUESTS: std::num::NonZeroU32 = std::num::NonZeroU32::new(600).expect("600 != 0"); // safety: const-evaluated, literal non-zero

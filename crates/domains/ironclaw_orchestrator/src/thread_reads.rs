@@ -221,8 +221,15 @@ impl Engine {
         let links = self.active_links().await?;
         let peers = self.peers()?;
         let mut tasks = tokio::task::JoinSet::new();
+        let mut unreachable = Vec::new();
         for link in links {
-            let request = self.peer_request(ctx, local_input.clone()).await?;
+            if self.peer_liveness.known(&link.environment_id) == Some(false) {
+                unreachable.push(json!({"environment": link.label, "message": "offline lately"}));
+                continue;
+            }
+            let request = self
+                .peer_request(ctx, "t3_thread", local_input.clone())
+                .await?;
             let peers = peers.clone();
             tasks.spawn(async move {
                 let res = tokio::time::timeout(
@@ -230,33 +237,52 @@ impl Engine {
                     peers.call_tool(&link.environment_id, "t3_thread", request),
                 )
                 .await;
-                (link.label, res)
+                (link, res)
             });
         }
-        let mut unreachable = Vec::new();
+        let mut fenced = Vec::new();
         while let Some(joined) = tasks.join_next().await {
-            let Ok((label, outcome)) = joined else {
+            let Ok((link, outcome)) = joined else {
                 continue;
             };
+            let label = link.label;
             match outcome {
-                Ok(Ok(found)) if found["ok"] != Value::Bool(false) => {
-                    threads.extend(tagged(&found, &label));
-                }
-                Ok(Ok(found)) => {
-                    unreachable.push(json!({"environment": label, "message": found["message"]}));
-                }
-                Ok(Err(error)) => {
-                    unreachable
-                        .push(json!({"environment": label, "message": error.to_string()}));
+                Ok(answer) => {
+                    self.peer_liveness.record(&link.environment_id, &answer);
+                    match answer {
+                        Ok(found) if found["ok"] != Value::Bool(false) => {
+                            if found["fenced"] == Value::Bool(true) {
+                                // Say why that computer's share is short.
+                                fenced.push(json!({"environment": label, "note": found["note"]}));
+                            }
+                            threads.extend(tagged(&found, &label));
+                        }
+                        Ok(found) => unreachable
+                            .push(json!({"environment": label, "message": found["message"]})),
+                        Err(error) => unreachable
+                            .push(json!({"environment": label, "message": error.to_string()})),
+                    }
                 }
                 Err(_) => {
+                    self.peer_liveness.record::<()>(
+                        &link.environment_id,
+                        &Err(
+                            ironclaw_product_contracts::peer::PeerLinkError::Unreachable(
+                                label.clone(),
+                            ),
+                        ),
+                    );
                     unreachable.push(json!({"environment": label, "message": "timed out"}));
                 }
             }
         }
         threads.sort_by_key(|t| std::cmp::Reverse(t["updatedAt"].as_i64().unwrap_or(0)));
         threads.truncate(limit);
-        Ok(json!({"threads": threads, "unreachable": unreachable}))
+        let mut view = json!({"threads": threads, "unreachable": unreachable});
+        if !fenced.is_empty() {
+            view["fenced"] = json!(fenced);
+        }
+        Ok(view)
     }
 }
 
