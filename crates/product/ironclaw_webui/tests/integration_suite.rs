@@ -33,6 +33,7 @@ mod inbox_events_routes;
 mod network_limits_contract;
 mod oidc_e2e;
 mod operator_observability_routes;
+mod peer_config_sync;
 mod schedule_routes;
 mod self_update_routes;
 mod serve_loop;
