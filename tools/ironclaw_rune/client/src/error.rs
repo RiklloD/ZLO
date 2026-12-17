@@ -74,7 +74,7 @@ impl ClientError {
         match self {
             Self::Network(_) => true,
             Self::Api { status, body, .. } => {
-                *status == 429 || matches!(status, 502 | 503 | 504) || body.retryable
+                *status == 429 || matches!(status, 502..=504) || body.retryable
             }
             _ => false,
         }

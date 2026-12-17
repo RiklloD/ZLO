@@ -234,6 +234,24 @@ pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
     let thread = thread.to_string();
     // Only clients travel: no backend is dropped off the UI thread.
     target.spawn(move |to_client| async move {
+        // Best-effort pre-sync of profiles and skills so a moved thread lands
+        // with its real profile and skills even if the periodic sync hasn't run yet.
+        use zlo_client::config_sync::{ConfigSyncDomain, SyncMemo, sync_once};
+        let excluded: std::collections::BTreeSet<_> = ConfigSyncDomain::ALL
+            .iter()
+            .copied()
+            .filter(|d| !matches!(d, ConfigSyncDomain::Profiles | ConfigSyncDomain::Skills))
+            .collect();
+        let never_stop = std::sync::atomic::AtomicBool::new(false);
+        // silent-ok: older peers or transient sync errors still let the move proceed.
+        let _ = sync_once(
+            &from_client,
+            &to_client,
+            &excluded,
+            SyncMemo::default(),
+            &never_stop,
+        )
+        .await;
         let result = move_thread(&from_client, &to_client, &thread, &from_end, &to_end).await;
         delivery.deliver(move |s, tx| {
             let taken = finished(s, run, result);
