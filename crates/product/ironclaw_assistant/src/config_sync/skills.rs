@@ -201,7 +201,7 @@ impl ConfigSyncDomainHandler for SkillsDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let (index, held_back) = self.index_for(ctx, false).await?;
+        let (index, held_back) = self.index_for(ctx, ctx.fresh).await?;
         Ok(ConfigSyncDomainDigest {
             hash: items::domain_hash_with_notes(&index, &held_back),
             updated_at: None,

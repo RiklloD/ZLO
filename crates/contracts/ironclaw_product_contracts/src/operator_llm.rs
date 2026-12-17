@@ -709,6 +709,13 @@ pub trait NativeModelRoutes: Send + Sync {
     async fn primary_authenticated(&self) -> bool {
         true
     }
+
+    /// Whether `provider_id` can serve turns on this computer: its key is
+    /// stored here, its sign-in is found here, or it needs neither (a local
+    /// server). Config sync takes another computer's default model only then.
+    async fn provider_ready(&self, _provider_id: &str) -> bool {
+        false
+    }
 }
 
 /// Persistence port for tenant-scoped model policies.

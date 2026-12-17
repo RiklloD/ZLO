@@ -181,9 +181,12 @@ fn accepted(what: &str, reply: Value) -> Result<Value, ClientError> {
 }
 
 impl Client {
-    pub async fn config_sync_manifest(&self) -> Result<Manifest, ClientError> {
+    /// `fresh`: the backend reads every domain again instead of answering
+    /// from a recent index (an older backend ignores it).
+    pub async fn config_sync_manifest(&self, fresh: bool) -> Result<Manifest, ClientError> {
+        let query = if fresh { "?fresh=true" } else { "" };
         let raw: RawManifest = self
-            .get(&format!("{V2}/operator/config-sync/manifest"))
+            .get(&format!("{V2}/operator/config-sync/manifest{query}"))
             .await?;
         Ok(Manifest {
             environment_id: raw.environment_id,
@@ -522,16 +525,21 @@ fn advanced(next: Option<String>, after: &Option<String>) -> Result<Option<Strin
 }
 
 /// One pass between `source` (the app's own backend) and `target`, both
-/// ways. Returns the memo to pass next time.
+/// ways. Returns the memo to pass next time. `fresh`: both manifests are
+/// read afresh (a pass asked for by hand never sees a stale "Up to date").
 pub async fn sync_once(
     source: &Client,
     target: &Client,
     excluded: &BTreeSet<ConfigSyncDomain>,
     mut memo: SyncMemo,
     stop: &AtomicBool,
+    fresh: bool,
 ) -> Result<(SyncOutcome, SyncMemo), ClientError> {
     live(stop)?;
-    let (ours, theirs) = tokio::join!(source.config_sync_manifest(), target.config_sync_manifest());
+    let (ours, theirs) = tokio::join!(
+        source.config_sync_manifest(fresh),
+        target.config_sync_manifest(fresh)
+    );
     let ours = match ours {
         Ok(manifest) => manifest,
         Err(e) if e.is_not_found() => return Ok((SyncOutcome::Unsupported(Side::Source), memo)),

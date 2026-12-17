@@ -341,7 +341,7 @@ impl ConfigSyncDomainHandler for MemoryDomainHandler {
         &self,
         ctx: &ConfigSyncContext,
     ) -> Result<ConfigSyncDomainDigest, ConfigSyncError> {
-        let index = hashes(&self.index(&ctx.caller, false).await?);
+        let index = hashes(&self.index(&ctx.caller, ctx.fresh).await?);
         Ok(ConfigSyncDomainDigest {
             hash: items::domain_hash(&index),
             updated_at: None,

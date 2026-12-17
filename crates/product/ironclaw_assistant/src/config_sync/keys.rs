@@ -244,6 +244,7 @@ mod tests {
             data_folder: "/data".into(),
             home_dir: "/home/alice".into(),
             page: super::super::items::PageRequest::default(),
+            fresh: false,
             merge_back: false,
             peer_environment_id: Some("peer".into()),
             here: "studio".into(),

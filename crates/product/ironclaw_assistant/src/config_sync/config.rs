@@ -1,8 +1,10 @@
 //! `config` domain handler: portable sections of `config.toml`.
 //!
 //! Machine-local sections (`[boot]`, `[identity]`, `[storage]`, `[webui]`,
-//! `[remote]`, `[update]`, `[runner]`, `[drivers]`, `[harness]`) and the
-//! `[llm.default]` slot are never exported and never overwritten on apply.
+//! `[remote]`, `[update]`, `[runner]`, `[drivers]`, `[harness]`) are never
+//! exported and never overwritten on apply. The `[llm.default]` slot travels
+//! as its own item (`llm.default`), and the receiver takes it only when the
+//! provider it names is ready there; otherwise it keeps its own default.
 //! A section that became machine-local keeps no stamp here, so no dated
 //! removal of it reaches an older peer (which would drop its own copy).
 //! Each portable section is one item: a section edited on either computer
@@ -11,6 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -22,7 +25,8 @@ use ironclaw_product_contracts::config_sync::{
     ConfigDomainPayload, ConfigSyncDomain, ConfigSyncDomainDigest, ConfigSyncDomainPayload,
     DomainApplyOutcome, DomainApplyStatus,
 };
-use serde_json::Value;
+use ironclaw_product_contracts::operator_llm::NativeModelRoutes;
+use serde_json::{Map, Value};
 
 use super::stamps::{self, Ledger};
 use super::{
@@ -31,14 +35,61 @@ use super::{
 };
 
 const DOMAIN: ConfigSyncDomain = ConfigSyncDomain::Config;
+/// `[llm.default]` as an item of its own: stamped apart from the rest of
+/// `[llm]`, so a receiver that keeps its own default does not hold an
+/// `[llm]` that reads as an edit made there (and send it back).
+const LLM_DEFAULT_ITEM: &str = "llm.default";
+
+/// Sections to items: the `[llm.default]` slot becomes [`LLM_DEFAULT_ITEM`].
+fn to_items(mut sections: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    if let Some(Value::Object(llm)) = sections.get_mut("llm")
+        && let Some(slot) = llm.remove("default")
+    {
+        if llm.is_empty() {
+            sections.remove("llm");
+        }
+        sections.insert(LLM_DEFAULT_ITEM.to_string(), slot);
+    }
+    sections
+}
+
+/// Items back to sections (the inverse of [`to_items`]).
+fn to_sections(mut items: BTreeMap<String, Value>) -> BTreeMap<String, Value> {
+    if let Some(slot) = items.remove(LLM_DEFAULT_ITEM)
+        && let Value::Object(llm) = items
+            .entry("llm".to_string())
+            .or_insert_with(|| Value::Object(Map::new()))
+    {
+        llm.insert("default".to_string(), slot);
+    }
+    items
+}
 
 pub struct ConfigDomainHandler {
     config_path: PathBuf,
+    /// Says whether a provider is set up here; without it no incoming
+    /// default model is taken.
+    routes: Option<Arc<dyn NativeModelRoutes>>,
 }
 
 impl ConfigDomainHandler {
     pub fn new(config_path: PathBuf) -> Self {
-        Self { config_path }
+        Self {
+            config_path,
+            routes: None,
+        }
+    }
+
+    pub fn with_provider_routes(mut self, routes: Arc<dyn NativeModelRoutes>) -> Self {
+        self.routes = Some(routes);
+        self
+    }
+
+    async fn provider_ready(&self, provider_id: &str) -> bool {
+        match &self.routes {
+            Some(routes) => routes.provider_ready(provider_id).await,
+            None => false,
+        }
     }
 
     fn read_portable_sections(
@@ -174,7 +225,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
                 source,
             })?;
         let hash = canonical_json_sha256(ConfigSyncDomain::Config, &value)?;
-        let held = stamps::hashes(DOMAIN, &sections)?;
+        let held = stamps::hashes(DOMAIN, &to_items(sections.clone()))?;
         let mut ledger = self.ledger(ctx, &held).await?;
         ledger.save(ctx).await?;
         Ok(ConfigSyncDomainPayload::Config(ConfigDomainPayload {
@@ -208,7 +259,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             ));
         };
         let (portable, _) = self.read_portable_sections()?;
-        let local = Self::portable_to_normalized_map(&portable, ctx)?;
+        let local = to_items(Self::portable_to_normalized_map(&portable, ctx)?);
         let held = stamps::hashes(DOMAIN, &local)?;
         let mut ledger = self.ledger(ctx, &held).await?;
         let prior = ledger.clone();
@@ -220,12 +271,36 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             .filter(|(section, _)| !is_machine_local_section(section))
             .map(|(section, at)| (section.clone(), *at))
             .collect();
-        let merge = stamps::merge(&mut ledger, &local, &config_payload.sections, &their_stamps)?;
+        let incoming = to_items(config_payload.sections.clone());
+        let mut merge = stamps::merge(&mut ledger, &local, &incoming, &their_stamps)?;
+        let mut warnings = Vec::new();
+        if let Some(slot) = merge.changes.get(LLM_DEFAULT_ITEM) {
+            let provider = slot
+                .as_ref()
+                .and_then(|slot| slot.get("provider_id"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ready = match &provider {
+                Some(id) => self.provider_ready(id).await,
+                None => false,
+            };
+            if !ready {
+                merge.changes.remove(LLM_DEFAULT_ITEM);
+                merge.replaced.retain(|(key, _)| key != LLM_DEFAULT_ITEM);
+                ledger.restore(&prior, LLM_DEFAULT_ITEM);
+                warnings.push(format!(
+                    "kept this computer's default model: {} is not set up here",
+                    provider
+                        .as_deref()
+                        .unwrap_or("the other computer's provider")
+                ));
+            }
+        }
         if merge.changes.is_empty() {
             ledger.save(ctx).await?;
-            return Ok(DomainApplyResult::unchanged(
-                config_payload.sections.len() as u64
-            ));
+            let mut unchanged = DomainApplyResult::unchanged(config_payload.sections.len() as u64);
+            unchanged.outcome.warnings = warnings;
+            return Ok(unchanged);
         }
         stamps::keep_replaced(ctx, DOMAIN, &merge.replaced).await?;
         let mut merged = local;
@@ -235,19 +310,23 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
                 None => merged.remove(&section),
             };
         }
-        let incoming = Self::sections_map_to_portable(&merged, Some(ctx))?;
-        let result = apply_portable_config_file(&self.config_path, &incoming).map_err(|error| {
-            ConfigSyncError::Store {
-                domain: ConfigSyncDomain::Config,
-                reason: error.to_string(),
-            }
-        })?;
+        let incoming = Self::sections_map_to_portable(&to_sections(merged), Some(ctx))?;
+        let mut result =
+            apply_portable_config_file(&self.config_path, &incoming).map_err(|error| {
+                ConfigSyncError::Store {
+                    domain: ConfigSyncDomain::Config,
+                    reason: error.to_string(),
+                }
+            })?;
 
         // A section this side refused (a loopback address, a sign-in) keeps
         // its own text, and its record stays as it was: what stayed is not
         // an edit made here.
         let (after, _) = self.read_portable_sections()?;
-        let after = stamps::hashes(DOMAIN, &Self::portable_to_normalized_map(&after, ctx)?)?;
+        let after = stamps::hashes(
+            DOMAIN,
+            &to_items(Self::portable_to_normalized_map(&after, ctx)?),
+        )?;
         for (section, value) in &merge.changes {
             let wanted = value
                 .as_ref()
@@ -258,6 +337,7 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             }
         }
         ledger.save(ctx).await?;
+        result.warnings.extend(warnings);
         if !result.changed {
             let mut unchanged = DomainApplyResult::unchanged(config_payload.sections.len() as u64);
             unchanged.outcome.warnings = result.warnings;
@@ -276,5 +356,111 @@ impl ConfigSyncDomainHandler for ConfigDomainHandler {
             },
             restart_required: result.changes.restart_required,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ironclaw_host_api::ids::{TenantId, UserId};
+    use ironclaw_product_contracts::operator_llm::NativeModelRoute;
+    use ironclaw_product_contracts::surface::ProductSurfaceCaller;
+
+    /// Only `openai_codex` is set up on this computer.
+    struct CodexOnly;
+
+    #[async_trait]
+    impl NativeModelRoutes for CodexOnly {
+        async fn routes(&self) -> Vec<NativeModelRoute> {
+            Vec::new()
+        }
+        async fn provider_ready(&self, provider_id: &str) -> bool {
+            provider_id == "openai_codex"
+        }
+    }
+
+    fn ctx() -> ConfigSyncContext {
+        ConfigSyncContext {
+            caller: ProductSurfaceCaller::new(
+                TenantId::new("tenant-a").expect("tenant"),
+                UserId::new("alice").expect("user"),
+                None,
+                None,
+            ),
+            data_folder: "/data".into(),
+            home_dir: "/home/alice".into(),
+            page: super::super::items::PageRequest::default(),
+            fresh: false,
+            merge_back: false,
+            peer_environment_id: Some("peer".into()),
+            here: "this computer".into(),
+            notes: Arc::new(super::super::notes::SettingsNotes::new(Arc::new(
+                ironclaw_filesystem::InMemoryBackend::new(),
+            ))),
+        }
+    }
+
+    fn handler(dir: &tempfile::TempDir, name: &str, text: &str) -> ConfigDomainHandler {
+        let path = dir.path().join(name);
+        std::fs::write(&path, text).expect("write config");
+        ConfigDomainHandler::new(path).with_provider_routes(Arc::new(CodexOnly))
+    }
+
+    fn default_provider(handler: &ConfigDomainHandler) -> Option<String> {
+        RebornConfigFile::load(&handler.config_path)
+            .expect("load")
+            .and_then(|file| file.llm)
+            .and_then(|llm| llm.get("default").and_then(|s| s.provider_id.clone()))
+    }
+
+    /// The other computer's `[llm.default]` is taken when its provider is
+    /// ready here, and kept out (the own one stays, with a warning) when it
+    /// is not; the other `[llm]` slots arrive either way, and a kept default
+    /// is not sent back as an edit made here.
+    #[tokio::test]
+    async fn an_incoming_default_model_is_taken_only_for_a_provider_ready_here() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let here = "[llm.default]\nprovider_id = \"antigravity\"\n";
+        for (provider, taken) in [("openai_codex", true), ("anthropic", false)] {
+            // Both start on the same default; then the Mac picks another.
+            let mac = handler(&dir, "mac.toml", here);
+            let fedora = handler(&dir, "fedora.toml", here);
+            let (mac_ctx, fedora_ctx) = (ctx(), ctx());
+            mac.export(&mac_ctx).await.expect("mac first look");
+            fedora.export(&fedora_ctx).await.expect("fedora first look");
+            std::fs::write(
+                &mac.config_path,
+                format!(
+                    "[llm.default]\nprovider_id = \"{provider}\"\nmodel = \"m\"\n\n\
+                     [llm.mission]\nprovider_id = \"anthropic\"\n"
+                ),
+            )
+            .expect("edit mac");
+            let payload = mac.export(&mac_ctx).await.expect("export");
+            let result = fedora.apply(&fedora_ctx, &payload).await.expect("apply");
+
+            let expected = if taken { provider } else { "antigravity" };
+            assert_eq!(default_provider(&fedora).as_deref(), Some(expected));
+            let mission = RebornConfigFile::load(&fedora.config_path)
+                .expect("load")
+                .and_then(|f| f.llm)
+                .and_then(|l| l.get("mission").and_then(|s| s.provider_id.clone()));
+            assert_eq!(mission.as_deref(), Some("anthropic"), "other slots arrive");
+            assert_eq!(
+                result
+                    .outcome
+                    .warnings
+                    .iter()
+                    .any(|w| w.contains("default model")),
+                !taken,
+                "{:?}",
+                result.outcome.warnings
+            );
+
+            // Back to the Mac: its default is never replaced by Fedora's.
+            let back = fedora.export(&fedora_ctx).await.expect("export back");
+            mac.apply(&mac_ctx, &back).await.expect("apply back");
+            assert_eq!(default_provider(&mac).as_deref(), Some(provider));
+        }
     }
 }

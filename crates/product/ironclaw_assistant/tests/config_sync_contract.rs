@@ -155,8 +155,16 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
     )
     .await;
 
-    let before = boxed.service.manifest(caller()).await.expect("manifest");
-    let source = mac.service.manifest(caller()).await.expect("manifest");
+    let before = boxed
+        .service
+        .manifest(caller(), false)
+        .await
+        .expect("manifest");
+    let source = mac
+        .service
+        .manifest(caller(), false)
+        .await
+        .expect("manifest");
     assert_ne!(
         before.domains[&ConfigSyncDomain::Config].hash,
         source.domains[&ConfigSyncDomain::Config].hash
@@ -208,7 +216,11 @@ async fn a_snapshot_from_one_host_lands_on_the_other_and_keeps_its_local_section
     assert!(read(&mac.config).contains("listen_port = 3000"));
 
     // Now equal: the manifests agree, and a second apply changes nothing.
-    let after = boxed.service.manifest(caller()).await.expect("manifest");
+    let after = boxed
+        .service
+        .manifest(caller(), false)
+        .await
+        .expect("manifest");
     for domain in [ConfigSyncDomain::Config, ConfigSyncDomain::Prompts] {
         assert_eq!(after.domains[&domain].hash, source.domains[&domain].hash);
     }
@@ -282,8 +294,9 @@ async fn the_default_model_and_formerly_portable_sections_stay_on_each_computer(
         "no removal of a machine-local section is sent: {:?}",
         payload.stamps
     );
-    let llm = payload.sections.get("llm").expect("other slots travel");
-    assert!(llm.get("default").is_none(), "{llm}");
+    // The default travels; a receiver without its provider set up keeps its own.
+    let llm = payload.sections.get("llm").expect("llm travels");
+    assert!(llm.get("default").is_some(), "{llm}");
     assert!(llm.get("mission").is_some(), "{llm}");
     let record = mac
         .notes

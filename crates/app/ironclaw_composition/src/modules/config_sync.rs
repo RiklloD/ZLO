@@ -82,13 +82,18 @@ impl RuntimeModule for ConfigSyncModule {
         let notes = Arc::new(SettingsNotes::new(Arc::clone(
             &runtime.extension_filesystem,
         )));
+        // An incoming default model is taken only for a provider set up here.
+        let mut config_handler = ConfigDomainHandler::new(home.config_file_path());
+        if let Some(routes) = runtime.native_model_routes() {
+            config_handler = config_handler.with_provider_routes(routes);
+        }
         let mut service = ConfigSyncService::new(
             Arc::new(runtime.environment_access_store()),
             home.path().display().to_string(),
             user_home.clone(),
             notes.clone(),
         )
-        .with_handler(Arc::new(ConfigDomainHandler::new(home.config_file_path())))
+        .with_handler(Arc::new(config_handler))
         .with_handler(Arc::new(ProvidersDomainHandler::new(
             home.providers_file_path(),
         )))
