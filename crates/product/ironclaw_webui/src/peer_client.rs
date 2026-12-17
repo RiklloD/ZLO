@@ -164,17 +164,28 @@ impl HttpPeerLinkService {
         if link.revoked {
             return;
         }
-        let mut link = link.clone();
-        link.revoked = true;
-        if let Err(error) = self.records.put(&link).await {
+        // Non-blocking lock: if `link` or `forget` is actively mutating this
+        // peer right now, never deadlock or overwrite its newer record.
+        let lock = self.link_lock(&link.environment_id);
+        let Ok(_guard) = lock.try_lock() else {
+            return;
+        };
+        let Ok(Some(mut current)) = self.records.get(&link.environment_id).await else {
+            return;
+        };
+        if current.revoked || current.linked_at != link.linked_at {
+            return;
+        }
+        current.revoked = true;
+        if let Err(error) = self.records.put(&current).await {
             tracing::debug!(%error, "could not record a revoked peer link");
         }
     }
 
     /// The other side renewed the link's grant on this use: renew the
     /// record here too (only ever forward, never past one full period).
-    /// The record is read again first, so a slow call never brings back a
-    /// link forgotten (or replaced) while it ran.
+    /// Serialized non-blockingly against `link`/`forget` and checked against
+    /// `linked_at`, so a slow call never clobbers a forgotten or replaced link.
     pub(crate) async fn renewed(
         &self,
         link: &PeerLinkSummary,
@@ -193,6 +204,10 @@ impl HttpPeerLinkService {
         if at <= link.expires_at {
             return;
         }
+        let lock = self.link_lock(&link.environment_id);
+        let Ok(_guard) = lock.try_lock() else {
+            return;
+        };
         let Ok(Some(mut renewed)) = self.records.get(&link.environment_id).await else {
             return; // forgotten meanwhile: nothing to renew
         };

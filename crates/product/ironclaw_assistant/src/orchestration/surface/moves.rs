@@ -885,22 +885,21 @@ impl OrchestratedProductSurface {
             });
         }
         let header = if req.part == 0 {
-            // Part 0 decides whether the thread may go, and freezes what goes.
-            let mut header = self.engine.move_header(&thread).await?;
             self.engine.hold_move(&thread.thread_id, true);
+            let mut header = match self.engine.move_header(&thread).await {
+                Ok(h) => h,
+                Err(error) => {
+                    self.engine.hold_move(&thread.thread_id, false);
+                    return Err(error);
+                }
+            };
             match self.plan_move(caller, &thread, scope, &mut header).await {
                 Ok(session) => {
-                    let mut map = sessions();
-                    map.retain(|_, s| s.touched.elapsed() < MOVE_HOLD_TTL);
-                    if map.len() >= SESSIONS_MAX
-                        && let Some(oldest) = map
-                            .iter()
-                            .min_by_key(|(_, s)| s.touched)
-                            .map(|(k, _)| k.clone())
-                    {
-                        map.remove(&oldest);
+                    for old in insert_session(&key, session, MOVE_HOLD_TTL, SESSIONS_MAX) {
+                        if let Ok(tid) = ThreadId::new(old) {
+                            self.engine.hold_move(&tid, false);
+                        }
                     }
-                    map.insert(key.clone(), session);
                 }
                 Err(error) => {
                     self.engine.hold_move(&thread.thread_id, false);
@@ -911,7 +910,7 @@ impl OrchestratedProductSurface {
         } else {
             None
         };
-        self.export_part(caller, &thread.thread_id, &key, req.part, header)
+        self.export_part(caller, &thread, &key, req.part, header)
             .await
     }
 
@@ -969,6 +968,7 @@ impl OrchestratedProductSurface {
             files: carried.files,
             chunks,
             upload: None,
+            source_updated_at: thread.updated_at,
             touched: Instant::now(),
         })
     }
@@ -977,7 +977,7 @@ impl OrchestratedProductSurface {
     async fn export_part(
         &self,
         caller: &ProductSurfaceCaller,
-        thread_id: &ThreadId,
+        thread: &ThreadRecord,
         key: &str,
         part: u32,
         header: Option<ThreadMoveHeader>,
@@ -989,12 +989,16 @@ impl OrchestratedProductSurface {
                  restarted). Send the thread again.",
             )
         };
+        if evict_if_stale(key, thread.updated_at, MOVE_HOLD_TTL) {
+            self.engine.hold_move(&thread.thread_id, false);
+            return Err(expired());
+        }
         let index = part as usize;
         let (rows, file, chunk, hash, cached, total) = {
             let mut map = sessions();
             let session = map.get_mut(key).ok_or_else(expired)?;
             if part > 0 {
-                self.engine.hold_move(thread_id, true);
+                self.engine.hold_move(&thread.thread_id, true);
             }
             session.touched = Instant::now();
             let total = session.ranges.len() + session.chunks.len();
@@ -1220,9 +1224,10 @@ impl OrchestratedProductSurface {
             .put_carried_rows(&thread, req.first_row, &rows)
             .await?;
         if let Some(file) = req.file {
-            let landed =
+            let (staged, landed) =
                 land_file_chunk(home.user_home(), &home.attachments(), &thread, &file).await?;
-            let kept = file.more || landed_or_left(store, &thread, &landed, &file, label).await?;
+            let kept = file.more
+                || landed_or_left(store, &thread, &staged, &landed, &file, label).await?;
             if kept && !file.more && !file.path.starts_with(WORKSPACE_PATCH_REF) {
                 let landed_str = landed.display().to_string();
                 store
@@ -1287,6 +1292,13 @@ impl OrchestratedProductSurface {
         let thread = self.owned(&req.thread_id, scope).await?;
         if req.to_label.trim().is_empty() || req.to_environment_id.trim().is_empty() {
             return Err(invalid("Name the computer the thread went to."));
+        }
+        if evict_if_stale(thread.thread_id.as_str(), thread.updated_at, MOVE_HOLD_TTL) {
+            self.engine.hold_move(&thread.thread_id, false);
+            return Err(OrchestratorError::request(
+                "move_expired",
+                "This thread changed on this computer while it was being sent. Send it again.",
+            ));
         }
         let moved = InboxMovedTo {
             environment_id: req.to_environment_id,
@@ -1442,52 +1454,11 @@ fn dir_repoints(
     pairs
 }
 
-/// Write one chunk of a carried file under the target computer's home or
-/// thread attachments folder.
-async fn land_file_chunk(
-    user_home: &Path,
-    attachments_root: &Path,
-    thread: &ThreadId,
-    file: &ThreadMoveFile,
-) -> Result<PathBuf, OrchestratorError> {
-    if file.offset > FILE_MAX {
-        return Err(invalid("carried file exceeds size limit"));
-    }
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(&file.data)
-        .map_err(|e| invalid(format!("attachment data: {e}")))?;
-    if file.offset.saturating_add(bytes.len() as u64) > FILE_MAX {
-        return Err(invalid("carried file exceeds size limit"));
-    }
-    let path = landing_path(user_home, attachments_root, thread, file)?;
-    let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment write: {e}"));
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.map_err(io)?;
-    }
-    if file.offset == 0 {
-        tokio::fs::write(&path, bytes).await.map_err(io)?;
-    } else {
-        let mut handle = tokio::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .await
-            .map_err(io)?;
-        handle
-            .seek(std::io::SeekFrom::Start(file.offset))
-            .await
-            .map_err(io)?;
-        handle.write_all(&bytes).await.map_err(io)?;
-        handle.flush().await.map_err(io)?;
-    }
-    Ok(path)
-}
-
 #[path = "move_session.rs"]
 mod session;
 use session::{
-    GONE, MoveSession, landed_or_left, path_chunk, sessions, sha256_hex, with_landed_patch,
+    GONE, MoveSession, evict_if_stale, insert_session, land_file_chunk, landed_or_left, path_chunk,
+    sessions, sha256_hex, with_landed_patch,
 };
 
 #[cfg(test)]

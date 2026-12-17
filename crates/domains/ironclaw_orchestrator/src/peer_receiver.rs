@@ -158,11 +158,11 @@ impl PeerReceiver {
                 let limit = crate::thread_reads::limit_arg(&input);
                 engine.thread_list(&self.scope, fence, limit, query).await
             }
-            // Reads at every access, `send` (a new file here) from operate
-            // up; the paths fence themselves.
+            // Host filesystem access requires at least `operate` link access
+            // (`read_only` is restricted to capabilities, tasks, and link threads).
             "t3_files" => {
-                if action == "send" && !operate {
-                    return refuse("writing files");
+                if !operate {
+                    return refuse("accessing host files");
                 }
                 crate::peer_files::serve(&input).await
             }

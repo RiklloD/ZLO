@@ -166,13 +166,26 @@ async fn the_linked_note_is_only_there_while_a_link_is_active() {
 }
 
 #[tokio::test]
-async fn files_are_listed_read_and_fetched_at_read_only_and_secrets_refused() {
-    let (here, _there) = linked(PeerLinkAccess::ReadOnly).await;
+async fn files_require_operate_access_and_secrets_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let notes = dir.path().join("notes.txt");
     std::fs::write(&notes, "one\ntwo\nthree\n").unwrap();
     std::fs::write(dir.path().join(".env"), "TOKEN=x").unwrap();
     std::fs::write(dir.path().join("id_ed25519"), "key").unwrap();
+
+    // `ReadOnly` links stay scoped to capabilities/tasks/link-threads: no host files.
+    let (ro_here, _ro_there) = linked(PeerLinkAccess::ReadOnly).await;
+    let ro_refused = ro_here
+        .engine
+        .call_tool(
+            "t3_files",
+            &ctx("files-ro"),
+            &json!({"action": "read", "path": notes, "environment": "vps"}),
+        )
+        .await;
+    assert_eq!(ro_refused["error"], "peer_refused", "{ro_refused}");
+
+    let (here, _there) = linked(PeerLinkAccess::Operate).await;
     let from = ctx("files-caller");
     let call = |input: Value| {
         let here = &here;

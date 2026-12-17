@@ -126,9 +126,21 @@ pub struct LiveCopy {
 /// links; the furthest copy found when a computer is not known or the
 /// links run on. `None` when the thread did not move.
 pub fn live_copy(s: &State, computer: &str, thread: &str) -> Option<LiveCopy> {
+    let local_env_id = s
+        .remote
+        .descriptor
+        .as_ref()
+        .map(|d| d.environment_id.as_str());
+    let ui_key = |env_id: &str| {
+        if local_env_id == Some(env_id) {
+            zlo_client::environments::THIS_MAC.to_string()
+        } else {
+            env_id.to_string()
+        }
+    };
     let to = |row: &InboxRow| {
         row.moved_to.as_ref().map(|m| LiveCopy {
-            key: m.environment_id.clone(),
+            key: ui_key(&m.environment_id),
             label: m.label.clone(),
             thread: m.thread_id.clone(),
         })
@@ -221,15 +233,26 @@ pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
         to: to.to_string(),
         run,
     });
+    let canonical_id = |key: &str| -> String {
+        if key == zlo_client::environments::THIS_MAC
+            && let Some(desc) = s.remote.descriptor.as_ref()
+        {
+            return desc.environment_id.clone();
+        }
+        key.to_string()
+    };
     let from_end = MoveEnd {
-        environment_id: from.to_string(),
+        environment_id: canonical_id(from),
         label: label_of(s, from),
     };
     let to_end = MoveEnd {
-        environment_id: to.to_string(),
+        environment_id: canonical_id(to),
         label: label_of(s, to),
     };
-    let sync_allowed = super::config_sync::enabled(s, to);
+    let sync_allowed = !super::config_sync::is_running(s, from)
+        && !super::config_sync::is_running(s, to)
+        && super::config_sync::enabled(s, from)
+        && super::config_sync::enabled(s, to);
     let delivery = s.rt.delivery();
     let from_client = source.client().clone();
     let thread = thread.to_string();

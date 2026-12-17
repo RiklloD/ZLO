@@ -3,7 +3,7 @@
 //! landed file, and the folder's git patch put back for the worktree.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
@@ -14,9 +14,9 @@ use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::thread_move::ThreadMoveFile;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 
-use super::{CHUNK_RAW_BYTES, CarriedFile, FileChunk, landing_path};
+use super::{CHUNK_RAW_BYTES, CarriedFile, FILE_MAX, FileChunk, invalid, landing_path, stable_file_key};
 
 /// A send part 0 froze (keyed by the source thread id): later parts are
 /// served from it, so the plan cannot shift under the send and nothing is
@@ -30,6 +30,10 @@ pub(super) struct MoveSession {
     pub(super) hashes: Vec<Option<String>>,
     /// The upload being sent, read once for all its chunks.
     pub(super) upload: Option<(usize, Arc<Vec<u8>>)>,
+    /// `ThreadRecord::updated_at` when part 0 froze this plan; if the source
+    /// accepts a new turn after an expired hold, subsequent parts and
+    /// completion refuse instead of stranding that turn.
+    pub(super) source_updated_at: i64,
     pub(super) touched: Instant,
 }
 
@@ -41,6 +45,52 @@ pub(super) fn sessions() -> std::sync::MutexGuard<'static, HashMap<String, MoveS
     SESSIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Insert `session` under `key`, pruning expired sessions and evicting the
+/// oldest if at `max_sessions`. Returns any evicted/expired keys (excluding
+/// `key`) so the caller releases their move holds.
+pub(super) fn insert_session(
+    key: &str,
+    session: MoveSession,
+    ttl: std::time::Duration,
+    max_sessions: usize,
+) -> Vec<String> {
+    let mut map = sessions();
+    let mut dropped = Vec::new();
+    map.retain(|k, s| {
+        if s.touched.elapsed() < ttl {
+            true
+        } else {
+            dropped.push(k.clone());
+            false
+        }
+    });
+    if map.len() >= max_sessions
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, s)| s.touched)
+            .map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+        dropped.push(oldest);
+    }
+    map.insert(key.to_string(), session);
+    dropped.retain(|k| k != key);
+    dropped
+}
+
+/// Returns `true` if `key` has an existing session that expired or whose
+/// source thread changed (`updated_at` moved), removing it from the map.
+pub(super) fn evict_if_stale(key: &str, source_updated_at: i64, ttl: std::time::Duration) -> bool {
+    let mut map = sessions();
+    let stale = map
+        .get(key)
+        .is_some_and(|s| s.touched.elapsed() >= ttl || s.source_updated_at != source_updated_at);
+    if stale {
+        map.remove(key);
+    }
+    stale
 }
 
 pub(super) fn sha256_hex(digest: &[u8]) -> String {
@@ -96,17 +146,116 @@ pub(super) async fn path_chunk(
     Ok((hash, read_chunk(path, offset).await?))
 }
 
-/// [`verify_landed`], except a walked file (no row names it) that changed
-/// or went while it was sent: removed, noted in the timeline, and the move
-/// goes on. `false` when it was left behind.
+/// Write one chunk of a carried file into a transfer-owned staging file and
+/// return `(staged_path, final_landing_path)`. The final destination is never
+/// touched until verification succeeds and [`publish_staged`] renames it.
+pub(super) async fn land_file_chunk(
+    user_home: &Path,
+    attachments_root: &Path,
+    thread: &ThreadId,
+    file: &ThreadMoveFile,
+) -> Result<(PathBuf, PathBuf), OrchestratorError> {
+    if file.offset > FILE_MAX {
+        return Err(invalid("carried file exceeds size limit"));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&file.data)
+        .map_err(|e| invalid(format!("attachment data: {e}")))?;
+    if file.offset.saturating_add(bytes.len() as u64) > FILE_MAX {
+        return Err(invalid("carried file exceeds size limit"));
+    }
+    let dest = landing_path(user_home, attachments_root, thread, file)?;
+    let staged = staging_path(attachments_root, thread, file);
+    let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment write: {e}"));
+    if let Some(parent) = staged.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(io)?;
+    }
+    if file.offset == 0 {
+        tokio::fs::write(&staged, bytes).await.map_err(io)?;
+    } else {
+        let mut handle = tokio::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&staged)
+            .await
+            .map_err(io)?;
+        handle
+            .seek(std::io::SeekFrom::Start(file.offset))
+            .await
+            .map_err(io)?;
+        handle.write_all(&bytes).await.map_err(io)?;
+        handle.flush().await.map_err(io)?;
+    }
+    Ok((staged, dest))
+}
+
+/// Transfer-owned staging path for incoming chunks so an interrupted or
+/// corrupted transfer never truncates or deletes an existing destination file.
+pub(super) fn staging_path(
+    attachments_root: &Path,
+    thread: &ThreadId,
+    file: &ThreadMoveFile,
+) -> PathBuf {
+    attachments_root
+        .join(crate::orchestration::cli_attachments::safe_segment(thread.as_str()))
+        .join(".staging")
+        .join(format!("{}.part", stable_file_key(&file.path)))
+}
+
+/// Atomically publish a verified staged file to `dest` without ever exposing
+/// partial bytes or deleting an existing file before verification passes.
+pub(super) async fn publish_staged(staged: &Path, dest: &Path) -> Result<(), OrchestratorError> {
+    let io = |e: std::io::Error| OrchestratorError::Store(format!("attachment publish: {e}"));
+    if let Some(parent) = dest.parent() {
+        tokio::fs::create_dir_all(parent).await.map_err(io)?;
+    }
+    match tokio::fs::rename(staged, dest).await {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
+            // Different filesystems: copy into a sibling temp file next to `dest`,
+            // then atomically rename into place and remove `staged`.
+            let parent = dest.parent().ok_or_else(|| {
+                OrchestratorError::Store("attachment publish: destination has no parent".into())
+            })?;
+            let sibling = parent.join(format!(
+                ".zlo-move-{}.tmp",
+                uuid::Uuid::new_v4().simple()
+            ));
+            if let Err(copy_err) = tokio::fs::copy(staged, &sibling).await {
+                if let Err(error) = tokio::fs::remove_file(&sibling).await {
+                    tracing::debug!(%error, "thread move: staging sibling cleanup failed");
+                }
+                return Err(io(copy_err));
+            }
+            if let Err(ren_err) = tokio::fs::rename(&sibling, dest).await {
+                if let Err(error) = tokio::fs::remove_file(&sibling).await {
+                    tracing::debug!(%error, "thread move: staging sibling cleanup failed");
+                }
+                return Err(io(ren_err));
+            }
+            if let Err(error) = tokio::fs::remove_file(staged).await {
+                tracing::debug!(%error, "thread move: staged file cleanup failed");
+            }
+            Ok(())
+        }
+        Err(err) => Err(io(err)),
+    }
+}
+
+/// Verify the staged file against `file.sha256` and atomically publish it to
+/// `dest`. A walked file (no row names it) that changed or disappeared mid-send
+/// is discarded from staging, noted in the timeline, and the move goes on.
+/// Existing files at `dest` are never modified or deleted on failure.
 pub(super) async fn landed_or_left(
     store: &Store,
     thread: &ThreadId,
-    landed: &Path,
+    staged: &Path,
+    dest: &Path,
     file: &ThreadMoveFile,
     from_label: &str,
 ) -> Result<bool, OrchestratorError> {
-    match verify_landed(landed, file).await {
+    match verify_landed(staged, file).await {
         Err(error) if file.walked && error.code() == "move_file_damaged" => {
             let note = format!(
                 "{} stayed on {from_label}: it changed while it was sent.",
@@ -118,7 +267,11 @@ pub(super) async fn landed_or_left(
             store.put_carried_rows(thread, end, &[row]).await?;
             Ok(false)
         }
-        verified => verified.map(|()| true),
+        Ok(()) => {
+            publish_staged(staged, dest).await?;
+            Ok(true)
+        }
+        Err(error) => Err(error),
     }
 }
 

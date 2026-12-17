@@ -1,6 +1,6 @@
 //! Tests of `surface::moves`.
 
-use super::session::{read_chunk, verify_landed};
+use super::session::{publish_staged, read_chunk, verify_landed};
 use super::*;
 
 #[test]
@@ -150,14 +150,16 @@ async fn chunked_file_lands_whole_and_rejects_path_traversal() {
         sha256: None,
         walked: false,
     };
-    let p0 = land_file_chunk(&home, &attachments, &thread, &part0)
+    let (s0, p0) = land_file_chunk(&home, &attachments, &thread, &part0)
         .await
         .unwrap();
-    let p1 = land_file_chunk(&home, &attachments, &thread, &part1)
+    let (s1, p1) = land_file_chunk(&home, &attachments, &thread, &part1)
         .await
         .unwrap();
+    assert_eq!(s0, s1);
     assert_eq!(p0, p1);
     assert_eq!(p0, home.join(".ironclaw/profiles/default/proj/big.bin"));
+    publish_staged(&s1, &p1).await.unwrap();
     assert_eq!(tokio::fs::read(&p0).await.unwrap(), b"hello world!");
 
     let bad = ThreadMoveFile {
@@ -260,22 +262,22 @@ async fn a_landed_file_is_checked_against_its_source_hash() {
     file.data = base64::engine::general_purpose::STANDARD.encode(&body[6..]);
     file.offset = 6;
     file.more = false;
-    let landed = land_file_chunk(&home, &attachments, &thread, &file)
+    let (staged, _dest) = land_file_chunk(&home, &attachments, &thread, &file)
         .await
         .unwrap();
-    assert!(verify_landed(&landed, &file).await.is_ok());
-    assert_eq!(read_chunk(&landed, 6).await.unwrap(), b"world!");
+    assert!(verify_landed(&staged, &file).await.is_ok());
+    assert_eq!(read_chunk(&staged, 6).await.unwrap(), b"world!");
 
     file.sha256 = Some("0".repeat(64));
-    let err = verify_landed(&landed, &file).await.unwrap_err();
+    let err = verify_landed(&staged, &file).await.unwrap_err();
     assert_eq!(err.code(), "move_file_damaged");
-    assert!(!landed.exists(), "a damaged file does not stay");
+    assert!(!staged.exists(), "a damaged staged file does not stay");
 
     file.sha256 = None;
-    land_file_chunk(&home, &attachments, &thread, &file)
+    let (staged, _dest) = land_file_chunk(&home, &attachments, &thread, &file)
         .await
         .unwrap();
-    assert!(verify_landed(&landed, &file).await.is_ok());
+    assert!(verify_landed(&staged, &file).await.is_ok());
 }
 
 /// A walked file (no row names it) that changed or went while it was sent
@@ -286,7 +288,8 @@ async fn a_walked_file_damaged_in_flight_stays_behind_with_a_note() {
     let f = crate::orchestration::repo_surface_tests::fixture(false).await;
     let store = f.engine.store();
     let thread = ThreadId::new("mine").unwrap();
-    let landed = f.repo.join("geocache.json");
+    let staged = f.repo.join("geocache.part");
+    let dest = f.repo.join("geocache.json");
     let mut file = ThreadMoveFile {
         name: "geocache.json".into(),
         path: "/Users/mac/.ironclaw/profiles/default/p/geocache.json".into(),
@@ -297,10 +300,16 @@ async fn a_walked_file_damaged_in_flight_stays_behind_with_a_note() {
         sha256: Some(GONE.into()),
         walked: true,
     };
-    tokio::fs::write(&landed, "{\"half\":").await.unwrap();
-    let kept = landed_or_left(store, &thread, &landed, &file, "Mac").await;
+    tokio::fs::write(&dest, "{\"existing\":true}").await.unwrap();
+    tokio::fs::write(&staged, "{\"half\":").await.unwrap();
+    let kept = landed_or_left(store, &thread, &staged, &dest, &file, "Mac").await;
     assert!(!kept.unwrap(), "left behind, not refused");
-    assert!(!landed.exists(), "the partial file goes");
+    assert!(!staged.exists(), "the partial staged file goes");
+    assert_eq!(
+        tokio::fs::read_to_string(&dest).await.unwrap(),
+        "{\"existing\":true}",
+        "existing destination file must survive a damaged walked transfer"
+    );
     let notes = store.carried_rows_page(&thread, 0, 10).await.unwrap();
     assert_eq!(notes.len(), 1);
     assert!(
@@ -309,11 +318,16 @@ async fn a_walked_file_damaged_in_flight_stays_behind_with_a_note() {
     );
 
     file.walked = false;
-    tokio::fs::write(&landed, "{\"half\":").await.unwrap();
-    let err = landed_or_left(store, &thread, &landed, &file, "Mac")
+    tokio::fs::write(&staged, "{\"half\":").await.unwrap();
+    let err = landed_or_left(store, &thread, &staged, &dest, &file, "Mac")
         .await
         .unwrap_err();
     assert_eq!(err.code(), "move_file_damaged");
+    assert_eq!(
+        tokio::fs::read_to_string(&dest).await.unwrap(),
+        "{\"existing\":true}",
+        "existing destination file must survive an explicit hash failure"
+    );
 }
 
 /// A move's git state end to end on a real repository: the source's
@@ -362,10 +376,11 @@ async fn a_moved_threads_git_work_lands_as_a_worktree_with_its_changes() {
         sha256: Some(sha256_hex(Sha256::digest(&patch).as_slice())),
         walked: false,
     };
-    let landed = land_file_chunk(&home, &attachments, &arrived, &file)
+    let (staged, landed) = land_file_chunk(&home, &attachments, &arrived, &file)
         .await
         .unwrap();
-    verify_landed(&landed, &file).await.unwrap();
+    verify_landed(&staged, &file).await.unwrap();
+    publish_staged(&staged, &landed).await.unwrap();
     let workspace = with_landed_patch(&workspace, &home, &attachments, &arrived).await;
     let note = f.engine.arrive_workspace(&arrived, &workspace, "Mac").await;
     let tree = note

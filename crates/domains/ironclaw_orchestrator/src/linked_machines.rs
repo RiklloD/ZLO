@@ -67,7 +67,9 @@ pub(crate) fn read_only_call(tool: &str, input: &Value) -> bool {
             "list" | "search" | "read" | "runs" | "lineage" | "worktree_status"
         ),
         "t3_schedule" | "t3_queue" => action == "list",
-        "t3_files" => matches!(action, "list" | "read" | "fetch"),
+        // `fetch` writes a file locally and `send` writes remotely, so only
+        // `list` and `read` are pure reads.
+        "t3_files" => matches!(action, "list" | "read"),
         _ => false,
     }
 }

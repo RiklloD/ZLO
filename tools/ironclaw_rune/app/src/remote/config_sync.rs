@@ -101,6 +101,15 @@ pub fn enabled(s: &State, key: &str) -> bool {
     !s.prefs.config_sync_off.iter().any(|k| k == key)
 }
 
+/// Whether a periodic sync pass for `key` is currently in flight.
+pub(super) fn is_running(s: &State, key: &str) -> bool {
+    s.remote
+        .config_sync
+        .rows
+        .get(key)
+        .is_some_and(|r| r.running.is_some())
+}
+
 pub fn set_enabled(s: &mut State, key: &str, on: bool) {
     let key = key.to_string();
     let k = key.clone();

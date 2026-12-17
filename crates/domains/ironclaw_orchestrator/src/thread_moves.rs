@@ -775,6 +775,14 @@ impl Engine {
         if let Some(existing) = &existing {
             self.owned_thread(&existing.thread_id, scope).await?;
             if existing.complete {
+                let carried = self.store.carried_count(&existing.thread_id).await?;
+                if header.rows > carried {
+                    return Err(OrchestratorError::request(
+                        "move_diverged",
+                        "This thread already landed on this computer earlier, and the source \
+                         has newer messages since then. Open the copy here or start a fresh thread.",
+                    ));
+                }
                 return Ok(Arrived {
                     thread_id: existing.thread_id.clone(),
                     existing: true,
