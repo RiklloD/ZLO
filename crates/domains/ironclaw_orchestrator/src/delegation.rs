@@ -245,9 +245,11 @@ impl Engine {
                 // `model_not_configured`.
                 let catalog = self.catalog(&ctx.scope).await;
                 let inherit_ready = catalog.is_empty()
-                    || catalog
-                        .iter()
-                        .any(|(rt, p)| rt == inherit_runtime && p.authenticated);
+                    || catalog.iter().any(|(rt, p)| {
+                        rt == inherit_runtime
+                            && p.provider == inherit_runtime.as_str()
+                            && p.authenticated
+                    });
                 if !inherit_ready {
                     let picker = self.store.settings().await?.model_picker;
                     if let Some((rt, p)) = catalog
