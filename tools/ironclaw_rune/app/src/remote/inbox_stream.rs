@@ -65,7 +65,6 @@ impl InboxStreams {
         self.open.len()
     }
 
-    #[cfg(test)]
     pub(crate) fn has_peer(&self, key: &str) -> bool {
         self.open
             .keys()

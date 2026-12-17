@@ -461,12 +461,16 @@ fn p2_f_ready_peer_transport_error_moves_to_connecting_with_backoff() {
 #[test]
 fn p2_f_asleep_peer_re_evaluates_on_window_activation_and_computers_refresh() {
     let gw_a = Gateway::start(vec![Answer::ok("{}")]);
+    // Inbox and notifications are read at once: routed, not scripted.
     let gw_b = Gateway::start(vec![
         Answer::ok(descriptor_json("env-b", "Box B")),
         Answer::ok(session_json()),
-        Answer::ok(inbox_json("t-b", "Beta", None)),
-        Answer::ok(notifications_json("n-b", "t-b")),
     ]);
+    gw_b.route("/inbox", Answer::ok(inbox_json("t-b", "Beta", None)));
+    gw_b.route(
+        "/notifications?limit=20",
+        Answer::ok(notifications_json("n-b", "t-b")),
+    );
 
     let mut s = state();
     let mut pump = Pump::install(&mut s);
@@ -510,8 +514,6 @@ fn p2_f_asleep_peer_re_evaluates_on_window_activation_and_computers_refresh() {
     gw_b.script(vec![
         Answer::ok(descriptor_json("env-b", "Box B")),
         Answer::ok(session_json()),
-        Answer::ok(inbox_json("t-b", "Beta", None)),
-        Answer::ok(notifications_json("n-b", "t-b")),
     ]);
     if let Some(p) = s.remote.peers.get_mut("env-b") {
         p.conn = PeerConn::Asleep;
