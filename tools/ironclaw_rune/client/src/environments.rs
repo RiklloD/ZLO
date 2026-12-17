@@ -689,6 +689,7 @@ mod tests {
             self_update: false,
             addresses: Vec::new(),
             peer_links: false,
+            device: Default::default(),
         }
     }
 

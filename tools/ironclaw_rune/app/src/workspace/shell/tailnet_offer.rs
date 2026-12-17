@@ -72,6 +72,7 @@ pub fn fixture(s: &mut State, connecting: bool) {
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
+        device: Default::default(),
     };
     s.remote.page.discovery = Some(Discovery {
         peers: vec![peer.clone()],

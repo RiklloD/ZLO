@@ -901,10 +901,10 @@ impl OrchestratedProductSurface {
             }
             Some(header)
         } else {
-            self.engine.hold_move(&thread.thread_id, true);
             None
         };
-        self.export_part(caller, &key, req.part, header).await
+        self.export_part(caller, &thread.thread_id, &key, req.part, header)
+            .await
     }
 
     /// What part 0 freezes: every row, the files they name (and the
@@ -968,6 +968,7 @@ impl OrchestratedProductSurface {
     async fn export_part(
         &self,
         caller: &ProductSurfaceCaller,
+        thread_id: &ThreadId,
         key: &str,
         part: u32,
         header: Option<ThreadMoveHeader>,
@@ -983,6 +984,9 @@ impl OrchestratedProductSurface {
         let (rows, file, chunk, hash, cached, total) = {
             let mut map = sessions();
             let session = map.get_mut(key).ok_or_else(expired)?;
+            if part > 0 {
+                self.engine.hold_move(thread_id, true);
+            }
             session.touched = Instant::now();
             let total = session.ranges.len() + session.chunks.len();
             let next_part = (index + 1 < total).then(|| part + 1);

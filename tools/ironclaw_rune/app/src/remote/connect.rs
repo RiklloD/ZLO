@@ -456,7 +456,7 @@ async fn environment(
             }
         }
     }
-    match race_descriptors(candidates).await {
+    match race_descriptors(candidates, Some((&id, &label))).await {
         Ok((rank, origin, d)) => return resolved(origin, d, None, rank),
         // The highest-ranked failure speaks, as when they were tried in order.
         Err(failures) => {
@@ -502,6 +502,7 @@ async fn environment(
 /// rest are dropped. All failing, every failure comes back.
 async fn race_descriptors(
     candidates: Vec<(usize, String)>,
+    expected: Option<(&str, &str)>,
 ) -> Result<(usize, String, EnvironmentDescriptor), Vec<(usize, String, ClientError)>> {
     use futures::StreamExt;
     let mut asks: futures::stream::FuturesUnordered<_> = candidates
@@ -514,7 +515,10 @@ async fn race_descriptors(
     let mut failures = Vec::new();
     while let Some((rank, origin, answer)) = asks.next().await {
         match answer {
-            Ok(d) => return Ok((rank, origin, d)),
+            Ok(d) => match check_descriptor(&d, expected) {
+                Ok(()) => return Ok((rank, origin, d)),
+                Err(e) => failures.push((rank, origin, ClientError::Config(e.to_string()))),
+            },
             Err(e) => failures.push((rank, origin, e)),
         }
     }
@@ -531,6 +535,7 @@ fn descriptor_problem(label: &str, origin: &str, e: ClientError) -> Problem {
         ClientError::Api { status: 404, .. } | ClientError::Decode(_) => Problem::Blocked(format!(
             "IronClaw on {label} is older than this ZLO. Update IronClaw on {label}."
         )),
+        ClientError::Config(msg) => Problem::Blocked(msg),
         e => Problem::Unreachable(format!("{label}: {e}")),
     }
 }
@@ -1012,7 +1017,10 @@ mod tests {
         let fast = Gateway::start(vec![Answer::ok(descriptor())]);
         let started = Instant::now();
         let (rank, origin, d) =
-            race_descriptors(vec![(0, slow.base_url.clone()), (1, fast.base_url.clone())])
+            race_descriptors(
+                vec![(0, slow.base_url.clone()), (1, fast.base_url.clone())],
+                None,
+            )
                 .await
                 .unwrap();
         assert_eq!(
@@ -1034,7 +1042,10 @@ mod tests {
             ..Answer::fail()
         }]);
         let mut failures =
-            race_descriptors(vec![(0, down.base_url.clone()), (1, old.base_url.clone())])
+            race_descriptors(
+                vec![(0, down.base_url.clone()), (1, old.base_url.clone())],
+                None,
+            )
                 .await
                 .unwrap_err();
         failures.sort_by_key(|(rank, ..)| *rank);

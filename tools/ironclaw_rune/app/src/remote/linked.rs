@@ -609,6 +609,7 @@ mod tests {
             expires_at: now + chrono::Duration::days(days) + chrono::Duration::hours(1),
             preference: BalancePreference::default(),
             revoked,
+            device: Default::default(),
         };
         let note = expiry_note(&link(3, false), now).unwrap_or_default();
         assert!(note.starts_with("Expires in 3 days"), "{note}");

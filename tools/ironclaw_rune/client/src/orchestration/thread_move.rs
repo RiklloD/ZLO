@@ -86,33 +86,6 @@ impl Client {
     }
 }
 
-/// How long the carrier waits when a computer says "too many requests"
-/// (its routes allow 60 a minute), and how many times before giving up.
-#[cfg(not(test))]
-const RATE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(test)]
-const RATE_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
-const RATE_WAITS: u32 = 90;
-
-/// `call`, again after a wait while the computer answers 429: a long
-/// thread is many parts, and a send never fails for being long.
-async fn patiently<T, F, Fut>(mut call: F) -> Result<T, ClientError>
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = Result<T, ClientError>>,
-{
-    let mut waits = 0;
-    loop {
-        match call().await {
-            Err(ClientError::Api { status: 429, .. }) if waits < RATE_WAITS => {
-                waits += 1;
-                tokio::time::sleep(RATE_WAIT).await;
-            }
-            other => return other,
-        }
-    }
-}
-
 /// Carry `thread_id` from `source` (the computer `from`) to `target` (the
 /// computer `to`), then mark it moved on the source. The header comes on
 /// part 0 and goes with every part. Sending a thread the target already
@@ -139,7 +112,12 @@ pub async fn move_thread(
             return Err(error);
         }
     };
-    patiently(|| source.move_done(thread_id, to, &moved.thread_id)).await?;
+    if let Err(err) = source.move_done(thread_id, to, &moved.thread_id).await {
+        return Err(ClientError::Config(format!(
+            "Thread landed on {}, but marking the copy here failed ({err}). Send again to finish.",
+            to.label
+        )));
+    }
     Ok(moved)
 }
 
@@ -188,9 +166,11 @@ async fn carry(
     let mut header: Option<ThreadMoveHeader> = None;
     let mut readiness: Option<String> = None;
     let mut moved: Option<Moved> = None;
+    let mut compat_strip = false;
     loop {
         let started = header.is_some();
-        let page = patiently(|| source.move_export(thread_id, part))
+        let page = source
+            .move_export(thread_id, part)
             .await
             .map_err(|e| (e, started))?;
         let next = page.next_part;
@@ -212,7 +192,7 @@ async fn carry(
         {
             rows.push(json!({"kind": "system", "content": note}));
         }
-        let request = ThreadMoveImportRequest {
+        let mut request = ThreadMoveImportRequest {
             from_environment_id: from.environment_id.clone(),
             from_label: from.label.clone(),
             header: header.clone().ok_or_else(|| {
@@ -226,9 +206,22 @@ async fn carry(
             file: page.file,
             done: next.is_none(),
         };
-        let answer = patiently(|| target.move_import(&request))
-            .await
-            .map_err(|e| (e, true))?;
+        if compat_strip {
+            strip_newer_fields(&mut request);
+        }
+        let answer = match target.move_import(&request).await {
+            Ok(answer) => answer,
+            Err(ClientError::Api { status: 400, .. })
+                if !compat_strip && has_newer_fields(&request) =>
+            {
+                // Older targets still have `deny_unknown_fields` on the wire
+                // structs; strip additive fields (`workspace`, `sha256`) and retry.
+                compat_strip = true;
+                strip_newer_fields(&mut request);
+                target.move_import(&request).await.map_err(|e| (e, true))?
+            }
+            Err(e) => return Err((e, true)),
+        };
         let already_here = answer.already_here;
         let first = moved.get_or_insert_with(|| Moved {
             thread_id: answer.thread_id.clone(),
@@ -256,6 +249,17 @@ async fn carry(
         moved.ok_or_else(|| (ClientError::Decode("nothing was carried".into()), true))?;
     moved.notes.extend(readiness);
     Ok(moved)
+}
+
+fn has_newer_fields(req: &ThreadMoveImportRequest) -> bool {
+    req.header.workspace.is_some() || req.file.as_ref().is_some_and(|f| f.sha256.is_some())
+}
+
+fn strip_newer_fields(req: &mut ThreadMoveImportRequest) {
+    req.header.workspace = None;
+    if let Some(file) = req.file.as_mut() {
+        file.sha256 = None;
+    }
 }
 
 #[cfg(test)]

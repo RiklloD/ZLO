@@ -100,6 +100,7 @@ fn shared_http_client() -> Result<reqwest::Client, ClientError> {
     let built = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_keepalive(Duration::from_secs(15))
         .user_agent(concat!("zlo/", env!("CARGO_PKG_VERSION")))
         .redirect(same_origin_redirects())
         .build()?;
@@ -147,16 +148,10 @@ impl Client {
             .bearer_auth(self.inner.conn.token.expose())
     }
 
-    pub(crate) async fn send<T: DeserializeOwned>(
-        &self,
-        req: RequestBuilder,
-    ) -> Result<T, ClientError> {
-        let req = req
-            .header(reqwest::header::ACCEPT, "application/json")
-            .timeout(Duration::from_secs(30));
+    async fn send_retrying(req: RequestBuilder) -> Result<reqwest::Response, ClientError> {
         let mut attempt = 0usize;
-        let mut current = req;
-        let resp = loop {
+        let mut current = req.timeout(Duration::from_secs(30));
+        loop {
             let next_retry = current.try_clone();
             let resp = current.send().await?;
             if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
@@ -169,8 +164,15 @@ impl Client {
                 current = cloned;
                 continue;
             }
-            break resp;
-        };
+            return Ok(resp);
+        }
+    }
+
+    pub(crate) async fn send<T: DeserializeOwned>(
+        &self,
+        req: RequestBuilder,
+    ) -> Result<T, ClientError> {
+        let resp = Self::send_retrying(req.header(reqwest::header::ACCEPT, "application/json")).await?;
         let status = resp.status();
         let bytes = resp.bytes().await?;
         if !status.is_success() {
@@ -185,24 +187,7 @@ impl Client {
 
     /// For routes that answer 204 with no body.
     pub(crate) async fn send_unit(&self, req: RequestBuilder) -> Result<(), ClientError> {
-        let req = req.timeout(Duration::from_secs(30));
-        let mut attempt = 0usize;
-        let mut current = req;
-        let resp = loop {
-            let next_retry = current.try_clone();
-            let resp = current.send().await?;
-            if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
-                && attempt < MAX_RATE_LIMIT_RETRIES
-                && let Some(cloned) = next_retry
-            {
-                let delay = retry_after_delay(resp.headers(), attempt);
-                tokio::time::sleep(delay).await;
-                attempt += 1;
-                current = cloned;
-                continue;
-            }
-            break resp;
-        };
+        let resp = Self::send_retrying(req).await?;
         let status = resp.status();
         if !status.is_success() {
             let text = resp.text().await?;
