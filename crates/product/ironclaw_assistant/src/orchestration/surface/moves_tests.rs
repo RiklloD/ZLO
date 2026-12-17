@@ -1,5 +1,6 @@
 //! Tests of `surface::moves`.
 
+use super::session::{read_chunk, verify_landed};
 use super::*;
 
 #[test]
@@ -112,6 +113,15 @@ async fn session_profile_folder_files_and_attached_folders_are_carried_and_secre
         "secrets and node_modules must never be carried: {:?}",
         plan.files
     );
+    // Only the unnamed sibling is walked: a row names the shortlist, the
+    // person attached the folder.
+    let walked: Vec<&str> = plan
+        .files
+        .iter()
+        .filter(|f| f.walked)
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(walked, vec!["geocache.json"]);
 }
 
 #[tokio::test]
@@ -128,6 +138,7 @@ async fn chunked_file_lands_whole_and_rejects_path_traversal() {
         offset: 0,
         more: true,
         sha256: None,
+        walked: false,
     };
     let part1 = ThreadMoveFile {
         name: "big.bin".into(),
@@ -137,6 +148,7 @@ async fn chunked_file_lands_whole_and_rejects_path_traversal() {
         offset: 6,
         more: false,
         sha256: None,
+        walked: false,
     };
     let p0 = land_file_chunk(&home, &attachments, &thread, &part0)
         .await
@@ -156,6 +168,7 @@ async fn chunked_file_lands_whole_and_rejects_path_traversal() {
         offset: 0,
         more: false,
         sha256: None,
+        walked: false,
     };
     assert!(
         land_file_chunk(&home, &attachments, &thread, &bad)
@@ -186,6 +199,7 @@ fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
         offset: 0,
         more: false,
         sha256: None,
+        walked: false,
     };
     let landed = Path::new("/home/rikllo/.ironclaw/profiles/default/zurich-flats/sub/data.csv");
     let repoints = dir_repoints(&nested, landed, Path::new("/home/rikllo"));
@@ -205,6 +219,7 @@ fn quoted_paths_with_spaces_and_nested_folder_repoints_work() {
         offset: 0,
         more: false,
         sha256: None,
+        walked: false,
     };
     let folder_landed =
         Path::new("/home/rikllo/.ironclaw/attachments/t1/folders/my_docs/sub/notes.txt");
@@ -237,6 +252,7 @@ async fn a_landed_file_is_checked_against_its_source_hash() {
         offset: 0,
         more: true,
         sha256: Some(whole.clone()),
+        walked: false,
     };
     land_file_chunk(&home, &attachments, &thread, &file)
         .await
@@ -260,4 +276,117 @@ async fn a_landed_file_is_checked_against_its_source_hash() {
         .await
         .unwrap();
     assert!(verify_landed(&landed, &file).await.is_ok());
+}
+
+/// A walked file (no row names it) that changed or went while it was sent
+/// is dropped with a note in the timeline, and the move goes on; a named
+/// file that arrives damaged still refuses the move.
+#[tokio::test]
+async fn a_walked_file_damaged_in_flight_stays_behind_with_a_note() {
+    let f = crate::orchestration::repo_surface_tests::fixture(false).await;
+    let store = f.engine.store();
+    let thread = ThreadId::new("mine").unwrap();
+    let landed = f.repo.join("geocache.json");
+    let mut file = ThreadMoveFile {
+        name: "geocache.json".into(),
+        path: "/Users/mac/.ironclaw/profiles/default/p/geocache.json".into(),
+        data: String::new(),
+        target_rel_path: None,
+        offset: 0,
+        more: false,
+        sha256: Some(GONE.into()),
+        walked: true,
+    };
+    tokio::fs::write(&landed, "{\"half\":").await.unwrap();
+    let kept = landed_or_left(store, &thread, &landed, &file, "Mac").await;
+    assert!(!kept.unwrap(), "left behind, not refused");
+    assert!(!landed.exists(), "the partial file goes");
+    let notes = store.carried_rows_page(&thread, 0, 10).await.unwrap();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        notes[0].contains("geocache.json stayed on Mac"),
+        "{notes:?}"
+    );
+
+    file.walked = false;
+    tokio::fs::write(&landed, "{\"half\":").await.unwrap();
+    let err = landed_or_left(store, &thread, &landed, &file, "Mac")
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "move_file_damaged");
+}
+
+/// A move's git state end to end on a real repository: the source's
+/// capture (pushed commit, a dirty edit, an untracked file) carried as the
+/// patch file, then set up as the arrived thread's own worktree holding
+/// the same commit and both changes.
+#[tokio::test]
+async fn a_moved_threads_git_work_lands_as_a_worktree_with_its_changes() {
+    let f = crate::orchestration::repo_surface_tests::fixture(false).await;
+    let sh = crate::orchestration::repo_surface_tests::sh;
+    sh(
+        &f.repo,
+        "git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin main 2>/dev/null",
+    );
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&f.repo)
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(commit.stdout).unwrap().trim().to_string();
+    sh(&f.repo, "echo edited > a.txt && echo new > c.txt");
+
+    // Source: the header part 0 sends, its patch carried as a file.
+    let source = ThreadId::new("mine").unwrap();
+    let record = f.engine.store().thread(&source).await.unwrap().unwrap();
+    let header = f.engine.move_header(&record).await.unwrap();
+    let mut workspace = header.workspace.expect("a git folder");
+    assert_eq!(workspace["base_commit"], json!(commit));
+    let patch = base64::engine::general_purpose::STANDARD
+        .decode(workspace["patch"].take().as_str().unwrap())
+        .unwrap();
+    let named_by = format!("{WORKSPACE_PATCH_REF}{source}");
+    workspace["patch_file"] = json!(named_by);
+
+    // Target: the patch lands, is checked, and goes back in the workspace.
+    let home = f.repo.parent().unwrap().join("home");
+    let attachments = home.join(".ironclaw/attachments");
+    let arrived = ThreadId::new("theirs").unwrap();
+    let file = ThreadMoveFile {
+        name: "workspace.patch".into(),
+        path: named_by,
+        data: base64::engine::general_purpose::STANDARD.encode(&patch),
+        target_rel_path: None,
+        offset: 0,
+        more: false,
+        sha256: Some(sha256_hex(Sha256::digest(&patch).as_slice())),
+        walked: false,
+    };
+    let landed = land_file_chunk(&home, &attachments, &arrived, &file)
+        .await
+        .unwrap();
+    verify_landed(&landed, &file).await.unwrap();
+    let workspace = with_landed_patch(&workspace, &home, &attachments, &arrived).await;
+    let note = f.engine.arrive_workspace(&arrived, &workspace, "Mac").await;
+    let tree = note
+        .split("is in a worktree on this computer: ")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no worktree: {note}"))
+        .trim_end_matches('.');
+    let tree = Path::new(tree);
+
+    let head = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(tree)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(head.stdout).unwrap().trim(), commit);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("a.txt")).unwrap(),
+        "edited\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tree.join("c.txt")).unwrap(),
+        "new\n"
+    );
 }

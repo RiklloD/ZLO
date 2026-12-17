@@ -10,6 +10,7 @@ use std::time::Instant;
 use base64::Engine as _;
 use ironclaw_host_api::ids::ThreadId;
 use ironclaw_orchestrator::error::OrchestratorError;
+use ironclaw_orchestrator::store::Store;
 use ironclaw_product_contracts::thread_move::ThreadMoveFile;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -77,6 +78,50 @@ pub(super) async fn read_chunk(path: &Path, offset: u64) -> Result<Vec<u8>, Orch
     Ok(buf)
 }
 
+/// What a walked file gone mid-send sends as its SHA-256: the target drops
+/// what of it landed.
+pub(super) const GONE: &str = "gone";
+
+/// One chunk of the file at `path` from `offset`, with the whole file's
+/// SHA-256 (`hash` once its first chunk was read).
+pub(super) async fn path_chunk(
+    path: &Path,
+    hash: Option<String>,
+    offset: u64,
+) -> Result<(String, Vec<u8>), OrchestratorError> {
+    let hash = match hash {
+        Some(hash) => hash,
+        None => file_sha256(path).await?,
+    };
+    Ok((hash, read_chunk(path, offset).await?))
+}
+
+/// [`verify_landed`], except a walked file (no row names it) that changed
+/// or went while it was sent: removed, noted in the timeline, and the move
+/// goes on. `false` when it was left behind.
+pub(super) async fn landed_or_left(
+    store: &Store,
+    thread: &ThreadId,
+    landed: &Path,
+    file: &ThreadMoveFile,
+    from_label: &str,
+) -> Result<bool, OrchestratorError> {
+    match verify_landed(landed, file).await {
+        Err(error) if file.walked && error.code() == "move_file_damaged" => {
+            let note = format!(
+                "{} stayed on {from_label}: it changed while it was sent.",
+                file.name
+            );
+            let at = chrono::Utc::now().to_rfc3339();
+            let row = json!({"kind": "system", "content": note, "created_at": at}).to_string();
+            let end = store.carried_count(thread).await?;
+            store.put_carried_rows(thread, end, &[row]).await?;
+            Ok(false)
+        }
+        verified => verified.map(|()| true),
+    }
+}
+
 /// The whole landed file against the SHA-256 its source sent (none from
 /// an older source): a mismatch removes it and refuses the part, before
 /// any row names it.
@@ -123,6 +168,7 @@ pub(super) async fn with_landed_patch(
         offset: 0,
         more: false,
         sha256: None,
+        walked: false,
     };
     let Ok(path) = landing_path(user_home, attachments_root, thread, &file) else {
         return workspace;
