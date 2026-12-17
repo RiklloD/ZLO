@@ -895,6 +895,8 @@ impl RootFilesystem for PostgresRootFilesystem {
         let after = after.unwrap_or_default();
         let limit = i64::try_from(max_entries.min(Page::MAX_LIMIT as usize))
             .unwrap_or(i64::from(Page::MAX_LIMIT));
+        // `COLLATE "C"`: the keyset is byte order, as on every other backend.
+        // The column's database-default collation would order names by locale.
         let rows = cached_query(
             &client,
             "WITH direct_children AS ( \
@@ -905,7 +907,7 @@ impl RootFilesystem for PostgresRootFilesystem {
                  GROUP BY 1 \
              ) \
              SELECT name, is_dir FROM direct_children \
-             WHERE name > $3 ORDER BY name LIMIT $4",
+             WHERE name > $3 COLLATE \"C\" ORDER BY name COLLATE \"C\" LIMIT $4",
             &[&prefix_lower, &prefix_upper, &after, &limit],
         )
         .await

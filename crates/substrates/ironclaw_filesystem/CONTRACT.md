@@ -266,6 +266,15 @@ may be absent uses `list_dir_page` with its stable child-name continuation.
 Production backends implement that traversal with memory bounded by the page
 limit; request paths continue to use declared indexed projections.
 
+`list_dir_page(path, after, max_entries)` is a keyset over direct child names
+and behaves the same on every backend: names ascend in byte order (never
+locale order), `after` is exclusive and need not name an existing entry, a
+page is short only when the directory is exhausted, and a cursor at or past
+the last name yields an empty page. Callers detect the end by an empty or
+short page. The local backend stats only the entries it returns, and skips —
+then refills past — an entry deleted between enumeration and `stat`. Pinned by
+`list_dir_page_contract` in `tests/db_root_filesystem_contract.rs`.
+
 ## When you're editing this crate
 
 - Run the full crate tests:
