@@ -167,6 +167,7 @@ async fn carry(
     let mut readiness: Option<String> = None;
     let mut moved: Option<Moved> = None;
     let mut compat_strip = false;
+    let mut accepted_newer = false;
     loop {
         let started = header.is_some();
         let page = source
@@ -209,13 +210,26 @@ async fn carry(
         if compat_strip {
             strip_newer_fields(&mut request);
         }
+        let carried_newer = has_newer_fields(&request);
         let answer = match target.move_import(&request).await {
-            Ok(answer) => answer,
-            Err(ClientError::Api { status: 400, .. })
-                if !compat_strip && has_newer_fields(&request) =>
+            Ok(answer) => {
+                if carried_newer {
+                    accepted_newer = true;
+                }
+                answer
+            }
+            Err(ClientError::Api {
+                status: 400 | 422,
+                ref message,
+                ..
+            }) if !compat_strip
+                && !accepted_newer
+                && carried_newer
+                && message.to_ascii_lowercase().contains("unknown field") =>
             {
                 // Older targets still have `deny_unknown_fields` on the wire
-                // structs; strip additive fields (`workspace`, `sha256`) and retry.
+                // structs (axum 0.8 returns 422); strip additive fields
+                // (`workspace`, `sha256`) and retry once.
                 compat_strip = true;
                 strip_newer_fields(&mut request);
                 target.move_import(&request).await.map_err(|e| (e, true))?
@@ -482,5 +496,55 @@ mod tests {
         let abort: Value = serde_json::from_str(&source[1].body).unwrap();
         assert_eq!(abort["part"], json!(THREAD_MOVE_ABORT_PART));
         assert!(!source.iter().any(|s| s.line.contains("/move/done")));
+    }
+
+    /// An older target (axum 0.8 `deny_unknown_fields` -> HTTP 422 with
+    /// "unknown field") still receives the thread after stripping `workspace`
+    /// and `sha256`.
+    #[tokio::test]
+    async fn older_target_422_strips_newer_fields_and_succeeds() {
+        const PART0: &str = r#"{"header":{"source_thread_id":"t1","runtime_id":"ironclaw","handoff":"Context handoff (x).","rows":1,"workspace":{"remote":"https://example.invalid/repo.git","branch":"main","head":"abc"}},"first_row":0,"rows":[{"kind":"user","content":"hi"}],"next_part":null}"#;
+        let (source_base, _) = crate::test_http::serve_routes(vec![
+            ("/move/export", 200, PART0),
+            ("/move/done", 200, r#"{"ok":true}"#),
+        ])
+        .await;
+        let (target_base, target_seen) = crate::test_http::serve_scripted(vec![
+            ("/providers", vec![(200, "{}")]),
+            (
+                "/thread-arrivals",
+                vec![
+                    (
+                        422,
+                        "Failed to deserialize the JSON body into the target type: unknown field `workspace`",
+                    ),
+                    (200, r#"{"thread_id":"t-arrived","already_here":false,"notes":[]}"#),
+                ],
+            ),
+        ])
+        .await;
+        let (from, to) = ends();
+        let moved = move_thread(
+            &client(&source_base),
+            &client(&target_base),
+            "t1",
+            &from,
+            &to,
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved.thread_id, "t-arrived");
+        let arrivals: Vec<_> = target_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.line.contains("/thread-arrivals"))
+            .cloned()
+            .collect();
+        assert_eq!(arrivals.len(), 2);
+        let first: Value = serde_json::from_str(&arrivals[0].body).unwrap();
+        let retry: Value = serde_json::from_str(&arrivals[1].body).unwrap();
+        assert!(first["header"]["workspace"].is_object());
+        assert!(retry["header"].get("workspace").is_none());
     }
 }

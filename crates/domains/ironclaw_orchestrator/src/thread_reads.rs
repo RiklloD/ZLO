@@ -206,30 +206,52 @@ impl Engine {
         ctx: &CallContext,
         input: &Value,
     ) -> Result<Value> {
+        let query = input["query"]
+            .as_str()
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+            .ok_or_else(|| OrchestratorError::invalid("query is required"))?;
         let limit = limit_arg(input).unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
         let mut local_input = input.clone();
         if let Some(map) = local_input.as_object_mut() {
             map.remove("environment");
         }
-        let here = self
-            .thread_list_for(ctx, Some(limit), input["query"].as_str())
-            .await?;
+        let here = self.thread_list_for(ctx, Some(limit), Some(query)).await?;
         let mut threads = tagged(&here, "local");
-        let mut unreachable = Vec::new();
-        for link in self.active_links().await? {
+        let links = self.active_links().await?;
+        let peers = self.peers()?;
+        let mut tasks = tokio::task::JoinSet::new();
+        for link in links {
             let request = self.peer_request(ctx, local_input.clone()).await?;
-            match self
-                .peers()?
-                .call_tool(&link.environment_id, "t3_thread", request)
-                .await
-            {
-                Ok(found) if found["ok"] != Value::Bool(false) => {
-                    threads.extend(tagged(&found, &link.label));
+            let peers = peers.clone();
+            tasks.spawn(async move {
+                let res = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    peers.call_tool(&link.environment_id, "t3_thread", request),
+                )
+                .await;
+                (link.label, res)
+            });
+        }
+        let mut unreachable = Vec::new();
+        while let Some(joined) = tasks.join_next().await {
+            let Ok((label, outcome)) = joined else {
+                continue;
+            };
+            match outcome {
+                Ok(Ok(found)) if found["ok"] != Value::Bool(false) => {
+                    threads.extend(tagged(&found, &label));
                 }
-                Ok(found) => unreachable
-                    .push(json!({"environment": link.label, "message": found["message"]})),
-                Err(error) => unreachable
-                    .push(json!({"environment": link.label, "message": error.to_string()})),
+                Ok(Ok(found)) => {
+                    unreachable.push(json!({"environment": label, "message": found["message"]}));
+                }
+                Ok(Err(error)) => {
+                    unreachable
+                        .push(json!({"environment": label, "message": error.to_string()}));
+                }
+                Err(_) => {
+                    unreachable.push(json!({"environment": label, "message": "timed out"}));
+                }
             }
         }
         threads.sort_by_key(|t| std::cmp::Reverse(t["updatedAt"].as_i64().unwrap_or(0)));
