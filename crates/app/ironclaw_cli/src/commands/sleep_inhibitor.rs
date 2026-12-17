@@ -26,8 +26,12 @@ impl Drop for SleepInhibitorGuard {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Err(error) = child.kill() {
+                tracing::debug!(%error, "failed to stop sleep inhibitor child");
+            }
+            if let Err(error) = child.wait() {
+                tracing::debug!(%error, "failed to reap sleep inhibitor child");
+            }
         }
     }
 }
