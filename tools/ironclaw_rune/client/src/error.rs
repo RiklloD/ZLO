@@ -68,6 +68,18 @@ impl ClientError {
         matches!(self, Self::Api { status: 404, .. })
     }
 
+    /// True for transient transport, rate-limit, or gateway errors where
+    /// retrying later can succeed without clearing durable client state.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Network(_) => true,
+            Self::Api { status, body, .. } => {
+                *status == 429 || matches!(status, 502 | 503 | 504) || body.retryable
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn from_status(status: u16, text: &str) -> Self {
         let body: ApiErrorBody = serde_json::from_str(text).unwrap_or_default();
         // Same humanizing the SPA does: most specific code wins.
