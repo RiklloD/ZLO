@@ -143,13 +143,23 @@ impl PeerReceiver {
                 });
                 engine.delegate(&ctx, req).await
             }
-            "t3_thread" if action == "list" => {
+            "t3_thread" if matches!(action.as_str(), "list" | "search") => {
                 // Below full access: only the threads this link started.
                 let fence = (!full).then_some(&link_thread);
-                engine
-                    .thread_list(&self.scope, fence, crate::thread_reads::limit_arg(&input))
-                    .await
+                let query = match action.as_str() {
+                    "search" => Some(
+                        input["query"]
+                            .as_str()
+                            .filter(|q| !q.trim().is_empty())
+                            .ok_or_else(|| OrchestratorError::invalid("query is required"))?,
+                    ),
+                    _ => None,
+                };
+                let limit = crate::thread_reads::limit_arg(&input);
+                engine.thread_list(&self.scope, fence, limit, query).await
             }
+            // Read-only at every access; the paths fence themselves.
+            "t3_files" => crate::peer_files::serve(&input).await,
             "t3_thread" | "t3_queue" => {
                 let reading = match tool {
                     "t3_thread" => thread_read(&action),
@@ -171,7 +181,11 @@ impl PeerReceiver {
             }
             "t3_schedule" => {
                 if !full {
-                    return refuse("schedules");
+                    if action != "list" {
+                        return refuse("changing schedules");
+                    }
+                    // Listing only: webhook URLs (which fire a run) stay masked.
+                    return engine.schedule_list_for(&self.scope).await;
                 }
                 engine.call_tool_checked(tool, &ctx, &input).await
             }

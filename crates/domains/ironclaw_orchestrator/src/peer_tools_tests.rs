@@ -1,0 +1,323 @@
+//! Cross-computer reads: the linked-computers prompt note, `t3_files`,
+//! `t3_thread action="search"` (one computer or all of them) and
+//! `t3_schedule action="list"` at `read_only` access.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ironclaw_product_contracts::environment_access::{DeviceId, EnvironmentId, PeerLinkAccess};
+use ironclaw_product_contracts::peer::{
+    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PeerCaller, PeerLinkError,
+    PeerLinkService, PeerLinkSummary, PeerToolHandler, PeerToolRequest,
+};
+use serde_json::{Value, json};
+
+use crate::peer::PeerReceiver;
+use crate::tests::{Harness, ctx, harness, scope, tid};
+
+const VPS: &str = "0b7c1f6e-1a2b-4c3d-8e9f-001122334455";
+const DEVICE: &str = "00112233445566778899aabbccddeeff";
+
+fn link(label: &str, access: &str, revoked: bool, expires_at: &str) -> PeerLinkSummary {
+    serde_json::from_value(json!({
+        "environment_id": if label == "vps" { VPS.to_string() } else { format!("env-{label}") },
+        "label": label, "urls": [], "access": access, "revoked": revoked,
+        "linked_at": "2026-12-01T00:00:00Z", "expires_at": expires_at,
+        "os": "linux", "arch": "x86_64", "hostname": "fedora",
+    }))
+    .unwrap()
+}
+
+/// This side's links; calls reach `receiver` with `access`.
+struct Links {
+    links: Vec<PeerLinkSummary>,
+    receiver: Option<PeerReceiver>,
+    access: PeerLinkAccess,
+}
+
+#[async_trait]
+impl PeerLinkService for Links {
+    async fn local_environment(&self) -> Result<(EnvironmentId, String), PeerLinkError> {
+        Ok((
+            EnvironmentId::new("2d9e3b80-3c4d-4e5f-a0b1-223344556677").unwrap(),
+            "laptop".into(),
+        ))
+    }
+    async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError> {
+        Ok(self.links.clone())
+    }
+    async fn link(&self, _: LinkEnvironmentRequest) -> Result<PeerLinkSummary, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+    async fn forget(&self, _: &str) -> Result<bool, PeerLinkError> {
+        Ok(false)
+    }
+    async fn set_preference(
+        &self,
+        _: &str,
+        _: BalancePreference,
+    ) -> Result<PeerLinkSummary, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+    async fn call_tool(
+        &self,
+        environment_id: &str,
+        tool: &str,
+        request: PeerToolRequest,
+    ) -> Result<Value, PeerLinkError> {
+        let receiver = self
+            .receiver
+            .as_ref()
+            .filter(|_| environment_id == VPS)
+            .ok_or_else(|| PeerLinkError::Unreachable(environment_id.into()))?;
+        let caller = PeerCaller {
+            device_id: DeviceId::new(DEVICE).unwrap(),
+            label: "laptop".into(),
+            access: self.access.min(request.mode_limit),
+            caller_key: request.caller_key.clone(),
+            unattended: request.reads_unattended(),
+        };
+        Ok(receiver.call_peer_tool(caller, tool, request.input).await)
+    }
+    async fn resources(&self, _: &str) -> Result<EnvironmentResources, PeerLinkError> {
+        Err(PeerLinkError::Unavailable)
+    }
+}
+
+/// `here` linked to `there` as `vps` with `access`.
+async fn linked(access: PeerLinkAccess) -> (Harness, Harness) {
+    let (here, there) = (harness().await, harness().await);
+    let level = access.as_str();
+    here.engine.set_peer_links(Arc::new(Links {
+        links: vec![link("vps", level, false, "2099-01-01T00:00:00Z")],
+        receiver: Some(PeerReceiver::new(Arc::clone(&there.engine), scope())),
+        access,
+    }));
+    (here, there)
+}
+
+/// A call `there`'s receiver answers for a link with `access`.
+async fn call_there(there: &Harness, access: PeerLinkAccess, tool: &str, input: Value) -> Value {
+    let caller = PeerCaller {
+        device_id: DeviceId::new(DEVICE).unwrap(),
+        label: "laptop".into(),
+        access,
+        caller_key: "k".into(),
+        unattended: false,
+    };
+    PeerReceiver::new(Arc::clone(&there.engine), scope())
+        .call_peer_tool(caller, tool, input)
+        .await
+}
+
+async fn titled(h: &Harness, id: &str, title: &str) {
+    h.engine
+        .ensure_thread(&tid(id), &scope(), None)
+        .await
+        .unwrap();
+    h.engine
+        .store()
+        .set_thread_route(&tid(id), None, None, Some(title))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_linked_note_is_only_there_while_a_link_is_active() {
+    let h = harness().await;
+    assert_eq!(
+        h.engine.linked_machines_note().await,
+        None,
+        "no links wired"
+    );
+
+    let only_dead = harness().await;
+    only_dead.engine.set_peer_links(Arc::new(Links {
+        links: vec![
+            link("old", "full", true, "2099-01-01T00:00:00Z"),
+            link("lapsed", "full", false, "2020-01-01T00:00:00Z"),
+        ],
+        receiver: None,
+        access: PeerLinkAccess::Full,
+    }));
+    assert_eq!(
+        only_dead.engine.linked_machines_note().await,
+        None,
+        "revoked and expired links leave the prompt alone"
+    );
+
+    let (here, _there) = linked(PeerLinkAccess::ReadOnly).await;
+    let note = here.engine.linked_machines_note().await.expect("a note");
+    assert!(note.starts_with("## Linked computers"), "{note}");
+    assert!(
+        note.contains("t3_files") && note.contains("t3_delegate"),
+        "{note}"
+    );
+    assert!(
+        note.contains("- vps (linux, x86_64, host fedora): read_only access"),
+        "{note}"
+    );
+    assert!(note.contains("This computer: laptop ("), "{note}");
+}
+
+#[tokio::test]
+async fn files_are_listed_read_and_fetched_at_read_only_and_secrets_refused() {
+    let (here, _there) = linked(PeerLinkAccess::ReadOnly).await;
+    let dir = tempfile::tempdir().unwrap();
+    let notes = dir.path().join("notes.txt");
+    std::fs::write(&notes, "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.path().join(".env"), "TOKEN=x").unwrap();
+    std::fs::write(dir.path().join("id_ed25519"), "key").unwrap();
+    let from = ctx("files-caller");
+    let call = |input: Value| {
+        let here = &here;
+        let from = &from;
+        async move { here.engine.call_tool("t3_files", from, &input).await }
+    };
+
+    let listed = call(json!({"action": "list", "path": dir.path(), "environment": "vps"})).await;
+    let names: Vec<&str> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        ["notes.txt"],
+        "secrets are not even listed: {listed}"
+    );
+    assert_eq!(listed["environment"], "vps");
+
+    let read = call(json!({
+        "action": "read", "path": notes, "offset": 2, "limit": 1, "environment": "vps",
+    }))
+    .await;
+    assert_eq!(read["text"], "two\n", "{read}");
+    assert_eq!(read["totalLines"], 3);
+
+    for secret in [".env", "id_ed25519"] {
+        let refused = call(json!({
+            "action": "read", "path": dir.path().join(secret), "environment": "vps",
+        }))
+        .await;
+        assert_eq!(refused["error"], "file_refused", "{secret}: {refused}");
+    }
+    // Through a symlink too: the canonical path is what is checked.
+    let alias = dir.path().join("innocent.txt");
+    std::os::unix::fs::symlink(dir.path().join(".env"), &alias).unwrap();
+    let via_link = call(json!({"action": "read", "path": alias, "environment": "vps"})).await;
+    assert_eq!(via_link["error"], "file_refused", "{via_link}");
+
+    let dest = dir.path().join("copy.txt");
+    let fetched = call(json!({
+        "action": "fetch", "path": notes, "dest_path": dest, "environment": "vps",
+    }))
+    .await;
+    assert_eq!(fetched["ok"], true, "{fetched}");
+    assert_eq!(fetched["bytes"], 14);
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "one\ntwo\nthree\n");
+    let again = call(json!({
+        "action": "fetch", "path": notes, "dest_path": dest, "environment": "vps",
+    }))
+    .await;
+    assert_eq!(
+        again["ok"], false,
+        "an existing file is never overwritten: {again}"
+    );
+
+    let here_only = call(json!({"action": "list", "path": dir.path()})).await;
+    assert_eq!(here_only["ok"], false, "t3_files needs a linked computer");
+}
+
+/// "Full access" everywhere: the caller's own access no longer narrows a link.
+struct AutoApprove;
+
+#[async_trait]
+impl crate::profiles::GlobalAutoApprove for AutoApprove {
+    async fn enabled(&self, _: &crate::profiles::ProfileOwner) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn threads_are_searched_on_one_computer_or_all_of_them() {
+    let (here, there) = linked(PeerLinkAccess::Full).await;
+    here.engine
+        .store()
+        .set_global_auto_approve(Arc::new(AutoApprove));
+    titled(&here, "here-alpha", "Alpha deploy").await;
+    titled(&there, "there-alpha", "alpha build on fedora").await;
+    titled(&there, "there-beta", "Beta").await;
+
+    let searcher = ctx("searcher");
+    here.engine
+        .ensure_thread(&searcher.thread_id, &scope(), None)
+        .await
+        .unwrap();
+    let found = here
+        .engine
+        .call_tool(
+            "t3_thread",
+            &searcher,
+            &json!({"action": "search", "query": "ALPHA", "environment": "all"}),
+        )
+        .await;
+    let hits: Vec<(&str, &str)> = found["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["threadId"].as_str().unwrap(),
+                t["environment"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(hits.len(), 2, "{found}");
+    assert!(hits.contains(&("here-alpha", "local")), "{found}");
+    assert!(hits.contains(&("there-alpha", "vps")), "{found}");
+
+    // A link below full access sees only the threads it started there.
+    let fenced = call_there(
+        &there,
+        PeerLinkAccess::ReadOnly,
+        "t3_thread",
+        json!({"action": "search", "query": "alpha"}),
+    )
+    .await;
+    assert_eq!(fenced["fenced"], true, "{fenced}");
+    assert_eq!(fenced["threads"], json!([]), "{fenced}");
+
+    let wildcard = call_there(
+        &there,
+        PeerLinkAccess::Full,
+        "t3_thread",
+        json!({"action": "search", "query": "%"}),
+    )
+    .await;
+    assert_eq!(wildcard["threads"], json!([]), "LIKE wildcards are literal");
+}
+
+#[tokio::test]
+async fn schedules_are_listed_at_read_only_but_not_changed() {
+    let there = harness().await;
+    let listed = call_there(
+        &there,
+        PeerLinkAccess::ReadOnly,
+        "t3_schedule",
+        json!({"action": "list"}),
+    )
+    .await;
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert!(listed["schedules"].is_array(), "{listed}");
+
+    let created = call_there(
+        &there,
+        PeerLinkAccess::Operate,
+        "t3_schedule",
+        json!({"action": "create", "prompt": "hi", "schedule": {"type": "interval", "everyMs": 60000}}),
+    )
+    .await;
+    assert_eq!(created["error"], "peer_refused", "{created}");
+}

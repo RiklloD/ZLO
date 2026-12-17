@@ -441,6 +441,7 @@ pub(crate) mod test_support {
             profile: None,
             files: Vec::new(),
             work_dir: None,
+            linked_machines: None,
         };
         let start = tokio::spawn({
             let (rt, thread) = (Arc::clone(&rt), thread.clone());

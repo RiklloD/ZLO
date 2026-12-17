@@ -675,6 +675,15 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
         owner: "domains/",
         decided_in: "ADR 0005 (orchestrator v2 stage 2)",
     },
+    // `t3_files` refuses credential stores with the one shared path
+    // denylist, as the CLI drivers and threads already do.
+    SameLayerEdge {
+        crate_name: "ironclaw_orchestrator",
+        dependency_name: "ironclaw_safety",
+        layer: "substrates",
+        owner: "domains/",
+        decided_in: "ZLO cross-device file reads (2026-12-17)",
+    },
     // CLI drivers implement the orchestrator's `TurnRuntime` seam.
     SameLayerEdge {
         crate_name: "ironclaw_cli_providers",
@@ -846,7 +855,10 @@ const SAME_LAYER_EDGE_INVENTORY: &[SameLayerEdge] = &[
 // 82 -> 81 (workspace dep centralization, 2026-11-24): `ironclaw_capabilities`
 // declared `ironclaw_turns` but named nothing from it (cargo-shear); the
 // unused edge is removed.
-const SAME_LAYER_EDGE_BASELINE: usize = 82;
+// 82 -> 83 (ZLO cross-device file reads, 2026-12-17): `ironclaw_orchestrator`
+// refuses credential paths in `t3_files` with `ironclaw_safety`'s denylist
+// rather than a second copy of it.
+const SAME_LAYER_EDGE_BASELINE: usize = 83;
 
 /// Sanity floors for the metadata walk. A gate that scans nothing must never
 /// read as success; these are deliberately far below the live values (✎ **65**

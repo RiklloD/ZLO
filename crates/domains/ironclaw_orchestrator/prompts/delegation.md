@@ -18,9 +18,6 @@ Code edits:
 - `isolation: "worktree"`: its own git worktree on a new `zlo/<slug>` branch from this folder's committed HEAD (commit first if the child needs your edits). Use it when two or more children edit code, or one edits while you keep working. Needs a git repository. `.zlo/worktree.toml` setup runs only after the person approves it.
 - A worktree child commits what it wants merged. A clean worktree is removed when it ends; one with changes is kept. Then `t3_thread` `worktree_status`, `merge_worktree` (`strategy` merge, squash or cherry_pick; needs no uncommitted tracked changes here; conflicts come back as an error listing files, checkout unchanged), `remove_worktree`. Unmerged work is never deleted.
 
-Other machines:
-- `t3_capabilities` lists linked ones under `environments` with access `read_only`, `operate` or `full`; skip `revoked`. Pass `environment` (id or label) to any `t3_*` tool; `t3_delegate` also takes `"auto"` (most free capacity).
-- A named machine that is not listed ("delegate this to my vps"): `t3_environment_link` with their words as `hint`. Never guess an address or ask for pairing commands.
-- On a `read_only` machine, start nothing that edits files or runs commands.
+Another computer: when the person asks to link one ("delegate this to my vps") and none is linked, call `t3_environment_link` with their words as `hint`. Never guess an address or ask for pairing commands.
 
 Secrets: a token, password, key or pairing code only the person can give goes through `t3_request_secret` (one per call), never the chat. Pass the returned `secretRef` or file path on; never print or repeat the value. `value` only for a secret already pasted in this thread.

@@ -112,7 +112,17 @@ pub(crate) fn goal_notes(goal: Option<&str>) -> Notes {
 
 /// [`turn_notes`] for a turn's input: the goal and the memory's guidance.
 pub(crate) fn input_notes(input: &ironclaw_orchestrator::runtime::TurnInput) -> Notes {
-    turn_notes(input.goal.as_deref(), memory_guidance(input))
+    turn_notes(input.goal.as_deref(), turn_guidance(input).as_deref())
+}
+
+/// The host-authored notes beside a turn's goal: the memory's guidance,
+/// then the linked computers (`TurnInput::linked_machines`, read per turn
+/// so a link made or dropped mid-session shows on the next turn).
+pub(crate) fn turn_guidance(input: &ironclaw_orchestrator::runtime::TurnInput) -> Option<String> {
+    join_notes([
+        memory_guidance(input).map(str::to_string),
+        input.linked_machines.clone(),
+    ])
 }
 
 /// The host-authored half of a turn's memory (a note beside the goal).

@@ -72,6 +72,9 @@ pub struct EnvironmentDescriptor {
     /// (`crate::peer`). `false` from older backends.
     #[serde(default)]
     pub peer_links: bool,
+    /// What it runs on (`crate::peer::DeviceFacts`); absent from older backends.
+    #[serde(default, flatten)]
+    pub device: crate::peer::DeviceFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
