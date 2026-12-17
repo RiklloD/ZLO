@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -34,6 +34,7 @@ use ironclaw_product_contracts::peer::{
     PEER_LINK_EXPIRES_HEADER, PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords,
     PeerLinkService, PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
 };
+use ironclaw_product_contracts::surface::{ProductSurface, ProductSurfaceCaller};
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
@@ -59,6 +60,27 @@ pub struct HttpPeerLinkService {
     /// One `link`/`forget` at a time per linked environment, so two links to
     /// one computer never interleave their token and record writes.
     link_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Local product surface + owner caller, installed once at startup for
+    /// backend-carried config sync and thread moves.
+    local: OnceLock<(Arc<dyn ProductSurface>, ProductSurfaceCaller)>,
+}
+
+/// Crate-private send error separating HTTP 404 (older peer lacking a route)
+/// from all other peer errors.
+pub(crate) enum PeerSendError {
+    NotFound(String),
+    Other(PeerLinkError),
+}
+
+impl From<PeerSendError> for PeerLinkError {
+    fn from(value: PeerSendError) -> Self {
+        match value {
+            PeerSendError::NotFound(label) => PeerLinkError::Refused(format!(
+                "{label} does not support this peer route yet (update it)"
+            )),
+            PeerSendError::Other(err) => err,
+        }
+    }
 }
 
 impl HttpPeerLinkService {
@@ -84,7 +106,19 @@ impl HttpPeerLinkService {
             app_version: app_version.into(),
             verified: Mutex::new(HashMap::new()),
             link_locks: Mutex::new(HashMap::new()),
+            local: OnceLock::new(),
         })
+    }
+
+    /// Install the local `ProductSurface` and owner caller for backend-carried
+    /// sync and thread moves (first call wins).
+    pub fn set_local(&self, surface: Arc<dyn ProductSurface>, owner: ProductSurfaceCaller) {
+        let _ = self.local.set((surface, owner));
+    }
+
+    #[allow(dead_code)] // used by peer_sync and peer_carry streams
+    pub(crate) fn local(&self) -> Option<&(Arc<dyn ProductSurface>, ProductSurfaceCaller)> {
+        self.local.get()
     }
 
     fn handle(environment_id: &str) -> Result<SecretHandle, PeerLinkError> {
@@ -341,19 +375,27 @@ impl HttpPeerLinkService {
     }
 
     /// One authenticated request over the first address that answers as
-    /// the linked environment.
-    async fn send(
+    /// the linked environment, distinguishing HTTP 404 for capability probing.
+    pub(crate) async fn send_json<B: serde::Serialize + Sync + ?Sized>(
         &self,
         environment_id: &str,
         path: &str,
-        body: Option<&PeerToolRequest>,
-    ) -> Result<Value, PeerLinkError> {
-        let link = self.link_record(environment_id).await?;
+        body: Option<&B>,
+    ) -> Result<Value, PeerSendError> {
+        let link = self
+            .link_record(environment_id)
+            .await
+            .map_err(PeerSendError::Other)?;
         if link.expires_at <= Utc::now() {
             self.mark_revoked(&link).await;
-            return Err(PeerLinkError::Revoked(link.label.clone()));
+            return Err(PeerSendError::Other(PeerLinkError::Revoked(
+                link.label.clone(),
+            )));
         }
-        let token = self.token(environment_id).await?;
+        let token = self
+            .token(environment_id)
+            .await
+            .map_err(PeerSendError::Other)?;
         let mut last = PeerLinkError::Unreachable(link.label.clone());
         for base in &link.urls {
             if !transport_allowed(base) {
@@ -383,7 +425,10 @@ impl HttpPeerLinkService {
             if status.is_success() {
                 self.renewed(&link, response.headers()).await;
                 return response.json::<Value>().await.map_err(|_| {
-                    PeerLinkError::Refused(format!("{} sent an unreadable answer", link.label))
+                    PeerSendError::Other(PeerLinkError::Refused(format!(
+                        "{} sent an unreadable answer",
+                        link.label
+                    )))
                 });
             }
             let detail = response
@@ -395,19 +440,32 @@ impl HttpPeerLinkService {
             match status.as_u16() {
                 401 => {
                     self.mark_revoked(&link).await;
-                    return Err(PeerLinkError::Revoked(link.label.clone()));
-                }
-                403 => return Err(PeerLinkError::Refused(detail)),
-                404 => {
-                    return Err(PeerLinkError::Refused(format!(
-                        "{} does not support linked environments yet (update it)",
-                        link.label
+                    return Err(PeerSendError::Other(PeerLinkError::Revoked(
+                        link.label.clone(),
                     )));
                 }
+                403 => return Err(PeerSendError::Other(PeerLinkError::Refused(detail))),
+                404 => return Err(PeerSendError::NotFound(link.label.clone())),
                 _ => last = PeerLinkError::Unreachable(link.label.clone()),
             }
         }
-        Err(last)
+        Err(PeerSendError::Other(last))
+    }
+
+    async fn send(
+        &self,
+        environment_id: &str,
+        path: &str,
+        body: Option<&PeerToolRequest>,
+    ) -> Result<Value, PeerLinkError> {
+        self.send_json(environment_id, path, body)
+            .await
+            .map_err(|err| match err {
+                PeerSendError::NotFound(label) => PeerLinkError::Refused(format!(
+                    "{label} does not support linked environments yet (update it)"
+                )),
+                PeerSendError::Other(err) => err,
+            })
     }
 }
 
@@ -645,6 +703,14 @@ impl PeerLinkService for HttpPeerLinkService {
         let value = self.send(environment_id, PEER_RESOURCES_PATH, None).await?;
         serde_json::from_value(value)
             .map_err(|_| PeerLinkError::Refused("unreadable resources answer".into()))
+    }
+
+    async fn carry_thread(
+        &self,
+        thread_id: &str,
+        environment: &str,
+    ) -> Result<Value, PeerLinkError> {
+        crate::peer_carry::carry_thread(self, thread_id, environment).await
     }
 }
 

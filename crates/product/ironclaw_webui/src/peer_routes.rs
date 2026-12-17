@@ -46,6 +46,7 @@ use ironclaw_product_contracts::peer::{
     PeerLinkPreferenceRequest, PeerLinkService, PeerLinkTaskEnd, PeerLinkTaskList, PeerToolHandler,
     PeerToolRequest,
 };
+use ironclaw_product_contracts::surface::ProductSurface;
 use serde::Serialize;
 
 use crate::device_scopes::{CallerGrant, scope_forbidden};
@@ -69,6 +70,8 @@ pub struct PeerRouteConfig {
     /// This machine's device grants: a linked environment that forgot its
     /// link revokes its own grant here.
     pub access: Option<Arc<dyn EnvironmentAccessService>>,
+    /// Local product surface for peer config-sync and peer thread-arrival routes.
+    pub surface: Option<Arc<dyn ProductSurface>>,
 }
 
 #[derive(Serialize)]
@@ -128,6 +131,8 @@ fn grant_of(grant: Option<Extension<CallerGrant>>) -> CallerGrant {
 /// Build the mount (every route bearer-authenticated).
 pub fn peer_route_mount(config: PeerRouteConfig) -> SplitRouteMount {
     let state = Arc::new(config);
+    let (sync_router, sync_descriptors) = crate::peer_sync_routes::routes();
+    let (move_router, move_descriptors) = crate::peer_move_routes::routes();
     let protected = Router::new()
         .route(PEER_TOOL_PATH, post(peer_tool))
         .route(PEER_RESOURCES_PATH, get(peer_resources))
@@ -145,8 +150,13 @@ pub fn peer_route_mount(config: PeerRouteConfig) -> SplitRouteMount {
         )
         .route(AGENT_REQUESTS_PATH, get(list_requests))
         .route(AGENT_REQUEST_PATH, post(answer_request))
+        .merge(sync_router)
+        .merge(move_router)
         .with_state(state);
-    SplitRouteMount::new(protected, Router::new(), route_descriptors())
+    let mut descriptors = route_descriptors();
+    descriptors.extend(sync_descriptors);
+    descriptors.extend(move_descriptors);
+    SplitRouteMount::new(protected, Router::new(), descriptors)
 }
 
 async fn peer_tool(
