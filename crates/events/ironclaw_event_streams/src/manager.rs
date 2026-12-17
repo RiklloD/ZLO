@@ -20,7 +20,7 @@ use crate::{
         ProjectionStreamItem, ProjectionSubscribeRequest, ProjectionSubscription, ProjectionTarget,
         ProjectionViewClass, ThreadLiveProjectionItem, ThreadLiveProjectionUpdate,
     },
-    update_source::{ProjectionLiveUpdateRequest, ProjectionUpdateSource},
+    update_source::{ProjectionLiveUpdateRequest, ProjectionReplayOutcome, ProjectionUpdateSource},
 };
 
 pub struct EventStreamManager {
@@ -135,19 +135,9 @@ impl EventStreamManager {
 
         let mut initial_items = Vec::new();
         let mut initial_terminal_item = None;
-        let live_floor_cursor = match request.after_cursor.clone() {
+        let mut live_floor_cursor = match request.after_cursor.clone() {
             None => {
-                let snapshot_envelope = self
-                    .snapshot_envelope(&request.scope, request.limit, true)
-                    .await?;
-                validate_stream_envelope(
-                    &snapshot_envelope,
-                    request.view,
-                    &request.target,
-                    &request.scope,
-                )?;
-                self.validation_cache
-                    .validate(self.redaction_validator.as_ref(), &snapshot_envelope)?;
+                let snapshot_envelope = self.validated_snapshot(&request, true).await?;
                 let cursor = snapshot_envelope.cursor();
                 if envelope_is_truncated(&snapshot_envelope) {
                     initial_terminal_item = Some(truncated_lag_item(&cursor));
@@ -186,17 +176,7 @@ impl EventStreamManager {
                     cursor
                 }
                 Err(ProjectionError::RebaseRequired { .. }) => {
-                    let snapshot_envelope = self
-                        .snapshot_envelope(&request.scope, request.limit, false)
-                        .await?;
-                    validate_stream_envelope(
-                        &snapshot_envelope,
-                        request.view,
-                        &request.target,
-                        &request.scope,
-                    )?;
-                    self.validation_cache
-                        .validate(self.redaction_validator.as_ref(), &snapshot_envelope)?;
+                    let snapshot_envelope = self.validated_snapshot(&request, false).await?;
                     let snapshot_cursor = snapshot_envelope.cursor();
                     if envelope_is_truncated(&snapshot_envelope) {
                         initial_terminal_item = Some(truncated_lag_item(&snapshot_cursor));
@@ -212,19 +192,48 @@ impl EventStreamManager {
             },
         };
         let is_fresh_subscription = request.after_cursor.is_none();
-        let mut buffered_live = self
-            .update_source
-            .replay_after(
-                ProjectionLiveUpdateRequest {
-                    actor: request.actor.clone(),
-                    scope: request.scope.clone(),
-                    view: request.view,
-                    target: request.target.clone(),
-                },
-                Some(live_floor_cursor.clone()),
-                request.limit,
-            )
-            .await?;
+        let mut buffered_live = match self
+            .live_replay_window(&request, &live_floor_cursor)
+            .await?
+        {
+            LiveReplayWindow::Contiguous(window) => window,
+            LiveReplayWindow::Gapped => {
+                // The source lost reconstructible updates past the baseline
+                // read above. Supersede that baseline with a fresh durable
+                // snapshot and replay from its cursor.
+                let snapshot_envelope = self
+                    .validated_snapshot(&request, is_fresh_subscription)
+                    .await?;
+                let snapshot_cursor = snapshot_envelope.cursor();
+                initial_terminal_item = envelope_is_truncated(&snapshot_envelope)
+                    .then(|| truncated_lag_item(&snapshot_cursor));
+                initial_items.clear();
+                initial_items.push(if is_fresh_subscription {
+                    ProjectionStreamItem::Snapshot(snapshot_envelope)
+                } else {
+                    ProjectionStreamItem::RebaseRequired {
+                        snapshot_cursor: snapshot_cursor.clone(),
+                        snapshot: Box::new(snapshot_envelope),
+                        rebased_from: request.after_cursor.clone(),
+                    }
+                });
+                live_floor_cursor = snapshot_cursor;
+                match self
+                    .live_replay_window(&request, &live_floor_cursor)
+                    .await?
+                {
+                    LiveReplayWindow::Contiguous(window) => window,
+                    LiveReplayWindow::Gapped => {
+                        // The durable projection is still behind what the
+                        // source lost: end the stream with an explicit lag
+                        // rather than tail live across the gap.
+                        initial_terminal_item
+                            .get_or_insert_with(|| truncated_lag_item(&live_floor_cursor));
+                        Vec::new()
+                    }
+                }
+            }
+        };
         if is_fresh_subscription {
             buffered_live = compact_live_replay_to_current_state(buffered_live);
         }
@@ -265,6 +274,68 @@ impl EventStreamManager {
             terminal_receiver,
             admission,
         ))
+    }
+
+    async fn validated_snapshot(
+        &self,
+        request: &ProjectionSubscribeRequest,
+        allow_rebase_baseline: bool,
+    ) -> Result<ProductProjectionEnvelope, ProjectionStreamError> {
+        let envelope = self
+            .snapshot_envelope(&request.scope, request.limit, allow_rebase_baseline)
+            .await?;
+        validate_stream_envelope(&envelope, request.view, &request.target, &request.scope)?;
+        self.validation_cache
+            .validate(self.redaction_validator.as_ref(), &envelope)?;
+        Ok(envelope)
+    }
+
+    /// Everything the update source retains after `floor`, paged with the
+    /// request limit until the source reports the window complete.
+    async fn live_replay_window(
+        &self,
+        request: &ProjectionSubscribeRequest,
+        floor: &ProjectionCursor,
+    ) -> Result<LiveReplayWindow, ProjectionStreamError> {
+        let mut after = floor.clone();
+        let mut window = Vec::new();
+        loop {
+            let page = self
+                .update_source
+                .replay_after(
+                    ProjectionLiveUpdateRequest {
+                        actor: request.actor.clone(),
+                        scope: request.scope.clone(),
+                        view: request.view,
+                        target: request.target.clone(),
+                    },
+                    Some(after.clone()),
+                    request.limit.max(1),
+                )
+                .await?;
+            match page.outcome {
+                // Also reached when eviction overtakes paging: the pages
+                // collected so far are no longer contiguous with the rest.
+                ProjectionReplayOutcome::RebaseRequired { .. } => {
+                    return Ok(LiveReplayWindow::Gapped);
+                }
+                ProjectionReplayOutcome::Complete => {
+                    window.extend(page.envelopes);
+                    return Ok(LiveReplayWindow::Contiguous(window));
+                }
+                ProjectionReplayOutcome::MoreAvailable => {
+                    // A source that promises more must advance the cursor.
+                    let next = page
+                        .envelopes
+                        .last()
+                        .map(|envelope| envelope.cursor())
+                        .filter(|next| next.runtime > after.runtime)
+                        .ok_or(ProjectionStreamError::Source)?;
+                    window.extend(page.envelopes);
+                    after = next;
+                }
+            }
+        }
     }
 
     async fn authorize(
@@ -347,6 +418,13 @@ impl EventStreamManager {
             .map(ProductProjectionEnvelope::ThreadSnapshot)
             .map_err(map_projection_error)
     }
+}
+
+enum LiveReplayWindow {
+    /// Every retained envelope after the floor, in publish order.
+    Contiguous(Vec<Arc<ProductProjectionEnvelope>>),
+    /// The source no longer retains reconstructible envelopes after the floor.
+    Gapped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
