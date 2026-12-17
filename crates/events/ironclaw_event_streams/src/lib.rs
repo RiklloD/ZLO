@@ -30,5 +30,6 @@ pub use types::{
     ThreadLiveProjectionUpdate, ThreadLiveWorkSummaryPhase, keep_alive_item,
 };
 pub use update_source::{
-    InMemoryProjectionUpdateSource, ProjectionLiveUpdateRequest, ProjectionUpdateSource,
+    InMemoryProjectionUpdateSource, ProjectionLiveUpdateRequest, ProjectionReplayOutcome,
+    ProjectionReplayPage, ProjectionUpdateSource,
 };
