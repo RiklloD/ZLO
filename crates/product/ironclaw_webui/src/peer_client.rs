@@ -113,10 +113,11 @@ impl HttpPeerLinkService {
     /// Install the local `ProductSurface` and owner caller for backend-carried
     /// sync and thread moves (first call wins).
     pub fn set_local(&self, surface: Arc<dyn ProductSurface>, owner: ProductSurfaceCaller) {
-        let _ = self.local.set((surface, owner));
+        if self.local.set((surface, owner)).is_err() {
+            tracing::debug!("peer client local surface already installed");
+        }
     }
 
-    #[allow(dead_code)] // used by peer_sync and peer_carry streams
     pub(crate) fn local(&self) -> Option<&(Arc<dyn ProductSurface>, ProductSurfaceCaller)> {
         self.local.get()
     }
