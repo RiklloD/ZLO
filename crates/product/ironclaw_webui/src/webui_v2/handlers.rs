@@ -4068,6 +4068,14 @@ pub async fn validate_operator_config(
     Ok(Json(response))
 }
 
+/// `?fresh=true` on the config-sync manifest: read every domain afresh
+/// instead of a recent cached index.
+#[derive(Debug, Deserialize)]
+pub struct ConfigSyncManifestQuery {
+    #[serde(default)]
+    pub fresh: Option<bool>,
+}
+
 /// `GET /api/webchat/v2/operator/config-sync/manifest`: per-domain content
 /// hashes of this backend's configuration, so a carrier moves only what
 /// differs.
@@ -4075,6 +4083,7 @@ pub async fn config_sync_manifest(
     State(state): State<WebUiV2State>,
     Extension(caller): Extension<ProductSurfaceCaller>,
     Extension(capabilities): Extension<WebUiV2Capabilities>,
+    Query(query): Query<ConfigSyncManifestQuery>,
 ) -> Result<Json<ConfigSyncManifest>, WebUiV2HttpError> {
     require_operator_webui_config(capabilities)?;
     let page = query_product_page(
@@ -4082,7 +4091,7 @@ pub async fn config_sync_manifest(
         caller,
         RebornViewQuery {
             view_id: CONFIG_SYNC_MANIFEST_VIEW_ID.to_string(),
-            params: serde_json::Value::Object(Default::default()),
+            params: serde_json::json!({ "fresh": query.fresh.unwrap_or(false) }),
             cursor: None,
         },
     )

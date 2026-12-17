@@ -444,7 +444,7 @@ async fn sync(mac: &Host, boxed: &Host, domain: ConfigSyncDomain) -> Vec<String>
 
 async fn hash(host: &Host, domain: ConfigSyncDomain) -> String {
     host.service
-        .manifest(caller())
+        .manifest(caller(), false)
         .await
         .expect("manifest")
         .domains[&domain]
@@ -1380,5 +1380,42 @@ async fn plugin_bundled_skills_are_never_synced() {
     assert!(
         arrived.iter().all(|skill| skill.name != "computer-use"),
         "a plugin's skill never arrives: {arrived:?}"
+    );
+}
+
+/// A manifest answers from a recent index for 30 seconds; `fresh` (the
+/// person's "Sync now", a thread move's pre-sync) reads every document
+/// again, so an edit made just before is never reported "Up to date".
+#[tokio::test]
+async fn a_fresh_manifest_sees_an_edit_the_cached_index_does_not() {
+    let documents = Arc::new(Documents::default());
+    let notes: Arc<dyn SyncNotes> = Arc::new(SettingsNotes::new(Arc::new(InMemoryBackend::new())));
+    let service = ConfigSyncService::new(Arc::new(Identity(MAC)), "/data", "/home/alice", notes)
+        .with_handler(Arc::new(MemoryDomainHandler::new(
+            documents.clone() as Arc<dyn MemoryDocumentsSource>,
+            Arc::new(Bases::default()),
+        )));
+    let memory_hash = |fresh| {
+        let service = &service;
+        async move {
+            service
+                .manifest(caller(), fresh)
+                .await
+                .expect("manifest")
+                .domains[&MEMORY]
+                .hash
+                .clone()
+        }
+    };
+    documents.set("MEMORY.md", "before\n");
+    let before = memory_hash(false).await;
+    documents.set("MEMORY.md", "after\n");
+    assert_eq!(memory_hash(false).await, before, "answered from the index");
+    let fresh = memory_hash(true).await;
+    assert_ne!(fresh, before, "read afresh");
+    assert_eq!(
+        memory_hash(false).await,
+        fresh,
+        "the fresh read refreshed it"
     );
 }

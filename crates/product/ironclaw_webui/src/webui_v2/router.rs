@@ -14,6 +14,7 @@ use ironclaw_product_contracts::surface::{
     BoundProductSurface, ProductSurface, ProductSurfaceCaller,
 };
 use serde::Serialize;
+use tower_http::compression::CompressionLayer;
 
 use crate::webui_v2::descriptors::WEBUI_V2_PATTERN_INDEX_PROJECT_FILES;
 use crate::webui_v2::descriptors::{
@@ -913,11 +914,11 @@ pub fn webui_v2_router_with_options(state: WebUiV2State, options: WebUiV2RouteOp
             )
             .route(
                 WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_MANIFEST,
-                get(handlers::config_sync_manifest),
+                get(handlers::config_sync_manifest).layer(CompressionLayer::new().gzip(true)),
             )
             .route(
                 WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_EXPORT,
-                post(handlers::config_sync_export),
+                post(handlers::config_sync_export).layer(CompressionLayer::new().gzip(true)),
             )
             .route(
                 WEBUI_V2_PATTERN_OPERATOR_CONFIG_SYNC_APPLY,

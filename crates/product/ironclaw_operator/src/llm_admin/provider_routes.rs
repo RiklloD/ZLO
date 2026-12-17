@@ -249,6 +249,45 @@ impl NativeModelRoutes for RebornProviderRoutes {
             .is_none_or(|live| !is_unconfigured_stand_in(live.as_ref()))
     }
 
+    async fn provider_ready(&self, provider_id: &str) -> bool {
+        // silent-ok: an unreadable catalog or key store reads as not ready,
+        // so sync keeps this computer's own default.
+        let Some(def) = self
+            .registry()
+            .ok()
+            .and_then(|r| r.find(provider_id).cloned())
+        else {
+            return false;
+        };
+        if self
+            .keys
+            .stored_provider_ids()
+            .await
+            .is_ok_and(|ids| ids.contains(&def.id))
+        {
+            return true;
+        }
+        let selection = LlmSlotSelection {
+            provider_id: Some(def.id.clone()),
+            ..Default::default()
+        };
+        let resolved = resolve_llm_selection_allow_missing_key(
+            &selection,
+            Some(self.providers_path.as_path()),
+        );
+        match def.protocol {
+            ProviderProtocol::OpenAiCodex => resolved
+                .ok()
+                .and_then(|c| c.openai_codex)
+                .is_some_and(|c| c.session_path.exists()),
+            ProviderProtocol::GeminiOauth => resolved
+                .ok()
+                .and_then(|c| c.gemini_oauth)
+                .is_some_and(|c| c.credentials_path.exists()),
+            protocol => !def.api_key_required && !protocol.has_dedicated_config(),
+        }
+    }
+
     async fn primary(&self) -> Option<NativeModelRoute> {
         // silent-ok: the picker offers the active provider's default model
         // alone when its config or the catalog cannot be read.

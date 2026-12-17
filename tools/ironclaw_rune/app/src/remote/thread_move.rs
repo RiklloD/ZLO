@@ -255,6 +255,7 @@ pub fn send(s: &mut State, from: &str, thread: &str, to: &str) {
                     &excluded,
                     SyncMemo::default(),
                     &never_stop,
+                    true,
                 ),
             )
             .await;

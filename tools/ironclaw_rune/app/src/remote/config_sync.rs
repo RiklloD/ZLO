@@ -62,6 +62,8 @@ struct Row {
     checked_at: Option<Instant>,
     /// Checked again on the next [`sync`].
     due: bool,
+    /// The next pass reads both manifests afresh ("Sync now").
+    read_afresh: bool,
     /// Domains that differ by design and need no carrying
     /// (`zlo_client::config_sync::SyncMemo`).
     memo: SyncMemo,
@@ -124,7 +126,8 @@ pub fn sync_now(s: &mut State, key: &str) {
         .entry(key.to_string())
         .or_default();
     row.due = true;
-    // Asked for by hand: everything is compared again.
+    // Asked for by hand: everything is compared again, read afresh.
+    row.read_afresh = true;
     row.memo.clear();
     sync(s);
 }
@@ -217,6 +220,7 @@ pub fn sync(s: &mut State) {
         row.running = Some(run);
         row.on = Some((source_generation, *generation));
         row.due = false;
+        let read_afresh = std::mem::take(&mut row.read_afresh);
         let memo = row.memo.clone();
         row.stop = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&row.stop);
@@ -225,7 +229,7 @@ pub fn sync(s: &mut State) {
         let key = key.clone();
         // Only clients travel: no backend is dropped off the UI thread.
         target.spawn(move |to| async move {
-            let result = sync_once(&from, &to, &BTreeSet::new(), memo, &stop).await;
+            let result = sync_once(&from, &to, &BTreeSet::new(), memo, &stop, read_afresh).await;
             delivery.deliver(move |s, _| finished(s, &key, run, result));
         });
     }
