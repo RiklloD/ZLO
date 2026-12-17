@@ -918,33 +918,7 @@ impl Engine {
         self.store.reconcile_claims().await?;
         self.store.requeue_running_goal_checks().await?;
         self.skip_link_parent_results().await?;
-        // Live work another engine instance left behind was cut by its exit.
-        for work in self.store.live_work().await? {
-            if work.instance_id == self.instance_id {
-                continue;
-            }
-            let self_reporting = work.detail["runtime"]
-                .as_str()
-                .and_then(|id| RuntimeId::new(id).ok())
-                .and_then(|id| self.runtime(&id).ok())
-                .is_some_and(|rt| rt.capabilities().reports_restart_cuts);
-            self.store.delete_live_work(&work.thread_id).await?;
-            if self_reporting {
-                // Its own terminal event (`cut_by_restart`) arms the continuation.
-                continue;
-            }
-            let mut detail = work.detail.clone();
-            if detail.get("cause").is_none() {
-                detail["cause"] = json!("crash");
-            }
-            self.record_restart_intent(&work.thread_id, detail, work.updated_at)
-                .await?;
-            // The thread is not running any more, whatever its row says.
-            self.store
-                .set_turn_ended(&work.thread_id, None, TurnState::Idle, None, now_ms())
-                .await?;
-        }
-        Ok(())
+        self.recover_cut_work().await
     }
 
     // ── task finalization ───────────────────────────────────────────────
