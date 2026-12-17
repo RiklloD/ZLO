@@ -796,6 +796,7 @@ impl Engine {
                     profile,
                     files,
                     work_dir,
+                    linked_machines: self.linked_machines_note().await,
                 },
             )
             .await;

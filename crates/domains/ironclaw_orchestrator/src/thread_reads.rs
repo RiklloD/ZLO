@@ -68,8 +68,26 @@ impl Engine {
         scope: &ThreadScope,
         fence: Option<&ThreadId>,
         limit: Option<usize>,
+        query: Option<&str>,
     ) -> Result<Value> {
         let limit = limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
+        let mut params = vec![s(scope.tenant_id.as_str()), s(scope.user_id.as_str())];
+        if let Some(link) = fence {
+            params.push(s(link.as_str()));
+        }
+        // `search`: the title, or the brief a task started the thread with.
+        let matching = match query.map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => {
+                params.push(s(format!("%{}%", like_escape(q))));
+                let n = params.len();
+                format!(
+                    "AND (t.title LIKE ?{n} ESCAPE '\\' OR t.thread_id IN (SELECT k.child_thread \
+                       FROM orch_tasks k WHERE k.child_thread IS NOT NULL \
+                       AND (k.title LIKE ?{n} ESCAPE '\\' OR k.prompt LIKE ?{n} ESCAPE '\\')))"
+                )
+            }
+            None => String::new(),
+        };
         let under = match fence {
             Some(_) => {
                 "AND t.thread_id IN (WITH RECURSIVE tree(id) AS ( \
@@ -86,15 +104,11 @@ impl Engine {
                  WHERE k.child_thread = t.thread_id ORDER BY k.created_at LIMIT 1) \
              FROM orch_threads t WHERE t.tenant_id = ?1 AND t.user_id = ?2 \
                AND t.thread_id NOT LIKE '{prefix}%' \
-               AND t.thread_id NOT LIKE '{outside}%' {under} \
+               AND t.thread_id NOT LIKE '{outside}%' {under} {matching} \
              ORDER BY t.updated_at DESC LIMIT {limit}",
             prefix = crate::peer::LINK_THREAD_PREFIX,
             outside = crate::peer::OUTSIDE_AGENT_THREAD_PREFIX,
         );
-        let mut params = vec![s(scope.tenant_id.as_str()), s(scope.user_id.as_str())];
-        if let Some(link) = fence {
-            params.push(s(link.as_str()));
-        }
         let threads = self
             .store
             .rows(&sql, params, |r| {
@@ -171,20 +185,78 @@ impl Engine {
         }))
     }
 
-    /// `t3_thread action="list"` for `ctx`, fenced like its reads.
+    /// `t3_thread action="list"` (or `search` with `query`) for `ctx`,
+    /// fenced like its reads.
     pub(crate) async fn thread_list_for(
         &self,
         ctx: &CallContext,
         limit: Option<usize>,
+        query: Option<&str>,
     ) -> Result<Value> {
         let fence = self.read_fence(ctx).await?;
-        self.thread_list(&ctx.scope, fence.as_ref(), limit).await
+        self.thread_list(&ctx.scope, fence.as_ref(), limit, query)
+            .await
+    }
+
+    /// `t3_thread action="search" environment="all"`: this computer and
+    /// every active link, newest first. A computer that does not answer is
+    /// named under `unreachable`, never fails the search.
+    pub(crate) async fn search_everywhere(
+        &self,
+        ctx: &CallContext,
+        input: &Value,
+    ) -> Result<Value> {
+        let limit = limit_arg(input).unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
+        let mut local_input = input.clone();
+        if let Some(map) = local_input.as_object_mut() {
+            map.remove("environment");
+        }
+        let here = self
+            .thread_list_for(ctx, Some(limit), input["query"].as_str())
+            .await?;
+        let mut threads = tagged(&here, "local");
+        let mut unreachable = Vec::new();
+        for link in self.active_links().await? {
+            let request = self.peer_request(ctx, local_input.clone()).await?;
+            match self
+                .peers()?
+                .call_tool(&link.environment_id, "t3_thread", request)
+                .await
+            {
+                Ok(found) if found["ok"] != Value::Bool(false) => {
+                    threads.extend(tagged(&found, &link.label));
+                }
+                Ok(found) => unreachable
+                    .push(json!({"environment": link.label, "message": found["message"]})),
+                Err(error) => unreachable
+                    .push(json!({"environment": link.label, "message": error.to_string()})),
+            }
+        }
+        threads.sort_by_key(|t| std::cmp::Reverse(t["updatedAt"].as_i64().unwrap_or(0)));
+        threads.truncate(limit);
+        Ok(json!({"threads": threads, "unreachable": unreachable}))
     }
 }
 
 /// Why a fenced list is short: below full access a link sees only its own work.
 const FENCED_LIST_NOTE: &str = "Below full access (Operate or Read only), this lists only threads \
      started by this link; other threads on that computer stay private.";
+
+/// A list's threads, each marked with the computer it is on.
+fn tagged(list: &Value, environment: &str) -> Vec<Value> {
+    let mut threads = list["threads"].as_array().cloned().unwrap_or_default();
+    for thread in &mut threads {
+        thread["environment"] = json!(environment);
+    }
+    threads
+}
+
+/// `q` with LIKE's wildcards and its escape character taken literally.
+fn like_escape(q: &str) -> String {
+    q.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
 
 /// `limit` from a tool input, when it is a positive count.
 pub(crate) fn limit_arg(input: &Value) -> Option<usize> {
@@ -213,7 +285,13 @@ mod tests {
             .await;
         let task_id = crate::model::TaskId::new(delegated["taskId"].as_str().expect("taskId"))
             .expect("valid taskId");
-        let task = h.engine.store().task(&task_id).await.expect("task").expect("exists");
+        let task = h
+            .engine
+            .store()
+            .task(&task_id)
+            .await
+            .expect("task")
+            .expect("exists");
         assert_eq!(
             task.delivery,
             crate::model::Delivery::Skipped,
@@ -229,7 +307,7 @@ mod tests {
 
         let listed = h
             .engine
-            .thread_list(&ctx.scope, None, None)
+            .thread_list(&ctx.scope, None, None, None)
             .await
             .expect("list");
         let ids: Vec<&str> = listed["threads"]

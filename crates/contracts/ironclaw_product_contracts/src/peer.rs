@@ -298,6 +298,31 @@ impl BalancePreference {
     }
 }
 
+/// What kind of computer an environment runs on, so agents know a Mac
+/// from a Linux box. Every field may be missing (older builds send none).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceFacts {
+    /// `std::env::consts::OS`: `macos`, `linux`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// `std::env::consts::ARCH`: `aarch64`, `x86_64`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+}
+
+impl DeviceFacts {
+    /// This build's OS and architecture, with `hostname`.
+    pub fn this_build(hostname: Option<String>) -> Self {
+        Self {
+            os: Some(std::env::consts::OS.to_string()),
+            arch: Some(std::env::consts::ARCH.to_string()),
+            hostname,
+        }
+    }
+}
+
 /// One environment this one links to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeerLinkSummary {
@@ -313,6 +338,9 @@ pub struct PeerLinkSummary {
     /// The last call failed with a revoked or expired link.
     #[serde(default)]
     pub revoked: bool,
+    /// What it runs on, as its descriptor said when it was linked.
+    #[serde(default, flatten)]
+    pub device: DeviceFacts,
 }
 
 /// One thing running on (or kept by) a linked environment for this one: a
@@ -487,6 +515,11 @@ impl PeerLinkError {
 pub trait PeerLinkService: Send + Sync {
     /// This environment's own id and label (for `t3_capabilities`).
     async fn local_environment(&self) -> Result<(EnvironmentId, String), PeerLinkError>;
+
+    /// What this environment runs on.
+    fn local_device(&self) -> DeviceFacts {
+        DeviceFacts::this_build(None)
+    }
 
     async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError>;
 
@@ -755,6 +788,22 @@ pub trait SecretReferenceReader: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_facts_are_additive_on_a_link() {
+        let mut raw = serde_json::json!({
+            "environment_id": "e", "label": "vps", "urls": [], "access": "operate",
+            "linked_at": "2026-12-01T00:00:00Z", "expires_at": "2099-01-01T00:00:00Z",
+        });
+        let old: PeerLinkSummary = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(old.device, DeviceFacts::default(), "an older record reads");
+        raw["os"] = "linux".into();
+        raw["arch"] = "x86_64".into();
+        let new: PeerLinkSummary = serde_json::from_value(raw).unwrap();
+        assert_eq!(new.device.os.as_deref(), Some("linux"));
+        let wire = serde_json::to_value(&new).unwrap();
+        assert_eq!(wire["arch"], "x86_64", "flattened on the wire");
+    }
 
     #[test]
     fn outside_session_ids_are_only_ones_mint_could_make() {

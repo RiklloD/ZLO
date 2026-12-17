@@ -336,6 +336,11 @@ async fn linked_with(
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
+        device: ironclaw_product_contracts::peer::DeviceFacts {
+            os: Some("linux".into()),
+            arch: Some("x86_64".into()),
+            hostname: Some("fedora".into()),
+        },
     };
     let app = receiver_routes_with(Arc::clone(&recorder), Arc::clone(&revokes)).route(
         ENVIRONMENT_DESCRIPTOR_PATH,
@@ -360,6 +365,7 @@ async fn linked_with(
             expires_at: now + left,
             preference: Default::default(),
             revoked: false,
+            device: Default::default(),
         })
         .await
         .unwrap();
@@ -669,6 +675,7 @@ async fn refusing_receiver(seen: Arc<Seen>) -> String {
         self_update: false,
         addresses: Vec::new(),
         peer_links: true,
+        device: Default::default(),
     };
     let pair_seen = Arc::clone(&seen);
     let revoke_seen = Arc::clone(&seen);
@@ -763,6 +770,7 @@ async fn a_failed_link_attempt_undoes_only_itself_and_links_run_one_at_a_time() 
         expires_at: now + chrono::Duration::days(30),
         preference: Default::default(),
         revoked: false,
+        device: Default::default(),
     };
     records.put(&existing).await.unwrap();
     let tokens = Arc::new(Tokens::default());
@@ -858,6 +866,7 @@ async fn forgetting_an_offline_link_is_bounded() {
             expires_at: now + chrono::Duration::days(30),
             preference: Default::default(),
             revoked: false,
+            device: Default::default(),
         })
         .await
         .unwrap();

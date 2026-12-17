@@ -434,6 +434,7 @@ mod tests {
             profile: None,
             files: Vec::new(),
             work_dir: None,
+            linked_machines: None,
         };
         let block = crate::recalled_block(&ironclaw_input).unwrap();
         let frame =

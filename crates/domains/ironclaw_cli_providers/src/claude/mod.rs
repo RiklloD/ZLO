@@ -1175,14 +1175,14 @@ impl TurnRuntime for ClaudeCliRuntime {
                 None => dirs.remove(&thread.thread_id),
             };
         }
-        let recalled = crate::recalled_block(&input);
+        let (recalled, guidance) = (crate::recalled_block(&input), crate::turn_guidance(&input));
         let run_id = self
             .spawn_turn(
                 &thread,
                 &input.text,
                 (
                     input.goal.as_deref(),
-                    crate::memory_guidance(&input),
+                    guidance.as_deref(),
                     recalled.as_deref(),
                 ),
                 input.effort.as_deref(),

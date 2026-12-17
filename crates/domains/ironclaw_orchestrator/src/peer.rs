@@ -487,7 +487,7 @@ fn remote_request_key(caller: &str, key: &str) -> String {
     format!("peer_{}", hex::encode(&digest[..16]))
 }
 
-fn peer_error(error: PeerLinkError) -> OrchestratorError {
+pub(crate) fn peer_error(error: PeerLinkError) -> OrchestratorError {
     OrchestratorError::request(error.code(), error.to_string())
 }
 
@@ -559,7 +559,11 @@ impl Engine {
         }
     }
 
-    async fn peer_request(&self, ctx: &CallContext, input: Value) -> Result<PeerToolRequest> {
+    pub(crate) async fn peer_request(
+        &self,
+        ctx: &CallContext,
+        input: Value,
+    ) -> Result<PeerToolRequest> {
         let origin_label = match self.peers()?.local_environment().await {
             Ok((_, label)) => label,
             Err(_) => "another machine".to_string(),
@@ -620,9 +624,15 @@ impl Engine {
             }
             _ => {}
         }
+        if name == "t3_thread" && input["action"] == "search" && raw.eq_ignore_ascii_case("all") {
+            return self.search_everywhere(ctx, input).await;
+        }
         let link = self.resolve_link(raw).await?;
         if name == "t3_delegate" {
             return self.remote_delegate(ctx, &link, input).await;
+        }
+        if name == "t3_files" && input["action"] == "fetch" {
+            return self.fetch_file(ctx, &link, input).await;
         }
         if name == "t3_task"
             && let Some(local) = self.remote_task_for_local_view(input).await?
@@ -1364,10 +1374,14 @@ impl Engine {
         let Some(peers) = self.peer_links.get() else {
             return Value::Null;
         };
-        let local = match peers.local_environment().await {
+        let device = peers.local_device();
+        let mut local = match peers.local_environment().await {
             Ok((id, label)) => json!({"environmentId": id.as_str(), "label": label, "local": true}),
             Err(_) => json!({"local": true}),
         };
+        local["os"] = json!(device.os);
+        local["arch"] = json!(device.arch);
+        local["hostname"] = json!(device.hostname);
         let links: Vec<Value> = match peers.links().await {
             Ok(links) => links
                 .into_iter()
@@ -1376,6 +1390,7 @@ impl Engine {
                         "environmentId": l.environment_id, "label": l.label,
                         "access": l.access.as_str(), "preference": l.preference,
                         "expiresAt": l.expires_at, "revoked": l.revoked,
+                        "os": l.device.os, "arch": l.device.arch, "hostname": l.device.hostname,
                     })
                 })
                 .collect(),

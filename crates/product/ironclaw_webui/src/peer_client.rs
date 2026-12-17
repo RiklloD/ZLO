@@ -30,9 +30,9 @@ use ironclaw_product_contracts::environment_access::{
 };
 use ironclaw_product_contracts::operator_secrets::OperatorSecretValueStore;
 use ironclaw_product_contracts::peer::{
-    BalancePreference, EnvironmentResources, LinkEnvironmentRequest, PEER_LINK_EXPIRES_HEADER,
-    PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords, PeerLinkService,
-    PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
+    BalancePreference, DeviceFacts, EnvironmentResources, LinkEnvironmentRequest,
+    PEER_LINK_EXPIRES_HEADER, PEER_RESOURCES_PATH, PEER_SELF_PATH, PeerLinkError, PeerLinkRecords,
+    PeerLinkService, PeerLinkSummary, PeerToolRequest, peer_link_token_handle, peer_tool_path,
 };
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
@@ -402,6 +402,25 @@ fn normalize_base(raw: &str) -> String {
     raw.trim().trim_end_matches('/').to_string()
 }
 
+/// This machine's short host name, read once (`hostname -s`, else
+/// `/etc/hostname`). `None` when neither answers.
+pub(crate) fn host_name() -> Option<String> {
+    static NAME: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let from_command = std::process::Command::new("hostname")
+            .arg("-s")
+            .output()
+            .ok() // silent-ok: no `hostname` binary; /etc/hostname follows
+            .filter(|out| out.status.success())
+            .and_then(|out| String::from_utf8(out.stdout).ok());
+        from_command
+            .or_else(|| std::fs::read_to_string("/etc/hostname").ok()) // silent-ok: optional fact
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    })
+    .clone()
+}
+
 #[async_trait]
 impl PeerLinkService for HttpPeerLinkService {
     async fn local_environment(&self) -> Result<(EnvironmentId, String), PeerLinkError> {
@@ -411,6 +430,10 @@ impl PeerLinkService for HttpPeerLinkService {
             .await
             .map_err(|_| PeerLinkError::Unavailable)?;
         Ok((identity.environment_id, identity.label))
+    }
+
+    fn local_device(&self) -> DeviceFacts {
+        DeviceFacts::this_build(host_name())
     }
 
     async fn links(&self) -> Result<Vec<PeerLinkSummary>, PeerLinkError> {
@@ -519,6 +542,7 @@ impl PeerLinkService for HttpPeerLinkService {
             expires_at: now + chrono::Duration::days(PEER_LINK_TTL_DAYS),
             preference: previous.as_ref().map(|p| p.preference).unwrap_or_default(),
             revoked: false,
+            device: descriptor.device.clone(),
         };
         self.records.put(&link).await?;
         // Prove the grant works as a peer link before reporting success.

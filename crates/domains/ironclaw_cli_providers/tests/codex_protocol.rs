@@ -166,6 +166,7 @@ fn input() -> TurnInput {
         profile: None,
         files: Vec::new(),
         work_dir: None,
+        linked_machines: None,
     }
 }
 
