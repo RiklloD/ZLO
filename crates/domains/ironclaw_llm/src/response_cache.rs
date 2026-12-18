@@ -444,6 +444,7 @@ mod tests {
         ) -> Result<CompletionResponse, LlmError> {
             self.call_count.fetch_add(1, Ordering::Relaxed);
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "ok".into(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -460,6 +461,7 @@ mod tests {
             _request: ToolCompletionRequest,
         ) -> Result<ToolCompletionResponse, LlmError> {
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some("ok".into()),
                 tool_calls: vec![],
                 input_tokens: 1,
@@ -588,6 +590,70 @@ mod tests {
         fallback.set_fallback_index(1);
 
         assert_ne!(cache_key("m", &primary), cache_key("m", &fallback));
+    }
+
+    /// Regression: `FailoverProvider` kept the serving provider per Tokio
+    /// task, and the cache read it back before its *next* call on that task,
+    /// keying that call by whichever provider served the previous one. Two
+    /// tasks then stored the same request under different models.
+    #[tokio::test]
+    async fn cache_key_over_failover_does_not_depend_on_the_calling_task() {
+        use crate::failover::FailoverProvider;
+
+        let injector = Arc::new(crate::testing::fault_injection::FaultInjector::sequence([
+            crate::testing::fault_injection::FaultAction::Fail(
+                crate::testing::fault_injection::FaultType::RequestFailed,
+            ),
+        ]));
+        let primary = Arc::new(
+            StubLlm::new("from primary")
+                .with_model_name("primary")
+                .with_fault_injector(injector),
+        );
+        let fallback = Arc::new(StubLlm::new("from fallback").with_model_name("fallback"));
+        let failover = FailoverProvider::new(vec![primary.clone(), fallback.clone()]).unwrap();
+        let cached = Arc::new(CachedProvider::new(
+            Arc::new(failover),
+            ResponseCacheConfig {
+                ttl: Duration::from_secs(60),
+                max_entries: 100,
+            },
+        ));
+        let ask = |text: &'static str| CompletionRequest::new(vec![ChatMessage::user(text)]);
+
+        let (first_done_tx, first_done_rx) = tokio::sync::oneshot::channel::<()>();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel::<()>();
+        let task_cached = Arc::clone(&cached);
+        let long_lived = tokio::spawn(async move {
+            // The primary fails once: the fallback serves this task's first call.
+            let first = task_cached.complete(ask("a")).await.unwrap();
+            assert_eq!(first.served_by_model.as_deref(), Some("fallback"));
+            first_done_tx.send(()).unwrap();
+            resume_rx.await.unwrap();
+            task_cached.complete(ask("c")).await.unwrap()
+        });
+        first_done_rx.await.unwrap();
+
+        // Another task: the primary has recovered and serves from here on.
+        let other = Arc::clone(&cached);
+        let second = tokio::spawn(async move { other.complete(ask("b")).await.unwrap() })
+            .await
+            .unwrap();
+        assert_eq!(second.served_by_model.as_deref(), Some("primary"));
+
+        resume_tx.send(()).unwrap();
+        let stored = long_lived.await.unwrap();
+        assert_eq!(stored.served_by_model.as_deref(), Some("primary"));
+        let provider_calls = primary.calls() + fallback.calls();
+
+        // A third task asks the same question and must find that entry.
+        let third = Arc::clone(&cached);
+        let replay = tokio::spawn(async move { third.complete(ask("c")).await.unwrap() })
+            .await
+            .unwrap();
+        assert_eq!(primary.calls() + fallback.calls(), provider_calls);
+        assert_eq!(cached.total_hits(), 1);
+        assert_eq!(replay.served_by_model.as_deref(), Some("primary"));
     }
 
     #[tokio::test]

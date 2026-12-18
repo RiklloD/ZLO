@@ -2569,6 +2569,9 @@ pub trait HostManagedModelStreamSink: Send + Sync {
     /// A sanitized reasoning fragment, appended to the ones before it, while
     /// the provider still streams. Dropped by default.
     async fn safe_reasoning_delta(&self, _safe_delta: String) {}
+
+    /// The provider call is alive but has nothing to show. No content.
+    async fn progress(&self) {}
 }
 
 /// Best-effort, process-local observation of the exact text prompt resolved at

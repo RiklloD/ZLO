@@ -306,15 +306,14 @@ async fn create_bedrock_provider(config: &LlmConfig) -> Result<Arc<dyn LlmProvid
 /// which is why a self-hosted local provider (Ollama, vLLM, …) fails even
 /// though `curl` to the same URL works. Remote hosts keep default proxy
 /// behavior, so this is a no-op for hosted providers behind a corporate proxy.
-fn provider_http_client(
-    provider_id: &str,
-    base_url: &str,
-    request_timeout_secs: u64,
-) -> Result<reqwest::Client, LlmError> {
+///
+/// No total request timeout: it would cut a long answer mid-body. The adapter
+/// bounds each buffered call instead (`RigAdapter::with_request_timeout`).
+fn provider_http_client(provider_id: &str, base_url: &str) -> Result<reqwest::Client, LlmError> {
     crate::url_check::build_http_client(
         provider_id,
         base_url,
-        crate::config::hardened_client_builder(request_timeout_secs),
+        crate::config::hardened_streaming_client_builder(),
     )
 }
 
@@ -442,14 +441,9 @@ fn create_openai_compat_from_registry(
         normalize_openai_base_url(&config.base_url)
     };
 
-    let mut builder =
-        openai::Client::builder()
-            .api_key(&api_key)
-            .http_client(provider_http_client(
-                &config.provider_id,
-                &config.base_url,
-                request_timeout_secs,
-            )?);
+    let mut builder = openai::Client::builder()
+        .api_key(&api_key)
+        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&normalized_base_url);
     }
@@ -484,6 +478,7 @@ fn create_openai_compat_from_registry(
     };
     let adapter = RigAdapter::new(model, &config.model)
         .with_provider_id(config.provider_id.clone())
+        .with_request_timeout(request_timeout_secs)
         .with_structured_output_support(true)
         .with_json_object_support(true)
         .with_prompt_cache_key_support(true)
@@ -532,11 +527,7 @@ fn create_ollama_from_registry(
     let client: ollama::Client = ollama::Client::builder()
         .base_url(&config.base_url)
         .api_key(Nothing)
-        .http_client(provider_http_client(
-            &config.provider_id,
-            &config.base_url,
-            request_timeout_secs,
-        )?)
+        .http_client(provider_http_client(&config.provider_id, &config.base_url)?)
         .build()
         .map_err(|e| LlmError::RequestFailed {
             provider: config.provider_id.clone(),
@@ -568,6 +559,7 @@ fn create_ollama_from_registry(
 
     let mut adapter = RigAdapter::new(model, &config.model)
         .with_provider_id(config.provider_id.clone())
+        .with_request_timeout(request_timeout_secs)
         .with_unsupported_params(config.unsupported_params.clone())
         .with_model_listing(models_endpoint)
         // Ollama's `/api/chat` takes plain JSON Schema; OpenAI strict-mode
@@ -607,14 +599,9 @@ fn create_deepseek_from_registry(
             provider: config.provider_id.clone(),
         })?;
 
-    let mut builder =
-        deepseek::Client::builder()
-            .api_key(&api_key)
-            .http_client(provider_http_client(
-                &config.provider_id,
-                &config.base_url,
-                request_timeout_secs,
-            )?);
+    let mut builder = deepseek::Client::builder()
+        .api_key(&api_key)
+        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&config.base_url);
     }
@@ -635,6 +622,7 @@ fn create_deepseek_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_request_timeout(request_timeout_secs)
             // rig-core 0.36's DeepSeek request serializer silently omits
             // `output_schema`; reject structured-output requests at the
             // provider boundary instead of claiming the contract was sent.
@@ -673,14 +661,9 @@ fn create_openrouter_from_registry(
     // `HTTP-Referer` or `X-Title` (canonical OpenRouter spelling) parses fine.
     let extra_headers = configured_extra_headers(config);
 
-    let mut builder =
-        openrouter::Client::builder()
-            .api_key(&api_key)
-            .http_client(provider_http_client(
-                &config.provider_id,
-                &config.base_url,
-                request_timeout_secs,
-            )?);
+    let mut builder = openrouter::Client::builder()
+        .api_key(&api_key)
+        .http_client(provider_http_client(&config.provider_id, &config.base_url)?);
     if !config.base_url.is_empty() {
         builder = builder.base_url(&config.base_url);
     }
@@ -705,6 +688,7 @@ fn create_openrouter_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_request_timeout(request_timeout_secs)
             // rig-core 0.36's OpenRouter request serializer silently omits
             // `output_schema`; reject structured-output requests at the
             // provider boundary instead of claiming the contract was sent.
@@ -750,14 +734,9 @@ fn create_gemini_from_registry(
     // request. Discard any persisted shim URL and use the native default.
     let base_url = sanitize_gemini_base_url(&config.base_url);
 
-    let mut builder =
-        gemini::Client::builder()
-            .api_key(&api_key)
-            .http_client(provider_http_client(
-                &config.provider_id,
-                &base_url,
-                request_timeout_secs,
-            )?);
+    let mut builder = gemini::Client::builder()
+        .api_key(&api_key)
+        .http_client(provider_http_client(&config.provider_id, &base_url)?);
     if !base_url.is_empty() {
         builder = builder.base_url(&base_url);
     }
@@ -796,6 +775,7 @@ fn create_gemini_from_registry(
     Ok(Arc::new(
         RigAdapter::new(model, &config.model)
             .with_provider_id(config.provider_id.clone())
+            .with_request_timeout(request_timeout_secs)
             .with_unsupported_params(config.unsupported_params.clone())
             .with_model_listing(models_endpoint)
             .with_effort_style(crate::reasoning_effort::EffortStyle::Gemini)
@@ -1338,10 +1318,12 @@ mod tests {
         ) -> Result<CompletionResponse, LlmError> {
             self.streaming_calls.fetch_add(1, Ordering::Relaxed);
             sink.text_delta("live".to_string()).await;
+            sink.progress().await;
             if let Some(gate) = &self.completion_gate {
                 gate.notified().await;
             }
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "live".to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -1367,10 +1349,12 @@ mod tests {
         ) -> Result<ToolCompletionResponse, LlmError> {
             self.streaming_calls.fetch_add(1, Ordering::Relaxed);
             sink.text_delta("tool-live".to_string()).await;
+            sink.progress().await;
             if let Some(gate) = &self.completion_gate {
                 gate.notified().await;
             }
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some("tool-live".to_string()),
                 tool_calls: Vec::new(),
                 input_tokens: 1,
@@ -1407,6 +1391,10 @@ mod tests {
                 reason = "a test that stopped observing deltas has dropped the receiver"
             )]
             let _ = self.0.send(delta);
+        }
+
+        async fn progress(&self) {
+            self.text_delta("<progress>".to_string()).await;
         }
     }
 
@@ -1547,6 +1535,8 @@ mod tests {
                 .as_deref(),
             Some("live")
         );
+        // Every decorator sink in the chain forwards a bare progress report.
+        assert_eq!(receiver.recv().await.as_deref(), Some("<progress>"));
         assert!(!streaming_call.is_finished());
         completion_gate.notify_one();
         let response = streaming_call
@@ -1572,6 +1562,7 @@ mod tests {
                 .as_deref(),
             Some("tool-live")
         );
+        assert_eq!(receiver.recv().await.as_deref(), Some("<progress>"));
         assert!(!tool_call.is_finished());
         completion_gate.notify_one();
         let response = tool_call
@@ -2348,15 +2339,22 @@ mod tests {
         // exercising a distinct code path, not the default falling back.
         let custom_timeout: u64 = DEFAULT_REQUEST_TIMEOUT_SECS * 2;
 
-        // Verify `provider_http_client` accepts and uses the custom timeout
-        // (loopback URL keeps the test hermetic — no network required).
-        let client_result =
-            provider_http_client("test-provider", "http://127.0.0.1:0", custom_timeout);
-        assert!(
-            client_result.is_ok(),
-            "provider_http_client must succeed with custom timeout: {:?}",
-            client_result.err(),
-        );
+        // The client itself carries no total timeout (loopback URL keeps the
+        // test hermetic — no network required).
+        let client_result = provider_http_client("test-provider", "http://127.0.0.1:0");
+        // Regression: a total timeout on this client cut every buffered
+        // answer that took longer than the request timeout (60 s by default).
+        let has_total_timeout = |client: &reqwest::Client| {
+            format!("{client:?}")
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == "TotalTimeout")
+        };
+        let with_total = crate::config::hardened_client_builder(custom_timeout)
+            .build()
+            .expect("client");
+        assert!(has_total_timeout(&with_total), "control: {with_total:?}");
+        let client = client_result.expect("provider_http_client must build");
+        assert!(!has_total_timeout(&client), "{client:?}");
 
         // Verify the param flows through `create_openai_compat_from_registry`.
         let openai_compat_config = RegistryProviderConfig::generic(

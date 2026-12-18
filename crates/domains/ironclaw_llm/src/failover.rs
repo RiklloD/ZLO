@@ -11,7 +11,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -130,12 +129,6 @@ pub struct FailoverProvider {
     epoch: Instant,
     /// Cooldown configuration.
     cooldown_config: CooldownConfig,
-    /// Request-scoped provider index keyed by Tokio task ID.
-    ///
-    /// This allows `effective_model_name()` to report the provider that handled
-    /// the *current* request, even when other concurrent requests update
-    /// `last_used`.
-    provider_for_task: Mutex<HashMap<tokio::task::Id, usize>>,
 }
 
 impl FailoverProvider {
@@ -186,7 +179,6 @@ impl FailoverProvider {
             cooldowns,
             epoch: Instant::now(),
             cooldown_config,
-            provider_for_task: Mutex::new(HashMap::new()),
         })
     }
 
@@ -198,28 +190,13 @@ impl FailoverProvider {
         self.epoch.elapsed().as_nanos() as u64
     }
 
-    /// Current Tokio task ID if available.
-    fn current_task_id() -> Option<tokio::task::Id> {
-        tokio::task::try_id()
-    }
-
-    /// Bind the selected provider index to the current task.
-    fn bind_provider_to_current_task(&self, provider_idx: usize) {
-        let Some(task_id) = Self::current_task_id() else {
-            return;
-        };
-        if let Ok(mut guard) = self.provider_for_task.lock() {
-            guard.insert(task_id, provider_idx);
-        }
-    }
-
-    /// Take and remove the provider index bound to the current task.
-    fn take_bound_provider_for_current_task(&self) -> Option<usize> {
-        let task_id = Self::current_task_id()?;
-        self.provider_for_task
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.remove(&task_id))
+    /// The model the provider at `index` reports for a request it served.
+    /// Stamped on the response, so the answer travels with the call instead
+    /// of living in state another request can overwrite.
+    fn served_by(&self, index: usize, requested_model: Option<&str>) -> Option<String> {
+        self.providers
+            .get(index)
+            .map(|provider| provider.effective_model_name(requested_model))
     }
 
     /// Try each provider in sequence until one succeeds or all fail.
@@ -400,6 +377,10 @@ impl CompletionStreamSink for FailoverStreamSink {
         self.inner.reasoning_delta(delta).await;
     }
 
+    async fn progress(&self) {
+        self.inner.progress().await;
+    }
+
     /// Forwarded unchanged and deliberately not counted as emitted text: a
     /// streamed tool call is speculative (see
     /// [`CompletionStreamSink::tool_call_ready`]), so failing over after one
@@ -452,7 +433,8 @@ impl LlmProvider for FailoverProvider {
         mut request: CompletionRequest,
     ) -> Result<CompletionResponse, LlmError> {
         let requested_index = Self::take_requested_fallback_index(&mut request.metadata)?;
-        let (provider_idx, response) = self
+        let requested_model = request.model.clone();
+        let (provider_idx, mut response) = self
             .try_providers(
                 requested_index,
                 |provider| {
@@ -462,8 +444,8 @@ impl LlmProvider for FailoverProvider {
                 || true,
             )
             .await?;
-        if requested_index.is_none() {
-            self.bind_provider_to_current_task(provider_idx);
+        if response.served_by_model.is_none() {
+            response.served_by_model = self.served_by(provider_idx, requested_model.as_deref());
         }
         Ok(response)
     }
@@ -474,8 +456,9 @@ impl LlmProvider for FailoverProvider {
         sink: Arc<dyn CompletionStreamSink>,
     ) -> Result<CompletionResponse, LlmError> {
         let requested_index = Self::take_requested_fallback_index(&mut request.metadata)?;
+        let requested_model = request.model.clone();
         let emitted_text = Arc::new(AtomicBool::new(false));
-        let (provider_idx, response) = self
+        let (provider_idx, mut response) = self
             .try_providers(
                 requested_index,
                 |provider| {
@@ -490,8 +473,8 @@ impl LlmProvider for FailoverProvider {
                 || !emitted_text.load(Ordering::Relaxed),
             )
             .await?;
-        if requested_index.is_none() {
-            self.bind_provider_to_current_task(provider_idx);
+        if response.served_by_model.is_none() {
+            response.served_by_model = self.served_by(provider_idx, requested_model.as_deref());
         }
         Ok(response)
     }
@@ -501,7 +484,8 @@ impl LlmProvider for FailoverProvider {
         mut request: ToolCompletionRequest,
     ) -> Result<ToolCompletionResponse, LlmError> {
         let requested_index = Self::take_requested_fallback_index(&mut request.metadata)?;
-        let (provider_idx, response) = self
+        let requested_model = request.model.clone();
+        let (provider_idx, mut response) = self
             .try_providers(
                 requested_index,
                 |provider| {
@@ -511,8 +495,8 @@ impl LlmProvider for FailoverProvider {
                 || true,
             )
             .await?;
-        if requested_index.is_none() {
-            self.bind_provider_to_current_task(provider_idx);
+        if response.served_by_model.is_none() {
+            response.served_by_model = self.served_by(provider_idx, requested_model.as_deref());
         }
         Ok(response)
     }
@@ -523,8 +507,9 @@ impl LlmProvider for FailoverProvider {
         sink: Arc<dyn CompletionStreamSink>,
     ) -> Result<ToolCompletionResponse, LlmError> {
         let requested_index = Self::take_requested_fallback_index(&mut request.metadata)?;
+        let requested_model = request.model.clone();
         let emitted_text = Arc::new(AtomicBool::new(false));
-        let (provider_idx, response) = self
+        let (provider_idx, mut response) = self
             .try_providers(
                 requested_index,
                 |provider| {
@@ -543,8 +528,8 @@ impl LlmProvider for FailoverProvider {
                 || !emitted_text.load(Ordering::Relaxed),
             )
             .await?;
-        if requested_index.is_none() {
-            self.bind_provider_to_current_task(provider_idx);
+        if response.served_by_model.is_none() {
+            response.served_by_model = self.served_by(provider_idx, requested_model.as_deref());
         }
         Ok(response)
     }
@@ -621,10 +606,6 @@ impl LlmProvider for FailoverProvider {
     }
 
     fn effective_model_name(&self, requested_model: Option<&str>) -> String {
-        if let Some(provider_idx) = self.take_bound_provider_for_current_task() {
-            return self.providers[provider_idx].effective_model_name(requested_model);
-        }
-
         self.providers[self.last_used.load(Ordering::Relaxed)].effective_model_name(requested_model)
     }
 
@@ -696,6 +677,7 @@ mod tests {
             }
             match self.result {
                 Ok(content) => Ok(CompletionResponse {
+                    served_by_model: None,
                     content: content.to_string(),
                     input_tokens: 1,
                     output_tokens: 1,
@@ -730,6 +712,7 @@ mod tests {
             }
             match self.result {
                 Ok(content) => Ok(ToolCompletionResponse {
+                    served_by_model: None,
                     content: Some(content.to_string()),
                     tool_calls: Vec::new(),
                     input_tokens: 1,
@@ -913,6 +896,7 @@ mod tests {
                 input_cost: Decimal::ZERO,
                 output_cost: Decimal::ZERO,
                 complete_result: Mutex::new(Some(Ok(CompletionResponse {
+                    served_by_model: None,
                     content: content.to_string(),
                     input_tokens: 10,
                     output_tokens: 5,
@@ -923,6 +907,7 @@ mod tests {
                     usage_source: ironclaw_host_api::resource::ModelUsageSource::Provider,
                 }))),
                 tool_complete_result: Mutex::new(Some(Ok(ToolCompletionResponse {
+                    served_by_model: None,
                     content: Some(content.to_string()),
                     tool_calls: vec![],
                     input_tokens: 10,
@@ -1164,55 +1149,93 @@ mod tests {
         assert_eq!(failover.cost_per_token(), (fallback_cost, fallback_cost));
     }
 
-    // Test: model reporting is request-scoped under concurrent requests.
-    #[tokio::test]
-    async fn effective_model_name_is_request_scoped_under_concurrency() {
+    // Regression: the serving provider used to be kept in a map keyed by
+    // Tokio task id. An entry nobody read back was never removed, and the
+    // next `effective_model_name` on that task returned the previous call's
+    // provider. The serving model now travels on the response itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn serving_model_is_carried_on_each_response_under_concurrency() {
         let config = CooldownConfig {
             cooldown_duration: Duration::from_secs(60),
-            failure_threshold: 3,
+            failure_threshold: u32::MAX,
         };
-        let primary = Arc::new(MultiCallMockProvider::fail_then_ok("primary", 1));
+        // The primary fails its first 16 calls, then recovers, so concurrent
+        // requests are served by both providers while `last_used` flips.
+        let primary = Arc::new(MultiCallMockProvider::fail_then_ok("primary", 16));
         let fallback = Arc::new(MultiCallMockProvider::always_ok("fallback"));
         let failover =
             Arc::new(FailoverProvider::with_cooldown(vec![primary, fallback], config).unwrap());
 
-        let (first_done_tx, first_done_rx) = tokio::sync::oneshot::channel::<()>();
-        let (second_done_tx, second_done_rx) = tokio::sync::oneshot::channel::<()>();
+        let tasks = (0..64)
+            .map(|index| {
+                let failover = Arc::clone(&failover);
+                tokio::spawn(async move {
+                    // Two calls per task: a per-task binding would hand the
+                    // second call the first one's provider.
+                    let (first, second) = if index % 2 == 0 {
+                        let first = failover.complete(make_request()).await.unwrap();
+                        let second = failover.complete(make_request()).await.unwrap();
+                        (
+                            (first.content, first.served_by_model),
+                            (second.content, second.served_by_model),
+                        )
+                    } else {
+                        let first = failover
+                            .complete_with_tools(make_tool_request())
+                            .await
+                            .unwrap();
+                        let second = failover
+                            .complete_with_tools(make_tool_request())
+                            .await
+                            .unwrap();
+                        (
+                            (first.content.unwrap(), first.served_by_model),
+                            (second.content.unwrap(), second.served_by_model),
+                        )
+                    };
+                    [first, second]
+                })
+            })
+            .collect::<Vec<_>>();
 
-        let failover_a = Arc::clone(&failover);
-        let task_a = tokio::spawn(async move {
-            // First request: primary fails once, fallback serves.
-            let _ = failover_a.complete(make_request()).await.unwrap();
-            first_done_tx
-                .send(())
-                .expect("the second task waits for this signal");
+        let mut served_by_fallback = 0;
+        for task in tasks {
+            for (content, served_by) in task.await.unwrap() {
+                let served_by = served_by.expect("failover names the serving model");
+                // The mock's content names the provider that really answered.
+                assert_eq!(content, format!("{served_by} ok"));
+                served_by_fallback += usize::from(served_by == "fallback");
+            }
+        }
+        assert_eq!(served_by_fallback, 16, "one per primary failure");
+    }
 
-            // Wait until the second request finishes and updates global state.
-            second_done_rx
-                .await
-                .expect("the second task signals before finishing");
-            failover_a.effective_model_name(None)
-        });
+    #[tokio::test]
+    async fn serving_model_is_carried_on_streaming_and_explicit_route_responses() {
+        let failover = FailoverProvider::new(vec![
+            Arc::new(MultiCallMockProvider::always_fail("primary")),
+            Arc::new(MultiCallMockProvider::always_ok("fallback")),
+        ])
+        .unwrap();
+        let sink: Arc<dyn CompletionStreamSink> = Arc::new(DiscardingDeltaSink);
 
-        let failover_b = Arc::clone(&failover);
-        let task_b = tokio::spawn(async move {
-            first_done_rx
-                .await
-                .expect("the first task signals after its request");
-            // Second request: primary now succeeds.
-            let _ = failover_b.complete(make_request()).await.unwrap();
-            let model = failover_b.effective_model_name(None);
-            second_done_tx
-                .send(())
-                .expect("the first task waits for this signal");
-            model
-        });
+        let streamed = failover
+            .complete_streaming(make_request(), Arc::clone(&sink))
+            .await
+            .unwrap();
+        assert_eq!(streamed.served_by_model.as_deref(), Some("fallback"));
+        let streamed = failover
+            .complete_with_tools_streaming(make_tool_request(), sink)
+            .await
+            .unwrap();
+        assert_eq!(streamed.served_by_model.as_deref(), Some("fallback"));
 
-        let model_b = task_b.await.unwrap();
-        let model_a = task_a.await.unwrap();
-
-        assert_eq!(model_a, "fallback");
-        assert_eq!(model_b, "primary");
+        let mut routed = make_request();
+        routed
+            .metadata
+            .insert(FALLBACK_INDEX_METADATA_KEY.to_string(), "1".to_string());
+        let routed = failover.complete(routed).await.unwrap();
+        assert_eq!(routed.served_by_model.as_deref(), Some("fallback"));
     }
 
     // Test: list_models aggregates from all providers.
@@ -1317,6 +1340,7 @@ mod tests {
                 });
             }
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: format!("{} ok", self.name),
                 input_tokens: 10,
                 output_tokens: 5,
@@ -1345,6 +1369,7 @@ mod tests {
                 });
             }
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some(format!("{} ok", self.name)),
                 tool_calls: vec![],
                 input_tokens: 10,
@@ -1999,6 +2024,7 @@ mod tests {
                 });
             }
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: None,
                 tool_calls: vec![call],
                 input_tokens: 1,

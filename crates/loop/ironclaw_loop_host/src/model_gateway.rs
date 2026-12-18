@@ -359,6 +359,10 @@ impl HostManagedModelStreamSink for LoopProgressHostStreamSink {
     async fn safe_reasoning_delta(&self, safe_delta: String) {
         self.inner.model_reasoning_update(safe_delta).await;
     }
+
+    async fn progress(&self) {
+        self.inner.model_progress().await;
+    }
 }
 
 impl<S, G> ThreadBackedLoopModelGateway<S, G>
@@ -2193,6 +2197,7 @@ fn recover_textual_tool_calls_from_tool_response(
         "reborn model gateway recovered capability calls from textual provider response"
     );
     Ok(ToolCompletionResponse {
+        served_by_model: response.served_by_model,
         content: Some(clean_response(content)),
         tool_calls: recovered_tool_calls,
         input_tokens: response.input_tokens,
@@ -3729,6 +3734,7 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(request);
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "done".to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -3801,6 +3807,36 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(safe_delta);
         }
+    }
+
+    /// A provider's bare progress report must reach the loop's progress sink
+    /// (which re-arms the model-call idle watchdog), even through a sink
+    /// that declines text.
+    #[tokio::test]
+    async fn provider_stream_sink_forwards_contentless_progress_to_the_loop() {
+        #[derive(Default)]
+        struct CountingLoopSink(std::sync::atomic::AtomicUsize);
+
+        #[async_trait]
+        impl LoopModelProgressSink for CountingLoopSink {
+            async fn model_text_update(&self, _safe_text: String) {}
+
+            async fn model_progress(&self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+
+        let loop_sink = Arc::new(CountingLoopSink::default());
+        let sink = ProviderStreamSink::new(Arc::new(LoopProgressHostStreamSink {
+            inner: loop_sink.clone(),
+        }));
+        CompletionStreamSink::progress(&sink).await;
+        assert_eq!(loop_sink.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Declining text does not decline progress (the default is a no-op).
+        ProviderStreamSink::new(Arc::new(StreamedCallsOnlySink))
+            .progress()
+            .await;
     }
 
     #[tokio::test]
@@ -4700,6 +4736,7 @@ mod tests {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .push(request);
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "done".to_string(),
                 input_tokens: 1,
                 output_tokens: 1,
@@ -5093,6 +5130,7 @@ mod tests {
         };
 
         let response = ToolCompletionResponse {
+            served_by_model: None,
             content: Some(
                 "Searching now.\nto=demo__echo weirdjson\n{\"message\":\"hello\"}".to_string(),
             ),
@@ -5171,6 +5209,7 @@ mod tests {
         };
 
         let response = ToolCompletionResponse {
+            served_by_model: None,
             content: Some("Calling tool.".to_string()),
             tool_calls: vec![ToolCall {
                 id: "call_1".to_string(),

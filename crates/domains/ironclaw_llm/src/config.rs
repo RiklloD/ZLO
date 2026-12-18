@@ -323,6 +323,24 @@ pub const TRANSCRIPTION_REQUEST_TIMEOUT_SECS: u64 = 120;
 /// without letting a stuck call hold a voice session open.
 pub const SPEECH_REQUEST_TIMEOUT_SECS: u64 = 60;
 
+/// Wall-clock bound on one buffered (non-streaming) model completion when the
+/// request timeout was left at [`DEFAULT_REQUEST_TIMEOUT_SECS`]. A buffered
+/// answer arrives whole, so its bound has to cover the full generation; the
+/// default request timeout is sized for time-to-first-byte and killed any
+/// answer that took longer than a minute.
+pub const BUFFERED_COMPLETION_TIMEOUT_SECS: u64 = 300;
+
+/// The bound for one buffered completion: an explicitly configured request
+/// timeout is kept as it is (shorter or longer); the default is raised to
+/// [`BUFFERED_COMPLETION_TIMEOUT_SECS`].
+pub(crate) fn buffered_completion_timeout(request_timeout_secs: u64) -> std::time::Duration {
+    std::time::Duration::from_secs(if request_timeout_secs == DEFAULT_REQUEST_TIMEOUT_SECS {
+        BUFFERED_COMPLETION_TIMEOUT_SECS
+    } else {
+        request_timeout_secs
+    })
+}
+
 /// Base reqwest builder carrying the transport hygiene every LLM HTTP client
 /// shares: a connect-handshake cap, TCP keepalive, and a bounded idle
 /// connection pool.

@@ -353,6 +353,10 @@ impl CompletionStreamSink for StreamingAttemptSink {
         self.inner.reasoning_delta(delta).await;
     }
 
+    async fn progress(&self) {
+        self.inner.progress().await;
+    }
+
     /// Forwarded unchanged and deliberately not counted as emitted text: a
     /// streamed tool call is speculative (see
     /// [`CompletionStreamSink::tool_call_ready`]), so retrying after one
@@ -689,6 +693,7 @@ mod tests {
         ) -> Result<CompletionResponse, LlmError> {
             self.stream_or_fail(sink).await?;
             Ok(CompletionResponse {
+                served_by_model: None,
                 content: "Hello".to_string(),
                 finish_reason: crate::provider::FinishReason::Stop,
                 input_tokens: 1,
@@ -717,6 +722,7 @@ mod tests {
         ) -> Result<ToolCompletionResponse, LlmError> {
             self.stream_or_fail(sink).await?;
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: Some("Hello".to_string()),
                 tool_calls: Vec::new(),
                 finish_reason: crate::provider::FinishReason::Stop,
@@ -1387,6 +1393,7 @@ mod tool_call_forwarding_tests {
                 });
             }
             Ok(ToolCompletionResponse {
+                served_by_model: None,
                 content: None,
                 tool_calls: vec![call],
                 input_tokens: 1,

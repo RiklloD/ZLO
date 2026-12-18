@@ -380,6 +380,7 @@ impl ironclaw_llm::LlmProvider for RecordingLlmProvider {
             .expect("recording provider request lock poisoned")
             .push(request.model);
         Ok(ironclaw_llm::CompletionResponse {
+            served_by_model: None,
             content: "ok".to_string(),
             input_tokens: 1,
             output_tokens: 1,
@@ -400,6 +401,7 @@ impl ironclaw_llm::LlmProvider for RecordingLlmProvider {
             .expect("recording provider request lock poisoned")
             .push(request.model);
         Ok(ironclaw_llm::ToolCompletionResponse {
+            served_by_model: None,
             content: Some("ok".to_string()),
             tool_calls: Vec::new(),
             input_tokens: 1,
@@ -850,6 +852,7 @@ impl ironclaw_llm::LlmProvider for CountingOverrideProvider {
     ) -> Result<ironclaw_llm::CompletionResponse, ironclaw_llm::LlmError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(ironclaw_llm::CompletionResponse {
+            served_by_model: None,
             content: "override-driven".to_string(),
             input_tokens: 0,
             output_tokens: 0,
@@ -867,6 +870,7 @@ impl ironclaw_llm::LlmProvider for CountingOverrideProvider {
     ) -> Result<ironclaw_llm::ToolCompletionResponse, ironclaw_llm::LlmError> {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(ironclaw_llm::ToolCompletionResponse {
+            served_by_model: None,
             content: Some("override-driven".to_string()),
             tool_calls: Vec::new(),
             input_tokens: 0,

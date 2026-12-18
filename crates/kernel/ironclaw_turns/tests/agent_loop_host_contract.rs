@@ -3353,6 +3353,89 @@ impl LoopModelGateway for HangingLoopModelGateway {
     }
 }
 
+/// A call that shows nothing for three minutes: with `reports`, it says it is
+/// alive every 60 s (a model writing one large tool call); without, it is
+/// silent the whole time.
+struct ContentlessLoopModelGateway {
+    reports: bool,
+}
+
+#[async_trait]
+impl LoopModelGateway for ContentlessLoopModelGateway {
+    async fn stream_model(
+        &self,
+        _request: LoopModelGatewayRequest,
+    ) -> Result<LoopModelResponse, LoopModelGatewayError> {
+        panic!("progress-aware entry point must be used")
+    }
+
+    async fn stream_model_with_progress(
+        &self,
+        request: LoopModelGatewayRequest,
+        progress_sink: Arc<dyn LoopModelProgressSink>,
+    ) -> Result<LoopModelResponse, LoopModelGatewayError> {
+        for _ in 0..3 {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            if self.reports {
+                progress_sink.model_progress().await;
+            }
+        }
+        Ok(success_response(&request.context))
+    }
+}
+
+/// Regression: the 75 s idle watchdog counted only text and reasoning, so a
+/// model that spent longer than that writing one tool call's arguments was
+/// killed as timed out. Bare progress reports keep the call alive; a call
+/// that reports nothing is still cut off.
+#[tokio::test(start_paused = true)]
+async fn host_managed_model_port_idle_watchdog_counts_contentless_progress() {
+    let context = claimed_run_context().await;
+    let request = || LoopModelRequest {
+        inline_messages: Vec::new(),
+        messages: vec![LoopModelMessage {
+            role: "user".to_string(),
+            content_ref: LoopMessageRef::new("msg:user-message").unwrap(),
+        }],
+        surface_version: Some(CapabilitySurfaceVersion::new("surface-v1").unwrap()),
+        model_preference: Some(context.resolved_run_profile.model_profile_id.clone()),
+        fallback_index: 0,
+        iteration: 0,
+        capability_view: None,
+        tool_choice: None,
+    };
+
+    let milestone_sink = Arc::new(InMemoryLoopHostMilestoneSink::default());
+    let reporting = HostManagedLoopModelPort::new(
+        context.clone(),
+        Arc::new(ContentlessLoopModelGateway { reports: true }),
+        milestone_sink.clone(),
+    );
+    reporting
+        .stream_model(request())
+        .await
+        .expect("contentless progress must reset the model-call idle timeout");
+    assert!(
+        !milestone_sink
+            .milestones()
+            .iter()
+            .any(|milestone| milestone.kind.kind_name() == "model_failed"),
+        "a call that kept reporting progress must not be recorded as failed"
+    );
+
+    let silent = HostManagedLoopModelPort::new(
+        context.clone(),
+        Arc::new(ContentlessLoopModelGateway { reports: false }),
+        Arc::new(InMemoryLoopHostMilestoneSink::default()),
+    );
+    let error = silent
+        .stream_model(request())
+        .await
+        .expect_err("a call that reports nothing must still time out");
+    assert_eq!(error.kind, AgentLoopHostErrorKind::Unavailable);
+    assert_eq!(error.safe_summary, "model gateway timed out");
+}
+
 #[tokio::test(start_paused = true)]
 async fn host_managed_model_port_times_out_a_hung_gateway() {
     let context = claimed_run_context().await;

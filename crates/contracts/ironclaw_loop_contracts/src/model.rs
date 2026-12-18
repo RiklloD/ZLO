@@ -266,6 +266,11 @@ pub trait LoopModelProgressSink: Send + Sync {
     /// before, while the call is still streaming. Hosts that only surface the
     /// reasoning after the call may ignore it.
     async fn model_reasoning_update(&self, _safe_delta: String) {}
+
+    /// The call is alive but has nothing to show (the model is writing tool
+    /// arguments, or a bounded buffered request is still waiting). Carries no
+    /// content; a host uses it only to re-arm its idle watchdog.
+    async fn model_progress(&self) {}
 }
 
 /// Provider/model policy guard consulted before dispatching a model call.

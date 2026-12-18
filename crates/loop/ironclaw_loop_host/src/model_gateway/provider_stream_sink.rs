@@ -315,6 +315,11 @@ impl CompletionStreamSink for ProviderStreamSink {
         }
     }
 
+    /// Forwarded even to a sink that declines text: it carries none.
+    async fn progress(&self) {
+        self.inner.progress().await;
+    }
+
     fn text_is_visible(&self) -> bool {
         self.inner.accepts_safe_text_updates()
     }

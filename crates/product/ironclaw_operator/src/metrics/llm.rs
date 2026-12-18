@@ -27,12 +27,9 @@ use super::{LlmRequestLabels, LlmResponseRecord, LlmTokenUsage, OperatorMetrics}
 ///   [`ModelRoute`] the `ProviderRouter` dispatches on) is attributed to the
 ///   provider it names; any other request to the chain's own `provider_id()`
 ///   (`failover` when the chain is a failover set).
-/// - **model** — read **after** the call through `effective_model_name`,
-///   so a failover chain that served the request from a later provider
-///   reports that provider's model (`FailoverProvider` binds the serving
-///   provider to the calling task on completion). This decorator is the
-///   outermost provider and the gateway does not read the binding after
-///   completion, so taking it here starves no other reader.
+/// - **model** — the response's `served_by_model` when a failover chain
+///   stamped one (the provider that served this very request), otherwise
+///   `effective_model_name` for the request.
 pub struct MetricsLlmProvider {
     inner: Arc<dyn LlmProvider>,
     metrics: Arc<OperatorMetrics>,
@@ -49,6 +46,7 @@ impl MetricsLlmProvider {
         started: Instant,
         result: &Result<T, LlmError>,
         usage: impl FnOnce(&T) -> LlmResponseRecord,
+        served_by: impl FnOnce(&T) -> Option<&str>,
     ) {
         let elapsed = started.elapsed();
         let outcome = match result {
@@ -62,7 +60,12 @@ impl MetricsLlmProvider {
             Some(provider) => (provider, false),
             None => (self.inner.provider_id(), true),
         };
-        let model = self.inner.effective_model_name(requested_model);
+        let model = result
+            .as_ref()
+            .ok()
+            .and_then(served_by)
+            .map(str::to_string)
+            .unwrap_or_else(|| self.inner.effective_model_name(requested_model));
         self.metrics.record_llm_request(
             LlmRequestLabels {
                 provider: &provider,
@@ -141,7 +144,13 @@ impl LlmProvider for MetricsLlmProvider {
         let requested = request.model.clone();
         let started = Instant::now();
         let result = self.inner.complete(request).await;
-        self.record(requested.as_deref(), started, &result, completion_usage);
+        self.record(
+            requested.as_deref(),
+            started,
+            &result,
+            completion_usage,
+            |response| response.served_by_model.as_deref(),
+        );
         result
     }
 
@@ -153,7 +162,13 @@ impl LlmProvider for MetricsLlmProvider {
         let requested = request.model.clone();
         let started = Instant::now();
         let result = self.inner.complete_streaming(request, sink).await;
-        self.record(requested.as_deref(), started, &result, completion_usage);
+        self.record(
+            requested.as_deref(),
+            started,
+            &result,
+            completion_usage,
+            |response| response.served_by_model.as_deref(),
+        );
         result
     }
 
@@ -169,6 +184,7 @@ impl LlmProvider for MetricsLlmProvider {
             started,
             &result,
             tool_completion_usage,
+            |response| response.served_by_model.as_deref(),
         );
         result
     }
@@ -189,6 +205,7 @@ impl LlmProvider for MetricsLlmProvider {
             started,
             &result,
             tool_completion_usage,
+            |response| response.served_by_model.as_deref(),
         );
         result
     }
