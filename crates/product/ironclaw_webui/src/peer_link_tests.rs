@@ -353,6 +353,16 @@ async fn linked_with(
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await });
 
+    let (service, records) = service_linked_at(base, left).await;
+    (service, recorder, revokes, records)
+}
+
+/// The linking side's service holding a link (record and token) to the
+/// receiver at `base`, expiring after `left`.
+async fn service_linked_at(
+    base: String,
+    left: chrono::Duration,
+) -> (HttpPeerLinkService, Arc<Records>) {
     let records = Arc::new(Records::default());
     let now = Utc::now();
     records
@@ -384,7 +394,120 @@ async fn linked_with(
         "test",
     )
     .unwrap();
-    (service, recorder, revokes, records)
+    (service, records)
+}
+
+/// The descriptor a receiver answering as [`ENV`] serves.
+fn test_descriptor() -> EnvironmentDescriptor {
+    EnvironmentDescriptor {
+        environment_id: ENV.into(),
+        label: "vps".into(),
+        server_version: "0.0.0-test".into(),
+        protocol_version: ENVIRONMENT_PROTOCOL_VERSION,
+        pairing: Vec::new(),
+        tailnet_url: None,
+        build_commit: None,
+        self_update: false,
+        addresses: Vec::new(),
+        peer_links: true,
+        device: Default::default(),
+    }
+}
+
+/// Forgetting never leaves a per-environment lock behind — not even for an
+/// environment that was never linked — and drops the forgotten environment's
+/// verified addresses.
+#[tokio::test]
+async fn forgetting_leaves_no_lock_or_verified_address_behind() {
+    let (service, _) = linked_to().await;
+    service
+        .call_tool(ENV, "t3_delegate", call(Some(false)))
+        .await
+        .unwrap();
+    assert_eq!(service.registry_sizes().0, 1, "the address was verified");
+
+    for n in 0..100 {
+        assert!(!service.forget(&format!("never-linked-{n}")).await.unwrap());
+    }
+    let (verified, locks) = service.registry_sizes();
+    assert_eq!(verified, 1, "another environment's forget keeps this one");
+    assert!(locks <= 1, "released locks are dropped, {locks} left");
+
+    assert!(service.forget(ENV).await.unwrap());
+    let (verified, locks) = service.registry_sizes();
+    assert_eq!(verified, 0, "a forgotten environment is verified afresh");
+    assert!(locks <= 1, "released locks are dropped, {locks} left");
+}
+
+/// A peer whose answers are over their byte budgets is refused cleanly: the
+/// oversized body is never buffered, and an oversized error body costs only
+/// its message.
+#[tokio::test]
+async fn an_oversized_peer_answer_is_refused_not_buffered() {
+    use ironclaw_product_contracts::peer::PEER_RESOURCES_PATH;
+    let app = Router::new()
+        .route(
+            ENVIRONMENT_DESCRIPTOR_PATH,
+            get(|| async { Json(test_descriptor()) }),
+        )
+        .route(
+            PEER_RESOURCES_PATH,
+            // One byte of JSON string more than the 16 MiB call budget.
+            get(|| async { Json(Value::String("a".repeat(16 * 1024 * 1024))) }),
+        )
+        .route(
+            &peer_tool_path("t3_delegate"),
+            axum::routing::post(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"message": "m".repeat(64 * 1024)})),
+                )
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (service, _) = service_linked_at(base, chrono::Duration::days(30)).await;
+
+    match service.resources(ENV).await {
+        Err(PeerLinkError::Refused(message)) => {
+            assert_eq!(message, "vps sent an unreadable answer");
+        }
+        other => panic!("an oversized answer must be refused, got {other:?}"),
+    }
+    match service
+        .call_tool(ENV, "t3_delegate", call(Some(false)))
+        .await
+    {
+        Err(PeerLinkError::Refused(message)) => {
+            assert_eq!(message, "vps answered 403 Forbidden");
+        }
+        other => panic!("an oversized error body must not be read, got {other:?}"),
+    }
+}
+
+/// A descriptor over its byte budget is not a ZLO backend: nothing is
+/// called there.
+#[tokio::test]
+async fn an_oversized_descriptor_is_not_trusted() {
+    let app = Router::new().route(
+        ENVIRONMENT_DESCRIPTOR_PATH,
+        get(|| async {
+            let mut descriptor = test_descriptor();
+            descriptor.label = "v".repeat(256 * 1024);
+            Json(descriptor)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let (service, _) = service_linked_at(base, chrono::Duration::days(30)).await;
+
+    assert!(matches!(
+        service.resources(ENV).await,
+        Err(PeerLinkError::Unreachable(_))
+    ));
+    assert_eq!(service.registry_sizes().0, 0);
 }
 
 /// A link in use never lapses: the receiver's renewed expiry comes back
