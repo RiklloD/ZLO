@@ -171,6 +171,12 @@ impl Store {
             self.close_committed().await?;
             return Ok((self.read_moved(thread).await?, entry));
         }
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == MoveState::SourceClosed)
+        {
+            return Ok((self.read_moved(thread).await?, entry));
+        }
         Ok((None, entry))
     }
 
@@ -547,6 +553,15 @@ impl Engine {
         let (moved, entry) = self.store.move_status(thread).await?;
         if let Some(to) = moved {
             return Err(moved_error(&to));
+        }
+        if entry
+            .as_ref()
+            .is_some_and(|e| e.state == MoveState::SourceClosed)
+        {
+            return Err(OrchestratorError::request(
+                "thread_moved",
+                "This thread already moved to another computer. Open it there, or start a new thread here.",
+            ));
         }
         let Some(entry) = entry.filter(MoveJournalEntry::open) else {
             return Ok(());

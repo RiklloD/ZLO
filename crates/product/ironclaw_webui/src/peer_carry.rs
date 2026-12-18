@@ -232,6 +232,7 @@ async fn send_parts(
         let request = ThreadMoveExportRequest {
             thread_id: thread_id.to_string(),
             part,
+            to_environment_id: Some(target.environment_id.clone()),
         };
         let page = invoke_local(surface, owner, THREAD_MOVE_EXPORT_COMMAND, request)
             .await
@@ -257,6 +258,7 @@ async fn send_parts(
             file: page.file,
             done: next.is_none(),
         };
+        let is_final = import.done;
         let answer = links
             .send_json(
                 &target.environment_id,
@@ -265,14 +267,16 @@ async fn send_parts(
             )
             .await
             .map_err(|error| match error {
-                PeerSendError::NotFound(label) => PeerLinkError::Refused(format!(
-                    "{label} needs an IronClaw update to receive direct thread moves."
-                )),
-                PeerSendError::Other(error) => error,
-            })
-            .map_err(|e| (e, true))?;
+                PeerSendError::NotFound(label) => (
+                    PeerLinkError::Refused(format!(
+                        "{label} needs an IronClaw update to receive direct thread moves."
+                    )),
+                    true,
+                ),
+                PeerSendError::Other(error) => (error, !is_final),
+            })?;
         let answer: ThreadMoveImportResponse =
-            decode(answer, &target.label).map_err(|e| (e, true))?;
+            decode(answer, &target.label).map_err(|e| (e, !is_final))?;
         let already_here = answer.already_here;
         let kept = first.get_or_insert_with(|| answer.clone());
         if answer.thread_id != kept.thread_id {
@@ -305,6 +309,7 @@ async fn abort(surface: &Arc<dyn ProductSurface>, owner: &ProductSurfaceCaller, 
     let request = ThreadMoveExportRequest {
         thread_id: thread_id.to_string(),
         part: THREAD_MOVE_ABORT_PART,
+        to_environment_id: None,
     };
     if let Err(error) = invoke_local(surface, owner, THREAD_MOVE_EXPORT_COMMAND, request).await {
         tracing::debug!(?error, "thread move: abort not delivered");

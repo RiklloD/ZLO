@@ -534,6 +534,7 @@ pub async fn thread_move_export(
     let request = ThreadMoveExportRequest {
         thread_id,
         part: body.part,
+        to_environment_id: None,
     };
     Ok(Json(
         invoke_product_command(

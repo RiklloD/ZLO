@@ -877,7 +877,7 @@ impl OrchestratedProductSurface {
         if req.part == THREAD_MOVE_ABORT_PART {
             sessions().remove(&key);
             let store = self.engine.store();
-            store.abort_move(&thread.thread_id, true, now_ms()).await?;
+            store.abort_move(&thread.thread_id, now_ms()).await?;
             return Ok(ThreadMoveExportPage {
                 header: None,
                 first_row: 0,
@@ -888,7 +888,13 @@ impl OrchestratedProductSurface {
         }
         let header = if req.part == 0 {
             let store = self.engine.store();
-            store.begin_move(&thread.thread_id, now_ms()).await?;
+            store
+                .begin_move(
+                    &thread.thread_id,
+                    req.to_environment_id.as_deref(),
+                    now_ms(),
+                )
+                .await?;
             let mut header = match self.engine.move_header(&thread).await {
                 Ok(h) => h,
                 Err(error) => {
@@ -920,11 +926,7 @@ impl OrchestratedProductSurface {
     /// A send's plan is gone (not the abort part): its hold goes unless its
     /// last part left. A failed write only leaves the lease to run out.
     async fn release_move(&self, thread: &ThreadId) {
-        let released = self
-            .engine
-            .store()
-            .abort_move(thread, false, now_ms())
-            .await;
+        let released = self.engine.store().abort_move(thread, now_ms()).await;
         super::soft("move release", released);
     }
 

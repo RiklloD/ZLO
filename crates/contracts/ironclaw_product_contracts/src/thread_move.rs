@@ -118,6 +118,10 @@ pub struct ThreadMoveExportRequest {
     pub thread_id: String,
     #[serde(default)]
     pub part: u32,
+    /// Optional destination environment id recorded at preparation so an
+    /// uncertain send cannot be retried to a different computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_environment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

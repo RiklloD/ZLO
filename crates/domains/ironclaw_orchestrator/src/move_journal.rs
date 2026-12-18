@@ -98,22 +98,52 @@ fn journal_row(r: &libsql::Row) -> Result<MoveJournalEntry> {
 }
 
 impl Store {
-    /// A send of `thread` starts (part 0): `prepared`, a new operation. A
-    /// send it replaces that may have landed keeps `target_may_hold`; a
-    /// thread already committed or closed is left as it is.
-    pub async fn begin_move(&self, thread: &ThreadId, now: Millis) -> Result<()> {
+    /// A send of `thread` starts (part 0): `prepared`. If a prior send may
+    /// already have landed (`target_may_hold`), retries stay pinned to the
+    /// same destination and operation id so an uncertain move cannot create a
+    /// second live copy on another computer; committed or closed threads stay.
+    pub async fn begin_move(
+        &self,
+        thread: &ThreadId,
+        to_environment: Option<&str>,
+        now: Millis,
+    ) -> Result<()> {
+        if let Some(existing) = self.move_journal(thread).await?
+            && existing.open()
+            && existing.target_may_hold
+            && let Some(dest) = existing.to_environment_id.as_deref()
+            && to_environment != Some(dest)
+        {
+            return Err(OrchestratorError::request(
+                "thread_moving",
+                "This thread may already have landed on another computer. \
+                 Retry moving it to the same destination to finish.",
+            ));
+        }
+        let dest = to_environment.map(s).unwrap_or(libsql::Value::Null);
         self.exec(
-            "INSERT INTO orch_move_journal (thread_id, operation_id, state, updated_at) \
-             VALUES (?1,?2,'prepared',?3) \
-             ON CONFLICT(thread_id) DO UPDATE SET operation_id = excluded.operation_id, \
-             state = 'prepared', to_environment = NULL, to_label = NULL, to_thread = NULL, \
+            "INSERT INTO orch_move_journal (thread_id, operation_id, to_environment, state, updated_at) \
+             VALUES (?1,?2,?4,'prepared',?3) \
+             ON CONFLICT(thread_id) DO UPDATE SET \
+             operation_id = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+               THEN operation_id ELSE excluded.operation_id END, \
+             state = 'prepared', \
+             to_environment = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+               THEN COALESCE(to_environment, excluded.to_environment) \
+               ELSE excluded.to_environment END, \
+             to_label = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+               THEN to_label ELSE NULL END, \
+             to_thread = CASE WHEN state IN ('prepared','sending') AND target_may_hold = 1 \
+               THEN to_thread ELSE NULL END, \
              target_may_hold = CASE WHEN state IN ('prepared','sending') THEN target_may_hold \
-             ELSE 0 END, updated_at = excluded.updated_at \
+               ELSE 0 END, \
+             updated_at = excluded.updated_at \
              WHERE state NOT IN ('target_committed','source_closed')",
             vec![
                 s(thread.as_str()),
                 s(uuid::Uuid::new_v4().simple().to_string()),
                 now.into(),
+                dest,
             ],
         )
         .await?;
@@ -134,14 +164,16 @@ impl Store {
         Ok(())
     }
 
-    /// The send stopped: `aborted`, the fence gone. Only `explicit` (the
-    /// abort part) ends a send whose last part left; a committed one stays.
-    pub async fn abort_move(&self, thread: &ThreadId, explicit: bool, now: Millis) -> Result<()> {
+    /// The send stopped before the last part left: `aborted`, the fence gone.
+    /// Once `target_may_hold` is set (the final part was handed out), an
+    /// ordinary abort never clears the fence — only reconciliation/completion
+    /// resolves ownership so both copies cannot accept turns.
+    pub async fn abort_move(&self, thread: &ThreadId, now: Millis) -> Result<()> {
         self.exec(
-            "UPDATE orch_move_journal SET state = 'aborted', target_may_hold = 0, updated_at = ?3 \
+            "UPDATE orch_move_journal SET state = 'aborted', updated_at = ?2 \
              WHERE thread_id = ?1 AND state IN ('prepared','sending') \
-             AND (?2 = 1 OR target_may_hold = 0)",
-            vec![s(thread.as_str()), i64::from(explicit).into(), now.into()],
+             AND target_may_hold = 0",
+            vec![s(thread.as_str()), now.into()],
         )
         .await?;
         Ok(())
@@ -250,7 +282,7 @@ mod tests {
         let t = tid("move-held-7b3");
         h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
         let store = h.engine.store();
-        store.begin_move(&t, now_ms()).await.unwrap();
+        store.begin_move(&t, Some("env-b"), now_ms()).await.unwrap();
         let err = h.engine.refuse_moved(&t).await.unwrap_err();
         assert_eq!(err.code(), "thread_moving");
         let record = store.thread(&t).await.unwrap().unwrap();
@@ -258,15 +290,16 @@ mod tests {
             h.engine.move_header(&record).await.is_ok(),
             "a send starts over"
         );
-        store.abort_move(&t, false, now_ms()).await.unwrap();
+        store.abort_move(&t, now_ms()).await.unwrap();
         assert!(h.engine.refuse_moved(&t).await.is_ok());
         let entry = store.move_journal(&t).await.unwrap().unwrap();
         assert_eq!(entry.state, super::MoveState::Aborted);
     }
 
     /// A crash mid-send: the fence is in the database, so the restarted
-    /// backend still holds the thread, until the abort part or (while the
-    /// last part never left) the lease running out.
+    /// backend still holds the thread, until abort (only before the last part)
+    /// or lease expiry. Once `target_may_hold` is set, ordinary aborts never
+    /// clear the fence, and retries stay pinned to the original destination.
     #[tokio::test]
     async fn a_send_cut_short_by_a_restart_stays_fenced_until_abort_or_lease_expiry() {
         use super::super::MOVE_HOLD_TTL;
@@ -279,7 +312,11 @@ mod tests {
         let now = now_ms();
         for t in [&aborted, &lapsed, &last_out] {
             h.engine.ensure_thread(t, &scope(), None).await.unwrap();
-            h.engine.store().begin_move(t, now).await.unwrap();
+            h.engine
+                .store()
+                .begin_move(t, Some("env-b"), now)
+                .await
+                .unwrap();
         }
         let store = h.engine.store();
         store.renew_move(&aborted, false, now).await.unwrap();
@@ -310,18 +347,23 @@ mod tests {
         let state = |t| async move { store.move_journal(t).await.unwrap().unwrap().state };
         assert_eq!(state(&lapsed).await, MoveState::Aborted);
 
-        // A plan that only went away (not the abort part) keeps the thread
-        // whose last part left; the abort part lets both go.
-        engine
+        // P1 #1: once `target_may_hold` is set, abort never clears the fence.
+        engine.store().abort_move(&last_out, now).await.unwrap();
+        assert_eq!(
+            code(engine.refuse_moved(&last_out).await),
+            Err("thread_moving".into())
+        );
+        // P1 #3: retrying an uncertain move to a DIFFERENT destination is refused.
+        let wrong_dest = engine
             .store()
-            .abort_move(&last_out, false, now)
+            .begin_move(&last_out, Some("env-c"), now)
             .await
-            .unwrap();
-        assert!(engine.refuse_moved(&last_out).await.is_err());
-        // A send started over is a new operation, and still fenced.
+            .unwrap_err();
+        assert_eq!(wrong_dest.code(), "thread_moving");
+        // Retrying to the SAME destination succeeds and preserves operation_id + fence.
         engine
             .store()
-            .begin_move(&last_out, now - 3 * ttl)
+            .begin_move(&last_out, Some("env-b"), now - 3 * ttl)
             .await
             .unwrap();
         let again = engine
@@ -330,13 +372,38 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_ne!(again.operation_id, first.operation_id);
+        assert_eq!(again.operation_id, first.operation_id);
+        assert_eq!(again.to_environment_id.as_deref(), Some("env-b"));
         assert!(again.target_may_hold && again.state == MoveState::Prepared);
-        for t in [&aborted, &last_out] {
-            engine.store().abort_move(t, true, now).await.unwrap();
-            assert_eq!(code(engine.refuse_moved(t).await), Ok(()));
-            assert_eq!(state(t).await, MoveState::Aborted);
-        }
+
+        // Aborting a send whose last part never left clears its fence.
+        engine.store().abort_move(&aborted, now).await.unwrap();
+        assert_eq!(code(engine.refuse_moved(&aborted).await), Ok(()));
+        assert_eq!(state(&aborted).await, MoveState::Aborted);
+    }
+
+    /// P1 #2: a `source_closed` journal entry fails closed even if `read_moved`
+    /// raced with `close_committed` and saw no row yet.
+    #[tokio::test]
+    async fn source_closed_journal_fails_closed_on_refuse_moved() {
+        use crate::tests::{harness, scope, tid};
+        let h = harness().await;
+        let t = tid("mv-closed-race");
+        h.engine.ensure_thread(&t, &scope(), None).await.unwrap();
+        let store = h.engine.store();
+        store.begin_move(&t, Some("env-b"), 1).await.unwrap();
+        store.commit_move(&t, &laptop(7)).await.unwrap();
+        store.reconcile_move_journal(10).await.unwrap();
+        // Simulate reading `None` from `orch_thread_moves` before close committed.
+        store
+            .exec(
+                "DELETE FROM orch_thread_moves WHERE thread_id = ?1",
+                vec![crate::store::s(t.as_str())],
+            )
+            .await
+            .unwrap();
+        let err = h.engine.refuse_moved(&t).await.unwrap_err();
+        assert_eq!(err.code(), "thread_moved");
     }
 
     /// A crash after the target committed and before the source closed:
@@ -351,7 +418,11 @@ mod tests {
         let (t, lazy) = (tid("mv-committed"), tid("mv-committed-lazy"));
         for t in [&t, &lazy] {
             h.engine.ensure_thread(t, &scope(), None).await.unwrap();
-            h.engine.store().begin_move(t, 1).await.unwrap();
+            h.engine
+                .store()
+                .begin_move(t, Some("env-laptop"), 1)
+                .await
+                .unwrap();
             h.engine.store().renew_move(t, true, 1).await.unwrap();
             h.engine.store().commit_move(t, &laptop(7)).await.unwrap();
         }
@@ -373,8 +444,8 @@ mod tests {
         assert_eq!(before.remote_thread_id.as_deref(), Some("far"));
         assert!(before.fenced(now_ms()), "fenced before the close");
         // Neither an abort nor a new send un-fences a committed move.
-        store.abort_move(&t, true, now_ms()).await.unwrap();
-        store.begin_move(&t, now_ms()).await.unwrap();
+        store.abort_move(&t, now_ms()).await.unwrap();
+        store.begin_move(&t, Some("env-laptop"), now_ms()).await.unwrap();
         let held = store.move_journal(&t).await.unwrap().unwrap();
         assert_eq!(held.state, MoveState::TargetCommitted);
 

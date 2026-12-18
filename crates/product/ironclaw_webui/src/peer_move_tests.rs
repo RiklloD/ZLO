@@ -492,11 +492,30 @@ async fn one_call_carries_every_part_and_marks_the_source_moved() {
     );
 }
 
-/// A target that fails part way, or is too old to take a thread, leaves the
-/// source free again (the abort part) and never marked moved.
+/// A target that fails before the final part, or is too old to take a thread,
+/// leaves the source free again (the abort part) and never marked moved. A
+/// failure on the final part does NOT send an abort, keeping the fence intact
+/// in case the target committed before its reply was lost.
 #[tokio::test]
 async fn a_send_that_stops_releases_the_source() {
-    // The second part fails on the target.
+    // Non-final part 0 fails on the target -> source is aborted cleanly.
+    let source = Surface::exporting(two_parts());
+    let target = Arc::new(Surface {
+        fail_import: Some(0),
+        ..Surface::default()
+    });
+    let links = linked_source(Arc::clone(&source), Some(target)).await;
+    let failed = links.carry_thread("t1", "fedora").await;
+    assert!(failed.is_err(), "{failed:?}");
+    let parts: Vec<u64> = source
+        .calls(THREAD_MOVE_EXPORT_COMMAND_ID)
+        .iter()
+        .map(|e| e["part"].as_u64().unwrap())
+        .collect();
+    assert_eq!(parts, vec![0, u64::from(THREAD_MOVE_ABORT_PART)]);
+    assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
+
+    // Final part 1 fails on the target -> target may have committed, so NO abort.
     let source = Surface::exporting(two_parts());
     let target = Arc::new(Surface {
         fail_import: Some(1),
@@ -510,10 +529,10 @@ async fn a_send_that_stops_releases_the_source() {
         .iter()
         .map(|e| e["part"].as_u64().unwrap())
         .collect();
-    assert_eq!(parts, vec![0, 1, u64::from(THREAD_MOVE_ABORT_PART)]);
+    assert_eq!(parts, vec![0, 1], "final-part failure must not abort");
     assert!(source.calls(THREAD_MOVE_DONE_COMMAND_ID).is_empty());
 
-    // A target without the arrival route says to update it.
+    // A target without the arrival route says to update it and aborts cleanly.
     let source = Surface::exporting(two_parts());
     let links = linked_source(Arc::clone(&source), None).await;
     let old = links.carry_thread("t1", "fedora").await;
