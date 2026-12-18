@@ -28,19 +28,19 @@
 //! (`compact.rs`).
 
 mod actions;
-mod admission;
 mod asks;
 mod compact;
 mod fold;
 pub(crate) mod import;
 pub(crate) mod live;
 mod plan;
+mod server;
 mod session;
-mod turn_end;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -52,8 +52,7 @@ use ironclaw_orchestrator::runtime::*;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::{mpsc, watch};
 
 use crate::bridge::CliBridge;
@@ -61,10 +60,12 @@ use crate::bridge_tools::TurnMcpToken;
 use crate::journal;
 use crate::permissions::{self, PermissionRequest};
 use crate::rpc::{self, Inbound, RpcClient, RpcError};
+use crate::slot::{GroupGuard, ReportGuard};
 use crate::steer_door::{Knock, Settled, SteerDoor, SteerPipe, SteerRequest, report_settlement};
 use asks::Reply;
 use fold::TurnFold;
 use ironclaw_product_contracts::orchestration::{ThreadAction, ThreadActionOutcome};
+use server::{close_server, connect, connect_bounded, handshake, spawn_app_server};
 
 /// The Codex release the wire handling was checked against.
 pub const EXPECTED_CLI_VERSION: &str = "0.166.0";
@@ -76,15 +77,8 @@ const DRAIN_BATCH: usize = 64;
 /// How long a `turn/steer` may take before it is judged without its
 /// answer (see `steer_door`): short, since the person's send waits on it.
 const STEER_TIMEOUT: Duration = Duration::from_secs(15);
-/// Codex features that let the agent spawn its own subagents.
-const CODEX_SUBAGENT_FEATURES: [&str; 2] = ["multi_agent", "multi_agent_v2"];
-
-/// How long an app-server may drain after stdin closes before its group is killed.
-const DRAIN: Duration = Duration::from_secs(10);
 /// How long a `model/list` answer is reused.
 const CATALOG_TTL: Duration = Duration::from_secs(600);
-/// Session holders a new turn or action stops instead of waiting for.
-const PREEMPTIBLE: [&str; 2] = ["idle compaction", "compact"];
 /// How often throttled live detail (output tails, the diff) is flushed.
 const LIVE_FLUSH_EVERY: Duration = Duration::from_millis(400);
 
@@ -161,10 +155,20 @@ type Door = Arc<SteerDoor<LiveTurn>>;
 
 struct ActiveTurn {
     pgid: i32,
-    cancelled: Arc<AtomicBool>,
     door: Door,
     done: watch::Receiver<bool>,
 }
+
+/// What holds a thread's session (`slot.rs`): a turn (prompt or review),
+/// published once its app-server runs, or a compaction (asked for now, or
+/// idle), which a new turn or action stops instead of waiting for.
+enum Holder {
+    Turn(ActiveTurn),
+    Compaction,
+}
+
+type Slots = crate::slot::Slots<Holder>;
+type Claim = crate::slot::Claim<Holder>;
 
 #[derive(Clone, Default)]
 struct Catalog {
@@ -184,7 +188,9 @@ pub struct CodexRuntime {
     sink: Weak<dyn TurnEventSink>,
     // arch-exempt: optional_arc, a host without the gateway keeps the sandbox read-only, plan #25
     bridge: Option<Arc<CliBridge>>,
-    active: Arc<Mutex<HashMap<ThreadId, ActiveTurn>>>,
+    /// One holder per session at a time: a turn, a thread action or an
+    /// idle compaction, from its admission until its app-server has exited.
+    active: Slots,
     catalog: Arc<tokio::sync::Mutex<Catalog>>,
     primed: crate::Primed,
     /// What each thread's agent was sent, for the context meter.
@@ -195,13 +201,13 @@ pub struct CodexRuntime {
     write_timeout: Duration,
     /// Idle compaction timers, one per thread (see `compact.rs`).
     compactor: Arc<compact::IdleCompactor>,
-    /// One holder per session: turns, thread actions, idle compaction.
-    admission: Arc<admission::Admission>,
     /// How the profile's skills are listed and their reads counted.
     skills: Arc<crate::skill_listing::CliSkills>,
     /// Per-thread working folder (bound worktree and/or profile folder), kept
     /// so steers and review actions stay in the same folder.
     work_dirs: Mutex<HashMap<ThreadId, ThreadFolder>>,
+    #[cfg(test)]
+    prep_gate: Option<Arc<crate::slot::PrepGate>>,
 }
 
 impl CodexRuntime {
@@ -216,19 +222,20 @@ impl CodexRuntime {
             config: Arc::new(config),
             sink,
             bridge,
-            active: Arc::new(Mutex::new(HashMap::new())),
+            active: Slots::default(),
             catalog: Arc::new(tokio::sync::Mutex::new(Catalog::default())),
             primed: crate::Primed::default(),
             sent: Arc::default(),
             steer_timeout: STEER_TIMEOUT,
             write_timeout: rpc::WRITE_TIMEOUT,
             compactor: Arc::default(),
-            admission: Arc::default(),
             skills: Arc::new(crate::skill_listing::CliSkills::new(
                 crate::skill_listing::CliSkillUsage::default(),
                 &config_runtime_id,
             )),
             work_dirs: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            prep_gate: None,
         })
     }
 
@@ -256,20 +263,30 @@ impl CodexRuntime {
         self
     }
 
-    /// Reserve `thread`'s session for `what`: a running compaction is
-    /// stopped first (and waited for), then the claim is taken or `None`
-    /// while a turn or another action holds it.
-    async fn admit(&self, thread: &ThreadId, what: &'static str) -> Option<admission::Claim> {
+    /// Reserve `thread`'s session: a running compaction is stopped first
+    /// (and waited for), then the slot is claimed, as a compaction when
+    /// `compaction`, else unpublished for the turn `spawn_turn` fills in.
+    /// `None` while a turn or a review holds it.
+    async fn admit(&self, thread: &ThreadId, compaction: bool) -> Option<Claim> {
         // Only a compaction yields; a turn or a review keeps the session.
-        if self
-            .admission
-            .holder(thread)
-            .is_some_and(|h| !PREEMPTIBLE.contains(&h))
-        {
+        let compacting = self
+            .active
+            .with_turn(thread, |h| matches!(h, Holder::Compaction));
+        if self.active.held(thread) && compacting != Some(true) {
             return None;
         }
         self.compactor.preempt(thread).await;
-        self.admission.try_claim(thread, what)
+        if compaction {
+            self.active.claim_as(thread, Holder::Compaction)
+        } else {
+            self.active.claim(thread)
+        }
+    }
+
+    /// End a turn a Stop cancelled before its app-server did anything.
+    fn report_cancelled(&self, claim: Claim, thread: &ThreadRecord, run_id: &str) {
+        let (sink, thread) = (self.sink.clone(), thread.thread_id.clone());
+        crate::slot::report_cancelled(claim, sink, thread, run_id.to_string());
     }
 
     fn spawn_server(&self, cwd: &Path) -> Result<(Child, i32), RuntimeError> {
@@ -283,7 +300,7 @@ impl CodexRuntime {
         context: Option<&str>,
         effort: Option<&str>,
         kind: TurnKind,
-        claim: admission::Claim,
+        claim: Claim,
     ) -> Result<String, RuntimeError> {
         let session = thread
             .native_session_id
@@ -311,24 +328,36 @@ impl CodexRuntime {
                     .unwrap_or_else(|| self.config.work_dir.clone()),
             },
         };
+        #[cfg(test)]
+        crate::slot::PrepGate::pass(self.prep_gate.as_ref()).await;
+        let run_id = uuid::Uuid::new_v4().to_string();
+        // A Stop while the turn prepared: the app-server is never launched.
+        if claim.is_cancelled() {
+            self.report_cancelled(claim, thread, &run_id);
+            return Ok(run_id);
+        }
         let (mut child, pgid) = self.spawn_server(&cwd)?;
+        // Ends the server's whole group on every exit that skips the turn's
+        // own teardown: an early return, a panic or a dropped task.
+        let mut group = GroupGuard::new(pgid, "codex: dropped server group");
         let (client, inbound) = connect_bounded(&mut child, pgid, self.write_timeout)?;
 
-        let run_id = uuid::Uuid::new_v4().to_string();
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled = claim.cancel_flag();
         let (door, steer_rx) = SteerDoor::new();
         let door: Door = Arc::new(door);
         let (done_tx, done_rx) = watch::channel(false);
-        if let Ok(mut active) = self.active.lock() {
-            active.insert(
-                thread.thread_id.clone(),
-                ActiveTurn {
-                    pgid,
-                    cancelled: Arc::clone(&cancelled),
-                    door: Arc::clone(&door),
-                    done: done_rx,
-                },
-            );
+        let published = claim.fill(Holder::Turn(ActiveTurn {
+            pgid,
+            door: Arc::clone(&door),
+            done: done_rx,
+        }));
+        if !published {
+            // Stopped while the server spawned: end it before it does anything.
+            drop((client, inbound));
+            close_server(&mut child, pgid).await;
+            group.disarm();
+            self.report_cancelled(claim, thread, &run_id);
+            return Ok(run_id);
         }
         let turn = Turn {
             config: Arc::clone(&self.config),
@@ -356,17 +385,17 @@ impl CodexRuntime {
         let sink = self.sink.clone();
         let thread_id = thread.thread_id.clone();
         let run = run_id.clone();
-        // Owns the teardown: a panic or a dropped task still clears the
-        // live state, frees the session and reports the turn.
-        let mut end = turn_end::TurnEnd::new(turn_end::TurnEndParts {
-            thread_id: thread_id.clone(),
-            run: run.clone(),
-            active: Arc::clone(&self.active),
-            bridge: bridge.clone(),
-            sink: sink.clone(),
-            claim,
-            done: done_tx,
-        });
+        // With `claim` and `group`, the turn's teardown however its task
+        // ends: a panic or a dropped task still frees the session, ends the
+        // server, closes the live turn and reports the turn failed; `stop`'s
+        // waiters wake as `done_tx` drops.
+        let mut report = ReportGuard::new(
+            sink.clone(),
+            bridge.clone(),
+            thread_id.clone(),
+            run.clone(),
+            "codex",
+        );
         tokio::spawn(async move {
             if let Some(sink) = sink.upgrade() {
                 sink.turn_started(&thread_id, Some(run.clone()), now_ms())
@@ -377,6 +406,7 @@ impl CodexRuntime {
             }
             let (outcome, telemetry, steers) = turn.run(client, inbound).await;
             close_server(&mut child, pgid).await;
+            group.disarm();
             // Steers held for a start that never came go back to the engine
             // before the turn is reported (and before the session frees).
             let outcome = report_settlement(
@@ -388,41 +418,60 @@ impl CodexRuntime {
                 outcome,
             )
             .await;
-            end.settle(outcome.status.as_str(), outcome.error.as_deref());
+            // The server is gone: close the live turn and free the session
+            // before the engine hears, as it may start the next turn at once.
+            if let Some(bridge) = &bridge {
+                bridge.turn_ended(
+                    &thread_id,
+                    &run,
+                    outcome.status.as_str(),
+                    outcome.error.as_deref(),
+                );
+            }
+            drop(claim);
             let context_used = telemetry.as_ref().and_then(|t| t.context_used);
             let status = outcome.status;
-            if let Some(sink) = sink.upgrade() {
-                if let Some(telemetry) = telemetry {
-                    sink.turn_telemetry(&thread_id, telemetry, now_ms()).await;
-                }
-                end.reporting();
+            let sink = sink.upgrade();
+            if let (Some(sink), Some(telemetry)) = (&sink, telemetry) {
+                sink.turn_telemetry(&thread_id, telemetry, now_ms()).await;
+            }
+            // The normal report follows: the guard stands down only now.
+            report.disarm();
+            if let Some(sink) = sink {
                 sink.turn_finished(&thread_id, Some(run), outcome, now_ms())
                     .await;
             }
-            end.finish();
+            // Wakes `stop`'s waiters, if any.
+            done_tx.send_replace(true);
             idle.arm(status, context_used);
         });
         Ok(run_id)
     }
 
+    /// What `read` needs from the thread's running turn, if one runs.
+    fn turn<R>(&self, thread: &ThreadId, read: impl FnOnce(&ActiveTurn) -> R) -> Option<R> {
+        let read = |holder: &Holder| match holder {
+            Holder::Turn(turn) => Some(read(turn)),
+            Holder::Compaction => None,
+        };
+        self.active.with_turn(thread, read).flatten()
+    }
+
     fn door(&self, thread: &ThreadId) -> Option<Door> {
-        self.active
-            .lock()
-            .ok() // silent-ok: a poisoned map only follows a panic elsewhere
-            .and_then(|a| a.get(thread).map(|t| Arc::clone(&t.door)))
+        self.turn(thread, |turn| Arc::clone(&turn.door))
     }
 
     /// `turn/interrupt`, then the process group if the turn does not settle
     /// within the grace period. Waits until the turn is reported.
     async fn stop(&self, thread: &ThreadId) {
-        let entry = self.active.lock().ok().and_then(|a| {
-            a.get(thread)
-                .map(|t| (t.pgid, Arc::clone(&t.cancelled), t.done.clone()))
-        });
-        let Some((pgid, cancelled, mut done)) = entry else {
+        // Sets the turn's cancelled flag; a turn still preparing never runs.
+        // A compaction holding the session is the caller's to preempt.
+        if !self.active.stop_admitted(thread).await {
+            return;
+        }
+        let Some((pgid, mut done)) = self.turn(thread, |t| (t.pgid, t.done.clone())) else {
             return;
         };
-        cancelled.store(true, Ordering::SeqCst);
         // Queued under the door's lock: no steer is queued after it.
         let interrupt = self.door(thread).and_then(|door| {
             door.interrupt(|live| {
@@ -502,82 +551,6 @@ impl CodexRuntime {
         rpc::end_group(&mut child, pgid, rpc::KILL_GRACE).await;
         rows
     }
-}
-
-/// One `codex app-server` over stdio in its own process group.
-fn spawn_app_server(config: &CodexConfig, cwd: &Path) -> Result<(Child, i32), RuntimeError> {
-    let mut cmd = Command::new(&config.binary);
-    cmd.arg("app-server");
-    // Subagents are orchestrator threads (`t3_delegate`), never Codex's
-    // own hidden ones.
-    for feature in CODEX_SUBAGENT_FEATURES {
-        cmd.args(["--disable", feature]);
-    }
-    cmd.args(["--listen", "stdio://"])
-        // Keep the CLI's ChatGPT login; never an API-key override.
-        .env_remove("OPENAI_API_KEY")
-        .env_remove("CODEX_API_KEY")
-        .current_dir(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
-    let child = cmd
-        .spawn()
-        .map_err(|e| RuntimeError::Unavailable(format!("spawn codex: {}", e.kind())))?;
-    let pgid = rpc::group_of(&child)
-        .ok_or_else(|| RuntimeError::Unavailable("codex exited at spawn".into()))?;
-    Ok((child, pgid))
-}
-
-fn connect(
-    child: &mut Child,
-    pgid: i32,
-) -> Result<(RpcClient, mpsc::UnboundedReceiver<Inbound>), RuntimeError> {
-    connect_bounded(child, pgid, rpc::WRITE_TIMEOUT)
-}
-
-/// [`connect`] with another per-frame write bound.
-fn connect_bounded(
-    child: &mut Child,
-    pgid: i32,
-    write_timeout: Duration,
-) -> Result<(RpcClient, mpsc::UnboundedReceiver<Inbound>), RuntimeError> {
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        crate::rpc::kill_group(pgid, "codex: half-spawned child");
-        return Err(RuntimeError::Unavailable("codex stdio unavailable".into()));
-    };
-    tokio::spawn(async move {
-        let mut lines = BufReader::new(stderr).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            tracing::debug!(target: "codex", "stderr: {line}");
-        }
-    });
-    Ok(RpcClient::start_bounded(
-        stdin,
-        stdout,
-        "codex",
-        write_timeout,
-    ))
-}
-
-/// `initialize` + `initialized`.
-async fn handshake(client: &RpcClient) -> Result<Value, RpcError> {
-    let init = client
-        .request(
-            "initialize",
-            json!({
-                "clientInfo": {"name": "ironclaw", "title": "IronClaw", "version": env!("CARGO_PKG_VERSION")},
-                "capabilities": null,
-            }),
-            Duration::from_secs(20),
-        )
-        .await?;
-    client.notify("initialized", None)?;
-    Ok(init)
 }
 
 struct Turn {
@@ -1261,16 +1234,6 @@ fn canonical(dir: &Path) -> String {
         .to_string()
 }
 
-/// After the turn: let the server drain on stdin EOF, then make sure the
-/// whole group is gone.
-async fn close_server(child: &mut Child, pgid: i32) {
-    if tokio::time::timeout(DRAIN, child.wait()).await.is_err() {
-        rpc::end_group(child, pgid, rpc::KILL_GRACE).await;
-    } else {
-        crate::rpc::kill_group(pgid, "codex: server group");
-    }
-}
-
 #[async_trait]
 impl TurnRuntime for CodexRuntime {
     fn id(&self) -> RuntimeId {
@@ -1337,7 +1300,7 @@ impl TurnRuntime for CodexRuntime {
         input: TurnInput,
     ) -> Result<TurnAdmission, RuntimeError> {
         // A new turn ends the idle period: a compaction is stopped first.
-        let Some(claim) = self.admit(&thread.thread_id, "turn").await else {
+        let Some(claim) = self.admit(&thread.thread_id, false).await else {
             return Ok(TurnAdmission::Busy);
         };
         let mut thread = thread.clone();
@@ -1450,7 +1413,7 @@ impl TurnRuntime for CodexRuntime {
             });
         }
         self.stop(&thread.thread_id).await;
-        let Some(claim) = self.admit(&thread.thread_id, "turn").await else {
+        let Some(claim) = self.admit(&thread.thread_id, false).await else {
             return Ok(SteerOutcome::Rejected);
         };
         self.spawn_turn(thread, text, None, None, TurnKind::Prompt(None), claim)
@@ -1502,7 +1465,8 @@ impl TurnRuntime for CodexRuntime {
         thread: &ThreadRecord,
         action: ThreadAction,
     ) -> Result<ThreadActionOutcome, RuntimeError> {
-        let Some(claim) = self.admit(&thread.thread_id, action.label()).await else {
+        let compaction = matches!(action, ThreadAction::Compact);
+        let Some(claim) = self.admit(&thread.thread_id, compaction).await else {
             return Ok(ThreadActionOutcome::Busy);
         };
         match action {

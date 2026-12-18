@@ -37,7 +37,6 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 
 use super::{ClaudeCliRuntime, TurnPlan, control};
-use crate::bridge::CliBridge;
 
 /// Idle time before compacting: half a minute inside the 5-minute cache TTL.
 pub(super) const IDLE_DELAY: Duration = Duration::from_secs(270);
@@ -129,7 +128,7 @@ impl IdleArm {
             config: rt.config.clone(),
             sink: rt.sink.clone(),
             bridge: rt.bridge.clone(),
-            active: Arc::clone(&rt.active),
+            active: rt.active.clone(),
             profiles: Mutex::new(HashMap::new()),
             // Compaction runs with the captured plan dir, never this map.
             work_dirs: Mutex::new(HashMap::new()),
@@ -143,6 +142,8 @@ impl IdleArm {
             idle_delay: rt.idle_delay,
             // Compaction never asks for thinking summaries.
             thinking_summaries: super::thinking::ThinkingSupport::settled(false),
+            #[cfg(test)]
+            seams: Default::default(),
         });
         Self {
             runtime,
@@ -234,14 +235,8 @@ impl IdleArm {
     async fn compact(&self, mut cancelled: watch::Receiver<bool>) -> CompactRun {
         let rt = &self.runtime;
         let run_id = uuid::Uuid::new_v4().to_string();
-        let mcp = rt
-            .mcp_session(&self.thread_id, &run_id)
-            .await
-            .map(|m| McpGuard {
-                bridge: rt.bridge.clone(),
-                token: m.token,
-                file: m.config_file,
-            });
+        // Revoked and removed on every exit, a preempted run included.
+        let mcp = rt.mcp_session(&self.thread_id, &run_id).await;
         if *cancelled.borrow() {
             return CompactRun::failed("cancelled");
         }
@@ -259,7 +254,7 @@ impl IdleArm {
             .command(
                 &self.session_id,
                 self.model.as_deref(),
-                mcp.as_ref().map(|m| m.file.as_path()),
+                mcp.as_ref().map(|m| m.config_file.as_path()),
                 &plan,
                 // A compaction's thinking is never shown.
                 false,
@@ -483,26 +478,6 @@ async fn end(child: &mut tokio::process::Child, pgid: Option<i32>) {
             if let Err(error) = child.wait().await {
                 tracing::debug!(%error, "idle compaction: reaping the killed child failed");
             }
-        }
-    }
-}
-
-/// Revokes the run's MCP token and removes its config file even when a new
-/// turn aborts the compaction mid-run.
-struct McpGuard {
-    // arch-exempt: optional_arc, mirrors ClaudeCliRuntime::bridge (tools-off hosts), plan #25
-    bridge: Option<Arc<CliBridge>>,
-    token: String,
-    file: PathBuf,
-}
-
-impl Drop for McpGuard {
-    fn drop(&mut self) {
-        if let Some(bridge) = &self.bridge {
-            bridge.revoke_token(&self.token);
-        }
-        if let Err(error) = std::fs::remove_file(&self.file) {
-            tracing::debug!(%error, "idle compaction: could not remove the MCP config temp file");
         }
     }
 }

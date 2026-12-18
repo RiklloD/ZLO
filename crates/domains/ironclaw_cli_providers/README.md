@@ -26,9 +26,11 @@ unless the client's repo is the session's workspace root, read from the
 per-turn records in `<state>/codex/sessions/<session>.jsonl`) and
 compaction (`thread/compact/start`, now or after 4.5 idle minutes like
 Claude CLI threads when idle compaction is on). One claim per thread admits
-a turn, an action or a compaction at a time; a turn's teardown is a drop
-guard, so a panicking or dropped turn task still frees the session and is
-reported failed. Reverting a turn in Codex's session (`thread/revert`) is a
+a turn, an action or a compaction at a time (`slot.rs`, shared by all four
+drivers; only a compaction yields to a newcomer); the claim, a guard on the
+app-server's process group and a report guard live in the turn's task, so a
+panicking or dropped turn task still frees the session, ends the server
+and is reported failed. Reverting a turn in Codex's session (`thread/revert`) is a
 follow-up: see the orchestrator README.
 
 - **Family / layer:** `domains` / `substrates` · **Package:** `ironclaw_cli_providers`
@@ -45,7 +47,13 @@ One `claude -p --output-format stream-json --input-format stream-json
 for the control protocol until the result arrives. The thread's
 `native_session_id` is minted at creation; the first turn passes
 `--session-id`, later turns `--resume`. Stop sends SIGTERM to the process
-group, SIGKILL after 2 s. A rejected `rate_limit_event`, the same reading
+group, SIGKILL after 2 s. Admission is one atomic claim of the thread's
+slot (`slot.rs`): a racing start is `Busy`, a Stop while the turn still
+prepares keeps the CLI from launching (the turn is reported `Cancelled`),
+and the claim, a guard on the CLI's process group and a report guard live
+in the turn's task, so a panicking or dropped turn task still frees the
+thread, ends the CLI with its tool subprocesses and is reported failed
+(`turn_finished`, and `turn_ended` to the bridge). A rejected `rate_limit_event`, the same reading
 repeated on a blocked assistant frame (`api_error_params.rate_limit_info`,
 whose reset counts only while still ahead), or a limit-shaped error result
 becomes `usage_limit_resets_at`, and the error names the limit
@@ -311,7 +319,7 @@ is spoken directly over newline JSON-RPC (`src/rpc.rs`); the
   line (4 KiB cap) and its exit; the group is killed afterwards, so a
   descendant holding stdout open neither blocks startup nor outlives it.
 - **Admission:** one turn per thread, claimed atomically before any await
-  (`slot.rs`, shared with Muse): a racing start is `Busy`, and the claim
+  (`slot.rs`, shared by every driver): a racing start is `Busy`, and the claim
   and a guard on the agent's process group live in the turn task, so a
   dropped, panicking or aborted turn still frees the thread and ends the
   agent; a report guard then tells the engine (`turn_finished`) and the
