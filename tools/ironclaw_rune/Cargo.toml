@@ -40,6 +40,7 @@ rune-update = { git = "https://github.com/anomalyco/rune", rev = "a52e8c7dd19d16
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "fs"] }
 futures = "0.3"
+async-trait = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip"] }
 eventsource-stream = "0.2"
 thiserror = "2"

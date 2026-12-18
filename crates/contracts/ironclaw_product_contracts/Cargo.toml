@@ -22,6 +22,9 @@ test-support = []
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true, default-features = true, features = ["serde"] }
+# `config_sync_engine` reads both manifests at once and carries a few itemized
+# domains side by side: combinators only, no executor or runtime.
+futures-util = { workspace = true, features = ["alloc"] }
 ironclaw_extension_contracts = { path = "../ironclaw_extension_contracts", version = "0.1.0" }
 ironclaw_host_api = { path = "../ironclaw_host_api", version = "0.1.0" }
 # `AdminUserService::put_secret` takes the secret material and

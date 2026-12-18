@@ -4870,6 +4870,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "futures-util",
  "ironclaw_extension_contracts",
  "ironclaw_host_api",
  "secrecy",
