@@ -300,7 +300,9 @@ async fn a_walked_file_damaged_in_flight_stays_behind_with_a_note() {
         sha256: Some(GONE.into()),
         walked: true,
     };
-    tokio::fs::write(&dest, "{\"existing\":true}").await.unwrap();
+    tokio::fs::write(&dest, "{\"existing\":true}")
+        .await
+        .unwrap();
     tokio::fs::write(&staged, "{\"half\":").await.unwrap();
     let kept = landed_or_left(store, &thread, &staged, &dest, &file, "Mac").await;
     assert!(!kept.unwrap(), "left behind, not refused");
@@ -404,4 +406,128 @@ async fn a_moved_threads_git_work_lands_as_a_worktree_with_its_changes() {
         std::fs::read_to_string(tree.join("c.txt")).unwrap(),
         "new\n"
     );
+}
+
+/// An inner surface with an empty timeline (the rows are carried ones).
+struct EmptyTimeline;
+
+#[async_trait::async_trait]
+impl ironclaw_product_contracts::surface::ProductSurface for EmptyTimeline {
+    async fn invoke(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceInvokeRequest,
+    ) -> Result<
+        ironclaw_product_contracts::surface::ProductSurfaceInvokeResponse,
+        ProductSurfaceError,
+    > {
+        Err(ProductSurfaceError::not_found())
+    }
+
+    async fn query(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ProductSurfaceQueryRequest,
+    ) -> Result<ironclaw_product_contracts::surface::ProductSurfaceQueryPage, ProductSurfaceError>
+    {
+        Ok(
+            ironclaw_product_contracts::surface::ProductSurfaceQueryPage {
+                items: vec![json!({"messages": []})],
+                next_cursor: None,
+            },
+        )
+    }
+
+    async fn stream_events(
+        &self,
+        _: ProductSurfaceCaller,
+        _: ironclaw_product_contracts::surface::ProductSurfaceStreamRequest,
+    ) -> Result<
+        ironclaw_product_contracts::surface::ProductSurfaceStreamResponse,
+        ProductSurfaceError,
+    > {
+        Err(ProductSurfaceError::not_found())
+    }
+}
+
+/// The send through the surface keeps the durable journal: fenced from
+/// part 0 (`sending`), not to be let go by a lost plan once the last part
+/// left, freed by the abort part, and closed by `done` (which may be sent
+/// again).
+#[tokio::test]
+async fn a_send_through_the_surface_keeps_the_move_journal() {
+    use ironclaw_orchestrator::thread_moves::MoveState;
+    let f = crate::orchestration::repo_surface_tests::fixture(false).await;
+    let home = f.repo.parent().unwrap().join("home");
+    let surface = OrchestratedProductSurface::new(Arc::new(EmptyTimeline), f.engine.clone(), None)
+        .with_home(crate::orchestration::profiles::ProfileHome::new(home));
+    let caller = ProductSurfaceCaller::new(
+        ironclaw_host_api::ids::TenantId::new("t").unwrap(),
+        ironclaw_host_api::ids::UserId::new("owner").unwrap(),
+        None,
+        None,
+    );
+    let scope = crate::orchestration::surface::scope_of(&caller);
+    let mine = ThreadId::new("mine").unwrap();
+    // Eight carried rows, large enough to travel in two parts.
+    let rows: Vec<String> = (0..8)
+        .map(|_| json!({"kind": "user", "content": "x".repeat(250_000)}).to_string())
+        .collect();
+    let store = f.engine.store();
+    store.put_carried_rows(&mine, 0, &rows).await.unwrap();
+    let export = |part: u32| {
+        let input = json!({"thread_id": "mine", "part": part});
+        surface.thread_move(&caller, THREAD_MOVE_EXPORT_COMMAND_ID, input, &scope)
+    };
+    let entry = || async { f.engine.store().move_journal(&mine).await.unwrap().unwrap() };
+    let refused = || async {
+        f.engine
+            .refuse_moved(&mine)
+            .await
+            .map_err(|e| e.code().to_string())
+    };
+
+    let first = export(0).await.unwrap();
+    assert_eq!(first["next_part"], 1, "two parts");
+    let sending = entry().await;
+    assert_eq!(sending.state, MoveState::Sending);
+    assert!(!sending.target_may_hold, "the last part has not left");
+    assert_eq!(refused().await, Err("thread_moving".into()));
+
+    let last = export(1).await.unwrap();
+    assert!(last["next_part"].is_null());
+    assert!(entry().await.target_may_hold, "the target may hold it now");
+    // The plan is lost (as a restart loses it): the part is refused and the
+    // thread stays fenced.
+    sessions().remove("mine");
+    let lost = export(1).await.unwrap();
+    assert_eq!(lost["error"], "move_expired", "{lost}");
+    assert_eq!(refused().await, Err("thread_moving".into()));
+    // The carrier says the send stopped.
+    export(THREAD_MOVE_ABORT_PART).await.unwrap();
+    assert_eq!(entry().await.state, MoveState::Aborted);
+    assert_eq!(refused().await, Ok(()));
+
+    // Sent again, whole, then done (twice: a retried `done` is the same).
+    export(0).await.unwrap();
+    export(1).await.unwrap();
+    assert_ne!(entry().await.operation_id, sending.operation_id);
+    let done = json!({
+        "thread_id": "mine", "to_environment_id": "env-laptop",
+        "to_label": "Laptop", "to_thread_id": "far",
+    });
+    for _ in 0..2 {
+        let answer = surface
+            .thread_move(&caller, THREAD_MOVE_DONE_COMMAND_ID, done.clone(), &scope)
+            .await
+            .unwrap();
+        assert_eq!(answer["ok"], true, "{answer}");
+    }
+    let closed = entry().await;
+    assert_eq!(closed.state, MoveState::SourceClosed);
+    assert_eq!(closed.remote_thread_id.as_deref(), Some("far"));
+    assert_eq!(closed.to_environment_label.as_deref(), Some("Laptop"));
+    assert_eq!(refused().await, Err("thread_moved".into()));
+    let again = export(0).await.unwrap();
+    assert_eq!(again["error"], "thread_moved", "{again}");
 }
