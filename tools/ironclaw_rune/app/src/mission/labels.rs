@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 
-use zlo_client::mission::{MapProfile, MapProject};
+use zlo_client::mission::{MapProfile, MapProject, MapProjectState};
 
 use super::layout::{PlacedProfile, PlacedProject, Side};
 use super::model::NodeId;
@@ -66,6 +66,15 @@ const LINK_COST: f32 = 120.;
 const OWN_LINK: f32 = 0.3;
 /// Points between two samples along a link.
 const LINK_STEP: f32 = 5.;
+/// Clear room kept between a task's name and the profile's ring's stroke.
+const RING_AIR: f32 = 6.;
+/// Clear room kept between a project's name and a neighbouring project's
+/// ring: wider, so the name never reads as the neighbour's.
+const NAME_AIR: f32 = 20.;
+/// The furthest a project's name slides sideways out of that room.
+const MAX_SLIDE: f32 = 24.;
+/// How far a planning project's dashed ring stands off its node.
+pub(super) const PLAN_RING: f32 = 6.;
 
 /// A caption's width: its fixed words (`letters` of them) and a count.
 fn caption_w(count: usize, letters: f32) -> f32 {
@@ -99,6 +108,9 @@ pub(super) struct Place {
     pub right: bool,
     pub rise: Rise,
     pub out: f32,
+    /// How far it starts sideways from its node's centre, to stand clear
+    /// of a neighbouring project's ring (above and below the node only).
+    pub slide: f32,
 }
 
 impl Place {
@@ -110,8 +122,8 @@ impl Place {
         let x = match (self.rise, self.right) {
             (Rise::Level, true) => [c[0] + gap + 2., c[0] + gap + 2. + w],
             (Rise::Level, false) => [c[0] - gap - 2. - w, c[0] - gap - 2.],
-            (_, true) => [c[0], c[0] + w],
-            (_, false) => [c[0] - w, c[0]],
+            (_, true) => [c[0] + self.slide, c[0] + self.slide + w],
+            (_, false) => [c[0] - self.slide - w, c[0] - self.slide],
         };
         let y = match self.rise {
             Rise::Below => [c[1] + gap, c[1] + gap + h],
@@ -285,6 +297,52 @@ fn spread(names: &mut [TaskName], nodes: &[NodeRoom]) {
     }
 }
 
+/// Whether the circle of radius `r` round `c` runs through `rect`.
+pub(super) fn struck(rect: Rect, c: [f32; 2], r: f32) -> bool {
+    let near = [
+        c[0].clamp(rect[0], rect[2]) - c[0],
+        c[1].clamp(rect[1], rect[3]) - c[1],
+    ];
+    let far = [
+        (rect[0] - c[0]).abs().max((rect[2] - c[0]).abs()),
+        (rect[1] - c[1]).abs().max((rect[3] - c[1]).abs()),
+    ];
+    near[0].hypot(near[1]) < r && far[0].hypot(far[1]) > r
+}
+
+/// Move a task name the profile's ring runs through off the stroke, by the
+/// least that clears it without landing on another name or a node. A name
+/// with nowhere to go stays where it was.
+fn off_ring(names: &mut [TaskName], nodes: &[NodeRoom], core: [f32; 2], r: f32) {
+    let air = |b: Rect| [b[0], b[1] - RING_AIR, b[2], b[3] + RING_AIR];
+    for i in 0..names.len() {
+        if !struck(air(names[i].rect()), core, r) {
+            continue;
+        }
+        let was = names[i].shift;
+        let clear = |names: &[TaskName]| {
+            let rect = names[i].rect();
+            !struck(air(rect), core, r)
+                && names
+                    .iter()
+                    .enumerate()
+                    .all(|(j, other)| j == i || overlap(padded(rect), other.rect()) <= 0.)
+                && nodes.iter().all(|node| {
+                    node.thread.as_deref() == Some(names[i].thread_id.as_str())
+                        || overlap(rect, node.rect) <= 0.
+                })
+        };
+        let found = (1..=MAX_SHIFT as i32).flat_map(|d| [-d, d]).any(|d| {
+            names[i].shift = was;
+            names[i].push(d as f32);
+            clear(names)
+        });
+        if !found {
+            names[i].shift = was;
+        }
+    }
+}
+
 /// The places a project's name may take, best first: above or below its
 /// node, facing the core vertically and running away from it (where a fan
 /// of tasks leaves most room), then the other corners, then level with the
@@ -305,7 +363,12 @@ fn places(pp: &PlacedProfile, pj: &PlacedProject) -> Vec<Place> {
     for step in 0..=LABEL_STEPS {
         let out = step as f32 * LABEL_STEP;
         for (right, rise) in [(away, toward), (away, off), (!away, off), (!away, toward)] {
-            all.push(Place { right, rise, out });
+            all.push(Place {
+                right,
+                rise,
+                out,
+                slide: 0.,
+            });
         }
         // Level with the node there is one line only, and no stepping out.
         if step == 0 {
@@ -314,6 +377,7 @@ fn places(pp: &PlacedProfile, pj: &PlacedProject) -> Vec<Place> {
                     right,
                     rise: Rise::Level,
                     out,
+                    slide: 0.,
                 });
             }
         }
@@ -376,8 +440,16 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
         links.push(link(core, c, None));
     }
     let mut names: Vec<TaskName> = Vec::new();
+    // Each project's ring with air round it: a neighbour's name stays out.
+    let mut halos: Vec<Rect> = Vec::new();
     for (n, pj) in pp.projects.iter().enumerate() {
         let c = at(pj.pos);
+        let planning = profile
+            .projects
+            .get(pj.index)
+            .is_some_and(|project| project.state == MapProjectState::Planning);
+        let ring = PROJECT_D / 2. + if planning { PLAN_RING } else { 0. };
+        halos.push(round(c, ring + NAME_AIR));
         nodes.push(NodeRoom {
             rect: round(c, PROJECT_D / 2. + 3.),
             owner: None,
@@ -427,6 +499,7 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
 
     // 1. Task names clear of each other and of every node.
     spread(&mut names, &nodes);
+    off_ring(&mut names, &nodes, core, pp.radius * k);
     let task_rects: Vec<(Rect, usize)> = names.iter().map(|t| (t.rect(), t.owner)).collect();
 
     let mut rects: Vec<Rect> = nodes.iter().map(|b| b.rect).collect();
@@ -523,7 +596,14 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
                     .iter()
                     .map(|b| overlap(probe, *b) * NAME_WEIGHT * 2.)
                     .sum();
+                let on_rings: f32 = halos
+                    .iter()
+                    .enumerate()
+                    .filter(|(m, _)| *m != n)
+                    .map(|(_, halo)| overlap(rect, *halo) * NODE_WEIGHT)
+                    .sum();
                 on_nodes
+                    + on_rings
                     + on_tasks
                     + on_names
                     + on_captions
@@ -532,8 +612,28 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
             let best = places(pp, pj)
                 .into_iter()
                 .enumerate()
-                .map(|(rank, place)| {
-                    let rect = place.rect(c, size);
+                .map(|(rank, mut place)| {
+                    let mut rect = place.rect(c, size);
+                    // Beside a neighbour's ring the name starts a little
+                    // further along, out of the ring's room.
+                    if place.rise != Rise::Level {
+                        let slide = halos
+                            .iter()
+                            .enumerate()
+                            .filter(|(m, halo)| *m != n && overlap(rect, **halo) > 0.)
+                            .map(|(_, halo)| {
+                                if place.right {
+                                    halo[2] - rect[0]
+                                } else {
+                                    rect[2] - halo[0]
+                                }
+                            })
+                            .fold(0., f32::max);
+                        if slide <= MAX_SLIDE {
+                            place.slide = slide;
+                            rect = place.rect(c, size);
+                        }
+                    }
                     // A touch for every place passed over: on a tie, and
                     // on a near tie, the name stays by its node.
                     (place, rect, cost(rect) + rank as f32 * 2.)

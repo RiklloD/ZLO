@@ -452,24 +452,28 @@ fn project_label(s: &State, pj: &PlacedProject, project: &MapProject, place: Pla
             .pin(Some(x), Some(y), None, None)
             .origin(0., 0.)
             .pt(gap)
+            .pl(place.slide)
             .items_start()
             .justify_start(),
         (true, Rise::Above) => block
             .pin(Some(x), Some(y - h), None, None)
             .origin(0., 1.)
             .pb(gap)
+            .pl(place.slide)
             .items_start()
             .justify_end(),
         (false, Rise::Below) => block
             .pin(Some(x - w), Some(y), None, None)
             .origin(1., 0.)
             .pt(gap)
+            .pr(place.slide)
             .items_end()
             .justify_start(),
         (false, Rise::Above) => block
             .pin(Some(x - w), Some(y - h), None, None)
             .origin(1., 1.)
             .pb(gap)
+            .pr(place.slide)
             .items_end()
             .justify_end(),
         (true, Rise::Level) => block
@@ -569,6 +573,15 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
     let mut nodes = Vec::new();
     let mut labels = Vec::new();
     let placed = labels::layout(s, pp, profile, s.mission.camera.k());
+    // The card is for the pointer; an open node has its sheet. While a
+    // node's card is up it says the node's name, so the name on the map
+    // steps aside and never shows from under the card's edge.
+    let shown = s
+        .mission
+        .hover
+        .as_ref()
+        .filter(|id| s.mission.drawer.as_ref() != Some(id))
+        .filter(|id| card::position(pp, id).is_some());
 
     for (n, pj) in pp.projects.iter().enumerate() {
         let Some(project) = profile.projects.get(pj.index) else {
@@ -604,7 +617,9 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             }
             nodes.push(task_node(s, pt, task));
             let shift = placed.shifts.get(&pt.thread_id).copied().unwrap_or(0.);
-            labels.push(task_label(s, pt, task, shift));
+            if shown != Some(&task_id) {
+                labels.push(task_label(s, pt, task, shift));
+            }
         }
         if let Some(fold) = &pj.folded {
             let caption = if fold.all_done {
@@ -639,7 +654,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             );
         }
         if project.state == MapProjectState::Planning {
-            let d = PROJECT_D + 12.;
+            let d = PROJECT_D + 2. * labels::PLAN_RING;
             let ring = s.mission.motion.planning_ring(
                 format!("mc-plan-{}", pj.project_id),
                 d,
@@ -656,7 +671,8 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             );
         }
         nodes.push(project_node(s, pj, project));
-        if let Some((place, _)) = placed.projects[n] {
+        let carded = shown == Some(&NodeId::Project(pj.project_id.clone()));
+        if let (Some((place, _)), false) = (placed.projects[n], carded) {
             labels.push(project_label(s, pj, project, place));
         }
     }
@@ -739,12 +755,6 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
                 ),
         );
     }
-    // The card is for the pointer; an open node has its sheet.
-    let shown = s
-        .mission
-        .hover
-        .as_ref()
-        .filter(|id| s.mission.drawer.as_ref() != Some(id));
     let card = shown.and_then(|id| card::card(s, id, card::position(pp, id)?, &placed.rects));
     links
         .into_iter()

@@ -261,3 +261,25 @@ fn what_else_waits_folds_to_a_count_while_a_sheet_or_the_ledger_is_open() {
     settle(&mut rt);
     assert!(cards(&rt) > 0, "the cards are back");
 }
+
+#[test]
+fn a_hovered_node_gives_its_name_to_its_card() {
+    let rt = runtime(super::demo::hover);
+    assert!(shown(&rt, "mc-card"));
+    // The card says the name; the one on the map would show from under it.
+    assert!(!shown(&rt, "mc-pl-zlo-map"));
+    assert!(shown(&rt, "mc-pl-zlo-ledger") || shown(&rt, "mc-pl-zlo-cold"));
+
+    let rt = runtime(fixtures::focused);
+    assert!(shown(&rt, "mc-pl-zlo-map"));
+}
+
+#[test]
+fn a_ring_strikes_only_the_names_its_stroke_runs_through() {
+    use super::labels::struck;
+    let core = [0., 0.];
+    // Across the top of the ring, inside it, and outside it.
+    assert!(struck([-40., -105., 40., -95.], core, 100.));
+    assert!(!struck([-40., -60., 40., -40.], core, 100.));
+    assert!(!struck([-40., -130., 40., -112.], core, 100.));
+}
