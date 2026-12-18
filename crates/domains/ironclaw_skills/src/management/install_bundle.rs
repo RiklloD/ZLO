@@ -14,6 +14,7 @@ use crate::{
 use super::{
     SKILL_FILE_NAME, SkillInstallSource, SkillManagementContext, SkillManagementError,
     SkillManagementErrorKind, SkillSource, USER_SKILLS_ROOT, filesystem_error,
+    install_intent::{InstallIntent, InstallIntentPhase, bundle_digest, install_intent_exists},
     log_skill_filesystem_phase, scoped_sibling, skill_mutation_lock, skill_root_scoped_path,
     skill_scoped_path, stat_optional,
 };
@@ -213,6 +214,13 @@ async fn capture_unlocked(
 /// only then are files the new bundle no longer has deleted. An interrupted
 /// replacement therefore leaves a skill that still loads, and running it
 /// again finishes it.
+///
+/// The whole write stands under an install intent (see
+/// [`super::install_intent`]), put down before the folder is created or a
+/// file changes and taken away once nothing stale is left. A first write
+/// that was cut short leaves a folder with no `SKILL.md`; with the intent
+/// beside it that folder is taken down and written afresh, and without it
+/// the folder is someone else's and is refused as before.
 pub(crate) async fn replace_skill_bundle(
     context: &SkillManagementContext,
     skill_name: &str,
@@ -262,16 +270,22 @@ pub(crate) async fn replace_skill_bundle(
     let mutation_lock = skill_mutation_lock(skill_name);
     let _mutation_guard = mutation_lock.lock().await;
     let skill_dir = skill_root_scoped_path(USER_SKILLS_ROOT, skill_name)?;
+    let interrupted = install_intent_exists(context, skill_name).await?;
+    let mut unfinished_first_write = false;
     let previous = match capture_unlocked(context, skill_name).await {
         Ok(bundle) => bundle.files,
-        // No skill of that name. A folder there all the same is something
-        // unfinished or foreign, not captured, and not written into.
+        // No skill of that name. A folder there all the same is ours only
+        // when an intent says a write of it never finished; otherwise it is
+        // foreign, not captured, and not written into.
         Err(error) if error.kind() == SkillManagementErrorKind::NotFound => {
             if stat_optional(context, &skill_dir).await?.is_some() {
-                return Err(SkillManagementError::with_reason(
-                    SkillManagementErrorKind::Conflict,
-                    "a folder of that name is here without a skill in it".to_string(),
-                ));
+                if !interrupted {
+                    return Err(SkillManagementError::with_reason(
+                        SkillManagementErrorKind::Conflict,
+                        "a folder of that name is here without a skill in it".to_string(),
+                    ));
+                }
+                unfinished_first_write = true;
             }
             Vec::new()
         }
@@ -297,7 +311,6 @@ pub(crate) async fn replace_skill_bundle(
             )
         })?;
     }
-    create_dir_all(context, skill_name, "replace_create_dir_all", &skill_dir).await?;
     // A file that would become a folder, or a folder a file, cannot be
     // replaced in place on every store (a folder's own record outlives its
     // files), and removing first would leave no skill if the write then
@@ -321,8 +334,9 @@ pub(crate) async fn replace_skill_bundle(
         ));
     }
     // The same, asked of the store itself: a folder with nothing in it is
-    // not in the capture above, and is as much in the way.
-    for (relative_path, file_path, _) in &incoming {
+    // not in the capture above, and is as much in the way. Not asked of an
+    // unfinished first write: that folder is taken down whole below.
+    for (relative_path, file_path, _) in incoming.iter().filter(|_| !unfinished_first_write) {
         let in_the_way = || {
             SkillManagementError::with_reason(
                 SkillManagementErrorKind::Conflict,
@@ -351,6 +365,18 @@ pub(crate) async fn replace_skill_bundle(
             above = scoped_parent(&folder)?;
         }
     }
+    // From here the folder changes. The intent goes down first and comes
+    // away last; a failure in between leaves it for the next write to find.
+    let digest = bundle_digest(
+        incoming
+            .iter()
+            .map(|(path, _, contents)| (path.as_str(), contents.as_slice())),
+    );
+    let mut intent = InstallIntent::begin(context, skill_name, digest).await?;
+    if unfinished_first_write {
+        cleanup_partial_install(context, skill_name, &skill_dir).await?;
+    }
+    create_dir_all(context, skill_name, "replace_create_dir_all", &skill_dir).await?;
     for (_, file_path, contents) in &incoming {
         if let Some(parent) = scoped_parent(file_path)? {
             create_dir_all(context, skill_name, "replace_create_parent", &parent).await?;
@@ -362,13 +388,20 @@ pub(crate) async fn replace_skill_bundle(
             .await
             .map_err(filesystem_error)?;
     }
-    for old in &previous {
-        if incoming
-            .iter()
-            .any(|(path, _, _)| *path == old.relative_path)
-        {
-            continue;
-        }
+    let stale: Vec<&OwnedSkillBundleFile> = previous
+        .iter()
+        .filter(|old| {
+            !incoming
+                .iter()
+                .any(|(path, _, _)| *path == old.relative_path)
+        })
+        .collect();
+    if !stale.is_empty() {
+        intent
+            .advance(context, InstallIntentPhase::RemovingStale)
+            .await?;
+    }
+    for old in stale {
         let file_path = skill_bundle_file_scoped_path(skill_name, &old.relative_path)?;
         log_skill_filesystem_phase("replace_delete_stale", skill_name, &file_path);
         context
@@ -377,7 +410,7 @@ pub(crate) async fn replace_skill_bundle(
             .await
             .map_err(filesystem_error)?;
     }
-    Ok(())
+    intent.finish(context).await
 }
 
 pub(crate) async fn restore_skill_bundle(
@@ -393,13 +426,20 @@ pub(crate) async fn restore_skill_bundle(
     let mutation_lock = skill_mutation_lock(skill_name);
     let _mutation_guard = mutation_lock.lock().await;
     let skill_dir = skill_root_scoped_path(USER_SKILLS_ROOT, skill_name)?;
-    if stat_optional(context, &skill_dir).await?.is_some() {
-        return Err(SkillManagementError::new(
-            SkillManagementErrorKind::Conflict,
-        ));
-    }
+    let unfinished_first_write =
+        claim_destination_for_first_write(context, skill_name, &skill_dir).await?;
+    let digest = bundle_digest(
+        snapshot
+            .files
+            .iter()
+            .map(|file| (file.relative_path.as_str(), file.contents.as_slice())),
+    );
+    let intent = InstallIntent::begin(context, skill_name, digest).await?;
 
     let result: Result<(), SkillManagementError> = async {
+        if unfinished_first_write {
+            cleanup_partial_install(context, skill_name, &skill_dir).await?;
+        }
         create_dir_all(context, skill_name, "restore_create_dir_all", &skill_dir).await?;
         for file in &snapshot.files {
             let relative_path = normalize_snapshot_relative_path(&file.relative_path)?;
@@ -428,9 +468,65 @@ pub(crate) async fn restore_skill_bundle(
                 ),
             ));
         }
+        finish_intent_after_failed_write(context, skill_name, intent).await;
         return Err(error);
     }
+    intent.finish(context).await?;
     Ok(snapshot.source)
+}
+
+/// Whether a first write of the skill may go ahead, and if so whether an
+/// unfinished one is in the way (`true`: its folder is ours to take down).
+///
+/// Nothing at the destination: go ahead. A folder with no `SKILL.md` and an
+/// install intent beside it: an earlier write of ours that never finished.
+/// Any other folder, a whole skill or a foreign one, is a conflict.
+pub(super) async fn claim_destination_for_first_write(
+    context: &SkillManagementContext,
+    skill_name: &str,
+    skill_dir: &ScopedPath,
+) -> Result<bool, SkillManagementError> {
+    log_skill_filesystem_phase("stat_existing_dir", skill_name, skill_dir);
+    if stat_optional(context, skill_dir).await?.is_none() {
+        return Ok(false);
+    }
+    let skill_path = skill_scoped_path(USER_SKILLS_ROOT, skill_name, SKILL_FILE_NAME)?;
+    if stat_optional(context, &skill_path).await?.is_none()
+        && install_intent_exists(context, skill_name).await?
+    {
+        tracing::debug!(
+            skill_name,
+            scoped_path = %skill_dir,
+            "skill folder is an unfinished write of ours; it will be written afresh"
+        );
+        return Ok(true);
+    }
+    tracing::debug!(
+        skill_name,
+        scoped_path = %skill_dir,
+        "skill write refused: a folder of that name is already here"
+    );
+    Err(SkillManagementError::new(
+        SkillManagementErrorKind::Conflict,
+    ))
+}
+
+/// Take the intent away after a failed write whose partial folder is
+/// already gone. Should that fail too, the write's own error is the one to
+/// report: an intent with no folder beside it claims nothing, and the next
+/// write of the skill overwrites it.
+async fn finish_intent_after_failed_write(
+    context: &SkillManagementContext,
+    skill_name: &str,
+    intent: InstallIntent,
+) {
+    if let Err(error) = intent.finish(context).await {
+        tracing::debug!(
+            skill_name,
+            ?error,
+            "skill install intent could not be removed after a failed write"
+        );
+    }
 }
 
 pub(super) async fn publish_skill_install(
@@ -440,11 +536,22 @@ pub(super) async fn publish_skill_install(
     files: &[SkillInstallFile<'_>],
     source: SkillInstallSource,
     source_url: Option<&str>,
+    unfinished_first_write: bool,
 ) -> Result<(), SkillManagementError> {
     let skill_dir = skill_root_scoped_path(USER_SKILLS_ROOT, skill_name)?;
     let skill_path = skill_scoped_path(USER_SKILLS_ROOT, skill_name, SKILL_FILE_NAME)?;
+    let digest = bundle_digest(
+        expected_install_files(normalized_content, files, source, source_url)?
+            .iter()
+            .map(|(path, contents)| (path.as_str(), contents.as_ref())),
+    );
+    // Down before the folder exists, away once `SKILL.md` has landed.
+    let intent = InstallIntent::begin(context, skill_name, digest).await?;
 
     let result = async {
+        if unfinished_first_write {
+            cleanup_partial_install(context, skill_name, &skill_dir).await?;
+        }
         create_dir_all(context, skill_name, "create_dir_all", &skill_dir).await?;
         for file in files {
             let relative_path = normalize_install_relative_path(file.relative_path)?;
@@ -494,10 +601,13 @@ pub(super) async fn publish_skill_install(
     .await;
 
     if let Err(error) = result {
+        // Should the partial folder not come down, the intent stays beside
+        // it, and the next install finishes the job instead of refusing it.
         cleanup_partial_install(context, skill_name, &skill_dir).await?;
+        finish_intent_after_failed_write(context, skill_name, intent).await;
         return Err(error);
     }
-    Ok(())
+    intent.finish(context).await
 }
 
 pub(super) async fn existing_skill_install_matches(
