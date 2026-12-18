@@ -46,6 +46,7 @@ pub mod live;
 pub mod model;
 pub mod motion;
 mod near;
+mod optics;
 pub mod queue;
 #[cfg(test)]
 mod runtime_tests;

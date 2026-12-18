@@ -185,10 +185,17 @@ pub fn view(s: &State, width: f32) -> El {
         let key = format!("mc-ix-{}", e.id.key());
         let id = e.id.clone();
         let lead = match (e.number, e.depth) {
-            (Some(n), _) => text(n.to_string())
-                .font(TextStyle::new(11., 400.))
-                .color(p.text_faint)
-                .w(12.),
+            (Some(n), _) => el()
+                .size(18., 18.)
+                .center()
+                .radius(5.)
+                .fill(p.text.alpha(0.05))
+                .border(1., p.text.alpha(0.09))
+                .child(
+                    text(n.to_string())
+                        .font(TextStyle::new(11., 500.))
+                        .color(ink),
+                ),
             (None, 0) => el().w(12.),
             (None, _) => el().size(5., 5.).radius(2.5).fill(p.text_faint.alpha(0.6)),
         };
@@ -218,7 +225,9 @@ pub fn view(s: &State, width: f32) -> El {
                 ),
             );
         if on {
-            line = line.fill(p.hover);
+            line = line
+                .fill(super::optics::ice(p).alpha(0.12))
+                .border(1., super::optics::ice(p).alpha(0.18));
         }
         if let Some((meta, meta_ink)) = e.meta {
             line = line.child(text(meta).font(TextStyle::new(11.5, 500.)).color(meta_ink));
@@ -226,16 +235,21 @@ pub fn view(s: &State, width: f32) -> El {
         if let Some(mark) = e.mark {
             let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
             line = line.child(match mark {
-                Mark::NeedsYou => dot.fill(p.warning),
-                Mark::Working => dot.fill(p.text.alpha(0.42)),
-                Mark::New => dot.border(1.25, p.text),
+                Mark::NeedsYou => dot.fill(p.warning).shadow(0., 7., p.warning.alpha(0.5)),
+                Mark::Working => dot.fill(super::optics::ice(p)),
+                Mark::New => dot.border(1.25, super::optics::mint(p)),
             });
         }
         line
     });
     col()
         .key("mc-index")
-        .pin(Some(10.), Some(10.), None, Some(10.))
+        .pin(Some(10.), Some(10.), None, None)
+        .padding(5.)
+        .radius(15.)
+        .continuous_corners()
+        .fill(p.surface_overlay.alpha(0.72))
+        .border(1., p.text.alpha(0.09))
         .w(width - 10.)
         .gap(1.)
         .role("group")

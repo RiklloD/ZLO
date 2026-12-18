@@ -15,11 +15,12 @@ use std::f32::consts::TAU;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{Color, El, LineCap, LiveRev, Shape, TextStyle, col, el, row, text};
+use rune::{Color, El, LineCap, LiveRev, Path, Shape, TextStyle, col, el, row, text};
 use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
 use super::camera::{HALF, Level};
 use super::layout::{PlacedProfile, RING_R};
+use super::optics;
 use crate::design::Palette;
 use crate::state::State;
 
@@ -35,7 +36,7 @@ const LABEL_W: f32 = 280.;
 pub const CORE_R: f32 = 4.5;
 const PROJECT_DOT: f32 = 6.;
 const TASK_DOT: f32 = 4.;
-const NOTCH_R: f32 = 1.2;
+
 const NOTCH_AT: f32 = 13.;
 
 /// How a profile is drawn this frame.
@@ -53,6 +54,10 @@ pub struct Look {
 /// One thing the shape draws, in the canvas's own points.
 #[derive(Clone, Copy)]
 enum Prim {
+    Segmented([f32; 2], f32, Color),
+    Dial(f32, Color),
+    Arc([f32; 2], f32, Color),
+    Tick([f32; 2], [f32; 2], Color),
     Line([f32; 2], [f32; 2], Color),
     Disc([f32; 2], f32, Color),
     Ring([f32; 2], f32, f32, Color),
@@ -62,6 +67,10 @@ impl Prim {
     fn mark(&self, h: &mut impl Hasher) {
         let mut put = |values: &[f32]| values.iter().for_each(|v| v.to_bits().hash(h));
         match self {
+            Self::Segmented(at, r, c) => put(&[3., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Dial(r, c) => put(&[4., *r, c.r, c.g, c.b, c.a]),
+            Self::Arc(at, r, c) => put(&[5., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
+            Self::Tick(a, b, c) => put(&[6., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
             Self::Line(a, b, c) => put(&[0., a[0], a[1], b[0], b[1], c.r, c.g, c.b, c.a]),
             Self::Disc(at, r, c) => put(&[1., at[0], at[1], *r, c.r, c.g, c.b, c.a]),
             Self::Ring(at, r, w, c) => put(&[2., at[0], at[1], *r, *w, c.r, c.g, c.b, c.a]),
@@ -94,22 +103,55 @@ impl Paints {
     }
 }
 
-fn circle(at: [f32; 2], r: f32) -> Vec<[f32; 2]> {
-    let n = ((r * 2.4) as usize).clamp(10, 96);
-    (0..n)
-        .map(|i| {
-            let a = i as f32 / n as f32 * TAU;
-            [at[0] + a.cos() * r, at[1] + a.sin() * r]
-        })
-        .collect()
+/// Translucent closed paths trigger Rune's expanded stroke tessellator.
+/// Small beads need only twelve chords, the wide project guide up to 64.
+fn track(mut shape: Shape, at: [f32; 2], r: f32, w: f32, c: Color, dashed: bool) -> Shape {
+    let n = if dashed {
+        16
+    } else {
+        ((r * 2.) as usize).clamp(12, 64)
+    };
+    let mut last = [at[0] + r, at[1]];
+    for i in 1..=n {
+        let (sin, cos) = (i as f32 * TAU / n as f32).sin_cos();
+        let next = [at[0] + r * cos, at[1] + r * sin];
+        if !dashed || i % 2 == 1 {
+            shape = shape.segment(last, next, w, LineCap::Butt, c);
+        }
+        last = next;
+    }
+    shape
 }
 
 fn paint(prims: &[Prim], mut shape: Shape) -> Shape {
     for prim in prims {
         shape = match *prim {
-            Prim::Line(a, b, c) => shape.segment(a, b, 1., LineCap::Butt, c),
-            Prim::Disc(at, r, c) => shape.fill(circle(at, r), c),
-            Prim::Ring(at, r, w, c) => shape.stroke_with(circle(at, r), true, w, LineCap::Butt, c),
+            Prim::Tick(a, b, c) => shape.segment(a, b, 1.25, LineCap::Round, c),
+            Prim::Line(a, b, c) => optics::filament(shape, a, b, c),
+            Prim::Arc(at, r, c) => {
+                shape.stroke_path(&Path::arc(at, r, -2.6, -0.45), 1.45, LineCap::Round, c)
+            }
+            Prim::Segmented(at, r, c) => track(shape, at, r, 1., c, true),
+            Prim::Dial(r, c) => {
+                shape = track(shape, [MID, MID], r * 0.5, 0.85, c.alpha(c.a * 0.23), false);
+                for i in 0..36 {
+                    let a = i as f32 * TAU / 36.;
+                    let point = |d: f32| [MID + d * a.cos(), MID + d * a.sin()];
+                    let major = i % 9 == 0;
+                    shape = shape.segment(
+                        point(r - if major { 9. } else { 5. }),
+                        point(r - 2.),
+                        if major { 1.5 } else { 1. },
+                        LineCap::Round,
+                        if major { c } else { c.alpha(c.a * 0.46) },
+                    );
+                }
+                shape
+            }
+            Prim::Disc(at, r, c) => {
+                shape.rounded_rect([at[0] - r, at[1] - r, 2. * r, 2. * r], r, c)
+            }
+            Prim::Ring(at, r, w, c) => track(shape, at, r, w, c, false),
         };
     }
     shape
@@ -128,18 +170,23 @@ fn task_dot(out: &mut Vec<Prim>, at: [f32; 2], task: &MapTask, p: &Palette, g: f
     match task.state {
         MapTaskState::NeedsYou => {}
         MapTaskState::Working => {
+            let ice = optics::ice(p).alpha(g);
+            out.push(Prim::Disc(at, 8., ice.alpha(0.16 * g)));
+            out.push(Prim::Arc(at, 7., ice));
             out.push(Prim::Disc(at, TASK_DOT, p.bg));
-            out.push(Prim::Ring(at, TASK_DOT, 1.25, ink(0.8)));
-            out.push(Prim::Disc(at, TASK_DOT * 0.4, ink(0.9)));
+            out.push(Prim::Ring(at, TASK_DOT, 1.25, ice));
+            out.push(Prim::Disc(at, TASK_DOT * 0.55, ink(0.9)));
         }
         MapTaskState::NewResult => {
-            out.push(Prim::Disc(at, TASK_DOT, ink(1.)));
-            out.push(Prim::Ring(at, TASK_DOT + 3., 1., ink(0.9)));
+            let mint = optics::mint(p).alpha(g);
+            out.push(Prim::Disc(at, 10., mint.alpha(0.16 * g)));
+            out.push(Prim::Disc(at, TASK_DOT, mint));
+            out.push(Prim::Ring(at, TASK_DOT + 3., 1., mint));
         }
         MapTaskState::Done => out.push(Prim::Disc(at, TASK_DOT * 0.8, ink(0.36))),
         MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => {
             out.push(Prim::Disc(at, TASK_DOT * 0.8, p.bg));
-            out.push(Prim::Ring(at, TASK_DOT * 0.8, 1., ink(0.4)));
+            out.push(Prim::Segmented(at, TASK_DOT * 0.8, ink(0.58)));
         }
     }
     if task.heat.is_some() {
@@ -158,15 +205,24 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
     match project.state {
         MapProjectState::Planning => {
             out.push(Prim::Ring(at, PROJECT_DOT, 1., ink(0.45)));
-            out.push(Prim::Ring(at, PROJECT_DOT + 4., 1., ink(0.3)));
+            out.push(Prim::Segmented(
+                at,
+                PROJECT_DOT + 4.,
+                optics::ice(p).alpha(0.75 * g),
+            ));
         }
         MapProjectState::Open => {
-            out.push(Prim::Ring(at, PROJECT_DOT, 1.25, ink(0.7)));
+            out.push(Prim::Ring(at, PROJECT_DOT, 1.4, optics::ice(p).alpha(g)));
         }
         MapProjectState::CompleteUnread => {
             out.push(Prim::Ring(at, PROJECT_DOT, 1.25, ink(1.)));
-            out.push(Prim::Disc(at, PROJECT_DOT * 0.45, ink(1.)));
-            out.push(Prim::Ring(at, PROJECT_DOT + 3.5, 1., ink(0.9)));
+            out.push(Prim::Disc(at, PROJECT_DOT * 0.6, optics::mint(p).alpha(g)));
+            out.push(Prim::Ring(
+                at,
+                PROJECT_DOT + 3.5,
+                1.,
+                optics::mint(p).alpha(g),
+            ));
         }
         MapProjectState::CompleteRead | MapProjectState::Parked => {
             out.push(Prim::Ring(at, PROJECT_DOT, 1., ink(0.3)));
@@ -183,6 +239,18 @@ fn project_dot(out: &mut Vec<Prim>, at: [f32; 2], project: &MapProject, p: &Pale
     }
 }
 
+fn health(pp: &PlacedProfile, p: &Palette) -> Color {
+    if pp.needs > 0 {
+        p.warning
+    } else if pp.working > 0 {
+        optics::ice(p)
+    } else if pp.fresh > 0 {
+        optics::mint(p)
+    } else {
+        p.text_muted
+    }
+}
+
 /// Everything the profile's shape draws.
 fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> Vec<Prim> {
     let g = if look.dim {
@@ -196,6 +264,15 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
     let ink = |a: f32| p.text.alpha(a * g);
     let core = [MID, MID];
     let mut out = Vec::new();
+    let tint = health(pp, p);
+    let detail = !look.dim && look.level != Level::L0;
+    if detail {
+        out.push(Prim::Dial(
+            pp.radius,
+            p.text.mix(tint, 0.48).alpha(g * 0.39),
+        ));
+        out.push(Prim::Ring(core, 8.5, 1., tint.alpha(0.66 * g)));
+    }
     let tree = look.level != Level::L0 && !look.near;
     // A neighbour that stepped back is a ring, a core and its projects:
     // its tasks would be faint specks, most of them off the stage, and
@@ -204,12 +281,21 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
     if tree {
         for pj in &pp.projects {
             let at = local(pj.pos);
-            out.push(Prim::Line(core, at, ink(0.2)));
+            if tasks {
+                out.push(Prim::Line(core, at, optics::ice(p).alpha(0.48 * g)));
+            }
             if !tasks {
                 continue;
             }
             for pt in &pj.tasks {
-                out.push(Prim::Line(at, local(pt.pos), ink(0.15)));
+                if let Some(task) = profile
+                    .projects
+                    .get(pj.index)
+                    .and_then(|pr| pr.tasks.get(pt.index))
+                {
+                    let c = optics::thread(p, task.state);
+                    out.push(Prim::Line(at, local(pt.pos), c.alpha(c.a * g)));
+                }
             }
             if let Some(fold) = &pj.folded {
                 out.push(Prim::Line(at, local(fold.pos), ink(0.1)));
@@ -235,7 +321,11 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
                     out.push(Prim::Disc(local(fold.pos), TASK_DOT * 0.7, ink(0.26)));
                 }
             }
-            project_dot(&mut out, local(pj.pos), project, p, g);
+            if tasks {
+                project_dot(&mut out, local(pj.pos), project, p, g);
+            } else {
+                out.push(Prim::Disc(local(pj.pos), PROJECT_DOT, ink(0.62)));
+            }
         }
     }
     // The core, and one notch for each project settled lately.
@@ -244,14 +334,20 @@ fn prims(pp: &PlacedProfile, profile: &MapProfile, p: &Palette, look: Look) -> V
     } else {
         CORE_R
     };
-    if look.level != Level::L0 {
+    if detail {
         for i in 0..pp.notches {
             let a = i as f32 / 18. * TAU - TAU / 4.;
             let at = [MID + a.cos() * NOTCH_AT, MID + a.sin() * NOTCH_AT];
-            out.push(Prim::Disc(at, NOTCH_R, ink(0.5)));
+            out.push(Prim::Tick(
+                at,
+                [at[0] + a.cos() * 3., at[1] + a.sin() * 3.],
+                ink(0.85),
+            ));
         }
     }
-    out.push(Prim::Disc(core, core_r, ink(0.92)));
+    if !look.near {
+        out.push(Prim::Disc(core, core_r, ink(0.92)));
+    }
     out
 }
 
@@ -270,7 +366,7 @@ pub fn status(pp: &PlacedProfile, profile: &MapProfile, p: &Palette) -> Vec<(Str
         parts.push((format!("{} working", pp.working), p.text_muted));
     }
     if pp.fresh > 0 {
-        parts.push((format!("{} new", pp.fresh), p.text));
+        parts.push((format!("{} new", pp.fresh), optics::mint(p)));
     }
     if parts.is_empty() {
         let line = if !profile.projects.is_empty() {
@@ -307,9 +403,11 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
     let ring_ink = if focused || hovered {
         p.border_strong
     } else {
-        p.border
+        p.text.alpha(0.19)
     };
     let (r, to) = (pp.radius, id.clone());
+    let hue = health(pp, p);
+    let strength = g * if p.light { 0.13 } else { 0.17 };
     let ring = el()
         .key(format!("mc-ring-{id}"))
         .pin(
@@ -320,6 +418,17 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
         )
         .size(2. * r, 2. * r)
         .radius(r)
+        .radial_gradient(
+            [0.5, 0.5],
+            r,
+            [
+                (0., hue.alpha(strength * 3.2)),
+                (0.09, hue.alpha(strength * 1.85)),
+                (0.22, hue.alpha(strength * 0.82)),
+                (0.48, hue.alpha(strength * 0.39)),
+                (1., hue.alpha(0.)),
+            ],
+        )
         .border(1., ring_ink.alpha(ring_ink.a * g.max(0.5)))
         .hover_border(p.border_strong)
         .role("button")
@@ -394,4 +503,29 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
         return vec![ring, canvas];
     }
     vec![ring, canvas, block]
+}
+
+#[test]
+fn profile_paint_signature_tracks_attention_even_with_only_the_core_visible() {
+    let rt = super::runtime_tests::runtime(super::fixtures::focused);
+    let s = &rt.state;
+    let mut pp = s.mission.placed.profiles[0].clone();
+    let profile = &s.mission.store.map.profiles[pp.index];
+    let signature = |pp: &PlacedProfile| {
+        let look = Look {
+            level: Level::L2,
+            dim: false,
+            near: true,
+            unnamed: false,
+        };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for prim in prims(pp, profile, &s.palette, look) {
+            prim.mark(&mut h);
+        }
+        h.finish()
+    };
+    pp.needs = 0;
+    let before = signature(&pp);
+    pp.needs = 1;
+    assert_ne!(before, signature(&pp)); // safety: unit test inside #[cfg(test)]
 }

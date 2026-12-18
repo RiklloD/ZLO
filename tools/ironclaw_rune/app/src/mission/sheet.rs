@@ -127,14 +127,14 @@ pub fn open_full(s: &mut State) {
 }
 
 /// A small pill of the header.
-fn pill(s: &State, words: String, ink: rune::Color) -> El {
-    let p = &s.palette;
+fn pill(words: String, ink: rune::Color) -> El {
     row()
         .h(22.)
         .px(8.)
         .center_y()
-        .radius(6.)
-        .fill(p.surface_raised)
+        .radius(12.)
+        .fill(ink.alpha(0.09))
+        .border(1., ink.alpha(0.16))
         .child(text(words).font(TextStyle::new(11.5, 500.)).color(ink))
 }
 
@@ -220,13 +220,13 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
     let p = &s.palette;
     let mut pills = row().gap(6.).center_y();
     if !f.state.is_empty() {
-        pills = pills.child(pill(s, f.state.clone(), f.state_ink).key("mc-sheet-state"));
+        pills = pills.child(pill(f.state.clone(), f.state_ink).key("mc-sheet-state"));
     }
     if let Some(since) = f.since {
-        pills = pills.child(pill(s, elapsed(since, s.mission.now_ms()), p.text_muted));
+        pills = pills.child(pill(elapsed(since, s.mission.now_ms()), p.text_muted));
     }
     if let Some(branch) = &f.branch {
-        pills = pills.child(pill(s, branch.clone(), p.text_muted));
+        pills = pills.child(pill(branch.clone(), p.text_muted));
     }
     if let Some(env) = &f.runs_on {
         let words = if env.reachable {
@@ -234,7 +234,7 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
         } else {
             format!("on {} · unreachable", env.label)
         };
-        pills = pills.child(pill(s, words, p.text_muted).key("mc-sheet-runs-on"));
+        pills = pills.child(pill(words, p.text_muted).key("mc-sheet-runs-on"));
     }
     let mut actions = row().gap(2.).center_y();
     if let Some(project_id) = &f.project_id {
@@ -298,12 +298,13 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
         )
         .child(
             text(sheet.title.clone())
-                .font(TextStyle::new(17., 600.))
+                .font(TextStyle::new(19., 600.))
                 .color(p.text)
                 .wrap()
                 .max_lines(2),
         )
         .child(pills)
+        .child(el().w_full().h(1.).fill(p.border))
 }
 
 /// The subagents of the open thread, one line each: the Agents lanes' data
@@ -391,7 +392,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         Row::Assistant { key, text, .. } if !text.trim().is_empty() => Some((key, text)),
         _ => None,
     });
-    let mut body = col().w_full().px(18.).pb(18.).gap(16.);
+    let mut body = col().w_full().px(18.).pb(18.).gap(19.);
 
     // What needs the person comes first.
     let waiting: Vec<_> = queue::stacks(s)
@@ -491,13 +492,11 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
     let cover = covers(s);
     // All of its width and its margin: it starts fully off the window.
     let slide = width(s) + 24.;
-    let frame = col()
+    let frame = super::optics::glass(col(), p)
         .key(key.to_string())
-        .radius(if cover { 0. } else { 14. })
-        .continuous_corners()
-        .fill(p.surface_overlay)
-        .border(if cover { 0. } else { 1. }, p.border_strong)
-        .clip_rounded(if cover { 0. } else { 14. })
+        .radius(if cover { 0. } else { 18. })
+        .border_gradient(if cover { 0. } else { 1. }, p.text.alpha(0.2), p.border)
+        .clip_rounded(if cover { 0. } else { 18. })
         // It slides in from the window's right edge and back out, opaque
         // all the way: a panel that fades in lets the map's names show
         // through its own text while the stage is still making room.

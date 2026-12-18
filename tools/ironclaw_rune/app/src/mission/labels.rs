@@ -473,7 +473,7 @@ pub(super) fn layout(s: &State, pp: &PlacedProfile, profile: &MapProfile, k: f32
             let line = task_line(s, task, &s.palette);
             let h = if line.is_some() { TWO_LINES } else { ONE_LINE };
             let line = line.map_or(0., |(l, _)| text_w(&l, LINE_CH));
-            // The live subagents' dots ride at the end of the name.
+            // Reserve clearance for the satellite arc and overflow count.
             let dots = if pt.sub_dots > 0 {
                 6. + 7. * pt.sub_dots as f32 + if pt.sub_more > 0 { 22. } else { 0. }
             } else {

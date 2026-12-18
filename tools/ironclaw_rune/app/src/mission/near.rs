@@ -10,16 +10,16 @@
 //! Nodes and their labels are screen-sized (`El::screen_box`): the camera
 //! moves where they are, not how big they draw.
 
-use rune::{Align, Color, El, LineCap, PointerPress, PopupItem, PopupMenu, TextStyle, Tx};
+use rune::{Align, Color, El, PointerPress, PopupItem, PopupMenu, TextStyle, Tx};
 use rune::{col, el, row, text};
 use zlo_client::mission::{MapProfile, MapProject, MapProjectState, MapTask, MapTaskState};
 
 use super::camera::HALF;
-use super::card;
 use super::far::BOX;
 use super::labels::{self, LABEL_STEP, LABEL_STEPS, Place, Rise, Seat};
 use super::layout::{PlacedProfile, PlacedProject, PlacedTask, Side};
 use super::model::NodeId;
+use super::{card, optics};
 use crate::design::Palette;
 use crate::state::State;
 
@@ -99,7 +99,7 @@ fn link(key: String, pp: &PlacedProfile, ends: [(String, [f32; 2]); 2], ink: Col
             let [from, to] = frames
                 .map(|f| f.map(|[x, y, w, h]| [x + w / 2., y + h / 2.]))
                 .unwrap_or(rest);
-            shape.segment(from, to, 1., LineCap::Butt, ink)
+            optics::filament(shape, from, to, ink)
         })
 }
 
@@ -180,8 +180,8 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject) -> El {
     let ink = match project.state {
         MapProjectState::CompleteRead | MapProjectState::Parked => p.text.alpha(0.3),
         MapProjectState::Planning => p.text.alpha(0.45),
-        MapProjectState::Open => p.text.alpha(0.75),
-        MapProjectState::CompleteUnread => p.text,
+        MapProjectState::Open => optics::ice(p),
+        MapProjectState::CompleteUnread => optics::mint(p),
     };
     let done = matches!(
         project.state,
@@ -191,6 +191,7 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject) -> El {
         .key(id.key())
         .radius(PROJECT_D / 2.)
         .fill(p.bg)
+        .gradient(ink.alpha(0.22), ink.alpha(0.04))
         .border(1.5, ink)
         .hover_border(p.text)
         .press_scale(crate::design::motion::press())
@@ -202,7 +203,9 @@ fn project_node(s: &State, pj: &PlacedProject, project: &MapProject) -> El {
     if selected {
         node = node.outline(1.25, 5., p.text);
     } else if project.state == MapProjectState::CompleteUnread {
-        node = node.outline(1., 3., p.text);
+        node = node
+            .outline(1., 3., optics::mint(p))
+            .shadow(0., 14., optics::mint(p).alpha(0.42));
     } else if project.heat.is_some() {
         node = node.outline(1., 4., p.warning.alpha(0.65));
     }
@@ -234,25 +237,38 @@ fn task_node(s: &State, pt: &PlacedTask, task: &MapTask) -> El {
         MapTaskState::Working => {
             let d = TASK_D * 0.36;
             node.fill(p.bg)
-                .border(1.5, p.text.alpha(0.85))
+                .border(1.5, optics::ice(p))
+                .shadow(0., 12., optics::ice(p).alpha(0.52))
+                .outline(1., 2.5, optics::ice(p).alpha(0.45))
                 .child(el().size(d, d).radius(d / 2.).fill(p.text))
         }
         MapTaskState::NeedsYou => node.fill(p.warning).border(1.5, p.warning),
-        MapTaskState::NewResult => node.fill(p.text).border(1.5, p.text),
+        MapTaskState::NewResult => {
+            optics::pearl(node, TASK_D, optics::mint(p)).border(1., optics::mint(p))
+        }
         MapTaskState::Done => node
             .fill(p.text.alpha(0.34))
             .border(1.5, Color::TRANSPARENT),
         MapTaskState::Broken => node.fill(p.bg).border(1.5, p.warning.alpha(0.8)),
-        MapTaskState::Queued | MapTaskState::Limited => {
-            node.fill(p.bg).border(1.5, p.text.alpha(0.38))
-        }
+        MapTaskState::Queued | MapTaskState::Limited => node
+            .fill(p.bg)
+            .border(1.25, p.text.alpha(0.62))
+            .border_dash(2., 2.),
     };
     if selected {
         node = node.outline(1.25, 5., p.text);
     } else if task.state == MapTaskState::NewResult {
-        node = node.outline(1., 3., p.text);
+        node = node
+            .outline(1., 3., optics::mint(p))
+            .shadow(0., 14., optics::mint(p).alpha(0.42));
     } else if task.heat.is_some() {
         node = node.outline(1., 4., p.warning.alpha(0.65));
+    }
+    if pt.sub_dots > 0 || task.state == MapTaskState::Working {
+        node = node.child(
+            optics::satellites(pt.sub_dots, TASK_D, optics::ice(p))
+                .key(format!("mc-subs-{}", pt.thread_id)),
+        );
     }
     let node = interactive(
         node,
@@ -314,7 +330,7 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, shift: f32) -> El {
     let p = &s.palette;
     let (weight, ink) = match task.state {
         MapTaskState::NeedsYou => (600., p.warning),
-        MapTaskState::NewResult => (600., p.text),
+        MapTaskState::NewResult => (600., optics::mint(p)),
         MapTaskState::Working => (500., p.text),
         MapTaskState::Queued | MapTaskState::Limited | MapTaskState::Broken => (400., p.text_muted),
         MapTaskState::Done => (400., p.text_faint),
@@ -330,20 +346,12 @@ fn task_label(s: &State, pt: &PlacedTask, task: &MapTask, shift: f32) -> El {
             .color(ink)
             .truncate(),
     );
-    if pt.sub_dots > 0 {
-        let mut dots = row()
-            .key(format!("mc-subs-{}", pt.thread_id))
-            .gap(3.)
-            .center_y()
-            .children((0..pt.sub_dots).map(|_| el().size(4., 4.).radius(2.).fill(p.text_muted)));
-        if pt.sub_more > 0 {
-            dots = dots.child(
-                text(format!("+{}", pt.sub_more))
-                    .font(small_font())
-                    .color(p.text_faint),
-            );
-        }
-        name = name.child(dots);
+    if pt.sub_more > 0 {
+        name = name.child(
+            text(format!("+{}", pt.sub_more))
+                .font(small_font())
+                .color(p.text_faint),
+        );
     }
     let mut block = col()
         .key(format!("mc-tl-{}", pt.thread_id))
@@ -592,19 +600,19 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             format!("mc-link-{}", pj.project_id),
             pp,
             [(core_key.clone(), pp.center), (project_key.clone(), pj.pos)],
-            p.text.alpha(0.24),
+            optics::ice(p).alpha(0.48),
         ));
         for pt in &pj.tasks {
             let Some(task) = project.tasks.get(pt.index) else {
                 continue;
             };
             let task_id = NodeId::Task(pt.thread_id.clone());
-            let queued = task.state == MapTaskState::Queued;
+
             links.push(link(
                 format!("mc-link-{}", pt.thread_id),
                 pp,
                 [(project_key.clone(), pj.pos), (task_id.key(), pt.pos)],
-                p.text.alpha(if queued { 0.12 } else { 0.2 }),
+                optics::thread(p, task.state),
             ));
             // The report dot that travels this link when the task acts.
             if let Some(live) = s.mission.motion.node(&task_id) {
@@ -658,7 +666,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
             let ring = s.mission.motion.planning_ring(
                 format!("mc-plan-{}", pj.project_id),
                 d,
-                p.text.alpha(0.7),
+                optics::ice(p).alpha(0.85),
             );
             nodes.push(
                 ring.pin(
@@ -717,7 +725,7 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile) -> Vec<El> {
     // A press on the core opens the profile's ledger: where the past lives.
     let ledger = pp.profile_id.clone();
     nodes.push(
-        centred(pp.center, CORE_D, CORE_D)
+        optics::pearl(centred(pp.center, CORE_D, CORE_D), CORE_D, p.text)
             .key(core_key)
             .radius(CORE_D / 2.)
             .fill(p.text)

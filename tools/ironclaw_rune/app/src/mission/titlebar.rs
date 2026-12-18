@@ -63,11 +63,17 @@ fn pill(s: &State, key: &str, dot: rune::Color, label: String, ink: rune::Color)
         .px(10.)
         .gap(7.)
         .center_y()
-        .radius(8.)
-        .fill(p.surface_raised)
+        .radius(13.)
+        .border(1., dot.alpha(0.19))
+        .fill(dot.alpha(0.085))
         .hover_fill(p.active)
         .press_scale(crate::design::motion::press())
-        .child(el().size(7., 7.).radius(3.5).fill(dot))
+        .child(
+            el().size(7., 7.)
+                .radius(3.5)
+                .fill(dot)
+                .shadow(0., 6., dot.alpha(0.4)),
+        )
         .child(text(label).font(TextStyle::new(12.5, 500.)).color(ink))
 }
 

@@ -349,7 +349,8 @@ fn glyph(s: &State) -> El {
         ),
         Mood::Urgent => (p.warning, p.warning, 16., "Nova: this has waited a while"),
     };
-    let mut inner = el().size(core_d, core_d).radius(core_d / 2.).fill(core);
+    let mut inner =
+        super::optics::pearl(el().size(core_d, core_d).radius(core_d / 2.), core_d, core);
     if mood == Mood::Working {
         // A ring inside the ring: coordinating.
         inner = el()
@@ -362,7 +363,10 @@ fn glyph(s: &State) -> El {
     el().key("mc-nova")
         .size(GLYPH_D, GLYPH_D)
         .radius(GLYPH_D / 2.)
-        .border(1.5, ring)
+        .fill(core.alpha(0.08))
+        .border_gradient(1.5, ring, ring.alpha(0.32))
+        .outline(1., 2., core.alpha(0.15))
+        .shadow(0., 12., core.alpha(0.16))
         .hover_border(p.text)
         .press_scale(crate::design::motion::press())
         .center()
@@ -459,16 +463,18 @@ fn bar(s: &State, width: f32) -> El {
         .pr(12.)
         .gap(10.)
         .center_y()
-        .radius(16.)
+        .radius(25.)
         .continuous_corners()
         .fill(p.surface_overlay)
-        .border(
+        .gradient(super::optics::ice(p).alpha(0.09), p.surface_overlay)
+        .border_gradient(
             1.,
             if m.bar.input.focused {
                 p.text.alpha(0.4)
             } else {
-                p.border_strong
+                p.text.alpha(0.26)
             },
+            p.border,
         )
         .shadow(
             12.,

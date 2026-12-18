@@ -87,6 +87,17 @@ fn attention_dots(s: &State) -> Vec<El> {
         } else {
             p.warning
         };
+        if !back {
+            dot = dot.child(
+                el().pin(Some(-4.), Some(-4.), None, None)
+                    .size(d + 8., d + 8.)
+                    .radius(d)
+                    .inert()
+                    .border(1., ink.alpha(0.64))
+                    .fill(ink.alpha(0.14))
+                    .shadow(0., 16., ink.alpha(0.55)),
+            );
+        }
         if let Some(ping) = motion::ping(&key, d, p.warning, unseen && live && !back) {
             dot = dot.child(ping.pin(Some(0.), Some(0.), None, None));
         }
@@ -97,6 +108,14 @@ fn attention_dots(s: &State) -> Vec<El> {
                     .size(d, d)
                     .radius(d / 2.)
                     .fill(ink)
+                    .radial_gradient(
+                        [0.38, 0.32],
+                        d * 0.68,
+                        [
+                            (0., rune::Color::WHITE.alpha(if back { 0. } else { 0.8 })),
+                            (0.78, ink.alpha(0.)),
+                        ],
+                    )
                     .press_scale(crate::design::motion::press())
                     .role("button")
                     .label(format!("Needs you: {}", item.question))
@@ -325,6 +344,18 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
         .w_full()
         .h_full()
         .fill(p.bg)
+        .radial_gradient(
+            [0.56, 0.4],
+            [vw * 0.65, vh * 0.78],
+            [
+                (
+                    0.,
+                    super::optics::ice(p).alpha(if p.light { 0.095 } else { 0.115 }),
+                ),
+                (1., p.bg.alpha(0.)),
+            ],
+        )
+        .child(super::optics::field(p.light))
         .on_layout(|s: &mut State, rect: [f32; 4]| resized(s, [rect[2], rect[3]]))
         .child(viewport);
     if index_shown(s) {

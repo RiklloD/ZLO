@@ -178,15 +178,14 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         height += 4. + 15.;
     }
     let [dx, dy] = offset(s, pos, height, taken);
-    let mut body_col = col()
+    let mut body_col = super::optics::glass(col(), p)
         .key("mc-card-body")
         .pin(Some(dx), Some(dy), None, None)
         .w(CARD_W)
         .padding(12.)
         .gap(4.)
-        .radius(10.)
-        .fill(p.surface_overlay)
-        .border(1., p.border_strong)
+        .radius(15.)
+        .border_gradient(1., p.text.alpha(0.22), p.border)
         .shadow(
             8.,
             24.,

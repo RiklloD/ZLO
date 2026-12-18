@@ -227,6 +227,7 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
         .key(key.clone())
         .w_full()
         .h(ROW_H)
+        .border_sides([0., 0., 1., 0.], p.border)
         .px(18.)
         .gap(10.)
         .items_start()
@@ -340,7 +341,7 @@ pub fn view(s: &State) -> Option<El> {
                         .gap(2.)
                         .child(
                             text(format!("{} · Ledger", profile.display_name))
-                                .font(TextStyle::new(17., 600.))
+                                .font(TextStyle::new(19., 600.))
                                 .color(p.text)
                                 .truncate(),
                         )
@@ -359,8 +360,9 @@ pub fn view(s: &State) -> Option<El> {
                 .h(34.)
                 .px(10.)
                 .center_y()
-                .radius(9.)
-                .fill(p.surface_raised)
+                .radius(12.)
+                .border(1., p.border)
+                .fill(p.bg.alpha(0.55))
                 .on_press(|s: &mut State| {
                     if let Some(l) = s.mission.ledger.as_mut() {
                         l.query.focused = true;

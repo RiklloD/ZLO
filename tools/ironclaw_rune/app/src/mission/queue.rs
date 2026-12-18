@@ -277,7 +277,7 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     let p = &s.palette;
     let (fill, ink, hover) = match weight {
         Weight::Primary => (p.text, p.bg, p.text.alpha(0.86)),
-        Weight::Plain => (p.surface_raised, p.text, p.active),
+        Weight::Plain => (p.text.alpha(0.075), p.text, p.active),
         Weight::Quiet => (Color::TRANSPARENT, p.text_muted, p.hover),
     };
     row()
@@ -285,8 +285,13 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
         .h(28.)
         .px(10.)
         .center()
-        .radius(8.)
+        .radius(14.)
         .fill(fill)
+        .shadow(
+            2.,
+            5.,
+            Color::BLACK.alpha(if weight == Weight::Primary { 0.14 } else { 0. }),
+        )
         .hover_fill(hover)
         .press_scale(crate::design::motion::press())
         .role("button")
@@ -454,6 +459,7 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
         let dot = el()
             .size(7., 7.)
             .radius(3.5)
+            .shadow(0., 8., p.warning.alpha(0.5))
             .fill(if first.seen_at.is_some() {
                 p.warning.alpha(0.5)
             } else {
@@ -496,14 +502,18 @@ pub fn card(s: &State, stack: &[AttentionItem], full: bool, width: f32) -> El {
         p.border_strong
     };
     let item = first.clone();
-    col()
+    super::optics::glass(col(), p)
         .key(key)
         .w(width)
         .px(12.)
         .py(if full { 12. } else { 7. })
-        .radius(12.)
-        .fill(p.surface_overlay)
-        .border(1., border)
+        .radius(16.)
+        .shadow(
+            4.,
+            12.,
+            Color::BLACK.alpha(if p.light { 0.06 } else { 0.22 }),
+        )
+        .border_gradient(1., border, p.border)
         .transition(crate::design::motion::pop(6.))
         .role("group")
         .label(format!("Needs you: {}", first.question))
