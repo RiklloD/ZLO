@@ -23,7 +23,9 @@ pub fn crumbs(s: &State) -> (String, String) {
             .map(|p| p.display_name.clone())
     });
     match profile {
-        Some(name) => (format!("Mission control / {name}"), leaf(s)),
+        // Two spaces a side: the same rhythm as the slash the titlebar
+        // itself sets between a parent and its leaf.
+        Some(name) => (format!("Mission control  /  {name}"), leaf(s)),
         None => ("Mission control".into(), "All profiles".into()),
     }
 }
@@ -61,11 +63,12 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
     let p = &s.palette;
     let mut line = row()
         .key(key.to_string())
-        .h(24.)
-        .px(6.)
-        .gap(6.)
+        .h(22.)
+        .px(7.)
+        .gap(5.)
         .center_y()
-        .radius(6.)
+        .radius(7.)
+        .continuous_corners()
         .hover_fill(p.hover)
         .press_scale(crate::design::motion::press())
         .role("button");
@@ -87,7 +90,7 @@ fn word(s: &State, key: &str, caption: Option<&str>, label: &str) -> El {
 /// Nova's to say (its deck counts it), so nothing here is coloured.
 pub fn titlebar_actions(s: &State, _k: &Kit) -> Option<El> {
     let m = &s.mission;
-    let mut bar = row().key("mc-titlebar").gap(8.).center_y().pr(10.);
+    let mut bar = row().key("mc-titlebar").gap(4.).center_y().pr(8.);
 
     // Only once the person has moved the camera themselves.
     if m.camera.touched {

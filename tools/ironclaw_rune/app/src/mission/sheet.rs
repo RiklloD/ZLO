@@ -129,18 +129,22 @@ pub fn open_full(s: &mut State) {
 /// A small pill of the header.
 fn pill(words: String, ink: rune::Color) -> El {
     row()
-        .h(22.)
+        .h(20.)
         .px(8.)
         .center_y()
-        .radius(12.)
-        .fill(ink.alpha(0.09))
+        .radius(10.)
+        .fill(ink.alpha(0.08))
         .border(1., ink.alpha(0.16))
-        .child(text(words).font(TextStyle::new(11.5, 500.)).color(ink))
+        .child(
+            text(words)
+                .font(TextStyle::new(11., 500.).features("'tnum' 1"))
+                .color(ink),
+        )
 }
 
 fn section(s: &State, name: &str) -> El {
     text(name.to_uppercase())
-        .font(TextStyle::new(10.5, 600.))
+        .font(TextStyle::new(10., 600.).tracking(0.6))
         .color(s.palette.text_faint)
 }
 
@@ -274,21 +278,32 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
                 super::back(s);
             }),
     );
-    col()
+    let title = text(sheet.title.clone())
+        .font(TextStyle::new(18., 600.))
+        .color(p.text)
+        .wrap()
+        .max_lines(2);
+    let place = if sheet.nova {
+        "Watching every profile".to_string()
+    } else {
+        f.place.clone()
+    };
+    let mut head = col()
         .key("mc-sheet-head")
         .w_full()
-        .px(18.)
-        .pt(14.)
-        .pb(12.)
-        .gap(8.)
+        .pl(18.)
+        .pr(10.)
+        .pt(10.)
+        .gap(7.)
         .child(
             row()
                 .w_full()
+                .h(26.)
                 .gap(8.)
                 .center_y()
                 .child(
                     el().grow(1.).min_w(0.).child(
-                        text(f.place.clone())
+                        text(place)
                             .font(TextStyle::new(11.5, 500.))
                             .color(p.text_faint)
                             .truncate(),
@@ -296,15 +311,26 @@ fn header(s: &State, sheet: &Sheet, f: &Facts) -> El {
                 )
                 .child(actions),
         )
+        .child(if sheet.nova {
+            // Nova's own sheet wears its optic, small, beside its name.
+            row()
+                .gap(9.)
+                .center_y()
+                .child(super::nova::optic_mark(s, 20.))
+                .child(title)
+        } else {
+            row().pr(8.).child(title)
+        });
+    if !sheet.nova {
+        head = head.child(pills);
+    }
+    head.child(el().h(5.))
         .child(
-            text(sheet.title.clone())
-                .font(TextStyle::new(19., 600.))
-                .color(p.text)
-                .wrap()
-                .max_lines(2),
+            el().w_full()
+                .pr(8.)
+                .child(el().w_full().h(1.).fill(p.border)),
         )
-        .child(pills)
-        .child(el().w_full().h(1.).fill(p.border))
+        .child(el().h(12.))
 }
 
 /// The subagents of the open thread, one line each: the Agents lanes' data
@@ -392,7 +418,7 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
         Row::Assistant { key, text, .. } if !text.trim().is_empty() => Some((key, text)),
         _ => None,
     });
-    let mut body = col().w_full().px(18.).pb(18.).gap(19.);
+    let mut body = col().w_full().px(18.).pb(22.).gap(20.);
 
     // What needs the person comes first.
     let waiting: Vec<_> = queue::stacks(s)
@@ -424,8 +450,10 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
                 .w_full()
                 .padding(12.)
                 .gap(5.)
-                .radius(10.)
-                .fill(p.surface_raised)
+                .radius(12.)
+                .continuous_corners()
+                .fill(p.text.alpha(0.035))
+                .border(1., p.border)
                 .child(section(s, "Outcome"))
                 .child(
                     text(outcome.clone())
@@ -485,6 +513,27 @@ fn brief(s: &State, sheet: &Sheet, f: &Facts, k: &Kit, inner: f32) -> El {
     body.child(foot)
 }
 
+/// The quiet line at the foot of Nova's sheet: how to write to it.
+fn nova_cue(s: &State) -> El {
+    let p = &s.palette;
+    let words = |w: &str| {
+        text(w.to_string())
+            .font(TextStyle::new(11.5, 400.))
+            .color(p.text_faint)
+    };
+    row()
+        .key("mc-sheet-nova-cue")
+        .w_full()
+        .h(38.)
+        .gap(6.)
+        .center()
+        .border_sides([1., 0., 0., 0.], p.border)
+        .inert()
+        .child(words("Press"))
+        .child(super::nova::keycap(s, "/"))
+        .child(words("to write to Nova"))
+}
+
 /// The frame both side panels (the sheet, the ledger) sit in: on the right
 /// of the map, or over all of it in a narrow window (the bar stays).
 pub fn panel(s: &State, key: &str, content: El) -> El {
@@ -501,10 +550,14 @@ pub fn panel(s: &State, key: &str, content: El) -> El {
         // all the way: a panel that fades in lets the map's names show
         // through its own text while the stage is still making room.
         .transition(
-            Transition::offset(slide, 0.).springs(rune::SpringPair::with_exit_ratio(
-                crate::design::motion::pop_spring(),
-                0.7,
-            )),
+            Transition::offset(slide, 0.)
+                .springs(rune::SpringPair::with_exit_ratio(
+                    crate::design::motion::pop_spring(),
+                    0.7,
+                ))
+                // Every removal fades as it travels unless told not to:
+                // this one keeps its ink until it is off the window.
+                .fade_last(0.01),
         )
         .role("group")
         .child(content);
@@ -538,35 +591,60 @@ pub fn view(s: &State, k: &Kit) -> Option<El> {
             let mut whole = col().w_full().grow(1.).min_h(0.);
             if !sheet.nova {
                 whole = whole.child(
-                    row().px(18.).pb(8.).gap(6.).child(
-                        queue::button(s, "mc-sheet-brief".into(), "Back to the brief", Weight::Plain)
+                    row()
+                        .px(18.)
+                        .pb(8.)
+                        .gap(6.)
+                        .child(
+                            queue::button(
+                                s,
+                                "mc-sheet-brief".into(),
+                                "Back to the brief",
+                                Weight::Plain,
+                            )
                             .on_press(|s: &mut State, tx: &mut Tx| {
                                 tx.animated();
                                 if let Some(sheet) = s.mission.sheet.as_mut() {
                                     sheet.work = false;
                                 }
                             }),
-                    )
-                    .child(
-                        queue::button(s, "mc-sheet-full".into(), "Open full thread", Weight::Quiet)
+                        )
+                        .child(
+                            queue::button(
+                                s,
+                                "mc-sheet-full".into(),
+                                "Open full thread",
+                                Weight::Quiet,
+                            )
                             .on_press(open_full),
-                    ),
+                        ),
                 );
             }
-            whole.child(
+            let whole = whole.child(
                 el().key("mc-sheet-chat")
                     .w_full()
                     .grow(1.)
                     .min_h(0.)
                     .child(crate::chat::transcript_view(s, chat, k)),
-            )
+            );
+            if sheet.nova {
+                whole.child(nova_cue(s))
+            } else {
+                whole
+            }
         }
-        (true, None) if sheet.nova => col().w_full().grow(1.).px(18.).child(
-            text("Nova watches every profile and starts work where it belongs. Write to it in the bar below.")
-                .font(TextStyle::new(13.5, 400.))
-                .color(p.text_muted)
-                .wrap(),
-        ),
+        (true, None) if sheet.nova => col()
+            .w_full()
+            .grow(1.)
+            .child(
+                el().w_full().grow(1.).px(18.).child(
+                    text("Nova watches every profile and starts work where it belongs.")
+                        .font(TextStyle::new(13.5, 400.))
+                        .color(p.text_muted)
+                        .wrap(),
+                ),
+            )
+            .child(nova_cue(s)),
         _ => col()
             .key("mc-sheet-scroll")
             .w_full()

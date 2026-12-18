@@ -1,10 +1,10 @@
 //! The card under a hovered or open node: its whole name, its state and
 //! what it found or asks.
 
-use rune::{Color, El, TextStyle, col, el, text};
+use rune::{Color, El, TextStyle, col, el, row, text};
 
 use super::labels::{Rect, overlap};
-use zlo_client::mission::MapTaskState;
+use zlo_client::mission::{MapProjectState, MapTaskState};
 
 use super::camera::HALF;
 use super::layout::PlacedProfile;
@@ -79,96 +79,112 @@ fn offset(s: &State, pos: [f32; 2], height: f32, taken: &[Rect]) -> [f32; 2] {
 pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Option<El> {
     let p = &s.palette;
     let store = &s.mission.store;
-    let (title, state, state_ink, body, hint): (String, String, Color, Option<String>, &str) =
-        match id {
-            NodeId::Project(project_id) => {
-                let project = store.project(project_id)?;
-                let pinned = if project.keep {
-                    " · kept on the map"
-                } else {
-                    ""
-                };
-                (
-                    project.title.clone(),
-                    format!("{}{pinned}", project_state_label(project.state)),
-                    p.text_muted,
-                    project
-                        .outcome
-                        .clone()
-                        .or_else(|| project.goal.as_ref().map(|g| g.objective.clone())),
-                    "Press to open",
-                )
-            }
-            NodeId::Task(thread_id) => {
-                let task = store.task(thread_id)?;
-                let ask = store
-                    .map
-                    .attention
-                    .iter()
-                    .find(|a| &a.thread_id == thread_id);
-                let body = match ask {
-                    Some(item) => Some(match &item.why {
-                        Some(why) => format!("{} {why}", item.question),
-                        None => item.question.clone(),
-                    }),
-                    None => task.outcome.clone().or_else(|| {
-                        task.heat
-                            .as_ref()
-                            .map(|h| format!("{} tool calls so far. {}", h.tool_calls, h.reason))
-                    }),
-                };
-                let ink = if task.state == MapTaskState::NeedsYou {
-                    p.warning
-                } else {
-                    p.text_muted
-                };
-                (
-                    task.title.clone(),
-                    task_state_label(task.state).to_string(),
-                    ink,
-                    body,
-                    "Press to open",
-                )
-            }
-            NodeId::More(profile_id) | NodeId::Parked(profile_id) => {
-                let profile = store
-                    .map
-                    .profiles
-                    .iter()
-                    .find(|x| &x.profile_id == profile_id)?;
-                let pp = s
-                    .mission
-                    .placed
-                    .profiles
-                    .iter()
-                    .find(|x| &x.profile_id == profile_id)?;
-                let (group, title) = match id {
-                    NodeId::More(_) => (pp.more.as_ref()?, "More open projects"),
-                    _ => (pp.parked.as_ref()?, "Parked"),
-                };
-                let names: Vec<String> = group
-                    .ids
-                    .iter()
-                    .filter_map(|pid| {
-                        profile
-                            .projects
-                            .iter()
-                            .chain(&profile.parked_projects)
-                            .find(|x| &x.project_id == pid)
-                    })
-                    .take(6)
-                    .map(|x| x.title.clone())
-                    .collect();
-                (
-                    title.to_string(),
-                    format!("{} projects", group.ids.len()),
-                    p.text_muted,
-                    Some(names.join("\n")),
-                    "",
-                )
-            }
-            NodeId::Profile(_) => return None,
-        };
+    let (title, state, state_ink, body, hint): (
+        String,
+        String,
+        Option<Color>,
+        Option<String>,
+        &str,
+    ) = match id {
+        NodeId::Project(project_id) => {
+            let project = store.project(project_id)?;
+            let needs = store
+                .map
+                .attention
+                .iter()
+                .any(|a| &a.root_thread_id == project_id);
+            let pinned = if project.keep {
+                " · kept on the map"
+            } else {
+                ""
+            };
+            (
+                project.title.clone(),
+                format!("{}{pinned}", project_state_label(project.state)),
+                match project.state {
+                    _ if needs => Some(p.warning),
+                    MapProjectState::CompleteUnread => Some(super::optics::mint(p)),
+                    _ if project.working_since.is_some() => Some(super::optics::ice(p)),
+                    _ => Some(p.text_faint),
+                },
+                project
+                    .outcome
+                    .clone()
+                    .or_else(|| project.goal.as_ref().map(|g| g.objective.clone())),
+                "Press to open",
+            )
+        }
+        NodeId::Task(thread_id) => {
+            let task = store.task(thread_id)?;
+            let ask = store
+                .map
+                .attention
+                .iter()
+                .find(|a| &a.thread_id == thread_id);
+            let body = match ask {
+                Some(item) => Some(match &item.why {
+                    Some(why) => format!("{} {why}", item.question),
+                    None => item.question.clone(),
+                }),
+                None => task.outcome.clone().or_else(|| {
+                    task.heat
+                        .as_ref()
+                        .map(|h| format!("{} tool calls so far. {}", h.tool_calls, h.reason))
+                }),
+            };
+            let ink = Some(match task.state {
+                MapTaskState::NeedsYou => p.warning,
+                MapTaskState::Working => super::optics::ice(p),
+                MapTaskState::NewResult => super::optics::mint(p),
+                _ => p.text_faint,
+            });
+            (
+                task.title.clone(),
+                task_state_label(task.state).to_string(),
+                ink,
+                body,
+                "Press to open",
+            )
+        }
+        NodeId::More(profile_id) | NodeId::Parked(profile_id) => {
+            let profile = store
+                .map
+                .profiles
+                .iter()
+                .find(|x| &x.profile_id == profile_id)?;
+            let pp = s
+                .mission
+                .placed
+                .profiles
+                .iter()
+                .find(|x| &x.profile_id == profile_id)?;
+            let (group, title) = match id {
+                NodeId::More(_) => (pp.more.as_ref()?, "More open projects"),
+                _ => (pp.parked.as_ref()?, "Parked"),
+            };
+            let names: Vec<String> = group
+                .ids
+                .iter()
+                .filter_map(|pid| {
+                    profile
+                        .projects
+                        .iter()
+                        .chain(&profile.parked_projects)
+                        .find(|x| &x.project_id == pid)
+                })
+                .take(6)
+                .map(|x| x.title.clone())
+                .collect();
+            (
+                title.to_string(),
+                format!("{} projects", group.ids.len()),
+                None,
+                Some(names.join("\n")),
+                "",
+            )
+        }
+        NodeId::Profile(_) => return None,
+    };
     // Its height, near enough to place it: the name, its state, what it
     // found or asks, and the hint.
     let mut height = 24. + 18. * wrapped(&title, 7.4) + 4. + 15.;
@@ -183,14 +199,29 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
         .key("mc-card-body")
         .pin(Some(dx), Some(dy), None, None)
         .w(CARD_W)
-        .padding(12.)
+        .px(13.)
+        .py(11.)
         .gap(4.)
-        .radius(15.)
-        .border_gradient(1., p.text.alpha(0.22), p.border)
+        .radius(14.)
+        .border_gradient(1., p.text.alpha(0.26), p.border)
         .shadow(
-            8.,
-            24.,
+            10.,
+            28.,
             Color::BLACK.alpha(if p.light { 0.1 } else { 0.45 }),
+        )
+        // One point of light along its top edge.
+        .child(
+            el().pin(Some(14.), Some(1.), Some(14.), None)
+                .h(1.)
+                .inert()
+                .linear_gradient(
+                    std::f32::consts::FRAC_PI_2,
+                    [
+                        (0., Color::WHITE.alpha(0.)),
+                        (0.5, Color::WHITE.alpha(if p.light { 0.9 } else { 0.14 })),
+                        (1., Color::WHITE.alpha(0.)),
+                    ],
+                ),
         )
         .child(
             text(title)
@@ -198,7 +229,17 @@ pub(super) fn card(s: &State, id: &NodeId, pos: [f32; 2], taken: &[Rect]) -> Opt
                 .color(p.text)
                 .wrap(),
         )
-        .child(text(state).font(small_font()).color(state_ink));
+        .child({
+            // Its state, with a dot of the state's own colour.
+            let mut line = row().gap(6.).center_y();
+            if let Some(ink) = state_ink {
+                line = line.child(el().size(6., 6.).radius(3.).fill(ink));
+            }
+            line.child(text(state).font(small_font()).color(match state_ink {
+                Some(ink) if ink == p.warning => p.warning,
+                _ => p.text_muted,
+            }))
+        });
     if let Some(body) = body {
         body_col = body_col.child(
             text(body)

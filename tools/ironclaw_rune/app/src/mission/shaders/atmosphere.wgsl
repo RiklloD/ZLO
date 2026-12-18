@@ -1,14 +1,15 @@
-// The map's atmosphere: a deep field lit from where the work is, a quiet
-// coordinate lattice, and triangular dither so no gradient bands in 8 bits.
+// The map's atmosphere: a studio table lit from where the work is, a quiet
+// coordinate lattice that is there under the lamp and gone by the corners,
+// and triangular dither so no gradient bands in 8 bits.
 // Static: no clock, so a resting map draws nothing.
 //
 // params: 0..3 ground, 4..7 light, 8..11 lattice ink (all linear RGBA),
 //         12 light strength, 13..14 light centre (0..1), 15 light theme.
 
-fn mc_hash(p: vec2<f32>) -> f32 {
-    var q = fract(vec3<f32>(p.xyx) * vec3<f32>(0.1031, 0.1030, 0.0973));
-    q += dot(q, q.yzx + 33.33);
-    return fract((q.x + q.y) * q.z);
+// Interleaved gradient noise: one multiply-add and two fracts a sample,
+// and no visible grain of its own.
+fn mc_ign(p: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
 }
 
 @fragment
@@ -27,27 +28,29 @@ fn fs_main(in: RuneShaderIn) -> @location(0) vec4<f32> {
     let d = (px - centre) / reach;
     let r2 = dot(d, d);
     let pool = exp(-r2 * 2.4);
-    let heart = exp(-r2 * 9.0);
-    var col = mix(ground, light, strength * (0.62 * pool + 0.38 * heart));
+    let heart = pool * pool * pool * pool;
+    var col = mix(ground, light, strength * (0.64 * pool + 0.36 * heart));
 
-    // The far edges fall away a little, more in the dark.
-    let edge = smoothstep(0.55, 1.9, r2);
-    col *= 1.0 - edge * mix(0.34, 0.05, pale);
+    // The far edges fall away: into the dark at night, and by day a breath
+    // of warm shade, as paper does away from the lamp.
+    let edge = smoothstep(0.5, 2.0, r2);
+    col *= vec3<f32>(1.0) - edge * mix(vec3<f32>(0.36), vec3<f32>(0.020, 0.026, 0.038), pale);
 
-    // The lattice: a point every 32, a brighter one every fourth, strongest
-    // where the light is.
+    // The lattice: a point every 32, a brighter one every fourth. It is lit
+    // by the same lamp, so it is gone before the window's corners.
     let cell = px / 32.0;
     let near = (fract(cell) - 0.5) * 32.0;
     let id = floor(cell);
     let major = step(abs(id.x - 4.0 * round(id.x / 4.0)), 0.5)
         * step(abs(id.y - 4.0 * round(id.y / 4.0)), 0.5);
-    let dot_r = mix(0.62, 1.05, major);
-    let mark = 1.0 - smoothstep(dot_r - 0.45, dot_r + 0.45, length(near));
-    let lit = mix(0.11, 0.30, major) * (0.35 + 0.65 * pool);
+    let dot_r = mix(0.58, 0.98, major);
+    let mark = 1.0 - smoothstep(dot_r - 0.5, dot_r + 0.5, length(near));
+    let lamp = exp(-r2 * 1.7);
+    let lit = mix(0.10, 0.27, major) * (0.06 + 0.94 * lamp);
     col = mix(col, ink, mark * lit);
 
     // Triangular noise, one code value wide.
-    let n = mc_hash(in.pos.xy) + mc_hash(in.pos.xy + vec2<f32>(57.0, 113.0)) - 1.0;
+    let n = mc_ign(in.pos.xy) + mc_ign(in.pos.yx + vec2<f32>(47.0, 17.0)) - 1.0;
     col += vec3<f32>(n / 255.0);
     return rune_from_srgb(vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0));
 }

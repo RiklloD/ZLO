@@ -41,7 +41,12 @@ enum Line {
     Day(String),
     Row(usize),
     More,
+    /// Clear room under the last row, so it never ends on the frame.
+    End,
 }
+
+/// The clear room under the ledger's last row.
+const END_H: f32 = 22.;
 
 fn day_of(ms: i64, now_ms: i64) -> String {
     use chrono::{Local, TimeZone};
@@ -72,6 +77,9 @@ fn lines(ledger: &Ledger, now_ms: i64) -> Vec<Line> {
     }
     if ledger.next.is_some() {
         out.push(Line::More);
+    }
+    if !out.is_empty() {
+        out.push(Line::End);
     }
     out
 }
@@ -223,16 +231,17 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
             .max_lines(2),
     );
     let key = format!("mc-ledger-{}", entry.thread_id);
-    row()
-        .key(key.clone())
+    let line = row()
         .w_full()
-        .h(ROW_H)
-        .border_sides([0., 0., 1., 0.], p.border)
-        .px(18.)
+        .h(ROW_H - 2.)
+        .pl(10.)
+        .pr(2.)
         .gap(10.)
         .items_start()
         .pt(10.)
-        .hover_fill(p.hover)
+        .radius(10.)
+        .continuous_corners()
+        .hover_fill(p.text.alpha(if p.light { 0.04 } else { 0.05 }))
         .child(words)
         .child(
             row()
@@ -265,7 +274,10 @@ fn ledger_row(s: &State, entry: &MissionLedgerRow) -> El {
                             );
                         }),
                 ),
-        )
+        );
+    // Inset from the panel's edges, so the wash under the pointer is a
+    // rounded row and not a band.
+    el().key(key).w_full().h(ROW_H).px(8.).child(line)
 }
 
 pub fn view(s: &State) -> Option<El> {
@@ -286,6 +298,7 @@ pub fn view(s: &State) -> Option<El> {
             Line::Day(_) => DAY_H,
             Line::Row(_) => ROW_H,
             Line::More => 52.,
+            Line::End => END_H,
         })
         .collect();
     let keys = lines.clone();
@@ -326,9 +339,10 @@ pub fn view(s: &State) -> Option<El> {
     };
     let head = col()
         .w_full()
-        .px(18.)
-        .pt(14.)
-        .pb(10.)
+        .pl(18.)
+        .pr(10.)
+        .pt(12.)
+        .pb(8.)
         .gap(10.)
         .child(
             row()
@@ -341,34 +355,50 @@ pub fn view(s: &State) -> Option<El> {
                         .gap(2.)
                         .child(
                             text(format!("{} · Ledger", profile.display_name))
-                                .font(TextStyle::new(19., 600.))
+                                .font(TextStyle::new(18., 600.))
                                 .color(p.text)
                                 .truncate(),
                         )
                         .child(
                             text(shown)
                                 .key("mc-ledger-count")
-                                .font(TextStyle::new(12., 400.))
+                                .font(TextStyle::new(12., 400.).features("'tnum' 1"))
                                 .color(p.text_faint),
                         ),
                 )
                 .child(head_actions),
         )
         .child(
-            row()
-                .w_full()
-                .h(34.)
-                .px(10.)
-                .center_y()
-                .radius(12.)
-                .border(1., p.border)
-                .fill(p.bg.alpha(0.55))
-                .on_press(|s: &mut State| {
-                    if let Some(l) = s.mission.ledger.as_mut() {
-                        l.query.focused = true;
-                    }
-                })
-                .child(search),
+            el().w_full().pr(8.).child(
+                row()
+                    .w_full()
+                    .h(32.)
+                    .px(11.)
+                    .center_y()
+                    .radius(10.)
+                    .continuous_corners()
+                    // Lit while it is typed in: a fine ring of ice, a deeper well.
+                    .border(
+                        1.,
+                        if ledger.query.focused {
+                            super::optics::ice(p).alpha(0.55)
+                        } else {
+                            p.border_strong
+                        },
+                    )
+                    .fill(p.bg.alpha(if ledger.query.focused { 0.8 } else { 0.5 }))
+                    .hover_border(if ledger.query.focused {
+                        super::optics::ice(p).alpha(0.55)
+                    } else {
+                        p.text.alpha(0.22)
+                    })
+                    .on_press(|s: &mut State| {
+                        if let Some(l) = s.mission.ledger.as_mut() {
+                            l.query.focused = true;
+                        }
+                    })
+                    .child(search),
+            ),
         );
     let body = if count == 0 && !ledger.loading {
         col().w_full().grow(1.).px(18.).pt(8.).child(
@@ -409,6 +439,7 @@ pub fn view(s: &State) -> Option<El> {
                                     Some(id) => format!("mc-ledger-{id}"),
                                     None => format!("mc-ledger-line-{n}"),
                                 },
+                                Some(Line::End) => "mc-ledger-end".to_string(),
                                 _ => "mc-ledger-more-line".to_string(),
                             }
                             .into()
@@ -433,9 +464,9 @@ fn line_view(s: &State, i: usize) -> El {
         return el();
     };
     match lines(ledger, s.mission.now_ms()).get(i) {
-        Some(Line::Day(day)) => row().w_full().h(DAY_H).px(18.).items_end().pb(6.).child(
+        Some(Line::Day(day)) => row().w_full().h(DAY_H).px(18.).items_end().pb(7.).child(
             text(day.to_uppercase())
-                .font(TextStyle::new(10.5, 600.))
+                .font(TextStyle::new(10., 600.).tracking(0.6))
                 .color(p.text_faint),
         ),
         Some(Line::Row(n)) => match ledger.rows.get(*n) {
@@ -455,6 +486,7 @@ fn line_view(s: &State, i: usize) -> El {
             )
             .on_press(|s: &mut State| ask(s, true)),
         ),
+        Some(Line::End) => el().w_full().h(END_H).inert(),
         None => el(),
     }
 }

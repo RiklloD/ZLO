@@ -491,13 +491,15 @@ pub fn profile(s: &State, pp: &PlacedProfile, profile: &MapProfile, look: Look) 
     // still say where the person is needed.
     if !look.dim && look.level != Level::L0 {
         let parts = status(pp, profile, p);
-        block = block.child(
-            row().gap(10.).children(
-                parts
-                    .into_iter()
-                    .map(|(line, ink)| text(line).font(TextStyle::new(12., 400.)).color(ink)),
-            ),
-        );
+        let font = TextStyle::new(12., 400.).features("'tnum' 1");
+        let mut line = row().gap(6.).center_y();
+        for (n, (words, ink)) in parts.into_iter().enumerate() {
+            if n > 0 {
+                line = line.child(text("·").font(font).color(p.text_faint));
+            }
+            line = line.child(text(words).font(font).color(ink));
+        }
+        block = block.child(line);
     }
     let mut out = vec![ring, canvas];
     // The sheen of work: one arc of light on the dial of a profile whose

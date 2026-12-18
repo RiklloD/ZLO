@@ -194,11 +194,11 @@ pub fn view(s: &State, width: f32) -> El {
             .h(row_h(&all[at]))
             .radius(8.)
             .continuous_corners()
-            .fill(super::optics::ice(p).alpha(0.11))
+            .fill(super::optics::ice(p).alpha(if p.light { 0.08 } else { 0.1 }))
             .border_gradient(
                 1.,
-                super::optics::ice(p).alpha(0.26),
-                super::optics::ice(p).alpha(0.08),
+                super::optics::ice(p).alpha(0.24),
+                super::optics::ice(p).alpha(0.06),
             )
             .a11y_hidden()
             .inert()
@@ -212,28 +212,50 @@ pub fn view(s: &State, width: f32) -> El {
         let ink = if on { p.text } else { p.text_muted };
         let key = format!("mc-ix-{}", e.id.key());
         let id = e.id.clone();
+        // The focused profile's keycap is lit: a fine ring of ice and a
+        // breath of it inside.
+        let here = matches!(&e.id, NodeId::Profile(id) if m.focus.as_deref() == Some(id.as_str()));
+        let ice = super::optics::ice(p);
         let lead = match (e.number, e.depth) {
-            (Some(n), _) => el()
-                .size(18., 18.)
-                .center()
-                .radius(5.)
-                .fill(p.text.alpha(0.05))
-                .border(1., p.text.alpha(0.09))
-                .child(
+            (Some(n), _) => {
+                let cap = el().size(18., 18.).center().radius(5.5);
+                let cap = if here {
+                    cap.fill(ice.alpha(0.16))
+                        .border(1., ice.alpha(0.55))
+                        .shadow(0., 7., ice.alpha(0.3))
+                } else {
+                    cap.fill(p.text.alpha(0.04)).border_gradient(
+                        1.,
+                        p.text.alpha(0.17),
+                        p.text.alpha(0.08),
+                    )
+                };
+                cap.child(
                     text(n.to_string())
-                        .font(TextStyle::new(11., 500.))
-                        .color(ink),
-                ),
-            (None, 0) => el().w(12.),
-            (None, _) => el().size(5., 5.).radius(2.5).fill(p.text_faint.alpha(0.6)),
+                        .font(TextStyle::new(10.5, 500.).features("'tnum' 1"))
+                        .color(if on { p.text } else { p.text_muted }),
+                )
+            }
+            (None, 0) => el().w(18.),
+            // A project is a small ring, a task a point: the tree reads by
+            // its marks as well as by its indent.
+            (None, 1) => el()
+                .size(5., 5.)
+                .radius(2.5)
+                .border(1., p.text_faint.alpha(0.9)),
+            (None, _) => el().size(3., 3.).radius(1.5).fill(p.text_faint.alpha(0.7)),
         };
         let mut line = row()
             .key(key)
             .w_full()
             .h(if e.depth == 0 { 30. } else { 26. })
-            .pl(8. + 14. * f32::from(e.depth))
-            .pr(10.)
-            .gap(8.)
+            .pl(match e.depth {
+                0 => 7.,
+                1 => 14.,
+                _ => 27.,
+            })
+            .pr(9.)
+            .gap(if e.depth == 0 { 9. } else { 7. })
             .center_y()
             .radius(7.)
             .hover_fill(p.hover)
@@ -246,19 +268,27 @@ pub fn view(s: &State, width: f32) -> El {
                     text(e.name)
                         .font(TextStyle::new(
                             if e.depth == 0 { 13. } else { 12.5 },
-                            if e.depth == 0 { 500. } else { 400. },
+                            if e.depth == 2 { 400. } else { 500. },
                         ))
-                        .color(ink)
+                        .color(if e.depth == 2 && !on {
+                            p.text_muted.mix(p.text_faint, 0.35)
+                        } else {
+                            ink
+                        })
                         .truncate(),
                 ),
             );
         if let Some((meta, meta_ink)) = e.meta {
-            line = line.child(text(meta).font(TextStyle::new(11.5, 500.)).color(meta_ink));
+            line = line.child(
+                text(meta)
+                    .font(TextStyle::new(11.5, 500.).features("'tnum' 1"))
+                    .color(meta_ink),
+            );
         }
         if let Some(mark) = e.mark {
             let dot = el().size(MARK_D, MARK_D).radius(MARK_D / 2.);
             line = line.child(match mark {
-                Mark::NeedsYou => dot.fill(p.warning).shadow(0., 7., p.warning.alpha(0.5)),
+                Mark::NeedsYou => dot.fill(p.warning).shadow(0., 6., p.warning.alpha(0.42)),
                 Mark::Working => dot.fill(super::optics::ice(p)),
                 Mark::New => dot.border(1.25, super::optics::mint(p)),
             });
@@ -269,7 +299,7 @@ pub fn view(s: &State, width: f32) -> El {
         .key("mc-index")
         .pin(Some(10.), Some(10.), None, None)
         .padding(5.)
-        .radius(16.)
+        .radius(15.)
         .border_gradient(1., p.text.alpha(0.2), p.border)
         .shadow(
             10.,

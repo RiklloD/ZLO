@@ -78,14 +78,14 @@ pub use titlebar::{crumbs, titlebar_actions};
 
 /// Below this width the index hides and the map takes the whole page.
 pub const INDEX_MIN_W: f32 = 860.;
-const INDEX_W: f32 = 232.;
+const INDEX_W: f32 = 244.;
 /// The amber dot's screen size.
 const ATTENTION_D: f32 = 12.;
 /// A drag shorter than this is a click.
 const CLICK_SLOP: f32 = 4.;
 /// Past this many profiles the section strip shows.
 pub const SECTION_STRIP_FROM: usize = 12;
-const STRIP_ROOM: f32 = 40.;
+const STRIP_ROOM: f32 = 46.;
 /// Half the room a stepped-back neighbour's name needs to show whole.
 const NEIGHBOUR_NAME_HALF: f32 = 56.;
 /// Clear map between the stage's edge and a side panel's.

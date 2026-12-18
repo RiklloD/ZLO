@@ -42,11 +42,11 @@ const DECK_MARGIN: f32 = 16.;
 /// under it.
 const DECK_TOP: f32 = 10.;
 const DECK_CLEAR: f32 = 18.;
-const HEAD_H: f32 = 58.;
-const HEAD_SLIM: f32 = 44.;
-const COMMAND_H: f32 = 48.;
+const HEAD_H: f32 = 50.;
+const HEAD_SLIM: f32 = 40.;
+const COMMAND_H: f32 = 46.;
 const PICKS_H: f32 = 38.;
-const TOAST_H: f32 = 38.;
+const TOAST_H: f32 = 36.;
 /// The reticle round the node the sightline ends on.
 const RETICLE_R: f32 = 17.;
 /// Seconds for the sightline's light to run from the deck to its node.
@@ -158,17 +158,24 @@ fn lights(s: &State, mood: Mood) -> (Color, Color) {
     }
 }
 
+/// The lens's ground: a dark glass at night, a pearl by day (on porcelain
+/// the light is the glass, not what burns in it).
+fn optic_ground(s: &State, iris: Color) -> Color {
+    let p = &s.palette;
+    if p.light {
+        Color::WHITE.mix(iris.alpha(1.), 0.07)
+    } else {
+        p.bg.mix(Color::BLACK, 0.4)
+    }
+}
+
 /// Nova's optic, `d` points across: the lens that says how things stand.
 /// Without a GPU shader it is a plain lit disc of the same colour.
 fn optic(s: &State, d: f32) -> El {
     let p = &s.palette;
     let mood = bar::mood(s);
     let (iris, second) = lights(s, mood);
-    let ground = if p.light {
-        p.text.mix(p.bg, 0.12)
-    } else {
-        p.bg.mix(Color::BLACK, 0.4)
-    };
+    let ground = optic_ground(s, iris);
     let words = match mood {
         Mood::Idle => "Nova: nothing needs you",
         Mood::Working => "Nova: agents are working",
@@ -200,11 +207,11 @@ fn optic(s: &State, d: f32) -> El {
         .size(d, d)
         .radius(d / 2.)
         .fill(ground)
-        .border(1., iris.alpha(0.35))
+        .border(1., iris.alpha(if p.light { 0.28 } else { 0.35 }))
         .shadow(
-            0.,
-            10. + 10. * mood.energy(),
-            iris.alpha(0.12 + 0.3 * mood.energy()),
+            if p.light { 1. } else { 0. },
+            if p.light { 6. } else { 10. } + 10. * mood.energy(),
+            iris.alpha(if p.light { 0.1 } else { 0.12 } + 0.3 * mood.energy()),
         )
         .press_scale(crate::design::motion::press())
         .role("button")
@@ -212,6 +219,36 @@ fn optic(s: &State, d: f32) -> El {
         .help(zlo_client::mac_or!("Open Nova  ⌘N", "Open Nova  Ctrl+N"))
         .on_press(|s: &mut State, tx: &mut Tx| super::sheet::open_nova(s, tx))
         .child(lens)
+}
+
+/// The optic as a mark, `d` across, for where Nova is named and not
+/// pressed: the same lens, its own keys.
+pub(super) fn optic_mark(s: &State, d: f32) -> El {
+    let p = &s.palette;
+    let mood = bar::mood(s);
+    let (iris, second) = lights(s, mood);
+    let ground = optic_ground(s, iris);
+    el().key("mc-nova-mark")
+        .size(d, d)
+        .radius(d / 2.)
+        .fill(ground)
+        .border(1., iris.alpha(0.3))
+        .inert()
+        .a11y_hidden()
+        .radial_gradient(
+            [0.5, 0.5],
+            d / 2.,
+            [(0., iris), (0.3, iris.alpha(0.3)), (1., iris.alpha(0.05))],
+        )
+        .shader(
+            ElementShader::new(&*OPTIC)
+                .uniform_color(iris.alpha(1.))
+                .uniform_color(second.alpha(1.))
+                .uniform_color(ground)
+                .live_f32(s.mission.motion.clock())
+                .uniform_f32(mood.energy())
+                .uniform_f32(if p.light { 1. } else { 0. }),
+        )
 }
 
 /// What runs, what waits and what is new, across every profile.
@@ -239,14 +276,14 @@ fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, slim
     let p = &s.palette;
     let ink = if n == 0 { p.text_faint } else { lit };
     let number = RollingText::new(format!("{key}-n"), n.to_string())
-        .font(numerals(if slim { 13. } else { 18. }, 600.))
+        .font(numerals(if slim { 13. } else { 17. }, 600.))
         .color(ink)
         .spring(crate::design::motion::roll())
         .build(k);
     if slim {
         row()
             .key(key.to_string())
-            .gap(5.)
+            .gap(4.)
             .center_y()
             .child(number)
             .child(
@@ -257,12 +294,13 @@ fn readout(s: &State, k: &Kit, key: &str, n: usize, unit: &str, lit: Color, slim
     } else {
         col()
             .key(key.to_string())
-            .w(58.)
+            .w(56.)
             .items_center()
+            .gap(1.)
             .child(number)
             .child(
                 text(unit.to_uppercase())
-                    .font(TextStyle::new(9.5, 600.))
+                    .font(TextStyle::new(9., 600.).tracking(0.5))
                     .color(p.text_faint),
             )
     }
@@ -369,22 +407,38 @@ fn hearing(s: &State) -> (String, Color) {
 }
 
 /// A keycap, as the index draws its numbers.
-fn keycap(s: &State, glyph: &str) -> El {
+pub(super) fn keycap(s: &State, glyph: &str) -> El {
     let p = &s.palette;
-    el().size(20., 20.)
+    el().h(18.)
+        .min_w(18.)
+        .px(4.)
         .center()
-        .radius(6.)
-        .fill(p.text.alpha(0.05))
-        .border(1., p.text.alpha(0.1))
+        .radius(5.5)
+        .fill(p.text.alpha(0.045))
+        .border_gradient(1., p.text.alpha(0.16), p.text.alpha(0.08))
         .child(
             text(glyph.to_string())
-                .font(TextStyle::new(11.5, 500.))
+                .font(TextStyle::new(10.5, 500.))
                 .color(p.text_muted),
         )
 }
 
+/// A line that is there in the middle and gone at its ends.
+fn fading(ink: Color) -> El {
+    el().h(1.).linear_gradient(
+        std::f32::consts::FRAC_PI_2,
+        [
+            (0., ink.alpha(0.)),
+            (0.14, ink),
+            (0.86, ink),
+            (1., ink.alpha(0.)),
+        ],
+    )
+}
+
+/// The rule between the deck's head and what it holds up.
 fn hairline(s: &State) -> El {
-    el().w_full().h(1.).fill(s.palette.text.alpha(0.07))
+    fading(s.palette.text.alpha(0.085)).w_full()
 }
 
 /// The deck's head: the optic, what Nova hears, the readouts.
@@ -400,26 +454,27 @@ fn head(s: &State, k: &Kit, f: &Frame) -> El {
         .on_press(|s: &mut State| s.mission.bar.input.focused = true);
     if f.slim {
         return line
-            .pl(7.)
-            .pr(16.)
+            .pl(6.)
+            .pr(15.)
             .gap(12.)
-            .child(optic(s, 30.))
+            .hover_fill(p.text.alpha(0.03))
+            .child(optic(s, 28.))
             .child(el().grow(1.))
             .child(readouts(s, k, true));
     }
     let (heard, ink) = hearing(s);
-    line.pl(10.)
+    line.pl(9.)
         .pr(12.)
-        .gap(12.)
-        .child(optic(s, 38.))
+        .gap(11.)
+        .child(optic(s, 32.))
         .child(
             col()
                 .grow(1.)
                 .min_w(0.)
-                .gap(2.)
+                .gap(1.)
                 .child(
                     text("NOVA")
-                        .font(TextStyle::new(10., 700.))
+                        .font(TextStyle::new(9., 600.).tracking(0.7))
                         .color(p.text_faint),
                 )
                 .child(
@@ -431,6 +486,7 @@ fn head(s: &State, k: &Kit, f: &Frame) -> El {
                 ),
         )
         .child(readouts(s, k, false))
+        .child(el().w(2.))
         .child(
             keycap(s, "/")
                 .key("mc-deck-key")
@@ -447,7 +503,7 @@ fn toast(s: &State, toast: &super::Toast) -> El {
         .w_full()
         .h(TOAST_H)
         .pl(18.)
-        .pr(10.)
+        .pr(8.)
         .gap(10.)
         .center_y()
         .border_sides([1., 0., 0., 0.], p.text.alpha(0.07))
@@ -486,6 +542,8 @@ fn command(s: &State, picks: bool) -> El {
         Address::Profile { name, .. } => format!("Give {name} a goal"),
         Address::Task { .. } => "Message this task".to_string(),
     };
+    let direct = !matches!(to, Address::Nova);
+    let to_ink = if direct { optics::ice(p) } else { p.text };
     let field = crate::workspace::ui::grow_box(
         crate::workspace::ui::plain_area(&m.bar.input, 14., &hint, p)
             .key("mc-bar-input")
@@ -508,24 +566,40 @@ fn command(s: &State, picks: bool) -> El {
             row()
                 .w_full()
                 .min_h(COMMAND_H)
-                .py(10.)
-                .pl(18.)
-                .pr(14.)
+                .py(9.)
+                .pl(12.)
+                .pr(12.)
                 .gap(10.)
                 .center_y()
                 .child(
-                    el().key("mc-bar-to").max_w(190.).child(
-                        text(to.label())
-                            .font(TextStyle::new(12.5, 600.))
-                            .color(match to {
-                                Address::Nova => p.text_muted,
-                                _ => p.text,
-                            })
-                            .truncate(),
-                    ),
+                    // Whom the words go to, as a chip: Nova's is quiet, a
+                    // profile's or a task's carries the ice of work.
+                    row()
+                        .key("mc-bar-to")
+                        .h(24.)
+                        .max_w(190.)
+                        .px(9.)
+                        .center_y()
+                        .radius(8.)
+                        .continuous_corners()
+                        .fill(to_ink.alpha(if direct { 0.12 } else { 0.06 }))
+                        .border(1., to_ink.alpha(if direct { 0.26 } else { 0.1 }))
+                        .child(
+                            text(to.label())
+                                .font(TextStyle::new(12., 600.))
+                                .color(if direct { p.text } else { p.text_muted })
+                                .truncate(),
+                        ),
                 )
                 .child(el().grow(1.).min_w(0.).child(field))
-                .child(keycap(s, "↵")),
+                .child(
+                    row()
+                        .gap(4.)
+                        .center_y()
+                        .a11y_hidden()
+                        .child(keycap(s, "↵"))
+                        .child(keycap(s, "esc")),
+                ),
         );
     if picks {
         block = block.child(
@@ -533,7 +607,7 @@ fn command(s: &State, picks: bool) -> El {
                 .key("mc-bar-pick")
                 .w_full()
                 .h(PICKS_H)
-                .pl(14.)
+                .pl(12.)
                 .pb(8.)
                 .gap(6.)
                 .center_y()
@@ -584,6 +658,7 @@ fn sightline(
     phase: Option<f32>,
     ink: Color,
     line: bool,
+    skip: f32,
 ) -> Shape {
     let bottom = deck[1] + deck[3];
     // The reticle: four arcs round the node.
@@ -592,13 +667,13 @@ fn sightline(
         let a = quarter as f32 * std::f32::consts::FRAC_PI_2 + 0.38;
         shape = shape.stroke_path(
             &Path::arc(eye, RETICLE_R, a, a + 0.8),
-            1.4 + 0.6 * lit,
+            1.25 + 0.5 * lit,
             LineCap::Round,
-            ink.alpha(0.7),
+            ink.alpha(0.62 + 0.3 * lit),
         );
     }
-    let end = [eye[0], eye[1] - RETICLE_R - 3.];
-    if !line || end[1] < bottom + 14. {
+    let end = [eye[0], eye[1] - RETICLE_R - 4.];
+    if !line || end[1] < bottom + skip + 14. {
         // The node is under the deck (or above it): the reticle says where.
         return shape;
     }
@@ -612,34 +687,42 @@ fn sightline(
     let fall = end[1] - from[1];
     let c1 = [from[0], from[1] + fall * 0.58];
     let c2 = [end[0], end[1] - fall * 0.52];
-    const STEPS: usize = 30;
+    const STEPS: usize = 36;
+    let ease = |x: f32| {
+        let x = x.clamp(0., 1.);
+        x * x * (3. - 2. * x)
+    };
     let mut last = from;
     for i in 1..=STEPS {
         let t = i as f32 / STEPS as f32;
         let next = bezier(from, c1, c2, end, t);
         let mid = t - 0.5 / STEPS as f32;
-        // Out of the deck it is barely there; by the node it is a line.
-        let rise = (mid / 0.4).clamp(0., 1.);
-        let mut alpha = 0.07 + 0.36 * rise * rise * (3. - 2. * rise);
-        let mut width = 1.;
+        // A breath of it leaves the deck, it all but goes out across the
+        // map (whatever it passes over is not its business), and it comes
+        // up to a line as it bows into its node.
+        let leave = 0.11 * (1. - ease(mid / 0.22));
+        let arrive = 0.5 * ease((mid - 0.56) / 0.44);
+        // Nothing of it is drawn over what sits right under the deck.
+        let clear = ease((last[1] - bottom - skip) / 14.);
+        let mut alpha = (0.045 + leave + arrive) * clear;
+        let mut width = 0.9 + 0.2 * ease((mid - 0.56) / 0.44);
         let mut c = ink;
         if let Some(head) = phase {
             let behind = head - mid;
             if (0. ..0.2).contains(&behind) {
-                let glow = 1. - behind / 0.2;
+                // The running light is as shy as the line it runs on.
+                let glow = (1. - behind / 0.2) * (0.35 + 0.65 * ease(mid / 0.7)) * clear;
                 alpha = alpha.max(glow);
-                width += 1.3 * glow;
+                width += 1.1 * glow;
                 c = ink.mix(Color::WHITE, 0.45 * glow);
             }
         }
-        shape = shape.segment(
-            last,
-            next,
-            width + 3.2,
-            LineCap::Butt,
-            c.alpha(alpha * 0.11),
-        );
-        shape = shape.segment(last, next, width, LineCap::Round, c.alpha(alpha));
+        if alpha > 0.004 {
+            if alpha > 0.2 {
+                shape = shape.segment(last, next, width + 3., LineCap::Butt, c.alpha(alpha * 0.1));
+            }
+            shape = shape.segment(last, next, width, LineCap::Round, c.alpha(alpha));
+        }
         last = next;
     }
     shape
@@ -655,6 +738,12 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> [El; 3] {
     // across the profile would run through its labels: the reticle alone
     // says where Nova looks.
     let line = m.camera.level < super::camera::Level::L2;
+    // The section strip sits right under the deck: the line starts past it.
+    let skip = if super::strip_shown(s) {
+        super::STRIP_ROOM
+    } else {
+        0.
+    };
     // Its box runs from the world's corner to twice the node's place, so
     // its middle is the node; scaled about that corner like the world.
     let eye = m.camera.bind_twin(
@@ -685,7 +774,15 @@ fn sightline_layers(s: &State, world: [f32; 2], ink: Color) -> [El; 3] {
                     return shape;
                 };
                 let at = [eye[0] + eye[2] / 2., eye[1] + eye[3] / 2.];
-                sightline(shape, deck, at, motion::flow_phase(flow, 0.), ink, line)
+                sightline(
+                    shape,
+                    deck,
+                    at,
+                    motion::flow_phase(flow, 0.),
+                    ink,
+                    line,
+                    skip,
+                )
             },
         );
     [canvas, eye, flow]
@@ -752,8 +849,20 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
                 .children(queue::spotlight(s, signals, *at, f.w));
         }
     }
-    let radius = if has_body { 24. } else { head_height(&f) / 2. };
-    let lit = if mood == Mood::Idle { 0.22 } else { 0.4 };
+    let radius = if has_body { 22. } else { head_height(&f) / 2. };
+    let lit = match (mood == Mood::Idle, p.light) {
+        (true, _) => 0.2,
+        (false, true) => 0.22,
+        (false, false) => 0.34,
+    };
+    // One point of light along the top edge, gone before the corners: the
+    // deck is a machined thing with a lamp over it.
+    let specular = fading(Color::WHITE.alpha(if p.light { 0.9 } else { 0.13 }))
+        .key("mc-deck-specular")
+        .pin(Some(radius), Some(1.), Some(radius), None)
+        .inert()
+        .a11y_hidden();
+    let deck = deck.child(specular);
     out.push(
         optics::glass(deck, p)
             .key("mc-deck")
@@ -763,9 +872,9 @@ pub fn view(s: &State, k: &Kit, right: f32) -> Vec<El> {
             .clip_rounded(radius)
             .border_gradient(1., p.text.mix(iris.alpha(1.), 0.5).alpha(lit), p.border)
             .shadow(
-                14.,
-                38.,
-                Color::BLACK.alpha(if p.light { 0.12 } else { 0.5 }),
+                if has_body { 14. } else { 8. },
+                if has_body { 38. } else { 22. },
+                Color::BLACK.alpha(if p.light { 0.1 } else { 0.46 }),
             )
             .role("group")
             .label("Nova"),

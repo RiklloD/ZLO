@@ -41,11 +41,21 @@ fn atmosphere(s: &State) -> El {
     let [left, right] = stage_edges(s);
     let centre = [((left + right) / 2. / vw.max(1.)).clamp(0., 1.), 0.47];
     let ice = optics::ice(p);
-    let light = match bar::mood(s) {
-        bar::Mood::Waiting | bar::Mood::Urgent => ice.mix(p.warning, 0.22),
-        _ => ice,
+    let waiting = matches!(bar::mood(s), bar::Mood::Waiting | bar::Mood::Urgent);
+    let light = if p.light {
+        // A lamp over alabaster: the middle of the table is lit, and warm.
+        let lamp = rune::Color::srgb(0xfffdf9);
+        if waiting {
+            lamp.mix(p.warning, 0.05)
+        } else {
+            lamp
+        }
+    } else if waiting {
+        ice.mix(p.warning, 0.22)
+    } else {
+        ice
     };
-    let strength = if p.light { 0.13 } else { 0.15 };
+    let strength = if p.light { 0.85 } else { 0.15 };
     let ink = if p.light {
         rune::Color::srgb(0x355270)
     } else {
@@ -63,7 +73,7 @@ fn atmosphere(s: &State) -> El {
     .radial_gradient(
         centre,
         [vw * 0.62, vh * 0.8],
-        [(0., light.alpha(strength * 0.8)), (1., p.bg.alpha(0.))],
+        [(0., light.alpha(strength * 0.8)), (1., light.alpha(0.))],
     )
     .shader(
         ElementShader::new(&*ATMOSPHERE)
@@ -293,7 +303,7 @@ pub fn view(s: &State, _cx: &mut Cx<State>, k: &Kit, _layer: &mut Vec<El>) -> El
                     .inert()
                     .child(
                         text(name.to_uppercase())
-                            .font(TextStyle::new(11., 600.))
+                            .font(TextStyle::new(10., 600.).tracking(0.8))
                             .color(p.text_faint),
                     ),
             );
@@ -451,13 +461,13 @@ fn section_strip(s: &State) -> El {
         };
         row()
             .key(format!("mc-section-chip-{label}"))
-            .h(26.)
-            .px(11.)
+            .h(24.)
+            .px(10.)
             .gap(6.)
             .center_y()
-            .radius(13.)
+            .radius(12.)
             .fill(if on {
-                p.surface_raised
+                p.text.alpha(0.085)
             } else {
                 rune::Color::TRANSPARENT
             })
@@ -469,14 +479,14 @@ fn section_strip(s: &State) -> El {
                 tx.animated();
                 show_section(s, name.clone());
             })
-            .child(
-                text(label)
-                    .font(TextStyle::new(12.5, if on { 600. } else { 500. }))
-                    .color(if on { p.text } else { p.text_muted }),
-            )
+            .child(text(label).font(TextStyle::new(12., 500.)).color(if on {
+                p.text
+            } else {
+                p.text_muted
+            }))
             .child(
                 text(count.to_string())
-                    .font(TextStyle::new(11.5, 400.))
+                    .font(TextStyle::new(11., 400.).features("'tnum' 1"))
                     .color(p.text_faint),
             )
     });
@@ -485,19 +495,24 @@ fn section_strip(s: &State) -> El {
         .key("mc-sections")
         .pin(
             Some(left),
-            Some(nova::room(s, panel_room(s)) - 6.),
+            Some(nova::room(s, panel_room(s)) - 2.),
             Some(0.),
             None,
         )
         .h(30.)
         .center()
         .child(
-            row()
+            // The deck's own glass and rim, a size down.
+            optics::glass(row(), p)
                 .gap(2.)
                 .padding(2.)
                 .radius(15.)
-                .fill(p.surface_overlay)
-                .border(1., p.border)
+                .border_gradient(1., p.text.alpha(0.2), p.border)
+                .shadow(
+                    6.,
+                    18.,
+                    rune::Color::BLACK.alpha(if p.light { 0.05 } else { 0.3 }),
+                )
                 .role("group")
                 .label("Sections")
                 .children(chips),

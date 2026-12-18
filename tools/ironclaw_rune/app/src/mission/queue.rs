@@ -276,10 +276,10 @@ pub fn button(s: &State, key: String, label: &str, weight: Weight) -> El {
     };
     row()
         .key(key)
-        .h(28.)
+        .h(26.)
         .px(10.)
         .center()
-        .radius(9.)
+        .radius(8.)
         .continuous_corners()
         .fill(fill)
         .shadow(
@@ -570,25 +570,33 @@ pub fn card(s: &State, stack: &[AttentionItem], width: f32) -> El {
     body = body.child(choices(s, stack, &key).w_full());
 
     let border = if nudged {
-        p.warning.alpha(0.7)
+        p.warning.alpha(0.55)
     } else if walked {
-        p.text.alpha(0.55)
+        p.warning.alpha(0.3)
     } else {
         p.border_strong
     };
     let item = first.clone();
-    super::optics::glass(col(), p)
+    // A hairline frame and one fine amber line down its left: a note in
+    // the margin, not a box inside a box.
+    let accent = el()
+        .pin(Some(0.), Some(12.), None, Some(12.))
+        .w(2.)
+        .radius(1.)
+        .fill(p.warning.alpha(if nudged { 1. } else { 0.8 }))
+        .inert()
+        .a11y_hidden();
+    col()
         .key(key)
         .w(width)
-        .px(12.)
+        .pl(14.)
+        .pr(12.)
         .py(12.)
-        .radius(16.)
-        .shadow(
-            4.,
-            12.,
-            Color::BLACK.alpha(if p.light { 0.06 } else { 0.22 }),
-        )
+        .radius(12.)
+        .continuous_corners()
+        .fill(p.warning.alpha(if p.light { 0.035 } else { 0.03 }))
         .border_gradient(1., border, p.border)
+        .child(accent)
         .transition(crate::design::motion::pop(6.))
         .role("group")
         .label(format!("Needs you: {}", first.question))
@@ -622,13 +630,15 @@ fn headline(s: &State, stack: &[AttentionItem]) -> String {
 /// words ([`spot_height`]) and the block is exactly that tall, so the camera
 /// frames the map under the deck without waiting for a layout.
 const SPOT_PAD_X: f32 = 18.;
-const SPOT_PAD_TOP: f32 = 12.;
-const SPOT_PAD_BOTTOM: f32 = 14.;
-const KICKER_H: f32 = 18.;
+const SPOT_PAD_TOP: f32 = 10.;
+const SPOT_PAD_BOTTOM: f32 = 13.;
+const KICKER_H: f32 = 16.;
 const QUESTION_LINE: f32 = 21.;
 const WHY_LINE: f32 = 17.;
-const SPOT_GAP: f32 = 6.;
-const BUTTONS_H: f32 = 28.;
+const SPOT_GAP: f32 = 5.;
+const BUTTONS_H: f32 = 26.;
+/// Points a character of the quieter line takes, a little wide.
+const WHY_CH: f32 = 5.85;
 
 /// How many lines `words` wrap to in `width` points, at `per_char` points
 /// a character (a little wide, so the estimate never comes up short).
@@ -693,9 +703,9 @@ pub fn spot_height(s: &State, signal: &Signal, width: f32) -> f32 {
     let w = words(s, signal);
     let mut h = SPOT_PAD_TOP + KICKER_H + SPOT_GAP + QUESTION_LINE * lines(&w.ask, 8.4, inner, 2.);
     if let Some((more, _)) = &w.more {
-        h += 3. + WHY_LINE * lines(more, 6.2, inner, 2.);
+        h += 3. + WHY_LINE * lines(more, WHY_CH, inner, 2.);
     }
-    h + 11. + BUTTONS_H + SPOT_PAD_BOTTOM
+    h + 10. + BUTTONS_H + SPOT_PAD_BOTTOM
 }
 
 /// A small round glyph button of the stepper.
@@ -734,7 +744,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
     let mut kicker = row().w_full().h(KICKER_H).gap(8.).center_y().child(
         el().grow(1.).min_w(0.).child(
             text(w.kicker)
-                .font(TextStyle::new(10.5, 600.))
+                .font(TextStyle::new(10., 600.).tracking(0.4))
                 .color(if nudged { p.warning } else { p.text_faint })
                 .truncate(),
         ),
@@ -780,7 +790,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
             ),
     );
     if let Some((more, warn)) = w.more {
-        let more_lines = lines(&more, 6.2, inner, 2.);
+        let more_lines = lines(&more, WHY_CH, inner, 2.);
         body = body.child(
             el().w_full()
                 .mt(3.)
@@ -830,7 +840,7 @@ pub fn spotlight(s: &State, signals: &[Signal], at: usize, width: f32) -> Option
     body = body.child(
         row()
             .w_full()
-            .mt(11.)
+            .mt(10.)
             .h(BUTTONS_H)
             .center_y()
             .child(buttons),

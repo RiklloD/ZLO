@@ -39,7 +39,7 @@ fn padded(r: Rect) -> Rect {
 
 /// Clear room kept between two names, sideways and between their lines.
 const AIR_X: f32 = 5.;
-const AIR_Y: f32 = 3.;
+const AIR_Y: f32 = 6.;
 /// Points a character of a name and of its second line take, a little wide.
 const NAME_CH: f32 = 6.9;
 const LINE_CH: f32 = 5.7;
@@ -47,7 +47,7 @@ const LINE_CH: f32 = 5.7;
 const ONE_LINE: f32 = 18.;
 const TWO_LINES: f32 = 34.;
 /// The furthest a task's name moves off its node's line.
-const MAX_SHIFT: f32 = 30.;
+const MAX_SHIFT: f32 = 38.;
 /// How far a project's name steps out when the place beside its node is taken.
 pub(super) const LABEL_STEP: f32 = 18.;
 /// The most steps out a name takes.
@@ -67,7 +67,7 @@ const OWN_LINK: f32 = 0.3;
 /// Points between two samples along a link.
 const LINK_STEP: f32 = 5.;
 /// Clear room kept between a task's name and the profile's ring's stroke.
-const RING_AIR: f32 = 6.;
+const RING_AIR: f32 = 8.;
 /// Clear room kept between a project's name and a neighbouring project's
 /// ring: wider, so the name never reads as the neighbour's.
 const NAME_AIR: f32 = 20.;
