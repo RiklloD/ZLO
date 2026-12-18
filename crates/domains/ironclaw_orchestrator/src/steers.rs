@@ -338,6 +338,15 @@ impl Store {
         .await?;
         self.exec("DROP TRIGGER IF EXISTS orch_queue_text_unprepares", vec![])
             .await?;
+        // The next `seq` and `position` are `MAX(…)` subqueries inside the
+        // inserts: each needs an index that leads with what it reads, or
+        // every insert scans the whole queue. After the `seq` backfill.
+        for index in [
+            "CREATE INDEX IF NOT EXISTS orch_queue_seq ON orch_queue(seq)",
+            "CREATE INDEX IF NOT EXISTS orch_queue_position ON orch_queue(thread_id, position)",
+        ] {
+            self.exec(index, vec![]).await?;
+        }
         Ok(())
     }
 

@@ -874,23 +874,18 @@ impl Engine {
         at: Millis,
         maintenance: bool,
     ) -> Result<()> {
+        let detail = json!({"run_id": run_id, "runtime": thread.runtime_id.as_str(), "turn_started_at": at,
+                            "maintenance": maintenance});
         if !self
             .store
-            .set_turn_running(&thread.thread_id, run_id, at)
+            .start_turn(&thread.thread_id, run_id, at, &self.instance_id, &detail)
             .await?
         {
             tracing::debug!("run already ended before its admission returned");
             return Ok(());
         }
         self.wake_backoff.clear(&thread.thread_id);
-        self.store
-            .put_live_work(
-                &thread.thread_id,
-                &self.instance_id,
-                &json!({"run_id": run_id, "runtime": thread.runtime_id.as_str(), "turn_started_at": at,
-                        "maintenance": maintenance}),
-            )
-            .await
+        Ok(())
     }
 
     /// Whether `thread`'s running turn is a context compaction (its prompt
@@ -1295,29 +1290,23 @@ impl TurnEventSink for Engine {
             let Some(thread) = self.store.thread(thread_id).await? else {
                 return Ok(None);
             };
-            // Log first: `set_turn_running` refuses runs already logged, so a
-            // late admission bookkeeping write cannot resurrect this turn.
-            self.store
-                .insert_turn_log(&TurnLogRecord {
-                    id: log_id.clone(),
-                    thread_id: thread_id.clone(),
-                    run_id: run_id.clone(),
-                    status: outcome.status,
-                    started_at: thread.turn_started_at,
-                    ended_at: at,
-                    usage: outcome.usage,
-                    error: outcome.error.clone(),
-                })
-                .await?;
             let state = if outcome.status == TurnEndStatus::Failed {
                 TurnState::Error
             } else {
                 TurnState::Idle
             };
-            self.store
-                .set_turn_ended(thread_id, run_id.as_deref(), state, outcome.error.as_deref(), at)
-                .await?;
-            self.store.delete_live_work(thread_id).await?;
+            // One transaction: a failure leaves the turn running, not half ended.
+            let log = TurnLogRecord {
+                id: log_id.clone(),
+                thread_id: thread_id.clone(),
+                run_id: run_id.clone(),
+                status: outcome.status,
+                started_at: thread.turn_started_at,
+                ended_at: at,
+                usage: outcome.usage,
+                error: outcome.error.clone(),
+            };
+            self.store.end_turn(&log, state).await?;
             self.turn_ends_in_flight.paused_for_test().await;
             // Unread steers go back to the queue once the end is recorded:
             // a failed recovery stays retryable (the tick, the next send)

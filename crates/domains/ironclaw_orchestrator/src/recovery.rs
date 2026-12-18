@@ -7,7 +7,7 @@ use crate::engine::{Engine, Result, continue_prompt, skip_note};
 use crate::model::*;
 use crate::restart::{self, SkipReason};
 use crate::runtime::TurnOrigin;
-use crate::store::{LiveWork, TaskPatch, s};
+use crate::store::{Cols, LiveWork, TaskPatch, s};
 use crate::wake_backoff::WakePath;
 
 /// Accept reset times from one minute ago up to eight days ahead.
@@ -183,7 +183,63 @@ impl Engine {
                 self.recover_cut(&work).await?;
             }
         }
+        self.idle_orphan_running().await
+    }
+
+    /// Boot: a thread that reads as running since before this engine opened,
+    /// with no live-work marker, has no turn any engine knows of (its marker
+    /// was lost before [`crate::store::Store::start_turn`] wrote the two
+    /// together), so nothing would ever end it. It goes idle; with no marker
+    /// there is no cut turn to continue. A runtime that reports its own
+    /// restart cuts still owns its threads' ends ([`Self::recover_cut`]
+    /// leaves them running on purpose).
+    async fn idle_orphan_running(&self) -> Result<()> {
+        const NO_MARKER: &str = "turn_state = 'running' \
+             AND (turn_started_at IS NULL OR turn_started_at < ?1) AND NOT EXISTS \
+             (SELECT 1 FROM orch_live_work w WHERE w.thread_id = orch_threads.thread_id)";
+        let orphans = self
+            .store
+            .rows(
+                &format!("SELECT thread_id, runtime_id FROM orch_threads WHERE {NO_MARKER}"),
+                vec![self.started_at.into()],
+                |row| {
+                    let mut c = Cols::new(row);
+                    Ok((c.thread()?, c.text()?))
+                },
+            )
+            .await?;
+        for (thread, runtime) in orphans {
+            if self.reports_restart_cuts(&runtime) {
+                continue;
+            }
+            // Conditional again: a turn that started since keeps running.
+            let idled = self
+                .store
+                .exec(
+                    &format!(
+                        "UPDATE orch_threads SET turn_state = ?3, turn_ended_at = ?4, last_error = NULL, \
+                         active_run_id = NULL, updated_at = ?4 WHERE thread_id = ?2 AND {NO_MARKER}"
+                    ),
+                    vec![
+                        self.started_at.into(),
+                        s(thread.as_str()),
+                        s(TurnState::Idle.as_str()),
+                        now_ms().into(),
+                    ],
+                )
+                .await?;
+            if idled > 0 {
+                tracing::debug!(%thread, "orphan running thread idled at boot");
+            }
+        }
         Ok(())
+    }
+
+    fn reports_restart_cuts(&self, runtime: &str) -> bool {
+        RuntimeId::new(runtime)
+            .ok() // silent-ok: an unknown runtime id reports nothing itself
+            .and_then(|id| self.runtime(&id).ok())
+            .is_some_and(|rt| rt.capabilities().reports_restart_cuts)
     }
 
     /// One cut turn's recovery, all or nothing: the live-work marker goes,
@@ -194,9 +250,7 @@ impl Engine {
     async fn recover_cut(&self, work: &LiveWork) -> Result<()> {
         let self_reporting = work.detail["runtime"]
             .as_str()
-            .and_then(|id| RuntimeId::new(id).ok())
-            .and_then(|id| self.runtime(&id).ok())
-            .is_some_and(|rt| rt.capabilities().reports_restart_cuts);
+            .is_some_and(|id| self.reports_restart_cuts(id));
         let marker = (
             "DELETE FROM orch_live_work WHERE thread_id = ?1 AND instance_id = ?2 AND updated_at = ?3"
                 .to_string(),
@@ -458,6 +512,53 @@ mod tests {
             .unwrap();
         assert!(store.live_work().await.unwrap().is_empty());
         assert_eq!(store.recoveries_for(&a).await.unwrap(), intents);
+    }
+
+    /// A crash between "running" and its marker (before the two were one
+    /// transaction) left a thread nothing would ever end.
+    #[tokio::test]
+    async fn boot_idles_a_running_thread_that_has_no_live_work_marker() {
+        let h = harness().await;
+        let store = h.engine.store();
+        let (orphan, live, mine) = (tid("orphan"), tid("live"), tid("mine"));
+        for thread in [&orphan, &live, &mine] {
+            h.engine
+                .ensure_thread(thread, &scope(), None)
+                .await
+                .unwrap();
+        }
+        for thread in [&orphan, &live] {
+            store
+                .set_turn_running(thread, Some("r1"), now_ms() - 60_000)
+                .await
+                .unwrap();
+        }
+        let fresh = open_engine(&h.db).await;
+        // Started by this engine: never an orphan of an earlier one.
+        store
+            .set_turn_running(&mine, Some("r1"), fresh.started_at)
+            .await
+            .unwrap();
+        // This engine's own turn: running with its marker.
+        store
+            .put_live_work(&live, &fresh.instance_id, &json!({"run_id": "r1"}))
+            .await
+            .unwrap();
+
+        fresh.recover_cut_work().await.unwrap();
+        let idled = store.thread(&orphan).await.unwrap().unwrap();
+        assert!(!idled.is_running());
+        assert_eq!(idled.active_run_id, None);
+        assert!(idled.turn_ended_at.is_some());
+        assert!(
+            store.recoveries_for(&orphan).await.unwrap().is_empty(),
+            "no marker, no cut turn to continue"
+        );
+        let kept = store.thread(&live).await.unwrap().unwrap();
+        assert!(kept.is_running());
+        assert_eq!(kept.active_run_id.as_deref(), Some("r1"));
+        assert_eq!(store.live_work().await.unwrap().len(), 1);
+        assert!(store.thread(&mine).await.unwrap().unwrap().is_running());
     }
 
     #[tokio::test]
